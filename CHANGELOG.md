@@ -38,6 +38,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workstation's GPU — Phase 4 (GPU backend) toolchain
   ready. OpenFOAM-14 itself has no GPU backend, so GPU work is a parallel
   accelerator path with the CPU solve as baseline.
-- Roadmap updated: Phases 1 & 3 marked done, Phase 4 marked in progress with the
-  CUDA install and the no-GPU-in-OpenFOAM constraint, and an upstream-drift risk
-  added for solidcore/solidcraft.
+- Roadmap rewritten (2026-11-07): redefined Phase 4 so completion means the GPU
+  backend computes **real fluid scenarios** (usable for complex CFD), not just a
+  clean audit-evidence trail. Added a "fully functional" capability definition, a
+  canonical-case validation ladder (Poiseuille → Couette → lid-driven cavity →
+  Taylor-Green → cylinder → airfoil → turbulent), an explicit GPU route
+  (GPU-enabled OpenFOAM primary / wrapped native solver fallback; writing our own
+  CUDA Navier-Stokes solver is out of scope), a new Phase 5 validation &
+  verification framework, and a multi-month Phase 4 estimate (no GPU backend
+  locally in OpenFOAM-14). Architecture spine (Rust shell + OpenFOAM backend +
+  GPU accelerator) unchanged.
+- Roadmap Phase 4 redrafted (2026-11-08) after locating the real install
+  (OpenFOAM-14 at `.../REDACTED/OpenFoam/OpenFOAM-14`, CPU-only) and the cloned
+  but differently configured OGL/Ginkgo. Defined staged GPU build gates G0–G3
+  (Ginkgo CUDA → OGL against OF14 → cavity case vs CPU baseline → speedup),
+  made the accuracy gate a **tolerance band** (GPU runs are non-deterministic),
+  and set OGL/CUDA as the primary CUDA path with PETSc fallback.
