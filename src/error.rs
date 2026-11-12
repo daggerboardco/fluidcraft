@@ -23,6 +23,15 @@ pub enum FluidcraftError {
     #[error("meshing failed: {0}")]
     Meshing(String),
 
+    /// A `checkMesh` run reported the mesh as invalid (invalid cells, or an
+    /// explicit "Mesh is invalid" verdict). Carries the surfaced quality
+    /// markers so the caller can report them.
+    #[error("mesh failed quality check: {reason}")]
+    MeshQuality {
+        reason: String,
+        quality: crate::of::MeshQuality,
+    },
+
     #[error("case already exists at {path}; use --overwrite to replace it")]
     CaseExists { path: String },
 

@@ -16,3 +16,6 @@
 */0/
 */constant/polyMesh/
 */system/controlDict.bak
+
+# Local scratch / experiments
+.scratch/

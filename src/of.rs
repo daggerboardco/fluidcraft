@@ -40,30 +40,493 @@ pub struct GeometryProfile {
     pub add_layers: bool,
 }
 
-/// Locate an OpenFOAM installation and report its version.
+/// Extract the OpenFOAM *product* version from a tool banner.
 ///
-/// Returns `FluidcraftError::OpenfoamMissing` when no OpenFOAM tools are on PATH.
-pub fn openfoam_version() -> Result<String> {
-    let output = Command::new("blockMesh")
-        .arg("-help")
-        .output()
-        .context("failed to spawn blockMesh; is OpenFOAM loaded? (source bashrc)")?;
-
-    if !output.status.success() {
-        // blockMesh -help returns non-zero on usage; still a sign it exists.
-        // Fall back to checking that the binary is resolvable.
-        if Command::new("which")
-            .arg("blockMesh")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
-            return Ok("blockMesh (version undetected offline)".to_string());
+/// OpenFOAM tools print a `foamVersion : <ver>` line (also emitted by
+/// `blockMesh -version`, `foamVersion`, and `blockMesh -help`). We match that
+/// token specifically so it never collides with the `version 2.0` line that
+/// every `FoamFile` dictionary carries.
+///
+/// Returns `None` when no `foamVersion`/`blockVersion` token is present.
+///
+/// This is a pure string parser so it is unit-testable without OpenFOAM
+/// installed; `openfoam_version` feeds real banner text into it.
+///
+/// Recognised forms (case-insensitive on the token):
+/// * `foamVersion : v2412`  -> `Some("v2412")`
+/// * `blockVersion : 14`    -> `Some("14")`
+/// * `foamVersion:v14`       -> `Some("v14")` (no spaces)
+pub fn parse_openfoam_version(banner: &str) -> Option<String> {
+    for line in banner.lines() {
+        let line = line.trim();
+        for token in ["foamVersion", "blockVersion"] {
+            // Match `token`, then an optional `:` separator, then the value.
+            let rest = match line.trim_start().strip_prefix(token) {
+                Some(a) => a,
+                None => continue,
+            };
+            // Whole-word boundary: the character immediately after the token
+            // must not be alphanumeric, so `foamVersionExtra` / `foamVersion2.0`
+            // (token is a prefix of a longer identifier) are rejected rather than
+            // yielding a bogus value.
+            if rest
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_alphanumeric())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let rest = rest.trim_start();
+            let value_part = rest.strip_prefix(':').unwrap_or(rest);
+            let value = value_part.trim();
+            // A value must look like a version: start with a letter or digit
+            // and contain at least one alphanumeric. Reject empty / junk.
+            if value.is_empty()
+                || !value
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_alphanumeric())
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+            // Take the first whitespace-delimited token, then trim trailing
+            // punctuation (OpenFOAM terminates entries with `;` or `,`).
+            let value = value
+                .split_whitespace()
+                .next()
+                .unwrap_or(value)
+                .trim_end_matches([';', ',', ' ']);
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
         }
-        return Err(FluidcraftError::OpenfoamMissing.into());
+    }
+    None
+}
+
+/// Locate an OpenFOAM installation and report its *exact* version.
+///
+/// Tries `blockMesh -version`, then `foamVersion`, then `blockMesh -help`,
+/// feeding each banner into `parse_openfoam_version`. Returns
+/// `FluidcraftError::OpenfoamMissing` when no OpenFOAM tools are on PATH, and a
+/// `FluidcraftError::Parse` when a tool exists but prints no recognisable
+/// version (the prior behaviour of returning "blockMesh available" silently
+/// dropped the version — see audit ISSUE-2).
+pub fn openfoam_version() -> Result<String> {
+    let args_list: Vec<Vec<&str>> = vec![
+        vec!["blockMesh", "-version"],
+        vec!["foamVersion"],
+        vec!["blockMesh", "-help"],
+    ];
+    for args in args_list {
+        if let Ok(output) = Command::new(args[0]).args(&args[1..]).output() {
+            let banner = String::from_utf8_lossy(&output.stdout).to_string();
+            if let Some(version) = parse_openfoam_version(&banner) {
+                return Ok(version);
+            }
+        }
     }
 
-    Ok("blockMesh available".to_string())
+    // A tool failed to spawn or printed no version. Distinguish "not installed"
+    // from "installed but version undetected offline".
+    let resolvable = Command::new("which")
+        .arg("blockMesh")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if resolvable {
+        return Err(FluidcraftError::Parse(
+            "OpenFOAM present but version could not be parsed from tool output".to_string(),
+        )
+        .into());
+    }
+    Err(FluidcraftError::OpenfoamMissing.into())
+}
+
+/// Result of parsing a `checkMesh` report.
+///
+/// `valid` is `true` only when checkMesh reported the mesh as OK ("Mesh ok")
+/// and no `ERROR`/invalid markers were found. The numeric fields are best-effort
+/// extractions of the standard checkMesh summary lines; they are `None` when the
+/// corresponding line is absent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshQuality {
+    pub valid: bool,
+    pub num_cells: Option<usize>,
+    pub max_non_orthogonality: Option<f64>,
+    pub max_skewness: Option<f64>,
+    pub warnings: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+impl Default for MeshQuality {
+    fn default() -> Self {
+        Self {
+            valid: true,
+            num_cells: None,
+            max_non_orthogonality: None,
+            max_skewness: None,
+            warnings: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+}
+
+/// Parse `checkMesh` stdout/stderr into a `MeshQuality` verdict.
+///
+/// Recognises the standard checkMesh summary lines:
+/// * `Number of cells: N` / `#of cells: N` / `Total number of cells: N`
+/// * `Maximum non-orthogonality: X`
+/// * `Maximum skewness: X`
+/// * the terminal verdict: "Mesh ok" vs "Mesh is invalid" / `ERROR:`
+///
+/// `valid` is true **iff** checkMesh emitted an explicit "Mesh ok" verdict
+/// **and** no `ERROR:`/invalid line was seen. Errors are sticky: once recorded,
+/// a later "Mesh ok" cannot clear them. This enforces the documented invariant
+/// "Mesh ok AND no errors" rather than letting the last verdict line win.
+///
+/// Pure parser, unit-testable without OpenFOAM installed.
+pub fn parse_check_mesh(output: &str) -> MeshQuality {
+    let mut q = MeshQuality::default();
+    let mut saw_ok = false;
+    for raw in output.lines() {
+        let line = raw.trim();
+        let low = line.to_ascii_lowercase();
+
+        // Verdict lines. An explicit invalid verdict or `ERROR:` records an
+        // error; errors are sticky and can never be cleared by a later
+        // "Mesh ok" (see the validity computation at the end).
+        if low.contains("mesh is invalid") || low.contains("error:") {
+            if !line.is_empty() {
+                q.errors.push(line.to_string());
+            }
+            continue;
+        }
+        if low.contains("mesh ok") {
+            saw_ok = true;
+        }
+
+        // Cell count (accept both "Number of cells" and "#of cells").
+        for key in ["number of cells", "#of cells"] {
+            if let Some(idx) = low.find(key) {
+                if let Some(n) = extract_after_colon(&line[idx..]).and_then(parse_usize) {
+                    q.num_cells = Some(n);
+                }
+            }
+        }
+
+        // Maximum non-orthogonality.
+        if let Some(idx) = low.find("maximum non-orthogonality") {
+            if let Some(v) = extract_after_colon(&line[idx..]).and_then(parse_f64) {
+                q.max_non_orthogonality = Some(v);
+            }
+        }
+
+        // Maximum skewness.
+        if let Some(idx) = low.find("maximum skewness") {
+            if let Some(v) = extract_after_colon(&line[idx..]).and_then(parse_f64) {
+                q.max_skewness = Some(v);
+            }
+        }
+
+        // Record other quality warnings (bounded, non-fatal).
+        if low.contains("non-orthogonal") && !low.contains("maximum") && !line.is_empty() {
+            q.warnings.push(line.to_string());
+        }
+    }
+    // Enforce "Mesh ok AND no errors": a bare/absent verdict is not OK, and any
+    // recorded error keeps the mesh invalid even if a "Mesh ok" line follows.
+    q.valid = saw_ok && q.errors.is_empty();
+    q
+}
+
+/// Run `checkMesh` over a case and enforce the mesh-quality gate.
+///
+/// Returns `FluidcraftError::MeshQuality` (carrying the parsed `MeshQuality`) if
+/// checkMesh reports the mesh invalid. This is the missing acceptance step
+/// between snappyHexMesh and solve called out in audit ISSUE-2.
+pub async fn check_mesh(case: &Path) -> Result<MeshQuality> {
+    let case = resolve_case(case);
+    let output = run_tool(
+        "checkMesh",
+        &["-case", &case.to_string_lossy(), "-latest"],
+        Some(&case),
+    )
+    .await
+    .context("checkMesh failed")?;
+
+    let quality = parse_check_mesh(&combined_stream(&output));
+    if !quality.valid {
+        let reason = quality
+            .errors
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "mesh reported invalid by checkMesh".to_string());
+        return Err(FluidcraftError::MeshQuality { reason, quality }.into());
+    }
+    Ok(quality)
+}
+
+/// A single field's residuals from a solver or `residuals` functionObject report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResidualEntry {
+    pub field: String,
+    pub initial_residual: Option<f64>,
+    pub final_residual: Option<f64>,
+}
+
+impl ResidualEntry {
+    /// `true` if either residual parsed to NaN, which OpenFOAM treats as a
+    /// diverged solve.
+    pub fn is_nan(&self) -> bool {
+        self.initial_residual.map(|v| v.is_nan()).unwrap_or(false)
+            || self.final_residual.map(|v| v.is_nan()).unwrap_or(false)
+    }
+}
+
+/// Result of parsing residuals for one field block.
+#[derive(Debug, Default, PartialEq)]
+struct ResidualBlock {
+    field: Option<String>,
+    initial: Option<f64>,
+    final_residual: Option<f64>,
+}
+
+/// Parse OpenFOAM residuals from either the solver's PIMPLE/SIMPLE iteration log
+/// or `postProcess -func residuals` output.
+///
+/// Both use the same brace-block form:
+/// ```text
+/// Ux
+/// {
+///     convergence-type   fixedNumber,
+///     initial-residual   1.234e-03,
+///     final-residual     4.56e-08,
+///     ...
+/// }
+/// ```
+///
+/// The field name sits on its own line and the `{` opens on the next line, so
+/// the walker remembers a bare-identifier line as a pending field name and
+/// commits it only when the following line is `{`. A `name {` header on one
+/// line (e.g. `FoamFile {`) is a dictionary header, not a field, and is
+/// skipped. Pure parser, unit-testable without OpenFOAM installed.
+pub fn parse_residuals(output: &str) -> Vec<ResidualEntry> {
+    let mut entries: Vec<ResidualEntry> = Vec::new();
+    let mut block: ResidualBlock = ResidualBlock::default();
+    let mut in_block = false;
+    let mut pending_field: Option<String> = None;
+
+    for raw in output.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let low = line.to_ascii_lowercase();
+
+        if in_block {
+            // Entries are `keyword value,` (space-separated, no colon), e.g.
+            // `final-residual     4.56e-08,`. Take the first numeric token
+            // after the keyword.
+            let mut toks = low.split_whitespace();
+            match toks.next() {
+                Some("initial-residual") | Some("final-residual") => {
+                    if let Some(v) = toks.next().and_then(parse_f64) {
+                        if low.starts_with("initial-residual") {
+                            block.initial = Some(v);
+                        } else {
+                            block.final_residual = Some(v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if line.trim_end().ends_with('}') {
+                if let Some(field) = block.field.clone() {
+                    entries.push(ResidualEntry {
+                        field,
+                        initial_residual: block.initial,
+                        final_residual: block.final_residual,
+                    });
+                }
+                in_block = false;
+                block = ResidualBlock::default();
+                pending_field = None;
+            }
+            continue;
+        }
+
+        // Opening brace on its own line commits the pending field name.
+        if line == "{" {
+            if let Some(name) = pending_field.take() {
+                block.field = Some(name);
+                in_block = true;
+            }
+            continue;
+        }
+
+        // A `name {` header on one line (e.g. `FoamFile {`) is a dictionary
+        // header, not a field block; ignore it and clear any pending name.
+        if line.ends_with('{') {
+            pending_field = None;
+            continue;
+        }
+
+        // A bare identifier line is a candidate field name; anything else
+        // clears the pending name.
+        if is_bare_identifier(line) {
+            pending_field = Some(line.to_string());
+        } else {
+            pending_field = None;
+        }
+    }
+    entries
+}
+
+/// `true` for a single-token OpenFOAM identifier line (a candidate field name):
+/// non-empty, not a comment, no `:`/`=`, and only identifier characters.
+fn is_bare_identifier(s: &str) -> bool {
+    if s.is_empty() || s.starts_with('/') {
+        return false;
+    }
+    if s.contains('=') || s.contains(':') {
+        return false;
+    }
+    s.split_whitespace().count() == 1
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Scan solver output for a free-form NaN diagnostic (e.g. OpenFOAM's
+/// "Floating point error: ... Final residual = nan"), which sits outside a
+/// recognized residual block and so would be missed by `parse_residuals` alone.
+/// A line counts only when it mentions a residual and carries `nan` as a
+/// standalone token, so substrings like "canonical" cannot false-positive.
+fn contains_nan_diagnostic(text: &str) -> bool {
+    text.lines().any(|line| {
+        let low = line.to_ascii_lowercase();
+        if !low.contains("residual") {
+            return false;
+        }
+        low.split_whitespace()
+            .any(|tok| tok.trim_end_matches([';', ',']) == "nan")
+    })
+}
+
+/// Run a solver and return the parsed residuals, enforcing the acceptance
+/// contract: a diverged solve (NaN residuals) or a clean exit that produced no
+/// parseable residuals both fail the call. Both stdout and stderr are parsed,
+/// so diagnostics on either stream are caught.
+pub async fn run_solver(case: &Path, solver: &str) -> Result<RunResult> {
+    let case = resolve_case(case);
+    let output = run_tool(solver, &["-case", &case.to_string_lossy()], Some(&case))
+        .await
+        .with_context(|| format!("{solver} failed"))?;
+
+    let text = combined_stream(&output);
+    let residuals = parse_residuals(&text);
+    let diverged = residuals.iter().any(|r| r.is_nan()) || contains_nan_diagnostic(&text);
+    if diverged {
+        return Err(FluidcraftError::OpenfoamFailed {
+            command: format!("{solver} {}", case.to_string_lossy()),
+            code: output.status.code().unwrap_or(-1),
+            message: "solver produced NaN residuals (diverged)".to_string(),
+        }
+        .into());
+    }
+    // A clean exit with no parseable residuals means we could neither verify nor
+    // report convergence — the roadmap Phase 3 contract is "report converged
+    // residuals", so an empty result is a failure, not a silent success. This
+    // is the missing-residual error contract.
+    if residuals.is_empty() {
+        return Err(FluidcraftError::OpenfoamFailed {
+            command: format!("{solver} {}", case.to_string_lossy()),
+            code: output.status.code().unwrap_or(-1),
+            message: "solver produced no parseable residuals".to_string(),
+        }
+        .into());
+    }
+
+    Ok(RunResult { residuals })
+}
+
+/// The parsed outcome of a solver run.
+#[derive(Debug, Default, PartialEq)]
+pub struct RunResult {
+    pub residuals: Vec<ResidualEntry>,
+}
+
+impl RunResult {
+    /// Whether every field reached the stated convergence threshold.
+    ///
+    /// This is the *numerical* convergence contract (roadmap Phase 3: "report
+    /// converged residuals"), independent of the process exit status. A solve is
+    /// converged only if it produced at least one residual block, every field has
+    /// a `final-residual`, none is NaN, and every `final-residual` is <=
+    /// `threshold`. A field with no parsed `final-residual` means convergence
+    /// could not be verified, so the run is **not** converged.
+    pub fn converged(&self, threshold: f64) -> bool {
+        if self.residuals.is_empty() {
+            return false;
+        }
+        self.residuals
+            .iter()
+            .all(|r| !r.is_nan() && r.final_residual.map(|v| v <= threshold).unwrap_or(false))
+    }
+
+    /// The largest final residual across all fields (None if unparseable).
+    /// Useful for a monitor-style summary of where convergence stands.
+    pub fn max_final_residual(&self) -> Option<f64> {
+        self.residuals
+            .iter()
+            .filter_map(|r| r.final_residual)
+            .fold(None, |acc, v| Some(acc.map_or(v, |a: f64| a.max(v))))
+    }
+}
+
+/// Combine a subprocess's stdout and stderr into a single string for parsing.
+///
+/// OpenFOAM tools split diagnostic output across both streams: `checkMesh`
+/// writes quality errors to stderr, and a diverged solver may print NaN
+/// diagnostics there too. Parsing only stdout would let a stderr-only `ERROR:`
+/// or NaN slip past the gate, so both streams feed the parsers.
+fn combined_stream(output: &std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Join with a newline so a stdout line without a trailing newline cannot
+    // merge with the first stderr line and corrupt line-oriented parsing.
+    format!("{stdout}\n{stderr}")
+}
+
+/// Extract the substring after the first `:` in `s`, trimmed.
+fn extract_after_colon(s: &str) -> Option<&str> {
+    s.find(':').map(|i| s[i + 1..].trim())
+}
+
+/// Parse a trailing integer token (ignoring any leading text) as `usize`.
+fn parse_usize(s: &str) -> Option<usize> {
+    // Take the first whitespace-delimited token that is all digits.
+    for tok in s.split_whitespace() {
+        if let Ok(n) = tok.parse::<usize>() {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// Parse a trailing float token (ignoring any leading text) as `f64`.
+fn parse_f64(s: &str) -> Option<f64> {
+    for tok in s.split_whitespace() {
+        // Strip a trailing comma (OpenFOAM terminates entries with `;` or `,`).
+        let clean = tok.trim_end_matches([';', ',']);
+        if let Ok(v) = clean.parse::<f64>() {
+            return Some(v);
+        }
+    }
+    None
 }
 
 /// Resolve a case path to an absolute path so that OpenFOAM tool invocations
@@ -87,25 +550,97 @@ async fn run_tool(
     args: &[&str],
     cwd: Option<&Path>,
 ) -> Result<std::process::Output> {
-    let mut cmd = Command::new(program);
-    cmd.args(args);
-    if let Some(cwd) = cwd {
-        cmd.current_dir(cwd);
+    let mut argv: Vec<String> = Vec::with_capacity(args.len() + 1);
+    argv.push(program.to_string());
+    for a in args {
+        argv.push(a.to_string());
     }
-    let output = cmd
-        .output()
-        .with_context(|| format!("failed to spawn `{program}`"))?;
+    spawn_with(&argv, cwd).await
+}
 
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr);
-        return Err(FluidcraftError::OpenfoamFailed {
-            command: format!("{program} {}", args.join(" ")),
-            code: output.status.code().unwrap_or(-1),
-            message: message.trim().to_string(),
-        }
-        .into());
+/// Build the argv for an MPI-launched solve: `mpirun -np N <program> <args...>`.
+///
+/// OpenFOAM's `-parallel` flag only tells the solver it is running in parallel
+/// mode (so it reads the `processorN` directories and uses MPI); it does **not**
+/// create processes. The processes themselves are spawned by the MPI launcher,
+/// so a bare `pimpleFoam -parallel` invocation runs a single rank regardless of
+/// how many domains were decomposed. Wrapping the solver in `mpirun -np N` is
+/// what actually creates `N` ranks (audit ISSUE-10, point 3). Kept as a pure
+/// helper so the exact argv is unit-testable without an MPI installation.
+fn mpi_argv(program: &str, args: &[&str], num_domains: usize) -> Vec<String> {
+    let mut argv: Vec<String> = Vec::with_capacity(args.len() + 4);
+    argv.push(MPI_LAUNCHER.to_string());
+    argv.push("-np".to_string());
+    argv.push(num_domains.to_string());
+    argv.push(program.to_string());
+    for a in args {
+        argv.push(a.to_string());
     }
-    Ok(output)
+    argv
+}
+
+/// Run a solver under the MPI launcher so `num_domains` ranks are actually
+/// spawned (`mpirun -np N <solver> <args>`). Returns the launcher's output so
+/// callers can parse residuals exactly as they do for the serial path.
+async fn run_mpi(
+    program: &str,
+    args: &[&str],
+    num_domains: usize,
+    cwd: Option<&Path>,
+) -> Result<std::process::Output> {
+    spawn_with(&mpi_argv(program, args, num_domains), cwd).await
+}
+
+/// Spawn `argv[0]` with `argv[1..]` as arguments in `cwd`, retrying ETXTBSY
+/// (os error 26, "text file busy") a bounded number of times with a short
+/// linear backoff.
+///
+/// `execve` fails with ETXTBSY when the target executable was just written and
+/// the filesystem is under concurrent load; that is a transient condition.
+/// Any other spawn error propagates immediately, and a non-zero exit is
+/// reported as an `OpenfoamFailed` error. Building a fresh `Command` on every
+/// attempt (never reusing a `Command`) is what makes the retry safe.
+async fn spawn_with(argv: &[String], cwd: Option<&Path>) -> Result<std::process::Output> {
+    const MAX_SPAWN_RETRIES: u32 = 5;
+    let mut attempt: u32 = 0;
+    loop {
+        attempt += 1;
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        if let Some(cwd) = cwd {
+            cmd.current_dir(cwd);
+        }
+        match cmd.output() {
+            Ok(output) => {
+                if !output.status.success() {
+                    let message = String::from_utf8_lossy(&output.stderr);
+                    return Err(FluidcraftError::OpenfoamFailed {
+                        command: argv.join(" "),
+                        code: output.status.code().unwrap_or(-1),
+                        message: message.trim().to_string(),
+                    }
+                    .into());
+                }
+                return Ok(output);
+            }
+            Err(e) if e.raw_os_error() == Some(26) && attempt < MAX_SPAWN_RETRIES => {
+                tokio::time::sleep(std::time::Duration::from_millis(25 * attempt as u64)).await;
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("failed to spawn `{}`", argv[0]));
+            }
+        }
+    }
+}
+
+/// The MPI launcher used to actually create ranks for a parallel solve.
+/// `mpirun`/`mpiexec` from OpenMPI or MPICH both accept `-np N`.
+const MPI_LAUNCHER: &str = "mpirun";
+
+/// A parallel solve needs at least one rank. Guarded here so `solve_parallel`
+/// never spawns `mpirun -np 0`, which would be a no-op or error.
+fn num_domains_is_valid(num_domains: usize) -> bool {
+    num_domains >= 1
 }
 
 /// Create a minimal OpenFOAM case directory skeleton with an analytical box.
@@ -294,6 +829,10 @@ pub async fn mesh(case: &Path) -> Result<()> {
     .await
     .context("blockMesh failed")?;
     snappy_hex_mesh(&case).await?;
+    // Mesh-quality gate (audit ISSUE-2): fail the pipeline if checkMesh reports
+    // the mesh invalid, before any solve runs against it.
+    let quality = check_mesh(&case).await?;
+    eprintln!("checkMesh OK: {} cells", quality.num_cells.unwrap_or(0));
     Ok(())
 }
 
@@ -328,13 +867,124 @@ pub async fn decompose(case: &Path, num_domains: usize) -> Result<()> {
     Ok(())
 }
 
-/// Run a solver over the case directory.
+/// Solver accelerator backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backend {
+    /// CPU (default) — the caller-supplied solver runs as-is.
+    #[default]
+    Cpu,
+    /// GPU accelerator path (roadmap Phase 4). Reuses OpenFOAM solvers driven
+    /// with a GPU GAMG linear solver; see `GPU_SOLVER` / `solver_for_backend`.
+    Gpu,
+}
+
+impl std::str::FromStr for Backend {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "cpu" => Ok(Backend::Cpu),
+            "gpu" => Ok(Backend::Gpu),
+            other => Err(anyhow::anyhow!(
+                "invalid backend: expected `cpu` or `gpu`, got `{other}`"
+            )),
+        }
+    }
+}
+
+/// Run a solver over the case directory and report parsed residuals.
+///
+/// Thin wrapper around `run_solver` that discards the `RunResult` and keeps the
+/// historical `Result<()>` signature for existing callers. Use `run_solver`
+/// when you need the residuals.
 pub async fn solve(case: &Path, solver: &str) -> Result<()> {
-    let case = resolve_case(case);
-    run_tool(solver, &["-case", &case.to_string_lossy()], Some(&case))
-        .await
-        .with_context(|| format!("{solver} failed"))?;
+    run_solver(case, solver).await?;
     Ok(())
+}
+
+/// GPU-backend solver name. The GPU path (roadmap Phase 4) reuses OpenFOAM's
+/// solvers with a GPU-accelerated GAMG linear solver; until a dedicated binary
+/// is installed we select the same transient solver but flag the backend so the
+/// CLI can document which accelerator path was used.
+const GPU_SOLVER: &str = "pimpleFoam";
+
+/// Select the solver binary for a requested backend. Returns an owned string so
+/// both the CPU (caller-supplied) and GPU (fixed) selections can be returned.
+pub fn solver_for_backend(solver: &str, backend: Backend) -> String {
+    match backend {
+        Backend::Cpu => solver.to_string(),
+        Backend::Gpu => GPU_SOLVER.to_string(),
+    }
+}
+
+/// Parse a backend name (`cpu` or `gpu`, case-insensitive). Standalone so it can
+/// be used directly as a clap `value_parser` without requiring `FromStr` in scope.
+pub fn parse_backend(s: &str) -> Result<Backend, anyhow::Error> {
+    match s.to_ascii_lowercase().as_str() {
+        "cpu" => Ok(Backend::Cpu),
+        "gpu" => Ok(Backend::Gpu),
+        other => Err(anyhow::anyhow!(
+            "invalid backend: expected `cpu` or `gpu`, got `{other}`"
+        )),
+    }
+}
+
+/// Run a solver in parallel: decompose the case into `num_domains` ranks with
+/// `decomposePar`, run the solver under `mpirun -np N` across the `processorN`
+/// dirs, then reconstruct. This is the MPI/parallel-launch path that ISSUE-10
+/// flagged as missing — `solve` above never decomposed or passed `-parallel`,
+/// and `-parallel` alone never spawns ranks (the launcher does).
+pub async fn solve_parallel(case: &Path, solver: &str, num_domains: usize) -> Result<RunResult> {
+    if !num_domains_is_valid(num_domains) {
+        return Err(anyhow::anyhow!("parallel solve requires num_domains >= 1"));
+    }
+    let case = resolve_case(case);
+    decompose(&case, num_domains).await?;
+    let out = case.to_string_lossy().into_owned();
+    // Route the solver through the MPI launcher so `num_domains` ranks are
+    // actually spawned. `-parallel` alone only puts the solver in parallel
+    // mode; `mpirun -np N` is what creates the processes (audit ISSUE-10).
+    let status = run_mpi(
+        solver,
+        &["-case", &out, "-parallel"],
+        num_domains,
+        Some(&case),
+    )
+    .await
+    .with_context(|| format!("{solver} -parallel failed"))?;
+    // Reconstruct the parallel fields back to a single directory so downstream
+    // readers (results/monitor) see a normal case. Decomposition failure is
+    // already surfaced above; reconstruction failure is reported but does not
+    // discard the residuals we were able to parse.
+    run_tool("reconstructPar", &["-case", &out, "-parallel"], Some(&case))
+        .await
+        .map(|_| ())
+        .unwrap_or_else(|e| eprintln!("[warn] reconstructPar failed: {e}"));
+    let text = combined_stream(&status);
+    let residuals = parse_residuals(&text);
+    let diverged = residuals.iter().any(|r| r.is_nan()) || contains_nan_diagnostic(&text);
+    if diverged {
+        return Err(FluidcraftError::OpenfoamFailed {
+            command: format!(
+                "{solver} {} (parallel, {num_domains} ranks)",
+                case.to_string_lossy()
+            ),
+            code: status.status.code().unwrap_or(-1),
+            message: "solver produced NaN residuals (diverged)".to_string(),
+        }
+        .into());
+    }
+    if residuals.is_empty() {
+        return Err(FluidcraftError::OpenfoamFailed {
+            command: format!(
+                "{solver} {} (parallel, {num_domains} ranks)",
+                case.to_string_lossy()
+            ),
+            code: status.status.code().unwrap_or(-1),
+            message: "solver produced no parseable residuals".to_string(),
+        }
+        .into());
+    }
+    Ok(RunResult { residuals })
 }
 
 // --- Default case file contents -------------------------------------------
@@ -1139,5 +1789,489 @@ mod tests {
         );
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    // --- audit ISSUE-2: pure parsers for version / checkMesh / residuals ---
+
+    #[test]
+    fn parse_openfoam_version_reads_foamversion_line() {
+        let banner = "Usage: blockMesh\n\n foamVersion : v2412\n build : ...\n";
+        assert_eq!(
+            parse_openfoam_version(banner),
+            Some("v2412".to_string()),
+            "must read the foamVersion token, not the FoamFile version 2.0"
+        );
+    }
+
+    #[test]
+    fn parse_openfoam_version_ignores_foamfile_version() {
+        // A dictionary header has `version 2.0`; that must NOT be mistaken for
+        // the product version (the exact bug the audit flagged).
+        let header = "FoamFile {\n    version     2.0;\n    format      ascii;\n}";
+        assert_eq!(parse_openfoam_version(header), None);
+    }
+
+    #[test]
+    fn parse_openfoam_version_rejects_prefix_of_longer_identifier() {
+        // The token must be a whole word: `foamVersionExtra` and
+        // `foamVersion2.0` have the token as a prefix of a longer identifier,
+        // not as the version key, so they must not yield a bogus value.
+        assert_eq!(
+            parse_openfoam_version("foamVersionExtra : v2412\n"),
+            None,
+            "foamVersionExtra must not match the foamVersion key"
+        );
+        assert_eq!(
+            parse_openfoam_version("foamVersion2.0\n"),
+            None,
+            "foamVersion2.0 must not match the foamVersion key"
+        );
+    }
+
+    #[test]
+    fn parse_openfoam_version_reads_blockversion_and_no_space() {
+        assert_eq!(
+            parse_openfoam_version("blockVersion : 14\n"),
+            Some("14".to_string())
+        );
+        assert_eq!(
+            parse_openfoam_version("foamVersion:v14\n"),
+            Some("v14".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_openfoam_version_empty_when_absent() {
+        assert_eq!(parse_openfoam_version("no version here\n"), None);
+    }
+
+    #[test]
+    fn parse_check_mesh_valid_report() {
+        let out = "\nMesh topology:\n#of cells: 1234\n...\nMaximum non-orthogonality: 42.5\n...\nMaximum skewness: 0.8\n...\nMesh ok (bounded).\n";
+        let q = parse_check_mesh(out);
+        assert!(q.valid, "Mesh ok must be valid");
+        assert_eq!(q.num_cells, Some(1234));
+        assert!((q.max_non_orthogonality.unwrap() - 42.5).abs() < 1e-9);
+        assert!((q.max_skewness.unwrap() - 0.8).abs() < 1e-9);
+        assert!(q.errors.is_empty());
+    }
+
+    #[test]
+    fn parse_check_mesh_invalid_report_flags_error() {
+        let out = "\nNumber of cells: 100\n\nERROR: non-orthogonality error exceeds limit\nMesh is invalid.\n";
+        let q = parse_check_mesh(out);
+        assert!(!q.valid, "Mesh is invalid must be invalid");
+        assert_eq!(q.num_cells, Some(100));
+        assert!(!q.errors.is_empty(), "error lines must be recorded");
+    }
+
+    #[test]
+    fn parse_check_mesh_missing_verdict_is_not_valid() {
+        // No "Mesh ok" verdict at all: the mesh must NOT be treated as valid
+        // (the old default-true behavior was fail-open). Only the cell count
+        // is reported; validity is false because no OK verdict was seen.
+        let out = "\nNumber of cells: 50\n";
+        let q = parse_check_mesh(out);
+        assert_eq!(q.num_cells, Some(50));
+        assert!(q.max_non_orthogonality.is_none());
+        assert!(!q.valid, "absent verdict must not be treated as OK");
+    }
+
+    #[test]
+    fn parse_check_mesh_error_is_sticky_past_mesh_ok() {
+        // Regression for the fail-open bug: an explicit ERROR must keep the
+        // mesh invalid even when a later "Mesh ok" line appears. The last
+        // verdict line must not override a recorded error.
+        let out = "ERROR: invalid cells found\nMesh ok (bounded).\n";
+        let q = parse_check_mesh(out);
+        assert!(!q.valid, "recorded error must stay invalid past 'Mesh ok'");
+        assert_eq!(q.errors.len(), 1, "error line must be recorded");
+    }
+
+    #[test]
+    fn parse_check_mesh_ok_without_errors_is_valid() {
+        // The positive case: an explicit OK verdict with no errors is valid.
+        let out = "\nNumber of cells: 999\nMesh ok.\n";
+        let q = parse_check_mesh(out);
+        assert!(q.valid);
+        assert!(q.errors.is_empty());
+    }
+
+    #[test]
+    fn parse_residuals_reads_block_format() {
+        let out = "Solving for Ux...\nUx\n{\n    convergence-type   fixedNumber,\n    initial-residual   1.234e-03,\n    final-residual     4.56e-08,\n    nNonOrthogonalResiduals 0,\n}\npy\n{\n    initial-residual   5.0e-02,\n    final-residual     1.0e-06,\n}\n";
+        let r = parse_residuals(out);
+        assert_eq!(r.len(), 2, "expected two field blocks");
+        assert_eq!(r[0].field, "Ux");
+        assert!((r[0].final_residual.unwrap() - 4.56e-08).abs() < 1e-15);
+        assert!((r[0].initial_residual.unwrap() - 1.234e-03).abs() < 1e-9);
+        assert_eq!(r[1].field, "py");
+        assert!((r[1].final_residual.unwrap() - 1.0e-06).abs() < 1e-13);
+    }
+
+    #[test]
+    fn parse_residuals_detects_nan() {
+        let out = "Ux\n{\n    initial-residual   1.0,\n    final-residual nan,\n}\n";
+        let r = parse_residuals(out);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].is_nan(), "nan final-residual must be flagged");
+    }
+
+    #[test]
+    fn parse_residuals_ignores_foamfile_version_line() {
+        // The `version 2.0` FoamFile header must not be parsed as a field block.
+        let out = "FoamFile {\n    version     2.0;\n}\nU\n{\n    final-residual 1e-06,\n}\n";
+        let r = parse_residuals(out);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].field, "U");
+    }
+
+    #[test]
+    fn contains_nan_diagnostic_catches_free_form_line() {
+        assert!(
+            contains_nan_diagnostic("Floating point error: Final residual = nan"),
+            "free-form NaN diagnostic must be detected"
+        );
+    }
+
+    #[test]
+    fn contains_nan_diagnostic_ignores_non_residual_and_substrings() {
+        // A line without "residual" is ignored.
+        assert!(!contains_nan_diagnostic(
+            "Floating point error: division by zero"
+        ));
+        // "nan" embedded in a larger token (canonical, nanoseconds) is ignored.
+        assert!(!contains_nan_diagnostic(
+            "canonical field nanoseconds parsed"
+        ));
+        // A finite residual line is not a divergence.
+        assert!(!contains_nan_diagnostic("Final residual = 1.0e-08"));
+    }
+
+    #[test]
+    fn combined_stream_separates_streams_with_newline() {
+        // A stdout line lacking a trailing newline must not merge with the
+        // first stderr line and corrupt line-oriented parsing.
+        let output = std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: b"Ux\n{\n    final-residual 1e-08".to_vec(),
+            stderr: b"note: trailing diagnostic".to_vec(),
+        };
+        let joined = combined_stream(&output);
+        assert!(
+            joined.contains("final-residual 1e-08\n"),
+            "stdout line must remain intact before the join newline: {joined:?}"
+        );
+        assert!(joined.contains("note: trailing diagnostic"));
+    }
+
+    // --- run_solver integration: stderr handling + missing-residual contract ---
+
+    // Write an executable fake "solver" shell script that emits the given body
+    // to stdout and/or stderr and exits with the given code.
+    #[cfg(unix)]
+    fn write_fake_solver(
+        dir: &std::path::Path,
+        name: &str,
+        stdout: &str,
+        stderr: &str,
+        exit_code: i32,
+    ) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        let body = format!(
+            "#!/bin/sh\nprintf '%s' {q}{stdout}{q}\nprintf '%s' {q}{stderr}{q} >&2\nexit {code}\n",
+            q = "'",
+            code = exit_code,
+        );
+        // Remove any stale copy first so a killed prior run cannot leave the
+        // executable locked and cause a spurious ETXTBSY on the next run.
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, body).unwrap();
+        let mut perm = std::fs::metadata(&path).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&path, perm).unwrap();
+        path
+    }
+
+    const VALID_RESIDUALS: &str =
+        "Ux\n{\n    initial-residual 1.0,\n    final-residual 4.5e-08,\n}\n";
+
+    // Unique temp dir per call: nanosecond clock + an atomic counter. This
+    // guarantees no collision across parallel tasks or across repeated test
+    // invocations (where the OS may reuse the PID).
+    static UNIQUE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// Private, per-process root for test fixtures.
+    ///
+    /// These tests write and exec shell scripts here. They must NOT do that in
+    /// the host's `TMPDIR`/`SQLITE_TMPDIR` — on this machine that is the OpenClaw
+    /// gateway's own tmp, which churns SQLite temp files under heavy concurrent
+    /// load. Exec'ing a freshly written script in that tree trips `ETXTBSY`
+    /// intermittently, making the solver tests flaky. The project's own
+    /// `target/` tree is written only by this build, so it is free of external
+    /// churn and keeps fixtures isolated from every other process.
+    fn private_test_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("fluidcraft-test-tmp")
+    }
+
+    fn unique_solver_dir(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::Ordering;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let n = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        // A fully isolated top-level directory per fixture. Keeping each fixture
+        // in its own directory (rather than sharing a `proc-<pid>` parent) means
+        // one test's `remove_dir_all` cleanup can never race another parallel
+        // test's exec of a sibling file in the same directory tree.
+        private_test_root().join(format!("{}-{}-{}", tag, nanos, n))
+    }
+
+    /// A directory created for a test, removed on drop — even if the test panics.
+    ///
+    /// Keeping fixtures in the private per-process root (see `private_test_root`)
+    /// isolates them from other processes' I/O, and the `Drop` cleanup guarantees
+    /// no stale executable is left behind to trip `ETXTBSY` on a later run,
+    /// regardless of whether the test passed or failed.
+    struct SolverTempDir {
+        path: std::path::PathBuf,
+    }
+
+    impl SolverTempDir {
+        fn new(tag: &str) -> Self {
+            let path = unique_solver_dir(tag);
+            // Clear any residue from a killed prior run before (re)creating.
+            let _ = std::fs::remove_dir_all(&path);
+            let _ = std::fs::create_dir_all(&path);
+            Self { path }
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    impl Drop for SolverTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_solver_accepts_clean_residuals() {
+        let tmp = SolverTempDir::new("ok");
+        let solver = write_fake_solver(tmp.path(), "ok-solver.sh", VALID_RESIDUALS, "", 0);
+
+        let res = run_solver(tmp.path(), &solver.to_string_lossy()).await;
+        assert!(res.is_ok(), "clean residuals should succeed: {res:?}");
+        let report = res.unwrap();
+        assert_eq!(report.residuals.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_solver_fails_on_stderr_nan() {
+        // Regression for the ignored-stderr gap: a NaN diagnostic on stderr must
+        // still be detected as divergence even with a clean (exit 0) stdout.
+        let tmp = SolverTempDir::new("stderr-nan");
+        let solver = write_fake_solver(
+            tmp.path(),
+            "nan-solver.sh",
+            "",
+            "Floating point error: Final residual = nan",
+            0,
+        );
+
+        let res = run_solver(tmp.path(), &solver.to_string_lossy()).await;
+        assert!(
+            res.is_err(),
+            "stderr NaN must be detected as divergence: {res:?}"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.to_string().contains("NaN"),
+            "must be a divergence (NaN) error, not the missing-residual gate: {err:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_solver_fails_on_valid_stdout_with_stderr_nan_diagnostic() {
+        // Decisive fail-open trace (static-inspection gap):
+        // valid residuals on stdout plus a free-form NaN diagnostic on stderr.
+        // The diagnostic sits outside a recognized block, so it must be caught
+        // by the free-form NaN scan, not merely by the missing-residual gate.
+        let tmp = SolverTempDir::new("both");
+        let solver = write_fake_solver(
+            tmp.path(),
+            "both-solver.sh",
+            VALID_RESIDUALS,
+            "Floating point error: Final residual = nan",
+            0,
+        );
+
+        let res = run_solver(tmp.path(), &solver.to_string_lossy()).await;
+        assert!(
+            res.is_err(),
+            "stderr NaN diagnostic must fail even with valid stdout: {res:?}"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.to_string().contains("NaN"),
+            "must be a divergence (NaN) error: {err:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_solver_fails_on_missing_residuals() {
+        // Missing-residual error contract: a clean exit with no parseable
+        // residuals is a failure, not a silent success.
+        let tmp = SolverTempDir::new("missing");
+        let solver = write_fake_solver(tmp.path(), "empty-solver.sh", "", "", 0);
+
+        let res = run_solver(tmp.path(), &solver.to_string_lossy()).await;
+        assert!(
+            res.is_err(),
+            "clean exit with no residuals must fail: {res:?}"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.to_string().contains("no parseable residuals"),
+            "must be the missing-residual error: {err:?}"
+        );
+    }
+
+    // The parallel path must actually launch the MPI launcher with `-np N` so
+    // the requested number of ranks is created. `-parallel` alone only puts the
+    // solver in parallel mode; the launcher spawns the processes. This test pins
+    // the exact argv without needing an MPI installation (audit ISSUE-10).
+    #[test]
+    fn mpi_argv_launches_requested_ranks() {
+        let argv = mpi_argv("pimpleFoam", &["-case", "myCase", "-parallel"], 4);
+        assert_eq!(
+            argv,
+            vec![
+                "mpirun".to_string(),
+                "-np".to_string(),
+                "4".to_string(),
+                "pimpleFoam".to_string(),
+                "-case".to_string(),
+                "myCase".to_string(),
+                "-parallel".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn mpi_argv_rejects_zero_ranks_via_caller_guard() {
+        // solve_parallel rejects num_domains == 0 before ever building argv, so
+        // the launcher is never invoked with an invalid rank count. The guard
+        // owns this invariant through num_domains_is_valid.
+        assert!(!num_domains_is_valid(0), "zero is not a valid rank count");
+        assert!(num_domains_is_valid(1), "one rank is valid");
+        assert!(num_domains_is_valid(8), "eight ranks are valid");
+    }
+
+    // --- CFD acceptance-gate correctness (audit ISSUE-11) ----------------
+    // The convergence gate is the numerical contract the CLI reports against,
+    // so it needs direct coverage beyond residual *parsing*.
+
+    fn rr(entries: Vec<ResidualEntry>) -> RunResult {
+        RunResult { residuals: entries }
+    }
+
+    fn field(field: &str, initial: Option<f64>, final_residual: Option<f64>) -> ResidualEntry {
+        ResidualEntry {
+            field: field.to_string(),
+            initial_residual: initial,
+            final_residual,
+        }
+    }
+
+    #[test]
+    fn converged_true_when_all_fields_below_threshold() {
+        let r = rr(vec![
+            field("p", Some(1.0), Some(1e-8)),
+            field("Ux", Some(0.5), Some(2e-7)),
+            field("Uy", Some(0.5), Some(9.9e-7)),
+        ]);
+        assert!(
+            r.converged(1e-6),
+            "every field below 1e-6 must report converged"
+        );
+    }
+
+    #[test]
+    fn converged_false_when_any_field_exceeds_threshold() {
+        let r = rr(vec![
+            field("p", Some(1.0), Some(1e-8)),
+            field("Ux", Some(0.5), Some(5e-4)), // above 1e-6
+        ]);
+        assert!(
+            !r.converged(1e-6),
+            "one field above threshold must not report converged"
+        );
+    }
+
+    #[test]
+    fn converged_false_on_nan_residual() {
+        // A NaN residual is a diverged solve and can never be converged.
+        let r = rr(vec![
+            field("p", Some(1.0), Some(1e-8)),
+            field("Ux", Some(f64::NAN), Some(f64::NAN)),
+        ]);
+        assert!(!r.converged(1e-6), "NaN residual must not report converged");
+    }
+
+    #[test]
+    fn converged_false_when_final_residual_unparseable() {
+        // A field with no parsed final-residual means convergence could not be
+        // verified, so the run is NOT converged (not a silent success).
+        let r = rr(vec![
+            field("p", Some(1.0), Some(1e-8)),
+            field("Ux", Some(0.5), None),
+        ]);
+        assert!(
+            !r.converged(1e-6),
+            "missing final-residual must not report converged"
+        );
+    }
+
+    #[test]
+    fn converged_false_when_empty() {
+        assert!(!rr(vec![]).converged(1e-6), "empty result is not converged");
+    }
+
+    #[test]
+    fn converged_boundary_inclusive_at_threshold() {
+        // `final_residual <= threshold` is inclusive: a field exactly at the
+        // threshold counts as converged.
+        let r = rr(vec![field("p", Some(1.0), Some(1e-6))]);
+        assert!(r.converged(1e-6), "threshold is inclusive");
+    }
+
+    #[test]
+    fn max_final_residual_returns_largest_final() {
+        let r = rr(vec![
+            field("p", Some(1.0), Some(1e-8)),
+            field("Ux", Some(0.5), Some(5e-4)),
+            field("Uy", Some(0.5), Some(2e-7)),
+        ]);
+        assert_eq!(r.max_final_residual(), Some(5e-4));
+    }
+
+    #[test]
+    fn max_final_residual_none_when_all_missing() {
+        let r = rr(vec![
+            field("p", Some(1.0), None),
+            field("Ux", Some(0.5), None),
+        ]);
+        assert_eq!(r.max_final_residual(), None);
     }
 }

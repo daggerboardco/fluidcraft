@@ -272,6 +272,24 @@ pub fn locate_solidcraft(explicit: Option<&Path>) -> Result<PathBuf> {
     .into())
 }
 
+/// Compute the temporary STL path solidcraft writes to, given the final
+/// `output` path.
+///
+/// The temp path must live in the same directory as `output` and must never
+/// equal `output`: if it did, `step_to_stl` would normalize into `output` and
+/// then delete `tmp` (== `output`), erasing the file the caller reads back.
+fn temp_stl_path(output: &Path) -> PathBuf {
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let stem = output
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "geometry".to_string());
+    parent.join(format!("{stem}.solidcraft-tmp.stl"))
+}
+
 /// Convert a STEP file to a normalized ASCII STL via the solidcraft CLI.
 ///
 /// `scale` normalizes units (1.0 = leave as-is; 0.001 = mm->m). `output` is the
@@ -292,8 +310,8 @@ pub fn step_to_stl(input: &Path, output: &Path, solidcraft_bin: &Path, scale: f3
     std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
 
     // solidcraft writes its own STL next to the requested output; read that back
-    // and normalize into `output`.
-    let tmp = output.with_extension("stl.tmp").with_extension("stl");
+    // and normalize into `output`. The temp path must differ from `output`.
+    let tmp = temp_stl_path(output);
     let status = Command::new(solidcraft_bin)
         .arg("run")
         .arg(input)
@@ -332,6 +350,85 @@ mod tests {
                 v2: [0.0, 1.0, 0.0],
             }],
         }
+    }
+
+    #[test]
+    fn temp_stl_path_never_equals_output() {
+        // Regression: the previous `with_extension("stl.tmp").with_extension("stl")`
+        // collapsed back to `output`, so the normalized file was written and then
+        // deleted. The temp path must always differ from `output` and share its
+        // directory.
+        for out in [
+            "mesh.stl",
+            "mesh",
+            "a/b/c.stl",
+            "c.stl",
+            "part.v2.stl",
+            "noext",
+        ] {
+            let o = Path::new(out);
+            let t = temp_stl_path(o);
+            assert_ne!(t, o, "temp path must differ from output: {out}");
+            let expected_parent = o
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            assert_eq!(t.parent(), Some(expected_parent), "dir mismatch for {out}");
+        }
+    }
+
+    // A fake `solidcraft-cli`: writes a valid ASCII STL to the path given after
+    // `--out`. Enough to exercise the real `step_to_stl` spawn -> read tmp ->
+    // normalize -> delete tmp -> output survives flow without the real tool.
+    // Args passed: run <input> --out <tmp>; we read <tmp> from $4.
+    const FAKE_SOLIDCRAFT: &str = "#!/bin/sh
+# args: run <input> --out <tmp>
+out=\"$4\"
+cat > \"$out\" <<'STL'
+solid fluidcraft
+facet normal 0 0 1
+outer loop
+vertex 0 0 0
+vertex 1 0 0
+vertex 0 1 0
+endloop
+endfacet
+endsolid fluidcraft
+STL
+";
+
+    #[cfg(unix)]
+    #[test]
+    fn step_to_stl_output_survives_cleanup() {
+        // Regression for the self-deletion defect: after the fix the normalized
+        // `output` must remain on disk and the temp STL must be removed.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fc-step-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("part.step");
+        std::fs::write(&input, b"FAKE STEP").unwrap();
+        let output = dir.join("mesh.stl");
+
+        let fake = dir.join("fake-solidcraft.sh");
+        std::fs::write(&fake, FAKE_SOLIDCRAFT).unwrap();
+        let mut perm = std::fs::metadata(&fake).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&fake, perm).unwrap();
+
+        let res = step_to_stl(&input, &output, &fake, 1.0);
+        assert!(res.is_ok(), "step_to_stl should succeed: {res:?}");
+
+        // The output must survive (this was the bug), be a valid STL, and the
+        // temp path must be gone.
+        assert!(output.exists(), "output must survive cleanup (regression)");
+        let mesh = read_stl(&output).expect("output must be a valid STL");
+        assert_eq!(mesh.triangles.len(), 1);
+        assert_eq!(mesh.triangles[0].v1, [1.0, 0.0, 0.0]);
+
+        let tmp = temp_stl_path(&output);
+        assert!(!tmp.exists(), "tmp must be removed after normalization");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

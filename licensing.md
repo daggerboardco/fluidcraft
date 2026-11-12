@@ -11,6 +11,15 @@ states the binding rules for everything the project references or uses.
 3. **Fair use** — only small, transformative excerpts with a documented legal
    basis; never whole files or functional substitutes.
 
+> **Runtime-dependency rule (ISSUE-9).** A crate or library that is compiled
+> into or linked with Fluidcraft's binary is a *functional dependency*, not an
+> excerpt, so it **must** fall under category 1 (open source) or 2 (public
+> domain). "Fair use" (category 3) can never justify a whole runtime
+> dependency. The canonical dependency lock is [`Cargo.lock`](Cargo.lock) (the
+> pinned, reproducible set of crates); [`LICENSES/DEPENDENCIES.md`](LICENSES/DEPENDENCIES.md)
+> is the per-crate license manifest. Add a crate to this manifest and confirm it
+> is category 1 or 2 *before* using it.
+
 See [`LICENSES/DEPENDENCIES.md`](LICENSES/DEPENDENCIES.md) for the per-crate and
 per-tool license manifest.
 
@@ -58,4 +67,7 @@ an external `solidcraft-cli` subprocess. These are covered by:
 keeps its local solidcore/solidcraft working copies current with the
 `tangency-labs` upstream (`git fetch origin` + merge `origin/main`). See
 `LICENSES/DEPENDENCIES.md` ("Upstream Sync"). An un-updated fork is a
-compliance risk and must be reconciled with upstream.
+compliance risk and must be reconciled with upstream. This is a **development-sync**
+requirement; a **released** `solidcraft-cli` is built from a specific, reviewed
+commit (see the dev-sync vs. release-pin note in `LICENSES/DEPENDENCIES.md`), so
+reproducibility is preserved even while the working copies track upstream.

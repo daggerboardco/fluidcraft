@@ -3,11 +3,19 @@
 Fluidcraft's own code is licensed under the [MIT License](../LICENSE).
 
 This file documents the licenses of third-party dependencies used by the
-project. Every dependency must be open source, public domain, or used under
-fair use. The tables below are the per-dependency manifest; see
-[../licensing.md](../licensing.md) for the binding rules.
+project. A dependency must be open source, public domain, or — for small,
+transformative **excerpts and tools only** — used under fair use. Compiled or
+linked **runtime dependencies** are functional, not excerpts, and must be open
+source or public domain (see the runtime-dependency rule in
+[../licensing.md](../licensing.md)). The tables below are the per-dependency
+manifest; see [../licensing.md](../licensing.md) for the binding rules.
 
 ## Runtime Dependencies
+
+> These are the six **direct** runtime dependencies. Versions shown are the
+> **major version required** in [`Cargo.toml`](../Cargo.toml); the **exact pinned
+> versions** of these crates and their entire transitive dependency tree live in
+> the committed [`Cargo.lock`](../Cargo.lock).
 
 | Crate | Version | License | Notes |
 |---|---|---|---|
@@ -16,7 +24,7 @@ fair use. The tables below are the per-dependency manifest; see
 | `serde` | 1 | MIT / Apache-2.0 / BSD-3 | Serialization |
 | `serde_json` | 1 | MIT / Apache-2.0 | JSON parsing |
 | `anyhow` | 1 | Apache-2.0 | Error handling |
-| `thiserror` | 1 | MIT / Apache-2.0 | Error derive |
+| `thiserror` | 2 | MIT / Apache-2.0 | Error derive |
 
 ## External Tools (not bundled)
 
@@ -57,8 +65,10 @@ kernel — a Rust port of NVIDIA's SMLib B-rep kernel (`usd-brep`).
 ## How to add a dependency
 
 When adding a crate, update this table with its version and license, and confirm
-it falls under an acceptable category above. Run `cargo about` (or equivalent)
-before release to audit all licenses.
+it falls under an acceptable category above. A crate compiled into or linked with
+Fluidcraft's binary is a runtime dependency and must be category 1 (open source)
+or 2 (public domain) — never category 3 (fair use). Run `cargo about` (or
+equivalent) before release to audit all licenses.
 
 ## Upstream Sync (solidcore / solidcraft)
 
@@ -78,3 +88,12 @@ prefer to track upstream rather than diverge into an independent fork.
 both forks fast-forwarded to upstream `tangency-labs` `origin/main` with 0/0
 divergence (solidcore HEAD `d77c69f`, solidcraft HEAD `871014f`). Re-run the
 procedure whenever upstream advances again.
+
+**Dev-sync vs. release pin (reproducibility):** the working-copy forks above are
+kept in development sync with `origin/main` for bug fixes and license-relevant
+changes. A **released** `solidcraft-cli` binary, however, is built from a
+**specific, reviewed commit** recorded in the release notes / build log — not
+from whatever `origin/main` happens to be. Before promoting a dev-synced fork to
+a release, freeze that commit, rebuild, re-verify STEP→STL output, and record the
+exact HEAD. This keeps day-to-day sync flexible while every shipped artifact
+remapes to a fixed, reproducible, license-reviewed pin.
