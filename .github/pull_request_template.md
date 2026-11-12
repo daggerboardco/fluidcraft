@@ -1,29 +1,29 @@
----
-name: Pull request
-about: Propose a change
-title: ""
-labels: ""
-assignees: ""
----
-
 ## Summary
 
-<!-- Describe what this PR changes and why. -->
+<!-- Standalone change/motivation; link scoped issue and draft claim. -->
 
-## Related
+## Scope and readiness
 
-<!-- Issue number or reference. -->
+- Accountable owner / issue:
+- Dependencies and accepted prerequisite evidence:
+- Exclusions / owner approvals for scope, physics, thresholds or release changes:
 
-## Changes
+## Evidence
 
--
--
+<!-- Commands, versions, expected/observed results; distinguish implemented, verified
+and validated. Explain failed, skipped and unavailable checks. -->
 
-## Verification
+- Build / tests / lint / formatting:
+- Relevant real-tool and numerical checks:
+- Privacy checker base/result and manual artifact/history inspection:
+- Limitations:
 
-<!-- How you verified this works (build, test, manual steps). -->
+## Review
 
-- [ ] `cargo build` passes
-- [ ] `cargo clippy -- -D warnings` is clean
-- [ ] `cargo fmt -- --check` is clean
-- [ ] `roadmap.md#7` (licensing) updated if a dependency changed
+- [ ] Independent qualified review requested; no self-approval.
+- [ ] Code-owner review requested for owned paths.
+- [ ] Relevant checks pass and findings resolved.
+- [ ] Outgoing content and commit messages sanitized.
+- [ ] Required owner approvals recorded; publication within authorization.
+
+<!-- Policy is not server-enforced yet: see issue #18. -->

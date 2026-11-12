@@ -19,3 +19,7 @@
 
 # Local scratch / experiments
 .scratch/
+
+# Python tooling bytecode (may embed local source paths)
+__pycache__/
+*.py[cod]

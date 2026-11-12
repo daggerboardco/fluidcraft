@@ -4,8 +4,9 @@ A CFD (Computational Fluid Dynamics) application written in **Rust**, using
 **OpenFOAM** as the compute backend.
 
 Fluidcraft orchestrates OpenFOAM's meshing and solving tools as subprocesses —
-no FFI. It targets a Linux-native, parallel, and GPU-capable workflow, with
-mesh creation as the core focus.
+no FFI. It targets credible, reproducible CFD from geometry through saved results,
+with an initial CPU workflow. It is an early CLI prototype, not production-qualified;
+implemented commands do not establish numerical verification or experimental validation.
 
 > **Licensing.** All tools and excerpts Fluidcraft uses are open source,
 > public domain, or used under fair use; fair use never extends to a compiled
@@ -26,13 +27,11 @@ mesh creation as the core focus.
   `fluidcraft new`.
 - **CLI-driven** — `check`, `new`, `mesh`, `solve`, `geometry`, `results`, `monitor`,
   `parallel` subcommands.
-- **Rust owns the shell** — CLI, geometry import, meshing/solver orchestration, and
-  GPU-backend selection are all in Rust. The actual CFD compute runs in OpenFOAM (or a
-  validated native GPU solver) as a subprocess; Rust drives the workflow, OpenFOAM/OGL
-  do the compute.
-- **Parallel-ready** — MPI domain decomposition via `decomposePar` (metis).
-- **GPU backend** — CUDA-accelerated compute in progress; CPU stays the baseline.
-- **GUI Support** — Current operation is controlled through CLI commands, GUI is WIP.
+- **Rust orchestration** — CLI, geometry import and meshing/solver subprocess control.
+- **Parallel orchestration** — MPI domain decomposition via OpenFOAM; end-to-end
+  acceptance remains part of M0.
+- **Planned work** — GUI and separately qualified GPU acceleration; neither is a
+  claim of a currently validated implementation.
 
 ## Architecture
 
@@ -52,10 +51,10 @@ mesh creation as the core focus.
 ```
 
 OpenFOAM is treated as a CLI library: Fluidcraft generates case files and runs
-the OpenFOAM tools as subprocesses. This keeps Fluidcraft FFI-free. The GPU backend
-is a **parallel accelerator path** over the same cases — it must reproduce CPU
-accuracy and show measured speedup (see roadmap §3); it is **not** a drop-in swap
-that changes the workflow.
+the OpenFOAM tools as subprocesses. This keeps Fluidcraft FFI-free. GPU qualification
+is a separate performance track, not a first-release prerequisite. It requires CPU
+numerical equivalence and paired whole-case speedup; backend selection alone is not
+accelerated CFD evidence. See [performance scope](roadmap.md#gui-examples-and-performance).
 
 ## Installation
 
@@ -103,8 +102,8 @@ fluidcraft solve ./my-case --solver simpleFoam
 
 ```
 Fluidcraft/
-├── Cargo.toml        # Phase 0 crate stack
-├── roadmap.md        # Full project plan (phases, risks, licensing)
+├── Cargo.toml        # Rust crate stack
+├── roadmap.md        # Approved milestones and acceptance scope
 ├── LICENSE           # MIT (Fluidcraft's own code)
 ├── licensing.md      # Licensing & copyright-compliance rules
 ├── LICENSES/         # Dependency license matrix (incl. solidcore/solidcraft)
@@ -119,18 +118,20 @@ Fluidcraft/
 
 ## Roadmap
 
-The full plan lives in [`roadmap.md`](roadmap.md). Summary of phases:
+The approved plan lives in [roadmap.md](roadmap.md). All milestones remain incomplete;
+M0 has prototypes and bounded checks, not end-to-end acceptance. GitHub Issues owns status.
 
-| Phase | Title | Focus | Status |
-|---|---|---|---|
-| 0 | Toolchain & Spike | Build baseline; `blockMesh` → solve → results | ✅ Done |
-| 1 | Geometry Import | STEP→STL via `solidcraft-cli` (solidcore) | ✅ Done |
-| 2 | Meshing | `blockMesh` + `snappyHexMesh` orchestration | ✅ Done |
-| 3 | Solver Orchestration | Parallel OpenFOAM solves | ✅ Done |
-| 4 | GPU Backend | CUDA-accelerated compute (in progress) | 🚧 In progress |
-| 5 | Validation & Verification | Convergence + benchmark harness (Phase 5A/5B) | 🚧 In progress |
-| 6 | UI / 3D Rendering | `egui`/`iced` + `wgpu`/`bevy` | ⬜ Not started |
-| 7 | Polish | Pre/post-processing, presets, docs | ⬜ Not started |
+| Milestone | Outcome |
+|---|---|
+| M0 — CPU foundation | Pinned tool contracts; geometry/domain → mesh → serial/parallel solve → saved results, with negative tests, conservation and analytical verification |
+| M1 — Fluids and flooded pumps | Sourced temperature-aware Newtonian materials and reference-qualified flooded rotating-reference-frame pump cases |
+| M2 — Usable application and moving interfaces | GUI/CLI equivalence on the proven engine; separately qualified transient rotor–stator and liquid–gas free surfaces |
+| M3 — Thermal systems | Heat exchangers, temperature-dependent transport and required conjugate coupling with energy/reference checks |
+| M4 — Phase-change energy | Supported transitions with phase/property consistency, pressure dependence and mass/energy/reference checks |
+
+GPU qualification is separate from these first-release prerequisites. Free surfaces do
+not imply cavitation or boiling support. A successful solver run is not engineering
+acceptance; see [validation and evidence](docs/validation.md).
 
 ## Contributing
 

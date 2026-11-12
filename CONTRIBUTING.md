@@ -1,85 +1,61 @@
 # Contributing to Fluidcraft
 
-Thanks for your interest in contributing to Fluidcraft! This document covers the
-workflow, conventions, and expectations for contributions.
+Humans and agents meet identical review and evidence standards. Read [the roadmap](roadmap.md)
+and [AGENTS.md](AGENTS.md) before work.
 
-## Getting started
+## Claim and coordinate
 
-1. Fork and clone the repository.
-2. Install the Rust toolchain (edition 2021+).
-3. Install OpenFOAM and source its `bashrc` so the tools are on `PATH`.
-4. Create a feature branch: `git checkout -b feat/my-feature`.
+1. Inspect issues, draft PRs, branch state and existing changes. GitHub Issues owns status;
+   the roadmap is an index, not a second task tracker.
+2. Agree a bounded issue: outcome, exclusions, acceptance evidence, dependencies and files.
+   Start only when prerequisite contracts are accepted. Dependent work stays sequential;
+   independent non-overlapping work may run in parallel.
+3. Record one accountable owner and one linked draft PR per task. Resolve overlapping
+   claims before editing. Record blockers and handoffs; release claims explicitly.
+   No claim bot or automatic expiry is implied.
+4. Preserve others' work and keep one topic per PR. Obtain repository-owner approval for
+   scope, supported physics, numerical thresholds and release-policy changes. Readiness
+   does not authorize publication or release of private work.
 
-## Development workflow
+## Implement and verify
 
-- Keep changes focused; one logical change per commit.
-- Follow the phase plan in [`roadmap.md`](roadmap.md). Don't build beyond the
-  current phase without discussion.
-- Verify locally before opening a PR (see below).
+Use Rust application orchestration and OpenFOAM subprocesses for initial CPU meshing and
+solving. Follow conventions and add regression tests. Read [licensing.md](licensing.md)
+for exact-version terms and packaging; update [dependency records](LICENSES/DEPENDENCIES.md)
+as appropriate. Other projects' CAD-specific restrictions do not transfer here.
 
-## Verifying locally
+Install Rust and the supported OpenFOAM environment for real-tool tests; record versions.
+Run existing CI checks and the privacy guard:
 
-```bash
-cargo build                 # compiles
-cargo test                  # runs tests (as they are added)
-cargo clippy -- -D warnings # lint clean
-cargo fmt                   # formatting
-```
+~~~sh
+cargo build --release
+cargo test
+cargo clippy -- -D warnings
+cargo fmt -- --check
+python3 -m unittest discover -s scripts -p 'test_*.py'
+python3 scripts/check_privacy.py --base <base-commit>
+~~~
 
-For end-to-end validation, run a minimal OpenFOAM case:
+Read [validation](docs/validation.md) for numerical, geometry and real-tool changes.
+Report commands, versions, results and gaps: skipped, unavailable and failed checks are
+not passes. Explain omitted application checks on documentation changes; CI still runs.
 
-```bash
-cargo run -- new ./scratch-case
-cargo run -- mesh ./scratch-case
-cargo run -- solve ./scratch-case --solver simpleFoam
-```
+## Independent review and merge
 
-## Conventions
+Request review after acceptance evidence and privacy inspection. Titles and summaries
+must stand alone without chat context. Link the issue and dependency evidence.
+At least one independent qualified reviewer must approve, with code-owner review for owned
+paths. Authors cannot approve their own changes, human or agent. A second agent must inspect
+the diff and evidence independently, not repeat the author's report. Address findings,
+rerun checks and renew review after material changes. Build, lint and privacy checks must
+pass. There is no admin self-merge exception. Without an independent reviewer, leave the
+PR pending. Owner scope approval does not replace independent review.
 
-- **Language:** Rust throughout (shell, geometry, orchestration, GPU backend).
-- **OpenFOAM as CLI:** orchestrate OpenFOAM tools as subprocesses; do not add
-  FFI bindings unless explicitly required.
-- **Don't reimplement the mesher.** Orchestrate OpenFOAM's meshers.
-- **Naming:** snake_case for Rust code; match OpenFOAM's own casing for dict
-  keys and field names.
-- **Licensing:** every dependency must be open source, public domain, or fair
-  use. Update [`LICENSES/DEPENDENCIES.md`](LICENSES/DEPENDENCIES.md) when adding
-  a crate. See [licensing.md](licensing.md) for the binding rules.
+**Enforcement gap:** the private repository's GitHub protection endpoint returned HTTP 403
+because of a hosting-plan restriction. These are contributor policies, not verified
+server-enforced gates. [Issue #18](https://github.com/daggerboardco/fluidcraft/issues/18)
+tracks enforcement. CODEOWNERS is the ownership map; its presence alone does not enforce
+reviews. Do not bypass policy because the UI permits it.
 
-## Opening a pull request
-
-1. Describe the change and its motivation in the PR body.
-2. Reference the phase/issue it addresses.
-3. Confirm the local verification steps above pass.
-4. Keep the PR scoped; split larger efforts into focused PRs.
-
-## Merge approval
-
-Merges to `master` are gated by branch protection:
-
-- **Pull-request reviews are required** (at least one approval).
-- **Code-owner reviews are required.** Every path is owned in
-  [`.github/CODEOWNERS`](.github/CODEOWNERS), so a code owner must approve any
-  change to it. `master` is protected and direct pushes are disabled.
-- **Required status checks.** CI (`build` + `lint`) must pass before a merge.
-  This gate applies to non-admin contributors; admins bypass it (with GitHub's
-  standard warning) — see below.
-- **Contributors are gated; admins bypass.** `enforce_admins` is **off**, so an
-  admin (the repo owner) can merge directly, including with failing `build`/`lint`
-  (GitHub shows a warning). Non-admin contributors still need both a code-owner
-  approval *and* passing CI before their PR can merge to `master`.
-
-### Sole contributor note
-
-`@PapaEcho13` is currently the only code owner and the only contributor. Because
-they are the repo **admin** and `enforce_admins` is off, they can merge their own
-PRs to `master` directly (admin bypass). The code-owner gate still protects the
-branch against non-admin contributors: anyone added later as a collaborator will
-need a code-owner approval before merging.
-
-To add a reviewer/collaborator: invite them to the org/repo, then add them to
-[`.github/CODEOWNERS`](.github/CODEOWNERS).
-
-## Code of conduct
-
-By participating, you are expected to uphold our [Code of Conduct](CODE_OF_CONDUCT.md).
+Follow [privacy](docs/privacy.md) before external writes. Publication and releases require
+explicit owner authorization. Follow the [Code of Conduct](CODE_OF_CONDUCT.md).

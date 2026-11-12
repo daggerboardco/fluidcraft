@@ -1,0 +1,41 @@
+name: Bug or numerical discrepancy
+description: Report a reproducible failure or unexpected result
+body:
+  - type: markdown
+    attributes:
+      value: "Read CONTRIBUTING.md, docs/validation.md and docs/privacy.md. Remove private paths, identities, credentials and unpublished designs before submitting."
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome / expected and observed behavior
+      description: State the problem and bounded result.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and exclusions
+      description: Include physics/regime and owner decisions needed.
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies and readiness
+      description: Link prerequisite issues and accepted contracts; say none if independent.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Acceptance and reproduction
+      description: Provide sanitized commands, versions, references, quantities and agreed thresholds. Distinguish implemented, verified and validated.
+    validations:
+      required: true
+  - type: textarea
+    id: ownership
+    attributes:
+      label: Ownership and draft PR
+      description: Check existing claims; name one accountable owner and link one draft PR when claimed. Record blockers or handoffs here.
+    validations:
+      required: false

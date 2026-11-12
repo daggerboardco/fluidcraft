@@ -1,31 +1,12 @@
----
-name: Bug report
-about: Report a bug or unexpected behavior
-title: ""
-labels: "bug"
-assignees: ""
----
+# Scoped report or task
 
-## Description
+Prefer the structured issue forms. Read CONTRIBUTING.md and docs/privacy.md first.
 
-<!-- A clear and concise description of the bug. -->
+- Outcome / expected and observed behavior:
+- Scope and exclusions:
+- Dependencies and readiness evidence:
+- Sanitized reproduction, versions, references and acceptance thresholds:
+- One accountable owner / linked draft PR / existing claims checked:
+- Owner decisions needed; blockers and handoffs:
 
-## Steps to reproduce
-
-1.
-2.
-3.
-
-## Expected behavior
-
-<!-- What you expected to happen. -->
-
-## Actual behavior
-
-<!-- What actually happened, including any error output. -->
-
-## Environment
-
-- OS:
-- Rust version:
-- Fluidcraft version:
+Remove private paths, identities, credentials and unpublished designs before submitting.
