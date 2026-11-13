@@ -33,3 +33,17 @@ This isolates temporary artifacts, including concurrent conversions with matchin
 output stems. It does not serialize writers to the same final path, make final
 writes atomic, or sandbox a malicious exporter/same-user process. A limit of 1,024
 occupied candidate names causes an explicit reservation failure rather than reuse.
+
+## Generated-case surface names
+
+Case generation preserves input stems containing an ASCII letter followed only by
+ASCII letters, digits or underscores, except the baseline boundary names inlet,
+outlet, lowerWall, upperWall and sideWalls. All other stems map to importedSurface.
+This includes spaces, punctuation, non-ASCII names and names beginning with digits.
+The source path itself is unchanged and passed directly to the exporter.
+
+The same name controls the normalized STL filename, meshing/refinement/layer
+entries and all generated field boundary entries. This prevents invalid dictionary
+syntax and collisions with background boundaries. Only one imported surface is
+supported; this is not persistent multi-part identity or fluid-region validation.
+Standalone geometry conversion retains the explicitly requested output filename.

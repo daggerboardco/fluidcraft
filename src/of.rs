@@ -780,11 +780,7 @@ async fn write_files(case: &Path, geometry: Option<&GeometryProfile>) -> Result<
     // snappy generator creates a wall patch for the imported triSurface, so the
     // fields must define a matching BC for that patch (audit 2026-11-05).
     let stem = geometry
-        .and_then(|g| {
-            g.input
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-        })
+        .map(|g| imported_surface_name(&g.input))
         .unwrap_or_else(|| "part".to_string());
     let has_geometry = geometry.is_some();
 
@@ -822,6 +818,21 @@ async fn write_files(case: &Path, geometry: Option<&GeometryProfile>) -> Result<
     Ok(())
 }
 
+/// Preserve simple nonconflicting names; never interpolate arbitrary path text
+/// into OpenFOAM syntax. One imported surface is supported per generated case.
+fn imported_surface_name(input: &Path) -> String {
+    let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let reserved = ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"];
+    if name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        && !reserved.contains(&name)
+    {
+        name.to_string()
+    } else {
+        "importedSurface".to_string()
+    }
+}
+
 /// Convert an imported STEP model to a normalized ASCII STL and generate the
 /// mesh dictionaries that enclose it.
 ///
@@ -838,11 +849,7 @@ async fn generate_geometry_dicts(
         .await
         .with_context(|| format!("creating {}", geometry_dir.display()))?;
 
-    let stem = profile
-        .input
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "part".to_string());
+    let stem = imported_surface_name(&profile.input);
     let surface_file = format!("{}.stl", stem);
     let stl_path = geometry_dir.join(&surface_file);
 
@@ -2377,5 +2384,40 @@ mod foundation14_tests {
         assert!(DECOMPOSE_DICT.contains("object decomposeParDict;"));
         assert!(DECOMPOSE_DICT.contains("numberOfSubdomains 2;"));
         assert!(!DECOMPOSE_DICT.contains("nDomains"));
+    }
+}
+
+#[cfg(test)]
+mod surface_name_tests {
+    use super::imported_surface_name;
+    use std::path::Path;
+
+    #[test]
+    fn keeps_simple_surface_names_and_avoids_patch_collisions() {
+        for name in ["washer", "Part_02", "importedSurface"] {
+            assert_eq!(
+                imported_surface_name(Path::new(&format!("{name}.step"))),
+                name
+            );
+        }
+        for name in [
+            "pump housing",
+            "inlet",
+            "outlet",
+            "lowerWall",
+            "upperWall",
+            "sideWalls",
+            "1part",
+            "part-name",
+            "a.b",
+            "café",
+            "a;bad",
+            "a{bad}",
+        ] {
+            assert_eq!(
+                imported_surface_name(Path::new(&format!("{name}.step"))),
+                "importedSurface"
+            );
+        }
     }
 }
