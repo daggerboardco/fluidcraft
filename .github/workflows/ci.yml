@@ -42,6 +42,14 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -m unittest discover -s scripts -p 'test_results.py'
 
+      - name: Test material CLI integration (required)
+        env:
+          FLUIDCRAFT_TEST_BINARY: target/release/fluidcraft
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          test -x "$FLUIDCRAFT_TEST_BINARY"
+          python3 -m unittest discover -s scripts -p 'test_materials.py'
+
 
   lint:
     runs-on: ubuntu-latest
