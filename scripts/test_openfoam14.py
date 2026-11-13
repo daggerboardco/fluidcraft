@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Opt-in Foundation 14 tool-contract tests. Source its environment before running."""
+from validate_fields import validate_saved_field
 import argparse
 import hashlib
 import json
@@ -55,8 +56,7 @@ def main():
         assert not re.search(r'\b(?:nan|inf)\b', log, re.I)
         for field in ['U', 'p', 'phi']:
             data = (case/'0.0002'/field).read_text()
-            assert 'internalField' in data
-            assert not re.search(r'\b(?:nan|inf)\b', data, re.I)
+            validate_saved_field(case, '0.0002', field)
         assert 'Mesh OK' in run(['checkMesh', '-case', case, '-latestTime'])
         if ranks == 2:
             assert (case/'processor0').is_dir() and (case/'processor1').is_dir()

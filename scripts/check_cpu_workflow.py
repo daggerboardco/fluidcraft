@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 from measure_layers import clean
+from validate_fields import validate_saved_field
 
 
 def require(condition, message):
@@ -18,7 +19,8 @@ def require(condition, message):
 
 
 def completed_at_one_second(log):
-    return re.search(r'^Time = 1s?\s*$', log, re.M) is not None
+    times = re.findall(r'^Time = ([^\r\n]+)$', log, re.M)
+    return bool(times) and times[-1].strip() in ('1', '1s')
 
 
 def sha(path):
@@ -130,7 +132,7 @@ def main():
             fields = {}
             for field in ['U','p','phi']:
                 path=case/'1'/field; data=path.read_text()
-                require('internalField' in data and not re.search(r'\b(?:nan|inf)\b',data,re.I),'invalid saved field')
+                validate_saved_field(case, '1', field)
                 fields[field]=sha(path)
             flux={p:sum(scalar_boundary((case/'1/phi').read_text(),p,n)) for p,n in patches.items()}
             require(flux['inlet']<0 and flux['outlet']>0,'missing inlet/outlet flow')

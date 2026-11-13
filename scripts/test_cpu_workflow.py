@@ -26,3 +26,4 @@ class WorkflowEvidence(unittest.TestCase):
         self.assertTrue(completed_at_one_second('Time = 1\n'))
         self.assertFalse(completed_at_one_second('Time = 0.1s\n'))
         self.assertFalse(completed_at_one_second('Time = 11s\n'))
+        self.assertFalse(completed_at_one_second('Time = 1\nTime = 2\n'))
