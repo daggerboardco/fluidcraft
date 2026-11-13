@@ -19,10 +19,35 @@ pub enum Command {
     /// Locate and validate the OpenFOAM installation.
     Check,
 
+    /// Evaluate a custom sourced fluid table without creating a case.
+    Fluid {
+        #[arg(long, conflicts_with = "name", required_unless_present = "name")]
+        definition: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            conflicts_with = "definition",
+            required_unless_present = "definition"
+        )]
+        name: Option<String>,
+        #[arg(long)]
+        temperature_k: f64,
+    },
+
     /// Generate an OpenFOAM case directory for a given meshing profile.
     New {
         /// Output path for the new OpenFOAM case.
         path: std::path::PathBuf,
+        /// Built-in fluid: water, dry_air, therminol_66 or liquid_sodium.
+        #[arg(long, requires = "temperature_k", conflicts_with = "fluid_file")]
+        fluid: Option<String>,
+        /// Sourced JSON fluid definition (temperature required).
+        #[arg(long, requires = "temperature_k")]
+        fluid_file: Option<std::path::PathBuf>,
+        #[arg(long)]
+        temperature_k: Option<f64>,
+        /// Recorded constant-property overrides, with reason, as JSON.
+        #[arg(long)]
+        fluid_overrides: Option<std::path::PathBuf>,
         /// Overwrite an existing case directory (refused by default).
         #[arg(long)]
         overwrite: bool,
@@ -124,6 +149,22 @@ pub enum GeometryCommand {
 pub async fn run(args: Args) -> Result<()> {
     match args.command {
         Command::Check => check().await,
+        Command::Fluid {
+            definition,
+            name,
+            temperature_k,
+        } => {
+            let d: crate::materials::Definition = if let Some(file) = definition {
+                serde_json::from_slice(&std::fs::read(file)?)?
+            } else {
+                crate::materials::builtin(name.as_deref().expect("clap requires fluid"))?
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&d.evaluate(temperature_k, None)?)?
+            );
+            Ok(())
+        }
         Command::New {
             path,
             overwrite,
@@ -131,7 +172,53 @@ pub async fn run(args: Args) -> Result<()> {
             scale,
             layers,
             solidcraft,
-        } => new(path, overwrite, geometry, scale, layers, solidcraft).await,
+            fluid,
+            fluid_file,
+            temperature_k,
+            fluid_overrides,
+        } => {
+            // Evaluate before case creation, so invalid material input cannot overwrite a case.
+            anyhow::ensure!(
+                fluid.is_some()
+                    || fluid_file.is_some()
+                    || (temperature_k.is_none() && fluid_overrides.is_none()),
+                "temperature/overrides require a fluid selection"
+            );
+            let definition = if let Some(file) = fluid_file {
+                Some(serde_json::from_slice::<crate::materials::Definition>(
+                    &std::fs::read(file)?,
+                )?)
+            } else {
+                fluid
+                    .as_deref()
+                    .map(crate::materials::builtin)
+                    .transpose()?
+            };
+            let material = if let Some(definition) = definition {
+                let overrides = fluid_overrides
+                    .map(|p| -> Result<crate::materials::Overrides> {
+                        Ok(serde_json::from_slice(&std::fs::read(p)?)?)
+                    })
+                    .transpose()?;
+                Some(
+                    definition
+                        .evaluate(temperature_k.expect("clap requires temperature"), overrides)?,
+                )
+            } else {
+                None
+            };
+            anyhow::ensure!(material.is_some() || !path.join("fluidcraft-material.json").exists(),
+                "existing material snapshot requires explicit fluid selection when regenerating; use a fresh case for historical defaults");
+            for filename in ["physicalProperties", "thermophysicalProperties"] {
+                anyhow::ensure!(!path.join("constant").join(filename).exists(),
+                    "existing higher-priority property dictionary conflicts with generated transport properties; use a fresh case");
+            }
+            new(path.clone(), overwrite, geometry, scale, layers, solidcraft).await?;
+            if let Some(snapshot) = material {
+                crate::materials::write_case(&path, &snapshot)?;
+            }
+            Ok(())
+        }
         Command::Mesh { path } => mesh(path).await,
         Command::Solve {
             path,

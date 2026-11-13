@@ -99,3 +99,12 @@ from whatever `origin/main` happens to be. Before promoting a dev-synced fork to
 a release, freeze that commit, rebuild, re-verify STEP→STL output, and record the
 exact HEAD. This keeps day-to-day sync flexible while every shipped artifact
 remapes to a fixed, reproducible, license-reviewed pin.
+
+## Fluid-table generation tooling
+
+CoolProp 7.2.0 (MIT) generates the committed SI density/viscosity tables.
+It is not linked into Fluidcraft and is not a runtime dependency. Retained notice:
+[CoolProp.txt](CoolProp.txt). Exact generator revision, backend and references appear
+in each table; see [fluid documentation](../docs/fluids.md). Generated data does not
+redistribute manufacturer documents or a NIST compilation. Reproduction requires
+an isolated Python environment with CoolProp==7.2.0; no automatic library updates.
