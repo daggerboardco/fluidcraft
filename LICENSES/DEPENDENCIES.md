@@ -21,7 +21,7 @@ manifest; see [../licensing.md](../licensing.md) for the binding rules.
 |---|---|---|---|
 | `tokio` | 1 | MIT / Apache-2.0 | Async runtime |
 | `clap` | 4 | MIT / Apache-2.0 | CLI parsing |
-| `serde` | 1 | MIT / Apache-2.0 / BSD-3 | Serialization |
+| `serde` | 1 | MIT OR Apache-2.0 | Serialization; [locked 1.0.229 manifest](https://github.com/serde-rs/serde/blob/v1.0.229/serde/Cargo.toml) |
 | `serde_json` | 1 | MIT / Apache-2.0 | JSON parsing |
 | `anyhow` | 1 | Apache-2.0 | Error handling |
 | `thiserror` | 2 | MIT / Apache-2.0 | Error derive |
