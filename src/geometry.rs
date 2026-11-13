@@ -1,10 +1,12 @@
 //! Geometry import for Fluidcraft.
 //!
-//! Converts CAD STEP models to watertight triangulated surfaces (STL) using the
+//! Converts CAD STEP models to triangulated surfaces (STL) using the
 //! solidcore-backed `solidcraft` CLI — the SMLib Rust-port
 //! kernel. The output is normalized to a clean ASCII STL so OpenFOAM's
 //! `triSurface` parser reads it deterministically regardless of the upstream
-//! exporter's format or header wording.
+//! exporter's format or header wording. Grammar, finite-coordinate and facet
+//! checks do not certify closedness, orientation or absence of intersections;
+//! qualify topology and fluid-region selection separately before meshing.
 //!
 //! This is the Phase 1 geometry-import path. The longer-term goal is to link the
 //! `solidcore` Rust crate directly; until that crate is published and stable
