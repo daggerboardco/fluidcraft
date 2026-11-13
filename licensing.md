@@ -45,8 +45,11 @@ where legally sound.
 
 - Add `LICENSES/` documenting every third-party crate/tool and its license.
 - Add a top-level `LICENSE` (MIT) for Fluidcraft's own code.
-- Before shipping, run a dependency-license audit (`cargo audit`, `cargo about`,
-  or equivalent) and get a legal sign-off on the GPL (OpenFOAM) interaction.
+- Before shipping, collect exact-version dependency licenses and notices with
+  `cargo about` (or equivalent), review exceptions and distribution obligations,
+  and get legal sign-off on the GPL (OpenFOAM) interaction.
+- Run `cargo audit` separately for RustSec vulnerability advisories; it is not
+  license clearance. See the [upstream cargo-audit description](https://github.com/rustsec/rustsec/tree/main/cargo-audit).
 
 ## solidcore / solidcraft — evidence and development policy
 
