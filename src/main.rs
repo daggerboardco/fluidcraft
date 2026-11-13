@@ -10,6 +10,7 @@ pub mod error;
 pub mod geometry;
 pub mod meshing;
 pub mod of;
+pub mod reports;
 
 use anyhow::Result;
 use clap::Parser;

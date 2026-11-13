@@ -62,35 +62,21 @@ pub enum Command {
         parallel: usize,
     },
 
-    /// Run a solver and report parsed residuals + a convergence verdict.
-    ///
-    /// Unlike `Solve`, which only reports process completion, `Results` ties the
-    /// outcome to *parsed numerical convergence*: it prints every field's
-    /// initial/final residual and fails (non-zero exit) if the run did not
-    /// converge to `--threshold` or produced no parseable residuals.
+    /// Inspect saved residuals without launching tools or modifying the case.
     Results {
-        /// Path to the OpenFOAM case directory.
         path: std::path::PathBuf,
-        /// Solver executable (Foundation 14: foamRun uses controlDict solver).
-        #[arg(long, default_value = "foamRun")]
-        solver: String,
-        /// Convergence threshold on the final residual (default 1e-5).
+        /// Read an existing solver log instead of the saved run report.
+        #[arg(long)]
+        log: Option<std::path::PathBuf>,
+        /// Residual diagnostic threshold (not physical convergence).
         #[arg(long, default_value_t = 1e-5)]
         threshold: f64,
-        /// Accelerator backend: `cpu` (default) or `gpu`.
-        #[arg(long, value_parser = of::parse_backend, default_value = "cpu")]
-        backend: of::Backend,
     },
-
-    /// Monitor a solve: run the solver and print a convergence summary
-    /// (max final residual, whether it reached `--threshold`, and a NaN check).
+    /// Print a one-shot read-only residual summary (not live job control).
     Monitor {
-        /// Path to the OpenFOAM case directory.
         path: std::path::PathBuf,
-        /// Solver executable (Foundation 14: foamRun uses controlDict solver).
-        #[arg(long, default_value = "foamRun")]
-        solver: String,
-        /// Convergence threshold for the "converged" verdict (default 1e-5).
+        #[arg(long)]
+        log: Option<std::path::PathBuf>,
         #[arg(long, default_value_t = 1e-5)]
         threshold: f64,
     },
@@ -155,15 +141,14 @@ pub async fn run(args: Args) -> Result<()> {
         } => solve(path, &solver, backend, parallel).await,
         Command::Results {
             path,
-            solver,
+            log,
             threshold,
-            backend,
-        } => results(path, &solver, threshold, backend).await,
-        Command::Monitor {
+        }
+        | Command::Monitor {
             path,
-            solver,
+            log,
             threshold,
-        } => monitor(path, &solver, threshold).await,
+        } => results(path, log, threshold),
         Command::Parallel {
             path,
             solver,
@@ -241,11 +226,7 @@ async fn solve(
 ) -> Result<()> {
     anyhow::ensure!(parallel >= 1, "parallel rank count must be at least one");
     let solver = of::solver_for_backend(solver, backend);
-    if parallel > 1 {
-        of::solve_parallel(&path, &solver, parallel).await?;
-    } else {
-        of::solve(&path, &solver).await?;
-    }
+    crate::reports::execute(&path, &solver, parallel).await?;
     println!(
         "Solve complete for {} (backend={}, ranks={})",
         path.display(),
@@ -258,34 +239,20 @@ async fn solve(
     Ok(())
 }
 
-/// Run a solver and report parsed residuals + a convergence verdict.
-///
-/// Ties the outcome to parsed numerical convergence (not process exit): prints
-/// every field's initial/final residual, then fails with a non-zero exit if the
-/// run did not reach `threshold` or produced no parseable residuals.
-async fn results(
+/// Inspect an existing report or explicitly selected log; never execute a tool.
+fn results(
     path: std::path::PathBuf,
-    solver: &str,
+    log: Option<std::path::PathBuf>,
     threshold: f64,
-    backend: of::Backend,
 ) -> Result<()> {
-    let solver = of::solver_for_backend(solver, backend);
-    let run = of::run_solver(&path, &solver).await?;
-    print_residual_report(&path, &solver, &run, threshold);
-    if run.converged(threshold) {
-        println!("CONVERGED: max final residual <= {threshold:e}");
-        Ok(())
-    } else {
-        Err(anyhow::anyhow!(
-            "NOT CONVERGED: run did not reach threshold {threshold:e} or had no parseable residuals"
-        ))
-    }
-}
-
-/// Run a solver and print a convergence summary (monitor-style).
-async fn monitor(path: std::path::PathBuf, solver: &str, threshold: f64) -> Result<()> {
-    let run = of::run_solver(&path, solver).await?;
-    print_residual_report(&path, solver, &run, threshold);
+    crate::reports::validate_threshold(threshold)?;
+    let run = crate::reports::inspect(&path, log.as_deref())?;
+    print_residual_report(&path, "saved output", &run, threshold);
+    anyhow::ensure!(
+        run.converged(threshold),
+        "RESIDUAL CHECK FAILED: not all recorded residuals meet the threshold"
+    );
+    println!("RESIDUAL CHECK PASSED (not physical convergence or accuracy)");
     Ok(())
 }
 
@@ -296,14 +263,15 @@ async fn parallel(
     ranks: usize,
     threshold: f64,
 ) -> Result<()> {
-    let run = of::solve_parallel(&path, solver, ranks).await?;
+    crate::reports::validate_threshold(threshold)?;
+    let run = crate::reports::execute(&path, solver, ranks).await?;
     print_residual_report(&path, solver, &run, threshold);
     if run.converged(threshold) {
-        println!("CONVERGED: max final residual <= {threshold:e} ({ranks} ranks)");
+        println!("RESIDUAL CHECK PASSED: max final residual <= {threshold:e} ({ranks} ranks)");
         Ok(())
     } else {
         Err(anyhow::anyhow!(
-            "NOT CONVERGED: parallel run did not reach threshold {threshold:e}"
+            "RESIDUAL CHECK FAILED: parallel run did not reach threshold {threshold:e}"
         ))
     }
 }
@@ -329,7 +297,10 @@ fn print_residual_report(
             entry.final_residual.map(|v| format!("{v:e}")),
         );
     }
-    println!("  converged@{threshold:e}: {}", run.converged(threshold));
+    println!(
+        "  all-recorded-residuals-below@{threshold:e}: {}",
+        run.converged(threshold)
+    );
 }
 
 /// Run a geometry subcommand.

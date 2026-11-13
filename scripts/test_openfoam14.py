@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Opt-in Foundation 14 tool-contract tests. Source its environment before running."""
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -28,7 +30,7 @@ def main():
     real_solver = shutil.which('foamRun')
     assert real_solver
     wrapper = root / 'record-solver'
-    wrapper.write_text('#!/usr/bin/env python3\nimport subprocess,sys\nfrom pathlib import Path\nr=subprocess.run([' + repr(real_solver) + ']+sys.argv[1:],capture_output=True)\nPath("tool-solver.log").write_bytes(r.stdout+b"\\n"+r.stderr)\nsys.stdout.buffer.write(r.stdout)\nsys.stderr.buffer.write(r.stderr)\nsys.exit(r.returncode)\n')
+    wrapper.write_text('#!/usr/bin/env python3\nimport subprocess,sys,os\nfrom pathlib import Path\nr=subprocess.run([' + repr(real_solver) + ']+sys.argv[1:],capture_output=True)\n(Path("tool-solver.log").write_bytes(r.stdout+b"\\n"+r.stderr) if os.environ.get("OMPI_COMM_WORLD_RANK", "0") == "0" else None)\nsys.stdout.buffer.write(r.stdout)\nsys.stderr.buffer.write(r.stderr)\nsys.exit(r.returncode)\n')
     wrapper.chmod(0o755)
     for name, ranks in [('serial', 1), ('parallel', 2)]:
         case = root / name
@@ -59,7 +61,16 @@ def main():
         if ranks == 2:
             assert (case/'processor0').is_dir() and (case/'processor1').is_dir()
             assert not (case/'processor2').exists()
-        print(f'PASS {name}: actual ranks, finite saved fields, mesh verdict')
+        def snapshot():
+            return {str(p.relative_to(case)): (hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_mtime_ns)
+                    for p in case.rglob('*') if p.is_file()}
+        before = snapshot()
+        report = json.loads((case/'fluidcraft-run.json').read_text())
+        assert report['state'] == 'completed' and report['ranks'] == ranks
+        for command in ['results', 'monitor']:
+            run([binary, command, case, '--threshold', 1], env={**os.environ, 'PATH': ''})
+        assert before == snapshot()
+        print(f'PASS {name}: actual ranks, finite saved fields, mesh verdict, read-only inspection')
     default = root/'default-solver'
     run([binary, 'new', default])
     run(['foamDictionary', default/'system/controlDict', '-entry', 'endTime', '-set', '0.0002'])
@@ -88,6 +99,10 @@ def main():
         command = [binary, 'mesh', case] if tool == 'checkMesh' else [binary, 'solve', case, '--parallel', 2]
         text = run(command, env=env, success=False)
         assert 'controlled-tool-failure' in text
+        if tool != 'checkMesh':
+            report = json.loads((case/'fluidcraft-run.json').read_text())
+            assert report['state'] == 'failed' and report['ranks'] == 2
+            run([binary, 'results', case], success=False, env={**os.environ, 'PATH': ''})
         print(f'PASS {tool}: failure propagated')
     probes = root/'probe-path'; probes.mkdir()
     block = probes/'blockMesh'

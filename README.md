@@ -142,3 +142,5 @@ Contributions are welcome! See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 Fluidcraft's own code is licensed under the [MIT License](LICENSE). OpenFOAM is
 distributed under **GPL-v3** and is used here as an external subprocess — see
 [licensing.md](licensing.md) for details.
+
+See [saved-result inspection](docs/results.md) for read-only results and monitoring.

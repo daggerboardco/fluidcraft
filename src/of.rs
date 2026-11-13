@@ -280,7 +280,8 @@ pub async fn check_mesh(case: &Path) -> Result<MeshQuality> {
 }
 
 /// A single field's residuals from a solver or `residuals` functionObject report.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResidualEntry {
     pub field: String,
     pub initial_residual: Option<f64>,
@@ -324,6 +325,27 @@ struct ResidualBlock {
 /// commits it only when the following line is `{`. A `name {` header on one
 /// line (e.g. `FoamFile {`) is a dictionary header, not a field, and is
 /// skipped. Pure parser, unit-testable without OpenFOAM installed.
+pub fn validate_residual_records(text: &str) -> Result<()> {
+    for line in text.lines() {
+        if line.contains("Solving for ")
+            && (line.contains("Initial residual") || line.contains("Final residual"))
+        {
+            let entries = parse_residuals(line);
+            anyhow::ensure!(
+                entries.len() == 1
+                    && entries[0]
+                        .initial_residual
+                        .is_some_and(|v| v.is_finite() && v >= 0.0)
+                    && entries[0]
+                        .final_residual
+                        .is_some_and(|v| v.is_finite() && v >= 0.0),
+                "malformed or nonfinite solver residual record"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn parse_residuals(output: &str) -> Vec<ResidualEntry> {
     let mut entries: Vec<ResidualEntry> = Vec::new();
     let mut block: ResidualBlock = ResidualBlock::default();
@@ -456,6 +478,7 @@ pub async fn run_solver(case: &Path, solver: &str) -> Result<RunResult> {
         .with_context(|| format!("{solver} failed"))?;
 
     let text = combined_stream(&output);
+    validate_residual_records(&text)?;
     let residuals = parse_residuals(&text);
     let diverged = residuals.iter().any(|r| r.is_nan()) || contains_nan_diagnostic(&text);
     if diverged {
@@ -483,7 +506,8 @@ pub async fn run_solver(case: &Path, solver: &str) -> Result<RunResult> {
 }
 
 /// The parsed outcome of a solver run.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunResult {
     pub residuals: Vec<ResidualEntry>,
 }
@@ -1006,6 +1030,7 @@ pub async fn solve_parallel(case: &Path, solver: &str, num_domains: usize) -> Re
     .await
     .context("reconstructPar failed")?;
     let text = combined_stream(&status);
+    validate_residual_records(&text)?;
     let residuals = parse_residuals(&text);
     let diverged = residuals.iter().any(|r| r.is_nan()) || contains_nan_diagnostic(&text);
     if diverged {
