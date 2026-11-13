@@ -20,3 +20,16 @@ selection or CFD suitability.
 Run the CLI regressions with FLUIDCRAFT_TEST_BINARY set to the built executable:
 
     python3 -m unittest discover -s scripts -p 'test_*.py'
+
+## Export staging
+
+Each conversion reserves a new private directory beside the normalized output.
+Existing files and directories are never reused as exporter output. Successful
+conversion removes its known temporary STL and then its empty staging directory.
+Failure retains staging for diagnosis; cleanup is best-effort and never recursive.
+After inspecting a failed attempt, users may remove its retained staging directory.
+
+This isolates temporary artifacts, including concurrent conversions with matching
+output stems. It does not serialize writers to the same final path, make final
+writes atomic, or sandbox a malicious exporter/same-user process. A limit of 1,024
+occupied candidate names causes an explicit reservation failure rather than reuse.

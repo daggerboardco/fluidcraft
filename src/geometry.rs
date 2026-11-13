@@ -306,6 +306,31 @@ fn temp_stl_path(output: &Path) -> PathBuf {
     parent.join(format!("{stem}.solidcraft-tmp.stl"))
 }
 
+/// Reserve a private per-call directory without reusing prior exporter output.
+fn reserve_export_directory(parent: &Path) -> Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..1024 {
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(
+            ".fluidcraft-export-{}-{sequence}",
+            std::process::id()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).context("reserving geometry export directory"),
+        }
+    }
+    anyhow::bail!("could not reserve a fresh geometry export directory")
+}
+
 /// Convert a STEP file to a normalized ASCII STL via the solidcraft CLI.
 ///
 /// `scale` normalizes units (1.0 = leave as-is; 0.001 = mm->m). `output` is the
@@ -328,7 +353,8 @@ pub fn step_to_stl(input: &Path, output: &Path, solidcraft_bin: &Path, scale: f3
 
     // solidcraft writes its own STL next to the requested output; read that back
     // and normalize into `output`. The temp path must differ from `output`.
-    let tmp = temp_stl_path(output);
+    let staging = reserve_export_directory(parent)?;
+    let tmp = temp_stl_path(&staging.join("geometry.stl"));
     let status = Command::new(solidcraft_bin)
         .arg("run")
         .arg(input)
@@ -351,6 +377,7 @@ pub fn step_to_stl(input: &Path, output: &Path, solidcraft_bin: &Path, scale: f3
     write_stl_ascii(output, &mesh, scale)?;
 
     let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_dir(&staging);
     Ok(())
 }
 
