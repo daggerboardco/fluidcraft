@@ -327,6 +327,10 @@ struct ResidualBlock {
 /// skipped. Pure parser, unit-testable without OpenFOAM installed.
 pub fn validate_residual_records(text: &str) -> Result<()> {
     for line in text.lines() {
+        anyhow::ensure!(
+            !line.to_ascii_lowercase().contains("solution singularity"),
+            "solver reported solution singularity"
+        );
         if line.contains("Solving for ")
             && (line.contains("Initial residual") || line.contains("Final residual"))
         {

@@ -81,6 +81,21 @@ class Results(unittest.TestCase):
         self.run_cli('solve', self.case, '--solver', self.solver, success=False)
         self.run_cli('results', self.case, success=False)
 
+    def test_singular_solver_outcome_is_not_dropped(self):
+        text = ('smoothSolver: Solving for Ux, Initial residual = 1, '
+                'Final residual = 0.000001, No Iterations 1' + chr(10) +
+                'PCG:  Solving for p:  solution singularity' + chr(10) + 'End' + chr(10))
+        log = self.case/'singular.log'
+        log.write_text(text)
+        for command in ['results', 'monitor']:
+            result = self.run_cli(command, self.case, '--log', log, success=False, empty_path=True)
+            self.assertIn(b'singularity', result.stderr)
+        self.solver.write_text('#!/bin/sh' + chr(10) + "cat <<'EOF'" + chr(10) + text + 'EOF' + chr(10))
+        result = self.run_cli('solve', self.case, '--solver', self.solver, success=False)
+        self.assertIn(b'singularity', result.stderr)
+        self.assertEqual(json.loads((self.case/'fluidcraft-run.json').read_text())['state'], 'failed')
+        self.run_cli('results', self.case, success=False, empty_path=True)
+
     def test_lock_blocks_execution_and_inspection(self):
         (self.case/'.fluidcraft-run.lock').write_text('')
         before = self.snapshot()
