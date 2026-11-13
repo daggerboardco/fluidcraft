@@ -12,7 +12,7 @@ manifest; see [../licensing.md](../licensing.md) for the binding rules.
 
 ## Runtime Dependencies
 
-> These are the six **direct** runtime dependencies. Versions shown are the
+> These are the seven **direct** runtime dependencies. Versions shown are the
 > **major version required** in [`Cargo.toml`](../Cargo.toml); the **exact pinned
 > versions** of these crates and their entire transitive dependency tree live in
 > the committed [`Cargo.lock`](../Cargo.lock).
@@ -25,6 +25,8 @@ manifest; see [../licensing.md](../licensing.md) for the binding rules.
 | `serde_json` | 1 | MIT / Apache-2.0 | JSON parsing |
 | `anyhow` | 1 | Apache-2.0 | Error handling |
 | `thiserror` | 2 | MIT / Apache-2.0 | Error derive |
+
+Additional direct runtime dependency: libc 0.2.191, MIT OR Apache-2.0 (verified registry manifest), for Unix process-group signalling.
 
 ## External Tools (not bundled)
 

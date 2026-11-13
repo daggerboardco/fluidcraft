@@ -658,12 +658,8 @@ async fn spawn_with(argv: &[String], cwd: Option<&Path>) -> Result<std::process:
     let mut attempt: u32 = 0;
     loop {
         attempt += 1;
-        let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..]);
-        if let Some(cwd) = cwd {
-            cmd.current_dir(cwd);
-        }
-        match cmd.output() {
+        crate::cancellation::check()?;
+        match crate::cancellation::output(argv, cwd).await {
             Ok(output) => {
                 if !output.status.success() {
                     let message = String::from_utf8_lossy(&output.stderr);
@@ -676,7 +672,11 @@ async fn spawn_with(argv: &[String], cwd: Option<&Path>) -> Result<std::process:
                 }
                 return Ok(output);
             }
-            Err(e) if e.raw_os_error() == Some(26) && attempt < MAX_SPAWN_RETRIES => {
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.raw_os_error() == Some(26))
+                    && attempt < MAX_SPAWN_RETRIES =>
+            {
                 tokio::time::sleep(std::time::Duration::from_millis(25 * attempt as u64)).await;
             }
             Err(e) => {

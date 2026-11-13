@@ -5,6 +5,7 @@
 //!
 //! See `roadmap.md` for the full project plan.
 
+pub mod cancellation;
 pub mod cli;
 pub mod error;
 pub mod geometry;
@@ -18,5 +19,12 @@ use clap::Parser;
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = cli::Args::parse();
-    cli::run(args).await
+    if matches!(
+        &args.command,
+        cli::Command::Solve { .. } | cli::Command::Parallel { .. }
+    ) {
+        cancellation::with_signals(cli::run(args)).await
+    } else {
+        cli::run(args).await
+    }
 }

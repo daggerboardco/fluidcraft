@@ -40,10 +40,12 @@ fn validate_result(run: &RunResult) -> Result<()> {
     Ok(())
 }
 
-struct RunLock(std::path::PathBuf);
+struct RunLock(std::path::PathBuf, bool);
 impl Drop for RunLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if self.1 {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 }
 
@@ -69,6 +71,7 @@ fn save(case: &Path, value: &SavedRun) -> Result<()> {
 }
 
 pub async fn execute(case: &Path, solver: &str, ranks: usize) -> Result<RunResult> {
+    crate::cancellation::check()?;
     anyhow::ensure!(ranks > 0, "rank count must be positive");
     let lock_path = case.join(".fluidcraft-run.lock");
     let _file = std::fs::OpenOptions::new()
@@ -78,7 +81,7 @@ pub async fn execute(case: &Path, solver: &str, ranks: usize) -> Result<RunResul
         .context(
             "case is locked or unavailable; inspect any interrupted run before removing its lock",
         )?;
-    let _lock = RunLock(lock_path);
+    let mut lock = RunLock(lock_path, false);
     // Invalidate the previous success before attempting any external tool.
     save(
         case,
@@ -95,8 +98,13 @@ pub async fn execute(case: &Path, solver: &str, ranks: usize) -> Result<RunResul
         of::solve_parallel(case, solver, ranks).await
     };
     let result = result.and_then(|run| {
+        crate::cancellation::check()?;
         validate_result(&run)?;
         Ok(run)
+    });
+    lock.1 = !result.as_ref().err().is_some_and(|e| {
+        e.downcast_ref::<crate::cancellation::CleanupIncomplete>()
+            .is_some()
     });
     match result {
         Ok(run) => {
