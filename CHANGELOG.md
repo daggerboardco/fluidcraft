@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Adopt Apache-2.0 only for current Fluidcraft code and documentation, replacing
+  the previous MIT project license. Align package metadata and contributor guidance;
+  preserve third-party licenses and permissions already granted for earlier versions.
+
 ### Added
 
 - Project scaffolding (Phase 0).
@@ -18,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Geometry-import module (`src/geometry.rs`) with STL read/write, bounding-box
   helpers, and solidcraft binary auto-discovery (`--solidcraft` / `$FLUIDCRAFT_SOLIDCRAFT` / PATH).
 - OpenFOAM case scaffolding via `fluidcraft new`.
-- MIT `LICENSE` and dependency-license manifest (`LICENSES/DEPENDENCIES.md`).
+- Project `LICENSE` and dependency-license manifest (`LICENSES/DEPENDENCIES.md`).
 - CI workflow (build + clippy on Linux).
 - Overwrite guard for `fluidcraft new` (`--overwrite` flag; refuses to clobber
   an existing case).

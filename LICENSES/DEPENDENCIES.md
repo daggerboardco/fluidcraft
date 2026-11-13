@@ -1,6 +1,6 @@
 # Third-Party Dependencies & Licenses
 
-Fluidcraft's own code is licensed under the [MIT License](../LICENSE).
+Fluidcraft's own code is licensed under the [Apache License, Version 2.0](../LICENSE).
 
 This file documents the licenses of third-party dependencies used by the
 project. A dependency must be open source, public domain, or — for small,
@@ -38,7 +38,7 @@ Additional direct runtime dependency: libc 0.2.191, MIT OR Apache-2.0 (verified 
 
 > **Note:** OpenFOAM is GPL-v3. It is invoked as an external subprocess, so it
 > is not statically or dynamically linked into Fluidcraft's binary. Fluidcraft's
-> own source remains MIT. Confirm distribution implications with legal counsel
+> own source is Apache-2.0 only. Confirm distribution implications with legal counsel
 > before shipping.
 
 ### solidcore / solidcraft (geometry tooling)

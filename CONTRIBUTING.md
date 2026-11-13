@@ -1,5 +1,13 @@
 # Contributing to Fluidcraft
 
+## Contribution license
+
+Fluidcraft uses Apache-2.0 only for its own code and documentation; see [LICENSE](LICENSE).
+Unless explicitly stated otherwise, contributions intentionally submitted for inclusion
+are under Apache-2.0, as described in section 5 of that license. Submit only work you
+have authority to contribute. Identify third-party material and preserve its licenses
+and notices; dependency license alternatives do not dual-license Fluidcraft.
+
 Humans and agents meet identical review and evidence standards. Read [the roadmap](roadmap.md)
 and [AGENTS.md](AGENTS.md) before work.
 

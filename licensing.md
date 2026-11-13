@@ -3,6 +3,22 @@
 Fluidcraft is built to never breach a third-party's copyright. This document
 states the binding rules for everything the project references or uses.
 
+## Fluidcraft license
+
+Copyright (c) 2026 The Fluidcraft Authors.
+
+Fluidcraft's own code and documentation are licensed under the
+[Apache License, Version 2.0](LICENSE), SPDX identifier **Apache-2.0** only.
+There is no MIT alternative for the current first-party project license.
+Third-party components, notices and separately identified data retain their own
+terms; this policy does not relicense them or clear trademarks or patents.
+Previously distributed versions retain the permissions granted with those versions.
+
+Contributors must have authority to submit their work under Apache-2.0; retain
+applicable third-party attribution and identify any separately licensed material.
+The owner's license selection is not an audit of every historical contribution.
+Before distribution, verify contribution provenance and all required notices.
+
 ## Every dependency must fall into one of these categories
 
 1. **Open source** under a permissive or copyleft license we comply with
@@ -38,13 +54,13 @@ OpenFOAM is distributed under **GPL-v3** (GNU General Public License). Using it
 as a subprocess library is permitted, but GPL obligations (relinking/attribution,
 and considerations around combining) apply — confirm with legal counsel before
 distribution. Prefer invoking it as an external process (which this architecture
-already does) and keep Fluidcraft's own source under a permissive license (MIT)
+already does) and keep Fluidcraft's own source under Apache-2.0
 where legally sound.
 
 ## Action items
 
 - Add `LICENSES/` documenting every third-party crate/tool and its license.
-- Add a top-level `LICENSE` (MIT) for Fluidcraft's own code.
+- Keep the top-level Apache-2.0 `LICENSE`, package metadata and first-party documentation consistent.
 - Before shipping, collect exact-version dependency licenses and notices with
   `cargo about` (or equivalent), review exceptions and distribution obligations,
   and get legal sign-off on the GPL (OpenFOAM) interaction.

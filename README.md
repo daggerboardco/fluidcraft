@@ -104,7 +104,7 @@ fluidcraft solve ./my-case --solver simpleFoam
 Fluidcraft/
 ├── Cargo.toml        # Rust crate stack
 ├── roadmap.md        # Approved milestones and acceptance scope
-├── LICENSE           # MIT (Fluidcraft's own code)
+├── LICENSE           # Apache-2.0 (Fluidcraft's own code)
 ├── licensing.md      # Licensing & copyright-compliance rules
 ├── LICENSES/         # Dependency license matrix (incl. solidcore/solidcraft)
 ├── CHANGELOG.md      # Release history
@@ -139,7 +139,7 @@ Contributions are welcome! See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## License
 
-Fluidcraft's own code is licensed under the [MIT License](LICENSE). OpenFOAM is
+Fluidcraft's own code is licensed under the [Apache License, Version 2.0](LICENSE). OpenFOAM is
 distributed under **GPL-v3** and is used here as an external subprocess — see
 [licensing.md](licensing.md) for details.
 
