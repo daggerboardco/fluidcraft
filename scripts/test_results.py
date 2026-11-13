@@ -101,6 +101,8 @@ class Results(unittest.TestCase):
         before = self.snapshot()
         self.run_cli('solve', self.case, '--solver', self.solver, success=False)
         self.run_cli('results', self.case, success=False)
+        self.run_cli('mesh', self.case, success=False)
+        self.run_cli('new', self.case, '--overwrite', success=False)
         self.assertEqual(before, self.snapshot())
 
     def test_actual_overlapping_execution(self):
@@ -113,6 +115,10 @@ class Results(unittest.TestCase):
                 time.sleep(0.01)
             self.assertTrue((self.case/'.fluidcraft-run.lock').exists())
             self.run_cli('solve', self.case, '--solver', self.solver, success=False)
+            before = self.snapshot()
+            self.run_cli('mesh', self.case, success=False)
+            self.run_cli('new', self.case, '--overwrite', success=False)
+            self.assertEqual(before, self.snapshot())
             self.run_cli('monitor', self.case, success=False)
             first.communicate(timeout=10)
             self.assertEqual(first.returncode, 0)

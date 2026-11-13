@@ -756,7 +756,13 @@ async fn case_exists(case: &Path) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e).with_context(|| format!("reading {}", case.display())),
     };
-    Ok(reader.next_entry().await?.is_some())
+    while let Some(entry) = reader.next_entry().await? {
+        // CLI creation holds this lock before inspecting or writing case files.
+        if entry.file_name() != ".fluidcraft-run.lock" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Generate the default case files.

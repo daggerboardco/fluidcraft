@@ -207,13 +207,20 @@ pub async fn run(args: Args) -> Result<()> {
             } else {
                 None
             };
+            if geometry.is_some() {
+                crate::geometry::validate_scale(scale)?;
+            }
+            std::fs::create_dir_all(&path)?;
+            let mut lock = crate::reports::RunLock::acquire(&path)?;
             anyhow::ensure!(material.is_some() || !path.join("fluidcraft-material.json").exists(),
                 "existing material snapshot requires explicit fluid selection when regenerating; use a fresh case for historical defaults");
             for filename in ["physicalProperties", "thermophysicalProperties"] {
                 anyhow::ensure!(!path.join("constant").join(filename).exists(),
                     "existing higher-priority property dictionary conflicts with generated transport properties; use a fresh case");
             }
-            new(path.clone(), overwrite, geometry, scale, layers, solidcraft).await?;
+            let result = new(path.clone(), overwrite, geometry, scale, layers, solidcraft).await;
+            lock.retain_on_uncertain_cleanup(&result);
+            result?;
             if let Some(snapshot) = material {
                 crate::materials::write_case(&path, &snapshot)?;
             }
@@ -300,7 +307,10 @@ async fn new(
 }
 
 async fn mesh(path: std::path::PathBuf) -> Result<()> {
-    of::mesh(&path).await?;
+    let mut lock = crate::reports::RunLock::acquire(&path)?;
+    let result = of::mesh(&path).await;
+    lock.retain_on_uncertain_cleanup(&result);
+    result?;
     println!("Meshing complete for {}", path.display());
     Ok(())
 }

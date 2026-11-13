@@ -40,7 +40,28 @@ fn validate_result(run: &RunResult) -> Result<()> {
     Ok(())
 }
 
-struct RunLock(std::path::PathBuf, bool);
+pub struct RunLock(std::path::PathBuf, bool);
+impl RunLock {
+    pub fn acquire(case: &Path) -> Result<Self> {
+        let lock_path = case.join(".fluidcraft-run.lock");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .context(
+                "case is locked or unavailable; inspect interrupted work before removing its lock",
+            )?;
+        Ok(Self(lock_path, true))
+    }
+    pub fn retain_on_uncertain_cleanup<T>(&mut self, result: &Result<T>) {
+        if result.as_ref().err().is_some_and(|e| {
+            e.downcast_ref::<crate::cancellation::CleanupIncomplete>()
+                .is_some()
+        }) {
+            self.1 = false;
+        }
+    }
+}
 impl Drop for RunLock {
     fn drop(&mut self) {
         if self.1 {
