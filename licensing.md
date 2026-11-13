@@ -48,26 +48,26 @@ where legally sound.
 - Before shipping, run a dependency-license audit (`cargo audit`, `cargo about`,
   or equivalent) and get a legal sign-off on the GPL (OpenFOAM) interaction.
 
-## solidcore / solidcraft — explicit authorization & obligations
+## solidcore / solidcraft — evidence and development policy
 
-Fluidcraft's geometry import depends on the **solidcore** kernel and the
-**solidcraft** CLI app (a Rust port of NVIDIA's SMLib B-rep kernel), consumed as
-an external `solidcraft-cli` subprocess. These are covered by:
+Geometry conversion invokes an externally supplied `solidcraft-cli` binary;
+this repository does not bundle that tool. A top-level license is not clearance
+for every component, UI asset, trademark or distribution arrangement.
 
-1. **Permissive licenses** — solidcore/solidcraft are distributed under
-   **Apache-2.0** (with copyright held by NVIDIA Corporation & affiliates), plus
-   **MIT**-licensed components (e.g. `crates/ssi`). Fluidcraft complies with
-   their attribution/redistribution terms.
-2. **Explicit grant** — **tangency-labs** (the upstream maintainer of
-   `tangency-labs/solidcore` and `tangency-labs/solidcraft`) has granted
-   Fluidcraft explicit permission to use **any and all** of solidcore's and
-   solidcraft's work.
+Current upstream sources identify [solidcore as Apache-2.0](https://github.com/tangency-labs/solidcore/blob/main/LICENSE)
+and [SolidCraft workspace licensing as MIT OR Apache-2.0](https://github.com/tangency-labs/solidcraft/blob/main/Cargo.toml).
+SolidCraft also publishes [separate brand/asset terms](https://github.com/tangency-labs/solidcraft/blob/main/LICENSE-BRAND).
+These moving references are discovery sources, not evidence for a historical pin.
+Before bundling, linking or adopting assets, record exact revisions, component
+licenses/notices, distribution obligations and any applicable asset exclusions.
 
-**Stay-linked obligation (binding):** to avoid an orphaned fork, Fluidcraft
-keeps its local solidcore/solidcraft working copies current with the
-`tangency-labs` upstream (`git fetch origin` + merge `origin/main`). See
-`LICENSES/DEPENDENCIES.md` ("Upstream Sync"). An un-updated fork is a
-compliance risk and must be reconciled with upstream. This is a **development-sync**
-requirement; a **released** `solidcraft-cli` is built from a specific, reviewed
-commit (see the dev-sync vs. release-pin note in `LICENSES/DEPENDENCIES.md`), so
-reproducibility is preserved even while the working copies track upstream.
+Earlier text asserted an unrestricted special grant. No supporting grant text,
+asset scope or terms are retained here; do not rely on that assertion for clearance.
+If separate permission is needed, retain verifiable rights-holder authorization.
+This absence of evidence does not establish infringement or revoke any actual grant.
+
+Keeping development copies synchronized with upstream remains project policy,
+not a legal duty inferred from Apache-2.0 or MIT. Review upstream changes rather
+than treating every update as automatically approved. Release builds must use a
+specific reviewed, reproducible revision and repeat license review for that pin.
+See [dependency records](LICENSES/DEPENDENCIES.md).

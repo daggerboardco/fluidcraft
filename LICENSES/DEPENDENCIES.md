@@ -34,35 +34,22 @@ Additional direct runtime dependency: libc 0.2.191, MIT OR Apache-2.0 (verified 
 |---|---|---|
 | OpenFOAM | GPL-v3 | External subprocess (no FFI, no linking) |
 | ParaView | BSD-3-Clause | Post-processing (optional) |
-| solidcore / solidcraft | Apache-2.0 (+ MIT components) | Geometry STEP→STL conversion via the `solidcraft-cli` binary |
+| solidcore / solidcraft | Exact-revision component review required; see below | Geometry STEP→STL conversion via the `solidcraft-cli` binary |
 
 > **Note:** OpenFOAM is GPL-v3. It is invoked as an external subprocess, so it
 > is not statically or dynamically linked into Fluidcraft's binary. Fluidcraft's
 > own source remains MIT. Confirm distribution implications with legal counsel
 > before shipping.
 
-### solidcore / solidcraft (geometry kernel)
+### solidcore / solidcraft (geometry tooling)
 
-Fluidcraft's STEP→STL geometry import ([`src/geometry.rs`](../src/geometry.rs))
-shells out to the **`solidcraft-cli`** binary, which embeds the **solidcore**
-kernel — a Rust port of NVIDIA's SMLib B-rep kernel (`usd-brep`).
+Fluidcraft invokes an external `solidcraft-cli` executable, not a linked kernel.
+Discovery order is `--solidcraft`, `FLUIDCRAFT_SOLIDCRAFT`, then PATH.
+See [licensing evidence and policy](../licensing.md#solidcore--solidcraft--evidence-and-development-policy).
 
-| Component | License | Upstream | Role in Fluidcraft |
-|---|---|---|---|
-| solidcore (kernel) | Apache-2.0 (NVIDIA) with MIT components (`crates/ssi`) | `github.com/tangency-labs/solidcore` | B-rep geometry kernel, embedded in the CLI |
-| solidcraft (CLI app) | Apache-2.0 | `github.com/tangency-labs/solidcraft` | Provides `solidcraft-cli`, invoked as a subprocess |
-
-- **Usage:** Fluidcraft spawns `solidcraft-cli` as an external process (same
-  pattern as OpenFOAM — no FFI, no linking). Discovery order: `--solidcraft`
-  flag → `$FLUIDCRAFT_SOLIDCRAFT` → `$PATH`. See `src/geometry.rs`.
-- **Future:** the longer-term goal is to link the `solidcore` Rust crate
-  directly once it is published and stable (currently experimental 0.0.x).
-- **Authorization:** tangency-labs has granted explicit permission to use any
-  and all of solidcore/solidcraft's work, in addition to its permissive
-  Apache-2.0/MIT licensing. See [licensing.md](licensing.md).
-- **Stay-linked obligation:** to avoid an orphaned fork, these repos must be
-  kept current with the `tangency-labs` upstream. See the "Upstream Sync"
-  note below.
+Current upstream license headings are not a complete component inventory. Any
+future bundling, direct linking or asset reuse needs exact-revision license and
+notice review. No unrestricted special grant is evidenced in this repository.
 
 ## How to add a dependency
 
@@ -74,31 +61,15 @@ equivalent) before release to audit all licenses.
 
 ## Upstream Sync (solidcore / solidcraft)
 
-solidcore and solidcraft are maintained by **tangency-labs** and are consumed
-here as **forks** that must stay linked to upstream:
+Development policy is to keep working copies aligned with reviewed upstream
+changes, rather than maintain an orphaned fork. This is project policy, not a
+license obligation inferred from permissive licenses. Historical sync receipts
+are not statements of current state.
 
-- Upstream (`origin`): `github.com/tangency-labs/solidcore`, `github.com/tangency-labs/solidcraft`
-- Local working copies: `LOCAL_HOME/Projects/solidcore`, `LOCAL_HOME/Projects/solidcraft`
-
-**Why:** Fluidcraft depends on the `solidcraft-cli` binary. An un-updated fork
-would drift from upstream bug fixes and license-relevant changes. We therefore
-prefer to track upstream rather than diverge into an independent fork.
-
-**Procedure (keep linked):** from each repo, run `git fetch origin` and merge
-`origin/main` into the working branch, resolving conflicts before rebuilding
-`solidcraft-cli`. **Current state (2026-11-06 16:40):** sync **completed** —
-both forks fast-forwarded to upstream `tangency-labs` `origin/main` with 0/0
-divergence (solidcore HEAD `d77c69f`, solidcraft HEAD `871014f`). Re-run the
-procedure whenever upstream advances again.
-
-**Dev-sync vs. release pin (reproducibility):** the working-copy forks above are
-kept in development sync with `origin/main` for bug fixes and license-relevant
-changes. A **released** `solidcraft-cli` binary, however, is built from a
-**specific, reviewed commit** recorded in the release notes / build log — not
-from whatever `origin/main` happens to be. Before promoting a dev-synced fork to
-a release, freeze that commit, rebuild, re-verify STEP→STL output, and record the
-exact HEAD. This keeps day-to-day sync flexible while every shipped artifact
-remapes to a fixed, reproducible, license-reviewed pin.
+Fetch and inspect changes before merging or rebuilding; preserve unrelated work.
+For a release, freeze the exact source revision, retain its license/notice
+inventory, rebuild and reverify geometry export. Moving branches and a version
+banner alone do not establish binary provenance or rights clearance.
 
 ## Fluid-table generation tooling
 
