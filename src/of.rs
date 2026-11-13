@@ -721,6 +721,9 @@ pub async fn create_case_with_geometry(
     overwrite: bool,
     geometry: Option<GeometryProfile>,
 ) -> Result<()> {
+    if let Some(profile) = &geometry {
+        geometry::validate_scale(profile.scale)?;
+    }
     let resolved = resolve_case(case);
 
     if !overwrite && case_exists(&resolved).await? {

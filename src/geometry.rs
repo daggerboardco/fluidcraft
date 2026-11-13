@@ -95,8 +95,11 @@ fn contains_token(haystack: &[u8], needle: &[u8]) -> bool {
 /// or normal without warning; failing loudly keeps a malformed surface from
 /// silently producing a wrong mesh (audit 2026-11-05).
 fn parse_stl_f32(tok: &str) -> Result<f32> {
-    tok.parse::<f32>()
-        .with_context(|| format!("invalid number in STL token: '{tok}'"))
+    let value = tok
+        .parse::<f32>()
+        .with_context(|| format!("invalid number in STL token: '{tok}'"))?;
+    anyhow::ensure!(value.is_finite(), "STL components must be finite");
+    Ok(value)
 }
 
 fn read_stl_ascii(bytes: &[u8]) -> Result<StlMesh> {
@@ -192,38 +195,56 @@ fn read_stl_binary(bytes: &[u8]) -> Result<StlMesh> {
         let v0 = [f32_at(off + 12), f32_at(off + 16), f32_at(off + 20)];
         let v1 = [f32_at(off + 24), f32_at(off + 28), f32_at(off + 32)];
         let v2 = [f32_at(off + 36), f32_at(off + 40), f32_at(off + 44)];
+        anyhow::ensure!(
+            normal
+                .iter()
+                .chain(v0.iter())
+                .chain(v1.iter())
+                .chain(v2.iter())
+                .all(|v| v.is_finite()),
+            "STL components must be finite"
+        );
         mesh.triangles.push(StlTriangle { normal, v0, v1, v2 });
         off += 50; // 12-byte normal + 36-byte vertices + 2-byte attribute
     }
     Ok(mesh)
 }
 
-/// Write a clean ASCII STL. When `scale` is non-zero, every vertex is multiplied
-/// by it (used to normalize mm-exported geometry into meters, etc.).
+/// Validate a positive finite unit conversion (zero is not an identity scale).
+pub fn validate_scale(scale: f32) -> Result<()> {
+    anyhow::ensure!(
+        scale.is_finite() && scale > 0.0,
+        "geometry scale must be finite and positive"
+    );
+    Ok(())
+}
+
+/// Write normalized ASCII STL after validating all values, before touching output.
 pub fn write_stl_ascii(path: &Path, mesh: &StlMesh, scale: f32) -> Result<()> {
+    validate_scale(scale)?;
+    for t in &mesh.triangles {
+        anyhow::ensure!(
+            t.normal.iter().all(|v| v.is_finite()),
+            "STL normals must be finite"
+        );
+        for v in [t.v0, t.v1, t.v2] {
+            anyhow::ensure!(
+                v.iter().all(|x| x.is_finite() && (x * scale).is_finite()),
+                "scaled STL coordinates must be finite"
+            );
+        }
+    }
     let mut out = String::new();
     out.push_str("solid fluidcraft\n");
     for t in &mesh.triangles {
-        let n = if scale != 0.0 {
-            [
-                t.normal[0] * scale,
-                t.normal[1] * scale,
-                t.normal[2] * scale,
-            ]
-        } else {
-            t.normal
-        };
+        let n = t.normal; // Positive uniform scaling does not change normal direction.
         out.push_str(&format!(
             "facet normal {:.9e} {:.9e} {:.9e}\n",
             n[0], n[1], n[2]
         ));
         out.push_str("  outer loop\n");
         for v in [t.v0, t.v1, t.v2] {
-            let p = if scale != 0.0 {
-                [v[0] * scale, v[1] * scale, v[2] * scale]
-            } else {
-                v
-            };
+            let p = [v[0] * scale, v[1] * scale, v[2] * scale];
             out.push_str(&format!(
                 "    vertex {:.9e} {:.9e} {:.9e}\n",
                 p[0], p[1], p[2]
@@ -296,6 +317,7 @@ fn temp_stl_path(output: &Path) -> PathBuf {
 /// final normalized STL. A temporary STL is produced by solidcraft and then
 /// normalized to ASCII in `output`.
 pub fn step_to_stl(input: &Path, output: &Path, solidcraft_bin: &Path, scale: f32) -> Result<()> {
+    validate_scale(scale)?;
     if !input.exists() {
         return Err(FluidcraftError::Geometry(format!(
             "input STEP file not found: {}",
@@ -350,6 +372,50 @@ mod tests {
                 v2: [0.0, 1.0, 0.0],
             }],
         }
+    }
+
+    #[test]
+    fn rejects_invalid_scale_without_overwriting_output() {
+        let path = std::env::temp_dir().join(format!("scale-reject-{}", std::process::id()));
+        for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            std::fs::write(&path, "preserved").unwrap();
+            assert!(write_stl_ascii(&path, &sample_mesh(), scale).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "preserved");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_nonfinite_stl_numbers() {
+        for token in ["NaN", "inf", "-inf", "1e100"] {
+            assert!(parse_stl_f32(token).is_err(), "accepted {token}");
+        }
+    }
+
+    #[test]
+    fn binary_rejects_every_nonfinite_component() {
+        for index in 0..12 {
+            let mut bytes = vec![0u8; 134];
+            bytes[80..84].copy_from_slice(&1u32.to_le_bytes());
+            bytes[84 + index * 4..88 + index * 4].copy_from_slice(&f32::NAN.to_le_bytes());
+            assert!(read_stl_binary(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn overflow_preserves_output_and_scaling_preserves_normal() {
+        let path = std::env::temp_dir().join(format!("scale-overflow-{}", std::process::id()));
+        let mut mesh = sample_mesh();
+        mesh.triangles[0].v1[0] = f32::MAX;
+        std::fs::write(&path, "preserved").unwrap();
+        assert!(write_stl_ascii(&path, &mesh, 2.0).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "preserved");
+        write_stl_ascii(&path, &sample_mesh(), 0.001).unwrap();
+        assert_eq!(
+            read_stl(&path).unwrap().triangles[0].normal,
+            [0.0, 0.0, 1.0]
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
