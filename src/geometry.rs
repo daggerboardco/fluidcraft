@@ -229,6 +229,26 @@ pub fn write_stl_ascii(path: &Path, mesh: &StlMesh, scale: f32) -> Result<()> {
             );
         }
     }
+    for t in &mesh.triangles {
+        // Test the actual f32 values that will be written, not unscaled input.
+        // Widen before subtraction/products to avoid f32 overflow/underflow.
+        let a = t.v0.map(|x| (x * scale) as f64);
+        let b = t.v1.map(|x| (x * scale) as f64);
+        let c = t.v2.map(|x| (x * scale) as f64);
+        // Each origin avoids erasing short edges at a distant vertex.
+        let nonzero = [(a, b, c), (b, c, a), (c, a, b)].iter().any(|(a, b, c)| {
+            let u = std::array::from_fn::<_, 3, _>(|i| b[i] - a[i]);
+            let v = std::array::from_fn::<_, 3, _>(|i| c[i] - a[i]);
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]
+            .iter()
+            .any(|x| *x != 0.0)
+        });
+        anyhow::ensure!(nonzero, "normalized STL contains a zero-area facet");
+    }
     let mut out = String::new();
     out.push_str("solid fluidcraft\n");
     for t in &mesh.triangles {

@@ -47,3 +47,13 @@ entries and all generated field boundary entries. This prevents invalid dictiona
 syntax and collisions with background boundaries. Only one imported surface is
 supported; this is not persistent multi-part identity or fluid-region validation.
 Standalone geometry conversion retains the explicitly requested output filename.
+
+## Facet degeneracy
+
+Normalized output rejects facets whose scaled vertices have a zero cross product
+computed in double precision from all three vertex origins. Trying each origin avoids losing a short edge through subtraction at a distant vertex. Checks use the single-precision coordinates actually
+written, so duplicate/collinear vertices and collapse during unit conversion fail
+before an existing output is touched. No minimum-area or aspect-ratio tolerance is
+imposed. No universal floating-point classification guarantee is made. This floating-point preflight
+is not an exact geometric predicate or a guarantee of closedness, consistent
+orientation, intersection-free surfaces, mesh suitability or CFD accuracy.
