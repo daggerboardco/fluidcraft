@@ -50,8 +50,8 @@ pub enum Command {
     Solve {
         /// Path to the OpenFOAM case directory.
         path: std::path::PathBuf,
-        /// Solver to run (e.g. simpleFoam, kSSTFoam).
-        #[arg(long, default_value = "simpleFoam")]
+        /// Solver executable (Foundation 14: foamRun uses controlDict solver).
+        #[arg(long, default_value = "foamRun")]
         solver: String,
         /// Accelerator backend: `cpu` (default) or `gpu`.
         #[arg(long, value_parser = of::parse_backend, default_value = "cpu")]
@@ -71,8 +71,8 @@ pub enum Command {
     Results {
         /// Path to the OpenFOAM case directory.
         path: std::path::PathBuf,
-        /// Solver to run (e.g. simpleFoam, kSSTFoam).
-        #[arg(long, default_value = "simpleFoam")]
+        /// Solver executable (Foundation 14: foamRun uses controlDict solver).
+        #[arg(long, default_value = "foamRun")]
         solver: String,
         /// Convergence threshold on the final residual (default 1e-5).
         #[arg(long, default_value_t = 1e-5)]
@@ -87,8 +87,8 @@ pub enum Command {
     Monitor {
         /// Path to the OpenFOAM case directory.
         path: std::path::PathBuf,
-        /// Solver to run (e.g. simpleFoam, kSSTFoam).
-        #[arg(long, default_value = "simpleFoam")]
+        /// Solver executable (Foundation 14: foamRun uses controlDict solver).
+        #[arg(long, default_value = "foamRun")]
         solver: String,
         /// Convergence threshold for the "converged" verdict (default 1e-5).
         #[arg(long, default_value_t = 1e-5)]
@@ -99,10 +99,10 @@ pub enum Command {
     Parallel {
         /// Path to the OpenFOAM case directory.
         path: std::path::PathBuf,
-        /// Solver to run (e.g. simpleFoam, kSSTFoam).
-        #[arg(long, default_value = "simpleFoam")]
+        /// Solver executable (Foundation 14: foamRun uses controlDict solver).
+        #[arg(long, default_value = "foamRun")]
         solver: String,
-        /// Number of parallel ranks (decomposePar -n).
+        /// Number of ranks (one selects serial execution).
         #[arg(long, default_value_t = 2)]
         ranks: usize,
         /// Convergence threshold for the verdict (default 1e-5).
@@ -239,6 +239,7 @@ async fn solve(
     backend: of::Backend,
     parallel: usize,
 ) -> Result<()> {
+    anyhow::ensure!(parallel >= 1, "parallel rank count must be at least one");
     let solver = of::solver_for_backend(solver, backend);
     if parallel > 1 {
         of::solve_parallel(&path, &solver, parallel).await?;

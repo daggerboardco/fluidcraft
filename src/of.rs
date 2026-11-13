@@ -59,6 +59,12 @@ pub struct GeometryProfile {
 pub fn parse_openfoam_version(banner: &str) -> Option<String> {
     for line in banner.lines() {
         let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Using: OpenFOAM-") {
+            let version = rest.split_whitespace().next()?;
+            if version.chars().all(|c| c.is_ascii_digit()) {
+                return Some(version.to_string());
+            }
+        }
         for token in ["foamVersion", "blockVersion"] {
             // Match `token`, then an optional `:` separator, then the value.
             let rest = match line.trim_start().strip_prefix(token) {
@@ -108,7 +114,7 @@ pub fn parse_openfoam_version(banner: &str) -> Option<String> {
 
 /// Locate an OpenFOAM installation and report its *exact* version.
 ///
-/// Tries `blockMesh -version`, then `foamVersion`, then `blockMesh -help`,
+/// Tries `blockMesh -help`, then `foamVersion`, then `blockMesh -version`,
 /// feeding each banner into `parse_openfoam_version`. Returns
 /// `FluidcraftError::OpenfoamMissing` when no OpenFOAM tools are on PATH, and a
 /// `FluidcraftError::Parse` when a tool exists but prints no recognisable
@@ -116,13 +122,16 @@ pub fn parse_openfoam_version(banner: &str) -> Option<String> {
 /// dropped the version — see audit ISSUE-2).
 pub fn openfoam_version() -> Result<String> {
     let args_list: Vec<Vec<&str>> = vec![
-        vec!["blockMesh", "-version"],
-        vec!["foamVersion"],
         vec!["blockMesh", "-help"],
+        vec!["foamVersion"],
+        vec!["blockMesh", "-version"],
     ];
     for args in args_list {
         if let Ok(output) = Command::new(args[0]).args(&args[1..]).output() {
-            let banner = String::from_utf8_lossy(&output.stdout).to_string();
+            if !output.status.success() {
+                continue;
+            }
+            let banner = combined_stream(&output);
             if let Some(version) = parse_openfoam_version(&banner) {
                 return Ok(version);
             }
@@ -252,7 +261,7 @@ pub async fn check_mesh(case: &Path) -> Result<MeshQuality> {
     let case = resolve_case(case);
     let output = run_tool(
         "checkMesh",
-        &["-case", &case.to_string_lossy(), "-latest"],
+        &["-case", &case.to_string_lossy(), "-latestTime"],
         Some(&case),
     )
     .await
@@ -298,7 +307,8 @@ struct ResidualBlock {
 /// Parse OpenFOAM residuals from either the solver's PIMPLE/SIMPLE iteration log
 /// or `postProcess -func residuals` output.
 ///
-/// Both use the same brace-block form:
+/// Standard solver logs use comma-separated "Solving for" lines. Legacy
+/// diagnostics are also accepted in this brace-block form:
 /// ```text
 /// Ux
 /// {
@@ -326,6 +336,25 @@ pub fn parse_residuals(output: &str) -> Vec<ResidualEntry> {
             continue;
         }
         let low = line.to_ascii_lowercase();
+        if let Some((_, rest)) = line.split_once("Solving for ") {
+            let parts: Vec<_> = rest.split(',').map(str::trim).collect();
+            if parts.len() >= 3 {
+                let initial = parts[1]
+                    .strip_prefix("Initial residual = ")
+                    .and_then(|v| v.parse().ok());
+                let final_residual = parts[2]
+                    .strip_prefix("Final residual = ")
+                    .and_then(|v| v.parse().ok());
+                if initial.is_some() && final_residual.is_some() {
+                    entries.push(ResidualEntry {
+                        field: parts[0].to_string(),
+                        initial_residual: initial,
+                        final_residual,
+                    });
+                }
+            }
+            continue;
+        }
 
         if in_block {
             // Entries are `keyword value,` (space-separated, no colon), e.g.
@@ -649,7 +678,7 @@ fn num_domains_is_valid(num_domains: usize) -> bool {
 /// ```text
 /// <case>/
 ///   0/          initial geometry + fields
-///   system/     blockMeshDict, snappyHexMeshDict, controlDict, decomposeDict
+///   system/     blockMeshDict, snappyHexMeshDict, controlDict, decomposeParDict
 ///   constant/   polyMesh, transportProperties, thermophysicalProperties
 /// ```
 pub async fn create_case(case: &Path, overwrite: bool) -> Result<()> {
@@ -716,7 +745,7 @@ async fn write_files(case: &Path, geometry: Option<&GeometryProfile>) -> Result<
     tokio::fs::write(system.join("blockMeshDict"), block_mesh_dict).await?;
     tokio::fs::write(system.join("snappyHexMeshDict"), snappy_dict).await?;
     tokio::fs::write(system.join("controlDict"), CONTROL_DICT).await?;
-    tokio::fs::write(system.join("decomposeDict"), DECOMPOSE_DICT).await?;
+    tokio::fs::write(system.join("decomposeParDict"), DECOMPOSE_DICT).await?;
     tokio::fs::write(system.join("fvSchemes"), FV_SCHEMES).await?;
     tokio::fs::write(system.join("fvSolution"), FV_SOLUTION).await?;
 
@@ -852,14 +881,28 @@ pub async fn snappy_hex_mesh(case: &Path) -> Result<()> {
 /// Run `decomposePar` for parallel domain decomposition.
 pub async fn decompose(case: &Path, num_domains: usize) -> Result<()> {
     let case = resolve_case(case);
+    if num_domains < 2 {
+        anyhow::bail!("decomposition requires at least two ranks");
+    }
+    // Preserve custom decomposition methods and coefficients.
     run_tool(
-        "decomposePar",
+        "foamDictionary",
         &[
             "-case",
             &case.to_string_lossy(),
-            "-n",
+            "system/decomposeParDict",
+            "-entry",
+            "numberOfSubdomains",
+            "-set",
             &num_domains.to_string(),
         ],
+        Some(&case),
+    )
+    .await
+    .context("updating decomposition rank count failed")?;
+    run_tool(
+        "decomposePar",
+        &["-case", &case.to_string_lossy()],
         Some(&case),
     )
     .await
@@ -937,6 +980,9 @@ pub async fn solve_parallel(case: &Path, solver: &str, num_domains: usize) -> Re
     if !num_domains_is_valid(num_domains) {
         return Err(anyhow::anyhow!("parallel solve requires num_domains >= 1"));
     }
+    if num_domains == 1 {
+        return run_solver(case, solver).await;
+    }
     let case = resolve_case(case);
     decompose(&case, num_domains).await?;
     let out = case.to_string_lossy().into_owned();
@@ -951,14 +997,14 @@ pub async fn solve_parallel(case: &Path, solver: &str, num_domains: usize) -> Re
     )
     .await
     .with_context(|| format!("{solver} -parallel failed"))?;
-    // Reconstruct the parallel fields back to a single directory so downstream
-    // readers (results/monitor) see a normal case. Decomposition failure is
-    // already surfaced above; reconstruction failure is reported but does not
-    // discard the residuals we were able to parse.
-    run_tool("reconstructPar", &["-case", &out, "-parallel"], Some(&case))
-        .await
-        .map(|_| ())
-        .unwrap_or_else(|e| eprintln!("[warn] reconstructPar failed: {e}"));
+    // Reconstruction is required for successful completion.
+    run_tool(
+        "reconstructPar",
+        &["-case", &out, "-latestTime"],
+        Some(&case),
+    )
+    .await
+    .context("reconstructPar failed")?;
     let text = combined_stream(&status);
     let residuals = parse_residuals(&text);
     let diverged = residuals.iter().any(|r| r.is_nan()) || contains_nan_diagnostic(&text);
@@ -1219,22 +1265,15 @@ adjustTimeStep  yes;
 maxCo           1.0;
 "#;
 
-const DECOMPOSE_DICT: &str = r#"/* Fluidcraft default decomposeDict (metis) */
+const DECOMPOSE_DICT: &str = r#"/* Fluidcraft default decomposition */
 FoamFile {
-    version     2.0;
-    format      ascii;
-    class       dictionary;
-    object      decomposeDict;
+    version 2.0;
+    format ascii;
+    class dictionary;
+    object decomposeParDict;
 }
-
-nDomains      4;
-method        metis;
-methodOptions {
-    metis {
-        rootMethod    balanced;
-        balancingFactor 0.05;
-    }
-}
+numberOfSubdomains 2;
+method scotch;
 "#;
 
 const TRANSPORT_PROPERTIES: &str = r#"/* Fluidcraft default transportProperties */
@@ -1739,7 +1778,7 @@ mod tests {
             "system/controlDict",
             "system/fvSchemes",
             "system/fvSolution",
-            "system/decomposeDict",
+            "system/decomposeParDict",
             "constant/transportProperties",
             "0/U",
             "0/p",
@@ -2273,5 +2312,42 @@ mod tests {
             field("Ux", Some(0.5), None),
         ]);
         assert_eq!(r.max_final_residual(), None);
+    }
+}
+
+#[cfg(test)]
+mod foundation14_tests {
+    use super::*;
+    #[test]
+    fn foundation_banner_is_not_dictionary_version() {
+        assert_eq!(
+            parse_openfoam_version("Using: OpenFOAM-14 (see https://openfoam.org)"),
+            Some("14".into())
+        );
+        assert_eq!(parse_openfoam_version("version 2.0;"), None);
+    }
+    #[test]
+    fn standard_solver_lines_are_parsed() {
+        let r = parse_residuals("smoothSolver: Solving for Ux, Initial residual = 0.1, Final residual = 1e-8, No Iterations 2");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].field, "Ux");
+        assert_eq!(r[0].final_residual, Some(1e-8));
+        assert!(
+            parse_residuals("Solving for Ux, Initial residual = broken, Final residual = 0")
+                .is_empty()
+        );
+    }
+    #[test]
+    fn standard_nonfinite_residual_is_retained_for_rejection() {
+        let r = parse_residuals(
+            "PCG: Solving for p, Initial residual = 1, Final residual = nan, No Iterations 1",
+        );
+        assert!(r[0].is_nan());
+    }
+    #[test]
+    fn generated_decomposition_uses_foundation_keys() {
+        assert!(DECOMPOSE_DICT.contains("object decomposeParDict;"));
+        assert!(DECOMPOSE_DICT.contains("numberOfSubdomains 2;"));
+        assert!(!DECOMPOSE_DICT.contains("nDomains"));
     }
 }
