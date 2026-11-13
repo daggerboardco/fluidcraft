@@ -22,7 +22,7 @@ async fn main() -> Result<()> {
     let args = cli::Args::parse();
     if matches!(
         &args.command,
-        cli::Command::Solve { .. } | cli::Command::Parallel { .. }
+        cli::Command::Solve { .. } | cli::Command::Parallel { .. } | cli::Command::Mesh { .. }
     ) {
         cancellation::with_signals(cli::run(args)).await
     } else {
