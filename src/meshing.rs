@@ -54,7 +54,7 @@ pub struct MeshingConfig {
     pub max_local_cells: usize,
     /// Whether to add prism (boundary-layer) inflation layers.
     pub add_layers: bool,
-    /// Final boundary-layer thickness as a fraction of the smallest edge.
+    /// Outermost layer thickness relative to the undistorted outside-cell size.
     pub layer_final_thickness: f64,
     /// Boundary-layer count.
     pub layer_count: usize,
@@ -266,11 +266,12 @@ pub fn generate_snappy_hex_mesh_dict(
     s.push_str("    nGrow 0;\n");
     s.push_str("    featureAngle 100;\n");
     s.push_str("    nRelaxIter 3;\n");
+    s.push_str("    nSmoothSurfaceNormals 1;\n");
     s.push_str("    nSmoothNormals 3;\n");
     s.push_str("    nSmoothThickness 2;\n");
     s.push_str("    maxFaceThicknessRatio 0.5;\n");
     s.push_str("    maxThicknessToMedialRatio 0.3;\n");
-    s.push_str("    minMedianAxisAngle 90;\n");
+    s.push_str("    minMedialAxisAngle 90;\n");
     s.push_str("    nBufferCellsNoExtrude 0;\n");
     s.push_str("    nLayerIter 50;\n");
     s.push_str("};\n\n");
@@ -416,6 +417,47 @@ mod tests {
             dict.matches('}').count(),
             "unbalanced braces"
         );
+    }
+
+    #[test]
+    fn layer_controls_include_foundation14_required_smoothing() {
+        let config = MeshingConfig {
+            add_layers: true,
+            ..Default::default()
+        };
+        let dict = generate_snappy_hex_mesh_dict(&config, "part", "part.stl");
+        for entry in [
+            "nSmoothSurfaceNormals 1;",
+            "nSmoothNormals 3;",
+            "nSmoothThickness 2;",
+            "minMedialAxisAngle 90;",
+            "nRelaxIter 3;",
+            "maxThicknessToMedialRatio 0.3;",
+            "nSurfaceLayers 5;",
+        ] {
+            assert!(dict.contains(entry), "missing required layer entry {entry}");
+        }
+        assert!(!dict.contains("minMedianAxisAngle"));
+    }
+
+    #[test]
+    fn layer_controls_preserve_custom_settings_and_wall_selection() {
+        let config = MeshingConfig {
+            add_layers: true,
+            layer_count: 3,
+            layer_expansion_ratio: 1.15,
+            layer_final_thickness: 0.4,
+            ..Default::default()
+        };
+        let dict = generate_snappy_hex_mesh_dict(&config, "part", "part.stl");
+        for patch in ["lowerWall", "upperWall", "sideWalls", "part"] {
+            assert!(dict.contains(&format!(
+                "{patch}\n        {{\n            nSurfaceLayers 3;"
+            )));
+        }
+        assert_eq!(dict.matches("nSurfaceLayers").count(), 4);
+        assert!(dict.contains("expansionRatio 1.150000;"));
+        assert!(dict.contains("finalLayerThickness 0.400000;"));
     }
 
     #[test]
