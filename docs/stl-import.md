@@ -1,0 +1,22 @@
+# STL import contract
+
+Import accepts nonempty binary STL with exactly the declared triangle count, or
+one ASCII solid with complete three-vertex facets. Binary headers are arbitrary;
+exact binary length takes precedence over ASCII-looking header words.
+
+ASCII requires a solid header on its own line, complete facet/normal/outer loop,
+three vertices, endloop/endfacet, and endsolid. Whitespace within the facet body
+is flexible. Names may contain spaces; an optional closing name must match the
+opening name by whitespace-separated tokens. Multiple solids are not flattened.
+Empty input, extra vertices, missing terminators and extra binary bytes fail.
+
+All numeric components must be finite, scale must be finite and positive, and
+scaled coordinates must remain finite. Parse/validation failure leaves an existing
+normalized output unchanged and does not create a new normalized output. Exporter
+temporary files may remain for diagnosis; general I/O failure is not an atomic-write
+guarantee. These checks do not establish surface closedness, orientation, domain
+selection or CFD suitability.
+
+Run the CLI regressions with FLUIDCRAFT_TEST_BINARY set to the built executable:
+
+    python3 -m unittest discover -s scripts -p 'test_*.py'

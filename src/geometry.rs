@@ -73,20 +73,25 @@ pub fn read_stl(path: &Path) -> Result<StlMesh> {
     let bytes =
         std::fs::read(path).with_context(|| format!("reading STL file {}", path.display()))?;
 
-    // ASCII STL is text: identify it by the `facet` keyword, which appears right
-    // after the optional `solid` header. Binary bodies (including solidcraft's
-    // 80-byte-header variant) won't contain that token in their first bytes.
-    let head = &bytes[..bytes.len().min(512)];
-    if contains_token(head, b"facet") {
+    // Binary headers are arbitrary, even when they contain ASCII keywords.
+    if binary_stl_len(&bytes) == Some(bytes.len()) {
+        return read_stl_binary(&bytes);
+    }
+    if bytes
+        .iter()
+        .copied()
+        .skip_while(u8::is_ascii_whitespace)
+        .take(5)
+        .eq(b"solid".iter().copied())
+    {
         return read_stl_ascii(&bytes);
     }
-
-    // Binary STL: 80-byte header, u32 (LE) triangle count, then 50 bytes/triangle.
     read_stl_binary(&bytes)
 }
 
-fn contains_token(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
+fn binary_stl_len(bytes: &[u8]) -> Option<usize> {
+    let count = u32::from_le_bytes(bytes.get(80..84)?.try_into().ok()?) as usize;
+    count.checked_mul(50)?.checked_add(84)
 }
 
 /// Parse an STL numeric token, returning a clear error on malformed input.
@@ -103,84 +108,74 @@ fn parse_stl_f32(tok: &str) -> Result<f32> {
 }
 
 fn read_stl_ascii(bytes: &[u8]) -> Result<StlMesh> {
-    let text = String::from_utf8(bytes.to_vec()).context("ASCII STL is not valid UTF-8")?;
+    let text = std::str::from_utf8(bytes).context("ASCII STL is not valid UTF-8")?;
+    let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
+    let header = lines.next().context("missing STL solid header")?;
+    anyhow::ensure!(
+        header.split_whitespace().next() == Some("solid"),
+        "missing STL solid header"
+    );
+    // Solid names may contain spaces. Facet grammar itself is token-based.
+    let body = lines.collect::<Vec<_>>().join("\n");
+    let mut tokens = body.split_whitespace();
     let mut mesh = StlMesh::default();
-    let mut i = 0;
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    while i < tokens.len() {
-        let tok = tokens[i];
-        if tok == "facet" {
-            // facet normal nx ny nz
-            // outer loop
-            //   vertex x y z (x3)
-            // endloop
-            // endfacet
-            let mut normal = [0.0f32; 3];
-            let mut verts = Vec::new();
-            i += 1; // "facet"
-                    // ASCII STL is `facet normal nx ny nz`: skip the literal "normal"
-                    // keyword before its three components. Reading the keyword as a
-                    // component silently zeroed every normal and dropped a coordinate
-                    // (audit 2026-11-05).
-            if i >= tokens.len() || tokens[i] != "normal" {
-                return Err(anyhow::anyhow!(
-                    "malformed ASCII STL: facet missing 'normal' keyword"
-                ));
+    fn expect(tokens: &mut std::str::SplitWhitespace<'_>, expected: &str) -> Result<()> {
+        anyhow::ensure!(
+            tokens.next() == Some(expected),
+            "malformed ASCII STL: expected {expected}"
+        );
+        Ok(())
+    }
+    fn vector(tokens: &mut std::str::SplitWhitespace<'_>) -> Result<[f32; 3]> {
+        let mut v = [0.0; 3];
+        for x in &mut v {
+            *x = parse_stl_f32(tokens.next().context("incomplete STL vector")?)?;
+        }
+        Ok(v)
+    }
+    loop {
+        match tokens.next() {
+            Some("facet") => {
+                expect(&mut tokens, "normal")?;
+                let normal = vector(&mut tokens)?;
+                expect(&mut tokens, "outer")?;
+                expect(&mut tokens, "loop")?;
+                expect(&mut tokens, "vertex")?;
+                let v0 = vector(&mut tokens)?;
+                expect(&mut tokens, "vertex")?;
+                let v1 = vector(&mut tokens)?;
+                expect(&mut tokens, "vertex")?;
+                let v2 = vector(&mut tokens)?;
+                expect(&mut tokens, "endloop")?;
+                expect(&mut tokens, "endfacet")?;
+                mesh.triangles.push(StlTriangle { normal, v0, v1, v2 });
             }
-            i += 1; // "normal"
-            if i + 3 > tokens.len() {
-                return Err(anyhow::anyhow!(
-                    "malformed ASCII STL: facet with no normal components"
-                ));
+            Some("endsolid") => {
+                // Only the optional closing name may follow, matching the header.
+                let name = header.split_whitespace().skip(1).collect::<Vec<_>>();
+                let closing = tokens.collect::<Vec<_>>();
+                anyhow::ensure!(
+                    closing.is_empty() || closing == name,
+                    "unexpected data after endsolid"
+                );
+                anyhow::ensure!(!mesh.triangles.is_empty(), "STL contains no triangles");
+                return Ok(mesh);
             }
-            normal[0] = parse_stl_f32(tokens[i])?;
-            normal[1] = parse_stl_f32(tokens[i + 1])?;
-            normal[2] = parse_stl_f32(tokens[i + 2])?;
-            i += 3;
-            // skip "outer" "loop"
-            while i < tokens.len() && tokens[i] != "vertex" {
-                i += 1;
-            }
-            while i < tokens.len() && tokens[i] == "vertex" {
-                // Reads tokens[i+1..=i+3]; the guard must admit the last index,
-                // so error when i + 3 >= len. The prior `>` off-by-one let a
-                // truncated final vertex index out of bounds and panic.
-                if i + 3 >= tokens.len() {
-                    return Err(anyhow::anyhow!(
-                        "malformed ASCII STL: vertex with incomplete coordinates"
-                    ));
-                }
-                let v = [
-                    parse_stl_f32(tokens[i + 1])?,
-                    parse_stl_f32(tokens[i + 2])?,
-                    parse_stl_f32(tokens[i + 3])?,
-                ];
-                verts.push(v);
-                i += 4;
-            }
-            if verts.len() < 3 {
-                return Err(anyhow::anyhow!(
-                    "malformed ASCII STL: facet needs 3 vertices"
-                ));
-            }
-            mesh.triangles.push(StlTriangle {
-                normal,
-                v0: verts[0],
-                v1: verts[1],
-                v2: verts[2],
-            });
-        } else {
-            i += 1;
+            _ => anyhow::bail!("malformed ASCII STL: expected facet or endsolid"),
         }
     }
-    Ok(mesh)
 }
 
 fn read_stl_binary(bytes: &[u8]) -> Result<StlMesh> {
     if bytes.len() < 84 {
         return Err(anyhow::anyhow!("binary STL too short"));
     }
+    anyhow::ensure!(
+        binary_stl_len(bytes) == Some(bytes.len()),
+        "binary STL length does not match triangle count"
+    );
     let n = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+    anyhow::ensure!(n > 0, "STL contains no triangles");
     let mut mesh = StlMesh::default();
     let mut off = 84;
     for _ in 0..n {
@@ -416,6 +411,20 @@ mod tests {
             [0.0, 0.0, 1.0]
         );
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn incomplete_ascii_facet_is_rejected() {
+        let bytes =
+            b"solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n";
+        assert!(read_stl_ascii(bytes).is_err());
+    }
+
+    #[test]
+    fn binary_trailing_bytes_are_rejected() {
+        let mut bytes = vec![0u8; 135];
+        bytes[80..84].copy_from_slice(&1u32.to_le_bytes());
+        assert!(read_stl_binary(&bytes).is_err());
     }
 
     #[test]
