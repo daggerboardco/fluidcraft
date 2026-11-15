@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [main, master]
+  # Stacked feature PRs require the same unprivileged checks as default-base PRs.
   pull_request:
-    branches: [main, master]
 
 permissions:
   contents: read

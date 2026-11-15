@@ -1,0 +1,2121 @@
+use super::*;
+use fluidcraft::{
+    document::{AssetKind, Document},
+    document_case,
+};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+#[derive(Clone)]
+enum Action {
+    Open,
+    Close,
+    New,
+    Selection,
+    Recover(PathBuf),
+}
+struct PersistenceWorker {
+    handle: Option<std::thread::JoinHandle<(Document, Result<(), String>)>>,
+    path: PathBuf,
+    snapshot: bool,
+}
+impl PersistenceWorker {
+    fn spawn(
+        mut document: Document,
+        path: PathBuf,
+        snapshot: bool,
+        work: impl FnOnce(&mut Document) -> anyhow::Result<()> + Send + 'static,
+    ) -> Self {
+        let handle = std::thread::spawn(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut document)))
+                    .map_err(|_| "Document worker panicked; document retained".to_owned())
+                    .and_then(|r| r.map_err(|e| format!("{e:#}")));
+            (document, result)
+        });
+        Self {
+            handle: Some(handle),
+            path,
+            snapshot,
+        }
+    }
+}
+impl Drop for PersistenceWorker {
+    fn drop(&mut self) {
+        // Never detach a writer or delete its materialized inputs while it runs.
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+pub(super) enum CaptureNext {
+    Dispatch(Command),
+    Terminal(Result<(), JobFailure>),
+}
+struct OpenedDocument {
+    simulations: simulations::Simulations,
+    case: String,
+    document: Document,
+    working: tempfile::TempDir,
+    source_directory: tempfile::TempDir,
+}
+impl OpenedDocument {
+    fn load(path: &std::path::Path) -> anyhow::Result<Self> {
+        let document = Document::open(path, Default::default())?;
+        for metadata in [&document.manifest().setup, &document.manifest().view] {
+            anyhow::ensure!(
+                metadata.is_null() || metadata.is_object(),
+                "unsupported editor metadata shape"
+            );
+        }
+        super::domain_editor::Editor::from_metadata(&document.manifest().setup)?;
+        let working = document_case::materialize(&document)?;
+        let mut case = working.path().to_string_lossy().into_owned();
+        let simulations = Workspace::prepare_history(&document, &mut case)?;
+        let source_directory = tempfile::tempdir()?;
+        if document
+            .manifest()
+            .assets
+            .contains_key("source/geometry.step")
+        {
+            document.read_asset(
+                "source/geometry.step",
+                std::fs::File::create(source_directory.path().join("source.step"))?,
+            )?;
+        }
+        Ok(Self {
+            case,
+            simulations,
+            document,
+            working,
+            source_directory,
+        })
+    }
+}
+struct OpenWorker {
+    handle: Option<std::thread::JoinHandle<Result<OpenedDocument, String>>>,
+    path: PathBuf,
+    recovery: bool,
+}
+impl Drop for OpenWorker {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+#[derive(Default)]
+pub(super) struct Documents {
+    pub(super) document: Option<Document>,
+    worker: Option<PersistenceWorker>,
+    capture_next: Option<CaptureNext>,
+    pub(super) validating_dispatch: bool,
+    history_completion: Option<std::sync::mpsc::Receiver<simulations::HistoryCompletion>>,
+    opening: Option<OpenWorker>,
+    path: Option<PathBuf>,
+    pub(super) working: Option<tempfile::TempDir>,
+    source_directory: Option<tempfile::TempDir>,
+    observed_inputs: Option<(String, String)>,
+    setup_metadata: serde_json::Value,
+    setup_baseline: serde_json::Value,
+    domain_baseline: serde_json::Value,
+    view_baseline: serde_json::Value,
+    view_metadata: serde_json::Value,
+    pending: Option<Action>,
+    prompt_focused: bool,
+    pub(super) selection_prompt_focused: bool,
+    picker: Option<std::sync::mpsc::Receiver<(bool, Option<PathBuf>)>>,
+    last_recovery: Option<Instant>,
+    recovery_path: Option<PathBuf>,
+    recovery_candidates: Vec<PathBuf>,
+    error: String,
+    allow_close: bool,
+    pub(super) capture_failed: bool,
+}
+impl Documents {
+    pub(super) fn action_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(super) fn persisting(&self) -> bool {
+        self.worker.is_some() || self.opening.is_some()
+    }
+    pub(super) fn busy(&self) -> bool {
+        self.worker.is_some()
+            || self.opening.is_some()
+            || self.picker.is_some()
+            || self.pending.is_some()
+            || !self.recovery_candidates.is_empty()
+    }
+}
+// Patch only fields understood by this editor; unknown values are never executed.
+fn merge_metadata(
+    original: &serde_json::Value,
+    baseline: &serde_json::Value,
+    known: serde_json::Value,
+) -> serde_json::Value {
+    let mut merged = original.clone();
+    for (key, value) in known.as_object().unwrap() {
+        if baseline.get(key) == Some(value) {
+            continue;
+        }
+        if !merged.is_object() {
+            merged = serde_json::json!({});
+        }
+        merged
+            .as_object_mut()
+            .unwrap()
+            .insert(key.clone(), value.clone());
+    }
+    merged
+}
+impl Workspace {
+    pub(super) fn setup_value(&self) -> serde_json::Value {
+        merge_metadata(
+            &self.documents.setup_metadata,
+            &self.documents.setup_baseline,
+            serde_json::json!({"scale":self.scale,"layers":self.layers,"fluid":self.fluid,"temperature":self.temperature,"ranks":self.ranks,
+                "domain_enabled": self.domain.enabled,
+                "domain_setup": merge_metadata(
+                    &self.documents.setup_metadata["domain_setup"],
+                    &self.documents.domain_baseline,
+                    serde_json::to_value(&self.domain.setup).expect("finite editor controls"))}),
+        )
+    }
+    fn view_value(&self) -> serde_json::Value {
+        merge_metadata(
+            &self.documents.view_metadata,
+            &self.documents.view_baseline,
+            serde_json::json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,"pan":[self.pan.x,self.pan.y],"visible":self.visible,"stage":self.stage}),
+        )
+    }
+    pub(super) fn apply_setup_value(&mut self, setup: &serde_json::Value) {
+        self.documents.setup_baseline = serde_json::Value::Null;
+        self.documents.setup_metadata = setup.clone();
+        self.domain = super::domain_editor::Editor::from_metadata(setup)
+            .expect("setup admitted before workspace replacement");
+        self.scale = setup["scale"].as_f64().unwrap_or(1.0) as f32;
+        self.layers = setup["layers"].as_bool().unwrap_or(false);
+        self.fluid = setup["fluid"].as_str().unwrap_or("water").into();
+        self.temperature = setup["temperature"].as_f64().unwrap_or(293.15);
+        self.ranks = setup["ranks"].as_u64().unwrap_or(1).max(1) as usize;
+        self.documents.domain_baseline =
+            serde_json::to_value(&self.domain.setup).expect("typed domain controls");
+        self.documents.setup_baseline = self.setup_value();
+    }
+    pub(super) fn sync_document(&mut self, capture: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
+        if self.documents.document.is_none() {
+            self.documents.document = Some(Document::new("Untitled", Default::default())?);
+        }
+        let setup = self.setup_value();
+        let view = self.view_value();
+        let inputs = (self.case.clone(), self.geometry.clone());
+        let changed = self.documents.observed_inputs.as_ref() != Some(&inputs);
+        self.documents.observed_inputs = Some(inputs);
+        let doc = self.documents.document.as_mut().unwrap();
+        if changed || doc.manifest().setup != setup {
+            doc.set_setup(setup);
+        }
+        if doc.manifest().view != view {
+            doc.set_view(view);
+        }
+        if capture {
+            doc.update_assets(|doc| {
+                if std::path::Path::new(&self.case).is_dir() {
+                    document_case::capture(doc, std::path::Path::new(&self.case))?;
+                }
+                doc.delete_asset("source/geometry.step");
+                if !self.geometry.is_empty() {
+                    doc.add_file(
+                        "source/geometry.step",
+                        AssetKind::SourceGeometry,
+                        std::path::Path::new(&self.geometry),
+                    )?;
+                }
+                Ok(())
+            })?;
+        }
+        if capture {
+            self.documents.capture_failed = false;
+        }
+        if self.job.is_some() && !doc.manifest().interrupted {
+            doc.set_interrupted(true);
+        }
+        Ok(())
+    }
+    pub(super) fn start_capture(&mut self, next: CaptureNext) -> anyhow::Result<()> {
+        self.sync_document(false)?;
+        let case = self.case.clone();
+        // Capture the actual selected geometry, not a stale preview snapshot.
+        let geometry = self.geometry.clone();
+        let document = self.documents.document.take().unwrap();
+        self.documents.worker = Some(PersistenceWorker::spawn(
+            document,
+            PathBuf::new(),
+            true,
+            move |doc| {
+                doc.update_assets(|doc| {
+                    if std::path::Path::new(&case).is_dir() {
+                        document_case::capture(doc, std::path::Path::new(&case))?;
+                    }
+                    doc.delete_asset("source/geometry.step");
+                    if !geometry.is_empty() {
+                        doc.add_file(
+                            "source/geometry.step",
+                            AssetKind::SourceGeometry,
+                            std::path::Path::new(&geometry),
+                        )?;
+                    }
+                    Ok(())
+                })
+            },
+        ));
+        self.documents.capture_next = Some(next);
+        self.status = "Capturing document…".into();
+        Ok(())
+    }
+    pub(super) fn start_history_work(
+        &mut self,
+        work: impl FnOnce(&mut Document) -> anyhow::Result<simulations::HistoryCompletion>
+            + Send
+            + 'static,
+    ) -> anyhow::Result<()> {
+        self.sync_document(false)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let document = self.documents.document.take().unwrap();
+        self.documents.worker = Some(PersistenceWorker::spawn(
+            document,
+            PathBuf::new(),
+            true,
+            move |doc| {
+                let completion = work(doc)?;
+                tx.send(completion)
+                    .map_err(|_| anyhow::anyhow!("History receiver closed"))
+            },
+        ));
+        self.documents.history_completion = Some(rx);
+        Ok(())
+    }
+    pub(super) fn cancel_pending_dispatch(&mut self) {
+        if self.documents.validating_dispatch
+            || matches!(self.documents.capture_next, Some(CaptureNext::Dispatch(_)))
+        {
+            self.documents.validating_dispatch = false;
+            self.simulations.captured = None;
+            self.documents.capture_next = None;
+            self.status = "Operation cancelled before dispatch; waiting for capture".into();
+        }
+    }
+    fn start_open(&mut self, path: PathBuf, recovery: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.documents.persisting()
+                && self.job.is_none()
+                && self.preview_read.is_none()
+                && self.folder_pick.is_none()
+                && self.recovery.is_none(),
+            "Workspace is not quiescent"
+        );
+        let input = path.clone();
+        let handle = std::thread::spawn(move || {
+            std::panic::catch_unwind(|| OpenedDocument::load(&input))
+                .map_err(|_| "Document open worker panicked".to_owned())
+                .and_then(|r| r.map_err(|e| format!("{e:#}")))
+        });
+        self.documents.opening = Some(OpenWorker {
+            handle: Some(handle),
+            path,
+            recovery,
+        });
+        Ok(())
+    }
+    fn poll_open(&mut self) {
+        if !self
+            .documents
+            .opening
+            .as_ref()
+            .is_some_and(|w| w.handle.as_ref().unwrap().is_finished())
+        {
+            return;
+        }
+        let mut worker = self.documents.opening.take().unwrap();
+        match worker.handle.take().unwrap().join() {
+            Ok(Ok(opened)) => {
+                self.install_opened(opened, worker.path.clone(), worker.recovery);
+                self.documents.error.clear();
+            }
+            Ok(Err(error)) => self.documents.error = error,
+            Err(_) => self.documents.error = "Document open worker terminated unexpectedly".into(),
+        }
+    }
+    fn document_picker(&mut self, save: bool, ctx: &egui::Context) {
+        if self.documents.picker.is_some() || self.documents.persisting() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        let dialog = self
+            .folder_dialog
+            .clone()
+            .add_filter("Fluidcraft document", &["flc"]);
+        self.documents.picker = Some(rx);
+        std::thread::spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+                .and_then(|rt| {
+                    rt.block_on(async {
+                        if save {
+                            dialog.set_file_name("Untitled.flc").save_file().await
+                        } else {
+                            dialog.pick_file().await
+                        }
+                    })
+                })
+                .map(|f| f.path().to_owned());
+            let _ = tx.send((save, result));
+            ctx.request_repaint();
+        });
+    }
+    fn save_document(&mut self, path: PathBuf) -> anyhow::Result<()> {
+        self.start_persistence(path, false)
+    }
+    fn start_persistence(&mut self, path: PathBuf, snapshot: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
+        anyhow::ensure!(
+            self.preview_read.is_none() && self.folder_pick.is_none() && self.recovery.is_none(),
+            "Workspace is not quiescent"
+        );
+        anyhow::ensure!(
+            !self.documents.capture_failed || self.job.is_none(),
+            "Last capture failed; cannot save a running snapshot"
+        );
+        self.sync_document(false)?;
+        let (history, selection) = self.history_snapshot()?;
+        let capture = self.job.is_none();
+        let case = self.case.clone();
+        let geometry = self.geometry.clone();
+        let scenario_paths = self.simulations.case_paths.clone();
+        let geometry_paths = self.simulations.geometry_paths.clone();
+        let destination = path.clone();
+        let document = self.documents.document.take().unwrap();
+        self.documents.worker = Some(PersistenceWorker::spawn(
+            document,
+            path,
+            snapshot,
+            move |doc| {
+                if capture {
+                    doc.update_assets(|doc| {
+                        simulations::capture_scenarios(doc, &scenario_paths)?;
+                        simulations::capture_geometry(doc, &geometry_paths)?;
+                        if std::path::Path::new(&case).is_dir() {
+                            document_case::capture(doc, std::path::Path::new(&case))?;
+                        }
+                        doc.delete_asset("source/geometry.step");
+                        if !geometry.is_empty() {
+                            doc.add_file(
+                                "source/geometry.step",
+                                AssetKind::SourceGeometry,
+                                std::path::Path::new(&geometry),
+                            )?;
+                        }
+                        Ok(())
+                    })?;
+                }
+                simulations::persist(doc, &history, selection)?;
+                if snapshot {
+                    doc.save_snapshot(&destination)
+                } else {
+                    doc.save(&destination)
+                }
+            },
+        ));
+        Ok(())
+    }
+    pub(super) fn poll_persistence(&mut self, ctx: &egui::Context) {
+        if !self
+            .documents
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.handle.as_ref().unwrap().is_finished())
+        {
+            return;
+        }
+        let mut worker = self.documents.worker.take().unwrap();
+        let next = self.documents.capture_next.take();
+        let history_completion = self.documents.history_completion.take();
+        match worker.handle.take().unwrap().join() {
+            Ok((document, result)) => {
+                self.documents.document = Some(document);
+                // The view stays interactive while the worker owns its snapshot.
+                // Reconcile current metadata before a successful save can consume
+                // a pending destructive action; newer edits need another decision.
+                let metadata_synced = match self.sync_document(false) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        self.documents.error = error.to_string();
+                        false
+                    }
+                };
+                match result {
+                    Ok(()) => {
+                        self.documents.capture_failed = false;
+                        if metadata_synced {
+                            self.documents.error.clear();
+                        }
+                        if let Some(rx) = history_completion {
+                            match rx.recv() {
+                                Ok(completion) => self.finish_history_work(completion),
+                                Err(_) => {
+                                    self.documents.validating_dispatch = false;
+                                    self.simulations.captured = None;
+                                    self.documents.error =
+                                        "History worker returned no result".into()
+                                }
+                            }
+                        }
+                        if let Some(next) = next {
+                            match next {
+                                CaptureNext::Dispatch(command)
+                                    if !self.closing && self.documents.pending.is_none() =>
+                                {
+                                    self.dispatch_command(command)
+                                }
+                                CaptureNext::Dispatch(_) => {}
+                                CaptureNext::Terminal(result) => {
+                                    // Captured failures/cancellations remain partial evidence.
+                                    self.documents
+                                        .document
+                                        .as_mut()
+                                        .unwrap()
+                                        .set_interrupted(result.is_err());
+                                    self.finish_terminal(ctx, result);
+                                }
+                            }
+                        } else if !worker.snapshot {
+                            self.documents.path = Some(worker.path.clone());
+                            self.status = "Native document saved with all retained assets".into();
+                            // Running saves contain only the pre-run snapshot. Ask again
+                            // after cleanup and capture make terminal evidence dirty.
+                            if self.job.is_none()
+                                && metadata_synced
+                                && self
+                                    .documents
+                                    .document
+                                    .as_ref()
+                                    .is_some_and(|doc| !doc.dirty())
+                            {
+                                if let Some(action) = self.documents.pending.take() {
+                                    self.perform_document_action(action, ctx);
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        if self.documents.validating_dispatch {
+                            self.documents.validating_dispatch = false;
+                            self.simulations.captured = None;
+                        }
+                        self.documents.capture_failed = true;
+                        self.documents.error = error.clone();
+                        self.detail = format!("Document capture failed: {error}");
+                        if let Some(CaptureNext::Terminal(result)) = next {
+                            self.finish_terminal(ctx, result);
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                self.documents.validating_dispatch = false;
+                self.simulations.captured = None;
+                self.documents.error =
+                    "Document worker terminated unexpectedly; preserve working files".into();
+                self.recovery = Some(self.documents.error.clone());
+            }
+        }
+    }
+    #[cfg(test)]
+    fn open_document(&mut self, path: PathBuf, recovery: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
+        let opened = OpenedDocument::load(&path)?;
+        self.install_opened(opened, path, recovery);
+        Ok(())
+    }
+    fn install_opened(&mut self, opened: OpenedDocument, path: PathBuf, recovery: bool) {
+        let OpenedDocument {
+            case,
+            simulations,
+            document: mut doc,
+            working,
+            source_directory,
+        } = opened;
+        // Consume the template marker in private staging, never in the original.
+        let template =
+            doc.manifest().view.get("fluidcraft_template") == Some(&serde_json::json!(1));
+        if template {
+            let mut view = doc.manifest().view.clone();
+            view.as_object_mut().unwrap().remove("fluidcraft_template");
+            doc.set_view(view);
+        }
+        let setup = doc.manifest().setup.clone();
+        let view = doc.manifest().view.clone();
+        self.documents.view_metadata = view.clone();
+        let source = source_directory.path().join("source.step");
+        self.apply_setup_value(&setup);
+        self.yaw = view["yaw"].as_f64().unwrap_or(0.65);
+        self.pitch = view["pitch"].as_f64().unwrap_or(0.45);
+        self.zoom = view["zoom"].as_f64().unwrap_or(1.0) as f32;
+        self.pan = vec2(
+            view["pan"][0].as_f64().unwrap_or(0.0) as f32,
+            view["pan"][1].as_f64().unwrap_or(0.0) as f32,
+        );
+        self.visible = view["visible"].as_bool().unwrap_or(true);
+        self.stage = (view["stage"].as_u64().unwrap_or(0) as usize).min(6);
+        self.documents.view_baseline = serde_json::Value::Null;
+        self.documents.view_baseline = self.view_value();
+        self.case = case;
+        self.geometry = if let Some(geometry) = simulations.selected_geometry() {
+            geometry.to_owned()
+        } else if source.is_file() {
+            source.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        self.preview_source = None;
+        self.preview_mesh = None;
+        self.mesh = None;
+        self.detail.clear();
+        self.documents.capture_failed = false;
+        self.documents.document = Some(doc);
+        self.documents.working = Some(working);
+        self.documents.source_directory = Some(source_directory);
+        self.simulations = simulations;
+        self.documents.observed_inputs = Some((self.case.clone(), self.geometry.clone()));
+        self.documents.path = if recovery || template {
+            None
+        } else {
+            Some(path)
+        };
+        if recovery {
+            self.documents.document.as_mut().unwrap().set_setup(setup);
+        }
+        self.home_page = false;
+        self.status = if template {
+            "Created unsaved template copy; Save chooses a new destination"
+        } else {
+            "Opened inert native document; no tools executed"
+        }
+        .into();
+    }
+    pub(super) fn request_document_open(&mut self, ctx: &egui::Context) {
+        self.request_document_action(Action::Open, ctx);
+    }
+    fn request_document_action(&mut self, action: Action, ctx: &egui::Context) {
+        if self.job.is_some() || self.documents.picker.is_some() || self.documents.persisting() {
+            return;
+        }
+        if self
+            .documents
+            .document
+            .as_ref()
+            .is_some_and(Document::dirty)
+        {
+            self.documents.pending = Some(action);
+        } else {
+            self.perform_document_action(action, ctx);
+        }
+    }
+    fn cancel_document_action(&mut self) {
+        if matches!(self.documents.pending.take(), Some(Action::Selection)) {
+            self.cancel_selection();
+            self.documents.selection_prompt_focused = false;
+        }
+        self.documents.prompt_focused = false;
+    }
+    pub(super) fn request_setup_selection(&mut self, ctx: &egui::Context) {
+        self.request_document_action(Action::Selection, ctx);
+    }
+    fn perform_document_action(&mut self, action: Action, ctx: &egui::Context) {
+        match action {
+            Action::Selection => {
+                self.documents = Documents::default();
+                self.simulations = Default::default();
+                self.accept_selection();
+            }
+            Action::Recover(path) => {
+                if let Err(e) = self.start_open(path, true) {
+                    self.documents.error = e.to_string();
+                }
+            }
+            Action::Open => self.document_picker(false, ctx),
+            Action::Close => {
+                if self.job.is_some() || self.documents.persisting() || self.preview_read.is_some()
+                {
+                    self.documents.pending = Some(Action::Close);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    return;
+                }
+                self.documents.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Action::New => {
+                self.simulations = Default::default();
+                self.documents = Documents::default();
+                self.case.clear();
+                self.geometry.clear();
+                self.mesh = None;
+                self.preview_source = None;
+                self.preview_mesh = None;
+                self.apply_setup_value(&serde_json::Value::Null);
+                self.home_page = true;
+                self.home_section = HomeAction::New;
+            }
+        }
+    }
+    pub(super) fn document_frame(&mut self, ctx: &egui::Context) {
+        // Observe close before polling: a ready capture must not dispatch in the
+        // same frame that the user asks to leave.
+        if self.documents.persisting()
+            && (ctx.input(|i| i.viewport().close_requested()) || self.closing)
+        {
+            self.cancel_pending_dispatch();
+            self.documents.pending = Some(Action::Close);
+            self.closing = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.poll_open();
+        self.poll_persistence(ctx);
+        if self.recovery.is_some() {
+            return;
+        }
+        if self.documents.persisting() {
+            if ctx.input(|i| i.viewport().close_requested()) || self.closing {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.cancel_pending_dispatch();
+                self.closing = false;
+                self.documents.pending = Some(Action::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        }
+        if self.documents.document.is_some() || !self.case.is_empty() || !self.geometry.is_empty() {
+            if let Err(e) = self.sync_document(false) {
+                self.documents.error = e.to_string();
+            }
+        }
+        if (ctx.input(|i| i.viewport().close_requested()) || self.closing)
+            && !self.documents.allow_close
+            && self.job.is_none()
+            && self
+                .documents
+                .document
+                .as_ref()
+                .is_some_and(Document::dirty)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing = false;
+            self.documents.pending = Some(Action::Close);
+        }
+        let picked = match self.documents.picker.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(value)) => Some(value),
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.documents.picker = None;
+                self.documents.error = "Document picker disconnected".into();
+                None
+            }
+            _ => None,
+        };
+        if let Some((save, path)) = picked {
+            self.documents.picker = None;
+            if let Some(path) = path {
+                let result = if save {
+                    self.save_document(path)
+                } else {
+                    self.start_open(path, false)
+                };
+                match result {
+                    Ok(()) => {}
+                    Err(e) => self.documents.error = format!("{e:#}"),
+                }
+            }
+        }
+        if self.documents.pending.is_some()
+            && self.job.is_none()
+            && self.preview_read.is_none()
+            && self.documents.picker.is_none()
+            && !self.documents.persisting()
+        {
+            let reverse = ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+            let tab =
+                reverse || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+            if tab {
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            }
+            let first_frame = !self.documents.prompt_focused;
+            self.documents.prompt_focused = true;
+            let modal = egui::Modal::new(egui::Id::unique("unsaved-changes")).show(ctx, |ui| {
+                ui.heading("Unsaved changes");
+                ui.ctx().accesskit_node_builder(ui.scope_id(), |node| {
+                    node.set_role(egui::accesskit::Role::Dialog);
+                    node.set_label("Unsaved changes");
+                });
+                ui.label("Save changes before continuing?");
+                ui.horizontal(|ui| {
+                    let save = ui.button("Save");
+                    if save.clicked() {
+                        if let Some(path) = self.documents.path.clone() {
+                            match self.save_document(path) {
+                                Ok(()) => {}
+                                Err(e) => self.documents.error = e.to_string(),
+                            }
+                        } else {
+                            self.document_picker(true, ctx);
+                        }
+                    }
+                    let discard = ui.button("Discard");
+                    if discard.clicked() {
+                        let a = self.documents.pending.take().unwrap();
+                        self.perform_document_action(a, ctx);
+                    }
+                    let cancel = ui.button("Cancel");
+                    if first_frame {
+                        cancel.request_focus();
+                    }
+                    if cancel.clicked() {
+                        self.cancel_document_action();
+                    }
+                    if tab {
+                        let controls = [&save, &discard, &cancel];
+                        let current = controls.iter().position(|r| r.has_focus()).unwrap_or(2);
+                        controls[(current + if reverse { 2 } else { 1 }) % 3].request_focus();
+                    }
+                });
+            });
+            if modal.should_close() {
+                self.cancel_document_action();
+            }
+        } else {
+            self.documents.prompt_focused = false;
+        }
+        // Automatic recovery must not take document ownership midway through an
+        // interaction. Include release events: a click can begin and end in one
+        // frame, before its target has been rendered. Explicit saves keep their
+        // existing safety checks and are not subject to this idle-only policy.
+        if self.case_editable()
+            && !self.simulations.interacting()
+            && !ctx.text_edit_focused()
+            && !ctx.input(|i| {
+                i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released()
+            })
+            && self
+                .documents
+                .document
+                .as_ref()
+                .is_some_and(Document::dirty)
+            && self
+                .documents
+                .last_recovery
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(30))
+        {
+            let result = (|| -> anyhow::Result<()> {
+                let dir = recovery_directory()?;
+                let path = self
+                    .documents
+                    .recovery_path
+                    .get_or_insert_with(|| {
+                        dir.join(format!(
+                            "recovery-{}-{}.flc",
+                            std::process::id(),
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_nanos()
+                        ))
+                    })
+                    .clone();
+                self.start_persistence(path, true)?;
+                Ok(())
+            })();
+            self.documents.last_recovery = Some(Instant::now());
+            if let Err(e) = result {
+                self.documents.error = format!("Recovery snapshot failed: {e}");
+            }
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+    pub(super) fn document_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(self.case_editable(), egui::Button::new("New document"))
+                .clicked()
+            {
+                self.request_document_action(Action::New, ui.ctx());
+            }
+            if ui
+                .add_enabled(self.case_editable(), egui::Button::new("Open document…"))
+                .clicked()
+            {
+                self.request_document_open(ui.ctx());
+            }
+            if ui
+                .add_enabled(
+                    !self.documents.persisting() && self.documents.picker.is_none(),
+                    egui::Button::new("Save"),
+                )
+                .clicked()
+            {
+                if let Some(path) = self.documents.path.clone() {
+                    if let Err(e) = self.save_document(path) {
+                        self.documents.error = e.to_string();
+                    }
+                } else {
+                    self.document_picker(true, ui.ctx());
+                }
+            }
+            if ui
+                .add_enabled(!self.documents.busy(), egui::Button::new("Save As…"))
+                .clicked()
+            {
+                self.document_picker(true, ui.ctx());
+            }
+            if ui
+                .add_enabled(self.case_editable(), egui::Button::new("Recover…"))
+                .clicked()
+            {
+                self.documents.recovery_candidates = recovery_directory()
+                    .ok()
+                    .and_then(|p| std::fs::read_dir(p).ok())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|x| x == "flc"))
+                    .collect();
+            }
+            if self.documents.persisting() {
+                ui.spinner();
+                ui.label("Processing document…");
+                if (self.documents.validating_dispatch
+                    || matches!(self.documents.capture_next, Some(CaptureNext::Dispatch(_))))
+                    && ui.button("Cancel operation").clicked()
+                {
+                    self.cancel_pending_dispatch();
+                }
+                if self.documents.pending.is_some() && ui.button("Cancel pending action").clicked()
+                {
+                    self.cancel_document_action();
+                }
+            }
+            if let Some(doc) = &self.documents.document {
+                ui.label(format!(
+                    "{} · retained {} bytes · stored {} bytes",
+                    if doc.dirty() { "Unsaved" } else { "Saved" },
+                    doc.retained_bytes(),
+                    doc.stored_bytes().unwrap_or(0)
+                ));
+            }
+            if self.job.is_some() {
+                ui.label(
+                    "Running save: last quiescent snapshot; marked interrupted, not restartable.",
+                );
+            }
+        });
+        if !self.documents.recovery_candidates.is_empty() {
+            let mut selected = None;
+            egui::Window::new("Recovery snapshots").show(ui.ctx(),|ui|{
+                ui.label("Recover into a new unsaved document. Save or discard the active document first.");
+                for path in &self.documents.recovery_candidates {
+                    if ui.add_enabled(self.job.is_none() && self.preview_read.is_none() && self.folder_pick.is_none(),egui::Button::new(path.file_name().unwrap_or_default().to_string_lossy())).clicked(){selected=Some(path.clone());}
+                }
+                if ui.button("Cancel recovery").clicked(){selected=Some(PathBuf::new());}
+            });
+            if let Some(path) = selected {
+                self.documents.recovery_candidates.clear();
+                if !path.as_os_str().is_empty() {
+                    self.request_document_action(Action::Recover(path), ui.ctx());
+                }
+            }
+        }
+        if !self.documents.error.is_empty() {
+            ui.colored_label(Color32::LIGHT_RED, &self.documents.error);
+        }
+    }
+}
+fn recovery_directory() -> anyhow::Result<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .ok_or_else(|| anyhow::anyhow!("no recovery state directory"))?;
+    let dir = base.join("fluidcraft/recovery");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn opening_exported_template_instantiates_unsaved_copy() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("template.flc");
+        let saved_copy = root.path().join("copy.flc");
+        let mut app = Workspace {
+            temperature: 320.0,
+            ..Default::default()
+        };
+        app.sync_document(false)?;
+        app.export_template(source.clone())?;
+        finish(&mut app);
+        let original = std::fs::read(&source)?;
+        app.open_document(source.clone(), false)?;
+        assert!(app.documents.path.is_none());
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        assert!(app
+            .documents
+            .document
+            .as_ref()
+            .unwrap()
+            .manifest()
+            .view
+            .get("fluidcraft_template")
+            .is_none());
+        assert_eq!(app.temperature, 320.0);
+        assert!(
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?
+                .simulations()
+                .is_empty()
+        );
+        assert!(app.job.is_none());
+        app.temperature = 330.0;
+        app.save_document(saved_copy.clone())?;
+        finish(&mut app);
+        assert_eq!(std::fs::read(&source)?, original);
+        app.open_document(saved_copy.clone(), false)?;
+        assert_eq!(app.documents.path, Some(saved_copy));
+        assert!(!app.documents.document.as_ref().unwrap().dirty());
+        assert_eq!(app.temperature, 330.0);
+        Ok(())
+    }
+    fn finish(app: &mut Workspace) {
+        while app.documents.worker.is_some() {
+            app.poll_persistence(&egui::Context::default());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    #[cfg(feature = "gui-tests")]
+    fn gui_frame(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn recovery_waits_for_text_and_pointer_then_resumes_dirty() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        let root = tempfile::tempdir()?;
+        app.documents.recovery_path = Some(root.path().join("recovery.flc"));
+        let mut text = String::new();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.text_edit_singleline(&mut text).request_focus();
+        });
+        output.textures_delta.clear();
+        assert!(ctx.text_edit_focused());
+        gui_frame(&mut app, &ctx, vec![egui::Event::Text("editing".into())]);
+        assert!(!app.documents.persisting());
+        assert!(app.documents.last_recovery.is_none());
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let pos = egui::pos2(1270.0, 790.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(pos), button(true)],
+            vec![], // held across frames
+            vec![button(false)],
+            vec![button(true), button(false)], // a complete same-frame click
+        ] {
+            gui_frame(&mut app, &ctx, events);
+            assert!(!app.documents.persisting());
+            assert!(app.documents.last_recovery.is_none());
+        }
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(app.documents.persisting());
+        finish(&mut app);
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        assert!(root.path().join("recovery.flc").exists());
+        Ok(())
+    }
+    #[cfg(feature = "gui-tests")]
+    fn tap(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) -> egui::accesskit::TreeUpdate {
+        for pressed in [true, false] {
+            gui_frame(
+                app,
+                ctx,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }],
+            );
+        }
+        gui_frame(app, ctx, vec![])
+    }
+    #[cfg(feature = "gui-tests")]
+    fn focused(tree: &egui::accesskit::TreeUpdate) -> Option<&str> {
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .and_then(|(_, n)| n.label())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn dirty_selection_modal_handoff_and_cancel_escape() -> anyhow::Result<()> {
+        for imported in [false, true] {
+            for escape in [false, true] {
+                let ctx = kit::test_support::context();
+                ctx.enable_accesskit();
+                let mut app = Workspace {
+                    case: "original-destination".into(),
+                    temperature: 310.0,
+                    ..Default::default()
+                };
+                app.sync_document(false)?;
+                app.documents.last_recovery = Some(Instant::now());
+                app.pending_box = !imported;
+                app.pending_geometry = imported.then(|| "replacement.step".into());
+                gui_frame(&mut app, &ctx, vec![]);
+                gui_frame(&mut app, &ctx, vec![]);
+                assert_eq!(
+                    focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE)),
+                    Some("Use in a new setup")
+                );
+                let tree = tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+                assert!(matches!(app.documents.pending, Some(Action::Selection)));
+                assert!(
+                    !tree
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("Use in a new setup")),
+                    "selection must relinquish its modal"
+                );
+                assert_eq!(focused(&tree), Some("Cancel"));
+                tap(
+                    &mut app,
+                    &ctx,
+                    if escape {
+                        egui::Key::Escape
+                    } else {
+                        egui::Key::Enter
+                    },
+                    egui::Modifiers::NONE,
+                );
+                assert!(app.documents.pending.is_none());
+                assert!(!app.pending_box && app.pending_geometry.is_none());
+                assert_eq!(app.case, "original-destination");
+                assert_eq!(app.temperature, 310.0);
+                let root = tempfile::tempdir()?;
+                app.save_document(root.path().join("later.flc"))?;
+                finish(&mut app);
+                assert_eq!(
+                    app.case, "original-destination",
+                    "a later save cannot replay the cancelled selection"
+                );
+            }
+        }
+        Ok(())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn dirty_selection_save_discard_and_keyboard_cycle() -> anyhow::Result<()> {
+        for imported in [false, true] {
+            for save in [false, true] {
+                let root = tempfile::tempdir()?;
+                let original = root.path().join("original.step");
+                let replacement = root.path().join("replacement.step");
+                std::fs::write(&original, b"original geometry")?;
+                std::fs::write(&replacement, b"replacement geometry")?;
+                let path = root.path().join("saved.flc");
+                let ctx = kit::test_support::context();
+                ctx.enable_accesskit();
+                let mut app = Workspace {
+                    geometry: original.to_string_lossy().into_owned(),
+                    temperature: 310.0,
+                    ..Default::default()
+                };
+                app.sync_document(false)?;
+                app.documents.path = Some(path.clone());
+                app.documents.last_recovery = Some(Instant::now());
+                app.pending_box = !imported;
+                let proposed = imported.then(|| replacement.to_string_lossy().into_owned());
+                app.pending_geometry = proposed.clone();
+                gui_frame(&mut app, &ctx, vec![]);
+                gui_frame(&mut app, &ctx, vec![]);
+                tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
+                tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+                for (modifiers, labels) in [
+                    (egui::Modifiers::NONE, ["Save", "Discard", "Cancel"]),
+                    (egui::Modifiers::SHIFT, ["Discard", "Save", "Cancel"]),
+                ] {
+                    for expected in labels {
+                        assert_eq!(
+                            focused(&tap(&mut app, &ctx, egui::Key::Tab, modifiers)),
+                            Some(expected)
+                        );
+                        assert!(matches!(app.documents.pending, Some(Action::Selection)));
+                        assert_eq!(app.pending_geometry, proposed);
+                        assert_eq!(app.pending_box, !imported);
+                    }
+                }
+                tap(
+                    &mut app,
+                    &ctx,
+                    egui::Key::Tab,
+                    if save {
+                        egui::Modifiers::NONE
+                    } else {
+                        egui::Modifiers::SHIFT
+                    },
+                );
+                tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+                finish(&mut app);
+                assert!(app.documents.pending.is_none(), "{}", app.documents.error);
+                assert!(!app.pending_box && app.pending_geometry.is_none());
+                assert_eq!(app.geometry, proposed.unwrap_or_default());
+                assert!(app.case.is_empty());
+                assert_eq!(app.route(), Route::Setup(0));
+                assert_eq!(path.exists(), save);
+                if save {
+                    let saved = Document::open(&path, Default::default())?;
+                    assert_eq!(saved.manifest().setup["temperature"], 310.0);
+                    let mut bytes = Vec::new();
+                    saved.read_asset("source/geometry.step", &mut bytes)?;
+                    assert_eq!(bytes, b"original geometry");
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn history_worker_join_precedes_case_cleanup_and_close_keeps_unsaved_prompt(
+    ) -> anyhow::Result<()> {
+        let mut app = Workspace::default();
+        app.documents.working = Some(tempfile::tempdir()?);
+        app.case = app
+            .documents
+            .working
+            .as_ref()
+            .unwrap()
+            .path()
+            .to_string_lossy()
+            .into_owned();
+        app.sync_document(false)?;
+        let case = app.case.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        app.start_history_work(move |_| {
+            started_tx.send(())?;
+            release_rx.recv()?;
+            anyhow::ensure!(
+                std::path::Path::new(&case).is_dir(),
+                "case dropped before worker"
+            );
+            Ok(simulations::HistoryCompletion::Template)
+        })?;
+        started_rx.recv()?;
+        app.closing = true;
+        let ctx = egui::Context::default();
+        app.document_frame(&ctx);
+        assert!(matches!(app.documents.pending, Some(Action::Close)));
+        assert!(!app.documents.allow_close);
+        assert!(app.documents.persisting());
+        release_tx.send(())?;
+        while app.documents.persisting() {
+            app.poll_persistence(&ctx);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(matches!(app.documents.pending, Some(Action::Close)));
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        let path = app.documents.working.as_ref().unwrap().path().to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.start_history_work(move |_| {
+            std::thread::sleep(Duration::from_millis(25));
+            tx.send(path.is_dir())?;
+            Ok(simulations::HistoryCompletion::Template)
+        })?;
+        drop(app);
+        assert!(rx.recv()?);
+        Ok(())
+    }
+    #[test]
+    fn retained_validation_is_worker_owned_for_save_rename_and_terminal() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Workspace {
+            case: root.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        std::fs::write(root.path().join("p"), "retained evidence")?;
+        app.sync_document(true)?;
+        app.history_start()?;
+        app.history_finish(fluidcraft::history::Status::Completed)?;
+        assert!(app.documents.document.is_none());
+        finish(&mut app);
+        let history =
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?;
+        let id = *history.simulations().keys().next().unwrap();
+        // Valid history descriptors but a different backing store: never trust them.
+        app.documents.document = Some(Document::new("missing backing chunks", Default::default())?);
+        app.rename_simulation(id, "Renamed")?;
+        assert!(app.documents.document.is_none());
+        finish(&mut app);
+        assert!(app.documents.capture_failed);
+        let path = root.path().join("invalid.flc");
+        app.case.clear();
+        app.simulations.case_paths.clear();
+        app.save_document(path.clone())?;
+        assert!(app.documents.document.is_none());
+        finish(&mut app);
+        assert!(app.documents.capture_failed);
+        assert!(!path.exists());
+        app.delete_simulation(id)?;
+        assert!(app.documents.document.is_none());
+        finish(&mut app);
+        assert!(!app.documents.capture_failed);
+        Ok(())
+    }
+    #[test]
+    fn old_simulation_variation_keeps_exact_geometry_across_switch_save_open() -> anyhow::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let a = root.path().join("a.step");
+        let b = root.path().join("b.step");
+        std::fs::write(&a, b"exact geometry A")?;
+        std::fs::write(&b, b"exact geometry B")?;
+        let mut app = Workspace {
+            geometry: a.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.sync_document(true)?;
+        app.history_start()?;
+        app.history_finish(fluidcraft::history::Status::Completed)?;
+        finish(&mut app);
+        let history =
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?;
+        let simulation = *history.simulations().keys().next().unwrap();
+        let original = *history.scenarios().keys().next().unwrap();
+        app.geometry = b.to_string_lossy().into_owned();
+        app.create_variation(simulation, "From A")?;
+        finish(&mut app);
+        assert_eq!(std::fs::read(&app.geometry)?, b"exact geometry A");
+        let history =
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?;
+        let variation = *history.scenarios().keys().last().unwrap();
+        app.activate_scenario(original)?;
+        finish(&mut app);
+        assert_eq!(std::fs::read(&app.geometry)?, b"exact geometry B");
+        app.activate_scenario(variation)?;
+        finish(&mut app);
+        let path = root.path().join("geometry.flc");
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        app.open_document(path, false)?;
+        assert_eq!(std::fs::read(&app.geometry)?, b"exact geometry A");
+        app.activate_scenario(original)?;
+        finish(&mut app);
+        assert_eq!(std::fs::read(&app.geometry)?, b"exact geometry B");
+        app.activate_scenario(variation)?;
+        finish(&mut app);
+        assert_eq!(std::fs::read(&app.geometry)?, b"exact geometry A");
+        Ok(())
+    }
+    #[test]
+    fn blocked_save_retains_newer_view_and_pending_close_or_new() -> anyhow::Result<()> {
+        for action in [Action::Close, Action::New] {
+            let root = tempfile::tempdir()?;
+            let path = root.path().join("saved.flc");
+            let mut app = Workspace {
+                home_page: false,
+                ..Default::default()
+            };
+            app.sync_document(false)?;
+            let saved_view = app.view_value();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let destination = path.clone();
+            app.documents.worker = Some(PersistenceWorker::spawn(
+                app.documents.document.take().unwrap(),
+                path.clone(),
+                false,
+                move |doc| {
+                    rx.recv()?;
+                    doc.save(&destination)
+                },
+            ));
+            app.documents.pending = Some(action.clone());
+            app.yaw += 0.5;
+            app.pitch += 0.1;
+            app.zoom *= 1.5;
+            app.pan = vec2(12.0, -8.0);
+            app.visible = !app.visible;
+            let current_view = app.view_value();
+            // Poll while blocked, then release the immutable save snapshot.
+            app.poll_persistence(&egui::Context::default());
+            assert!(app.documents.persisting());
+            tx.send(())?;
+            finish(&mut app);
+            assert!(!app.documents.allow_close);
+            assert!(!app.home_page);
+            assert!(matches!(
+                (&action, &app.documents.pending),
+                (Action::Close, Some(Action::Close)) | (Action::New, Some(Action::New))
+            ));
+            let document = app.documents.document.as_ref().unwrap();
+            assert!(document.dirty());
+            assert_eq!(document.manifest().view, current_view);
+            assert_eq!(
+                Document::open(&path, Default::default())?.manifest().view,
+                saved_view
+            );
+            // A second explicit Save includes the recent edits and may proceed.
+            app.save_document(path.clone())?;
+            finish(&mut app);
+            assert!(app.documents.pending.is_none());
+            match action {
+                Action::Close => assert!(app.documents.allow_close),
+                Action::New => assert!(app.home_page),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                Document::open(&path, Default::default())?.manifest().view,
+                current_view
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn running_save_close_waits_for_terminal_capture_and_new_decision() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let case = root.path().join("case");
+        std::fs::create_dir(&case)?;
+        std::fs::write(case.join("p"), "frozen")?;
+        let mut app = Workspace {
+            case: case.to_string_lossy().into(),
+            ..Default::default()
+        };
+        app.sync_document(true)?;
+        // Finished workers remain owned until the UI polls and joins them.
+        app.job = Some(Job::start(Command::Check)?);
+        let path = root.path().join("saved.flc");
+        app.save_document(path.clone())?;
+        app.documents.pending = Some(Action::Close);
+        finish(&mut app);
+        assert!(app.job.is_some());
+        assert!(!app.documents.allow_close);
+        assert!(matches!(app.documents.pending, Some(Action::Close)));
+        let saved = Document::open(&path, Default::default())?;
+        assert!(saved.manifest().interrupted);
+        let mut bytes = Vec::new();
+        saved.read_asset("case/p", &mut bytes)?;
+        assert_eq!(bytes, b"frozen");
+        app.job.as_mut().unwrap().shutdown_and_join().ok();
+        std::fs::write(case.join("p"), "terminal")?;
+        app.lifecycle(&egui::Context::default(), Some(Ok(())));
+        assert!(app.documents.persisting());
+        assert!(!app.documents.allow_close);
+        finish(&mut app);
+        assert!(app.job.is_none());
+        assert!(!app.documents.allow_close);
+        assert!(matches!(app.documents.pending, Some(Action::Close)));
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        assert!(
+            !app.documents
+                .document
+                .as_ref()
+                .unwrap()
+                .manifest()
+                .interrupted
+        );
+        // Only the second Save decision authorizes closing terminal evidence.
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        assert!(app.documents.allow_close);
+        let saved = Document::open(&path, Default::default())?;
+        bytes.clear();
+        saved.read_asset("case/p", &mut bytes)?;
+        assert_eq!(bytes, b"terminal");
+        assert!(!saved.manifest().interrupted);
+        Ok(())
+    }
+    #[test]
+    fn terminal_capture_marks_success_complete_and_failures_interrupted() -> anyhow::Result<()> {
+        for outcome in [
+            Ok(()),
+            Err(JobFailure::Cancelled),
+            Err(JobFailure::Operation("fixture".into())),
+        ] {
+            let root = tempfile::tempdir()?;
+            let mut app = Workspace {
+                case: root.path().to_string_lossy().into(),
+                ..Default::default()
+            };
+            app.sync_document(true)?;
+            app.documents
+                .document
+                .as_mut()
+                .unwrap()
+                .set_interrupted(true);
+            let interrupted = outcome.is_err();
+            app.lifecycle(&egui::Context::default(), Some(outcome));
+            finish(&mut app);
+            assert_eq!(
+                app.documents
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .manifest()
+                    .interrupted,
+                interrupted
+            );
+            let path = root.path().join("result.flc");
+            app.documents.document.as_mut().unwrap().save(&path)?;
+            assert_eq!(
+                Document::open(&path, Default::default())?
+                    .manifest()
+                    .interrupted,
+                interrupted
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn capture_failure_does_not_dispatch_or_replace_retained_assets() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Workspace {
+            case: root.path().to_string_lossy().into(),
+            ..Default::default()
+        };
+        std::fs::write(root.path().join("p"), "old")?;
+        app.sync_document(true)?;
+        std::fs::write(root.path().join("p"), "new")?;
+        app.geometry = root.path().join("missing.step").to_string_lossy().into();
+        app.start_capture(CaptureNext::Dispatch(Command::Check))?;
+        finish(&mut app);
+        assert!(app.job.is_none());
+        assert!(app.documents.capture_failed);
+        let mut bytes = Vec::new();
+        app.documents
+            .document
+            .as_ref()
+            .unwrap()
+            .read_asset("case/p", &mut bytes)?;
+        assert_eq!(bytes, b"old");
+        app.documents
+            .document
+            .as_mut()
+            .unwrap()
+            .set_interrupted(true);
+        app.start_capture(CaptureNext::Terminal(Ok(())))?;
+        finish(&mut app);
+        assert!(app.documents.capture_failed);
+        assert!(
+            app.documents
+                .document
+                .as_ref()
+                .unwrap()
+                .manifest()
+                .interrupted
+        );
+        app.creating_case = Some("failed".into());
+        app.start_capture(CaptureNext::Terminal(Err(JobFailure::Cancelled)))?;
+        finish(&mut app);
+        assert!(app.creating_case.is_none());
+        assert!(app.status.contains("cancelled"));
+        assert!(app.documents.capture_failed);
+        Ok(())
+    }
+    #[test]
+    fn close_during_capture_cancels_dispatch_but_waits_for_owner() -> anyhow::Result<()> {
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.documents.worker = Some(PersistenceWorker::spawn(
+            app.documents.document.take().unwrap(),
+            PathBuf::new(),
+            true,
+            move |_| {
+                rx.recv()?;
+                Ok(())
+            },
+        ));
+        app.documents.capture_next = Some(CaptureNext::Dispatch(Command::Check));
+        app.closing = true;
+        app.document_frame(&egui::Context::default());
+        assert!(matches!(app.documents.pending, Some(Action::Close)));
+        assert!(app.documents.capture_next.is_none());
+        assert!(app.documents.persisting());
+        assert!(!app.documents.allow_close);
+        tx.send(())?;
+        finish(&mut app);
+        assert!(app.job.is_none());
+        assert!(matches!(app.documents.pending, Some(Action::Close)));
+        Ok(())
+    }
+    #[test]
+    fn terminal_capture_defers_completion_and_retains_selected_source() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("selected.step");
+        std::fs::write(&source, "selected bytes")?;
+        let mut app = Workspace {
+            case: root.path().to_string_lossy().into(),
+            geometry: source.to_string_lossy().into(),
+            creating_case: Some("finished".into()),
+            ..Default::default()
+        };
+        app.lifecycle(&egui::Context::default(), Some(Ok(())));
+        assert!(app.documents.persisting());
+        assert!(app.recent.is_empty());
+        assert!(app.creating_case.is_some());
+        assert!(!app.case_editable());
+        finish(&mut app);
+        assert_eq!(app.recent, vec!["finished"]);
+        let mut bytes = Vec::new();
+        app.documents
+            .document
+            .as_ref()
+            .unwrap()
+            .read_asset("source/geometry.step", &mut bytes)?;
+        assert_eq!(bytes, b"selected bytes");
+        assert_eq!(
+            app.documents.observed_inputs,
+            Some((app.case.clone(), app.geometry.clone()))
+        );
+        Ok(())
+    }
+    #[test]
+    fn cancelled_dispatch_is_never_launched_and_drop_joins_before_cleanup() -> anyhow::Result<()> {
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        let working = tempfile::tempdir()?;
+        let path = working.path().to_owned();
+        app.documents.working = Some(working);
+        let worker_path = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.documents.worker = Some(PersistenceWorker::spawn(
+            app.documents.document.take().unwrap(),
+            PathBuf::new(),
+            true,
+            move |_| {
+                rx.recv()?;
+                assert!(worker_path.is_dir());
+                Ok(())
+            },
+        ));
+        app.documents.capture_next = Some(CaptureNext::Dispatch(Command::Check));
+        app.cancel_pending_dispatch();
+        assert!(app.job.is_none());
+        assert!(app.documents.persisting());
+        tx.send(())?;
+        finish(&mut app);
+        assert!(app.job.is_none());
+        // A second blocked worker proves destruction joins before TempDir cleanup.
+        let worker_path = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.documents.worker = Some(PersistenceWorker::spawn(
+            app.documents.document.take().unwrap(),
+            PathBuf::new(),
+            true,
+            move |_| {
+                rx.recv()?;
+                assert!(worker_path.is_dir());
+                Ok(())
+            },
+        ));
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            tx.send(()).unwrap();
+        });
+        drop(app);
+        releaser.join().unwrap();
+        assert!(!path.exists());
+        Ok(())
+    }
+    #[test]
+    fn asynchronous_open_replaces_only_complete_valid_state() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("valid.flc");
+        let mut doc = Document::new("opened", Default::default())?;
+        doc.set_setup(serde_json::json!({"temperature":310.0}));
+        doc.save(&path)?;
+        let mut app = Workspace {
+            case: "old-case".into(),
+            temperature: 290.0,
+            ..Default::default()
+        };
+        app.sync_document(false)?;
+        app.start_open(path, false)?;
+        assert_eq!(app.case, "old-case");
+        assert_eq!(app.temperature, 290.0);
+        assert!(!app.case_editable());
+        while app.documents.persisting() {
+            app.poll_open();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(app.temperature, 310.0);
+        let before = app.case.clone();
+        app.start_open(root.path().join("missing.flc"), false)?;
+        while app.documents.persisting() {
+            app.poll_open();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(app.case, before);
+        assert_eq!(app.temperature, 310.0);
+        assert!(!app.documents.error.is_empty());
+        assert!(app.documents.document.is_some());
+        Ok(())
+    }
+    #[test]
+    fn worker_keeps_ui_available_and_retains_document_on_panic() -> anyhow::Result<()> {
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        app.documents.pending = Some(Action::New);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.documents.worker = Some(PersistenceWorker::spawn(
+            app.documents.document.take().unwrap(),
+            PathBuf::new(),
+            false,
+            move |_| {
+                rx.recv().unwrap();
+                panic!("injected worker failure");
+            },
+        ));
+        assert!(!app.case_editable());
+        assert!(app.sync_document(false).is_err());
+        app.document_frame(&egui::Context::default());
+        assert!(app.documents.document.is_none());
+        app.request_document_action(Action::Open, &egui::Context::default());
+        assert!(matches!(app.documents.pending, Some(Action::New)));
+        tx.send(())?;
+        finish(&mut app);
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        assert!(app.documents.error.contains("panicked"));
+        assert!(matches!(app.documents.pending, Some(Action::New)));
+        Ok(())
+    }
+    #[test]
+    fn save_owner_and_document_picker_reject_history_mutations() -> anyhow::Result<()> {
+        let mut app = Workspace::default();
+        app.sync_document(true)?;
+        app.history_start()?;
+        app.persist_history()?;
+        finish(&mut app);
+        app.history_finish(fluidcraft::history::Status::Completed)?;
+        finish(&mut app);
+        let original =
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?;
+        let id = *original.simulations().keys().next().unwrap();
+        let scenario = *original.scenarios().keys().next().unwrap();
+        let (_picker_tx, picker_rx) = std::sync::mpsc::channel();
+        app.documents.picker = Some(picker_rx);
+        assert!(app.rename_simulation(id, "lost").is_err());
+        assert!(app.delete_simulation(id).is_err());
+        assert!(app.create_variation(id, "lost").is_err());
+        assert!(app.activate_scenario(scenario).is_err());
+        assert!(app.select_simulation_results(id).is_err());
+        app.documents.picker = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.documents.worker = Some(PersistenceWorker::spawn(
+            app.documents.document.take().unwrap(),
+            PathBuf::new(),
+            true,
+            move |_| {
+                rx.recv()?;
+                Ok(())
+            },
+        ));
+        assert!(app.persist_history().is_err());
+        assert!(app.rename_simulation(id, "lost").is_err());
+        assert!(app.delete_simulation(id).is_err());
+        assert!(app.create_variation(id, "lost").is_err());
+        assert!(app.activate_scenario(scenario).is_err());
+        assert!(app.select_simulation_results(id).is_err());
+        tx.send(())?;
+        finish(&mut app);
+        app.persist_history()?;
+        finish(&mut app);
+        assert_eq!(
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?,
+            original
+        );
+        Ok(())
+    }
+    #[test]
+    fn failed_scenario_materialization_preserves_entire_active_document() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Workspace {
+            temperature: 315.0,
+            ..Default::default()
+        };
+        app.sync_document(true)?;
+        app.history_start()?;
+        app.persist_history()?;
+        finish(&mut app);
+        app.history_finish(fluidcraft::history::Status::Completed)?;
+        finish(&mut app);
+        let original =
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?;
+        let case = app.case.clone();
+        let mut bad = Document::new("bad scenario", Default::default())?;
+        let mut history = fluidcraft::history::History::default();
+        let id = history.add_scenario("Broken", serde_json::json!({}))?;
+        history.save_to(&mut bad)?;
+        // Valid asset names that cannot coexist on a filesystem.
+        bad.add_reader(
+            &format!("scenarios/{id}/system"),
+            AssetKind::Setup,
+            &b"file"[..],
+        )?;
+        bad.add_reader(
+            &format!("scenarios/{id}/system/controlDict"),
+            AssetKind::Setup,
+            &b"child"[..],
+        )?;
+        let path = root.path().join("bad.flc");
+        bad.save(&path)?;
+        assert!(app.open_document(path, false).is_err());
+        assert_eq!(app.temperature, 315.0);
+        assert_eq!(app.case, case);
+        assert_eq!(
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?,
+            original
+        );
+        app.persist_history()?;
+        finish(&mut app);
+        assert_eq!(
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?,
+            original
+        );
+        Ok(())
+    }
+    #[test]
+    fn cleared_geometry_stays_absent_after_capture_save_and_reopen() -> anyhow::Result<()> {
+        for mode in 0..3 {
+            let root = tempfile::tempdir()?;
+            let source = root.path().join("part.step");
+            std::fs::write(&source, "source A")?;
+            let mut app = Workspace {
+                geometry: source.to_string_lossy().into_owned(),
+                ..Default::default()
+            };
+            app.sync_document(true)?;
+            app.geometry.clear();
+            if mode == 0 {
+                app.sync_document(true)?;
+            } else if mode == 1 {
+                app.start_capture(CaptureNext::Terminal(Ok(())))?;
+                finish(&mut app);
+            }
+            let path = root.path().join("cleared.flc");
+            app.save_document(path.clone())?;
+            finish(&mut app);
+            assert!(app.documents.error.is_empty());
+            app.open_document(path, false)?;
+            assert!(app.geometry.is_empty());
+            assert!(!app
+                .documents
+                .document
+                .as_ref()
+                .unwrap()
+                .manifest()
+                .assets
+                .contains_key("source/geometry.step"));
+        }
+        Ok(())
+    }
+    #[test]
+    fn autosave_captures_current_case_and_source_without_clearing_dirty() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let case = root.path().join("case");
+        std::fs::create_dir(&case)?;
+        std::fs::write(case.join("p"), "new field")?;
+        let source = root.path().join("part.step");
+        std::fs::write(&source, "new source")?;
+        let mut app = Workspace {
+            case: case.to_string_lossy().into(),
+            geometry: source.to_string_lossy().into(),
+            ..Default::default()
+        };
+        app.sync_document(true)?;
+        app.history_start()?;
+        app.persist_history()?;
+        finish(&mut app);
+        let history =
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?;
+        let scenario = *history.scenarios().keys().next().unwrap();
+        std::fs::write(case.join("p"), "worker field")?;
+        let path = root.path().join("recovery.flc");
+        app.start_persistence(path.clone(), true)?;
+        finish(&mut app);
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        assert!(app.documents.path.is_none());
+        let saved = Document::open(&path, Default::default())?;
+        let mut bytes = Vec::new();
+        saved.read_asset("case/p", &mut bytes)?;
+        assert_eq!(bytes, b"worker field");
+        bytes.clear();
+        saved.read_asset(&format!("scenarios/{scenario}/p"), &mut bytes)?;
+        assert_eq!(bytes, b"worker field");
+        bytes.clear();
+        saved.read_asset("source/geometry.step", &mut bytes)?;
+        assert_eq!(bytes, b"new source");
+        app.documents.pending = Some(Action::New);
+        app.save_document(root.path().join("missing/save.flc"))?;
+        finish(&mut app);
+        assert!(!app.documents.error.is_empty());
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        assert!(app.documents.pending.is_some());
+        Ok(())
+    }
+    #[test]
+    fn incomplete_metadata_opens_clean_and_patches_only_edits() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        for setup in [serde_json::Value::Null, serde_json::json!({"future":42})] {
+            let path = root.path().join("partial.flc");
+            let mut doc = Document::new("partial", Default::default())?;
+            doc.set_setup(setup.clone());
+            doc.save(&path)?;
+            let mut app = Workspace::default();
+            app.open_document(path, false)?;
+            app.sync_document(false)?;
+            assert!(!app.documents.document.as_ref().unwrap().dirty());
+            assert_eq!(app.setup_value(), setup);
+            app.temperature = 315.0;
+            app.sync_document(false)?;
+            let mut expected = setup.as_object().cloned().unwrap_or_default();
+            expected.insert("temperature".into(), serde_json::json!(315.0));
+            assert_eq!(app.setup_value(), serde_json::Value::Object(expected));
+            assert!(app.job.is_none());
+        }
+        Ok(())
+    }
+    #[test]
+    fn domain_controls_round_trip() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("domain.flc");
+        let mut app = Workspace::default();
+        app.domain.enabled = true;
+        app.domain.setup.envelope_max = [2., 3., 4.];
+        app.domain.setup.inlet_velocity = [0.25, 0.01, 0.02];
+        app.domain.setup.outlet_pressure = 1.5;
+        let expected = app.domain.setup.clone();
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        let mut reopened = Workspace::default();
+        reopened.open_document(path.clone(), false)?;
+        assert!(reopened.domain.enabled);
+        assert_eq!(reopened.domain.setup, expected);
+        reopened.domain.enabled = false;
+        reopened.domain.setup.cell_size = 0.2;
+        reopened.sync_document(false)?;
+        assert!(reopened.documents.document.as_ref().unwrap().dirty());
+        reopened.save_document(path.clone())?;
+        finish(&mut reopened);
+        app.open_document(path, true)?;
+        assert!(!app.domain.enabled);
+        assert_eq!(app.domain.setup.cell_size, 0.2);
+        assert!(app.documents.path.is_none());
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        app.apply_setup_value(&serde_json::Value::Null);
+        assert!(!app.domain.enabled);
+        assert_eq!(app.domain.setup, fluidcraft::domain::Setup::default());
+        Ok(())
+    }
+    #[test]
+    fn unknown_metadata_survives_inert_open_edit_and_save_as() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("original.flc");
+        let copy = root.path().join("copy.flc");
+        let mut app = Workspace::default();
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        let db = rusqlite::Connection::open(&path)?;
+        let bytes: Vec<u8> = db.query_row("SELECT data FROM manifest", [], |r| r.get(0))?;
+        let mut metadata: serde_json::Value = serde_json::from_slice(&bytes)?;
+        metadata["setup"]["domain_enabled"] = serde_json::json!(true);
+        metadata["setup"]["domain_setup"] =
+            serde_json::json!({"cell_size":0.125,"nested":[1,{"future":true}]});
+        metadata["history"] = serde_json::json!({"next_id":1,"scenarios":{"1":{"name":"Retained","setup":{"future":42},"needs_geometry_review":false}},"simulations":{}});
+        metadata["future_manifest"] =
+            serde_json::json!({"command":"never execute","values":[null,42]});
+        metadata["view"]["future_view"] = serde_json::json!([1, 2, 3]);
+        db.execute(
+            "UPDATE manifest SET data=?1",
+            [serde_json::to_vec(&metadata)?],
+        )?;
+        drop(db);
+        app.open_document(path.clone(), false)?;
+        app.sync_document(false)?;
+        assert!(!app.documents.document.as_ref().unwrap().dirty());
+        assert!(app.job.is_none());
+        app.temperature = 315.0;
+        app.sync_document(false)?;
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        app.save_document(copy.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        let saved = Document::open(&copy, Default::default())?;
+        let result = serde_json::to_value(saved.manifest())?;
+        metadata["setup"]["temperature"] = serde_json::json!(315.0);
+        metadata["history"]["scenarios"]["1"]["setup"] = result["setup"].clone();
+        metadata["history"]["scenarios"]["1"]["setup"]["future"] = serde_json::json!(42);
+        // Selecting the first known scenario updates the explicit selection asset.
+        metadata["assets"] = result["assets"].clone();
+        assert_eq!(result, metadata);
+        app.open_document(copy, false)?;
+        app.sync_document(false)?;
+        assert!(!app.documents.document.as_ref().unwrap().dirty());
+        assert!(app.job.is_none());
+        let limits = fluidcraft::document::Limits {
+            metadata_bytes: 32,
+            ..Default::default()
+        };
+        assert!(Document::open(&path, limits).is_err());
+        let active_case = app.case.clone();
+        let db = rusqlite::Connection::open(&path)?;
+        metadata["setup"] = serde_json::json!(["unsupported", {"retain":true}]);
+        db.execute(
+            "UPDATE manifest SET data=?1",
+            [serde_json::to_vec(&metadata)?],
+        )?;
+        drop(db);
+        assert!(app.open_document(path, false).is_err());
+        assert_eq!(app.case, active_case);
+        assert!(!app.documents.document.as_ref().unwrap().dirty());
+        Ok(())
+    }
+    #[test]
+    fn save_relocate_open_and_failed_open_preserve_active_setup() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let case = root.path().join("case");
+        std::fs::create_dir_all(case.join("1"))?;
+        std::fs::write(case.join("1/p"), "retained field")?;
+        let mut app = Workspace {
+            case: case.to_string_lossy().into(),
+            temperature: 310.0,
+            ..Default::default()
+        };
+        let path = root.path().join("portable.flc");
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        std::fs::remove_dir_all(&case)?;
+        app.temperature = 290.0;
+        app.open_document(path, false)?;
+        assert_eq!(app.temperature, 310.0);
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(&app.case).join("1/p"))?,
+            "retained field"
+        );
+        let before = app.case.clone();
+        let bad = root.path().join("bad.flc");
+        std::fs::write(&bad, "not a document")?;
+        assert!(app.open_document(bad, false).is_err());
+        assert_eq!(app.case, before);
+        assert_eq!(app.temperature, 310.0);
+        Ok(())
+    }
+    #[test]
+    fn dirty_replacement_requires_decision_and_recovery_stays_dirty() -> anyhow::Result<()> {
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        app.request_document_action(Action::New, &egui::Context::default());
+        assert!(app.documents.pending.is_some());
+        app.documents.pending = None;
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("recovery.flc");
+        app.documents
+            .document
+            .as_mut()
+            .unwrap()
+            .save_snapshot(&path)?;
+        app.open_document(path, true)?;
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        assert!(app.documents.path.is_none());
+        Ok(())
+    }
+    #[test]
+    fn draft_source_and_case_switch_retain_evidence() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("part.step");
+        std::fs::write(&source, "selected source")?;
+        let mut app = Workspace {
+            case: root
+                .path()
+                .join("new-destination")
+                .to_string_lossy()
+                .into_owned(),
+            geometry: source.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let path = root.path().join("draft.flc");
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty());
+        let saved = Document::open(&path, Default::default())?;
+        let mut bytes = Vec::new();
+        saved.read_asset("source/geometry.step", &mut bytes)?;
+        assert_eq!(bytes, b"selected source");
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        std::fs::create_dir(&a)?;
+        std::fs::create_dir(&b)?;
+        std::fs::write(a.join("p"), "old result")?;
+        std::fs::write(b.join("p"), "new result")?;
+        app.set_case(a.to_string_lossy().into_owned());
+        app.sync_document(true)?;
+        app.set_case(b.to_string_lossy().into_owned());
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        let saved = Document::open(&path, Default::default())?;
+        bytes.clear();
+        saved.read_asset("attachments/0/case/p", &mut bytes)?;
+        assert_eq!(bytes, b"old result");
+        bytes.clear();
+        saved.read_asset("case/p", &mut bytes)?;
+        assert_eq!(bytes, b"new result");
+        app.geometry = root
+            .path()
+            .join("other.step")
+            .to_string_lossy()
+            .into_owned();
+        app.sync_document(false)?;
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        Ok(())
+    }
+}

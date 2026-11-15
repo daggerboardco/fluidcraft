@@ -32,7 +32,8 @@ Tool output currently remains in the launching terminal; the GUI shows operation
 
 The viewport is a bounded surface wireframe preview, not a volume-mesh or field viewer.
 General domain extraction and boundary assignment are explicitly unsupported in this
-initial workspace. There is no project save/restore or immutable run archive yet.
+initial workspace. Native document save/restore is available; an immutable
+simulation-history workflow remains separate.
 Results inspect the latest saved report without invoking a solver. Execution success,
 residual diagnostics and physical accuracy are distinct. No new physics is qualified.
 
@@ -61,13 +62,19 @@ than inventing a qualified example. Creating it generates an independent working
 using the shared engine with overwrite disabled. It is not an archive-copy service or
 a validated CFD example. Rich worked examples and personal templates remain pending.
 
-Open explicitly selects an OpenFOAM case directory, without writing or running tools.
-It does not restore authored setup or read .flc documents. Recents are session-only,
-with missing-directory checks. Successful new-case creation also registers a
-recent entry; failed or cancelled creation does not. Picker cancellation is neutral.
-Completed-case end-time reruns are rejected before replacing the saved report;
-continuation requires explicit controlDict changes. Save, Save As, recovery documents, simulation history
-and variations are not implemented or presented as active document actions.
+Home Open and Open document select a native document, validate it and restore
+setup, view and retained assets without invoking tools. Save and Save As publish a
+portable artifact; Recover selects a periodic snapshot into a new unsaved document.
+Dirty replacement and close actions offer Save/Discard/Cancel. See
+[native documents](native-documents.md) for snapshot semantics, failure preservation
+and bounded desktop acceptance evidence.
+
+The separate case-directory workflow remains available without running tools.
+Recent case directories are session-only, with missing-directory checks. Successful
+new-case creation also registers a recent entry; failed or cancelled creation does
+not. Picker cancellation is neutral. Completed-case end-time reruns are rejected
+before replacing the saved report; continuation requires explicit controlDict
+changes. Simulation history and variations remain separate work.
 
 Geometry preview dispatches the existing shared Geometry Convert command through the
 cancellable Job host into fresh private temporary storage. Conversion and bounded STL
@@ -106,9 +113,10 @@ scientific readiness certification. The launch summary identifies selected direc
 CPU solver, ranks, dictionary-based settings and unknown storage estimate. Full domain,
 BC editing, comprehensive compatibility checks and stored provenance need later work.
 
-See [document design](setup-design-decisions.md) for future persistence and history requirements. Native
-keyboard/focus restoration, screen-reader and desktop-dialog journeys still require
-independent interaction testing; offscreen frames are not substitutes.
+See [document design](setup-design-decisions.md) for persistence and future history
+requirements. Native document dialog journeys have bounded desktop evidence;
+general keyboard/focus restoration and screen-reader accessibility still require
+independent interaction testing. Offscreen frames are not substitutes.
 
 ## Verification
 

@@ -1,9 +1,12 @@
 //! Shared Fluidcraft application engine.
 pub mod cancellation;
 pub mod cli;
+pub mod document;
+pub mod document_case;
 pub mod domain;
 pub mod error;
 pub mod geometry;
+pub mod history;
 pub mod materials;
 pub mod meshing;
 pub mod of;

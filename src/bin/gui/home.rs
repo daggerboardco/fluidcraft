@@ -223,7 +223,7 @@ impl Workspace {
                 solidcraft: None,
             },
         });
-        if self.job.is_some() {
+        if self.job.is_some() || self.documents.persisting() {
             self.preview_file = Some(out);
         }
     }
@@ -335,7 +335,7 @@ impl Workspace {
                 }
             }
             HomeAction::Resume => self.navigate(Route::Setup(self.stage)),
-            HomeAction::Open => self.browse(ctx, false),
+            HomeAction::Open => self.request_document_open(ctx),
             HomeAction::Import => self.browse(ctx, true),
             HomeAction::Box => self.pending_box = true,
             HomeAction::Start => self.navigate(Route::Home),
@@ -343,11 +343,11 @@ impl Workspace {
             HomeAction::Templates => self.navigate(Route::Templates),
         }
     }
-    fn cancel_selection(&mut self) {
+    pub(super) fn cancel_selection(&mut self) {
         self.pending_geometry = None;
         self.pending_box = false;
     }
-    fn accept_selection(&mut self) {
+    pub(super) fn accept_selection(&mut self) {
         if !self.case_editable() || (self.pending_geometry.is_none() && !self.pending_box) {
             return;
         }
@@ -363,20 +363,48 @@ impl Workspace {
             "Needs input — review geometry units, material and a fresh destination".into();
     }
     pub(super) fn confirm_selection(&mut self, ctx: &egui::Context) {
-        if self.pending_geometry.is_none() && !self.pending_box {
+        // Keep the proposal intact while the document decision owns the modal.
+        if self.documents.action_pending() || (self.pending_geometry.is_none() && !self.pending_box)
+        {
             return;
         }
-        egui::Window::new("Create a new setup?").collapsible(false).resizable(false).show(ctx, |ui| {
+        // Stop built-in traversal before constructing the manual focus cycle.
+        let tab = ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)
+        });
+        if tab {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        let first_frame = !self.documents.selection_prompt_focused;
+        if first_frame {
+            self.documents.selection_prompt_focused = true;
+        }
+        let modal = egui::Modal::new(egui::Id::unique("confirm-new-setup")).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.heading("Create a new setup?");
+            ui.ctx().accesskit_node_builder(ui.scope_id(), |node| { node.set_role(egui::accesskit::Role::Dialog); node.set_label("Create a new setup?"); });
             ui.label("This replaces the in-memory setup and clears its destination and preview. Existing files are untouched. Cancel preserves the current setup.");
             if let Some(path) = &self.pending_geometry { ui.label(path); }
             ui.label("Template: generated external-fluid envelope / box. No scientific validation is implied.");
-            if ui.button("Cancel — keep current setup").clicked() {
+            let cancel = ui.button("Cancel — keep current setup");
+            if first_frame { cancel.request_focus(); }
+            if cancel.clicked() {
                 self.cancel_selection();
             }
-            if ui.add_enabled(self.case_editable(), egui::Button::new("Use in a new setup")).clicked() {
-                self.accept_selection();
+            let accept = ui.add_enabled(self.case_editable(), egui::Button::new("Use in a new setup"));
+            if accept.clicked() { self.request_setup_selection(ctx); }
+            // Explicit two-control cycle: modal focus must never land on the root.
+            if tab {
+                if cancel.has_focus() && accept.enabled() { accept.request_focus(); } else { cancel.request_focus(); }
             }
         });
+        if modal.should_close() {
+            self.cancel_selection();
+        }
+        if self.pending_geometry.is_none() && !self.pending_box {
+            self.documents.selection_prompt_focused = false;
+        }
     }
     pub(super) fn start_page(&mut self, ui: &mut egui::Ui) {
         use kit::start_page as h;
@@ -432,8 +460,8 @@ impl Workspace {
                 tile(
                     "home:open",
                     "open",
-                    "Open case directory…",
-                    "Inspect existing OpenFOAM data; not .flc restore",
+                    "Open document…",
+                    "Restore self-contained setup and retained results",
                     false,
                     HomeAction::Open,
                 ),
@@ -458,7 +486,7 @@ impl Workspace {
         let rail = [
             ("home:start-nav", "Home", HomeAction::Start),
             ("home:new-nav", "New", HomeAction::New),
-            ("home:open-nav", "Open case directory…", HomeAction::Open),
+            ("home:open-nav", "Open document…", HomeAction::Open),
             ("home:import-nav", "Import geometry…", HomeAction::Import),
             ("home:templates-nav", "Templates", HomeAction::Templates),
         ]
@@ -485,7 +513,7 @@ impl Workspace {
             id:"fluidcraft-home", name:"Fluidcraft".into(), interactive:self.navigation_enabled(),
             back:h::Back { template:"Resume {name}".into(), document:"current setup".into(), shortcut:"".into(), chosen:HomeAction::Resume },
             rail, title:if templates { "Reusable templates" } else if new { "Create a new setup" } else { "Welcome to Fluidcraft" }.into(),
-            hint:"Geometry → setup → mesh → simulation → results. Nothing meshes or solves automatically. Native .flc documents and saving are not available yet.".into(),
+            hint:"Geometry → setup → mesh → simulation → results. Nothing meshes or solves automatically. Save self-contained setup and retained results in a native .flc document.".into(),
             error:self.folder_notice.as_deref().map(Into::into), body,
         });
         if let Some(action) = action {
@@ -681,9 +709,10 @@ endsolid test
     fn drain(app: &mut Workspace) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
         let ctx = egui::Context::default();
-        while app.job.is_some() || app.preview_read.is_some() {
+        while app.job.is_some() || app.preview_read.is_some() || app.documents.persisting() {
             let outcome = app.job.as_mut().and_then(Job::poll);
             app.lifecycle(&ctx, outcome);
+            app.poll_persistence(&ctx);
             app.poll_preview();
             assert!(std::time::Instant::now() < deadline, "worker timeout");
             std::thread::sleep(std::time::Duration::from_millis(5));

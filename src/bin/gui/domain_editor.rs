@@ -7,6 +7,29 @@ pub struct Editor {
     pub setup: Setup,
 }
 impl Editor {
+    /// Restore known controls without executing or discarding unknown metadata.
+    pub(super) fn from_metadata(metadata: &serde_json::Value) -> anyhow::Result<Self> {
+        let enabled = match metadata.get("domain_enabled") {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| anyhow::anyhow!("invalid domain enabled flag"))?,
+        };
+        let mut known = serde_json::to_value(Setup::default())?;
+        if let Some(value) = metadata.get("domain_setup") {
+            let object = value
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("invalid domain setup shape"))?;
+            for (key, field) in known.as_object_mut().unwrap() {
+                if let Some(value) = object.get(key) {
+                    *field = value.clone();
+                }
+            }
+        }
+        let setup = serde_json::from_value(known)?;
+        Ok(Self { enabled, setup })
+    }
+
     pub fn selected(&self) -> Option<Setup> {
         self.enabled.then(|| self.setup.clone())
     }
@@ -67,6 +90,28 @@ fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f64; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metadata_admission_preserves_drafts_and_rejects_bad_types() {
+        let old = Editor::from_metadata(&serde_json::Value::Null).unwrap();
+        assert!(!old.enabled);
+        assert_eq!(old.setup, Setup::default());
+        let draft = Editor::from_metadata(&serde_json::json!({
+            "domain_enabled": true,
+            "domain_setup": {"cell_size": 0.0, "future": ["inert"]}
+        }))
+        .unwrap();
+        assert!(draft.enabled);
+        assert_eq!(draft.setup.cell_size, 0.0);
+        assert!(!draft.valid(None));
+        for bad in [
+            serde_json::json!({"domain_enabled":"yes"}),
+            serde_json::json!({"domain_setup":[]}),
+            serde_json::json!({"domain_setup":{"envelope_max":[1,2]}}),
+            serde_json::json!({"domain_setup":{"cell_size":"run something"}}),
+        ] {
+            assert!(Editor::from_metadata(&bad).is_err());
+        }
+    }
     #[test]
     fn selection_is_owned_and_validation_blocks_generation() {
         let mut editor = Editor::default();

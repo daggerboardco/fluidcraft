@@ -116,3 +116,11 @@ It is not linked into Fluidcraft and is not a runtime dependency. Retained notic
 in each table; see [fluid documentation](../docs/fluids.md). Generated data does not
 redistribute manufacturer documents or a NIST compilation. Reproduction requires
 an isolated Python environment with CoolProp==7.2.0; no automatic library updates.
+
+## Native document storage and benchmark
+
+Exact registry manifests inspected before use: rusqlite 0.42.0 (MIT),
+flate2 1.1.11, sha2 0.11.1 and tempfile 3.27.0 (MIT OR Apache-2.0).
+The bundled SQLite engine is public domain; libsqlite3-sys retains its MIT wrapper.
+zip 9.5.1 (MIT) is a development-only format comparison dependency.
+Cargo.lock records transitive versions; distribution notice review remains required.

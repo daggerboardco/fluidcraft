@@ -1,7 +1,13 @@
+#[path = "gui/documents.rs"]
+mod documents;
 #[path = "gui/domain_editor.rs"]
 mod domain_editor;
 #[path = "gui/home.rs"]
 mod home;
+#[path = "gui/simulations.rs"]
+mod simulations;
+#[path = "gui/start_summary.rs"]
+mod start_summary;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
 use fluidcraft::{
     cli::Command,
@@ -69,6 +75,8 @@ struct Workspace {
     preview_read: Option<std::sync::mpsc::Receiver<Result<fluidcraft::geometry::StlMesh, String>>>,
     // Drop the job before the snapshot it may still be converting.
     job: Option<Job>,
+    documents: documents::Documents,
+    simulations: simulations::Simulations,
     preview_reader: Option<home::PreviewReader>,
     preview_source: Option<home::PreviewSource>,
     preview_mesh: Option<fluidcraft::geometry::StlMesh>,
@@ -101,6 +109,8 @@ struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            documents: Default::default(),
+            simulations: Default::default(),
             domain: Default::default(),
             home_page: true,
             home_section: HomeAction::Start,
@@ -202,6 +212,8 @@ impl Workspace {
     }
     fn case_editable(&self) -> bool {
         self.preview_read.is_none()
+            && !self.documents.busy()
+            && !self.simulations.busy()
             && self.job.is_none()
             && self.recovery.is_none()
             && self.folder_pick.is_none()
@@ -209,6 +221,9 @@ impl Workspace {
     }
     fn set_case(&mut self, case: String) {
         if self.case != case {
+            if let Some(doc) = self.documents.document.as_mut() {
+                doc.archive_case_attachment();
+            }
             self.case = case;
             self.mesh = None;
             self.detail.clear();
@@ -331,6 +346,10 @@ impl Workspace {
         if !self.case_editable() {
             return;
         }
+        if let Err(error) = self.require_geometry_review(&command) {
+            self.status = error.to_string();
+            return;
+        }
         if let Command::New {
             geometry: Some(input),
             scale,
@@ -343,6 +362,47 @@ impl Workspace {
             }
             *input = self.preview_source.as_ref().unwrap().staged.clone();
         }
+        if !matches!(command, Command::Check | Command::New { .. }) {
+            if let Err(error) = self.start_capture(documents::CaptureNext::Dispatch(command)) {
+                self.status = format!("Cannot freeze document before operation: {error}");
+            }
+            return;
+        }
+        self.dispatch_command(command);
+    }
+    // History integration: start records here, after pre-dispatch capture returns.
+    fn dispatch_command(&mut self, command: Command) {
+        if let Err(error) = self.require_geometry_review(&command) {
+            self.simulations.captured = None;
+            self.status = error.to_string();
+            return;
+        }
+        if matches!(command, Command::Solve { .. } | Command::Parallel { .. }) {
+            if let Err(error) = self.history_start() {
+                self.simulations.captured = None;
+                self.status = error.to_string();
+                return;
+            }
+        }
+        if matches!(command, Command::Solve { .. } | Command::Parallel { .. }) {
+            let snapshot = self.history_snapshot();
+            match snapshot.and_then(|(history, selection)| {
+                self.start_history_work(move |doc| {
+                    simulations::persist(doc, &history, selection)?;
+                    Ok(simulations::HistoryCompletion::Dispatch(command))
+                })
+            }) {
+                Ok(()) => self.documents.validating_dispatch = true,
+                Err(error) => {
+                    self.simulations.captured = None;
+                    self.status = error.to_string();
+                }
+            }
+            return;
+        }
+        self.launch_command(command);
+    }
+    fn launch_command(&mut self, command: Command) {
         self.detail.clear();
         self.mesh = None;
         let creating_case = match &command {
@@ -355,7 +415,10 @@ impl Workspace {
                 self.job = Some(job);
                 self.status = "Running — see terminal for tool output".into();
             }
-            Err(error) => self.status = format!("Cannot start: {error}"),
+            Err(error) => {
+                self.simulations.captured = None;
+                self.status = format!("Cannot start: {error}");
+            }
         }
     }
     fn fit(&mut self) {
@@ -376,7 +439,7 @@ impl Workspace {
         );
     }
     fn inspect(&mut self) {
-        match fluidcraft::reports::inspect(std::path::Path::new(&self.case), None) {
+        match fluidcraft::reports::inspect(std::path::Path::new(self.result_case()), None) {
             Ok(run) => {
                 self.detail = serde_json::to_string_pretty(&run).unwrap_or_default();
                 self.status = format!("Saved execution completed; residual diagnostic: {} at 1e-5 (not accuracy validation)", if run.converged(1e-5) { "PASS" } else { "FAIL" });
@@ -433,17 +496,21 @@ impl Workspace {
         if let Some(notice) = &self.folder_notice {
             ui.small(notice);
         }
+        self.geometry_review_ui(ui);
         match self.stage {
             0 => {
                 ui.label("STEP geometry (optional for box template)");
                 if ui.button("Import STEP…").clicked() {
                     self.browse(ui.ctx(), true);
                 }
+                let mut geometry = self.geometry.clone();
+                let mut scale = self.scale;
                 ui.collapsing("Advanced geometry path", |ui| {
-                    ui.text_edit_singleline(&mut self.geometry);
+                    ui.text_edit_singleline(&mut geometry);
                 });
                 ui.label("Scale to metres");
-                ui.add(egui::DragValue::new(&mut self.scale).speed(0.001));
+                ui.add(egui::DragValue::new(&mut scale).speed(0.001));
+                self.edit_geometry(geometry, scale);
                 ui.collapsing("Advanced mesh options", |ui| {
                     ui.checkbox(&mut self.layers, "Generate boundary layers");
                 });
@@ -575,14 +642,17 @@ impl Workspace {
                     "Scenario: {} · foamRun / CPU · {} ranks · Storage estimate: unknown",
                     self.case, self.ranks
                 ));
-                ui.label("Material, boundaries and solver settings come from the selected case dictionaries, not the new-case draft. Inspect them before starting.");
+                let summary_available = self.start_summary_ui(ui);
                 ui.label(if ready {
                     "Needs review — mesh present; quality not certified"
                 } else {
                     "Needs input — case controls and generated volume mesh required"
                 });
                 if ui
-                    .add_enabled(ready, egui::Button::new("Start simulation"))
+                    .add_enabled(
+                        ready && summary_available,
+                        egui::Button::new("Start simulation"),
+                    )
                     .clicked()
                 {
                     self.start(Command::Solve {
@@ -710,35 +780,28 @@ impl Workspace {
 }
 impl Workspace {
     fn lifecycle(&mut self, ctx: &egui::Context, outcome: Option<Result<(), JobFailure>>) {
-        let mut recovery_arrived = false;
+        let recovery_arrived = outcome
+            .as_ref()
+            .is_some_and(|r| r.as_ref().err().is_some_and(JobFailure::cleanup_uncertain));
         if let Some(result) = outcome {
-            if let Some(path) = self.creating_case.take() {
-                if result.is_ok() {
-                    self.remember_case(path);
-                }
-            }
-            self.finish_preview(result.is_ok());
             self.job = None;
-            if let Err(error) = &result {
-                if error.cleanup_uncertain() {
-                    self.closing = false;
-                    recovery_arrived = true;
-                    self.recovery = Some(format!("{error}. Preserve the case lock and partial files. Inspect and stop remaining owned processes, then confirm cleanup before manually recovering the case. Close the window again explicitly to exit; closing does not perform recovery."));
-                }
+            if recovery_arrived || (self.case.is_empty() && self.geometry.is_empty()) {
+                self.finish_terminal(ctx, result);
+            } else if let Err(error) = self.start_capture(documents::CaptureNext::Terminal(result))
+            {
+                self.documents.capture_failed = true;
+                self.detail = format!("Document capture could not start: {error}");
+                self.recovery = Some(self.detail.clone());
             }
-            self.status = match result {
-                Ok(()) => "Operation completed — inspect diagnostics separately".into(),
-                Err(JobFailure::Cancelled) => "Operation cancelled; cleanup completed".into(),
-                Err(e) => format!("Operation failed: {e}"),
-            };
         }
         // Do not let a close event in the completion frame hide new recovery instructions.
         if recovery_arrived {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         } else if ctx.input(|i| i.viewport().close_requested())
-            && (self.job.is_some() || self.preview_read.is_some())
+            && (self.job.is_some() || self.preview_read.is_some() || self.documents.persisting())
         {
             self.closing = true;
+            self.cancel_pending_dispatch();
             if let Some(job) = &self.job {
                 job.cancel();
             }
@@ -747,17 +810,70 @@ impl Workspace {
         if self.closing
             && self.job.is_none()
             && self.preview_read.is_none()
+            && !self.documents.persisting()
             && self.recovery.is_none()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
+    // History integration: finish records here, after terminal capture returns.
+    fn finish_terminal(&mut self, ctx: &egui::Context, result: Result<(), JobFailure>) {
+        if self.documents.capture_failed
+            || result
+                .as_ref()
+                .err()
+                .is_some_and(JobFailure::cleanup_uncertain)
+        {
+            self.simulations.captured = None;
+            self.detail =
+                "Terminal evidence unavailable; previous completed evidence was not relabelled"
+                    .into();
+        }
+        if let Err(error) = self.history_finish(match &result {
+            Ok(()) if !self.documents.capture_failed => fluidcraft::history::Status::Completed,
+            Err(JobFailure::Cancelled) => fluidcraft::history::Status::Interrupted,
+            _ => fluidcraft::history::Status::Failed,
+        }) {
+            self.detail = error.to_string();
+        }
+
+        if let Some(path) = self.creating_case.take() {
+            if result.is_ok() {
+                self.remember_case(path);
+            }
+        }
+        self.job = None;
+        self.finish_preview(result.is_ok());
+        self.job = None;
+        if let Err(error) = &result {
+            if error.cleanup_uncertain() {
+                self.preserve_uncertain_cases();
+                if let Some(working) = self.documents.working.take() {
+                    let _ = working.keep();
+                }
+                self.closing = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.recovery = Some(format!("{error}. Preserve the case lock and partial files. Inspect and stop remaining owned processes, then confirm cleanup before manually recovering the case. Close the window again explicitly to exit; closing does not perform recovery."));
+            }
+        }
+        self.status = match result {
+            Ok(()) => "Operation completed — inspect diagnostics separately".into(),
+            Err(JobFailure::Cancelled) => "Operation cancelled; cleanup completed".into(),
+            Err(e) => format!("Operation failed: {e}"),
+        };
+    }
     fn render(&mut self, root: &mut egui::Ui) {
         let context = root.ctx().clone();
         let ctx = &context;
         solidcraft_theme::apply(ctx);
-        let outcome = self.job.as_mut().and_then(Job::poll);
+        // Defer completion capture until the persistence owner returns the document.
+        let outcome = if self.documents.persisting() {
+            None
+        } else {
+            self.job.as_mut().and_then(Job::poll)
+        };
         self.lifecycle(ctx, outcome);
+        self.document_frame(ctx);
         self.poll_preview();
         self.refresh_preview();
         if self.preview_mesh.is_some() {
@@ -767,6 +883,10 @@ impl Workspace {
         self.poll_folder_pick();
         self.confirm_selection(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
+        egui::Panel::top("documents").show(root, |ui| {
+            self.document_bar(ui);
+            self.history_bar(ui);
+        });
         if self.home_page {
             egui::CentralPanel::default().show(root, |ui| self.start_page(ui));
             if self.preview_read.is_some() || self.folder_pick.is_some() || self.job.is_some() {
