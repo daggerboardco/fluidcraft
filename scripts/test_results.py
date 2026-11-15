@@ -106,13 +106,24 @@ class Results(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
     def test_actual_overlapping_execution(self):
-        self.solver.write_text('#!/bin/sh\nsleep 1\necho "Solving for p, Initial residual = 1, Final residual = 0.000001"\n')
+        ready = self.root/'solver-ready'
+        release = self.root/'solver-release'
+        # Wait for solver entry after atomic report publication, then hold it
+        # until competing operations finish. A lock or sleep is not a barrier.
+        self.solver.write_text(chr(10).join([
+            '#!/bin/sh',
+            f'touch "{ready}"',
+            f'while [ ! -f "{release}" ]; do sleep 0.01; done',
+            'echo "Solving for p, Initial residual = 1, Final residual = 0.000001"',
+            '',
+        ]))
         first = subprocess.Popen([self.binary, 'solve', str(self.case), '--solver', str(self.solver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             for _ in range(100):
-                if (self.case/'.fluidcraft-run.lock').exists():
+                if ready.exists():
                     break
                 time.sleep(0.01)
+            self.assertTrue(ready.exists(), 'solver did not reach ready barrier')
             self.assertTrue((self.case/'.fluidcraft-run.lock').exists())
             self.run_cli('solve', self.case, '--solver', self.solver, success=False)
             before = self.snapshot()
@@ -120,10 +131,12 @@ class Results(unittest.TestCase):
             self.run_cli('new', self.case, '--overwrite', success=False)
             self.assertEqual(before, self.snapshot())
             self.run_cli('monitor', self.case, success=False)
+            release.touch()
             first.communicate(timeout=10)
             self.assertEqual(first.returncode, 0)
             self.run_cli('results', self.case)
         finally:
+            release.touch()
             if first.poll() is None:
                 first.kill()
                 first.communicate()

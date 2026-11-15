@@ -6,7 +6,8 @@ This file documents the licenses of third-party dependencies used by the
 project. A dependency must be open source, public domain, or — for small,
 transformative **excerpts and tools only** — used under fair use. Compiled or
 linked **runtime dependencies** are functional, not excerpts, and must be open
-source or public domain (see the runtime-dependency rule in
+source or public domain, except the separately licensed SolidCraft interface
+components below (see the runtime-dependency rule in
 [../licensing.md](../licensing.md)). The tables below are the per-dependency
 manifest; see [../licensing.md](../licensing.md) for the binding rules.
 
@@ -28,6 +29,34 @@ manifest; see [../licensing.md](../licensing.md) for the binding rules.
 
 Additional direct runtime dependency: libc 0.2.191, MIT OR Apache-2.0 (verified registry manifest), for Unix process-group signalling.
 
+## Native application display dependencies
+
+These dependencies are enabled by the Cargo `gui` feature. Their optional Cargo
+flags are build configuration, not a designation of the primary frontend as optional.
+
+| Component | Exact pin | Terms / evidence |
+|---|---|---|
+| eframe | 0.37.0 | MIT OR Apache-2.0; exact registry manifest |
+| solidcraft-ui-kit, solidcraft-look, solidcraft-theme | a7468ec4fd83c877b003b993fa6f9e9302fc58fc | LICENSE-BRAND; section 3 requires written permission for use in another application and distribution outside SolidCraft |
+| egui-wgpu patch | same SolidCraft revision; 0.37.0 | MIT OR Apache-2.0; exact vendor/egui-wgpu/Cargo.toml and upstream licenses |
+| winit patch | same SolidCraft revision; 0.30.13 | Apache-2.0; exact vendor/winit/Cargo.toml and upstream license |
+| solidcraft-viewport-gpu, solidcraft-ui-registry | same SolidCraft revision; 0.41.0 | MIT OR Apache-2.0; exact component manifests inherit the pinned root workspace license |
+| solidcore, solidcore-tess, solidcore-record | same SolidCraft revision; 1.0.1, 0.1.0, 0.1.0 respectively | Apache-2.0; exact component manifests inherit solidcore/Cargo.toml workspace license, with solidcore/LICENSE retained upstream |
+| IBM Plex Mono and Sans fonts brought by solidcraft-look | same SolidCraft revision | SIL OFL 1.1; upstream crates/look/fonts/*/OFL.txt and ATTRIBUTION.md |
+
+The pinned NOTICE, LICENSE-BRAND and ATTRIBUTION.md are linked in
+[component provenance](../docs/gui.md#third-party-provenance). Distribution requires
+complete transitive licenses, notices and compliance with applicable permission
+conditions; Cargo.lock records versions, not license clearance.
+
+## Native application folder picker (`gui` feature)
+
+`rfd` 0.17.2 is MIT licensed (verified exact-version registry manifest and LICENSE).
+It provides native asynchronous folder selection, as in the pinned SolidCraft application.
+Linux uses the XDG desktop portal with rfd's Zenity fallback; neither desktop service
+is bundled. Cargo.lock pins its transitive dependencies; distribution still requires
+the full license/notice audit described below.
+
 ## External Tools (not bundled)
 
 | Tool | License | Used as |
@@ -43,7 +72,14 @@ Additional direct runtime dependency: libc 0.2.191, MIT OR Apache-2.0 (verified 
 
 ### solidcore / solidcraft (geometry tooling)
 
-Fluidcraft invokes an external `solidcraft-cli` executable, not a linked kernel.
+The geometry conversion path invokes an external solidcraft-cli executable.
+The native application build separately compiles a transitive kernel chain:
+solidcraft-ui-kit → solidcraft-viewport-gpu → solidcore-tess → solidcore.
+The pinned component manifests and their workspace license inheritance were
+reviewed for before-use eligibility: the kernel and patches are open-source
+category 1, not covered by the interface exception or justified as fair use.
+Full notice collection and distribution-obligation review remain release gates;
+external conversion does not mean the GUI is kernel-free.
 Discovery order is `--solidcraft`, `FLUIDCRAFT_SOLIDCRAFT`, then PATH.
 See [licensing evidence and policy](../licensing.md#solidcore--solidcraft--evidence-and-development-policy).
 
@@ -56,7 +92,8 @@ notice review. No unrestricted special grant is evidenced in this repository.
 When adding a crate, update this table with its version and license, and confirm
 it falls under an acceptable category above. A crate compiled into or linked with
 Fluidcraft's binary is a runtime dependency and must be category 1 (open source)
-or 2 (public domain) — never category 3 (fair use). Run `cargo about` (or
+or 2 (public domain) — never category 3 (fair use), except the explicit
+separately licensed interface components documented above. Run `cargo about` (or
 equivalent) before release to audit all licenses.
 
 ## Upstream Sync (solidcore / solidcraft)

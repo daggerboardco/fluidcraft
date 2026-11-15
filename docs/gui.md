@@ -1,0 +1,134 @@
+# Native simulation workspace
+
+The native Fluidcraft workspace is the primary application frontend. The CLI is
+a companion automation, scripting and headless interface to the same shared engine.
+This product direction does not imply that the full application design is implemented.
+
+Build and launch with display support enabled:
+
+    cargo run --locked --features gui --bin fluidcraft-gui
+
+Launch from an environment where OpenFOAM Foundation 14 and solidcraft-cli are available.
+The Cargo `gui` feature controls display dependencies; it does not make the native
+workspace an optional product interface. Existing build defaults are unchanged, and
+the companion CLI remains buildable without display support for headless use.
+
+## Initial scope
+
+The workspace uses the actual SolidCraft application bar, ribbon tabs, Browser,
+workflow stage strip, compass, theme, icon set and fonts, pinned to revision
+
+a7468ec4fd83c877b003b993fa6f9e9302fc58fc.
+
+Geometry, material inputs, case creation, meshing and CPU execution use the shared
+Fluidcraft library, not a second dictionary generator. Operations run on a worker.
+Closing the window during a job requests cancellation and waits for cleanup.
+If cleanup cannot be confirmed, the window stays open with recovery instructions
+and new operations are blocked. Preserve the case lock and partial files; inspect
+remaining processes before recovery. A later explicit window close exits without
+claiming recovery succeeded.
+Creation refuses existing nonempty cases. Material changes apply to new cases only.
+Tool output currently remains in the launching terminal; the GUI shows operation outcomes.
+
+The viewport is a bounded surface wireframe preview, not a volume-mesh or field viewer.
+General domain extraction and boundary assignment are explicitly unsupported in this
+initial workspace. There is no project save/restore or immutable run archive yet.
+Results inspect the latest saved report without invoking a solver. Execution success,
+residual diagnostics and physical accuracy are distinct. No new physics is qualified.
+
+## Home and guided setup increment
+
+Home now uses the pinned upstream start_page component: New offers STEP import,
+the Examples entry and Templates. Home preserves the active setup and camera; Fit
+only resets the camera. Native STEP selection is asynchronous and cancel preserves
+the active state. Applying a selected geometry or template explicitly confirms
+replacement of the in-memory setup; existing files remain untouched.
+
+A visible Back button returns to the previous view: New → Import → confirmed setup
+returns to New, then Home. Direct Import returns to Home. Templates, examples,
+Open/recents, Resume and setup sections participate in the same view history.
+Home is a separate direct shortcut; Back can return from Home to the prior view.
+Navigation preserves the current setup, preview snapshot and camera; it is not Undo.
+History never replays a file picker, replacement confirmation or engine operation.
+Cancelled pickers and replacement confirmations leave the route and history unchanged.
+Back is disabled when there is no previous view. Navigation is blocked while a picker,
+replacement confirmation, worker, preview reader, closing or cleanup recovery is pending.
+Resume current setup is distinct from Back and never replaces the setup.
+
+There are no bundled STEP fixtures or worked simulation-result assets. The one available template is the existing engine-generated box baseline
+(1 m cube, 10 × 10 × 10 base cells); the Examples card explains that baseline rather
+than inventing a qualified example. Creating it generates an independent working case
+using the shared engine with overwrite disabled. It is not an archive-copy service or
+a validated CFD example. Rich worked examples and personal templates remain pending.
+
+Open explicitly selects an OpenFOAM case directory, without writing or running tools.
+It does not restore authored setup or read .flc documents. Recents are session-only,
+with missing-directory checks. Successful new-case creation also registers a
+recent entry; failed or cancelled creation does not. Picker cancellation is neutral.
+Completed-case end-time reruns are rejected before replacing the saved report;
+continuation requires explicit controlDict changes. Save, Save As, recovery documents, simulation history
+and variations are not implemented or presented as active document actions.
+
+Geometry preview dispatches the existing shared Geometry Convert command through the
+cancellable Job host into fresh private temporary storage. Conversion and bounded STL
+parsing run off the UI thread. It shows wireframe and dimensions in metres before
+case creation. A private read-only source snapshot is retained with its exact bytes
+as a collision-free content fingerprint. Preview and Create convert that same snapshot;
+Create never reopens the original path. Path, content or scale changes invalidate
+approval and require another preview, including changes during conversion. Preview
+mesh and dimensions are separate from loaded case surfaces and diagnostic operations.
+Coordinates are multiplied by explicit scale; units are not inferred from STEP metadata.
+The display reader accepts at most 32 MiB / 100000 triangles. This is not a whole-
+pipeline memory bound: the shared converter parses STL earlier, and source snapshot
+initial copying reads source bytes into memory. Per-frame readiness is cached;
+an owned background worker compares exact contents at most twice per second,
+including same-size/same-mtime replacement. External-change invalidation may lag
+by that interval plus read time. Creation performs one exact-content barrier and
+still consumes the immutable displayed snapshot. Initial staging and that one
+creation check remain synchronous; no general filesystem-latency guarantee is
+claimed. Both display paths parse a bounded 32 MiB private copy in an owned
+background reader, rejecting conflicting picker/preview operations. Large
+assemblies remain unsupported.
+Successful staging is retained until replacement or window teardown; failed/cancelled
+conversion or display parsing retains staging for diagnosis. Close waits for both the
+conversion worker and owned display-reader thread, including completion-frame closes.
+Imported geometry is treated as a solid obstacle inside a padded external-fluid
+envelope, not as an internal fluid volume. The retained fluid seed lies in the
+padding outside the geometry bounds. Background cell size follows the largest
+geometry extent rather than a fixed metre value. The existing outlet fixed-value
+pressure provides the pressure datum; adding a reference cell cannot repair a
+wrongly retained solid interior. Closedness, orientation, intersections and
+general fluid-domain suitability remain unchecked.
+
+Setup supports backtracking, expandable advanced path/layer controls, valid material
+and scale gating, and prerequisite-file checks for mesh/solve. These checks are not
+scientific readiness certification. The launch summary identifies selected directory,
+CPU solver, ranks, dictionary-based settings and unknown storage estimate. Full domain,
+BC editing, comprehensive compatibility checks and stored provenance need later work.
+
+See [document design](setup-design-decisions.md) for future persistence and history requirements. Native
+keyboard/focus restoration, screen-reader and desktop-dialog journeys still require
+independent interaction testing; offscreen frames are not substitutes.
+
+## Verification
+
+    cargo test --locked --lib
+    cargo test --locked --features gui-tests --bin fluidcraft-gui
+    cargo clippy --locked --features gui --all-targets -- -D warnings
+
+The optional FLUIDCRAFT_GUI_SCREENSHOT environment variable writes an offscreen render
+of the actual UI during frame tests. This is not evidence of desktop/GPU interaction.
+
+## Third-party provenance
+
+SolidCraft components retain their original terms, including LICENSE-BRAND for the
+UI kit, look and theme. They are not relicensed as Fluidcraft Apache-2.0 code.
+LICENSE-BRAND section 3 requires the SolidCraft maintainers' written permission
+for use in another application and distribution outside SolidCraft. Third-party
+material retains its own terms, including SIL OFL 1.1 for IBM Plex fonts.
+
+See the pinned [NOTICE](https://github.com/tangency-labs/solidcraft/blob/a7468ec4fd83c877b003b993fa6f9e9302fc58fc/NOTICE),
+[interface license](https://github.com/tangency-labs/solidcraft/blob/a7468ec4fd83c877b003b993fa6f9e9302fc58fc/LICENSE-BRAND)
+and [attribution](https://github.com/tangency-labs/solidcraft/blob/a7468ec4fd83c877b003b993fa6f9e9302fc58fc/ATTRIBUTION.md).
+The dependency also brings its pinned egui-wgpu/winit patches and viewport dependencies.
+Cargo.lock records the full resolved graph. Distribution requires the complete applicable licenses and notices.

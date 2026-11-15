@@ -16,7 +16,6 @@
 use crate::error::FluidcraftError;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// A single STL triangle with its normal and three vertices.
 #[derive(Debug, Clone, PartialEq)]
@@ -358,7 +357,12 @@ fn reserve_export_directory(parent: &Path) -> Result<PathBuf> {
 /// `scale` normalizes units (1.0 = leave as-is; 0.001 = mm->m). `output` is the
 /// final normalized STL. A temporary STL is produced by solidcraft and then
 /// normalized to ASCII in `output`.
-pub fn step_to_stl(input: &Path, output: &Path, solidcraft_bin: &Path, scale: f32) -> Result<()> {
+pub async fn step_to_stl(
+    input: &Path,
+    output: &Path,
+    solidcraft_bin: &Path,
+    scale: f32,
+) -> Result<()> {
     validate_scale(scale)?;
     if !input.exists() {
         return Err(FluidcraftError::Geometry(format!(
@@ -377,13 +381,18 @@ pub fn step_to_stl(input: &Path, output: &Path, solidcraft_bin: &Path, scale: f3
     // and normalize into `output`. The temp path must differ from `output`.
     let staging = reserve_export_directory(parent)?;
     let tmp = temp_stl_path(&staging.join("geometry.stl"));
-    let status = Command::new(solidcraft_bin)
-        .arg("run")
-        .arg(input)
-        .arg("--out")
-        .arg(&tmp)
-        .output()
-        .with_context(|| format!("failed to spawn `{}`", solidcraft_bin.display()))?;
+    crate::cancellation::check()?;
+    let args = vec![
+        solidcraft_bin.to_string_lossy().into_owned(),
+        "run".into(),
+        input.to_string_lossy().into_owned(),
+        "--out".into(),
+        tmp.to_string_lossy().into_owned(),
+    ];
+    let status = crate::cancellation::output(&args, None)
+        .await
+        .with_context(|| format!("failed to run {}", solidcraft_bin.display()))?;
+    crate::cancellation::check()?;
 
     if !status.status.success() {
         let stderr = String::from_utf8_lossy(&status.stderr);
@@ -396,6 +405,7 @@ pub fn step_to_stl(input: &Path, output: &Path, solidcraft_bin: &Path, scale: f3
     }
 
     let mesh = read_stl(&tmp)?;
+    crate::cancellation::check()?;
     write_stl_ascii(output, &mesh, scale)?;
 
     let _ = std::fs::remove_file(&tmp);
@@ -522,8 +532,8 @@ STL
 ";
 
     #[cfg(unix)]
-    #[test]
-    fn step_to_stl_output_survives_cleanup() {
+    #[tokio::test]
+    async fn step_to_stl_output_survives_cleanup() {
         // Regression for the self-deletion defect: after the fix the normalized
         // `output` must remain on disk and the temp STL must be removed.
         use std::os::unix::fs::PermissionsExt;
@@ -539,7 +549,7 @@ STL
         perm.set_mode(0o755);
         std::fs::set_permissions(&fake, perm).unwrap();
 
-        let res = step_to_stl(&input, &output, &fake, 1.0);
+        let res = step_to_stl(&input, &output, &fake, 1.0).await;
         assert!(res.is_ok(), "step_to_stl should succeed: {res:?}");
 
         // The output must survive (this was the bug), be a valid STL, and the

@@ -156,6 +156,32 @@ impl Definition {
     }
 }
 
+/// Persist a self-contained definition and the exact properties consumed by OpenFOAM.
+/// Existing cases are not refreshed when external library definitions change.
+pub fn write_case(case: &std::path::Path, snapshot: &Snapshot) -> Result<()> {
+    let dictionary = format!(
+        "FoamFile\n{{\n version 2.0;\n format ascii;\n class dictionary;\n object transportProperties;\n}}\ntransportModel Newtonian;\nviscosityModel constant;\nrho {:.17e};\nmu {:.17e};\nnu {:.17e};\n",
+        snapshot.density_kg_m3, snapshot.dynamic_viscosity_pa_s, snapshot.kinematic_viscosity_m2_s
+    );
+    std::fs::write(case.join("constant/transportProperties"), dictionary)?;
+    std::fs::write(
+        case.join("fluidcraft-material.json"),
+        serde_json::to_vec_pretty(snapshot)?,
+    )?;
+    Ok(())
+}
+
+pub fn builtin(name: &str) -> Result<Definition> {
+    let data = match name {
+        "water" => include_str!("../data/fluids/water.json"),
+        "dry_air" => include_str!("../data/fluids/dry_air.json"),
+        "therminol_66" => include_str!("../data/fluids/therminol_66.json"),
+        "liquid_sodium" => include_str!("../data/fluids/liquid_sodium.json"),
+        _ => anyhow::bail!("unknown fluid; available: water, dry_air, therminol_66, liquid_sodium"),
+    };
+    Ok(serde_json::from_str(data)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,30 +251,4 @@ mod tests {
         d.samples.reverse();
         assert!(d.evaluate(300.0, None).is_err());
     }
-}
-
-/// Persist a self-contained definition and the exact properties consumed by OpenFOAM.
-/// Existing cases are not refreshed when external library definitions change.
-pub fn write_case(case: &std::path::Path, snapshot: &Snapshot) -> Result<()> {
-    let dictionary = format!(
-        "FoamFile\n{{\n version 2.0;\n format ascii;\n class dictionary;\n object transportProperties;\n}}\ntransportModel Newtonian;\nviscosityModel constant;\nrho {:.17e};\nmu {:.17e};\nnu {:.17e};\n",
-        snapshot.density_kg_m3, snapshot.dynamic_viscosity_pa_s, snapshot.kinematic_viscosity_m2_s
-    );
-    std::fs::write(case.join("constant/transportProperties"), dictionary)?;
-    std::fs::write(
-        case.join("fluidcraft-material.json"),
-        serde_json::to_vec_pretty(snapshot)?,
-    )?;
-    Ok(())
-}
-
-pub fn builtin(name: &str) -> Result<Definition> {
-    let data = match name {
-        "water" => include_str!("../data/fluids/water.json"),
-        "dry_air" => include_str!("../data/fluids/dry_air.json"),
-        "therminol_66" => include_str!("../data/fluids/therminol_66.json"),
-        "liquid_sodium" => include_str!("../data/fluids/liquid_sodium.json"),
-        _ => anyhow::bail!("unknown fluid; available: water, dry_air, therminol_66, liquid_sodium"),
-    };
-    Ok(serde_json::from_str(data)?)
 }

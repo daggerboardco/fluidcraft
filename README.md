@@ -5,7 +5,9 @@ A CFD (Computational Fluid Dynamics) application written in **Rust**, using
 
 Fluidcraft orchestrates OpenFOAM's meshing and solving tools as subprocesses —
 no FFI. It targets credible, reproducible CFD from geometry through saved results,
-with an initial CPU workflow. It is an early CLI prototype, not production-qualified;
+with an initial CPU workflow. The native Fluidcraft workspace is the primary application
+frontend; the CLI is its companion for automation, scripting and headless use, backed
+by the same engine. The application is an early prototype, not production-qualified;
 implemented commands do not establish numerical verification or experimental validation.
 
 > **Licensing.** All tools and excerpts Fluidcraft uses are open source,
@@ -25,29 +27,25 @@ implemented commands do not establish numerical verification or experimental val
   solidcore B-rep kernel), run as a subprocess — no FFI.
 - **Case scaffolding** — generate a valid OpenFOAM case skeleton with
   `fluidcraft new`.
-- **CLI-driven** — `check`, `new`, `mesh`, `solve`, `geometry`, `results`, `monitor`,
+- **Native workspace** — the primary frontend: Home, guided setup, surface preview,
+  explicit mesh/solve and read-only saved results. See [scope and limitations](docs/gui.md);
+  documents and field visualization remain incomplete.
+- **Companion CLI** — automation and scripting through `check`, `new`, `mesh`, `solve`, `geometry`, `results`, `monitor`,
   `parallel` subcommands.
-- **Rust orchestration** — CLI, geometry import and meshing/solver subprocess control.
+- **Rust orchestration** — shared native-workspace/CLI engine, geometry import and
+  meshing/solver subprocess control.
 - **Parallel orchestration** — MPI domain decomposition via OpenFOAM; end-to-end
   acceptance remains part of M0.
-- **Planned work** — GUI and separately qualified GPU acceleration; neither is a
+- **Planned work** — completion of the native workflow and separately qualified GPU
+  acceleration; neither is a
   claim of a currently validated implementation.
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────┐
-│                 Fluidcraft (Rust)                │
-│                                                  │
-│  CLI (clap) → Orchestration (tokio) → OpenFOAM   │
-│        │                    │                    │
-│        │                    ▼                    │
-│        │          subprocess (no FFI)            │
-│        │                    │                    │
-│        ▼                    ▼                    │
-│   geometry import    mesh + solve (blockMesh,   │
-│   (solidcraft CLI)    snappyHexMesh, solvers)   │
-└─────────────────────────────────────────────────┘
+```text
+Native workspace (primary frontend) ─┐
+                                    ├─ Shared Rust engine ─ OpenFOAM mesh/solve
+Companion CLI (automation/headless) ─┘                    └─ STEP converter
 ```
 
 OpenFOAM is treated as a CLI library: Fluidcraft generates case files and runs
@@ -66,13 +64,26 @@ accelerated CFD evidence. See [performance scope](roadmap.md#gui-examples-and-pe
 
 ### Build
 
+Build and launch the native application:
+
 ```bash
-cargo build --release
+cargo build --locked --release --features gui --bin fluidcraft-gui
+cargo run --locked --release --features gui --bin fluidcraft-gui
 ```
 
-The binary is produced at `target/release/fluidcraft` (release).
+The binary is `target/release/fluidcraft-gui`. See [native workspace setup](docs/gui.md)
+for display support, external tools and current limitations. The Cargo `gui` feature
+is a build/dependency boundary, not an optional-product designation.
 
-## Usage
+For companion CLI automation or headless environments:
+
+```bash
+cargo build --locked --release --bin fluidcraft
+```
+
+The CLI binary is `target/release/fluidcraft`. Existing Cargo defaults are unchanged.
+
+## Companion CLI usage
 
 ```bash
 # Verify OpenFOAM is available and report the version
@@ -109,7 +120,9 @@ Fluidcraft/
 ├── LICENSES/         # Dependency license matrix (incl. solidcore/solidcraft)
 ├── CHANGELOG.md      # Release history
 ├── src/
-│   ├── main.rs       # Entry point + tokio runtime
+│   ├── bin/gui.rs    # Primary native application frontend
+│   ├── lib.rs        # Shared execution engine
+│   ├── main.rs       # Companion CLI entry point + tokio runtime
 │   ├── cli.rs        # clap CLI: check / new / mesh / solve
 │   ├── error.rs      # Typed error enum
 │   └── of.rs         # OpenFOAM subprocess orchestration

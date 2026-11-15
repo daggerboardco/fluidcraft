@@ -147,6 +147,7 @@ pub enum GeometryCommand {
 }
 
 pub async fn run(args: Args) -> Result<()> {
+    crate::cancellation::check()?;
     match args.command {
         Command::Check => check().await,
         Command::Fluid {
@@ -210,6 +211,7 @@ pub async fn run(args: Args) -> Result<()> {
             if geometry.is_some() {
                 crate::geometry::validate_scale(scale)?;
             }
+            crate::cancellation::check()?;
             std::fs::create_dir_all(&path)?;
             let mut lock = crate::reports::RunLock::acquire(&path)?;
             anyhow::ensure!(material.is_some() || !path.join("fluidcraft-material.json").exists(),
@@ -221,6 +223,7 @@ pub async fn run(args: Args) -> Result<()> {
             let result = new(path.clone(), overwrite, geometry, scale, layers, solidcraft).await;
             lock.retain_on_uncertain_cleanup(&result);
             result?;
+            crate::cancellation::check()?;
             if let Some(snapshot) = material {
                 crate::materials::write_case(&path, &snapshot)?;
             }
@@ -255,20 +258,15 @@ pub async fn run(args: Args) -> Result<()> {
 
 /// Verify OpenFOAM is available and report the version.
 async fn check() -> Result<()> {
-    let version = of::openfoam_version().map_err(|e| {
-        let msg = e.to_string();
-        let missing = matches!(
-            e.downcast::<FluidcraftError>(),
-            Ok(FluidcraftError::OpenfoamMissing)
-        );
-        anyhow::anyhow!(
-            "{}",
-            if missing {
-                "OpenFOAM not found. Install it, then re-run `fluidcraft check`.".to_string()
-            } else {
-                msg
-            }
-        )
+    let version = of::openfoam_version().await.map_err(|e| {
+        if matches!(
+            e.downcast_ref::<FluidcraftError>(),
+            Some(FluidcraftError::OpenfoamMissing)
+        ) {
+            e.context("OpenFOAM not found. Install it, then re-run fluidcraft check.")
+        } else {
+            e
+        }
     })?;
     println!("OpenFOAM found: {version}");
     Ok(())
@@ -410,7 +408,7 @@ async fn geometry(command: GeometryCommand) -> Result<()> {
             solidcraft,
         } => {
             let bin = geometry::locate_solidcraft(solidcraft.as_deref())?;
-            geometry::step_to_stl(&input, &out, &bin, scale)?;
+            geometry::step_to_stl(&input, &out, &bin, scale).await?;
             let mesh = geometry::read_stl(&out)?;
             println!(
                 "Converted {} -> {} ({} triangles, scale {})",

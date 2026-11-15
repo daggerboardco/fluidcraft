@@ -1,0 +1,933 @@
+use super::*;
+
+// Exact retained bytes are a collision-free content fingerprint. Both converter
+// invocations consume the private read-only snapshot, never reopen the original.
+pub(super) struct PreviewSource {
+    original: String,
+    scale: u32,
+    bytes: std::sync::Arc<[u8]>,
+    fresh: bool,
+    checked: std::time::Instant,
+    check: Option<std::sync::mpsc::Receiver<bool>>,
+    checker: Option<PreviewReader>,
+    pub(super) staged: std::path::PathBuf,
+    successful: bool,
+}
+impl Drop for PreviewSource {
+    fn drop(&mut self) {
+        drop(self.checker.take());
+        if self.successful {
+            if let Some(root) = self.staged.parent() {
+                let _ = std::fs::remove_dir_all(root);
+            }
+        }
+    }
+}
+pub(super) struct PreviewReader(pub(super) Option<std::thread::JoinHandle<()>>);
+impl Drop for PreviewReader {
+    fn drop(&mut self) {
+        if let Some(reader) = self.0.take() {
+            let _ = reader.join();
+        }
+    }
+}
+// Parse a private bounded copy: metadata on a mutable path is not a read bound.
+fn read_display_surface(path: &std::path::Path) -> anyhow::Result<fluidcraft::geometry::StlMesh> {
+    use std::io::Read;
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let file = std::fs::File::open(path)?;
+    anyhow::ensure!(
+        file.metadata()?.is_file(),
+        "display STL must be a regular file"
+    );
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= LIMIT,
+        "display STL exceeds 32 MiB limit"
+    );
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "fluidcraft-display-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&root)?;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let copy = root.join("surface.stl");
+    std::fs::write(&copy, bytes)?;
+    let mesh = fluidcraft::geometry::read_stl(&copy)?;
+    anyhow::ensure!(
+        !mesh.triangles.is_empty() && mesh.triangles.len() <= 100_000,
+        "preview supports 1–100000 triangles"
+    );
+    Ok(mesh)
+}
+// Fixed-memory exact comparison detects same-size, same-mtime replacement.
+fn source_matches(path: &str, expected: &[u8]) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buffer = [0_u8; 64 * 1024];
+    for chunk in expected.chunks(buffer.len()) {
+        if file.read_exact(&mut buffer[..chunk.len()]).is_err() || buffer[..chunk.len()] != *chunk {
+            return false;
+        }
+    }
+    matches!(file.read(&mut buffer[..1]), Ok(0))
+}
+impl Workspace {
+    // One action-time barrier, never a render path. Creation still consumes the
+    // immutable snapshot whose geometry was displayed, not the mutable source.
+    pub(super) fn preview_current_at_dispatch(&mut self) -> bool {
+        let fresh = self.preview_ready()
+            && self
+                .preview_source
+                .as_ref()
+                .is_some_and(|source| source_matches(&source.original, &source.bytes));
+        if !fresh {
+            if let Some(source) = &mut self.preview_source {
+                source.fresh = false;
+            }
+            self.preview_mesh = None;
+        }
+        fresh
+    }
+    pub(super) fn preview_ready(&self) -> bool {
+        self.preview_mesh.is_some()
+            && self.preview_source.as_ref().is_some_and(|s| {
+                s.original == self.geometry && s.scale == self.scale.to_bits() && s.fresh
+            })
+    }
+    pub(super) fn refresh_preview(&mut self) {
+        if let Some(source) = &mut self.preview_source {
+            if let Some(check) = &source.check {
+                match check.try_recv() {
+                    Ok(fresh) => {
+                        source.fresh &= fresh;
+                        source.check = None;
+                        drop(source.checker.take());
+                        source.checked = std::time::Instant::now();
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        source.fresh = false;
+                        source.check = None;
+                        drop(source.checker.take());
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            // One owned exact-content comparison at most twice per second.
+            // Metadata never constitutes proof of unchanged content.
+            if source.fresh
+                && source.check.is_none()
+                && source.checked.elapsed() >= std::time::Duration::from_millis(500)
+                && !self.closing
+            {
+                let original = source.original.clone();
+                let bytes = source.bytes.clone();
+                let (send, receive) = std::sync::mpsc::channel();
+                match std::thread::Builder::new()
+                    .name("preview-source-check".into())
+                    .spawn(move || {
+                        let _ = send.send(source_matches(&original, &bytes));
+                    }) {
+                    Ok(worker) => {
+                        source.check = Some(receive);
+                        source.checker = Some(PreviewReader(Some(worker)));
+                    }
+                    Err(_) => source.fresh = false,
+                }
+            }
+        }
+        if self.preview_mesh.is_some() && !self.preview_ready() {
+            self.preview_mesh = None;
+            self.status = "Source or scale changed — preview again before creation".into();
+        }
+    }
+    pub(super) fn display_mesh(&self) -> Option<&fluidcraft::geometry::StlMesh> {
+        if self.stage == 0 && !self.geometry.is_empty() {
+            if self.preview_ready() {
+                self.preview_mesh.as_ref()
+            } else {
+                None
+            }
+        } else {
+            self.mesh.as_ref()
+        }
+    }
+    pub(super) fn preview_geometry(&mut self) {
+        if !self.case_editable() {
+            return;
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "fluidcraft-preview-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        let staged = root.join("source.step");
+        let result = (|| -> anyhow::Result<Vec<u8>> {
+            builder.create(&root)?;
+            let bytes = std::fs::read(&self.geometry)?;
+            std::fs::write(&staged, &bytes)?;
+            let mut permissions = std::fs::metadata(&staged)?.permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&staged, permissions)?;
+            Ok(bytes)
+        })();
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status = format!("Cannot stage preview: {error}; retained {}", root.display());
+                return;
+            }
+        };
+        self.preview_mesh = None;
+        self.preview_source = Some(PreviewSource {
+            original: self.geometry.clone(),
+            scale: self.scale.to_bits(),
+            bytes: bytes.into(),
+            fresh: true,
+            checked: std::time::Instant::now(),
+            check: None,
+            checker: None,
+            staged: staged.clone(),
+            successful: false,
+        });
+        let out = root.join("preview.stl");
+        self.start(Command::Geometry {
+            command: fluidcraft::cli::GeometryCommand::Convert {
+                input: staged,
+                out: out.clone(),
+                scale: self.scale,
+                solidcraft: None,
+            },
+        });
+        if self.job.is_some() {
+            self.preview_file = Some(out);
+        }
+    }
+    pub(super) fn finish_preview(&mut self, success: bool) {
+        let Some(path) = self.preview_file.take() else {
+            return;
+        };
+        if !success {
+            self.detail = format!(
+                "Preview staging retained for inspection: {}",
+                path.display()
+            );
+            return;
+        }
+        self.read_surface_background(path, true);
+    }
+    pub(super) fn read_surface_background(&mut self, path: std::path::PathBuf, preview: bool) {
+        let source = if preview {
+            self.preview_source
+                .as_ref()
+                .map(|s| (s.original.clone(), s.bytes.clone()))
+        } else {
+            None
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        match std::thread::Builder::new()
+            .name("surface-preview-reader".into())
+            .spawn(move || {
+                let result = (|| -> anyhow::Result<_> {
+                    let path = if preview {
+                        path
+                    } else {
+                        let mut paths = std::fs::read_dir(path)?
+                            .filter_map(Result::ok)
+                            .map(|e| e.path())
+                            .filter(|p| p.extension().is_some_and(|e| e == "stl"));
+                        let path = paths
+                            .next()
+                            .ok_or_else(|| anyhow::anyhow!("expected one generated STL surface"))?;
+                        anyhow::ensure!(
+                            paths.next().is_none(),
+                            "expected one generated STL surface"
+                        );
+                        path
+                    };
+                    let mesh = read_display_surface(&path)?;
+                    if let Some((original, bytes)) = source {
+                        anyhow::ensure!(
+                            source_matches(&original, &bytes),
+                            "Source changed — preview again"
+                        );
+                    }
+                    Ok(mesh)
+                })()
+                .map_err(|e| format!("{e}; staging retained"));
+                let _ = send.send(result);
+            }) {
+            Ok(reader) => {
+                self.reading_preview = preview;
+                self.preview_reader = Some(PreviewReader(Some(reader)));
+                self.preview_read = Some(receive);
+            }
+            Err(error) => self.detail = format!("Surface reader unavailable: {error}"),
+        }
+    }
+    pub(super) fn poll_preview(&mut self) {
+        let Some(receiver) = &self.preview_read else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("Preview reader disconnected; staging retained".into()),
+        };
+        self.preview_read = None;
+        drop(self.preview_reader.take());
+        match result {
+            Ok(mesh) if !self.reading_preview => {
+                self.mesh = Some(mesh);
+                self.fit();
+                self.status = "Generated surface loaded (not a volume mesh)".into();
+            }
+            Ok(mesh) => {
+                self.preview_mesh = Some(mesh);
+                if let Some(source) = &mut self.preview_source {
+                    source.successful = true;
+                }
+                self.fit();
+                self.status = "Preview ready — verify dimensions before creating a case".into();
+                self.refresh_preview();
+            }
+            Err(error) => self.detail = format!("Preview unavailable: {error}"),
+        }
+    }
+
+    pub(super) fn choose_home(&mut self, action: HomeAction, ctx: &egui::Context) {
+        if !self.navigation_enabled() {
+            return;
+        }
+        match action {
+            HomeAction::Recent(index) => {
+                if let Some(path) = self.recent.get(index).cloned() {
+                    if std::path::Path::new(&path).is_dir() {
+                        self.set_case(path);
+                        self.navigate(Route::Setup(self.stage));
+                    } else {
+                        self.folder_notice = Some("Directory is missing; nothing changed.".into());
+                    }
+                }
+            }
+            HomeAction::Resume => self.navigate(Route::Setup(self.stage)),
+            HomeAction::Open => self.browse(ctx, false),
+            HomeAction::Import => self.browse(ctx, true),
+            HomeAction::Box => self.pending_box = true,
+            HomeAction::Start => self.navigate(Route::Home),
+            HomeAction::New => self.navigate(Route::New),
+            HomeAction::Templates => self.navigate(Route::Templates),
+        }
+    }
+    fn cancel_selection(&mut self) {
+        self.pending_geometry = None;
+        self.pending_box = false;
+    }
+    fn accept_selection(&mut self) {
+        if !self.case_editable() || (self.pending_geometry.is_none() && !self.pending_box) {
+            return;
+        }
+        self.geometry = self.pending_geometry.take().unwrap_or_default();
+        self.pending_box = false;
+        self.set_case(String::new());
+        self.preview_source = None;
+        self.preview_mesh = None;
+        self.mesh = None;
+        self.detail.clear();
+        self.navigate(Route::Setup(0));
+        self.status =
+            "Needs input — review geometry units, material and a fresh destination".into();
+    }
+    pub(super) fn confirm_selection(&mut self, ctx: &egui::Context) {
+        if self.pending_geometry.is_none() && !self.pending_box {
+            return;
+        }
+        egui::Window::new("Create a new setup?").collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.label("This replaces the in-memory setup and clears its destination and preview. Existing files are untouched. Cancel preserves the current setup.");
+            if let Some(path) = &self.pending_geometry { ui.label(path); }
+            ui.label("Template: generated external-fluid envelope / box. No scientific validation is implied.");
+            if ui.button("Cancel — keep current setup").clicked() {
+                self.cancel_selection();
+            }
+            if ui.add_enabled(self.case_editable(), egui::Button::new("Use in a new setup")).clicked() {
+                self.accept_selection();
+            }
+        });
+    }
+    pub(super) fn start_page(&mut self, ui: &mut egui::Ui) {
+        use kit::start_page as h;
+        let tile = |id, icon, title, hint, primary, chosen| h::Tile {
+            id: h::Label::from(id),
+            icon: h::Icon::Kit(icon),
+            title: h::Label::from(title),
+            hint: h::Label::from(hint),
+            primary,
+            chosen,
+        };
+        let new = self.home_section == HomeAction::New;
+        let templates = self.home_section == HomeAction::Templates;
+        let tiles = if templates {
+            vec![tile("home:box", "box", "Box baseline", "Reusable generated setup, no geometry or results. Creates a fresh case only when you explicitly choose Create.", true, HomeAction::Box)]
+        } else if new {
+            vec![
+                tile(
+                    "home:import",
+                    "import",
+                    "Import geometry",
+                    "Choose STEP, then review units and setup",
+                    true,
+                    HomeAction::Import,
+                ),
+                tile(
+                    "home:templates",
+                    "box",
+                    "Use a template",
+                    "Start with the supported box baseline",
+                    false,
+                    HomeAction::Templates,
+                ),
+                tile(
+                    "home:examples",
+                    "help",
+                    "Explore examples",
+                    "Review available learning scenarios",
+                    false,
+                    HomeAction::Start,
+                ),
+            ]
+        } else {
+            vec![
+                tile(
+                    "home:new",
+                    "new",
+                    "New",
+                    "Choose geometry or a template",
+                    true,
+                    HomeAction::New,
+                ),
+                tile(
+                    "home:open",
+                    "open",
+                    "Open case directory…",
+                    "Inspect existing OpenFOAM data; not .flc restore",
+                    false,
+                    HomeAction::Open,
+                ),
+                tile(
+                    "home:import",
+                    "import",
+                    "Import geometry…",
+                    "Native STEP selection",
+                    false,
+                    HomeAction::Import,
+                ),
+                tile(
+                    "home:templates",
+                    "box",
+                    "Templates",
+                    "Reusable setup without results",
+                    false,
+                    HomeAction::Templates,
+                ),
+            ]
+        };
+        let rail = [
+            ("home:start-nav", "Home", HomeAction::Start),
+            ("home:new-nav", "New", HomeAction::New),
+            ("home:open-nav", "Open case directory…", HomeAction::Open),
+            ("home:import-nav", "Import geometry…", HomeAction::Import),
+            ("home:templates-nav", "Templates", HomeAction::Templates),
+        ]
+        .into_iter()
+        .map(|(id, label, chosen)| {
+            h::RailItem::Entry(h::RailEntry {
+                id: id.into(),
+                label: label.into(),
+                shortcut: "".into(),
+                selected: chosen == self.home_section,
+                enabled: true,
+                chosen,
+            })
+        })
+        .collect();
+        let body = h::Body::Start(Box::new(h::Start {
+            banner:None, actions_title:if templates { "Templates" } else { "Start here" }.into(), actions:h::Tiles { grid:"fluidcraft-home-actions", tiles },
+            recent_title:"Recent case directories — this session".into(), recent_empty:"No recent directories. Open a case directory or create an independent case from a template.".into(),
+            recent:self.recent.iter().enumerate().map(|(index, path)| h::Recent { title:std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy(), path:path.as_str().into(), when:"This session".into(), kind:"OpenFOAM directory".into(), security:None, thumbnail:None, thumbnail_failed:true, chosen:HomeAction::Recent(index), menu:vec![] }).collect(),
+            samples_title:"Examples — learning, not validation certificates".into(),
+            samples:vec![h::Sample { title:"Box baseline walkthrough".into(), description:"Explore the built-in generated box setup. Requires OpenFOAM Foundation 14 for meshing/solving. No bundled results or accuracy qualification; choose a fresh destination and run operations explicitly.".into(), icon:h::Icon::Kit("box"), thumbnail:None, chosen:HomeAction::Box }],
+        }));
+        let action = h::show(ui, h::Page {
+            id:"fluidcraft-home", name:"Fluidcraft".into(), interactive:self.navigation_enabled(),
+            back:h::Back { template:"Resume {name}".into(), document:"current setup".into(), shortcut:"".into(), chosen:HomeAction::Resume },
+            rail, title:if templates { "Reusable templates" } else if new { "Create a new setup" } else { "Welcome to Fluidcraft" }.into(),
+            hint:"Geometry → setup → mesh → simulation → results. Nothing meshes or solves automatically. Native .flc documents and saving are not available yet.".into(),
+            error:self.folder_notice.as_deref().map(Into::into), body,
+        });
+        if let Some(action) = action {
+            self.choose_home(action, ui.ctx());
+        }
+        if self.job.is_some() {
+            ui.label(&self.status);
+            if ui.button("Cancel operation").clicked() {
+                if let Some(job) = &self.job {
+                    job.cancel();
+                }
+            }
+        }
+        if let Some(recovery) = &self.recovery {
+            ui.colored_label(Color32::LIGHT_RED, recovery);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "gui-tests"))]
+mod tests {
+    use super::*;
+    fn fixture(name: &str) -> (Workspace, std::path::PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("preview-regression-{}-{name}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let original = root.join("original.step");
+        let staged = root.join("source.step");
+        std::fs::write(&original, b"original").unwrap();
+        std::fs::write(&staged, b"original").unwrap();
+        let path = root.join("preview.stl");
+        std::fs::write(
+            &path,
+            "solid test
+facet normal 0 0 1
+outer loop
+vertex 0 0 0
+vertex 0.04 0 0
+vertex 0 0.003 0
+endloop
+endfacet
+endsolid test
+",
+        )
+        .unwrap();
+        let geometry = original.to_string_lossy().into_owned();
+        (
+            Workspace {
+                geometry: geometry.clone(),
+                preview_source: Some(PreviewSource {
+                    original: geometry,
+                    scale: 1_f32.to_bits(),
+                    bytes: std::sync::Arc::from(&b"original"[..]),
+                    fresh: true,
+                    checked: std::time::Instant::now(),
+                    check: None,
+                    checker: None,
+                    staged,
+                    successful: false,
+                }),
+                preview_file: Some(path),
+                ..Default::default()
+            },
+            root,
+        )
+    }
+    #[test]
+    fn back_from_import_returns_to_new_then_home_without_replaying_picker() {
+        for from_new in [false, true] {
+            let mut app = Workspace::default();
+            if from_new {
+                app.choose_home(HomeAction::New, &egui::Context::default());
+            }
+            app.geometry_picker = true;
+            app.finish_folder_pick(Ok(Some("new.step".into())));
+            let before = app.route();
+            app.go_back(); // A confirmation must be resolved, not navigated behind.
+            assert_eq!(app.route(), before);
+            app.accept_selection();
+            assert_eq!(app.route(), Route::Setup(0));
+            app.geometry = "edited.step".into();
+            app.go_back();
+            assert_eq!(app.route(), if from_new { Route::New } else { Route::Home });
+            if from_new {
+                app.go_back();
+            }
+            assert_eq!(app.route(), Route::Home);
+            assert_eq!(app.geometry, "edited.step");
+            assert!(app.folder_pick.is_none() && app.pending_geometry.is_none());
+            assert!(app.history.is_empty());
+        }
+    }
+    #[test]
+    fn cancelled_pickers_and_confirmations_preserve_route_history_and_preview() {
+        let (mut app, _root) = fixture("navigation");
+        app.finish_preview(true);
+        drain(&mut app);
+        app.case = "destination".into();
+        app.zoom = 4.0;
+        let staged = app.preview_source.as_ref().unwrap().staged.clone();
+        let bounds = app.preview_mesh.as_ref().unwrap().bounding_box();
+        app.navigate(Route::New);
+        let history = app.history.clone();
+        for geometry in [false, true] {
+            app.geometry_picker = geometry;
+            app.finish_folder_pick(Ok(None));
+            app.finish_folder_pick(Err("unavailable".into()));
+            assert_eq!(app.route(), Route::New);
+            assert_eq!(app.history, history);
+        }
+        app.geometry_picker = true;
+        app.finish_folder_pick(Ok(Some("replacement.step".into())));
+        app.cancel_selection();
+        app.choose_home(HomeAction::Box, &egui::Context::default());
+        app.cancel_selection();
+        app.navigate(Route::Setup(0));
+        for stage in 1..STAGES.len() {
+            app.navigate(Route::Setup(stage));
+        }
+        for stage in (0..STAGES.len() - 1).rev() {
+            app.go_back();
+            assert_eq!(app.route(), Route::Setup(stage));
+        }
+        app.go_back();
+        assert_eq!(app.route(), Route::New);
+        app.navigate(Route::Home);
+        app.go_back();
+        assert_eq!(app.route(), Route::New);
+        app.go_back();
+        assert_eq!(app.route(), Route::Home);
+        assert!(app.preview_ready());
+        assert_eq!(app.preview_mesh.as_ref().unwrap().bounding_box(), bounds);
+        assert_eq!(app.preview_source.as_ref().unwrap().staged, staged);
+        assert_eq!(std::fs::read(staged).unwrap(), b"original");
+        assert_eq!(app.case, "destination");
+        assert_eq!(app.zoom, 4.0);
+    }
+    #[test]
+    fn templates_examples_open_recents_and_resume_record_views_only() {
+        let ctx = egui::Context::default();
+        let mut app = Workspace::default();
+        app.choose_home(HomeAction::New, &ctx);
+        app.choose_home(HomeAction::Templates, &ctx);
+        app.choose_home(HomeAction::Box, &ctx);
+        app.accept_selection();
+        app.go_back();
+        assert_eq!(app.route(), Route::Templates);
+        app.go_back();
+        assert_eq!(app.route(), Route::New);
+        app.choose_home(HomeAction::Start, &ctx); // Examples link.
+        app.choose_home(HomeAction::Box, &ctx);
+        app.accept_selection();
+        app.go_back();
+        assert_eq!(app.route(), Route::Home);
+        app.go_back();
+        assert_eq!(app.route(), Route::New);
+        app.finish_folder_pick(Ok(Some(std::env::temp_dir())));
+        assert!(matches!(app.route(), Route::Setup(_)));
+        app.go_back();
+        assert_eq!(app.route(), Route::New);
+        app.choose_home(HomeAction::Recent(0), &ctx);
+        assert!(matches!(app.route(), Route::Setup(_)));
+        app.go_back();
+        assert_eq!(app.route(), Route::New);
+        app.choose_home(HomeAction::Resume, &ctx);
+        app.go_back();
+        assert_eq!(app.route(), Route::New);
+        assert!(app.folder_pick.is_none() && !app.pending_box);
+    }
+    #[test]
+    fn navigation_is_blocked_during_picker_preview_close_and_recovery() {
+        for state in 0..4 {
+            let mut app = Workspace::default();
+            app.navigate(Route::New);
+            let (_send, receive) = std::sync::mpsc::channel();
+            match state {
+                0 => app.folder_pick = Some(receive),
+                1 => {
+                    let (_send, receive) = std::sync::mpsc::channel();
+                    app.preview_read = Some(receive);
+                }
+                2 => app.closing = true,
+                _ => app.recovery = Some("preserve lock".into()),
+            }
+            app.go_back();
+            app.navigate(Route::Home);
+            app.choose_home(HomeAction::Box, &egui::Context::default());
+            assert_eq!(app.route(), Route::New);
+            assert_eq!(app.history, vec![Route::Home]);
+            assert!(!app.pending_box);
+        }
+    }
+    fn drain(app: &mut Workspace) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let ctx = egui::Context::default();
+        while app.job.is_some() || app.preview_read.is_some() {
+            let outcome = app.job.as_mut().and_then(Job::poll);
+            app.lifecycle(&ctx, outcome);
+            app.poll_preview();
+            assert!(std::time::Instant::now() < deadline, "worker timeout");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    fn wait_for_source_check(app: &mut Workspace) {
+        app.preview_source.as_mut().unwrap().checked =
+            std::time::Instant::now() - std::time::Duration::from_secs(1);
+        app.refresh_preview();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.preview_source.as_ref().unwrap().check.is_some() {
+            app.refresh_preview();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    #[test]
+    fn readiness_is_cached_but_same_metadata_replacement_invalidates() {
+        let (mut app, _root) = fixture("cached-content");
+        app.finish_preview(true);
+        drain(&mut app);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&app.geometry)
+            .unwrap();
+        let times =
+            std::fs::FileTimes::new().set_modified(file.metadata().unwrap().modified().unwrap());
+        std::fs::write(&app.geometry, b"modified").unwrap();
+        file.set_times(times).unwrap();
+        // Rendering never reopens the source: cached checks have no filesystem I/O.
+        for _ in 0..1000 {
+            assert!(app.preview_ready());
+        }
+        wait_for_source_check(&mut app);
+        assert!(!app.preview_ready());
+        assert!(app.display_mesh().is_none());
+    }
+    #[test]
+    fn surface_loading_is_owned_bounded_and_blocks_conflicting_actions() {
+        let (mut app, root) = fixture("bounded-surface");
+        let geometry = root.join("case/constant/geometry");
+        std::fs::create_dir_all(&geometry).unwrap();
+        std::fs::File::create(geometry.join("large.stl"))
+            .unwrap()
+            .set_len(32 * 1024 * 1024 + 1)
+            .unwrap();
+        app.case = root.join("case").to_string_lossy().into_owned();
+        app.load_surface();
+        assert!(app.preview_read.is_some());
+        assert!(!app.case_editable());
+        app.preview_geometry();
+        assert!(app.job.is_none());
+        app.load_surface(); // Must not replace the owned receiver/worker.
+        drain(&mut app);
+        assert!(app.mesh.is_none());
+        assert!(app.detail.contains("32 MiB"));
+        assert!(app.preview_reader.is_none());
+        app.preview_source.as_mut().unwrap().successful = true;
+    }
+    #[test]
+    fn surface_loading_is_refused_during_picker_and_preview() {
+        for preview in [false, true] {
+            let mut app = Workspace::default();
+            if preview {
+                let (_send, receive) = std::sync::mpsc::channel();
+                app.preview_read = Some(receive);
+            } else {
+                let (_send, receive) = std::sync::mpsc::channel();
+                app.folder_pick = Some(receive);
+            }
+            let status = app.status.clone();
+            app.load_surface();
+            assert_eq!(app.status, status);
+            assert!(app.preview_reader.is_none());
+        }
+    }
+    #[test]
+    fn same_path_change_invalidates_and_snapshot_stays_exact() {
+        let (mut app, root) = fixture("same-path");
+        app.finish_preview(true);
+        drain(&mut app);
+        assert!(app.preview_ready());
+        assert_eq!(
+            app.display_mesh().unwrap().bounding_box().1,
+            [0.04, 0.003, 0.0]
+        );
+        std::fs::write(&app.geometry, b"replacement").unwrap();
+        wait_for_source_check(&mut app);
+        assert!(!app.preview_ready());
+        app.refresh_preview();
+        assert!(app.preview_mesh.is_none());
+        assert_eq!(
+            std::fs::read(&app.preview_source.as_ref().unwrap().staged).unwrap(),
+            b"original"
+        );
+        drop(app);
+        assert!(!root.exists());
+    }
+    #[test]
+    fn change_during_preview_cannot_approve_new_bytes() {
+        let (mut app, root) = fixture("during");
+        std::fs::write(&app.geometry, b"replacement").unwrap();
+        app.finish_preview(true);
+        drain(&mut app);
+        assert!(!app.preview_ready());
+        assert!(app.display_mesh().is_none());
+        drop(app);
+        assert!(root.exists()); // Failed freshness verification retains staging.
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn case_switch_surface_and_check_keep_dedicated_preview() {
+        let (mut app, root) = fixture("case");
+        app.finish_preview(true);
+        drain(&mut app);
+        let bounds = app.display_mesh().unwrap().bounding_box();
+        app.set_case(root.join("missing-case").to_string_lossy().into_owned());
+        app.load_surface();
+        drain(&mut app);
+        assert!(app.mesh.is_none());
+        assert!(app.preview_ready());
+        assert_eq!(app.display_mesh().unwrap().bounding_box(), bounds);
+        app.start(Command::Check);
+        drain(&mut app);
+        assert!(app.preview_ready());
+        assert_eq!(app.display_mesh().unwrap().bounding_box(), bounds);
+    }
+    #[test]
+    fn parse_failure_retains_staging_after_reader_join() {
+        let (mut app, root) = fixture("failure");
+        std::fs::write(app.preview_file.as_ref().unwrap(), "invalid").unwrap();
+        app.finish_preview(true);
+        drain(&mut app);
+        assert!(app.preview_reader.is_none());
+        assert!(app.detail.contains("staging retained"));
+        drop(app);
+        assert!(root.join("source.step").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn teardown_joins_reader_before_removing_snapshot() {
+        let (mut app, root) = fixture("drop-reader");
+        app.preview_source.as_mut().unwrap().successful = true;
+        let staged = app.preview_source.as_ref().unwrap().staged.clone();
+        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signal = finished.clone();
+        app.preview_reader = Some(PreviewReader(Some(std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(staged.exists());
+            signal.store(true, std::sync::atomic::Ordering::SeqCst);
+        }))));
+        drop(app);
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!root.exists());
+    }
+    #[test]
+    fn changed_source_blocks_create_without_writing_case() {
+        let (mut app, root) = fixture("create-refused");
+        app.finish_preview(true);
+        drain(&mut app);
+        std::fs::write(&app.geometry, b"replacement").unwrap();
+        let destination = root.join("must-not-exist");
+        app.start(Command::New {
+            path: destination.clone(),
+            fluid: Some(app.fluid.clone()),
+            fluid_file: None,
+            temperature_k: Some(app.temperature),
+            fluid_overrides: None,
+            overwrite: false,
+            geometry: Some(app.geometry.clone().into()),
+            scale: app.scale,
+            layers: false,
+            solidcraft: None,
+        });
+        assert!(app.job.is_none());
+        assert!(!destination.exists());
+        assert!(app.status.contains("preview again"));
+    }
+    #[test]
+    fn completion_frame_close_waits_for_reader_join() {
+        let (mut app, root) = fixture("close");
+        let ctx = kit::test_support::context();
+        let commands = super::super::tests::close_frame(&mut app, &ctx, Some(Ok(())), true);
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
+        drain(&mut app);
+        assert!(app.preview_reader.is_none());
+        let commands = super::super::tests::close_frame(&mut app, &ctx, None, false);
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+        drop(app);
+        assert!(!root.exists());
+    }
+    #[test]
+    #[ignore = "requires real SolidCraft CLI and FLUIDCRAFT_REAL_STEP"]
+    fn real_converter_preview_create_journey() {
+        let input = std::env::var("FLUIDCRAFT_REAL_STEP").expect("real supported STEP fixture");
+        let root = std::path::PathBuf::from(
+            std::env::var("FLUIDCRAFT_REAL_EVIDENCE").expect("evidence directory"),
+        );
+        let original = root.join("journey.step");
+        std::fs::copy(input, &original).unwrap();
+        let mut app = Workspace {
+            geometry: original.to_string_lossy().into_owned(),
+            scale: 0.001,
+            case: root.join("created-case").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.preview_geometry();
+        drain(&mut app);
+        assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+        let bounds = app.preview_mesh.as_ref().unwrap().bounding_box();
+        println!(
+            "REAL_PREVIEW triangles={} bounds={bounds:?}",
+            app.preview_mesh.as_ref().unwrap().triangles.len()
+        );
+        let snapshot = app.preview_source.as_ref().unwrap().staged.clone();
+        std::fs::copy(&snapshot, root.join("approved-source.step")).unwrap();
+        app.start(Command::New {
+            path: app.case.clone().into(),
+            fluid: Some(app.fluid.clone()),
+            fluid_file: None,
+            temperature_k: Some(app.temperature),
+            fluid_overrides: None,
+            overwrite: false,
+            geometry: Some(app.geometry.clone().into()),
+            scale: app.scale,
+            layers: false,
+            solidcraft: None,
+        });
+        // Source changes after dispatch must not affect Create's immutable input.
+        std::fs::write(&original, b"changed during creation").unwrap();
+        drain(&mut app);
+        assert!(
+            app.status.starts_with("Operation completed"),
+            "{} {}",
+            app.status,
+            app.detail
+        );
+        assert_eq!(app.recent, vec![app.case.clone()]);
+        app.load_surface();
+        drain(&mut app);
+        assert_eq!(app.mesh.as_ref().unwrap().bounding_box(), bounds);
+        wait_for_source_check(&mut app);
+        assert!(!app.preview_ready());
+        println!("REAL_CREATE bounds match approved preview; original replacement ignored; no mesh/solve or physics claim");
+    }
+}

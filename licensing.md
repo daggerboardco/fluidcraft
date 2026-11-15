@@ -19,7 +19,16 @@ applicable third-party attribution and identify any separately licensed material
 The owner's license selection is not an audit of every historical contribution.
 Before distribution, verify contribution provenance and all required notices.
 
-## Every dependency must fall into one of these categories
+## SolidCraft interface components
+
+The pinned SolidCraft UI kit, look and theme retain their
+[LICENSE-BRAND](https://github.com/tangency-labs/solidcraft/blob/a7468ec4fd83c877b003b993fa6f9e9302fc58fc/LICENSE-BRAND)
+terms; they are not Apache-2.0 components. Section 3 requires the maintainers'
+written permission for use in another application and distribution outside
+SolidCraft. Third-party material keeps its own license, including SIL OFL 1.1
+for IBM Plex fonts. See [component provenance](docs/gui.md#third-party-provenance).
+
+## Every other dependency must fall into one of these categories
 
 1. **Open source** under a permissive or copyleft license we comply with
    (e.g. MIT, Apache-2.0, BSD-3, GPL/LGPL with proper attribution/relinking).
@@ -31,7 +40,9 @@ Before distribution, verify contribution provenance and all required notices.
 > into or linked with Fluidcraft's binary is a *functional dependency*, not an
 > excerpt, so it **must** fall under category 1 (open source) or 2 (public
 > domain). "Fair use" (category 3) can never justify a whole runtime
-> dependency. The canonical dependency lock is [`Cargo.lock`](Cargo.lock) (the
+> dependency. The SolidCraft interface components described above are separately
+> governed by LICENSE-BRAND.
+> The canonical dependency lock is [`Cargo.lock`](Cargo.lock) (the
 > pinned, reproducible set of crates); [`LICENSES/DEPENDENCIES.md`](LICENSES/DEPENDENCIES.md)
 > is the per-crate license manifest. Add a crate to this manifest and confirm it
 > is category 1 or 2 *before* using it.

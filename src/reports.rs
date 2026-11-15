@@ -102,7 +102,19 @@ pub async fn execute(case: &Path, solver: &str, ranks: usize) -> Result<RunResul
         .context(
             "case is locked or unavailable; inspect any interrupted run before removing its lock",
         )?;
-    let mut lock = RunLock(lock_path, false);
+    let mut lock = RunLock(lock_path, true);
+    // A completed report must survive a rejected/no-op continuation. Keep this
+    // read under the case lock and before invalidation or any solver mutation.
+    if std::fs::read(case.join(REPORT))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<SavedRun>(&bytes).ok())
+        .is_some_and(|saved| saved.version == 1 && saved.state == "completed")
+        && case.join("system/controlDict").is_file()
+    {
+        let preflight = of::ensure_time_remaining(case).await;
+        lock.retain_on_uncertain_cleanup(&preflight);
+        preflight?;
+    }
     // Invalidate the previous success before attempting any external tool.
     save(
         case,

@@ -9,7 +9,6 @@ use crate::geometry;
 use crate::meshing;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// A discovered OpenFOAM installation.
 #[derive(Debug, Clone)]
@@ -120,14 +119,45 @@ pub fn parse_openfoam_version(banner: &str) -> Option<String> {
 /// `FluidcraftError::Parse` when a tool exists but prints no recognisable
 /// version (the prior behaviour of returning "blockMesh available" silently
 /// dropped the version — see audit ISSUE-2).
-pub fn openfoam_version() -> Result<String> {
+pub async fn openfoam_version() -> Result<String> {
+    openfoam_version_with(|argv| async move { crate::cancellation::output(&argv, None).await })
+        .await
+}
+
+// Missing tools may be skipped, but cancellation and uncertain cleanup must survive fallback.
+fn probe_result(result: Result<std::process::Output>) -> Result<Option<std::process::Output>> {
+    match result {
+        Ok(output) => Ok(Some(output)),
+        Err(error)
+            if error
+                .downcast_ref::<crate::cancellation::CleanupIncomplete>()
+                .is_some()
+                || error
+                    .downcast_ref::<crate::cancellation::Cancelled>()
+                    .is_some() =>
+        {
+            Err(error)
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+async fn openfoam_version_with<F, Fut>(mut output: F) -> Result<String>
+where
+    F: FnMut(Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<std::process::Output>>,
+{
     let args_list: Vec<Vec<&str>> = vec![
         vec!["blockMesh", "-help"],
         vec!["foamVersion"],
         vec!["blockMesh", "-version"],
     ];
     for args in args_list {
-        if let Ok(output) = Command::new(args[0]).args(&args[1..]).output() {
+        crate::cancellation::check()?;
+        let argv = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let result = probe_result(output(argv).await)?;
+        crate::cancellation::check()?;
+        if let Some(output) = result {
             if !output.status.success() {
                 continue;
             }
@@ -140,11 +170,10 @@ pub fn openfoam_version() -> Result<String> {
 
     // A tool failed to spawn or printed no version. Distinguish "not installed"
     // from "installed but version undetected offline".
-    let resolvable = Command::new("which")
-        .arg("blockMesh")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    crate::cancellation::check()?;
+    let resolvable = probe_result(output(vec!["which".into(), "blockMesh".into()]).await)?
+        .is_some_and(|o| o.status.success());
+    crate::cancellation::check()?;
 
     if resolvable {
         return Err(FluidcraftError::Parse(
@@ -225,6 +254,17 @@ pub fn parse_check_mesh(output: &str) -> MeshQuality {
                     q.num_cells = Some(n);
                 }
             }
+        }
+
+        // Foundation 14 summary spellings (keep absent metrics unknown).
+        if let Some(value) = low.strip_prefix("cells:") {
+            q.num_cells = parse_usize(value);
+        }
+        if let Some(value) = low.strip_prefix("mesh non-orthogonality max:") {
+            q.max_non_orthogonality = parse_f64(value);
+        }
+        if let Some(value) = low.strip_prefix("max skewness =") {
+            q.max_skewness = parse_f64(value);
         }
 
         // Maximum non-orthogonality.
@@ -601,6 +641,126 @@ fn resolve_case(case: &Path) -> PathBuf {
     }
 }
 
+/// Reject an empty end-time run before replacing a completed report.
+/// Use OpenFOAM to resolve dictionary includes/macros and time selection.
+pub async fn ensure_time_remaining(case: &Path) -> Result<()> {
+    let case = resolve_case(case);
+    let dict = case.join("system/controlDict");
+    let dict = dict.to_string_lossy();
+    let entry = async |name: &str| -> Result<String> {
+        let out = run_tool(
+            "foamDictionary",
+            &[&dict, "-entry", name, "-value"],
+            Some(&case),
+        )
+        .await?;
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    };
+    // Time::running applies the configured endTime even for stopAt writeNow.
+    // Fail closed if controls cannot be resolved; never erase completed evidence.
+    let keys = run_tool("foamDictionary", &[&dict, "-keywords"], Some(&case)).await?;
+    let keys = String::from_utf8(keys.stdout)?;
+    let end: f64 = entry("endTime").await?.parse()?;
+    let mode = if keys.split_whitespace().any(|k| k == "startFrom") {
+        entry("startFrom").await?
+    } else {
+        "latestTime".to_owned()
+    };
+    let mut selected_name = None;
+    let start = match mode.as_str() {
+        "startTime" => entry("startTime").await?.parse::<f64>()?,
+        mode @ ("latestTime" | "firstTime") => {
+            let out = run_tool(
+                "foamListTimes",
+                &["-case", &case.to_string_lossy(), "-withZero"],
+                Some(&case),
+            )
+            .await?;
+            let values = String::from_utf8(out.stdout)?;
+            let mut times = values
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            anyhow::ensure!(times.iter().all(|t| t.is_finite()), "nonfinite case time");
+            times.sort_by(f64::total_cmp);
+            let selected = if mode == "latestTime" {
+                times.last()
+            } else {
+                times.first()
+            };
+            match selected {
+                Some(time) => {
+                    selected_name = values
+                        .split_whitespace()
+                        .find(|s| s.parse::<f64>().ok() == Some(*time))
+                        .map(str::to_owned);
+                    *time
+                }
+                None => 0.0,
+            }
+        }
+        _ => anyhow::bail!("unsupported startFrom; inspect controlDict before rerunning"),
+    };
+    anyhow::ensure!(
+        start.is_finite() && end.is_finite(),
+        "nonfinite control time"
+    );
+    let mut delta: f64 = entry("deltaT").await?.parse()?;
+    if keys.split_whitespace().any(|k| k == "adjustTimeStep") {
+        let adjust = entry("adjustTimeStep").await?;
+        match adjust.as_str() {
+            "true" | "yes" | "on" | "1" => {
+                // Foundation 14 restores saved deltaT only with adjustTimeStep.
+                let name = if let Some(name) = selected_name {
+                    name
+                } else {
+                    let matches = std::fs::read_dir(&case)?
+                        .filter_map(|e| e.ok())
+                        .filter(|e| e.path().is_dir())
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .filter(|n| n.parse::<f64>().ok() == Some(start))
+                        .collect::<Vec<_>>();
+                    anyhow::ensure!(
+                        matches.len() <= 1,
+                        "ambiguous start directory; saved results preserved"
+                    );
+                    matches
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| start.to_string())
+                };
+                let saved = case.join(name).join("uniform/time");
+                if saved.is_file() {
+                    let saved = saved.to_string_lossy();
+                    let out =
+                        run_tool("foamDictionary", &[&saved, "-keywords"], Some(&case)).await?;
+                    if String::from_utf8(out.stdout)?
+                        .split_whitespace()
+                        .any(|k| k == "deltaT")
+                    {
+                        let out = run_tool(
+                            "foamDictionary",
+                            &[&saved, "-entry", "deltaT", "-value"],
+                            Some(&case),
+                        )
+                        .await?;
+                        delta = String::from_utf8(out.stdout)?.trim().parse()?;
+                    }
+                }
+            }
+            "false" | "no" | "off" | "0" => {}
+            _ => anyhow::bail!("unrecognized adjustTimeStep; saved results preserved"),
+        }
+    }
+    anyhow::ensure!(
+        delta.is_finite() && delta > 0.0,
+        "invalid deltaT; saved results preserved"
+    );
+    // Match Foundation 14 Time::running(), not merely start < end.
+    anyhow::ensure!(start < end - 0.5 * delta, "Case is already at or beyond endTime (within half the effective timestep); saved results were preserved. Inspect Results, or explicitly extend endTime before continuing. Restart in a new case to preserve this run.");
+    Ok(())
+}
+
 /// Run a subprocess, capturing combined stdout/stderr.
 async fn run_tool(
     program: &str,
@@ -738,6 +898,7 @@ pub async fn create_case_with_geometry(
     }
 
     for sub in ["0", "system", "constant"] {
+        crate::cancellation::check()?;
         tokio::fs::create_dir_all(resolved.join(sub))
             .await
             .with_context(|| format!("creating {}", resolved.join(sub).display()))?;
@@ -779,11 +940,17 @@ async fn write_files(case: &Path, geometry: Option<&GeometryProfile>) -> Result<
         None => (BLOCK_MESH_DICT.to_string(), SNAPPYHEXMESH_DICT.to_string()),
     };
 
+    crate::cancellation::check()?;
     tokio::fs::write(system.join("blockMeshDict"), block_mesh_dict).await?;
+    crate::cancellation::check()?;
     tokio::fs::write(system.join("snappyHexMeshDict"), snappy_dict).await?;
+    crate::cancellation::check()?;
     tokio::fs::write(system.join("controlDict"), CONTROL_DICT).await?;
+    crate::cancellation::check()?;
     tokio::fs::write(system.join("decomposeParDict"), DECOMPOSE_DICT).await?;
+    crate::cancellation::check()?;
     tokio::fs::write(system.join("fvSchemes"), FV_SCHEMES).await?;
+    crate::cancellation::check()?;
     tokio::fs::write(system.join("fvSolution"), FV_SOLUTION).await?;
 
     // Initial + boundary-condition fields. When geometry is imported, the
@@ -818,11 +985,17 @@ async fn write_files(case: &Path, geometry: Option<&GeometryProfile>) -> Result<
         FIELD_NUTTILDA.to_string()
     };
 
+    crate::cancellation::check()?;
     tokio::fs::write(case.join("0").join("U"), u).await?;
+    crate::cancellation::check()?;
     tokio::fs::write(case.join("0").join("p"), p).await?;
+    crate::cancellation::check()?;
     tokio::fs::write(case.join("0").join("nut"), nut).await?;
+    crate::cancellation::check()?;
     tokio::fs::write(case.join("0").join("nuTilda"), nu_tilda).await?;
+    crate::cancellation::check()?;
     tokio::fs::write(constant.join("transportProperties"), TRANSPORT_PROPERTIES).await?;
+    crate::cancellation::check()?;
     tokio::fs::write(constant.join("momentumTransport"), MOMENTUM_TRANSPORT).await?;
 
     Ok(())
@@ -866,7 +1039,7 @@ async fn generate_geometry_dicts(
     // Locate the solidcraft binary and convert STEP -> STL -> bounding box.
     let bbox = {
         let bin = geometry::locate_solidcraft(profile.solidcraft.as_deref())?;
-        geometry::step_to_stl(&profile.input, &stl_path, &bin, profile.scale)?;
+        geometry::step_to_stl(&profile.input, &stl_path, &bin, profile.scale).await?;
         let mesh = geometry::read_stl(&stl_path)?;
         let (min, max) = mesh.bounding_box();
         meshing::BoundingBox {
@@ -880,6 +1053,8 @@ async fn generate_geometry_dicts(
     let config = meshing::MeshingConfig {
         geometry: bbox,
         box_margin: margin,
+        // Keep the background resolution independent of STEP unit scale.
+        base_cell_size: bbox.max_extent() / 10.0,
         add_layers: profile.add_layers,
         ..Default::default()
     };
@@ -905,7 +1080,10 @@ pub async fn mesh(case: &Path) -> Result<()> {
     // Mesh-quality gate (audit ISSUE-2): fail the pipeline if checkMesh reports
     // the mesh invalid, before any solve runs against it.
     let quality = check_mesh(&case).await?;
-    eprintln!("checkMesh OK: {} cells", quality.num_cells.unwrap_or(0));
+    match quality.num_cells {
+        Some(count) => eprintln!("checkMesh OK: {count} cells"),
+        None => eprintln!("checkMesh OK: cell count unknown"),
+    }
     Ok(())
 }
 
@@ -1930,6 +2108,16 @@ mod tests {
     }
 
     #[test]
+    fn foundation14_statistics_and_unknown_count() {
+        let q = parse_check_mesh("    cells:            8000\n    Mesh non-orthogonality Max: 0 average: 0\n    Max skewness = 1.77641e-14 OK.\nMesh OK.\n");
+        assert!(q.valid);
+        assert_eq!(q.num_cells, Some(8000));
+        assert_eq!(q.max_non_orthogonality, Some(0.0));
+        assert_eq!(q.max_skewness, Some(1.77641e-14));
+        assert_eq!(parse_check_mesh("Mesh OK.").num_cells, None);
+    }
+
+    #[test]
     fn parse_check_mesh_valid_report() {
         let out = "\nMesh topology:\n#of cells: 1234\n...\nMaximum non-orthogonality: 42.5\n...\nMaximum skewness: 0.8\n...\nMesh ok (bounded).\n";
         let q = parse_check_mesh(out);
@@ -2088,13 +2276,8 @@ mod tests {
 
     /// Private, per-process root for test fixtures.
     ///
-    /// These tests write and exec shell scripts here. They must NOT do that in
-    /// the host's `TMPDIR`/`SQLITE_TMPDIR` — on this machine that is the OpenClaw
-    /// gateway's own tmp, which churns SQLite temp files under heavy concurrent
-    /// load. Exec'ing a freshly written script in that tree trips `ETXTBSY`
-    /// intermittently, making the solver tests flaky. The project's own
-    /// `target/` tree is written only by this build, so it is free of external
-    /// churn and keeps fixtures isolated from every other process.
+    /// Keep executable fixtures under the build tree rather than shared temporary
+    /// storage, isolating them from unrelated concurrent temporary-file activity.
     fn private_test_root() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target")
@@ -2428,6 +2611,38 @@ mod surface_name_tests {
                 imported_surface_name(Path::new(&format!("{name}.step"))),
                 "importedSurface"
             );
+        }
+    }
+    #[tokio::test]
+    async fn version_fallback_propagates_cancellation_and_cleanup_failure() {
+        for incomplete in [false, true] {
+            let mut calls = 0;
+            let error = super::openfoam_version_with(|argv| {
+                calls += 1;
+                let result = if calls < 4 {
+                    Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
+                } else {
+                    assert_eq!(argv, ["which", "blockMesh"]);
+                    if incomplete {
+                        Err(crate::cancellation::CleanupIncomplete("fixture".into()).into())
+                    } else {
+                        Err(crate::cancellation::Cancelled.into())
+                    }
+                };
+                std::future::ready(result)
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(calls, 4);
+            if incomplete {
+                assert!(error
+                    .downcast_ref::<crate::cancellation::CleanupIncomplete>()
+                    .is_some());
+            } else {
+                assert!(error
+                    .downcast_ref::<crate::cancellation::Cancelled>()
+                    .is_some());
+            }
         }
     }
 }

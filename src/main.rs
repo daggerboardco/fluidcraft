@@ -5,14 +5,7 @@
 //!
 //! See `roadmap.md` for the full project plan.
 
-pub mod cancellation;
-pub mod cli;
-pub mod error;
-pub mod geometry;
-pub mod materials;
-pub mod meshing;
-pub mod of;
-pub mod reports;
+use fluidcraft::{cancellation, cli};
 
 use anyhow::Result;
 use clap::Parser;
@@ -20,12 +13,5 @@ use clap::Parser;
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = cli::Args::parse();
-    if matches!(
-        &args.command,
-        cli::Command::Solve { .. } | cli::Command::Parallel { .. } | cli::Command::Mesh { .. }
-    ) {
-        cancellation::with_signals(cli::run(args)).await
-    } else {
-        cli::run(args).await
-    }
+    cancellation::with_signals(cli::run(args)).await
 }

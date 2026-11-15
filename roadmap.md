@@ -6,11 +6,15 @@ Credible, reproducible CFD from geometry preparation and fluid-domain definition
 meshing, physics, solving and results. Engineers come first; guided workflows also help
 newcomers understand assumptions. A completed solver run is not an engineering acceptance.
 OpenFOAM supplies the initial CPU solver and volume mesher; SolidCraft/Solidcore supplies
-geometry. Rust owns orchestration. One scriptable engine will back CLI and GUI.
+geometry. Rust owns orchestration. The native Fluidcraft workspace is the primary
+application frontend; the companion CLI provides automation, scripting and headless
+access to the same shared engine.
 
 ## Current evidence
 
-The software is an early CLI prototype, not production-qualified. Rust checks pass but
+The software is an early application prototype, not production-qualified. Its native
+workspace is a partial implementation of the primary frontend, not an optional add-on.
+Rust checks pass but
 real-tool integration remains incomplete. Historical phase-completion labels are not
 acceptance certificates. A bounded SolidCraft v0.40.1 comparison found four STEP fixtures
 closed with matching bounds/volumes and a basic washer mesh passing direct OpenFOAM checks.
@@ -56,8 +60,10 @@ chemistry and oxide-film behavior require separately approved scope.
 
 ## GUI, examples and performance
 
-The GUI becomes central once its underlying workflow is trustworthy; it does not wait
-for every future model. Preserve inspectable cases, scripting, cancellation and saved
+The native workspace is the application front, with trustworthy workflows delivered
+in stages; it does not wait for every future model. Keep the CLI as a companion
+automation interface. Cargo feature gating is a build detail, not product optionality.
+Preserve inspectable cases, scripting, cancellation and saved
 results. Distinguish validated, experimental and unsupported regimes. Publish user examples
 after demonstrated reference agreement; development verification fixtures are required now.
 

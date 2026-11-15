@@ -3,11 +3,14 @@ use anyhow::{Context, Result};
 use std::{future::Future, os::unix::process::CommandExt, path::Path, process::Stdio};
 use tokio::sync::watch;
 tokio::task_local! { static CANCEL: watch::Receiver<bool>; }
+#[derive(Debug, thiserror::Error)]
+#[error("execution cancelled")]
+pub struct Cancelled;
+
 pub fn check() -> Result<()> {
-    anyhow::ensure!(
-        !CANCEL.try_with(|r| *r.borrow()).unwrap_or(false),
-        "execution cancelled"
-    );
+    if CANCEL.try_with(|r| *r.borrow()).unwrap_or(false) {
+        return Err(Cancelled.into());
+    }
     Ok(())
 }
 async fn cancelled() {
@@ -23,6 +26,14 @@ async fn cancelled() {
         Err(_) => std::future::pending::<()>().await,
     }
 }
+/// Run with a caller-owned sticky cancellation channel (GUI and embedded hosts).
+pub async fn with_receiver<T>(
+    receiver: watch::Receiver<bool>,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    CANCEL.scope(receiver, work).await
+}
+
 pub async fn with_signals<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
     use tokio::signal::unix::{signal, SignalKind};
     let mut interrupt = signal(SignalKind::interrupt())?;

@@ -168,7 +168,10 @@ pub fn generate_snappy_hex_mesh_dict(
     surface_name: &str,
     surface_file: &str,
 ) -> String {
-    let center = config.geometry.center();
+    // insidePoint selects the retained FLUID region, not the solid interior.
+    // A point strictly in the padding outside every geometry bound is exterior
+    // even for concave solids; the surface centroid is not such a guarantee.
+    let center = config.geometry.min.map(|v| v - config.box_margin * 0.5);
 
     let mut s = String::new();
     s.push_str(&foam_file_header("snappyHexMeshDict"));
@@ -322,6 +325,18 @@ mod tests {
             min: [-0.02, -0.02, 0.0],
             max: [0.02, 0.02, 0.003],
         }
+    }
+
+    #[test]
+    fn imported_solid_retains_exterior_padding_not_centroid() {
+        let config = MeshingConfig {
+            geometry: washer_bbox(),
+            box_margin: 0.01,
+            ..Default::default()
+        };
+        let dict = generate_snappy_hex_mesh_dict(&config, "part", "part.stl");
+        assert!(dict.contains("insidePoint (-2.500000000e-2 -2.500000000e-2 -5.000000000e-3)"));
+        assert!(!dict.contains("insidePoint (0.000000000e0 0.000000000e0 1.500000000e-3)"));
     }
 
     #[test]

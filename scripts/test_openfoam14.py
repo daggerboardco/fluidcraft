@@ -70,7 +70,37 @@ def main():
         for command in ['results', 'monitor']:
             run([binary, command, case, '--threshold', 1], env={**os.environ, 'PATH': ''})
         assert before == snapshot()
-        print(f'PASS {name}: actual ranks, finite saved fields, mesh verdict, read-only inspection')
+        text = run([binary, 'solve', case, '--parallel', ranks], success=False)
+        assert 'already at or beyond endTime' in text
+        assert before == snapshot(), 'rejected rerun modified completed case'
+        run(['foamDictionary', case/'system/controlDict', '-entry', 'stopAt', '-set', 'writeNow'])
+        before = snapshot()
+        text = run([binary, 'solve', case, '--parallel', ranks], success=False)
+        assert 'already at or beyond endTime' in text
+        assert before == snapshot(), 'alternate stop mode erased completed evidence'
+        run(['foamDictionary', case/'system/controlDict', '-entry', 'stopAt', '-set', 'endTime'])
+        # Below half a fixed timestep, no iteration is performed.
+        run(['foamDictionary', case/'system/controlDict', '-entry', 'adjustTimeStep', '-set', 'no'])
+        run(['foamDictionary', case/'system/controlDict', '-entry', 'endTime', '-set', '0.00021'])
+        before = snapshot()
+        text = run([binary, 'solve', case, '--parallel', ranks], success=False)
+        assert 'half the effective timestep' in text
+        assert before == snapshot(), 'half-step refusal modified completed evidence'
+        # Adaptive restart uses saved deltaT, not controlDict deltaT.
+        run(['foamDictionary', case/'system/controlDict', '-entry', 'deltaT', '-set', '0.000001'])
+        run(['foamDictionary', case/'system/controlDict', '-entry', 'adjustTimeStep', '-set', 'yes'])
+        before = snapshot()
+        text = run([binary, 'solve', case, '--parallel', ranks], success=False)
+        assert 'half the effective timestep' in text
+        assert before == snapshot(), 'restart timestep refusal modified evidence'
+        run(['foamDictionary', case/'system/controlDict', '-entry', 'adjustTimeStep', '-set', 'no'])
+        run(['foamDictionary', case/'system/controlDict', '-entry', 'deltaT', '-set', '0.0001'])
+        run(['foamDictionary', case/'system/controlDict', '-entry', 'endTime', '-set', '0.0003'])
+        run([binary, 'solve', case, '--parallel', ranks])
+        assert json.loads((case/'fluidcraft-run.json').read_text())['state'] == 'completed'
+        for field in ['U', 'p', 'phi']:
+            validate_saved_field(case, '0.0003', field)
+        print(f'PASS {name}: actual ranks, finite fields, mesh verdict, read-only inspection, half-step/restart refusal, valid continuation')
     default = root/'default-solver'
     run([binary, 'new', default])
     run(['foamDictionary', default/'system/controlDict', '-entry', 'endTime', '-set', '0.0002'])
@@ -78,7 +108,12 @@ def main():
     run([binary, 'solve', default])
     print('PASS default foamRun selection')
     run([binary, 'solve', root/'serial', '--parallel', 0], success=False)
-    run([binary, 'solve', root/'serial', '--solver', 'fluidcraft-missing-solver'], success=False)
+    missing = root/'missing-solver'
+    run([binary, 'new', missing])
+    run([binary, 'mesh', missing])
+    text = run([binary, 'solve', missing, '--solver', 'fluidcraft-missing-solver'], success=False)
+    assert 'fluidcraft-missing-solver' in text
+    assert json.loads((missing/'fluidcraft-run.json').read_text())['state'] == 'failed'
     run([binary, 'mesh', root/'missing-case'], success=False)
     # Missing executable environment must fail, not report an available version.
     empty = root/'empty-path'; empty.mkdir()
