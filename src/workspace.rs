@@ -161,6 +161,7 @@ mod tests {
         std::fs::set_permissions(&converter, std::fs::Permissions::from_mode(0o700)).unwrap();
         let case = root.join("case");
         let mut job = super::Job::start(crate::cli::Command::New {
+            domain: None,
             path: case.clone(),
             fluid: None,
             fluid_file: None,

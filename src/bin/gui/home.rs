@@ -847,6 +847,7 @@ endsolid test
         std::fs::write(&app.geometry, b"replacement").unwrap();
         let destination = root.join("must-not-exist");
         app.start(Command::New {
+            domain: None,
             path: destination.clone(),
             fluid: Some(app.fluid.clone()),
             fluid_file: None,
@@ -902,6 +903,7 @@ endsolid test
         let snapshot = app.preview_source.as_ref().unwrap().staged.clone();
         std::fs::copy(&snapshot, root.join("approved-source.step")).unwrap();
         app.start(Command::New {
+            domain: None,
             path: app.case.clone().into(),
             fluid: Some(app.fluid.clone()),
             fluid_file: None,

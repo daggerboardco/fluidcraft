@@ -35,6 +35,9 @@ pub enum Command {
 
     /// Generate an OpenFOAM case directory for a given meshing profile.
     New {
+        /// Explicit domain/BC setup as JSON; otherwise historical defaults.
+        #[arg(long, value_parser = parse_domain)]
+        domain: Option<Box<crate::domain::Setup>>,
         /// Output path for the new OpenFOAM case.
         path: std::path::PathBuf,
         /// Built-in fluid: water, dry_air, therminol_66 or liquid_sodium.
@@ -146,6 +149,12 @@ pub enum GeometryCommand {
     },
 }
 
+fn parse_domain(text: &str) -> std::result::Result<Box<crate::domain::Setup>, String> {
+    let setup: crate::domain::Setup = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    setup.validate(None).map_err(|e| e.to_string())?;
+    Ok(Box::new(setup))
+}
+
 pub async fn run(args: Args) -> Result<()> {
     crate::cancellation::check()?;
     match args.command {
@@ -167,6 +176,7 @@ pub async fn run(args: Args) -> Result<()> {
             Ok(())
         }
         Command::New {
+            domain,
             path,
             overwrite,
             geometry,
@@ -178,6 +188,13 @@ pub async fn run(args: Args) -> Result<()> {
             temperature_k,
             fluid_overrides,
         } => {
+            if let Some(setup) = &domain {
+                setup.validate(None)?;
+            }
+            anyhow::ensure!(
+                domain.is_none() || !overwrite,
+                "Explicit domain setup requires a fresh case"
+            );
             // Evaluate before case creation, so invalid material input cannot overwrite a case.
             anyhow::ensure!(
                 fluid.is_some()
@@ -220,7 +237,16 @@ pub async fn run(args: Args) -> Result<()> {
                 anyhow::ensure!(!path.join("constant").join(filename).exists(),
                     "existing higher-priority property dictionary conflicts with generated transport properties; use a fresh case");
             }
-            let result = new(path.clone(), overwrite, geometry, scale, layers, solidcraft).await;
+            let result = new(
+                path.clone(),
+                overwrite,
+                geometry,
+                scale,
+                layers,
+                solidcraft,
+                domain.as_deref(),
+            )
+            .await;
             lock.retain_on_uncertain_cleanup(&result);
             result?;
             crate::cancellation::check()?;
@@ -279,6 +305,7 @@ async fn new(
     scale: f32,
     layers: bool,
     solidcraft: Option<std::path::PathBuf>,
+    domain: Option<&crate::domain::Setup>,
 ) -> Result<()> {
     match geometry {
         Some(input) => {
@@ -289,7 +316,7 @@ async fn new(
                 solidcraft,
             };
             let geometry_path = profile.input.display().to_string();
-            of::create_case_with_geometry(&path, overwrite, Some(profile)).await?;
+            of::create_case_with_setup(&path, overwrite, Some(profile), domain).await?;
             println!(
                 "Created OpenFOAM case with geometry {} at {}",
                 geometry_path,
@@ -297,7 +324,7 @@ async fn new(
             );
         }
         None => {
-            of::create_case(&path, overwrite).await?;
+            of::create_case_with_setup(&path, overwrite, None, domain).await?;
             println!("Created OpenFOAM case at {}", path.display());
         }
     }

@@ -885,10 +885,28 @@ pub async fn create_case_with_geometry(
     overwrite: bool,
     geometry: Option<GeometryProfile>,
 ) -> Result<()> {
+    create_case_with_setup(case, overwrite, geometry, None).await
+}
+
+/// Generate a case using the explicit supported domain contract.
+pub async fn create_case_with_setup(
+    case: &Path,
+    overwrite: bool,
+    geometry: Option<GeometryProfile>,
+    setup: Option<&crate::domain::Setup>,
+) -> Result<()> {
+    if let Some(setup) = setup {
+        setup.validate(None)?;
+        anyhow::ensure!(!overwrite, "Explicit domain setup requires a fresh case");
+    }
     if let Some(profile) = &geometry {
         geometry::validate_scale(profile.scale)?;
     }
     let resolved = resolve_case(case);
+    anyhow::ensure!(
+        !resolved.join("fluidcraft-domain.json").exists(),
+        "Recorded domain setup cannot be regenerated; use a fresh case"
+    );
 
     if !overwrite && case_exists(&resolved).await? {
         return Err(FluidcraftError::CaseExists {
@@ -897,6 +915,26 @@ pub async fn create_case_with_geometry(
         .into());
     }
 
+    // Explicit imports are converted and validated before touching case contents.
+    let staging = if setup.is_some() && geometry.is_some() {
+        Some(crate::domain::Staging::new()?)
+    } else {
+        None
+    };
+    let prepared = if let Some(staging) = &staging {
+        let result =
+            generate_geometry_dicts(&staging.path, geometry.as_ref().unwrap(), setup).await;
+        if result.as_ref().err().is_some_and(|e| {
+            e.downcast_ref::<crate::cancellation::CleanupIncomplete>()
+                .is_some()
+        }) {
+            // Preserve files potentially still owned by an unconfirmed child process.
+            staging.preserve();
+        }
+        Some(result?)
+    } else {
+        None
+    };
     for sub in ["0", "system", "constant"] {
         crate::cancellation::check()?;
         tokio::fs::create_dir_all(resolved.join(sub))
@@ -904,7 +942,19 @@ pub async fn create_case_with_geometry(
             .with_context(|| format!("creating {}", resolved.join(sub).display()))?;
     }
 
-    write_files(&resolved, geometry.as_ref()).await?;
+    if let Some(staging) = &staging {
+        let name = format!(
+            "{}.stl",
+            imported_surface_name(&geometry.as_ref().unwrap().input)
+        );
+        tokio::fs::create_dir_all(resolved.join("constant/geometry")).await?;
+        tokio::fs::copy(
+            staging.path.join("constant/geometry").join(&name),
+            resolved.join("constant/geometry").join(&name),
+        )
+        .await?;
+    }
+    write_files(&resolved, geometry.as_ref(), setup, prepared).await?;
     Ok(())
 }
 
@@ -931,13 +981,28 @@ async fn case_exists(case: &Path) -> Result<bool> {
 /// When `geometry` is provided, the STEP model is converted to an ASCII STL and
 /// the mesh dictionaries are generated to enclose it; otherwise the analytical
 /// box baseline templates are written.
-async fn write_files(case: &Path, geometry: Option<&GeometryProfile>) -> Result<()> {
+async fn write_files(
+    case: &Path,
+    geometry: Option<&GeometryProfile>,
+    setup: Option<&crate::domain::Setup>,
+    prepared: Option<(String, String)>,
+) -> Result<()> {
     let system = case.join("system");
     let constant = case.join("constant");
 
-    let (block_mesh_dict, snappy_dict) = match geometry {
-        Some(profile) => generate_geometry_dicts(case, profile).await?,
-        None => (BLOCK_MESH_DICT.to_string(), SNAPPYHEXMESH_DICT.to_string()),
+    let (block_mesh_dict, snappy_dict) = if let Some(prepared) = prepared {
+        prepared
+    } else {
+        match geometry {
+            Some(profile) => generate_geometry_dicts(case, profile, setup).await?,
+            None => (
+                setup.map_or_else(|| BLOCK_MESH_DICT.to_string(), |s| s.block_mesh()),
+                setup.map_or_else(
+                    || SNAPPYHEXMESH_DICT.to_string(),
+                    |s| s.box_snappy(SNAPPYHEXMESH_DICT),
+                ),
+            ),
+        }
     };
 
     crate::cancellation::check()?;
@@ -971,6 +1036,7 @@ async fn write_files(case: &Path, geometry: Option<&GeometryProfile>) -> Result<
     } else {
         FIELD_P.to_string()
     };
+    let (u, p) = setup.map_or((u, p), |s| s.fields(has_geometry.then_some(stem.as_str())));
     let nut = if has_geometry {
         with_surface_bc(FIELD_NUT, &surface_wall_bc(&stem, "zeroGradient", None))
     } else {
@@ -997,6 +1063,13 @@ async fn write_files(case: &Path, geometry: Option<&GeometryProfile>) -> Result<
     tokio::fs::write(constant.join("transportProperties"), TRANSPORT_PROPERTIES).await?;
     crate::cancellation::check()?;
     tokio::fs::write(constant.join("momentumTransport"), MOMENTUM_TRANSPORT).await?;
+    if let Some(setup) = setup {
+        tokio::fs::write(
+            case.join("fluidcraft-domain.json"),
+            serde_json::to_vec_pretty(setup)?,
+        )
+        .await?;
+    }
 
     Ok(())
 }
@@ -1026,6 +1099,7 @@ fn imported_surface_name(input: &Path) -> String {
 async fn generate_geometry_dicts(
     case: &Path,
     profile: &GeometryProfile,
+    setup: Option<&crate::domain::Setup>,
 ) -> Result<(String, String)> {
     let geometry_dir = case.join("constant").join("geometry");
     tokio::fs::create_dir_all(&geometry_dir)
@@ -1049,6 +1123,9 @@ async fn generate_geometry_dicts(
     };
     let _ = case;
 
+    if let Some(setup) = setup {
+        setup.validate(Some(bbox))?;
+    }
     let margin = 0.5 * bbox.max_extent();
     let config = meshing::MeshingConfig {
         geometry: bbox,
@@ -1059,8 +1136,14 @@ async fn generate_geometry_dicts(
         ..Default::default()
     };
 
-    let block_mesh_dict = meshing::generate_block_mesh_dict(&bbox, margin, config.base_cell_size);
-    let snappy_dict = meshing::generate_snappy_hex_mesh_dict(&config, &stem, &surface_file);
+    let block_mesh_dict = setup.map_or_else(
+        || meshing::generate_block_mesh_dict(&bbox, margin, config.base_cell_size),
+        |s| s.block_mesh(),
+    );
+    let snappy_dict = setup.map_or_else(
+        || meshing::generate_snappy_hex_mesh_dict(&config, &stem, &surface_file),
+        |s| meshing::generate_snappy_hex_mesh_dict_at(&config, &stem, &surface_file, s.fluid_point),
+    );
 
     Ok((block_mesh_dict, snappy_dict))
 }

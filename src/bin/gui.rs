@@ -1,3 +1,5 @@
+#[path = "gui/domain_editor.rs"]
+mod domain_editor;
 #[path = "gui/home.rs"]
 mod home;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
@@ -56,6 +58,7 @@ enum Route {
     Setup(usize),
 }
 struct Workspace {
+    domain: domain_editor::Editor,
     home_page: bool,
     home_section: HomeAction,
     history: Vec<Route>,
@@ -98,6 +101,7 @@ struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            domain: Default::default(),
             home_page: true,
             home_section: HomeAction::Start,
             history: Vec::new(),
@@ -383,6 +387,18 @@ impl Workspace {
             }
         }
     }
+    fn preview_bounds(&self) -> Option<fluidcraft::meshing::BoundingBox> {
+        if self.geometry.is_empty() || !self.preview_ready() {
+            return None;
+        }
+        self.preview_mesh.as_ref().map(|mesh| {
+            let (min, max) = mesh.bounding_box();
+            fluidcraft::meshing::BoundingBox {
+                min: min.map(f64::from),
+                max: max.map(f64::from),
+            }
+        })
+    }
     fn editor(&mut self, ui: &mut egui::Ui) {
         ui.heading(STAGES[self.stage]);
         ui.separator();
@@ -454,7 +470,8 @@ impl Workspace {
                     }
                 }
                 ui.label("Material is collected before case generation. Existing directories are never overwritten.");
-                let ready = (self.geometry.is_empty() || self.preview_ready())
+                let ready = self.domain.valid(self.preview_bounds())
+                    && (self.geometry.is_empty() || self.preview_ready())
                     && !self.case.trim().is_empty()
                     && self.scale.is_finite()
                     && self.scale > 0.0
@@ -471,6 +488,7 @@ impl Workspace {
                     .clicked()
                 {
                     self.start(Command::New {
+                        domain: self.domain.selected().map(Box::new),
                         path: self.case.clone().into(),
                         fluid: Some(self.fluid.clone()),
                         fluid_file: None,
@@ -489,10 +507,8 @@ impl Workspace {
                 }
             }
             1 => {
-                ui.label("Generated external-fluid envelope / box template.");
-                ui.label(
-                    "Arbitrary internal-volume extraction and domain editing are not implemented.",
-                );
+                let bounds = self.preview_bounds();
+                self.domain.show(ui, false, bounds);
             }
             2 => {
                 ui.label(
@@ -539,7 +555,8 @@ impl Workspace {
                 ui.label("Isothermal properties, not solved heat transfer. Changes apply only to the next new case.");
             }
             4 => {
-                ui.label("Boundary conditions currently come from the case template. Arbitrary patch assignment is not implemented; inspect/edit OpenFOAM dictionaries outside this GUI while no job is running.");
+                let bounds = self.preview_bounds();
+                self.domain.show(ui, true, bounds);
             }
             5 => {
                 ui.label("CPU / OpenFOAM Foundation 14");

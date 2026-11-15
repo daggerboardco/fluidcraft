@@ -168,10 +168,24 @@ pub fn generate_snappy_hex_mesh_dict(
     surface_name: &str,
     surface_file: &str,
 ) -> String {
+    generate_snappy_hex_mesh_dict_at(
+        config,
+        surface_name,
+        surface_file,
+        config.geometry.min.map(|v| v - config.box_margin * 0.5),
+    )
+}
+
+/// Generate with a validated explicit retained-fluid point.
+pub fn generate_snappy_hex_mesh_dict_at(
+    config: &MeshingConfig,
+    surface_name: &str,
+    surface_file: &str,
+    center: [f64; 3],
+) -> String {
     // insidePoint selects the retained FLUID region, not the solid interior.
     // A point strictly in the padding outside every geometry bound is exterior
     // even for concave solids; the surface centroid is not such a guarantee.
-    let center = config.geometry.min.map(|v| v - config.box_margin * 0.5);
 
     let mut s = String::new();
     s.push_str(&foam_file_header("snappyHexMeshDict"));
