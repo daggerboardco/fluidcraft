@@ -68,7 +68,7 @@ def main():
         report = json.loads((case/'fluidcraft-run.json').read_text())
         assert report['state'] == 'completed' and report['ranks'] == ranks
         for command in ['results', 'monitor']:
-            run([binary, command, case, '--threshold', 1], env={**os.environ, 'PATH': ''})
+            run([binary, command, case], env={**os.environ, 'PATH': ''})
         assert before == snapshot()
         text = run([binary, 'solve', case, '--parallel', ranks], success=False)
         assert 'already at or beyond endTime' in text

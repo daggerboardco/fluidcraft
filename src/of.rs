@@ -1579,7 +1579,7 @@ fluxRequired
 "#;
 
 // Transient laminar channel: fvSolution (PIMPLE + linear solvers).
-const FV_SOLUTION: &str = r#"/* Fluidcraft default fvSolution (SIMPLE) */
+const FV_SOLUTION: &str = r#"/* Fluidcraft default fvSolution (PIMPLE) */
 FoamFile {
     version     2.0;
     format      ascii;
@@ -1594,7 +1594,7 @@ solvers
         solver           GAMG;
         smoother         DICGaussSeidel;
         tolerance        1e-7;
-        relTol           0.01;
+        relTol           0;
     }
 
     pFinal
@@ -1608,7 +1608,7 @@ solvers
         solver          PBiCGStab;
         preconditioner  DILU;
         tolerance       1e-05;
-        relTol          0.1;
+        relTol          0;
     }
 
     "(U)Final"
@@ -1871,6 +1871,27 @@ mod tests {
     fn resolve_case_passthrough_for_absolute() {
         let abs = std::env::current_dir().unwrap().join("other");
         assert_eq!(resolve_case(&abs), abs);
+    }
+
+    #[test]
+    fn generated_linear_solvers_disable_relative_early_exit() {
+        // All recorded solves must meet the unchanged absolute tolerances.
+        let relative: Vec<_> = FV_SOLUTION
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("relTol"))
+            .map(|value| value.trim().trim_end_matches(';'))
+            .collect();
+        assert_eq!(relative, ["0", "0", "0", "0"]);
+        assert!(FV_SOLUTION.contains("tolerance        1e-7;"));
+        assert!(FV_SOLUTION.contains("tolerance       1e-05;"));
+        let early_exit = RunResult {
+            residuals: vec![ResidualEntry {
+                field: "p".into(),
+                initial_residual: Some(1.0),
+                final_residual: Some(1.84425e-3),
+            }],
+        };
+        assert!(!early_exit.converged(1e-5));
     }
 
     #[tokio::test]
