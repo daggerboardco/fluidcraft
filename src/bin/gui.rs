@@ -2,6 +2,8 @@
 mod documents;
 #[path = "gui/domain_editor.rs"]
 mod domain_editor;
+#[path = "gui/fields.rs"]
+mod fields;
 #[path = "gui/home.rs"]
 mod home;
 #[path = "gui/simulations.rs"]
@@ -64,6 +66,7 @@ enum Route {
     Setup(usize),
 }
 struct Workspace {
+    fields: fields::View,
     domain: domain_editor::Editor,
     home_page: bool,
     home_section: HomeAction,
@@ -109,6 +112,7 @@ struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            fields: Default::default(),
             documents: Default::default(),
             simulations: Default::default(),
             domain: Default::default(),
@@ -224,7 +228,9 @@ impl Workspace {
             if let Some(doc) = self.documents.document.as_mut() {
                 doc.archive_case_attachment();
             }
+            self.simulations.clear_results();
             self.case = case;
+            self.fields = Default::default();
             self.mesh = None;
             self.detail.clear();
             self.status = "Case changed; inspect current evidence".into();
@@ -404,6 +410,7 @@ impl Workspace {
     }
     fn launch_command(&mut self, command: Command) {
         self.detail.clear();
+        self.fields = Default::default();
         self.mesh = None;
         let creating_case = match &command {
             Command::New { path, .. } => Some(path.to_string_lossy().into_owned()),
@@ -431,6 +438,7 @@ impl Workspace {
         if !self.case_editable() {
             return;
         }
+        self.fields = Default::default();
         self.mesh = None;
         self.status = "Reading generated surface…".into();
         self.read_surface_background(
@@ -439,6 +447,11 @@ impl Workspace {
         );
     }
     fn inspect(&mut self) {
+        if self.result_case().is_empty() || !self.case_editable() {
+            self.detail.clear();
+            self.status = "Results source unavailable".into();
+            return;
+        }
         match fluidcraft::reports::inspect(std::path::Path::new(self.result_case()), None) {
             Ok(run) => {
                 self.detail = serde_json::to_string_pretty(&run).unwrap_or_default();
@@ -665,14 +678,35 @@ impl Workspace {
                 ui.label("Execution success is separate from residual diagnostics, numerical verification and experimental validation.");
             }
             _ => {
-                if ui.button("Inspect saved results").clicked() {
+                if ui
+                    .add_enabled(
+                        !self.result_case().is_empty() && self.case_editable(),
+                        egui::Button::new("Inspect saved results"),
+                    )
+                    .clicked()
+                {
                     self.inspect();
                 }
-                ui.label("Read-only latest saved report; no solver is launched. No integrated field viewer yet.");
+                let case = self.result_case().to_owned();
+                let busy = !self.case_editable() || case.is_empty();
+                if case.is_empty() {
+                    ui.label("Results source unavailable. Select retained results again or use current case results.");
+                }
+                self.fields.controls(ui, &case, busy);
             }
         }
     }
     fn viewport(&mut self, ui: &mut egui::Ui) {
+        if self.stage == 6 {
+            let case = self.result_case().to_owned();
+            self.fields
+                .synchronize(&case, !self.case_editable() || case.is_empty());
+            if !self.simulations.source.is_empty() {
+                ui.label(&self.simulations.source);
+            }
+            self.fields.show(ui, &case);
+            return;
+        }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let t = Tokens::get();
         ui.painter().rect_filled(rect, 0, t.viewport_bottom);

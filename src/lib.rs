@@ -5,6 +5,7 @@ pub mod document;
 pub mod document_case;
 pub mod domain;
 pub mod error;
+pub mod fields;
 pub mod geometry;
 pub mod history;
 pub mod materials;

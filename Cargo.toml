@@ -50,7 +50,7 @@ optional = true
 [dependencies.eframe]
 version = "0.37"
 default-features = false
-features = ["wgpu", "x11", "wayland", "default_fonts"]
+features = ["accesskit", "wgpu", "x11", "wayland", "default_fonts"]
 optional = true
 
 [dependencies.solidcraft-ui-kit]

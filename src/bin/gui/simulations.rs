@@ -97,6 +97,7 @@ pub(super) struct Simulations {
     geometry_review: [bool; 3],
     selected: Option<u64>,
     result_id: Option<u64>,
+    retained_requested: bool,
     name: String,
     variation: Option<u64>,
     variation_name: String,
@@ -108,6 +109,13 @@ pub(super) struct Simulations {
     template_picker: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
 }
 impl Simulations {
+    pub(super) fn clear_results(&mut self) {
+        self.retained_requested = false;
+        self.results = None;
+        self.result_id = None;
+        self.source.clear();
+    }
+
     pub(super) fn selected_geometry(&self) -> Option<&str> {
         self.scenario
             .and_then(|id| self.geometry_paths.get(&id))
@@ -226,9 +234,7 @@ impl Workspace {
         self.simulations.delete = None;
         self.simulations.variation = None;
         self.simulations.selected = None;
-        self.simulations.results = None;
-        self.simulations.result_id = None;
-        self.simulations.source.clear();
+        self.simulations.clear_results();
         self.persist_history()
     }
 
@@ -469,6 +475,7 @@ impl Workspace {
     pub(super) fn finish_history_work(&mut self, completion: HistoryCompletion) {
         match completion {
             HistoryCompletion::Results { id, root, source } => {
+                self.fields = Default::default();
                 self.simulations.source = source;
                 self.simulations.result_id = Some(id);
                 self.simulations.results = Some(root);
@@ -503,6 +510,7 @@ impl Workspace {
                 self.geometry = geometry;
                 self.preview_source = None;
                 self.preview_mesh = None;
+                self.fields = Default::default();
                 self.case = case;
                 self.mesh = None;
                 self.simulations.variation = None;
@@ -598,6 +606,11 @@ impl Workspace {
     }
     pub(super) fn select_simulation_results(&mut self, id: u64) -> anyhow::Result<()> {
         self.ensure_history_idle()?;
+        self.fields = Default::default();
+        self.simulations.clear_results();
+        self.simulations.retained_requested = true;
+        self.simulations.source =
+            format!("Retained simulation {id}: unavailable until loading succeeds");
         let simulation = self
             .simulations
             .history
@@ -614,6 +627,9 @@ impl Workspace {
     /// Field-viewer integration must use this immutable directory and label, not
     /// the current mutable scenario case. No execution happens during selection.
     pub(super) fn result_case(&self) -> &str {
+        if self.simulations.retained_requested && self.simulations.results.is_none() {
+            return "";
+        }
         self.simulations
             .results
             .as_ref()
@@ -697,6 +713,16 @@ impl Workspace {
             }
             if ui.button("Simulation history").clicked() {
                 self.simulations.show = !self.simulations.show;
+            }
+            if ui
+                .add_enabled(
+                    self.case_editable(),
+                    egui::Button::new("Use current case results"),
+                )
+                .clicked()
+            {
+                self.simulations.clear_results();
+                self.fields = Default::default();
             }
             ui.label(if self.simulations.source.is_empty() {
                 "Results source: current unsnapshotted case"
@@ -1334,6 +1360,23 @@ mod tests {
             .unwrap()
             .read_asset("analysis/active-scenario.json", &mut selection)?;
         assert_eq!(serde_json::from_slice::<Option<u64>>(&selection)?, selected);
+        Ok(())
+    }
+    #[test]
+    fn failed_retained_selection_does_not_fall_back_to_mutable_case() -> anyhow::Result<()> {
+        let mut app = Workspace {
+            case: "mutable-case".into(),
+            ..Default::default()
+        };
+        app.sync_document(true)?;
+        assert!(app.select_simulation_results(u64::MAX).is_err());
+        assert_ne!(app.result_case(), app.case);
+        app.detail = "stale report".into();
+        app.inspect();
+        assert!(app.detail.is_empty());
+        assert_eq!(app.status, "Results source unavailable");
+        app.simulations.clear_results();
+        assert_eq!(app.result_case(), app.case);
         Ok(())
     }
     #[test]

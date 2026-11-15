@@ -117,6 +117,68 @@ in each table; see [fluid documentation](../docs/fluids.md). Generated data does
 redistribute manufacturer documents or a NIST compilation. Reproduction requires
 an isolated Python environment with CoolProp==7.2.0; no automatic library updates.
 
+## Native accessibility bridge
+
+Enabling eframe/accesskit connects the standalone GUI to native accessibility APIs.
+These added locked packages have the following registry-manifest licenses;
+complete distribution notices remain a release gate.
+
+| Crate | Version | License |
+|---|---|---|
+| accesskit_atspi_common | 0.21.1 | MIT OR Apache-2.0 |
+| accesskit_consumer | 0.39.2 | MIT OR Apache-2.0 |
+| accesskit_ios | 0.2.2 | MIT OR Apache-2.0 |
+| accesskit_macos | 0.27.2 | MIT OR Apache-2.0 |
+| accesskit_unix | 0.24.1 | MIT OR Apache-2.0 |
+| accesskit_windows | 0.35.2 | MIT OR Apache-2.0 |
+| accesskit_winit | 0.34.2 | Apache-2.0 |
+| async-broadcast | 0.7.2 | MIT OR Apache-2.0 |
+| async-channel | 2.5.0 | Apache-2.0 OR MIT |
+| async-executor | 1.14.1 | Apache-2.0 OR MIT |
+| async-io | 2.6.0 | Apache-2.0 OR MIT |
+| async-lock | 3.5.0 | Apache-2.0 OR MIT |
+| async-process | 2.5.0 | Apache-2.0 OR MIT |
+| async-recursion | 1.2.0 | MIT OR Apache-2.0 |
+| async-signal | 0.2.14 | Apache-2.0 OR MIT |
+| async-task | 4.7.1 | Apache-2.0 OR MIT |
+| async-trait | 0.1.92 | MIT OR Apache-2.0 |
+| atspi | 0.29.0 | Apache-2.0 OR MIT |
+| atspi-common | 0.13.0 | Apache-2.0 OR MIT |
+| atspi-proxies | 0.13.0 | Apache-2.0 OR MIT |
+| blocking | 1.7.0 | Apache-2.0 OR MIT |
+| endi | 1.1.1 | MIT |
+| enumflags2 | 0.7.12 | MIT OR Apache-2.0 |
+| enumflags2_derive | 0.7.12 | MIT OR Apache-2.0 |
+| event-listener | 5.4.2 | Apache-2.0 OR MIT |
+| event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT |
+| fastrand | 2.5.0 | Apache-2.0 OR MIT |
+| futures-io | 0.3.34 | MIT OR Apache-2.0 |
+| futures-lite | 2.6.1 | Apache-2.0 OR MIT |
+| futures-macro | 0.3.34 | MIT OR Apache-2.0 |
+| hex | 0.4.3 | MIT OR Apache-2.0 |
+| memoffset | 0.9.1 | MIT |
+| ordered-stream | 0.2.0 | MIT OR Apache-2.0 |
+| parking | 2.2.1 | Apache-2.0 OR MIT |
+| phf | 0.14.0 | MIT |
+| phf_generator | 0.14.0 | MIT |
+| phf_macros | 0.14.0 | MIT |
+| phf_shared | 0.14.0 | MIT |
+| piper | 0.2.5 | MIT OR Apache-2.0 |
+| serde_repr | 0.1.21 | MIT OR Apache-2.0 |
+| siphasher | 1.0.4 | MIT OR Apache-2.0 |
+| tempfile | 3.27.0 | MIT OR Apache-2.0 |
+| tracing-attributes | 0.1.31 | MIT |
+| uds_windows | 1.2.1 | MIT |
+| zbus | 5.19.0 | MIT |
+| zbus-lockstep | 0.5.2 | MIT |
+| zbus-lockstep-macros | 0.5.2 | MIT |
+| zbus_macros | 5.19.0 | MIT |
+| zbus_names | 4.3.5 | MIT |
+| zbus_xml | 5.2.1 | MIT |
+| zcheapstr | 1.2.0 | MIT |
+| zvariant | 5.15.1 | MIT |
+| zvariant_derive | 5.15.1 | MIT |
+| zvariant_utils | 4.2.0 | MIT |
 ## Native document storage and benchmark
 
 Exact registry manifests inspected before use: rusqlite 0.42.0 (MIT),

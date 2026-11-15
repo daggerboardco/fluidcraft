@@ -574,6 +574,7 @@ impl Workspace {
         self.stage = (view["stage"].as_u64().unwrap_or(0) as usize).min(6);
         self.documents.view_baseline = serde_json::Value::Null;
         self.documents.view_baseline = self.view_value();
+        self.fields = Default::default();
         self.case = case;
         self.geometry = if let Some(geometry) = simulations.selected_geometry() {
             geometry.to_owned()
@@ -640,6 +641,7 @@ impl Workspace {
         match action {
             Action::Selection => {
                 self.documents = Documents::default();
+                self.fields = Default::default();
                 self.simulations = Default::default();
                 self.accept_selection();
             }
@@ -660,6 +662,7 @@ impl Workspace {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Action::New => {
+                self.fields = Default::default();
                 self.simulations = Default::default();
                 self.documents = Documents::default();
                 self.case.clear();
