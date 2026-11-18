@@ -9,14 +9,14 @@ The top-of-window row of standard desktop menus (File, Edit, View, Help, …) th
 _Avoid_: Workspace commands, file window
 
 **File menu**:
-The **Menu bar** menu for document lifecycle: New, Open, Open Recent, Save, Save As, Recover…, Close, Quit.
+The **Menu bar** menu for document lifecycle: New, Open, Open Recent, Save, Save As, Save setup as template…, Recover…, Close, Quit.
 _Avoid_: File screen, Backstage
 
 **Edit menu**:
 The **Menu bar** menu for Cut, Copy and Paste in text fields, and Preferences. It has no Undo or Redo until case-setup undo exists (#67).
 
 **Case menu**:
-The **Menu bar** menu for the current case's workflow: the setup stages (Geometry … Results), Resume current setup, Check OpenFOAM tools, Load generated surface and Cancel operation.
+The **Menu bar** menu for the current case's workflow: the setup stages (Geometry … Results), Resume current setup, Check OpenFOAM tools, Load generated surface, Cancel operation, Simulation history and Use current case results.
 _Avoid_: Workspace commands, Simulation menu
 
 **Preferences**:

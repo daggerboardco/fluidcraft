@@ -11,106 +11,7 @@ pub(super) fn status(ui: &mut egui::Ui, text: &str) {
 }
 
 impl Workspace {
-    pub(super) fn accessibility_shortcuts(&mut self, ctx: &egui::Context) {
-        // Modified navigation shortcuts never steal unmodified text-editing keys.
-        let focused = ctx.memory(|m| m.focused());
-        let mut moved = false;
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)) {
-            self.go_back();
-            moved = true;
-        }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::Home)) {
-            self.navigate(Route::Home);
-            moved = true;
-        }
-        // The focused control usually vanishes with the page it was on; land on
-        // the persistent Workspace commands trigger unless a confirmation or
-        // another control takes focus first.
-        if moved {
-            self.commands_return = Some((2, focused));
-        }
-    }
-
-    pub(super) fn accessibility_menu(&mut self, ui: &mut egui::Ui) {
-        let menu = ui.menu_button("Workspace commands", |ui| {
-            ui.set_max_width(340.0);
-            egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
-            ui.label("Tab / Shift+Tab: move focus; Enter / Space: activate. Alt+Left: Back; Alt+Home: Home.");
-            ui.add_enabled_ui(self.navigation_enabled(), |ui| {
-                for (name, action) in [
-                    ("Home", HomeAction::Start), ("New setup", HomeAction::New),
-                    ("Open document…", HomeAction::Open), ("Import geometry…", HomeAction::Import),
-                    ("Templates", HomeAction::Templates), ("Box baseline example / template", HomeAction::Box),
-                    ("Resume current setup", HomeAction::Resume),
-                ] {
-                    if ui.button(name).clicked() { self.choose_home(action, ui.ctx()); ui.close(); }
-                }
-                ui.menu_button("Recent cases", |ui| {
-                for index in 0..self.recent.len() {
-                    if ui.button(format!("Open recent: {}", self.recent[index])).clicked() {
-                        self.choose_home(HomeAction::Recent(index), ui.ctx()); ui.close();
-                    }
-                }
-                });
-                ui.separator();
-                for (index, stage) in STAGES.iter().enumerate() {
-                    if ui.selectable_label(!self.home_page && self.stage == index, *stage).clicked() {
-                        self.navigate(Route::Setup(index)); ui.close();
-                    }
-                }
-            });
-            ui.separator();
-            if ui.add_enabled(self.case_editable(), egui::Button::new("Check OpenFOAM tools")).clicked() {
-                self.start(Command::Check); ui.close();
-            }
-            if ui.add_enabled(self.case_editable(), egui::Button::new("Load generated surface")).clicked() {
-                self.load_surface(); ui.close();
-            }
-            if ui.add_enabled(self.job.is_some(), egui::Button::new("Cancel operation")).clicked() {
-                if let Some(job) = &self.job { job.cancel(); }
-                ui.close();
-            }
-            ui.menu_button("Camera and surface", |ui| {
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| self.camera_controls(ui));
-            });
-            ui.menu_button("Status and workflow help", |ui| {
-                status(ui, &self.status);
-                if let Some(message) = &self.recovery { ui.label(message); }
-                ui.label("Geometry, domain, boundary and material inputs precede case creation. Mesh and Solve are explicit operations. Results inspects saved fields without launching a solver. Supported domain controls generate a box or the exterior of one solid; arbitrary patch roles and internal-volume extraction are unsupported.");
-                ui.label(&self.detail);
-            });
-            });
-        });
-        self.commands_focus = Some(menu.response.id);
-        // Choosing an item (or Escape) closes the menu and egui drops focus
-        // with the vanished item. Return it to the trigger unless the action
-        // or the user has focused something else in the meantime.
-        let open = menu.inner.is_some();
-        let focused = ui.ctx().memory(|m| m.focused());
-        if self.commands_open && !open {
-            self.commands_return = Some((2, focused.filter(|id| *id != menu.response.id)));
-        }
-        self.commands_open = open;
-        if let Some((frames, item)) = self.commands_return.take() {
-            // Drop the return if the menu reopened or another control took focus.
-            let moved_on = open || (focused.is_some() && focused != item);
-            if !moved_on && frames > 1 {
-                self.commands_return = Some((frames - 1, item));
-                ui.ctx().request_repaint();
-            } else if !moved_on {
-                menu.response.request_focus();
-            }
-        }
-        if self.restore_commands_focus > 0 {
-            self.restore_commands_focus -= 1;
-            if self.restore_commands_focus == 0 {
-                menu.response.request_focus();
-            }
-            ui.ctx().request_repaint();
-        }
-    }
-
-    fn camera_controls(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn camera_controls(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.visible, "Show surface");
         if ui.button("Fit view").clicked() {
             self.fit();
@@ -189,7 +90,7 @@ impl Workspace {
             egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Surface camera")
         });
         ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_description(format!("{} Focus camera: arrows orbit, Shift+arrows pan, plus/minus zoom, Home fits. Named controls also available in Workspace commands.", self.surface_description()));
+            node.set_description(format!("{} Focus camera: arrows orbit, Shift+arrows pan, plus/minus zoom, Home fits. Named controls also available in View → Camera and surface.", self.surface_description()));
         });
         if response.clicked() {
             response.request_focus();
@@ -246,6 +147,16 @@ pub(super) fn combo(
     current: &mut String,
     items: &[String],
 ) -> bool {
+    combo_with_id(ui, label, current, items).0
+}
+
+/// [`combo`], also returning the combo button's id (for contained traversal).
+pub(super) fn combo_with_id(
+    ui: &mut egui::Ui,
+    label: &str,
+    current: &mut String,
+    items: &[String],
+) -> (bool, egui::Id) {
     let mut changed = false;
     let mut item_focus = None;
     let inner = egui::ComboBox::from_label(label)
@@ -294,7 +205,7 @@ pub(super) fn combo(
             inner.response.request_focus();
         }
     }
-    changed
+    (changed, id)
 }
 
 // Pinned SolidCraft browser rows and ribbon group labels are focus stops that
@@ -512,7 +423,7 @@ mod tests {
         for _ in 0..4 {
             label = focus_label(frame(&mut app, &ctx, vec![]));
         }
-        assert_eq!(label.as_deref(), Some("Workspace commands"));
+        assert_eq!(label.as_deref(), Some("File"));
         Ok(())
     }
     #[test]
@@ -745,26 +656,52 @@ mod tests {
                 .any(|(_, n)| n.label() == Some("Surface camera")));
         }
     }
+    fn tab_to(app: &mut Workspace, ctx: &egui::Context, target: &str) -> bool {
+        for _ in 0..120 {
+            frame(app, ctx, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+            if focus_label(frame(app, ctx, vec![])).as_deref() == Some(target) {
+                return true;
+            }
+        }
+        false
+    }
+    fn settled_focus(app: &mut Workspace, ctx: &egui::Context) -> Option<String> {
+        let mut label = None;
+        for _ in 0..4 {
+            label = focus_label(frame(app, ctx, vec![]));
+        }
+        label
+    }
     #[test]
-    fn keyboard_back_preserves_setup_and_respects_confirmation() {
+    fn keyboard_back_link_returns_home_and_respects_confirmation() {
         let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        for route in [Route::New, Route::Templates] {
+            let mut app = Workspace::default();
+            app.navigate(route);
+            frame(&mut app, &ctx, vec![]);
+            assert!(tab_to(&mut app, &ctx, "Back to Home"), "{route:?}");
+            frame(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            );
+            assert_eq!(app.route(), Route::Home);
+            // The link vanished with its page; focus lands on Home.
+            assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Home"));
+        }
         let mut app = Workspace::default();
-        app.navigate(Route::New);
-        frame(&mut app, &ctx, vec![]);
-        frame(
-            &mut app,
-            &ctx,
-            vec![key(egui::Key::ArrowLeft, egui::Modifiers::ALT)],
-        );
-        assert_eq!(app.route(), Route::Home);
         app.navigate(Route::New);
         app.pending_box = true;
         frame(&mut app, &ctx, vec![]);
-        frame(
-            &mut app,
-            &ctx,
-            vec![key(egui::Key::ArrowLeft, egui::Modifiers::ALT)],
-        );
+        let tree = frame(&mut app, &ctx, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Back to Home") && n.is_disabled()));
         assert_eq!(app.route(), Route::New);
         frame(
             &mut app,
@@ -849,15 +786,29 @@ mod tests {
     }
 
     #[test]
-    fn command_menu_opens_by_tab_and_enter_without_pointer() {
+    fn file_menu_opens_by_tab_and_enter_without_pointer() {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         frame(&mut app, &ctx, vec![]);
+        // Home is the first stop, then the File menu.
         frame(
             &mut app,
             &ctx,
             vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        assert_eq!(
+            focus_label(frame(&mut app, &ctx, vec![])).as_deref(),
+            Some("Home")
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        assert_eq!(
+            focus_label(frame(&mut app, &ctx, vec![])).as_deref(),
+            Some("File")
         );
         frame(
             &mut app,
@@ -866,12 +817,28 @@ mod tests {
         );
         let output = frame(&mut app, &ctx, vec![]);
         let tree = output.platform_output.accesskit_update.unwrap();
-        assert!(tree
+        let (_, file) = tree
             .nodes
             .iter()
-            .any(|(_, n)| n.label() == Some("New setup")));
+            .find(|(_, n)| n.label() == Some("File"))
+            .unwrap();
+        assert_eq!(file.has_popup(), Some(egui::accesskit::HasPopup::Menu));
+        assert_eq!(file.is_expanded(), Some(true));
+        for item in [
+            "New",
+            "Open…",
+            "Save",
+            "Save As…",
+            "Recover…",
+            "Close",
+            "Quit",
+        ] {
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.label() == Some(item)),
+                "{item}"
+            );
+        }
     }
-
     #[test]
     fn home_status_and_modal_name_and_return_focus() {
         let ctx = kit::test_support::context();
@@ -928,73 +895,334 @@ mod tests {
         assert_eq!(app.case, "case-fixture");
     }
     #[test]
-    fn workspace_command_choice_and_escape_return_focus_to_trigger() {
-        let ctx = kit::test_support::context();
-        ctx.enable_accesskit();
-        for escape in [false, true] {
-            let mut app = Workspace::default();
-            app.navigate(Route::Setup(1));
-            frame(&mut app, &ctx, vec![]);
-            let mut found = false;
-            for _ in 0..80 {
-                frame(
-                    &mut app,
-                    &ctx,
-                    vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
-                );
-                if focus_label(frame(&mut app, &ctx, vec![])).as_deref()
-                    == Some("Workspace commands")
-                {
-                    found = true;
-                    break;
+    fn menu_choice_and_escape_return_focus_to_its_trigger() {
+        for menu in ["File", "Edit", "View", "Case", "Help"] {
+            for escape in [false, true] {
+                if menu == "Edit" && !escape {
+                    continue; // Nothing is enabled without a text field.
                 }
-            }
-            assert!(found);
-            frame(
-                &mut app,
-                &ctx,
-                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-            );
-            frame(&mut app, &ctx, vec![]);
-            assert!(app.commands_open, "menu opened");
-            if escape {
-                frame(
-                    &mut app,
-                    &ctx,
-                    vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
-                );
-            } else {
-                let mut reached = false;
-                for _ in 0..40 {
-                    frame(
-                        &mut app,
-                        &ctx,
-                        vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
-                    );
-                    if focus_label(frame(&mut app, &ctx, vec![])).as_deref() == Some("Results") {
-                        reached = true;
-                        break;
-                    }
-                }
-                assert!(reached);
+                let ctx = kit::test_support::context();
+                ctx.enable_accesskit();
+                let mut app = Workspace::default();
+                app.navigate(Route::Setup(1));
+                frame(&mut app, &ctx, vec![]);
+                assert!(tab_to(&mut app, &ctx, menu), "{menu}");
                 frame(
                     &mut app,
                     &ctx,
                     vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
                 );
-                assert_eq!(app.stage, 6);
+                frame(&mut app, &ctx, vec![]);
+                assert!(app.commands_open, "{menu} opened");
+                if escape {
+                    frame(
+                        &mut app,
+                        &ctx,
+                        vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+                    );
+                } else {
+                    // A choice that keeps the page: one item per menu.
+                    let target = match menu {
+                        "File" => "Templates",
+                        "View" => "Reset zoom",
+                        "Case" => "Results",
+                        _ => "Keyboard shortcuts",
+                    };
+                    assert!(tab_to(&mut app, &ctx, target), "{menu} → {target}");
+                    frame(
+                        &mut app,
+                        &ctx,
+                        vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+                    );
+                    if menu == "Case" {
+                        assert_eq!(app.stage, 6);
+                    }
+                    if menu == "Help" {
+                        // The dialog takes focus; closing it returns to Help.
+                        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Close"));
+                        frame(
+                            &mut app,
+                            &ctx,
+                            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+                        );
+                        assert!(app.menu_bar.dialog.is_none());
+                    }
+                    if menu == "File" {
+                        assert_eq!(app.route(), Route::Templates);
+                    }
+                }
+                let label = settled_focus(&mut app, &ctx);
+                assert!(!app.commands_open, "{menu} escape={escape}");
+                assert_eq!(label.as_deref(), Some(menu), "{menu} escape={escape}");
             }
-            let mut label = None;
-            for _ in 0..4 {
-                label = focus_label(frame(&mut app, &ctx, vec![]));
+        }
+    }
+    #[test]
+    fn menu_commands_dispatch_to_their_backends() {
+        use menu_bar::MenuCommand as M;
+        let ctx = kit::test_support::context();
+        let mut app = Workspace::default();
+        app.run_menu_command(M::Templates, &ctx);
+        assert_eq!(app.route(), Route::Templates);
+        app.run_menu_command(M::Home, &ctx);
+        assert_eq!(app.route(), Route::Home);
+        app.run_menu_command(M::Stage(4), &ctx);
+        assert_eq!(app.route(), Route::Setup(4));
+        app.run_menu_command(M::StageList, &ctx);
+        app.run_menu_command(M::TaskPane, &ctx);
+        assert!(!app.menu_bar.stage_list && !app.menu_bar.task_pane);
+        for (command, zoomed) in [(M::ZoomIn, true), (M::ZoomReset, false)] {
+            app.run_menu_command(command, &ctx);
+            let mut output = ctx.run_ui(Default::default(), |_| {});
+            output.textures_delta.clear();
+            assert_eq!(ctx.zoom_factor() > 1.0, zoomed, "{command:?}");
+        }
+        let dark = solidcraft_theme::is_dark();
+        app.run_menu_command(M::DarkTheme, &ctx);
+        assert_ne!(solidcraft_theme::is_dark(), dark);
+        app.run_menu_command(M::DarkTheme, &ctx);
+        app.run_menu_command(M::OpenFoamSite, &ctx);
+        assert_eq!(app.menu_bar.opened_url, Some(menu_bar::OPENFOAM_URL));
+        assert!(app.status.contains("openfoam.org"));
+        app.run_menu_command(M::ReportIssue, &ctx);
+        assert_eq!(app.menu_bar.opened_url, Some(menu_bar::REPORT_URL));
+        app.run_menu_command(M::About, &ctx);
+        assert_eq!(app.menu_bar.dialog, Some(menu_bar::Dialog::About));
+        app.menu_bar.dialog = None;
+        app.run_menu_command(M::Close, &ctx);
+        assert_eq!(app.route(), Route::Home);
+        app.run_menu_command(M::New, &ctx);
+        assert_eq!(app.route(), Route::New);
+        // Quit and Full screen go through the window's own commands, so the
+        // unsaved-changes and cleanup checks still run on close.
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            app.run_menu_command(M::Quit, ui.ctx());
+            app.run_menu_command(M::FullScreen, ui.ctx());
+        });
+        output.textures_delta.clear();
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+        assert!(commands.contains(&egui::ViewportCommand::Fullscreen(true)));
+        assert_eq!(menu_bar::distribution("v2412"), "openfoam.com");
+        assert_eq!(menu_bar::distribution("14"), "openfoam.org");
+        assert_eq!(menu_bar::distribution("v14"), "openfoam.org");
+    }
+    #[test]
+    fn standard_shortcuts_dispatch_and_yield_to_dialogs() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(2));
+        frame(&mut app, &ctx, vec![]);
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::N, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(app.route(), Route::New, "Ctrl+N");
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::F1, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.menu_bar.dialog, Some(menu_bar::Dialog::Shortcuts));
+        // A dialog owns the keyboard: Ctrl+W does nothing behind it.
+        app.navigate(Route::Setup(2));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::W, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(app.route(), Route::Setup(2));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(app.menu_bar.dialog.is_none());
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::W, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(app.route(), Route::Home, "Ctrl+W closes the document");
+        let output = frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Q, egui::Modifiers::COMMAND)],
+        );
+        assert!(output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Close));
+    }
+    #[test]
+    fn dialog_keeps_tab_inside_and_close_returns_focus_to_help() {
+        for route in [Route::Home, Route::Setup(2)] {
+            for close in [egui::Key::Enter, egui::Key::Escape] {
+                let ctx = kit::test_support::context();
+                ctx.enable_accesskit();
+                let mut app = Workspace::default();
+                app.navigate(route);
+                frame(&mut app, &ctx, vec![]);
+                frame(
+                    &mut app,
+                    &ctx,
+                    vec![key(egui::Key::F1, egui::Modifiers::NONE)],
+                );
+                assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Close"));
+                for mods in [
+                    egui::Modifiers::NONE,
+                    egui::Modifiers::SHIFT,
+                    egui::Modifiers::NONE,
+                ] {
+                    frame(&mut app, &ctx, vec![key(egui::Key::Tab, mods)]);
+                    assert_eq!(
+                        settled_focus(&mut app, &ctx).as_deref(),
+                        Some("Close"),
+                        "{route:?} Tab stays in the dialog"
+                    );
+                }
+                frame(&mut app, &ctx, vec![key(close, egui::Modifiers::NONE)]);
+                assert!(app.menu_bar.dialog.is_none());
+                assert_eq!(app.route(), route);
+                assert_eq!(
+                    settled_focus(&mut app, &ctx).as_deref(),
+                    Some("Help"),
+                    "{route:?} {close:?}"
+                );
             }
-            assert!(!app.commands_open, "escape={escape}");
+        }
+    }
+    #[test]
+    fn quit_with_unsaved_document_cancels_close_and_prompts() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        // Quit sends the window close request; the window reports it back as a
+        // close event, which the document lifecycle must hold for the prompt.
+        frame(&mut app, &ctx, vec![]);
+        let quit = frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Q, egui::Modifiers::COMMAND)],
+        );
+        assert!(quit.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Close));
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let mut output = ctx.run_ui(input, |ui| app.render(ui));
+        output.textures_delta.clear();
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        assert!(app.documents.action_pending(), "unsaved prompt pending");
+        Ok(())
+    }
+    #[test]
+    fn refused_file_commands_announce_why() {
+        use menu_bar::MenuCommand as M;
+        let ctx = kit::test_support::context();
+        for (command, name) in [(M::New, "New"), (M::Open, "Open"), (M::Close, "Close")] {
+            let mut app = Workspace {
+                recovery: Some("preserve lock".into()),
+                ..Default::default()
+            };
+            app.run_menu_command(command, &ctx);
             assert_eq!(
-                label.as_deref(),
-                Some("Workspace commands"),
-                "escape={escape}"
+                app.status,
+                format!("{name} unavailable while an operation runs"),
+                "{command:?}"
             );
         }
+    }
+    #[test]
+    fn workflow_help_is_a_dialog_returning_focus_to_help() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(1));
+        frame(&mut app, &ctx, vec![]);
+        app.run_menu_command(menu_bar::MenuCommand::WorkflowHelp, &ctx);
+        frame(&mut app, &ctx, vec![]);
+        let tree = frame(&mut app, &ctx, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == egui::accesskit::Role::Dialog
+                && n.label() == Some("Status and workflow help")));
+        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Close"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Help"));
+    }
+    #[test]
+    fn only_one_tab_stop_is_named_home() {
+        for route in [Route::Home, Route::New, Route::Setup(0), Route::Setup(5)] {
+            let ctx = kit::test_support::context();
+            ctx.enable_accesskit();
+            let mut app = Workspace::default();
+            app.navigate(route);
+            frame(&mut app, &ctx, vec![]);
+            let mut homes = std::collections::HashSet::new();
+            for _ in 0..150 {
+                frame(
+                    &mut app,
+                    &ctx,
+                    vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+                );
+                if focus_label(frame(&mut app, &ctx, vec![])).as_deref() == Some("Home") {
+                    homes.insert(ctx.memory(|m| m.focused()));
+                }
+            }
+            assert_eq!(homes.len(), 1, "{route:?}: {homes:?}");
+        }
+    }
+    #[test]
+    fn edit_menu_copy_refocuses_the_last_text_field() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(0));
+        frame(&mut app, &ctx, vec![]);
+        // Find a text field by Tab.
+        let mut field = None;
+        for _ in 0..120 {
+            frame(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+            );
+            frame(&mut app, &ctx, vec![]);
+            let focused = ctx.memory(|m| m.focused());
+            if focused.is_some_and(|id| egui::text_edit::TextEditState::load(&ctx, id).is_some()) {
+                field = focused;
+                break;
+            }
+        }
+        let field = field.expect("a setup text field");
+        app.run_menu_command(menu_bar::MenuCommand::Copy, &ctx);
+        ctx.memory_mut(|m| m.surrender_focus(field));
+        let output = frame(&mut app, &ctx, vec![]);
+        assert!(output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::RequestCopy));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(field));
     }
     #[test]
     fn every_stage_tab_stop_publishes_a_name() {
@@ -1071,10 +1299,10 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
     #[test]
-    fn navigation_shortcuts_land_on_workspace_commands() {
+    fn home_shortcut_lands_on_file_menu() {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        for shortcut in [egui::Key::Home, egui::Key::ArrowLeft] {
+        for shortcut in [egui::Key::Home] {
             let mut app = Workspace::default();
             app.navigate(Route::Home);
             app.navigate(Route::Setup(6));
@@ -1097,7 +1325,210 @@ mod tests {
                 label = focus_label(frame(&mut app, &ctx, vec![]));
             }
             assert!(app.home_page, "{shortcut:?}");
-            assert_eq!(label.as_deref(), Some("Workspace commands"), "{shortcut:?}");
+            assert_eq!(label.as_deref(), Some("File"), "{shortcut:?}");
+        }
+    }
+    fn labels(output: egui::FullOutput) -> Vec<String> {
+        let tree = output.platform_output.accesskit_update.unwrap();
+        tree.nodes
+            .iter()
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect()
+    }
+    // The old document and history toolbar rows duplicated the menu bar.
+    const REMOVED_ROW: [&str; 8] = [
+        "New document",
+        "Save",
+        "Save As…",
+        "Recover…",
+        "Save setup as template…",
+        "Simulation history",
+        "Use current case results",
+        "Results source: current unsnapshotted case",
+    ];
+    #[test]
+    fn document_and_history_toolbar_rows_are_gone() {
+        for route in [Route::Home, Route::Setup(0), Route::Setup(6)] {
+            let ctx = kit::test_support::context();
+            ctx.enable_accesskit();
+            let mut app = Workspace::default();
+            app.sync_document(false).unwrap();
+            app.navigate(route);
+            frame(&mut app, &ctx, vec![]);
+            let names = labels(frame(&mut app, &ctx, vec![]));
+            for removed in REMOVED_ROW {
+                // The Results pane states the source as status text instead.
+                if route == Route::Setup(6) && removed.starts_with("Results source") {
+                    continue;
+                }
+                assert!(
+                    !names.iter().any(|n| n == removed),
+                    "{route:?} still shows {removed}"
+                );
+            }
+            // The start page keeps its own Open document… tile; nothing else does.
+            if route != Route::Home {
+                assert!(!names.iter().any(|n| n == "Open document…"), "{route:?}");
+            }
+        }
+    }
+    #[test]
+    fn results_pane_states_the_results_source() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(6));
+        frame(&mut app, &ctx, vec![]);
+        let names = labels(frame(&mut app, &ctx, vec![]));
+        assert!(
+            names
+                .iter()
+                .any(|n| n == "Results source: current unsnapshotted case"),
+            "{names:?}"
+        );
+        app.simulations.source = "Simulation 7".into();
+        let tree = frame(&mut app, &ctx, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        // Polite status, so switching the source is announced.
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Results source: Simulation 7")
+                && n.role() == egui::accesskit::Role::Status
+                && n.live() == Some(egui::accesskit::Live::Polite)));
+    }
+    fn open_menu(app: &mut Workspace, ctx: &egui::Context, menu: &str) -> Vec<String> {
+        assert!(tab_to(app, ctx, menu), "{menu}");
+        frame(app, ctx, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        frame(app, ctx, vec![]);
+        assert!(app.commands_open, "{menu} opened");
+        labels(frame(app, ctx, vec![]))
+    }
+    #[test]
+    fn folded_commands_are_named_menu_items() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(1));
+        frame(&mut app, &ctx, vec![]);
+        let names = open_menu(&mut app, &ctx, "File");
+        assert!(names.iter().any(|n| n == "Save setup as template…"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        let names = open_menu(&mut app, &ctx, "Case");
+        for item in ["Simulation history", "Use current case results"] {
+            assert!(names.iter().any(|n| n == item), "{item}");
+        }
+    }
+    #[test]
+    fn folded_commands_dispatch_and_keep_their_enabled_rules() {
+        use menu_bar::MenuCommand as M;
+        let ctx = kit::test_support::context();
+        let mut app = Workspace::default();
+        assert!(!app.simulations.show);
+        app.run_menu_command(M::SimulationHistory, &ctx);
+        assert!(app.simulations.show);
+        app.run_menu_command(M::SimulationHistory, &ctx);
+        assert!(!app.simulations.show);
+        app.simulations.source = "Simulation 7".into();
+        app.run_menu_command(M::CurrentResults, &ctx);
+        assert!(app.simulations.source.is_empty());
+        assert_eq!(app.status, "Viewing current case results");
+        app.run_menu_command(M::SaveTemplate, &ctx);
+        assert!(app.simulations.template_picker_open());
+        assert!(!app.save_template_enabled(), "one picker at a time");
+        // Locked: both case-bound commands refuse and say why.
+        let mut app = Workspace {
+            recovery: Some("preserve lock".into()),
+            ..Default::default()
+        };
+        assert!(!app.save_template_enabled() && !app.current_results_enabled());
+        app.simulations.source = "Simulation 7".into();
+        app.run_menu_command(M::CurrentResults, &ctx);
+        assert_eq!(app.simulations.source, "Simulation 7");
+        assert_eq!(
+            app.status,
+            "Use current case results unavailable while an operation runs"
+        );
+        app.run_menu_command(M::SaveTemplate, &ctx);
+        assert!(!app.simulations.template_picker_open());
+    }
+    #[test]
+    fn simulation_history_from_case_menu_returns_focus_to_case() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.sync_document(false).unwrap();
+        app.navigate(Route::Setup(1));
+        frame(&mut app, &ctx, vec![]);
+        open_menu(&mut app, &ctx, "Case");
+        assert!(tab_to(&mut app, &ctx, "Simulation history"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert!(app.simulations.show);
+        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Case"));
+        let names = labels(frame(&mut app, &ctx, vec![]));
+        assert!(names.iter().any(|n| n == "Simulation history"));
+    }
+    #[test]
+    fn current_results_on_results_page_announces_once() {
+        use menu_bar::MenuCommand as M;
+        let ctx = kit::test_support::context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(6));
+        app.status = "before".into();
+        app.simulations.source = "Simulation 7".into();
+        app.run_menu_command(M::CurrentResults, &ctx);
+        assert!(app.simulations.source.is_empty());
+        // The Results pane's source status announces it; status is untouched.
+        assert_eq!(app.status, "before");
+        assert_eq!(
+            app.results_source_label(),
+            "Results source: current unsnapshotted case"
+        );
+    }
+    #[test]
+    fn locked_case_disables_folded_menu_items() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(1));
+        frame(&mut app, &ctx, vec![]);
+        app.recovery = Some("preserve lock".into());
+        for (menu, item) in [
+            ("File", "Save setup as template…"),
+            ("Case", "Use current case results"),
+        ] {
+            assert!(tab_to(&mut app, &ctx, menu), "{menu}");
+            frame(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            );
+            frame(&mut app, &ctx, vec![]);
+            let tree = frame(&mut app, &ctx, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let node = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(item))
+                .unwrap_or_else(|| panic!("{item} listed"));
+            assert!(node.1.is_disabled(), "{item} enabled while locked");
+            frame(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+            );
         }
     }
 }

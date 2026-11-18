@@ -12,6 +12,8 @@ enum Action {
     Open,
     Close,
     New,
+    // File → Close: reset to an empty document on the start page.
+    CloseDocument,
     Selection,
     Recover(PathBuf),
 }
@@ -125,12 +127,14 @@ pub(super) struct Documents {
     pending: Option<Action>,
     prompt_focused: bool,
     pub(super) selection_prompt_focused: bool,
-    picker: Option<std::sync::mpsc::Receiver<(bool, Option<PathBuf>)>>,
-    last_recovery: Option<Instant>,
+    pub(super) picker: Option<std::sync::mpsc::Receiver<(bool, Option<PathBuf>)>>,
+    pub(super) last_recovery: Option<Instant>,
     recovery_keyboard_activity: Option<Instant>,
     recovery_keyboard_deferred: Option<Instant>,
     recovery_focus: Option<egui::Id>,
-    recovery_path: Option<PathBuf>,
+    // Folder the last document picker started in.
+    pub(super) picker_start: Option<String>,
+    pub(super) recovery_path: Option<PathBuf>,
     recovery_candidates: Vec<PathBuf>,
     // Keyboard focus moves into the recovery list once when it opens.
     recovery_list_focused: bool,
@@ -202,7 +206,9 @@ impl Workspace {
             serde_json::json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,"pan":[self.pan.x,self.pan.y],"visible":self.visible,"stage":self.stage}),
         )
     }
-    pub(super) fn apply_setup_value(&mut self, setup: &serde_json::Value) {
+    /// `new_case`: an empty setup for a new or closed document starts from the
+    /// app-wide rank default; a stored setup without ranks keeps 1.
+    pub(super) fn apply_setup_value(&mut self, setup: &serde_json::Value, new_case: bool) {
         self.documents.setup_baseline = serde_json::Value::Null;
         self.documents.setup_metadata = setup.clone();
         self.domain = super::domain_editor::Editor::from_metadata(setup)
@@ -211,7 +217,12 @@ impl Workspace {
         self.layers = setup["layers"].as_bool().unwrap_or(false);
         self.fluid = setup["fluid"].as_str().unwrap_or("water").into();
         self.temperature = setup["temperature"].as_f64().unwrap_or(293.15);
-        self.ranks = setup["ranks"].as_u64().unwrap_or(1).max(1) as usize;
+        let default_ranks = if new_case {
+            self.prefs.default_ranks as u64
+        } else {
+            1
+        };
+        self.ranks = setup["ranks"].as_u64().unwrap_or(default_ranks).max(1) as usize;
         self.documents.domain_baseline =
             serde_json::to_value(&self.domain.setup).expect("typed domain controls");
         self.documents.setup_baseline = self.setup_value();
@@ -361,7 +372,7 @@ impl Workspace {
             Err(_) => self.documents.error = "Document open worker terminated unexpectedly".into(),
         }
     }
-    fn document_picker(&mut self, save: bool, ctx: &egui::Context) {
+    pub(super) fn document_picker(&mut self, save: bool, ctx: &egui::Context) {
         if self.documents.picker.is_some() || self.documents.persisting() {
             return;
         }
@@ -371,7 +382,18 @@ impl Workspace {
             .folder_dialog
             .clone()
             .add_filter("Fluidcraft document", &["flc"]);
+        self.documents.picker_start = self.browse_start().map(str::to_owned);
+        let dialog = match &self.documents.picker_start {
+            Some(start) => dialog.set_directory(start),
+            None => dialog,
+        };
         self.documents.picker = Some(rx);
+        // Tests never open a native picker; the dropped sender reads as cancel.
+        #[cfg(test)]
+        {
+            let _ = (tx, dialog, ctx, save);
+        }
+        #[cfg(not(test))]
         std::thread::spawn(move || {
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -575,7 +597,7 @@ impl Workspace {
         let view = doc.manifest().view.clone();
         self.documents.view_metadata = view.clone();
         let source = source_directory.path().join("source.step");
-        self.apply_setup_value(&setup);
+        self.apply_setup_value(&setup, false);
         self.yaw = view["yaw"].as_f64().unwrap_or(0.65);
         self.pitch = view["pitch"].as_f64().unwrap_or(0.45);
         self.zoom = view["zoom"].as_f64().unwrap_or(1.0) as f32;
@@ -677,7 +699,7 @@ impl Workspace {
                 self.documents.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Action::New => {
+            Action::New | Action::CloseDocument => {
                 self.fields = Default::default();
                 self.simulations = Default::default();
                 self.documents = Documents::default();
@@ -686,10 +708,84 @@ impl Workspace {
                 self.mesh = None;
                 self.preview_source = None;
                 self.preview_mesh = None;
-                self.apply_setup_value(&serde_json::Value::Null);
+                self.apply_setup_value(&serde_json::Value::Null, true);
                 self.home_page = true;
-                self.home_section = HomeAction::New;
+                self.home_section = if matches!(action, Action::New) {
+                    HomeAction::New
+                } else {
+                    HomeAction::Start
+                };
             }
+        }
+    }
+    // Shared by the document bar, the File menu and its shortcuts.
+    pub(super) fn file_new_enabled(&self) -> bool {
+        self.case_editable()
+    }
+    pub(super) fn file_save_enabled(&self) -> bool {
+        !self.documents.persisting() && self.documents.picker.is_none()
+    }
+    pub(super) fn file_save_as_enabled(&self) -> bool {
+        !self.documents.busy()
+    }
+    pub(super) fn file_new(&mut self, ctx: &egui::Context) {
+        if self.file_new_enabled() {
+            self.request_document_action(Action::New, ctx);
+        } else {
+            self.announce_unavailable("New");
+        }
+    }
+    pub(super) fn file_open(&mut self, ctx: &egui::Context) {
+        if self.file_new_enabled() {
+            self.request_document_open(ctx);
+        } else {
+            self.announce_unavailable("Open");
+        }
+    }
+    pub(super) fn file_close(&mut self, ctx: &egui::Context) {
+        if self.file_new_enabled() {
+            self.request_document_action(Action::CloseDocument, ctx);
+        } else {
+            self.announce_unavailable("Close");
+        }
+    }
+    // A refused shortcut or menu item says why in the polite status region.
+    pub(super) fn announce_unavailable(&mut self, action: &str) {
+        self.status = format!("{action} unavailable while an operation runs");
+    }
+    pub(super) fn file_save(&mut self, ctx: &egui::Context) {
+        if !self.file_save_enabled() {
+            return;
+        }
+        if let Some(path) = self.documents.path.clone() {
+            if let Err(e) = self.save_document(path) {
+                self.documents.error = e.to_string();
+            }
+        } else {
+            self.document_picker(true, ctx);
+        }
+    }
+    pub(super) fn file_save_as(&mut self, ctx: &egui::Context) {
+        if self.file_save_as_enabled() {
+            self.document_picker(true, ctx);
+        }
+    }
+    pub(super) fn file_recover(&mut self) {
+        if !self.file_new_enabled() {
+            return;
+        }
+        self.documents.recovery_candidates = recovery_directory()
+            .ok()
+            .and_then(|p| std::fs::read_dir(p).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "flc"))
+            .collect();
+        self.documents.recovery_list_focused = false;
+        if self.documents.recovery_candidates.is_empty() {
+            self.status = "No recovery snapshots found".into();
         }
     }
     pub(super) fn document_frame(&mut self, ctx: &egui::Context) {
@@ -864,7 +960,7 @@ impl Workspace {
         let recovery_due = self
             .documents
             .last_recovery
-            .is_none_or(|t| now.duration_since(t) > Duration::from_secs(30));
+            .is_none_or(|t| now.duration_since(t) > self.prefs.recovery_interval());
         let keyboard_recent = self
             .documents
             .recovery_keyboard_activity
@@ -921,59 +1017,17 @@ impl Workspace {
         }
         ctx.request_repaint_after(Duration::from_secs(1));
     }
-    pub(super) fn document_bar(&mut self, ui: &mut egui::Ui) {
+    /// Whether the document status row has anything to say. New, Open,
+    /// Save, Save As and Recover are File menu items, not buttons here.
+    pub(super) fn document_status_visible(&self) -> bool {
+        self.documents.persisting()
+            || self.documents.document.is_some()
+            || self.job.is_some()
+            || !self.documents.error.is_empty()
+            || !self.simulations.error().is_empty()
+    }
+    pub(super) fn document_status(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(self.case_editable(), egui::Button::new("New document"))
-                .clicked()
-            {
-                self.request_document_action(Action::New, ui.ctx());
-            }
-            if ui
-                .add_enabled(self.case_editable(), egui::Button::new("Open document…"))
-                .clicked()
-            {
-                self.request_document_open(ui.ctx());
-            }
-            if ui
-                .add_enabled(
-                    !self.documents.persisting() && self.documents.picker.is_none(),
-                    egui::Button::new("Save"),
-                )
-                .clicked()
-            {
-                if let Some(path) = self.documents.path.clone() {
-                    if let Err(e) = self.save_document(path) {
-                        self.documents.error = e.to_string();
-                    }
-                } else {
-                    self.document_picker(true, ui.ctx());
-                }
-            }
-            if ui
-                .add_enabled(!self.documents.busy(), egui::Button::new("Save As…"))
-                .clicked()
-            {
-                self.document_picker(true, ui.ctx());
-            }
-            if ui
-                .add_enabled(self.case_editable(), egui::Button::new("Recover…"))
-                .clicked()
-            {
-                self.documents.recovery_candidates = recovery_directory()
-                    .ok()
-                    .and_then(|p| std::fs::read_dir(p).ok())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Result::ok)
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().is_some_and(|x| x == "flc"))
-                    .collect();
-                self.documents.recovery_list_focused = false;
-                if self.documents.recovery_candidates.is_empty() {
-                    self.status = "No recovery snapshots found".into();
-                }
-            }
             if self.documents.persisting() {
                 ui.spinner();
                 ui.label("Processing document…");
@@ -1002,10 +1056,19 @@ impl Workspace {
                 );
             }
         });
+        if !self.documents.error.is_empty() {
+            ui.colored_label(Color32::LIGHT_RED, &self.documents.error);
+        }
+        if !self.simulations.error().is_empty() {
+            ui.colored_label(Color32::LIGHT_RED, self.simulations.error());
+        }
+    }
+    /// File → Recover… lists snapshots in this window.
+    pub(super) fn recovery_window(&mut self, ctx: &egui::Context) {
         if !self.documents.recovery_candidates.is_empty() {
             let mut selected = None;
             let focus_list = !std::mem::replace(&mut self.documents.recovery_list_focused, true);
-            egui::Window::new("Recovery snapshots").show(ui.ctx(),|ui|{
+            egui::Window::new("Recovery snapshots").show(ctx,|ui|{
                 ui.label("Recover into a new unsaved document. Save or discard the active document first.");
                 for path in &self.documents.recovery_candidates {
                     if ui.add_enabled(self.job.is_none() && self.preview_read.is_none() && self.folder_pick.is_none(),egui::Button::new(path.file_name().unwrap_or_default().to_string_lossy())).clicked(){selected=Some(path.clone());}
@@ -1025,12 +1088,9 @@ impl Workspace {
                     self.restore_commands_focus = 2;
                 }
                 if !path.as_os_str().is_empty() {
-                    self.request_document_action(Action::Recover(path), ui.ctx());
+                    self.request_document_action(Action::Recover(path), ctx);
                 }
             }
-        }
-        if !self.documents.error.is_empty() {
-            ui.colored_label(Color32::LIGHT_RED, &self.documents.error);
         }
     }
 }
@@ -1175,7 +1235,7 @@ mod tests {
         let mut found = false;
         for _ in 0..20 {
             let tree = tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
-            if focused(&tree) == Some("New document") {
+            if focused(&tree) == Some("Home") {
                 found = true;
                 break;
             }
@@ -1194,7 +1254,7 @@ mod tests {
             }],
         );
         assert!(!app.documents.persisting(), "recovery stole the Tab frame");
-        assert_eq!(focused(&tree), Some("Open document…"));
+        assert_eq!(focused(&tree), Some("File"));
         // Held key, release and the following idle repaint all keep the grace.
         gui_frame(&mut app, &ctx, vec![]);
         assert!(!app.documents.persisting());
@@ -1235,12 +1295,12 @@ mod tests {
         let tree = gui_frame(&mut app, &ctx, vec![]);
         assert!(!app.documents.persisting());
         assert_eq!(ctx.memory(|m| m.focused()), Some(id));
-        assert_eq!(focused(&tree), Some("Open document…"));
+        assert_eq!(focused(&tree), Some("File"));
         assert!(app.documents.document.as_ref().unwrap().dirty());
         assert!(root.path().join("keyboard.flc").exists());
         assert_eq!(
             focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE)),
-            Some("Save")
+            Some("Edit")
         );
         Ok(())
     }
@@ -1297,7 +1357,7 @@ mod tests {
     }
     #[cfg(feature = "gui-tests")]
     #[test]
-    fn keyboard_save_keeps_focus_on_save_after_writer_finishes() -> anyhow::Result<()> {
+    fn keyboard_file_save_returns_focus_to_file_after_writer_finishes() -> anyhow::Result<()> {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
@@ -1307,21 +1367,20 @@ mod tests {
         app.documents.last_recovery = Some(Instant::now());
         gui_frame(&mut app, &ctx, vec![]);
         gui_frame(&mut app, &ctx, vec![]);
-        let mut found = false;
-        for _ in 0..20 {
-            if focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE)) == Some("Save")
-            {
-                found = true;
-                break;
-            }
-        }
-        assert!(found);
+        let tab_to = |app: &mut Workspace, target: &str| {
+            (0..40).any(|_| {
+                focused(&tap(app, &ctx, egui::Key::Tab, egui::Modifiers::NONE)) == Some(target)
+            })
+        };
+        assert!(tab_to(&mut app, "File"));
+        tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(app.commands_open, "File opened from the keyboard");
+        assert!(tab_to(&mut app, "Save"));
         tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
         assert!(
             app.documents.persisting(),
-            "Enter started the in-place save"
+            "File → Save started the in-place save"
         );
-        // The disabled Save button drops egui focus while the writer owns the document.
         gui_frame(&mut app, &ctx, vec![]);
         while app.documents.persisting() {
             std::thread::sleep(Duration::from_millis(1));
@@ -1329,10 +1388,11 @@ mod tests {
         }
         let tree = gui_frame(&mut app, &ctx, vec![]);
         assert!(root.path().join("saved.flc").exists());
-        assert_eq!(focused(&tree), Some("Save"));
+        assert!(!app.commands_open);
+        assert_eq!(focused(&tree), Some("File"));
         assert_eq!(
             focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE)),
-            Some("Save As…")
+            Some("Edit")
         );
         Ok(())
     }
@@ -1350,31 +1410,31 @@ mod tests {
             let mut found = false;
             for _ in 0..30 {
                 if focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE))
-                    == Some("Recover…")
+                    == Some("Home")
                 {
                     found = true;
                     break;
                 }
             }
             assert!(found);
-            // An automatic write disables Recover… while it owns the document.
+            // An automatic write disables Home while it owns the document.
             app.save_document(root.path().join("held.flc"))?;
+            home_disabled(&mut app, &ctx);
             assert!(app.documents.persisting());
             let tree = gui_frame(&mut app, &ctx, vec![]);
             assert_eq!(
                 focused(&tree),
-                Some("Recover…"),
+                Some("Home"),
                 "focus held on the disabled control"
             );
             if tab {
                 let tree = tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
                 let label = focused(&tree).map(str::to_owned);
-                assert!(
-                    label.is_some()
-                        && label.as_deref() != Some("Recover…")
-                        && label.as_deref() != Some("← Back")
-                        && label.as_deref() != Some("Workspace commands"),
-                    "Tab continues after Recover…, not from the top: {label:?}"
+                // Restarting from the top would land on Home again.
+                assert_eq!(
+                    label.as_deref(),
+                    Some("File"),
+                    "Tab continues after Home, not from the top"
                 );
             }
             let expected = focused(&gui_frame(&mut app, &ctx, vec![])).map(str::to_owned);
@@ -1401,7 +1461,7 @@ mod tests {
             let mut found = false;
             for _ in 0..30 {
                 if focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE))
-                    == Some("Recover…")
+                    == Some("Home")
                 {
                     found = true;
                     break;
@@ -1409,10 +1469,8 @@ mod tests {
             }
             assert!(found);
             app.save_document(root.path().join("released.flc"))?;
-            assert_eq!(
-                focused(&gui_frame(&mut app, &ctx, vec![])),
-                Some("Recover…")
-            );
+            home_disabled(&mut app, &ctx);
+            assert_eq!(focused(&gui_frame(&mut app, &ctx, vec![])), Some("Home"));
             if pointer {
                 let pos = egui::pos2(1200.0, 300.0);
                 for pressed in [true, false] {
@@ -1434,7 +1492,7 @@ mod tests {
             for _ in 0..3 {
                 assert_ne!(
                     focused(&gui_frame(&mut app, &ctx, vec![])),
-                    Some("Recover…"),
+                    Some("Home"),
                     "pointer={pointer}"
                 );
             }
@@ -1509,6 +1567,17 @@ mod tests {
         }
         gui_frame(app, ctx, vec![])
     }
+    // The focus hold is only meaningful while Home is really locked.
+    #[cfg(feature = "gui-tests")]
+    fn home_disabled(app: &mut Workspace, ctx: &egui::Context) {
+        let tree = gui_frame(app, ctx, vec![]);
+        let home = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Home"))
+            .expect("Home node");
+        assert!(home.1.is_disabled(), "Home enabled during the write lock");
+    }
     #[cfg(feature = "gui-tests")]
     fn focused(tree: &egui::accesskit::TreeUpdate) -> Option<&str> {
         tree.nodes
@@ -1544,7 +1613,7 @@ mod tests {
         for _ in 0..3 {
             tree = gui_frame(&mut app, &ctx, vec![]);
         }
-        assert_eq!(focused(&tree), Some("Workspace commands"));
+        assert_eq!(focused(&tree), Some("File"));
     }
     #[cfg(feature = "gui-tests")]
     #[test]
@@ -1593,7 +1662,7 @@ mod tests {
                 assert!(app.confirmation_focus.is_none());
                 gui_frame(&mut app, &ctx, vec![]);
                 let tree = gui_frame(&mut app, &ctx, vec![]);
-                assert_eq!(focused(&tree), Some("Workspace commands"));
+                assert_eq!(focused(&tree), Some("File"));
                 app.pending_box = true;
                 gui_frame(&mut app, &ctx, vec![]);
                 let tree = gui_frame(&mut app, &ctx, vec![]);
@@ -1672,7 +1741,7 @@ mod tests {
                 assert!(app.confirmation_focus.is_none());
                 gui_frame(&mut app, &ctx, vec![]);
                 let tree = gui_frame(&mut app, &ctx, vec![]);
-                assert_eq!(focused(&tree), Some("Workspace commands"));
+                assert_eq!(focused(&tree), Some("File"));
                 app.pending_box = true;
                 gui_frame(&mut app, &ctx, vec![]);
                 let tree = gui_frame(&mut app, &ctx, vec![]);
@@ -1720,11 +1789,7 @@ mod tests {
             let tree = gui_frame(&mut app, &ctx, vec![]);
             assert_eq!(
                 focused(&tree),
-                Some(if pending {
-                    "Cancel"
-                } else {
-                    "Workspace commands"
-                })
+                Some(if pending { "Cancel" } else { "File" })
             );
         }
         Ok(())
@@ -2456,7 +2521,7 @@ mod tests {
         assert_eq!(app.domain.setup.cell_size, 0.2);
         assert!(app.documents.path.is_none());
         assert!(app.documents.document.as_ref().unwrap().dirty());
-        app.apply_setup_value(&serde_json::Value::Null);
+        app.apply_setup_value(&serde_json::Value::Null, true);
         assert!(!app.domain.enabled);
         assert_eq!(app.domain.setup, fluidcraft::domain::Setup::default());
         Ok(())

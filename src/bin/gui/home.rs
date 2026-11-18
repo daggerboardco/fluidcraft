@@ -504,7 +504,7 @@ impl Workspace {
             ]
         };
         let rail = [
-            ("home:start-nav", "Home", HomeAction::Start),
+            ("home:start-nav", "Start page", HomeAction::Start),
             ("home:new-nav", "New", HomeAction::New),
             ("home:open-nav", "Open document…", HomeAction::Open),
             ("home:import-nav", "Import geometry…", HomeAction::Import),
@@ -627,7 +627,7 @@ endsolid test
         assert!(app.mesh.is_none());
     }
     #[test]
-    fn back_from_import_returns_to_new_then_home_without_replaying_picker() {
+    fn import_routes_to_setup_and_home_without_history_or_replayed_picker() {
         for from_new in [false, true] {
             let mut app = Workspace::default();
             if from_new {
@@ -636,24 +636,41 @@ endsolid test
             app.geometry_picker = true;
             app.finish_folder_pick(Ok(Some("new.step".into())));
             let before = app.route();
-            app.go_back(); // A confirmation must be resolved, not navigated behind.
+            // A confirmation must be resolved, not navigated behind.
+            app.navigate(Route::Home);
             assert_eq!(app.route(), before);
             app.accept_selection();
             assert_eq!(app.route(), Route::Setup(0));
             app.geometry = "edited.step".into();
-            app.go_back();
-            assert_eq!(app.route(), if from_new { Route::New } else { Route::Home });
-            if from_new {
-                app.go_back();
-            }
+            app.navigate(Route::Home);
             assert_eq!(app.route(), Route::Home);
             assert_eq!(app.geometry, "edited.step");
             assert!(app.folder_pick.is_none() && app.pending_geometry.is_none());
-            assert!(app.history.is_empty());
         }
     }
     #[test]
-    fn cancelled_pickers_and_confirmations_preserve_route_history_and_preview() {
+    fn routing_has_no_history_each_destination_is_explicit() {
+        let mut app = Workspace::default();
+        for route in [
+            Route::New,
+            Route::Templates,
+            Route::Setup(0),
+            Route::Setup(4),
+            Route::Home,
+        ] {
+            app.navigate(route);
+            assert_eq!(app.route(), route);
+        }
+        // Navigating to the current page is a no-op, and nothing remembers the
+        // path taken: Home after a long chain is still just Home.
+        app.navigate(Route::Home);
+        assert_eq!(app.route(), Route::Home);
+        app.navigate(Route::Setup(6));
+        app.navigate(Route::New);
+        assert_eq!(app.route(), Route::New);
+    }
+    #[test]
+    fn cancelled_pickers_and_confirmations_preserve_route_and_preview() {
         let (mut app, _root) = fixture("navigation");
         app.finish_preview(true);
         drain(&mut app);
@@ -662,33 +679,24 @@ endsolid test
         let staged = app.preview_source.as_ref().unwrap().staged.clone();
         let bounds = app.preview_mesh.as_ref().unwrap().bounding_box();
         app.navigate(Route::New);
-        let history = app.history.clone();
         for geometry in [false, true] {
             app.geometry_picker = geometry;
             app.finish_folder_pick(Ok(None));
             app.finish_folder_pick(Err("unavailable".into()));
             assert_eq!(app.route(), Route::New);
-            assert_eq!(app.history, history);
         }
         app.geometry_picker = true;
         app.finish_folder_pick(Ok(Some("replacement.step".into())));
         app.cancel_selection();
         app.choose_home(HomeAction::Box, &egui::Context::default());
         app.cancel_selection();
+        assert_eq!(app.route(), Route::New);
         app.navigate(Route::Setup(0));
         for stage in 1..STAGES.len() {
             app.navigate(Route::Setup(stage));
-        }
-        for stage in (0..STAGES.len() - 1).rev() {
-            app.go_back();
             assert_eq!(app.route(), Route::Setup(stage));
         }
-        app.go_back();
-        assert_eq!(app.route(), Route::New);
         app.navigate(Route::Home);
-        app.go_back();
-        assert_eq!(app.route(), Route::New);
-        app.go_back();
         assert_eq!(app.route(), Route::Home);
         assert!(app.preview_ready());
         assert_eq!(app.preview_mesh.as_ref().unwrap().bounding_box(), bounds);
@@ -703,30 +711,24 @@ endsolid test
         let mut app = Workspace::default();
         app.choose_home(HomeAction::New, &ctx);
         app.choose_home(HomeAction::Templates, &ctx);
-        app.choose_home(HomeAction::Box, &ctx);
-        app.accept_selection();
-        app.go_back();
         assert_eq!(app.route(), Route::Templates);
-        app.go_back();
-        assert_eq!(app.route(), Route::New);
-        app.choose_home(HomeAction::Start, &ctx); // Examples link.
         app.choose_home(HomeAction::Box, &ctx);
         app.accept_selection();
-        app.go_back();
+        assert_eq!(app.route(), Route::Setup(0));
+        app.choose_home(HomeAction::Start, &ctx); // Examples link.
         assert_eq!(app.route(), Route::Home);
-        app.go_back();
-        assert_eq!(app.route(), Route::New);
+        app.choose_home(HomeAction::Box, &ctx);
+        app.accept_selection();
+        assert_eq!(app.route(), Route::Setup(0));
+        app.navigate(Route::New);
         app.finish_folder_pick(Ok(Some(std::env::temp_dir())));
         assert!(matches!(app.route(), Route::Setup(_)));
-        app.go_back();
-        assert_eq!(app.route(), Route::New);
+        app.navigate(Route::New);
         app.choose_home(HomeAction::Recent(0), &ctx);
         assert!(matches!(app.route(), Route::Setup(_)));
-        app.go_back();
-        assert_eq!(app.route(), Route::New);
+        app.navigate(Route::New);
         app.choose_home(HomeAction::Resume, &ctx);
-        app.go_back();
-        assert_eq!(app.route(), Route::New);
+        assert!(matches!(app.route(), Route::Setup(_)));
         assert!(app.folder_pick.is_none() && !app.pending_box);
     }
     #[test]
@@ -744,11 +746,10 @@ endsolid test
                 2 => app.closing = true,
                 _ => app.recovery = Some("preserve lock".into()),
             }
-            app.go_back();
             app.navigate(Route::Home);
+            app.run_menu_command(menu_bar::MenuCommand::Home, &egui::Context::default());
             app.choose_home(HomeAction::Box, &egui::Context::default());
             assert_eq!(app.route(), Route::New);
-            assert_eq!(app.history, vec![Route::Home]);
             assert!(!app.pending_box);
         }
     }

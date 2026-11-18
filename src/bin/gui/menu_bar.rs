@@ -1,0 +1,787 @@
+//! Menu bar (File, Edit, View, Case, Help), the Home button, the page-local
+//! Back to Home link and the standard shortcuts. Every item runs an existing
+//! backend; items without one are left out (see docs/accessibility.md).
+use super::*;
+
+pub(super) const OPENFOAM_URL: &str = "https://openfoam.org";
+pub(super) const REPORT_URL: &str = "https://github.com/daggerboardco/fluidcraft/issues/new";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MenuCommand {
+    Home,
+    New,
+    Open,
+    Recent(usize),
+    ImportGeometry,
+    Templates,
+    BoxExample,
+    Save,
+    SaveAs,
+    SaveTemplate,
+    Recover,
+    Close,
+    Quit,
+    Cut,
+    Copy,
+    Paste,
+    StageList,
+    TaskPane,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    FullScreen,
+    DarkTheme,
+    Preferences,
+    Stage(usize),
+    Resume,
+    CheckTools,
+    LoadSurface,
+    CancelOperation,
+    SimulationHistory,
+    CurrentResults,
+    Shortcuts,
+    WorkflowHelp,
+    OpenFoamSite,
+    ReportIssue,
+    About,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Dialog {
+    About,
+    Shortcuts,
+    WorkflowHelp,
+}
+
+pub(super) enum Probe {
+    Idle,
+    Running(std::sync::mpsc::Receiver<Result<String, String>>),
+    Done(Result<String, String>),
+}
+
+pub(super) struct State {
+    pub(super) stage_list: bool,
+    pub(super) task_pane: bool,
+    pub(super) dialog: Option<Dialog>,
+    dialog_focused: bool,
+    dialog_return: Option<egui::Id>,
+    pub(super) openfoam: Probe,
+    pub(super) home: Option<egui::Id>,
+    help: Option<egui::Id>,
+    pub(super) edit: Option<egui::Id>,
+    // Last focused text field: Cut/Copy/Paste act on it after the menu closes.
+    last_text: Option<egui::Id>,
+    clipboard: Option<(egui::ViewportCommand, egui::Id)>,
+    pub(super) opened_url: Option<&'static str>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            stage_list: true,
+            task_pane: true,
+            dialog: None,
+            dialog_focused: false,
+            dialog_return: None,
+            openfoam: Probe::Idle,
+            home: None,
+            help: None,
+            edit: None,
+            last_text: None,
+            clipboard: None,
+            opened_url: None,
+        }
+    }
+}
+
+/// Shortcut text shown in the menus and in Help → Keyboard shortcuts.
+pub(super) const SHORTCUTS: [(&str, &str); 16] = [
+    ("New", "Ctrl+N"),
+    ("Open document", "Ctrl+O"),
+    ("Save", "Ctrl+S"),
+    ("Save As", "Ctrl+Shift+S"),
+    ("Close document", "Ctrl+W"),
+    ("Quit", "Ctrl+Q"),
+    ("Cut, Copy, Paste in a text field", "Ctrl+X, Ctrl+C, Ctrl+V"),
+    ("Zoom in, out, reset", "Ctrl+Plus, Ctrl+Minus, Ctrl+0"),
+    ("Full screen", "F11"),
+    ("Keyboard shortcuts", "F1"),
+    ("Home", "Alt+Home"),
+    (
+        "Open the menu bar's menus",
+        "Tab to File, Edit, View, Case or Help, then Enter",
+    ),
+    ("Move focus", "Tab, Shift+Tab"),
+    ("Activate", "Enter, Space"),
+    ("Close a menu or dialog", "Escape"),
+    (
+        "Focused surface camera",
+        "Arrows orbit, Shift+arrows pan, Plus/Minus zoom, Home fits",
+    ),
+];
+
+fn shortcut(command: MenuCommand) -> &'static str {
+    match command {
+        MenuCommand::New => "Ctrl+N",
+        MenuCommand::Open => "Ctrl+O",
+        MenuCommand::Save => "Ctrl+S",
+        MenuCommand::SaveAs => "Ctrl+Shift+S",
+        MenuCommand::Close => "Ctrl+W",
+        MenuCommand::Quit => "Ctrl+Q",
+        MenuCommand::Cut => "Ctrl+X",
+        MenuCommand::Copy => "Ctrl+C",
+        MenuCommand::Paste => "Ctrl+V",
+        MenuCommand::ZoomIn => "Ctrl+Plus",
+        MenuCommand::ZoomOut => "Ctrl+Minus",
+        MenuCommand::ZoomReset => "Ctrl+0",
+        MenuCommand::FullScreen => "F11",
+        MenuCommand::Shortcuts => "F1",
+        MenuCommand::Home => "Alt+Home",
+        _ => "",
+    }
+}
+
+/// openfoam.com numbers releases by date (v2412); openfoam.org by release (14).
+pub(super) fn distribution(version: &str) -> &'static str {
+    let digits = version
+        .trim_start_matches(['v', 'V'])
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .count();
+    if digits >= 4 {
+        "openfoam.com"
+    } else {
+        "openfoam.org"
+    }
+}
+
+fn item(
+    ui: &mut egui::Ui,
+    label: &str,
+    command: MenuCommand,
+    enabled: bool,
+    chosen: &mut Option<MenuCommand>,
+) {
+    let text = shortcut(command);
+    let mut button = egui::Button::new(label);
+    if !text.is_empty() {
+        button = button.shortcut_text(text);
+    }
+    let response = ui.add_enabled(enabled, button);
+    // The name is the action; the shortcut is published separately so a
+    // screen reader does not read it as part of the name.
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(label);
+        if !text.is_empty() {
+            node.set_keyboard_shortcut(text);
+        }
+    });
+    if response.clicked() {
+        *chosen = Some(command);
+        ui.close();
+    }
+}
+
+// A menu trigger announces that it opens a menu and whether it is open.
+fn trigger<R>(ui: &egui::Ui, menu: &egui::InnerResponse<Option<R>>) {
+    let open = menu.inner.is_some();
+    ui.ctx().accesskit_node_builder(menu.response.id, |node| {
+        node.set_has_popup(egui::accesskit::HasPopup::Menu);
+        node.set_expanded(open);
+    });
+}
+
+fn toggle(
+    ui: &mut egui::Ui,
+    label: &str,
+    on: bool,
+    command: MenuCommand,
+    chosen: &mut Option<MenuCommand>,
+) {
+    let mut value = on;
+    if ui.checkbox(&mut value, label).clicked() {
+        *chosen = Some(command);
+        ui.close();
+    }
+}
+
+impl Workspace {
+    fn modal_open(&self) -> bool {
+        self.documents.prompting()
+            || self.pending_geometry.is_some()
+            || self.pending_box
+            || self.menu_bar.dialog.is_some()
+            || self.prefs_dialog.is_some()
+    }
+
+    /// Standard shortcuts. Modified keys only, so text editing keeps its keys;
+    /// zoom (Ctrl+Plus/Minus/0) and clipboard keys stay with egui.
+    pub(super) fn accessibility_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut as S, Modifiers as M};
+        if self.modal_open() {
+            return;
+        }
+        let focused = ctx.memory(|m| m.focused());
+        // Shift+S first: Ctrl+S would also match Ctrl+Shift+S.
+        let table = [
+            (S::new(M::COMMAND | M::SHIFT, Key::S), MenuCommand::SaveAs),
+            (S::new(M::COMMAND, Key::S), MenuCommand::Save),
+            (S::new(M::COMMAND, Key::N), MenuCommand::New),
+            (S::new(M::COMMAND, Key::O), MenuCommand::Open),
+            (S::new(M::COMMAND, Key::W), MenuCommand::Close),
+            (S::new(M::COMMAND, Key::Q), MenuCommand::Quit),
+            (S::new(M::NONE, Key::F11), MenuCommand::FullScreen),
+            (S::new(M::NONE, Key::F1), MenuCommand::Shortcuts),
+            (S::new(M::ALT, Key::Home), MenuCommand::Home),
+        ];
+        for (keys, command) in table {
+            if ctx.input_mut(|i| i.consume_shortcut(&keys)) {
+                self.run_menu_command(command, ctx);
+                // The focused control usually vanishes with its page; land on
+                // the persistent File menu unless a dialog or another control
+                // takes focus first.
+                if command == MenuCommand::Home {
+                    self.commands_return = Some((2, focused, None));
+                }
+                break;
+            }
+        }
+    }
+
+    pub(super) fn run_menu_command(&mut self, command: MenuCommand, ctx: &egui::Context) {
+        match command {
+            MenuCommand::Home => self.navigate(Route::Home),
+            MenuCommand::New => self.file_new(ctx),
+            MenuCommand::Open => self.file_open(ctx),
+            MenuCommand::Recent(index) => self.choose_home(HomeAction::Recent(index), ctx),
+            MenuCommand::ImportGeometry => self.choose_home(HomeAction::Import, ctx),
+            MenuCommand::Templates => self.choose_home(HomeAction::Templates, ctx),
+            MenuCommand::BoxExample => self.choose_home(HomeAction::Box, ctx),
+            MenuCommand::Save => self.file_save(ctx),
+            MenuCommand::SaveAs => self.file_save_as(ctx),
+            MenuCommand::SaveTemplate => self.save_template(ctx),
+            MenuCommand::SimulationHistory => self.simulations.show = !self.simulations.show,
+            MenuCommand::CurrentResults => self.use_current_results(),
+            MenuCommand::Recover => self.file_recover(),
+            MenuCommand::Close => self.file_close(ctx),
+            // The window's close request runs the unsaved-changes and
+            // operation-cleanup checks, as the title-bar close does.
+            MenuCommand::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            MenuCommand::Cut | MenuCommand::Copy | MenuCommand::Paste => {
+                if let Some(id) = self.menu_bar.last_text {
+                    let request = match command {
+                        MenuCommand::Cut => egui::ViewportCommand::RequestCut,
+                        MenuCommand::Copy => egui::ViewportCommand::RequestCopy,
+                        _ => egui::ViewportCommand::RequestPaste,
+                    };
+                    self.menu_bar.clipboard = Some((request, id));
+                }
+            }
+            MenuCommand::StageList => self.menu_bar.stage_list = !self.menu_bar.stage_list,
+            MenuCommand::TaskPane => self.menu_bar.task_pane = !self.menu_bar.task_pane,
+            MenuCommand::ZoomIn => egui::gui_zoom::zoom_in(ctx),
+            MenuCommand::ZoomOut => egui::gui_zoom::zoom_out(ctx),
+            MenuCommand::ZoomReset => ctx.set_zoom_factor(1.0),
+            MenuCommand::FullScreen => {
+                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+            }
+            MenuCommand::Preferences => self.open_preferences(),
+            MenuCommand::DarkTheme => {
+                self.toggle_dark_theme();
+                solidcraft_theme::set_dark(!solidcraft_theme::is_dark());
+                solidcraft_theme::apply(ctx);
+            }
+            MenuCommand::Stage(stage) => self.navigate(Route::Setup(stage)),
+            MenuCommand::Resume => self.choose_home(HomeAction::Resume, ctx),
+            MenuCommand::CheckTools => self.start(Command::Check),
+            MenuCommand::LoadSurface => self.load_surface(),
+            MenuCommand::CancelOperation => {
+                if let Some(job) = &self.job {
+                    job.cancel();
+                    self.status = "Cancellation requested; waiting for cleanup".into();
+                }
+            }
+            MenuCommand::Shortcuts => self.open_dialog(Dialog::Shortcuts),
+            MenuCommand::WorkflowHelp => self.open_dialog(Dialog::WorkflowHelp),
+            MenuCommand::About => {
+                self.open_dialog(Dialog::About);
+                if !matches!(
+                    self.menu_bar.openfoam,
+                    Probe::Done(Ok(_)) | Probe::Running(_)
+                ) {
+                    self.menu_bar.openfoam = Probe::Running(probe_openfoam());
+                }
+            }
+            MenuCommand::OpenFoamSite => self.open_link(OPENFOAM_URL),
+            MenuCommand::ReportIssue => self.open_link(REPORT_URL),
+        }
+    }
+
+    fn open_dialog(&mut self, dialog: Dialog) {
+        self.menu_bar.dialog = Some(dialog);
+        self.menu_bar.dialog_focused = false;
+        self.menu_bar.dialog_return = self.menu_bar.help.or(self.commands_focus);
+    }
+
+    fn open_link(&mut self, url: &'static str) {
+        self.menu_bar.opened_url = Some(url);
+        #[cfg(not(test))]
+        let result = std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|mut child| {
+                // Reap the opener; the browser itself outlives it.
+                std::thread::spawn(move || child.wait());
+            });
+        #[cfg(test)]
+        let result: std::io::Result<()> = Ok(());
+        self.status = match result {
+            Ok(()) => format!("Opening {url} in the web browser"),
+            Err(error) => format!("Could not open {url}: {error}"),
+        };
+    }
+
+    /// The page-local Back link, only on the New and Templates pages.
+    pub(super) fn back_link(&mut self, ui: &mut egui::Ui) {
+        if !matches!(self.route(), Route::New | Route::Templates) {
+            return;
+        }
+        let link = ui.add_enabled(self.navigation_enabled(), egui::Link::new("Back to Home"));
+        if link.clicked() {
+            let had_focus = link.has_focus();
+            self.navigate(Route::Home);
+            // The link vanishes with its page: keep keyboard focus on Home.
+            if had_focus {
+                self.commands_return = Some((2, Some(link.id), self.menu_bar.home));
+            }
+        }
+    }
+
+    pub(super) fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let focused = ctx.memory(|m| m.focused());
+        if let Some(id) = focused {
+            if egui::text_edit::TextEditState::load(&ctx, id).is_some() {
+                self.menu_bar.last_text = Some(id);
+            }
+        }
+        if let Some((request, id)) = self.menu_bar.clipboard.take() {
+            ctx.memory_mut(|m| m.request_focus(id));
+            ctx.send_viewport_cmd(request);
+        }
+        let text_target = self
+            .menu_bar
+            .last_text
+            .filter(|id| ctx.read_response(*id).is_some_and(|r| r.enabled()));
+        // Home: a house icon outside the menus, always present.
+        let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+        let home = ui
+            .add_enabled_ui(self.navigation_enabled(), |ui| {
+                kit::icon_button_at(ui, rect, "home", "Home")
+            })
+            .inner;
+        self.menu_bar.home = Some(home.id);
+        let mut chosen = home.clicked().then_some(MenuCommand::Home);
+        let mut open = None;
+        let navigation = self.navigation_enabled();
+        let editable = self.case_editable();
+        egui::MenuBar::new().ui(ui, |ui| {
+            let file = ui.menu_button("File", |ui| {
+                item(
+                    ui,
+                    "New",
+                    MenuCommand::New,
+                    self.file_new_enabled(),
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Open…",
+                    MenuCommand::Open,
+                    self.file_new_enabled(),
+                    &mut chosen,
+                );
+                ui.add_enabled_ui(navigation && !self.recent.is_empty(), |ui| {
+                    let sub = ui.menu_button("Open Recent", |ui| {
+                        for (index, (name, present)) in
+                            self.recent_entries().into_iter().enumerate()
+                        {
+                            item(ui, &name, MenuCommand::Recent(index), present, &mut chosen);
+                        }
+                    });
+                    trigger(ui, &sub);
+                });
+                item(
+                    ui,
+                    "Import geometry…",
+                    MenuCommand::ImportGeometry,
+                    navigation,
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Templates",
+                    MenuCommand::Templates,
+                    navigation,
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Box baseline example",
+                    MenuCommand::BoxExample,
+                    navigation,
+                    &mut chosen,
+                );
+                ui.separator();
+                item(
+                    ui,
+                    "Save",
+                    MenuCommand::Save,
+                    self.file_save_enabled(),
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Save As…",
+                    MenuCommand::SaveAs,
+                    self.file_save_as_enabled(),
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Save setup as template…",
+                    MenuCommand::SaveTemplate,
+                    self.save_template_enabled(),
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Recover…",
+                    MenuCommand::Recover,
+                    self.file_new_enabled(),
+                    &mut chosen,
+                );
+                ui.separator();
+                item(
+                    ui,
+                    "Close",
+                    MenuCommand::Close,
+                    self.file_new_enabled(),
+                    &mut chosen,
+                );
+                item(ui, "Quit", MenuCommand::Quit, true, &mut chosen);
+            });
+            self.commands_focus = Some(file.response.id);
+            trigger(ui, &file);
+            open = open.or(file.inner.is_some().then_some(file.response.id));
+            let edit = ui.menu_button("Edit", |ui| {
+                let text = text_target.is_some();
+                item(ui, "Cut", MenuCommand::Cut, text, &mut chosen);
+                item(ui, "Copy", MenuCommand::Copy, text, &mut chosen);
+                item(ui, "Paste", MenuCommand::Paste, text, &mut chosen);
+                ui.separator();
+                item(
+                    ui,
+                    "Preferences…",
+                    MenuCommand::Preferences,
+                    true,
+                    &mut chosen,
+                );
+            });
+            self.menu_bar.edit = Some(edit.response.id);
+            trigger(ui, &edit);
+            open = open.or(edit.inner.is_some().then_some(edit.response.id));
+            let view = ui.menu_button("View", |ui| {
+                toggle(
+                    ui,
+                    "Stage list",
+                    self.menu_bar.stage_list,
+                    MenuCommand::StageList,
+                    &mut chosen,
+                );
+                toggle(
+                    ui,
+                    "Task pane",
+                    self.menu_bar.task_pane,
+                    MenuCommand::TaskPane,
+                    &mut chosen,
+                );
+                ui.separator();
+                item(ui, "Zoom in", MenuCommand::ZoomIn, true, &mut chosen);
+                item(ui, "Zoom out", MenuCommand::ZoomOut, true, &mut chosen);
+                item(ui, "Reset zoom", MenuCommand::ZoomReset, true, &mut chosen);
+                item(
+                    ui,
+                    "Full screen",
+                    MenuCommand::FullScreen,
+                    true,
+                    &mut chosen,
+                );
+                toggle(
+                    ui,
+                    "Dark theme",
+                    solidcraft_theme::is_dark(),
+                    MenuCommand::DarkTheme,
+                    &mut chosen,
+                );
+                ui.separator();
+                let sub = ui.menu_button("Camera and surface", |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(360.0)
+                        .show(ui, |ui| self.camera_controls(ui));
+                });
+                trigger(ui, &sub);
+            });
+            trigger(ui, &view);
+            open = open.or(view.inner.is_some().then_some(view.response.id));
+            let case = ui.menu_button("Case", |ui| {
+                for (index, stage) in STAGES.iter().enumerate() {
+                    let selected = !self.home_page && self.stage == index;
+                    if ui
+                        .add_enabled(navigation, egui::Button::selectable(selected, *stage))
+                        .clicked()
+                    {
+                        chosen = Some(MenuCommand::Stage(index));
+                        ui.close();
+                    }
+                }
+                item(
+                    ui,
+                    "Resume current setup",
+                    MenuCommand::Resume,
+                    navigation,
+                    &mut chosen,
+                );
+                ui.separator();
+                item(
+                    ui,
+                    "Check OpenFOAM tools",
+                    MenuCommand::CheckTools,
+                    editable,
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Load generated surface",
+                    MenuCommand::LoadSurface,
+                    editable,
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Cancel operation",
+                    MenuCommand::CancelOperation,
+                    self.job.is_some(),
+                    &mut chosen,
+                );
+                ui.separator();
+                toggle(
+                    ui,
+                    "Simulation history",
+                    self.simulations.show,
+                    MenuCommand::SimulationHistory,
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Use current case results",
+                    MenuCommand::CurrentResults,
+                    self.current_results_enabled(),
+                    &mut chosen,
+                );
+            });
+            trigger(ui, &case);
+            open = open.or(case.inner.is_some().then_some(case.response.id));
+            let help = ui.menu_button("Help", |ui| {
+                item(
+                    ui,
+                    "Keyboard shortcuts",
+                    MenuCommand::Shortcuts,
+                    true,
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Status and workflow help",
+                    MenuCommand::WorkflowHelp,
+                    true,
+                    &mut chosen,
+                );
+                ui.separator();
+                item(
+                    ui,
+                    "openfoam.org website",
+                    MenuCommand::OpenFoamSite,
+                    true,
+                    &mut chosen,
+                );
+                item(
+                    ui,
+                    "Report an issue",
+                    MenuCommand::ReportIssue,
+                    true,
+                    &mut chosen,
+                );
+                ui.separator();
+                item(
+                    ui,
+                    "About Fluidcraft",
+                    MenuCommand::About,
+                    true,
+                    &mut chosen,
+                );
+            });
+            self.menu_bar.help = Some(help.response.id);
+            trigger(ui, &help);
+            open = open.or(help.inner.is_some().then_some(help.response.id));
+        });
+        // Choosing an item (or Escape) closes the menu and egui drops focus
+        // with the vanished item. Return it to that menu's trigger unless the
+        // action or the user focuses something else in the meantime.
+        let focused = ctx.memory(|m| m.focused());
+        if let (Some(trigger), None) = (self.menu_trigger, open) {
+            self.commands_return = Some((2, focused.filter(|id| *id != trigger), Some(trigger)));
+        }
+        self.commands_open = open.is_some();
+        self.menu_trigger = open;
+        if let Some(command) = chosen {
+            self.run_menu_command(command, &ctx);
+            if matches!(
+                command,
+                MenuCommand::Cut | MenuCommand::Copy | MenuCommand::Paste
+            ) {
+                // Focus goes back to the text field, not the Edit menu.
+                self.commands_return = None;
+            }
+        }
+        self.dialog(&ctx);
+        self.preferences_dialog(&ctx);
+        if let Some((frames, item, target)) = self.commands_return.take() {
+            let focused = ctx.memory(|m| m.focused());
+            // Drop the return if a menu reopened or another control took focus.
+            let moved_on = self.commands_open || (focused.is_some() && focused != item);
+            let target = target.or(self.commands_focus);
+            if !moved_on && frames > 1 {
+                self.commands_return = Some((frames - 1, item, target));
+                ctx.request_repaint();
+            } else if let (false, Some(target)) = (moved_on, target) {
+                ctx.memory_mut(|m| m.request_focus(target));
+            }
+        }
+        if self.restore_commands_focus > 0 {
+            self.restore_commands_focus -= 1;
+            if let (0, Some(file)) = (self.restore_commands_focus, self.commands_focus) {
+                ctx.memory_mut(|m| m.request_focus(file));
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    fn dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.menu_bar.dialog else {
+            return;
+        };
+        if let Probe::Running(receiver) = &self.menu_bar.openfoam {
+            match receiver.try_recv() {
+                Ok(result) => self.menu_bar.openfoam = Probe::Done(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100))
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.menu_bar.openfoam = Probe::Done(Err("detection stopped".into()))
+                }
+            }
+        }
+        let title = match dialog {
+            Dialog::About => "About Fluidcraft",
+            Dialog::Shortcuts => "Keyboard shortcuts",
+            Dialog::WorkflowHelp => "Status and workflow help",
+        };
+        // Close is the dialog's only control. Own Tab before egui's traversal
+        // can carry focus out of the modal (it wraps to the menu bar).
+        let tab = ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)
+        });
+        if tab {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        let first = !std::mem::replace(&mut self.menu_bar.dialog_focused, true);
+        let mut close = false;
+        let mut close_id = None;
+        let modal = egui::Modal::new(egui::Id::unique(("menu-dialog", title))).show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            ui.heading(title);
+            ui.ctx().accesskit_node_builder(ui.scope_id(), |node| {
+                node.set_role(egui::accesskit::Role::Dialog);
+                node.set_label(title);
+            });
+            match dialog {
+                Dialog::About => {
+                    ui.label(format!("Fluidcraft {}", env!("CARGO_PKG_VERSION")));
+                    let openfoam = match &self.menu_bar.openfoam {
+                        Probe::Idle | Probe::Running(_) => "OpenFOAM: detecting…".to_owned(),
+                        Probe::Done(Ok(version)) => format!(
+                            "OpenFOAM: {version} ({} distribution, inferred from the version number)",
+                            distribution(version)
+                        ),
+                        Probe::Done(Err(error)) => format!("OpenFOAM: not detected ({error})"),
+                    };
+                    accessibility::status(ui, &openfoam);
+                }
+                Dialog::WorkflowHelp => {
+                    accessibility::status(ui, &self.status);
+                    if let Some(message) = &self.recovery {
+                        ui.label(message);
+                    }
+                    ui.label("Geometry, domain, boundary and material inputs precede case creation. Mesh and Solve are explicit operations. Results inspects saved fields without launching a solver. Supported domain controls generate a box or the exterior of one solid; arbitrary patch roles and internal-volume extraction are unsupported.");
+                    if !self.detail.is_empty() {
+                        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                            ui.monospace(&self.detail);
+                        });
+                    }
+                }
+                Dialog::Shortcuts => {
+                    egui::Grid::new("shortcuts").num_columns(2).show(ui, |ui| {
+                        for (action, keys) in SHORTCUTS {
+                            ui.label(action);
+                            ui.label(keys);
+                            ui.end_row();
+                        }
+                    });
+                }
+            }
+            let button = ui.button("Close");
+            close = button.clicked();
+            close_id = Some(button.id);
+            if (first || tab || !button.has_focus()) && !close {
+                button.request_focus();
+            }
+        });
+        if close || modal.should_close() {
+            self.menu_bar.dialog = None;
+            self.commands_return = Some((2, close_id, self.menu_bar.dialog_return.take()));
+        }
+    }
+}
+
+fn probe_openfoam() -> std::sync::mpsc::Receiver<Result<String, String>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+            .and_then(|runtime| {
+                runtime
+                    .block_on(fluidcraft::of::openfoam_version())
+                    .map_err(|e| e.to_string())
+            });
+        let _ = sender.send(result);
+    });
+    receiver
+}

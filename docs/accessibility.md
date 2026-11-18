@@ -1,23 +1,38 @@
 # Native keyboard and accessibility coverage
 
-The native build enables the eframe AccessKit bridge. Pinned SolidCraft components remain in place. Workspace commands supplies named standard egui alternatives, not a reduced-capability mode. Tab/Shift+Tab traverses controls; Enter/Space activates buttons. Alt+Left goes Back; Alt+Home returns Home while preserving setup and readiness locks.
+The native build enables the eframe AccessKit bridge. Pinned SolidCraft components remain in place. A standard menu bar (File, Edit, View, Case, Help) supplies named egui alternatives, not a reduced-capability mode. Tab/Shift+Tab traverses controls; Enter/Space activates buttons. The house-icon Home button (accessible name and tooltip "Home") and Alt+Home return Home while preserving setup and readiness locks. There is no global Back button, route history or Alt+Left; the New and Templates pages have a page-local "Back to Home" link, and setup stages keep Previous and Next.
+
+## Menu bar
+
+| Menu | Items (shortcut) | Backend |
+|---|---|---|
+| File | New (Ctrl+N), Open… (Ctrl+O), Open Recent, Import geometry…, Templates, Box baseline example, Save (Ctrl+S), Save As… (Ctrl+Shift+S), Save setup as template…, Recover…, Close (Ctrl+W), Quit (Ctrl+Q) | Existing document actions; Close resets to an empty document on the start page through the unsaved-changes prompt; Quit sends the window close request, so the unsaved-changes and cleanup checks run as for the title-bar close. Open Recent lists recent case directories, kept across sessions in the Preferences file (length set in Preferences → Files). Save setup as template… opens the native template destination picker; it is disabled while the case is locked or a picker is already open |
+| Edit | Cut, Copy, Paste; Preferences… | Clipboard commands act on the last focused text field and return focus to it. Preferences opens the [Preferences](#preferences) dialog |
+| View | Stage list, Task pane (checkboxes), Zoom in/out (Ctrl+Plus/Minus), Reset zoom (Ctrl+0), Full screen (F11), Dark theme (checkbox), Camera and surface | egui zoom, window full-screen command, SolidCraft theme switch; Dark theme also sets Preferences → Theme to Light or Dark and saves it |
+| Case | Stages 0–6 (selected state), Resume current setup, Check OpenFOAM tools, Load generated surface, Cancel operation, Simulation history (checkbox), Use current case results | Former Workspace commands items. Simulation history shows or hides the history window. Use current case results switches Results back from retained results; it is disabled while the case is locked |
+| Help | Keyboard shortcuts (F1), Status and workflow help, openfoam.org website, Report an issue, About Fluidcraft | Shortcut, workflow-help and About dialogs (Dialog role, initial focus on Close, Escape closes, focus returns to Help); links open through the desktop opener and announce the outcome in the status region; About shows the Fluidcraft version and the OpenFOAM version detected on demand, with the distribution inferred from the version number |
+
+Omitted because no backend exists yet: a user guide entry in Help and Undo/Redo (#67). Shortcuts are ignored while a dialog, confirmation or recovery list is open. New, Open and Close refused during an operation or lock announce "… unavailable while an operation runs" in the polite status region. Only the menu-bar house icon is named "Home"; the SolidCraft app-bar button and the start-page rail entry are named "Start page".
 
 ## Current action inventory
 
 | Actions | Keyboard and semantic path |
 |---|---|
-| Home, New, Open document, Import, Templates, example, Resume | Workspace commands named buttons; platform-owned native picker |
-| Recent cases | Workspace commands → Open recent, including case path |
-| Back | Back button or Alt+Left |
-| Ribbon, Browser, bottom workflow stages | Workspace commands → selected named stage; task-pane Previous/Next |
+| Home | House-icon Home button or Alt+Home |
+| New, Open document, Import, Templates, example, Resume | File and Case menu items; platform-owned native picker |
+| Recent cases | File → Open Recent, including case path |
+| Back to Home (New and Templates pages only) | Page-local link; focus lands on Home |
+| Ribbon, Browser, bottom workflow stages | Case → selected named stage; task-pane Previous/Next |
 | Destination, advanced geometry path | Label-associated text fields and Browse/Import buttons |
 | Scale, material, temperature, ranks, layers | Named numeric fields, combo and checkbox; keyboard-expandable advanced sections |
 | Preview, create, mesh, solve, inspect | Named task-pane buttons; existing readiness/worker guards, no shortcut auto-runs a solver |
-| Tool check, load surface, help, diagnostics | Workspace commands; Results task pane for read-only inspection |
-| Visibility, Fit, six axis snaps | Workspace commands → Camera and surface |
+| Tool check, load surface, help, diagnostics | Case and Help menus; Results task pane for read-only inspection |
+| Visibility, Fit, six axis snaps | View → Camera and surface |
 | Orbit, pan, zoom | Named camera buttons; focused Surface camera: arrows orbit, Shift+arrows pan, plus/minus zoom, Home fits |
 | Cancel operation | Named button in workspace and commands |
-| Replace-setup confirmation | Modal, initial Cancel focus, contained Tab, Escape cancels, focus returns to persistent Workspace commands trigger |
+| Replace-setup confirmation | Modal, initial Cancel focus, contained Tab, Escape cancels, focus returns to the persistent File menu trigger |
+| Preferences | Edit → Preferences…; modal dialog, initial focus on Theme, contained Tab and Shift+Tab, named controls with published values, OK/Apply/Cancel, Escape cancels, focus returns to Edit |
+| Menus | Each trigger is a named button; choosing an item or Escape returns focus to that menu's trigger; items publish their shortcut separately from their name |
 | Status, errors, dimensions, diagnostics | Text nodes, polite live status and camera description; no accuracy inference |
 | Close and picker | Platform keyboard controls; existing cleanup lifecycle |
 
@@ -25,26 +40,78 @@ Additional integrated actions require the same native verification gate:
 
 | Actions | Keyboard and semantic path |
 |---|---|
-| New/Open document, Save, Save As, Recover | Named document-bar buttons; platform-owned file picker |
+| New/Open document, Save, Save As, Recover | File menu items; platform-owned file picker. The document status row above the page only reports progress, saved state and errors |
 | Unsaved changes | Save/Discard/Cancel modal; safe initial Cancel, contained traversal and focus restoration |
 | Recovery snapshots | Named snapshot and Cancel recovery buttons |
 | Domain kind, bounds, velocity, pressure, cell size | Selected domain kind, named numeric controls; Fit to geometry; explicit unsupported-geometry warning |
 | Scenario and simulation selection | Named history entries with selected state and source identity |
 | Rename, variation, deletion | Named text fields; confirmation/cancellation; mutations disabled during owned operations |
-| Geometry review, template export | Named review checkboxes and confirmation; native template destination picker |
-| Retained/current result switching | Named result-source actions; unavailable selection never falls back to another source |
+| Geometry review, template export | Named review checkboxes and confirmation; File → Save setup as template… opens the native template destination picker |
+| Retained/current result switching | Case → Simulation history → View retained results; Case → Use current case results. The Results task pane states "Results source: …" as polite status text, so a change of source is announced; an unavailable selection never falls back to another source |
 | Discover saved times, choose time/field, load | Named buttons, selected Saved time and label-associated Field name; read-only saved data |
 | Saved-field rotation | Rotate field left/right/up/down buttons, alternative to dragging |
 
 New actions must extend this inventory and tests. A listed semantic path is not a claim that native screen-reader verification passed.
 
+## Toolbar rows folded into the menus
+
+The document row and the history row that sat under the menu bar duplicated it; their commands are menu items now and the rows are gone (`document_and_history_toolbar_rows_are_gone`, `folded_commands_are_named_menu_items`, `folded_commands_dispatch_and_keep_their_enabled_rules`, `simulation_history_from_case_menu_returns_focus_to_case`).
+
+| Former row control | Now |
+|---|---|
+| New document, Open document…, Save, Save As…, Recover… | File → New, Open…, Save, Save As…, Recover… (already there) |
+| Save setup as template… | File → Save setup as template…, after Save As… |
+| Simulation history | Case → Simulation history (checkbox) |
+| Use current case results | Case → Use current case results, same enabled rule. On the Results page the pane's source status announces the change; elsewhere the status region says "Viewing current case results" |
+| "Results source: current unsnapshotted case" | Polite status text at the top of the Results task pane ("Results source: …"), next to the controls it describes; the saved-field view keeps its source label |
+
+Progress ("Processing document…" with its Cancel buttons), the Saved/Unsaved line and document or history errors stay in a status row. It is shown whenever a document is open (the Saved/Unsaved line), and otherwise only during document progress or after an error. The pinned SolidCraft app bar and Simulation tools ribbon on setup pages also repeat menu commands (Start page, Check OpenFOAM tools, Load generated surface, stage tabs, Workflow help, Diagnostics, Setup/Surface/Mesh/Run/Results, Fit view). They are pinned components and stay; removing them is a separate decision.
+
+### Native record (folded rows)
+
+Executable: debug `fluidcraft-gui` built from commit `f2758a9` (SHA256 `5292fed5f5cd27a4cdbb34c34fa9fef91d0ae71218bda641a14be1d07d730e0b`). Same environment and method as the menu bar record, with the home and config directories pointed at fresh temporary folders; runs were sequential. Scripted keyboard and reader-output evidence only.
+
+| Row | 900×600 | 1280×800 |
+|---|---|---|
+| None of the removed row names (New document, Save As…, Recover…, Save setup as template…, Simulation history, Use current case results, the results-source text) is in the accessibility tree on the start page or a setup page with the menus closed | Pass | Pass |
+| File → Save setup as template… is a named button in the menu; Escape returns to File | Pass | Pass |
+| Case → Simulation history (check box): "checked" spoken, the history window appears, focus returns to Case; again: "not checked", window gone, focus on Case | Pass | Pass |
+| Case → Use current case results: "Viewing current case results" spoken, focus returns to Case | Pass | Pass |
+| Case → Results: "Results source: current unsnapshotted case" spoken; status node in the task pane | Pass | Pass |
+| Menu journey (all five menus, Escape focus return, Back to Home, Alt+Home, About, F1, View toggles, Ctrl+Q) | Pass | Pass |
+| Start-page traversal forward and reverse | Pass: 17 named stops each way (the 8 row buttons are gone), none silent or off-screen; one stop named Home | Pass: same |
+| Setup stages 0–6 forward and reverse | Pass: every stop named and on-screen | Pass: same |
+
+Only offscreen tests cover the folded File and Case items while the case is locked (`locked_case_disables_folded_menu_items`); the native runs did not lock the case. The setup journey's case-path step did not take the typed path in this environment, so its saved-field steps found no saved times and the rotation buttons were not reached. The previous executable (`f7fd81b`) fails the same step in the same harness, so this is not caused by this change; the saved-field rows were not re-verified natively here.
+
+## Preferences
+
+Edit → Preferences… opens a modal dialog (Dialog role, named "Preferences"). App-wide settings only; nothing is written into a case document. They are stored in `fluidcraft/preferences.json` under `$XDG_CONFIG_HOME` (else `~/.config`), written atomically.
+
+| Section | Control (accessible name) | Effect |
+|---|---|---|
+| Appearance | Theme: System, Light or Dark (combo; value in the name, as other combos) | Immediate. System follows the desktop when the platform reports a theme, otherwise keeps the current one |
+| Appearance | UI scale (0.75–2.00) | Immediate egui zoom factor; View → Zoom changes it for the session only |
+| Accessibility | Reduce motion (no animations or smooth scrolling) | Immediate: animation time and scroll animation set to zero |
+| Graphics | Vertical sync (applies on restart); Anti-aliasing (applies on restart): Off or 4× multisampling | Read when the window opens (wgpu present mode, MSAA samples) |
+| Hardware | Default solver ranks for new cases (1–256) | Rank count a new case starts with; each case keeps its own value. Solving runs under MPI; meshing is serial |
+| Files | Default case folder | Where the case and document pickers start when no case is set; both start at the current case otherwise |
+| Files | Recovery snapshot interval (10–3600 s, default 30) | Automatic recovery snapshot timer |
+| Files | Number of recent files (1–50, default 12) | Length of the persisted Open Recent list |
+
+Focus starts on Theme; Tab and Shift+Tab wrap inside the dialog; a combo popup's Escape closes only the popup. OK applies, saves and closes; Apply applies and saves and keeps the dialog open; Cancel or Escape discards unapplied changes. Closing returns focus to Edit. Saving announces "Preferences saved" (with "graphics changes apply on restart" when relevant) in the status region; a failed save is announced too. A missing file gives the defaults. A corrupt file (invalid JSON or invalid UTF-8) gives the defaults, is announced at start-up and is renamed to `preferences.json.corrupt.<n>`, using the first unused number so earlier ones are kept. A file that exists but cannot be read (permissions, I/O error) gives the defaults, is announced, and nothing is saved for the rest of the session, so it is never overwritten unseen. Without a config folder (no absolute `XDG_CONFIG_HOME` or `HOME`) preferences are kept for the session and saving says so. Out-of-range values are clamped and duplicate recent entries dropped. Two Fluidcraft windows share the file; the last one to save wins. Open Recent lists a folder that no longer exists as disabled, with "(missing)" in its name. Global shortcuts are ignored while the dialog is open.
+
+Left out because nothing would take effect yet: font size separate from UI scale, renderer choice (only wgpu is compiled in), frame cap and viewport/field-display quality, GPU selection, mesher threads (meshing runs serially), memory limit, and the Versions section (#71). The top bar had no Accessibility menu to move; View → Dark theme stays because it is the existing quick toggle.
+
 ## Verification
 
-Run `cargo test --locked --features gui-tests --bin fluidcraft-gui` for offscreen keyboard, semantic-tree, modal and existing workspace regressions. This does not test the OS accessibility bus or spoken screen-reader output.
+CI does not run the GUI tests; run `cargo test --locked --features gui-tests --bin fluidcraft-gui` locally for offscreen keyboard, semantic-tree, modal and existing workspace regressions. This does not test the OS accessibility bus or spoken screen-reader output.
 
 Before readiness, a native tester must traverse every inventory row at 900×600 and 1280×800 using keyboard only, including reverse traversal, disabled controls, editing without camera motion, safe Escape, cancellation and close cleanup. With a supported screen reader enabled, verify names, values, selected/disabled state, modal boundaries and status announcements. Record OS, reader/version and exact executable revision. Keep the PR draft when this gate is unavailable; offscreen tests alone do not verify full native accessibility.
 
 ## Native verification record
+
+The record below was made on the earlier layout (Workspace commands, global Back). The menu-bar layout's native run is recorded in [Menu bar native record](#menu-bar-native-record).
 
 Executable: debug `fluidcraft-gui` built from commit `c79b154` (SHA256 `a9205b691208ca709b82b2180cb77920e52deb844e62ef5652069d36d2a88d70`). Environment: Arch Linux (kernel 7.3), isolated Xvfb X11 display at 900×600 and 1280×800 with Openbox, private D-Bus session, AT-SPI2 2.62.1 registry and Orca 51.1 with fresh default settings. Keys were synthesized through AT-SPI (XTest); the focused accessible, its states and extents, and Orca's speech output were recorded after each key. Pointer input was not used. A real saved OpenFOAM case (21 saved times, static ASCII mesh) was copied into each run's working directory; no solver or mesher ran.
 
@@ -71,13 +138,13 @@ This table lists only defects observed in the native run. Earlier fixes, each co
 | Defect (native observation) | Fix | Regression test |
 |---|---|---|
 | Eight silent Tab stops per stage: SolidCraft browser rows and the ribbon group label published no name | Host names the focused unnamed node from the row or group it drew | `every_stage_tab_stop_publishes_a_name` |
-| Choosing a Workspace commands item, or Escape, left focus on nothing | Focus returns to the trigger unless the action focused something else | `workspace_command_choice_and_escape_return_focus_to_trigger` |
+| Choosing a Workspace commands item, or Escape, left focus on nothing | Focus returns to the trigger unless the action focused something else | `menu_choice_and_escape_return_focus_to_its_trigger` (now per menu-bar menu) |
 | Run-stage dictionary sections took focus below the visible task pane | Newly focused task-pane controls scroll into view without animation | `tab_scrolls_task_pane_controls_into_view` |
 | Combo boxes announced the label but not the selection | Selection included in the accessible name | `keyboard_combo_publishes_value_closes_on_choice_and_keeps_focus` |
 | Recover… opened a list with no focus; no feedback when empty; Escape did nothing | Starts on Cancel recovery; Escape cancels and returns focus; empty list announced | `recovery_list_starts_on_cancel_and_escape_returns_to_commands` |
 | An automatic recovery write disabled the focused control; the next Tab restarted at the top of the window | Focus is held on the disabled control during the lock; Tab continues from it | `background_write_keeps_focus_on_disabled_control_and_tab_moves_on` |
 | A recovery write discarded the loaded saved field and its focused rotation button | Document writes keep the in-memory field; case-changing operations still discard it | `document_write_keeps_loaded_field_and_its_rotation_focus` |
-| Alt+Home / Alt+Left left focus on nothing | Focus lands on Workspace commands unless a confirmation takes it | `navigation_shortcuts_land_on_workspace_commands` |
+| Alt+Home / Alt+Left left focus on nothing | Focus lands on Workspace commands unless a confirmation takes it | `home_shortcut_lands_on_file_menu` (Alt+Left removed) |
 | Discover/Load saved field outcomes were silent | Polite status announcement of each outcome | `discover_and_load_announce_outcome_in_status` |
 
 Earlier fixes in this change (offscreen regressions only):
@@ -86,7 +153,7 @@ Earlier fixes in this change (offscreen regressions only):
 - Collapsing sections publish their open state (`collapsing_sections_publish_open_state`).
 - Keyboard-activated Cancel operation hands focus to Workspace commands when the job ends (`keyboard_cancel_hands_focus_to_commands_when_operation_ends`).
 - A cancelled STEP picker returns focus to Import (`cancelled_step_picker_returns_focus_to_import`).
-- Save keeps focus after its writer finishes (`keyboard_save_keeps_focus_on_save_after_writer_finishes`).
+- File → Save from the keyboard returns focus to File after its writer finishes (`keyboard_file_save_returns_focus_to_file_after_writer_finishes`).
 - Retained/current result switching and generated-surface failures update the live status (`failed_generated_surface_read_replaces_reading_status` and the retained-selection tests).
 - Escape or a pointer press during a worker lock ends the focus hold (`escape_or_pointer_press_releases_the_focus_hold`). Opening a document still drops a loaded saved field (`document_write_keeps_loaded_field_and_its_rotation_focus`).
 
@@ -97,4 +164,62 @@ Earlier fixes in this change (offscreen regressions only):
 - Escape outside a dialog clears focus (egui behaviour), so the next Tab starts at the top of the window.
 - Focus left the rotation buttons after "Rotate field up" in two native runs on `155dd7d`. The likely cause, a recovery write discarding the loaded field, was fixed in the final executable; that path was not exercised there because of the write locks.
 - Not exercised natively: OpenFOAM job cancellation, close cleanup, and document/template file pickers (covered by offscreen regressions and earlier picker runs only). No audible listening or real screen-reader user took part.
+
+## Menu bar native record
+
+Executable: debug `fluidcraft-gui` built from commit `45e7d14` (SHA256 `085a7494ea9b885f5ac8861353e5b669e3ebdceef323648c153c5335316e0bab`). Same environment and method as above: isolated Xvfb X11 display at 900×600 and 1280×800 with Openbox, private D-Bus session, AT-SPI2 2.62.1, Orca 51.1 with fresh default settings, keys synthesized through AT-SPI, speech read from Orca's debug output, no pointer input. Runs were sequential. Scripted keyboard and reader-output evidence only, not audible listening or acceptance by a screen-reader user.
+
+| Row | 900×600 | 1280×800 |
+|---|---|---|
+| Launch: first stops Home, File, Edit, View, Case, Help, then the document bar; full forward and reverse Tab traversal of the start page | Pass: 25 named stops each way, none silent or off-screen | Pass: same |
+| Each menu (File, Edit, View, Case, Help): Enter opens, items named (checkbox items speak checked state, stage items speak toggle state), Escape returns focus to that menu's trigger | Pass for all five | Pass for all five |
+| File → New, then the New page's Back to Home link (role link) → focus on Home; Ctrl+N; File → Templates shows Back to Home; Home page and setup pages have none | Pass | Pass |
+| Alt+Home → focus on File; Alt+Left does nothing | Pass | Pass |
+| Case → Materials stage → focus returns to Case; app-bar gear named "Material setup", no control named "settings" | Pass | Pass |
+| Home icon from a setup page → Home page, focus stays on Home | Pass | Pass |
+| Help → About Fluidcraft: dialog role, focus on Close, version text and OpenFOAM result ("not detected" on this host) read; Escape → focus on Help | Pass | Pass |
+| F1 → Keyboard shortcuts: dialog, focus on Close, Tab stays on Close, Enter closes → focus on Help | Pass | Pass |
+| View → Task pane and Stage list off/on: checkbox state spoken, focus returns to View | Pass | Pass |
+| Ctrl+Q with an unchanged document closes the app | Pass | Pass |
+| Setup stages 0–6 forward and reverse (setup journey via the Case menu) | Pass: every stop named and on-screen; laps that met a recovery-write lock ran a second lap (up to 150 stops) | Pass: same |
+| Case → Load generated surface, Case → stage, Results discover/load/rotate, unavailable sources, Alt+Home | Pass: outcomes spoken; focus returns to Case or lands on File | Pass |
+| New document → recovery snapshot → hard kill → relaunch → File/Recover… → restore; Recover… → Escape | Pass: same as 1280×800 | Pass: list starts on Cancel recovery; restore announced "Opened inert native document; no tools executed"; Escape returns to File |
+
+Review follow-up rerun on debug `b2d5d06` (SHA256 `db6b2f8ce9c96e3ba0581a13c0e7ed0a3da26ee7424b113adeef95abfde011c1`), same environment: the menu journey and start-page traversal passed again at both sizes (25 named stops each way, none silent or off-screen; the only stop named "Home" is the menu-bar icon, and the rail entry reads "Start page"). The setup and recovery journeys were not rerun for this change.
+
+### Defects found in this run and fixed
+
+| Defect (native observation) | Fix | Regression test |
+|---|---|---|
+| Menu triggers were read as plain buttons | Triggers and submenus publish has-popup=menu and expanded state | `file_menu_opens_by_tab_and_enter_without_pointer` |
+| In the Keyboard shortcuts dialog, Tab wrapped to the menu bar, so Enter then left focus on Home | The dialog owns Tab; closing returns focus to Help | `dialog_keeps_tab_inside_and_close_returns_focus_to_help` |
+
+### Known residuals (menu bar)
+
+- Orca says nothing when a menu opens; the first item is spoken on the next Tab. AT-SPI does not report the trigger's expanded state, although the node publishes it.
+- Tab past the last item of an open menu moves on to the controls after the menu bar while the menu stays open; Escape still returns to the trigger. egui menus have no arrow-key navigation.
+- Disabled menu items cannot be focused, so the Edit menu offers no reachable item until a text field has had focus. Menu items are disabled during worker and recovery-write locks; in one 900×600 run, Tab from an open Case menu therefore reached the same-named app-bar button, which a recovery write does not disable.
+- Links open through `xdg-open`; system clipboard and browser integration through eframe's `clipboard` and `links` features are not enabled (they add dependencies that need a licence review).
+
+## Preferences native record
+
+Executable: debug `fluidcraft-gui` built from commit `f7fd81b` (SHA256 `ca915234b246eb8ec6ee03f5195bc587b88cb1e1116c74828f9e3bb4973956a0`). Same environment and method as the menu bar record (isolated Xvfb X11 display with Openbox, private D-Bus session, AT-SPI2 2.62.1, Orca 51.1 with fresh default settings, keys synthesized through AT-SPI, speech read from Orca's debug output, no pointer input, sequential runs), with the home and config directories pointed at fresh temporary folders. Scripted keyboard and reader-output evidence only, not audible listening or acceptance by a screen-reader user.
+
+| Row | 900×600 | 1280×800 |
+|---|---|---|
+| Edit → Preferences… by Tab and Enter: Dialog node named "Preferences", focus on "Theme: System" (combo box) | Pass | Pass |
+| Tab through the dialog: 12 named stops (combo boxes with their value, spin buttons with numeric values, check boxes with checked state, entry, OK, Apply, Cancel), all on-screen; Tab from Cancel wraps to Theme; Shift+Tab from Theme wraps to Cancel; focus never leaves the dialog | Pass | Pass |
+| Escape closes the dialog; focus on Edit | Pass | Pass |
+| Theme combo: Enter opens, Escape closes only the popup, focus stays on Theme; Down and Enter choose "Light" and the name becomes "Theme: Light" | Pass | Pass |
+| Change Reduce motion, then Cancel: focus on Edit, no preferences file written | Pass | Pass |
+| Change Theme and Reduce motion, then OK: focus on Edit, "Preferences saved" spoken, file holds the new values | Pass | Pass |
+| Quit and relaunch: Preferences reopen with "Theme: Light" and Reduce motion checked | Pass | Pass |
+| Menu journey (all five menus, Escape focus return, Back to Home, Alt+Home, About, F1, View toggles, Ctrl+Q); Preferences… is now a focusable Edit item | Pass | Pass |
+| Start-page traversal forward and reverse | Pass: 25 named stops each way, none silent or off-screen; one stop named Home | Pass: same |
+
+### Known residuals (Preferences)
+
+- Up and Down did not change a focused spin button natively (the value stayed at 12); values can be typed after Enter. The offscreen tests set values directly.
+- On opening, Orca reads the dialog's static text along with the dialog name before the focused Theme combo box.
+- System theme follows the desktop only where the platform reports a theme; on the X11 test display it reports none, so the current theme is kept.
 

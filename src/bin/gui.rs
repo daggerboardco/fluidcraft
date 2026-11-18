@@ -8,6 +8,10 @@ mod domain_editor;
 mod fields;
 #[path = "gui/home.rs"]
 mod home;
+#[path = "gui/menu_bar.rs"]
+mod menu_bar;
+#[path = "gui/preferences.rs"]
+mod preferences;
 #[path = "gui/simulations.rs"]
 mod simulations;
 #[path = "gui/start_summary.rs"]
@@ -29,21 +33,26 @@ const STAGES: [&str; 7] = [
     "Results",
 ];
 fn main() -> eframe::Result {
+    let (prefs, notice, store) = preferences::startup();
+    let mut options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([900.0, 600.0]),
+        ..Default::default()
+    };
+    preferences::native_options(&prefs, &mut options);
     eframe::run_native(
         "Fluidcraft",
-        eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1280.0, 800.0])
-                .with_min_inner_size([900.0, 600.0]),
-            ..Default::default()
-        },
+        options,
         Box::new(|cc| {
             solidcraft_look::install(&cc.egui_ctx);
             solidcraft_theme::apply(&cc.egui_ctx);
-            Ok(Box::new(Workspace {
-                folder_dialog: rfd::AsyncFileDialog::new().set_parent(cc),
-                ..Default::default()
-            }))
+            Ok(Box::new(Workspace::with_preferences(
+                prefs,
+                store,
+                notice,
+                rfd::AsyncFileDialog::new().set_parent(cc),
+            )))
         }),
     )
 }
@@ -72,16 +81,18 @@ struct Workspace {
     domain: domain_editor::Editor,
     home_page: bool,
     home_section: HomeAction,
-    history: Vec<Route>,
     confirmation_focus: Option<Option<egui::Id>>,
     commands_focus: Option<egui::Id>,
     restore_commands_focus: u8,
-    // Workspace commands menu: open last frame, and the pending return of
-    // keyboard focus to its trigger once a chosen item closes it.
+    // Menu bar: whether a menu was open last frame and which trigger opened
+    // it, so keyboard focus returns there once a chosen item or Escape closes it.
     commands_open: bool,
+    menu_trigger: Option<egui::Id>,
+    menu_bar: menu_bar::State,
     // Last focused task-pane control, so only newly focused ones scroll into view.
     task_focus: Option<egui::Id>,
-    commands_return: Option<(u8, Option<egui::Id>)>,
+    // Frames left, the control focused when it was scheduled, and the target.
+    commands_return: Option<(u8, Option<egui::Id>, Option<egui::Id>)>,
     // Control to refocus after a worker lock disables it; see operation_focus().
     operation_focus: Option<egui::Id>,
     operation_focus_captured: bool,
@@ -126,6 +137,10 @@ struct Workspace {
     folder_dialog: rfd::AsyncFileDialog,
     folder_pick: Option<std::sync::mpsc::Receiver<Result<Option<std::path::PathBuf>, String>>>,
     folder_notice: Option<String>,
+    prefs: preferences::Preferences,
+    prefs_store: preferences::Store,
+    prefs_dialog: Option<preferences::Dialog>,
+    prefs_scale_pending: bool,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -136,11 +151,12 @@ impl Default for Workspace {
             domain: Default::default(),
             home_page: true,
             home_section: HomeAction::Start,
-            history: Vec::new(),
             confirmation_focus: None,
             commands_focus: None,
             restore_commands_focus: 0,
             commands_open: false,
+            menu_trigger: None,
+            menu_bar: Default::default(),
             task_focus: None,
             commands_return: None,
             operation_focus: None,
@@ -181,10 +197,34 @@ impl Default for Workspace {
             folder_dialog: rfd::AsyncFileDialog::new(),
             folder_pick: None,
             folder_notice: None,
+            prefs: Default::default(),
+            prefs_store: preferences::Store::Memory,
+            prefs_dialog: None,
+            prefs_scale_pending: false,
         }
     }
 }
 impl Workspace {
+    fn with_preferences(
+        prefs: preferences::Preferences,
+        prefs_store: preferences::Store,
+        notice: Option<String>,
+        folder_dialog: rfd::AsyncFileDialog,
+    ) -> Self {
+        let mut app = Self {
+            recent: prefs.recent.clone(),
+            ranks: prefs.default_ranks,
+            prefs: prefs.sanitized(),
+            prefs_store,
+            prefs_scale_pending: true,
+            folder_dialog,
+            ..Default::default()
+        };
+        if let Some(notice) = notice {
+            app.status = notice;
+        }
+        app
+    }
     fn route(&self) -> Route {
         if !self.home_page {
             return Route::Setup(self.stage);
@@ -207,41 +247,15 @@ impl Workspace {
             Route::Setup(stage) => self.stage = stage,
         }
     }
+    // Views only: there is no route history. Home, the menu bar, the page-local
+    // Back to Home link and the stage controls each name their destination.
     fn navigate(&mut self, route: Route) {
         if self.navigation_enabled() && self.route() != route {
-            self.history.push(self.route());
             self.apply_route(route);
         }
     }
-    fn go_back(&mut self) {
-        if self.navigation_enabled() {
-            if let Some(route) = self.history.pop() {
-                self.apply_route(route);
-            }
-        }
-    }
     fn navigation_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.navigation_enabled() && !self.history.is_empty(),
-                    egui::Button::new("← Back"),
-                )
-                .clicked()
-            {
-                self.go_back();
-            }
-            if ui
-                .add_enabled(
-                    self.navigation_enabled() && self.route() != Route::Home,
-                    egui::Button::new("Home"),
-                )
-                .clicked()
-            {
-                self.navigate(Route::Home);
-            }
-            self.accessibility_menu(ui);
-        });
+        ui.horizontal(|ui| self.menu_bar(ui));
     }
     fn case_editable(&self) -> bool {
         self.preview_read.is_none()
@@ -322,7 +336,8 @@ impl Workspace {
     fn remember_case(&mut self, path: String) {
         self.recent.retain(|entry| entry != &path);
         self.recent.insert(0, path);
-        self.recent.truncate(12);
+        self.recent.truncate(self.prefs.recent_limit);
+        self.save_recent();
     }
     fn finish_folder_pick(&mut self, result: Result<Option<std::path::PathBuf>, String>) {
         // Closing/recovery always takes precedence over a late native response.
@@ -361,6 +376,12 @@ impl Workspace {
             }
         }
     }
+    // Both pickers start at the current case, else the preferred folder.
+    fn browse_start(&self) -> Option<&str> {
+        [self.case.as_str(), self.prefs.default_case_folder.as_str()]
+            .into_iter()
+            .find(|path| !path.is_empty())
+    }
     fn browse_case(&mut self, ctx: &egui::Context) {
         self.browse(ctx, false);
     }
@@ -377,8 +398,8 @@ impl Workspace {
         if geometry {
             dialog = dialog.add_filter("STEP geometry", &["step", "stp"]);
         }
-        if !self.case.is_empty() {
-            dialog = dialog.set_directory(&self.case);
+        if let Some(start) = self.browse_start() {
+            dialog = dialog.set_directory(start);
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -778,6 +799,9 @@ impl Workspace {
                 {
                     self.inspect();
                 }
+                // Which results this pane shows, as polite status text so a
+                // change of source is announced; switching is in the Case menu.
+                accessibility::status(ui, &self.results_source_label());
                 let case = self.result_case().to_owned();
                 let locked = !self.case_editable() || case.is_empty();
                 if case.is_empty() {
@@ -1036,6 +1060,7 @@ impl Workspace {
     fn render_panels(&mut self, root: &mut egui::Ui) {
         let context = root.ctx().clone();
         let ctx = &context;
+        self.apply_preferences(ctx);
         solidcraft_theme::apply(ctx);
         // Defer completion capture until the persistence owner returns the document.
         let outcome = if self.documents.persisting() {
@@ -1058,12 +1083,17 @@ impl Workspace {
         self.accessibility_shortcuts(ctx);
         self.confirm_selection(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
-        egui::Panel::top("documents").show(root, |ui| {
-            self.document_bar(ui);
-            self.history_bar(ui);
-        });
+        // Status only: the document and history commands are menu items.
+        if self.document_status_visible() {
+            egui::Panel::top("documents").show(root, |ui| self.document_status(ui));
+        }
+        self.recovery_window(ctx);
+        self.history_windows(ctx);
         if self.home_page {
-            egui::CentralPanel::default().show(root, |ui| self.start_page(ui));
+            egui::CentralPanel::default().show(root, |ui| {
+                self.back_link(ui);
+                self.start_page(ui);
+            });
             if self.preview_read.is_some() || self.folder_pick.is_some() || self.job.is_some() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
@@ -1073,7 +1103,7 @@ impl Workspace {
             let button=|id,icon,tip,enabled| kit::app_bar::BarButton{id,icon,tip,enabled,narrow:false,wide_only:false};
             let data=kit::app_bar::AppBar{
                 mark:&|p,at|{p.circle_filled(at,8.0,Tokens::get().accent);},name:"Fluidcraft",
-                home:button("home","home","Home — preserve current setup",true),file:"Case",file_open:false,plugins:None,
+                home:button("home","home","Start page",self.navigation_enabled()),file:"Case",file_open:false,plugins:None,
                 actions:vec![button("check","settings","Check OpenFOAM tools",self.job.is_none() && self.recovery.is_none()),button("surface","open","Load generated surface",self.job.is_none() && self.recovery.is_none())],
                 quick:0,help:button("help","help","Workflow help",true),settings:button("settings","settings","Material setup",true),
                 report:kit::app_bar::Report{label:"Diagnostics",tip:"Read-only saved results",icon_only:true},search:false,search_shortcut:None,assistant:false,
@@ -1225,60 +1255,64 @@ impl Workspace {
                         });
                     });
             });
-        egui::Panel::left("browser")
-            .default_size(210.0)
-            .show(root, |ui| {
-                let output = kit::browser::Browser::new(
-                    &mut self.browser,
-                    kit::browser::Style::default(),
-                    0,
-                )
-                .keyboard(true)
-                .header(kit::browser::Header {
-                    title: "Browser",
-                    ..Default::default()
-                })
-                .show(ui, |rows| {
-                    for (i, label) in STAGES.iter().enumerate() {
-                        rows.row(kit::browser::Node {
-                            id: i as u64,
-                            key: label,
-                            row: kit::Row {
-                                label,
-                                icon: "folder",
-                                selected: self.stage == i,
+        if self.menu_bar.stage_list {
+            egui::Panel::left("browser")
+                .default_size(210.0)
+                .show(root, |ui| {
+                    let output = kit::browser::Browser::new(
+                        &mut self.browser,
+                        kit::browser::Style::default(),
+                        0,
+                    )
+                    .keyboard(true)
+                    .header(kit::browser::Header {
+                        title: "Browser",
+                        ..Default::default()
+                    })
+                    .show(ui, |rows| {
+                        for (i, label) in STAGES.iter().enumerate() {
+                            rows.row(kit::browser::Node {
+                                id: i as u64,
+                                key: label,
+                                row: kit::Row {
+                                    label,
+                                    icon: "folder",
+                                    selected: self.stage == i,
+                                    ..Default::default()
+                                },
                                 ..Default::default()
-                            },
-                            ..Default::default()
-                        });
+                            });
+                        }
+                    });
+                    let rows: Vec<_> = output
+                        .drawn
+                        .iter()
+                        .map(|d| (d.rect, d.label.clone()))
+                        .collect();
+                    accessibility::name_unlabeled_focus(ui.ctx(), |rect| {
+                        rows.iter()
+                            .find(|(row, _)| row.contains(rect.center()))
+                            .map(|(_, label)| label.clone())
+                    });
+                    for event in output.events {
+                        if let kit::browser::Event::Click(id) = event {
+                            self.navigate(Route::Setup(id as usize));
+                        }
                     }
+                    ui.checkbox(&mut self.visible, "Show surface");
                 });
-                let rows: Vec<_> = output
-                    .drawn
-                    .iter()
-                    .map(|d| (d.rect, d.label.clone()))
-                    .collect();
-                accessibility::name_unlabeled_focus(ui.ctx(), |rect| {
-                    rows.iter()
-                        .find(|(row, _)| row.contains(rect.center()))
-                        .map(|(_, label)| label.clone())
+        }
+        if self.menu_bar.task_pane {
+            egui::Panel::right("task")
+                .default_size(290.0)
+                .show(root, |ui| {
+                    // Reveal keyboard focus at once rather than animating towards it.
+                    egui::ScrollArea::vertical().animated(false).show(ui, |ui| {
+                        ui.add_enabled_ui(self.case_editable(), |ui| self.editor(ui));
+                        self.task_focus = accessibility::reveal_new_focus(ui, self.task_focus);
+                    });
                 });
-                for event in output.events {
-                    if let kit::browser::Event::Click(id) = event {
-                        self.navigate(Route::Setup(id as usize));
-                    }
-                }
-                ui.checkbox(&mut self.visible, "Show surface");
-            });
-        egui::Panel::right("task")
-            .default_size(290.0)
-            .show(root, |ui| {
-                // Reveal keyboard focus at once rather than animating towards it.
-                egui::ScrollArea::vertical().animated(false).show(ui, |ui| {
-                    ui.add_enabled_ui(self.case_editable(), |ui| self.editor(ui));
-                    self.task_focus = accessibility::reveal_new_focus(ui, self.task_focus);
-                });
-            });
+        }
         egui::CentralPanel::default().show(root, |ui| self.viewport(ui));
         if self.preview_read.is_some() || self.job.is_some() || self.folder_pick.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -1418,70 +1452,158 @@ mod tests {
             }
         }
     }
+    fn click(app: &mut Workspace, ctx: &egui::Context, bounds: Rect, at: egui::Pos2) {
+        for pressed in [true, false] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    events: vec![
+                        egui::Event::PointerMoved(at),
+                        egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.render(ui),
+            );
+            output.textures_delta.clear();
+        }
+    }
+    fn settle(app: &mut Workspace, ctx: &egui::Context, bounds: Rect) -> egui::FullOutput {
+        let mut last = None;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    ..Default::default()
+                },
+                |ui| app.render(ui),
+            );
+            output.textures_delta.clear();
+            last = Some(output);
+        }
+        last.unwrap()
+    }
     #[test]
-    fn back_button_is_visible_and_clickable_at_supported_sizes() {
+    fn home_icon_is_named_visible_and_clickable_at_supported_sizes() {
         for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
             let ctx = kit::test_support::context();
+            ctx.enable_accesskit();
             solidcraft_look::install(&ctx);
             let bounds = Rect::from_min_size(egui::Pos2::ZERO, size);
             let mut app = Workspace::default();
-            let mut textures = std::collections::HashMap::new();
-            for (label, route) in [
-                ("new", Route::New),
-                ("templates", Route::Templates),
-                ("setup", Route::Setup(0)),
+            for route in [
+                Route::Home,
+                Route::New,
+                Route::Templates,
+                Route::Setup(0),
+                Route::Setup(6),
             ] {
                 app.navigate(route);
-                for _ in 0..3 {
-                    let mut output = ctx.run_ui(
-                        egui::RawInput {
-                            screen_rect: Some(bounds),
-                            ..Default::default()
-                        },
-                        |ui| app.render(ui),
-                    );
-                    kit::test_support::textures_update(&mut textures, &output.textures_delta);
-                    output.textures_delta.clear();
-                    if let Ok(path) = std::env::var("FLUIDCRAFT_GUI_SCREENSHOT") {
-                        kit::test_support::raster(
-                            &ctx,
-                            output.shapes,
-                            output.pixels_per_point,
-                            bounds,
-                            &textures,
-                        )
-                        .save(format!("{path}-back-{}-{label}.png", size.x))
-                        .unwrap();
-                    }
-                }
-                // Exercise the actual top-level Back button, not just the route helper.
-                for pressed in [true, false] {
-                    let mut output = ctx.run_ui(
-                        egui::RawInput {
-                            screen_rect: Some(bounds),
-                            events: vec![
-                                egui::Event::PointerMoved(pos2(30.0, 12.0)),
-                                egui::Event::PointerButton {
-                                    pos: pos2(30.0, 12.0),
-                                    button: egui::PointerButton::Primary,
-                                    pressed,
-                                    modifiers: egui::Modifiers::NONE,
-                                },
-                            ],
-                            ..Default::default()
-                        },
-                        |ui| app.render(ui),
-                    );
-                    kit::test_support::textures_update(&mut textures, &output.textures_delta);
-                    output.textures_delta.clear();
-                }
+                let output = settle(&mut app, &ctx, bounds);
+                let tree = output.platform_output.accesskit_update.unwrap();
+                let home = app.menu_bar.home.unwrap();
+                let rect = ctx.read_response(home).unwrap().rect;
+                assert!(
+                    bounds.contains_rect(rect),
+                    "Home off-screen at {size:?} on {route:?}"
+                );
+                // Exactly the house icon: named "Home", a button, at the menu bar.
+                let (_, node) = tree
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == home.accesskit_id())
+                    .expect("Home publishes a node");
+                assert_eq!(node.label(), Some("Home"));
+                assert_eq!(node.role(), egui::accesskit::Role::Button);
+                assert!(rect.top() < 40.0, "Home sits in the menu bar row");
+                click(&mut app, &ctx, bounds, rect.center());
                 assert_eq!(
                     app.route(),
                     Route::Home,
-                    "Back must respond at {size:?} from {route:?}"
+                    "Home must respond at {size:?} from {route:?}"
                 );
             }
         }
+    }
+    #[test]
+    fn no_global_back_and_back_link_only_on_new_and_templates() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0));
+        for route in [
+            Route::Home,
+            Route::New,
+            Route::Templates,
+            Route::Setup(0),
+            Route::Setup(3),
+        ] {
+            let mut app = Workspace::default();
+            app.navigate(route);
+            let tree = settle(&mut app, &ctx, bounds)
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+            assert!(
+                !labels.iter().any(|l| l.contains("← Back") || *l == "Back"),
+                "{route:?}: {labels:?}"
+            );
+            let link = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Back to Home"));
+            assert_eq!(
+                link.is_some(),
+                matches!(route, Route::New | Route::Templates),
+                "{route:?}"
+            );
+            if let Some((_, node)) = link {
+                assert_eq!(node.role(), egui::accesskit::Role::Link);
+            }
+        }
+        // Alt+Left is no longer a shortcut: it leaves the route alone.
+        let mut app = Workspace::default();
+        app.navigate(Route::New);
+        app.navigate(Route::Setup(2));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(bounds),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::ArrowLeft,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::ALT,
+                }],
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+        assert_eq!(app.route(), Route::Setup(2));
+    }
+    #[test]
+    fn material_setup_gear_is_named_material_setup() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0));
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(0));
+        let tree = settle(&mut app, &ctx, bounds)
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        assert!(labels.contains(&"Material setup"), "{labels:?}");
+        assert!(
+            !labels.iter().any(|l| l.eq_ignore_ascii_case("settings")),
+            "{labels:?}"
+        );
     }
     #[test]
     fn fit_resets_camera_not_case() {
@@ -1509,7 +1631,7 @@ mod tests {
         assert_eq!(app.zoom, 4.0);
         assert!(app.mesh.is_some());
         app.pending_box = false;
-        app.go_back();
+        app.navigate(Route::Home);
         assert_eq!(app.route(), Route::Home);
         assert_eq!(app.zoom, 4.0);
     }

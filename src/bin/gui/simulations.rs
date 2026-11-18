@@ -108,7 +108,7 @@ pub(super) struct Simulations {
     prompt_open: bool,
     pub(super) results: Option<tempfile::TempDir>,
     pub(super) source: String,
-    show: bool,
+    pub(super) show: bool,
     error: String,
     template_picker: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
 }
@@ -133,6 +133,14 @@ impl Simulations {
         self.prompt_open || self.variation.is_some() || self.delete.is_some()
     }
     pub(super) fn busy(&self) -> bool {
+        self.template_picker.is_some()
+    }
+    /// History and template-export errors, shown in the document status row.
+    pub(super) fn error(&self) -> &str {
+        &self.error
+    }
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn template_picker_open(&self) -> bool {
         self.template_picker.is_some()
     }
 }
@@ -504,7 +512,7 @@ impl Workspace {
                         .case_paths
                         .insert(current, self.case.clone());
                 }
-                self.apply_setup_value(&history.scenarios()[&id].setup);
+                self.apply_setup_value(&history.scenarios()[&id].setup, false);
                 self.simulations.history = history;
                 self.simulations.scenario = Some(id);
                 self.simulations.geometry_review = [false; 3];
@@ -717,7 +725,72 @@ impl Workspace {
         }
     }
 
-    pub(super) fn history_bar(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn save_template_enabled(&self) -> bool {
+        // case_editable() is false while the template picker is open.
+        self.case_editable()
+    }
+    pub(super) fn current_results_enabled(&self) -> bool {
+        self.case_editable()
+    }
+    /// File → Save setup as template…: native destination picker.
+    pub(super) fn save_template(&mut self, ctx: &egui::Context) {
+        if !self.save_template_enabled() {
+            self.announce_unavailable("Save setup as template");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.simulations.template_picker = Some(rx);
+        #[cfg(not(test))]
+        {
+            let dialog = self.folder_dialog.clone();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .ok()
+                    .and_then(|rt| {
+                        rt.block_on(dialog.set_file_name("Setup-template.flc").save_file())
+                    })
+                    .map(|f| f.path().to_owned());
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+        }
+        // Tests never open a native picker: it is cancelled at once.
+        #[cfg(test)]
+        {
+            let _ = (tx.send(None), ctx);
+        }
+    }
+    /// Case → Use current case results.
+    pub(super) fn use_current_results(&mut self) {
+        if !self.current_results_enabled() {
+            self.announce_unavailable("Use current case results");
+            return;
+        }
+        self.simulations.clear_results();
+        self.fields = Default::default();
+        // On the Results page the pane's polite source status already
+        // announces the change; a second status would be read twice.
+        if !self.results_pane_visible() {
+            self.status = "Viewing current case results".into();
+        }
+    }
+    pub(super) fn results_pane_visible(&self) -> bool {
+        !self.home_page && self.stage == 6 && self.menu_bar.task_pane
+    }
+    /// Results-source status line for the Results task pane.
+    pub(super) fn results_source_label(&self) -> String {
+        if self.simulations.source.is_empty() {
+            "Results source: current unsnapshotted case".into()
+        } else {
+            format!("Results source: {}", self.simulations.source)
+        }
+    }
+    /// Template picker completion and the Simulation history windows; the
+    /// commands that open them are in the File and Case menus.
+    pub(super) fn history_windows(&mut self, ctx: &egui::Context) {
         match self
             .simulations
             .template_picker
@@ -738,51 +811,6 @@ impl Workspace {
             }
             _ => {}
         }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.case_editable() && self.simulations.template_picker.is_none(),
-                    egui::Button::new("Save setup as template…"),
-                )
-                .clicked()
-            {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.simulations.template_picker = Some(rx);
-                let dialog = self.folder_dialog.clone();
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let result = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .ok()
-                        .and_then(|rt| {
-                            rt.block_on(dialog.set_file_name("Setup-template.flc").save_file())
-                        })
-                        .map(|f| f.path().to_owned());
-                    let _ = tx.send(result);
-                    ctx.request_repaint();
-                });
-            }
-            if ui.button("Simulation history").clicked() {
-                self.simulations.show = !self.simulations.show;
-            }
-            if ui
-                .add_enabled(
-                    self.case_editable(),
-                    egui::Button::new("Use current case results"),
-                )
-                .clicked()
-            {
-                self.simulations.clear_results();
-                self.fields = Default::default();
-                self.status = "Viewing current case results".into();
-            }
-            ui.label(if self.simulations.source.is_empty() {
-                "Results source: current unsnapshotted case"
-            } else {
-                &self.simulations.source
-            });
-        });
         if !self.simulations.show {
             return;
         }
@@ -793,7 +821,7 @@ impl Workspace {
         let mut variation = None;
         let mut rename = false;
         let mut remove = None;
-        egui::Window::new("Simulation history").default_width(520.0).show(ui.ctx(),|ui|{
+        egui::Window::new("Simulation history").default_width(520.0).show(ctx,|ui|{
             if !idle { ui.disable(); }
             ui.label("Completed means execution finished, not validated accuracy. Time is Unix UTC seconds.");
             ui.heading("Scenario setup");
@@ -813,7 +841,7 @@ impl Workspace {
             if let Some(id)=self.simulations.selected {
                 ui.separator();ui.label("Selected simulation details");
                 let name = ui.text_edit_singleline(&mut self.simulations.name);
-                ui.ctx().accesskit_node_builder(name.id, |node| node.set_label("Simulation name"));
+                ctx.accesskit_node_builder(name.id, |node| node.set_label("Simulation name"));
                 if ui.button("Rename simulation").clicked(){rename=true;}
                 if ui.button("View retained results").clicked(){select=Some(id);}
                 if ui.button("Create variation…").clicked(){variation=Some(id);}
@@ -844,16 +872,11 @@ impl Workspace {
         let prompt = self.simulations.variation.is_some() || self.simulations.delete.is_some();
         if prompt {
             self.simulations.prompt_open = true;
-            let reverse = ui
-                .ctx()
-                .input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
-            let tab = reverse
-                || ui
-                    .ctx()
-                    .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+            let reverse = ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+            let tab =
+                reverse || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
             if tab {
-                ui.ctx()
-                    .memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
             let idle = self.ensure_history_idle().is_ok();
             let first = !self.simulations.prompt_focused;
@@ -866,10 +889,10 @@ impl Workspace {
             } else {
                 "Delete retained simulation?"
             };
-            let modal = egui::Modal::new(egui::Id::unique("history-confirmation")).show(ui.ctx(), |ui| {
+            let modal = egui::Modal::new(egui::Id::unique("history-confirmation")).show(ctx, |ui| {
                 if !idle { ui.disable(); }
                 ui.heading(title);
-                ui.ctx().accesskit_node_builder(ui.scope_id(), |node| {
+                ctx.accesskit_node_builder(ui.scope_id(), |node| {
                     node.set_role(egui::accesskit::Role::Dialog);
                     node.set_label(title);
                 });
@@ -877,7 +900,7 @@ impl Workspace {
                 if let Some(id) = variation {
                     ui.label("Independent editable configuration, not solver restart. Existing evidence is unchanged.");
                     let name = ui.text_edit_singleline(&mut self.simulations.variation_name);
-                    ui.ctx().accesskit_node_builder(name.id, |node| node.set_label("Variation name"));
+                    ctx.accesskit_node_builder(name.id, |node| node.set_label("Variation name"));
                     controls.push(name);
                     let create = ui.add_enabled(self.job.is_none(), egui::Button::new("Create named variation"));
                     if create.clicked() {
@@ -901,7 +924,7 @@ impl Workspace {
                 }
                 let controls: Vec<_> = controls.iter().filter(|r| r.enabled()).collect();
                 if let Some(safe) = controls.last() {
-                    if first || ui.ctx().memory(|m| m.focused().is_none()) { safe.request_focus(); }
+                    if first || ctx.memory(|m| m.focused().is_none()) { safe.request_focus(); }
                     if tab {
                         let n = controls.len();
                         let current = controls.iter().position(|r| r.has_focus()).unwrap_or(n - 1);
@@ -923,8 +946,7 @@ impl Workspace {
             self.simulations.prompt_open = false;
             self.restore_commands_focus = 2;
         }
-        self.history_worker_focus(ui.ctx());
-        ui.colored_label(Color32::LIGHT_RED, &self.simulations.error);
+        self.history_worker_focus(ctx);
     }
 }
 
@@ -1031,7 +1053,7 @@ mod tests {
                 }
                 let tree = keyboard_tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
                 assert!(app.simulations.variation.is_none() && app.simulations.delete.is_none());
-                assert_eq!(focus_label(&tree), Some("Workspace commands"));
+                assert_eq!(focus_label(&tree), Some("File"));
             }
         }
         Ok(())
@@ -1078,6 +1100,8 @@ mod tests {
         assert_eq!(app.documents.document.as_ref().unwrap().manifest(), &before);
         Ok(())
     }
+    // Needs the kit's offscreen test context.
+    #[cfg(feature = "gui-tests")]
     #[test]
     fn uncertain_cleanup_retains_scenario_case_after_workspace_drop() -> anyhow::Result<()> {
         let parent = tempfile::tempdir()?;
@@ -1375,7 +1399,7 @@ mod tests {
             wait_history(&mut app)?;
             let tree = keyboard_frame(&mut app, &ctx, vec![]);
             if outcome == 2 {
-                assert_eq!(focus_label(&tree), Some("Workspace commands"));
+                assert_eq!(focus_label(&tree), Some("File"));
                 continue;
             } else if outcome >= 3 {
                 assert_eq!(
@@ -1471,7 +1495,7 @@ mod tests {
                 );
                 assert_eq!(focus_label(&tree), Some("Rename simulation"));
             } else {
-                assert_eq!(focus_label(&tree), Some("Workspace commands"));
+                assert_eq!(focus_label(&tree), Some("File"));
                 assert!(app.simulations.variation.is_none() && app.simulations.delete.is_none());
                 if action == 1 {
                     assert_eq!(app.simulations.history.scenarios().len(), 2);
