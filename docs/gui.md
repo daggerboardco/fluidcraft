@@ -15,8 +15,8 @@ the companion CLI remains buildable without display support for headless use.
 
 ## Initial scope
 
-The workspace uses the actual SolidCraft application bar, ribbon tabs, Browser,
-workflow stage strip, compass, theme, icon set and fonts, pinned to revision
+The workspace uses the actual SolidCraft start page, browser (as the stage list),
+compass, icon buttons, theme, icon set and fonts, pinned to revision
 
 5678f0507831954833fd6256711e1c9b20218de8 from the [reviewed fork](https://github.com/PapaEcho13/solidcraft/commit/5678f0507831954833fd6256711e1c9b20218de8).
 The focus-scroll repair is submitted as [upstream PR #17505](https://github.com/tangency-labs/solidcraft/pull/17505); a fork pin does not imply upstream merge or distribution permission.
@@ -40,24 +40,27 @@ residual diagnostics and physical accuracy are distinct. No new physics is quali
 
 ## Home and guided setup increment
 
-Home now uses the pinned upstream start_page component: New offers STEP import,
-the Examples entry and Templates. Home preserves the active setup and camera; Fit
-only resets the camera. Native STEP selection is asynchronous and cancel preserves
-the active state. Applying a selected geometry or template explicitly confirms
-replacement of the in-memory setup; existing files remain untouched.
+Home uses the pinned upstream start_page component. A case starts from a template
+(the first choice on the start page and the New page, and File → New from template…)
+or as a new case with the default setup (the Box baseline template's setup is that
+default setup too). Either opens the New case dialog, which asks once for the case
+directory (typed, or chosen with the native folder chooser): a new path or an existing
+empty folder; a folder with files is refused with a message. Start new case replaces
+the in-memory setup with the start's setup; existing files remain untouched.
+The setup pages show the case directory once, in the status area. There is no start
+from STEP: geometry comes only with a saved document that already has it.
 
-A visible Back button returns to the previous view: New → Import → confirmed setup
-returns to New, then Home. Direct Import returns to Home. Templates, examples,
-Open/recents, Resume and setup sections participate in the same view history.
-Home is a separate direct shortcut; Back can return from Home to the prior view.
-Navigation preserves the current setup, preview snapshot and camera; it is not Undo.
-History never replays a file picker, replacement confirmation or engine operation.
-Cancelled pickers and replacement confirmations leave the route and history unchanged.
-Back is disabled when there is no previous view. Navigation is blocked while a picker,
-replacement confirmation, worker, preview reader, closing or cleanup recovery is pending.
-Resume current setup is distinct from Back and never replaces the setup.
+A setup page is the stage list on the left, the viewport, the task pane on the right
+(the current stage's controls under its heading) and a status area below. Stages are
+chosen from the stage list or Case → stage; there are no stage tabs, app bar, tools
+ribbon or Previous/Next buttons. The viewport toolbar holds Fit view and Show surface.
+Home preserves the active setup and camera; Fit only resets the camera. There is no
+route history: Home, the menu bar, the New and Templates pages' Back to Home link and
+the stage list each name their destination. Navigation is blocked while a picker,
+the New case dialog, a worker, preview reader, closing or cleanup recovery is pending.
+Resume current setup returns to the current stage and never replaces the setup.
 
-There are no bundled STEP fixtures or worked simulation-result assets. The one available template is the existing engine-generated box baseline
+There are no worked simulation-result assets. The one available template is the existing engine-generated box baseline
 (1 m cube, 10 × 10 × 10 base cells); the Examples card explains that baseline rather
 than inventing a qualified example. Creating it generates an independent working case
 using the shared engine with overwrite disabled. It is not an archive-copy service or
@@ -77,7 +80,7 @@ not. Picker cancellation is neutral. Completed-case end-time reruns are rejected
 before replacing the saved report; continuation requires explicit controlDict
 changes. Simulation history and variations remain separate work.
 
-Geometry preview dispatches the existing shared Geometry Convert command through the
+For a document that carries geometry, geometry preview dispatches the existing shared Geometry Convert command through the
 cancellable Job host into fresh private temporary storage. Conversion and bounded STL
 parsing run off the UI thread. It shows wireframe and dimensions in metres before
 case creation. A private read-only source snapshot is retained with its exact bytes
@@ -108,10 +111,10 @@ pressure provides the pressure datum; adding a reference cell cannot repair a
 wrongly retained solid interior. Closedness, orientation, intersections and
 general fluid-domain suitability remain unchecked.
 
-Setup supports backtracking, expandable advanced path/layer controls, valid material
-and scale gating, and prerequisite-file checks for mesh/solve. These checks are not
-scientific readiness certification. The launch summary identifies selected directory,
-CPU solver, ranks, dictionary-based settings and unknown storage estimate. Full domain,
+Setup supports backtracking, an expandable boundary-layer option, valid material
+gating, and prerequisite-file checks for mesh/solve; each stage states what blocks it
+in one line. These checks are not scientific readiness certification. The Solve stage
+shows the CPU solver, ranks and the case's dictionaries as written. Full domain,
 BC editing, comprehensive compatibility checks and stored provenance need later work.
 
 See [document design](setup-design-decisions.md) for persistence and future history

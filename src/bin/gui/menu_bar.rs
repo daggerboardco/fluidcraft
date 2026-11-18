@@ -12,7 +12,6 @@ pub(super) enum MenuCommand {
     New,
     Open,
     Recent(usize),
-    ImportGeometry,
     Templates,
     BoxExample,
     Save,
@@ -208,8 +207,7 @@ fn toggle(
 impl Workspace {
     fn modal_open(&self) -> bool {
         self.documents.prompting()
-            || self.pending_geometry.is_some()
-            || self.pending_box
+            || self.selection_pending()
             || self.menu_bar.dialog.is_some()
             || self.prefs_dialog.is_some()
     }
@@ -254,7 +252,6 @@ impl Workspace {
             MenuCommand::New => self.file_new(ctx),
             MenuCommand::Open => self.file_open(ctx),
             MenuCommand::Recent(index) => self.choose_home(HomeAction::Recent(index), ctx),
-            MenuCommand::ImportGeometry => self.choose_home(HomeAction::Import, ctx),
             MenuCommand::Templates => self.choose_home(HomeAction::Templates, ctx),
             MenuCommand::BoxExample => self.choose_home(HomeAction::Box, ctx),
             MenuCommand::Save => self.file_save(ctx),
@@ -400,6 +397,13 @@ impl Workspace {
                 );
                 item(
                     ui,
+                    "New from template…",
+                    MenuCommand::Templates,
+                    navigation,
+                    &mut chosen,
+                );
+                item(
+                    ui,
                     "Open…",
                     MenuCommand::Open,
                     self.file_new_enabled(),
@@ -415,20 +419,6 @@ impl Workspace {
                     });
                     trigger(ui, &sub);
                 });
-                item(
-                    ui,
-                    "Import geometry…",
-                    MenuCommand::ImportGeometry,
-                    navigation,
-                    &mut chosen,
-                );
-                item(
-                    ui,
-                    "Templates",
-                    MenuCommand::Templates,
-                    navigation,
-                    &mut chosen,
-                );
                 item(
                     ui,
                     "Box baseline example",

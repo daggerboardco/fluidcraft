@@ -338,58 +338,88 @@ impl Workspace {
                         self.set_case(path);
                         self.navigate(Route::Setup(self.stage));
                     } else {
-                        self.folder_notice = Some("Directory is missing; nothing changed.".into());
+                        self.status = "Directory is missing; nothing changed.".into();
                     }
                 }
             }
             HomeAction::Resume => self.navigate(Route::Setup(self.stage)),
             HomeAction::Open => self.request_document_open(ctx),
-            HomeAction::Import => self.browse(ctx, true),
-            HomeAction::Box => self.pending_box = true,
+            HomeAction::Box => self.propose_start(false),
+            HomeAction::Blank => self.propose_start(true),
             HomeAction::Start => self.navigate(Route::Home),
             HomeAction::New => self.navigate(Route::New),
             HomeAction::Templates => self.navigate(Route::Templates),
         }
     }
+    // Opens the New case dialog, which asks for the case directory.
+    fn propose_start(&mut self, blank: bool) {
+        self.pending_box = !blank;
+        self.pending_blank = blank;
+        self.pending_case.clear();
+    }
     pub(super) fn cancel_selection(&mut self) {
-        self.pending_geometry = None;
         self.pending_box = false;
+        self.pending_blank = false;
+        self.pending_case.clear();
         self.finish_selection_prompt();
     }
     fn finish_selection_prompt(&mut self) {
         self.confirmation_focus = None;
+        self.selection_focus = None;
         self.documents.selection_prompt_focused = false;
         self.restore_commands_focus = 2;
     }
+    // Why the typed case directory cannot be used: a new case never goes into
+    // a folder that already has files. A new path or an empty folder is fine.
+    pub(super) fn pending_case_problem(&self) -> Option<&'static str> {
+        let path = std::path::Path::new(self.pending_case.trim());
+        if self.pending_case.trim().is_empty() || !path.exists() {
+            None
+        } else if !path.is_dir() {
+            Some("This path is a file. Choose an empty or new folder.")
+        } else if std::fs::read_dir(path).map_or(true, |mut entries| entries.next().is_some()) {
+            Some("This folder is not empty. Choose an empty or new folder.")
+        } else {
+            None
+        }
+    }
+    pub(super) fn selection_ready(&self) -> bool {
+        self.case_editable()
+            && self.selection_pending()
+            && !self.pending_case.trim().is_empty()
+            && self.pending_case_problem().is_none()
+    }
     pub(super) fn accept_selection(&mut self) {
-        if !self.case_editable() || (self.pending_geometry.is_none() && !self.pending_box) {
+        if !self.selection_ready() {
             return;
         }
-        self.geometry = self.pending_geometry.take().unwrap_or_default();
+        let case = std::mem::take(&mut self.pending_case).trim().to_owned();
         self.pending_box = false;
+        self.pending_blank = false;
         self.finish_selection_prompt();
-        self.set_case(String::new());
+        self.geometry.clear();
+        // Both starts load their setup: the Box baseline template's setup is
+        // the default setup (the engine's box baseline), as is a new case's.
+        self.apply_setup_value(&serde_json::Value::Null, true);
+        self.set_case(case);
         self.preview_source = None;
         self.preview_mesh = None;
         self.mesh = None;
         self.detail.clear();
         self.navigate(Route::Setup(0));
-        self.status =
-            "Needs input — review geometry units, material and a fresh destination".into();
+        self.status = "Set up each stage, then create the case on the Geometry stage".into();
     }
     pub(super) fn confirm_selection(&mut self, ctx: &egui::Context) {
         // Keep the proposal intact while the document decision owns the modal.
-        if self.documents.action_pending() || (self.pending_geometry.is_none() && !self.pending_box)
-        {
+        if self.documents.action_pending() || !self.selection_pending() {
             return;
         }
         // egui derives focus traversal before widgets consume key events. Stop its
-        // traversal before creating either button so the bounded cycle below is
+        // traversal before creating the controls so the bounded cycle below is
         // the sole owner of Tab (including reverse traversal's deferred focus).
-        let tab = ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
-                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)
-        });
+        let reverse = ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+        let tab =
+            reverse || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
         if tab {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
@@ -399,29 +429,95 @@ impl Workspace {
                 Some(self.commands_focus.or_else(|| ctx.memory(|m| m.focused())));
             self.documents.selection_prompt_focused = true;
         }
-        let modal = egui::Modal::new(egui::Id::unique("confirm-new-setup")).show(ctx, |ui| {
+        let title = if self.pending_box {
+            "New case from template"
+        } else {
+            "New case"
+        };
+        let ready = self.selection_ready();
+        let editable = self.case_editable();
+        let mut browse_clicked = false;
+        let mut start_clicked = false;
+        let mut cancel_clicked = false;
+        let mut cancel_id = egui::Id::NULL;
+        let modal = egui::Modal::new(egui::Id::unique("new-case-dialog")).show(ctx, |ui| {
             ui.set_max_width(480.0);
-            ui.heading("Create a new setup?");
-            ui.ctx().accesskit_node_builder(ui.scope_id(), |node| { node.set_role(egui::accesskit::Role::Dialog); node.set_label("Create a new setup?"); });
-            ui.label("This replaces the in-memory setup and clears its destination and preview. Existing files are untouched. Cancel preserves the current setup.");
-            if let Some(path) = &self.pending_geometry { ui.label(path); }
-            ui.label("Template: generated external-fluid envelope / box. No scientific validation is implied.");
-            let cancel = ui.button("Cancel — keep current setup");
-            if first_frame { cancel.request_focus(); }
-            if cancel.clicked() {
-                self.cancel_selection();
+            ui.heading(title);
+            ui.ctx().accesskit_node_builder(ui.scope_id(), |node| {
+                node.set_role(egui::accesskit::Role::Dialog);
+                node.set_label(title);
+            });
+            if self.pending_box {
+                ui.label("Template: Box baseline, a generated box domain around the fluid.");
             }
-            let accept = ui.add_enabled(self.case_editable(), egui::Button::new("Use in a new setup"));
-            if accept.clicked() { self.request_setup_selection(ctx); }
-            // Explicit two-control cycle: modal focus must never land on the root.
-            if tab {
-                if cancel.has_focus() && accept.enabled() { accept.request_focus(); } else { cancel.request_focus(); }
+            ui.label("Choose a new directory for the OpenFOAM case. Existing files are never overwritten; the current setup is replaced.");
+            let label = ui.label("Case directory");
+            let mut controls = Vec::new();
+            ui.horizontal(|ui| {
+                let field = ui.add_enabled(
+                    editable,
+                    egui::TextEdit::singleline(&mut self.pending_case).desired_width(300.0),
+                );
+                let field = field.labelled_by(label.id);
+                ui.ctx()
+                    .accesskit_node_builder(field.id, |node| node.set_label("Case directory"));
+                let browse = ui.add_enabled(editable, egui::Button::new("Browse…"));
+                browse_clicked = browse.clicked();
+                controls.push(field);
+                controls.push(browse);
+            });
+            if let Some(problem) = self.pending_case_problem() {
+                accessibility::status(ui, problem);
+            }
+            ui.horizontal(|ui| {
+                let cancel = ui.button("Cancel — keep current setup");
+                cancel_clicked = cancel.clicked();
+                cancel_id = cancel.id;
+                let start = ui.add_enabled(ready, egui::Button::new("Start new case"));
+                start_clicked = start.clicked();
+                if first_frame {
+                    cancel.request_focus();
+                }
+                controls.push(cancel);
+                controls.push(start);
+            });
+            // Explicit cycle in reading order: the dialog owns Tab and focus
+            // never lands on the root or behind the modal.
+            let order: Vec<_> = controls.iter().filter(|r| r.enabled()).collect();
+            let at = order.iter().position(|r| r.has_focus());
+            if tab && !order.is_empty() {
+                let next = match (at, reverse) {
+                    (Some(i), false) => (i + 1) % order.len(),
+                    (Some(i), true) => (i + order.len() - 1) % order.len(),
+                    // Nothing focused: start again from the safe action.
+                    (None, _) => order.iter().position(|r| r.id == cancel_id).unwrap_or(0),
+                };
+                order[next].request_focus();
+            }
+            // A worker lock (the folder chooser) disables the focused control;
+            // hold focus on it and return there when the lock clears.
+            match controls.iter().find(|r| r.has_focus()) {
+                Some(focused) => self.selection_focus = Some(focused.id),
+                None if !first_frame && !tab => {
+                    if let Some(id) = self.selection_focus {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                }
+                None => {}
             }
         });
+        if browse_clicked {
+            self.browse_case(ctx);
+        }
+        if cancel_clicked {
+            self.cancel_selection();
+        } else if start_clicked {
+            self.request_setup_selection(ctx);
+        }
         if modal.should_close() {
             self.cancel_selection();
         }
-        if self.pending_geometry.is_none() && !self.pending_box {
+        if !self.selection_pending() {
             // This frame still owns the modal layer; restore after it is gone.
             self.finish_selection_prompt();
         }
@@ -438,26 +534,36 @@ impl Workspace {
         };
         let new = self.home_section == HomeAction::New;
         let templates = self.home_section == HomeAction::Templates;
+        // A case starts from a template (the primary path) or as a new case.
+        let template = tile(
+            "home:templates",
+            "box",
+            "New from template",
+            "Start from the Box baseline setup",
+            true,
+            HomeAction::Templates,
+        );
+        let blank = tile(
+            "home:blank",
+            "new",
+            "New case",
+            "Start from the default setup",
+            false,
+            HomeAction::Blank,
+        );
         let tiles = if templates {
-            vec![tile("home:box", "box", "Box baseline", "Reusable generated setup, no geometry or results. Creates a fresh case only when you explicitly choose Create.", true, HomeAction::Box)]
+            vec![tile(
+                "home:box",
+                "box",
+                "Box baseline",
+                "A generated box domain; no geometry or results",
+                true,
+                HomeAction::Box,
+            )]
         } else if new {
             vec![
-                tile(
-                    "home:import",
-                    "import",
-                    "Import geometry",
-                    "Choose STEP, then review units and setup",
-                    true,
-                    HomeAction::Import,
-                ),
-                tile(
-                    "home:templates",
-                    "box",
-                    "Use a template",
-                    "Start with the supported box baseline",
-                    false,
-                    HomeAction::Templates,
-                ),
+                template,
+                blank,
                 tile(
                     "home:examples",
                     "help",
@@ -469,37 +575,15 @@ impl Workspace {
             ]
         } else {
             vec![
-                tile(
-                    "home:new",
-                    "new",
-                    "New",
-                    "Choose geometry or a template",
-                    true,
-                    HomeAction::New,
-                ),
+                template,
+                blank,
                 tile(
                     "home:open",
                     "open",
                     "Open document…",
-                    "Restore self-contained setup and retained results",
+                    "Restore a saved setup and its retained results",
                     false,
                     HomeAction::Open,
-                ),
-                tile(
-                    "home:import",
-                    "import",
-                    "Import geometry…",
-                    "Native STEP selection",
-                    false,
-                    HomeAction::Import,
-                ),
-                tile(
-                    "home:templates",
-                    "box",
-                    "Templates",
-                    "Reusable setup without results",
-                    false,
-                    HomeAction::Templates,
                 ),
             ]
         };
@@ -507,8 +591,11 @@ impl Workspace {
             ("home:start-nav", "Start page", HomeAction::Start),
             ("home:new-nav", "New", HomeAction::New),
             ("home:open-nav", "Open document…", HomeAction::Open),
-            ("home:import-nav", "Import geometry…", HomeAction::Import),
-            ("home:templates-nav", "Templates", HomeAction::Templates),
+            (
+                "home:templates-nav",
+                "New from template",
+                HomeAction::Templates,
+            ),
         ]
         .into_iter()
         .map(|(id, label, chosen)| {
@@ -524,17 +611,17 @@ impl Workspace {
         .collect();
         let body = h::Body::Start(Box::new(h::Start {
             banner:None, actions_title:if templates { "Templates" } else { "Start here" }.into(), actions:h::Tiles { grid:"fluidcraft-home-actions", tiles },
-            recent_title:"Recent case directories — this session".into(), recent_empty:"No recent directories. Open a case directory or create an independent case from a template.".into(),
+            recent_title:"Recent case directories — this session".into(), recent_empty:"No recent case directories.".into(),
             recent:self.recent.iter().enumerate().map(|(index, path)| h::Recent { title:std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy(), path:path.as_str().into(), when:"This session".into(), kind:"OpenFOAM directory".into(), security:None, thumbnail:None, thumbnail_failed:true, chosen:HomeAction::Recent(index), menu:vec![] }).collect(),
             samples_title:"Examples — learning, not validation certificates".into(),
-            samples:vec![h::Sample { title:"Box baseline walkthrough".into(), description:"Explore the built-in generated box setup. Requires OpenFOAM Foundation 14 for meshing/solving. No bundled results or accuracy qualification; choose a fresh destination and run operations explicitly.".into(), icon:h::Icon::Kit("box"), thumbnail:None, chosen:HomeAction::Box }],
+            samples:vec![h::Sample { title:"Box baseline walkthrough".into(), description:"The built-in box setup. Meshing and solving need OpenFOAM Foundation 14; no results are bundled.".into(), icon:h::Icon::Kit("box"), thumbnail:None, chosen:HomeAction::Box }],
         }));
         let action = h::show(ui, h::Page {
             id:"fluidcraft-home", name:"Fluidcraft".into(), interactive:self.navigation_enabled(),
             back:h::Back { template:"Resume {name}".into(), document:"current setup".into(), shortcut:"".into(), chosen:HomeAction::Resume },
-            rail, title:if templates { "Reusable templates" } else if new { "Create a new setup" } else { "Welcome to Fluidcraft" }.into(),
-            hint:"Geometry → setup → mesh → simulation → results. Nothing meshes or solves automatically. Save self-contained setup and retained results in a native .flc document.".into(),
-            error:self.folder_notice.as_deref().map(Into::into), body,
+            rail, title:if templates { "Templates" } else if new { "New case" } else { "Welcome to Fluidcraft" }.into(),
+            hint:"Start from a template or a new case, then set up, mesh, solve and inspect results. Nothing meshes or solves automatically.".into(),
+            error:None, body,
         });
         if let Some(action) = action {
             self.choose_home(action, ui.ctx());
@@ -627,25 +714,25 @@ endsolid test
         assert!(app.mesh.is_none());
     }
     #[test]
-    fn import_routes_to_setup_and_home_without_history_or_replayed_picker() {
+    fn new_case_routes_to_setup_and_home_without_history_or_replayed_picker() {
         for from_new in [false, true] {
             let mut app = Workspace::default();
             if from_new {
                 app.choose_home(HomeAction::New, &egui::Context::default());
             }
-            app.geometry_picker = true;
-            app.finish_folder_pick(Ok(Some("new.step".into())));
+            app.choose_home(HomeAction::Blank, &egui::Context::default());
+            app.finish_folder_pick(Ok(Some("new-case".into())));
             let before = app.route();
             // A confirmation must be resolved, not navigated behind.
             app.navigate(Route::Home);
             assert_eq!(app.route(), before);
             app.accept_selection();
             assert_eq!(app.route(), Route::Setup(0));
-            app.geometry = "edited.step".into();
+            assert_eq!(app.case, "new-case");
             app.navigate(Route::Home);
             assert_eq!(app.route(), Route::Home);
-            assert_eq!(app.geometry, "edited.step");
-            assert!(app.folder_pick.is_none() && app.pending_geometry.is_none());
+            assert_eq!(app.case, "new-case");
+            assert!(app.folder_pick.is_none() && !app.selection_pending());
         }
     }
     #[test]
@@ -679,14 +766,13 @@ endsolid test
         let staged = app.preview_source.as_ref().unwrap().staged.clone();
         let bounds = app.preview_mesh.as_ref().unwrap().bounding_box();
         app.navigate(Route::New);
-        for geometry in [false, true] {
-            app.geometry_picker = geometry;
+        for proposing in [false, true] {
+            app.pending_blank = proposing;
             app.finish_folder_pick(Ok(None));
             app.finish_folder_pick(Err("unavailable".into()));
             assert_eq!(app.route(), Route::New);
         }
-        app.geometry_picker = true;
-        app.finish_folder_pick(Ok(Some("replacement.step".into())));
+        app.finish_folder_pick(Ok(Some("replacement-case".into())));
         app.cancel_selection();
         app.choose_home(HomeAction::Box, &egui::Context::default());
         app.cancel_selection();
@@ -713,17 +799,24 @@ endsolid test
         app.choose_home(HomeAction::Templates, &ctx);
         assert_eq!(app.route(), Route::Templates);
         app.choose_home(HomeAction::Box, &ctx);
+        // Start needs the case directory the dialog asks for.
+        app.accept_selection();
+        assert_eq!(app.route(), Route::Templates);
+        app.pending_case = "box-case".into();
         app.accept_selection();
         assert_eq!(app.route(), Route::Setup(0));
         app.choose_home(HomeAction::Start, &ctx); // Examples link.
         assert_eq!(app.route(), Route::Home);
         app.choose_home(HomeAction::Box, &ctx);
+        app.pending_case = "box-case-2".into();
         app.accept_selection();
         assert_eq!(app.route(), Route::Setup(0));
+        // A chooser result outside the New case dialog changes nothing.
         app.navigate(Route::New);
         app.finish_folder_pick(Ok(Some(std::env::temp_dir())));
-        assert!(matches!(app.route(), Route::Setup(_)));
-        app.navigate(Route::New);
+        assert_eq!(app.route(), Route::New);
+        assert_eq!(app.case, "box-case-2");
+        app.remember_case(std::env::temp_dir().to_string_lossy().into_owned());
         app.choose_home(HomeAction::Recent(0), &ctx);
         assert!(matches!(app.route(), Route::Setup(_)));
         app.navigate(Route::New);

@@ -51,9 +51,9 @@ impl Editor {
                 ui.label("outlet = x-max: velocity zeroGradient, fixed kinematic pressure [m²/s²] (not Pa)");
                 let response = ui.add(egui::DragValue::new(&mut self.setup.outlet_pressure).prefix("Outlet pressure: ").speed(0.01));
                 ui.ctx().accesskit_node_builder(response.id, |node| node.set_label("Outlet kinematic pressure [m²/s²]"));
-                ui.label("lowerWall = y-min; upperWall = y-max; sideWalls = both z faces; imported surface = solid wall. All use noSlip velocity / zeroGradient pressure. Other patch roles are unsupported.");
+                ui.label("lowerWall = y-min; upperWall = y-max; sideWalls = both z faces; any solid surface = wall. All use noSlip velocity / zeroGradient pressure. Other patch roles are unsupported.");
             } else {
-                ui.label("Fluid region: entire box, or exterior of one imported solid. Internal-volume extraction and arbitrary topology are unsupported.");
+                ui.label("Fluid region: the entire box, or the exterior of the case's one solid if it has geometry. Internal volumes are unsupported.");
                 vector(ui, "Envelope minimum [m]", &mut self.setup.envelope_min);
                 vector(ui, "Envelope maximum [m]", &mut self.setup.envelope_max);
                 vector(ui, "Retained exterior fluid point [m]", &mut self.setup.fluid_point);
@@ -70,9 +70,9 @@ impl Editor {
                     }
                 }
             }
-            match self.setup.validate(solid) {
-                Ok(()) => { ui.label("Ready for generation; geometry quality and numerical accuracy still need review."); }
-                Err(e) => { ui.colored_label(egui::Color32::LIGHT_RED, format!("Needs input — {e}")); }
+            // Only what blocks generation; the Geometry stage says when it is ready.
+            if let Err(e) = self.setup.validate(solid) {
+                ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
             }
         });
     }

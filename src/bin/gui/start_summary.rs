@@ -76,11 +76,10 @@ impl super::Workspace {
     pub(super) fn start_summary_ui(&self, ui: &mut super::egui::Ui) -> bool {
         let entries = inspect(Path::new(&self.case));
         ui.label(
-            "Actual selected-case configuration (not the new-case material/temperature draft)",
+            "Case configuration, from the case's dictionaries rather than the Materials stage",
         );
-        ui.label("Foundation material precedence: physicalProperties/thermophysicalProperties can supersede transportProperties. All present candidates are displayed; active selection is model-dependent and is NOT evaluated here.");
-        ui.label("Material identity and operating temperature: unknown from dictionaries alone; saved material snapshots may be stale after edits.");
-        ui.label("Unevaluated dictionary source — OpenFOAM parsing/validation is unavailable here. Includes, substitutions, runtime changes and model defaults are NOT resolved. Source presence is not physical compatibility or syntax validation; tool failures are reported during execution.");
+        ui.label("Shown as written: not parsed, evaluated or validated. Material precedence, includes and model defaults are not resolved; the tools report errors when they run.");
+        ui.label("Material identity and operating temperature are unknown from the dictionaries and saved material snapshots may be stale; restart time and fields follow controlDict.");
         for entry in &entries {
             let section =
                 ui.collapsing(
@@ -100,7 +99,6 @@ impl super::Workspace {
         if !available {
             ui.colored_label(super::Color32::LIGHT_RED, "Cannot start: configuration summary unavailable. Restore readable case dictionaries within the display limit.");
         }
-        ui.label("Mesh: selected case constant/polyMesh; presence does not certify quality. Restart time/fields follow controlDict, not the new-case draft. Storage estimate: unknown.");
         available
     }
 }
@@ -138,13 +136,14 @@ mod tests {
             .collect();
         assert!(labels
             .iter()
-            .any(|s| s.contains("parsing/validation is unavailable")));
+            .any(|s| s.contains("not parsed, evaluated or validated")));
+        // Accuracy caveats, not leftovers.
+        assert!(labels.iter().any(|s| s.contains("may be stale")
+            && s.contains("operating temperature")
+            && s.contains("controlDict")));
         assert!(labels
             .iter()
             .any(|s| s.contains("Cannot start: configuration summary unavailable")));
-        assert!(labels
-            .iter()
-            .any(|s| s.contains("Storage estimate: unknown")));
     }
     #[test]
     fn selected_case_source_not_gui_material_or_snapshot() {

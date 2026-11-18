@@ -115,7 +115,7 @@ pub(super) struct Documents {
     pub(super) validating_dispatch: bool,
     history_completion: Option<std::sync::mpsc::Receiver<simulations::HistoryCompletion>>,
     opening: Option<OpenWorker>,
-    path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
     pub(super) working: Option<tempfile::TempDir>,
     source_directory: Option<tempfile::TempDir>,
     observed_inputs: Option<(String, String)>,
@@ -671,7 +671,10 @@ impl Workspace {
         self.restore_commands_focus = 2;
     }
     pub(super) fn request_setup_selection(&mut self, ctx: &egui::Context) {
-        self.request_document_action(Action::Selection, ctx);
+        // Start needs the case directory the New case dialog asks for.
+        if self.selection_ready() {
+            self.request_document_action(Action::Selection, ctx);
+        }
     }
     fn perform_document_action(&mut self, action: Action, ctx: &egui::Context) {
         self.documents.prompt_focused = false;
@@ -1618,7 +1621,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn dirty_selection_modal_handoff_and_cancel_escape() -> anyhow::Result<()> {
-        for imported in [false, true] {
+        for blank in [false, true] {
             for escape in [false, true] {
                 let ctx = kit::test_support::context();
                 ctx.enable_accesskit();
@@ -1629,13 +1632,14 @@ mod tests {
                 };
                 app.sync_document(false)?;
                 app.documents.last_recovery = Some(Instant::now());
-                app.pending_box = !imported;
-                app.pending_geometry = imported.then(|| "replacement.step".into());
+                app.pending_box = !blank;
+                app.pending_blank = blank;
+                app.pending_case = "new-destination".into();
                 gui_frame(&mut app, &ctx, vec![]);
                 gui_frame(&mut app, &ctx, vec![]);
                 assert_eq!(
                     focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE)),
-                    Some("Use in a new setup")
+                    Some("Start new case")
                 );
                 let tree = tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
                 assert!(matches!(app.documents.pending, Some(Action::Selection)));
@@ -1643,7 +1647,7 @@ mod tests {
                     !tree
                         .nodes
                         .iter()
-                        .any(|(_, n)| n.label() == Some("Use in a new setup")),
+                        .any(|(_, n)| n.label() == Some("Start new case")),
                     "selection must relinquish its modal"
                 );
                 assert_eq!(focused(&tree), Some("Cancel"));
@@ -1658,7 +1662,7 @@ mod tests {
                     egui::Modifiers::NONE,
                 );
                 assert!(app.documents.pending.is_none());
-                assert!(!app.pending_box && app.pending_geometry.is_none());
+                assert!(!app.selection_pending());
                 assert!(app.confirmation_focus.is_none());
                 gui_frame(&mut app, &ctx, vec![]);
                 let tree = gui_frame(&mut app, &ctx, vec![]);
@@ -1685,13 +1689,11 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn dirty_selection_save_discard_and_keyboard_cycle() -> anyhow::Result<()> {
-        for imported in [false, true] {
+        for blank in [false, true] {
             for save in [false, true] {
                 let root = tempfile::tempdir()?;
                 let original = root.path().join("original.step");
-                let replacement = root.path().join("replacement.step");
                 std::fs::write(&original, b"original geometry")?;
-                std::fs::write(&replacement, b"replacement geometry")?;
                 let path = root.path().join("saved.flc");
                 let ctx = kit::test_support::context();
                 ctx.enable_accesskit();
@@ -1703,9 +1705,9 @@ mod tests {
                 app.sync_document(false)?;
                 app.documents.path = Some(path.clone());
                 app.documents.last_recovery = Some(Instant::now());
-                app.pending_box = !imported;
-                let proposed = imported.then(|| replacement.to_string_lossy().into_owned());
-                app.pending_geometry = proposed.clone();
+                app.pending_box = !blank;
+                app.pending_blank = blank;
+                app.pending_case = "new-destination".into();
                 gui_frame(&mut app, &ctx, vec![]);
                 gui_frame(&mut app, &ctx, vec![]);
                 tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
@@ -1720,8 +1722,9 @@ mod tests {
                             Some(expected)
                         );
                         assert!(matches!(app.documents.pending, Some(Action::Selection)));
-                        assert_eq!(app.pending_geometry, proposed);
-                        assert_eq!(app.pending_box, !imported);
+                        assert_eq!(app.pending_blank, blank);
+                        assert_eq!(app.pending_box, !blank);
+                        assert_eq!(app.pending_case, "new-destination");
                     }
                 }
                 tap(
@@ -1737,7 +1740,7 @@ mod tests {
                 tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
                 finish(&mut app);
                 assert!(app.documents.pending.is_none(), "{}", app.documents.error);
-                assert!(!app.pending_box && app.pending_geometry.is_none());
+                assert!(!app.selection_pending());
                 assert!(app.confirmation_focus.is_none());
                 gui_frame(&mut app, &ctx, vec![]);
                 let tree = gui_frame(&mut app, &ctx, vec![]);
@@ -1748,8 +1751,8 @@ mod tests {
                 assert_eq!(focused(&tree), Some("Cancel — keep current setup"));
                 tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
 
-                assert_eq!(app.geometry, proposed.unwrap_or_default());
-                assert!(app.case.is_empty());
+                assert!(app.geometry.is_empty());
+                assert_eq!(app.case, "new-destination");
                 assert_eq!(app.route(), Route::Setup(0));
                 assert_eq!(path.exists(), save);
                 if save {

@@ -14,6 +14,9 @@ mod menu_bar;
 mod preferences;
 #[path = "gui/simulations.rs"]
 mod simulations;
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "gui/stage_layout_tests.rs"]
+mod stage_layout_tests;
 #[path = "gui/start_summary.rs"]
 mod start_summary;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
@@ -21,7 +24,7 @@ use fluidcraft::{
     cli::Command,
     workspace::{Job, JobFailure},
 };
-use solidcraft_theme::{TabAccent, Tokens};
+use solidcraft_theme::Tokens;
 use solidcraft_ui_kit as kit;
 const STAGES: [&str; 7] = [
     "Geometry",
@@ -61,11 +64,11 @@ enum HomeAction {
     Start,
     New,
     Open,
-    Import,
     Templates,
     Box,
     Recent(usize),
     Resume,
+    Blank,
 }
 
 // Store views only, never commands, native pickers or setup snapshots.
@@ -82,6 +85,8 @@ struct Workspace {
     home_page: bool,
     home_section: HomeAction,
     confirmation_focus: Option<Option<egui::Id>>,
+    // Last focused control of the New case dialog, held during the chooser.
+    selection_focus: Option<egui::Id>,
     commands_focus: Option<egui::Id>,
     restore_commands_focus: u8,
     // Menu bar: whether a menu was open last frame and which trigger opened
@@ -100,8 +105,12 @@ struct Workspace {
     operation_hold_released: bool,
     // Keyboard-activated Cancel operation disappears with its job.
     cancel_return: Option<egui::Id>,
-    pending_geometry: Option<String>,
+    // A start proposal awaiting the New case dialog: a template or a new case,
+    // and the case directory typed or picked there.
     pending_box: bool,
+    pending_blank: bool,
+    pending_case: String,
+    stage_rows: Vec<(Rect, String)>,
     reading_preview: bool,
     preview_file: Option<std::path::PathBuf>,
     preview_read: Option<std::sync::mpsc::Receiver<Result<fluidcraft::geometry::StlMesh, String>>>,
@@ -112,7 +121,6 @@ struct Workspace {
     preview_reader: Option<home::PreviewReader>,
     preview_source: Option<home::PreviewSource>,
     preview_mesh: Option<fluidcraft::geometry::StlMesh>,
-    geometry_picker: bool,
     recent: Vec<String>,
     creating_case: Option<String>,
     stage: usize,
@@ -136,7 +144,6 @@ struct Workspace {
     recovery: Option<String>,
     folder_dialog: rfd::AsyncFileDialog,
     folder_pick: Option<std::sync::mpsc::Receiver<Result<Option<std::path::PathBuf>, String>>>,
-    folder_notice: Option<String>,
     prefs: preferences::Preferences,
     prefs_store: preferences::Store,
     prefs_dialog: Option<preferences::Dialog>,
@@ -152,6 +159,7 @@ impl Default for Workspace {
             home_page: true,
             home_section: HomeAction::Start,
             confirmation_focus: None,
+            selection_focus: None,
             commands_focus: None,
             restore_commands_focus: 0,
             commands_open: false,
@@ -163,15 +171,16 @@ impl Default for Workspace {
             operation_focus_captured: false,
             operation_hold_released: false,
             cancel_return: None,
-            pending_geometry: None,
             pending_box: false,
+            pending_blank: false,
+            pending_case: String::new(),
+            stage_rows: Vec::new(),
             reading_preview: true,
             preview_file: None,
             preview_read: None,
             preview_source: None,
             preview_mesh: None,
             preview_reader: None,
-            geometry_picker: false,
             recent: Vec::new(),
             creating_case: None,
             stage: 0,
@@ -196,7 +205,6 @@ impl Default for Workspace {
             recovery: None,
             folder_dialog: rfd::AsyncFileDialog::new(),
             folder_pick: None,
-            folder_notice: None,
             prefs: Default::default(),
             prefs_store: preferences::Store::Memory,
             prefs_dialog: None,
@@ -235,8 +243,11 @@ impl Workspace {
             _ => Route::Home,
         }
     }
+    fn selection_pending(&self) -> bool {
+        self.pending_box || self.pending_blank
+    }
     fn navigation_enabled(&self) -> bool {
-        self.case_editable() && self.pending_geometry.is_none() && !self.pending_box
+        self.case_editable() && !self.selection_pending()
     }
     fn apply_route(&mut self, route: Route) {
         self.home_page = !matches!(route, Route::Setup(_));
@@ -304,7 +315,7 @@ impl Workspace {
             return;
         };
         if handed_off
-            || self.pending_geometry.is_some()
+            || self.selection_pending()
             || ctx
                 .memory(|m| m.focused())
                 .is_some_and(|current| current != id)
@@ -340,39 +351,28 @@ impl Workspace {
         self.save_recent();
     }
     fn finish_folder_pick(&mut self, result: Result<Option<std::path::PathBuf>, String>) {
-        // Closing/recovery always takes precedence over a late native response.
-        if self.closing || self.recovery.is_some() || self.job.is_some() {
+        // Closing/recovery always takes precedence over a late native response,
+        // and a result that arrives after the New case dialog closed is ignored:
+        // the folder chooser only fills that dialog.
+        if self.closing
+            || self.recovery.is_some()
+            || self.job.is_some()
+            || !self.selection_pending()
+        {
             return;
         }
         match result {
+            // Nothing changes until the dialog's Start.
             Ok(Some(path)) => match path.into_os_string().into_string() {
-                Ok(path) => {
-                    if self.geometry_picker {
-                        self.pending_geometry = Some(path);
-                    } else {
-                        self.set_case(path.clone());
-                        self.remember_case(path);
-                        self.navigate(Route::Setup(self.stage));
-                    }
-                    self.folder_notice = None;
-                }
+                Ok(path) => self.pending_case = path,
                 Err(_) => {
-                    self.folder_notice =
-                        Some("This path is not valid UTF-8; the case was not changed.".into())
+                    self.status = "This path is not valid UTF-8; the case was not changed.".into()
                 }
             },
             // rfd returns None for cancellation (and some backend failures).
-            // Do not invent a failure or a manual-entry control on Home.
-            Ok(None) => self.folder_notice = None,
+            Ok(None) => {}
             Err(error) => {
-                let kind = if self.geometry_picker {
-                    "STEP file"
-                } else {
-                    "Folder"
-                };
-                self.folder_notice = Some(format!(
-                    "{kind} chooser unavailable: {error}. Retry selection."
-                ));
+                self.status = format!("Folder chooser unavailable: {error}. Retry selection.")
             }
         }
     }
@@ -383,21 +383,13 @@ impl Workspace {
             .find(|path| !path.is_empty())
     }
     fn browse_case(&mut self, ctx: &egui::Context) {
-        self.browse(ctx, false);
-    }
-    fn browse(&mut self, ctx: &egui::Context, geometry: bool) {
         if !self.case_editable() {
             return;
         }
-        self.geometry_picker = geometry;
-        let mut dialog = self.folder_dialog.clone().set_title(if geometry {
-            "Import STEP geometry"
-        } else {
-            "Select OpenFOAM case directory / new destination"
-        });
-        if geometry {
-            dialog = dialog.add_filter("STEP geometry", &["step", "stp"]);
-        }
+        let mut dialog = self
+            .folder_dialog
+            .clone()
+            .set_title("Choose a directory for the new OpenFOAM case");
         if let Some(start) = self.browse_start() {
             dialog = dialog.set_directory(start);
         }
@@ -412,12 +404,9 @@ impl Workspace {
                         .enable_all()
                         .build()
                         .map(|runtime| {
-                            let file = if geometry {
-                                runtime.block_on(dialog.pick_file())
-                            } else {
-                                runtime.block_on(dialog.pick_folder())
-                            };
-                            file.map(|file| file.path().to_owned())
+                            runtime
+                                .block_on(dialog.pick_folder())
+                                .map(|file| file.path().to_owned())
                         })
                         .map_err(|error| error.to_string())
                 }))
@@ -425,13 +414,7 @@ impl Workspace {
                 let _ = sender.send(result);
                 ctx.request_repaint();
             }) {
-            Ok(_) => {
-                self.folder_pick = Some(receiver);
-                let kind = if geometry { "STEP file" } else { "Folder" };
-                self.folder_notice = Some(format!(
-                    "{kind} chooser open; cancel to keep the current setup."
-                ));
-            }
+            Ok(_) => self.folder_pick = Some(receiver),
             Err(error) => self.finish_folder_pick(Err(error.to_string())),
         }
     }
@@ -579,105 +562,66 @@ impl Workspace {
             }
         })
     }
+    // What still blocks case creation, as one line of guidance; None when ready.
+    fn creation_blocker(&self) -> Option<&'static str> {
+        if self.case.trim().is_empty() {
+            Some("Choose a case directory with File → New.")
+        } else if !self.geometry.is_empty() && !self.preview_ready() {
+            Some("Preview the geometry before creating the case.")
+        } else if !self.domain.valid(self.preview_bounds()) {
+            Some("Fix the domain on the Domain stage.")
+        } else if !(self.scale.is_finite() && self.scale > 0.0) {
+            Some("This document's geometry scale is invalid.")
+        } else if fluidcraft::materials::builtin(&self.fluid)
+            .and_then(|d| d.evaluate(self.temperature, None))
+            .is_err()
+        {
+            Some("Choose a valid material on the Materials stage.")
+        } else {
+            None
+        }
+    }
+    // The current stage's controls under its heading. Stages are chosen in the
+    // stage list or Case → stage; the case directory is set by File → New.
     fn editor(&mut self, ui: &mut egui::Ui) {
         ui.heading(STAGES[self.stage]);
         ui.separator();
-        ui.horizontal(|ui| {
-            let previous = ui.add_enabled(self.stage > 0, egui::Button::new("Previous"));
-            let next = ui.add_enabled(self.stage + 1 < STAGES.len(), egui::Button::new("Next"));
-            // Reaching either end disables the activated button; keep keyboard
-            // focus on the opposite, still-enabled stage button.
-            if previous.clicked() {
-                self.navigate(Route::Setup(self.stage - 1));
-                if self.stage == 0 && previous.has_focus() {
-                    next.request_focus();
-                }
-            }
-            if next.clicked() {
-                self.navigate(Route::Setup(self.stage + 1));
-                if self.stage + 1 == STAGES.len() && next.has_focus() {
-                    previous.request_focus();
-                }
-            }
-        });
-        let case_label = ui.label("OpenFOAM case directory (not a .flc document)");
-        ui.horizontal(|ui| {
-            let mut case = self.case.clone();
-            let width = (ui.available_width() - 80.0).max(40.0);
-            if ui
-                .add_sized([width, 22.0], egui::TextEdit::singleline(&mut case))
-                .labelled_by(case_label.id)
-                .changed()
-            {
-                self.set_case(case);
-            }
-            if ui.button("Browse…").clicked() {
-                self.browse_case(ui.ctx());
-            }
-        });
-        if let Some(notice) = &self.folder_notice {
-            ui.small(notice);
-        }
         self.geometry_review_ui(ui);
         match self.stage {
             0 => {
-                ui.label("STEP geometry (optional for box template)");
-                if ui.button("Import STEP…").clicked() {
-                    self.browse(ui.ctx(), true);
+                // A document saved with geometry keeps it; there is no STEP start.
+                if !self.geometry.is_empty() {
+                    let name = std::path::Path::new(&self.geometry)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    ui.label(format!("Geometry: {name}"));
+                    if ui.button("Preview geometry and dimensions").clicked() {
+                        self.preview_geometry();
+                    }
+                    if let (true, Some(mesh)) = (self.preview_ready(), &self.preview_mesh) {
+                        let (lo, hi) = mesh.bounding_box();
+                        ui.label(format!(
+                            "Dimensions [m]: {:.6} × {:.6} × {:.6}",
+                            hi[0] - lo[0],
+                            hi[1] - lo[1],
+                            hi[2] - lo[2]
+                        ));
+                    }
                 }
-                let mut geometry = self.geometry.clone();
-                let mut scale = self.scale;
-                let advanced = ui.collapsing("Advanced geometry path", |ui| {
-                    let label = ui.label("STEP geometry path");
-                    ui.text_edit_singleline(&mut geometry).labelled_by(label.id);
-                });
-                accessibility::disclosure_state(ui, &advanced);
-                let label = ui.label("Scale to metres");
-                ui.add(egui::DragValue::new(&mut scale).speed(0.001))
-                    .labelled_by(label.id);
-                self.edit_geometry(geometry, scale);
                 let mesh_options = ui.collapsing("Advanced mesh options", |ui| {
                     ui.checkbox(&mut self.layers, "Generate boundary layers");
                 });
                 accessibility::disclosure_state(ui, &mesh_options);
-                ui.label("Converter coordinates × scale = metres. Source units are not inferred. Preview uses the shared STEP converter. Verify the resulting dimensions; conversion is not geometry qualification.");
-                if !self.geometry.is_empty() {
-                    if ui.button("Preview geometry and dimensions").clicked() {
-                        self.preview_geometry();
-                    }
-                    if self.preview_ready() {
-                        if let Some(mesh) = &self.preview_mesh {
-                            let (lo, hi) = mesh.bounding_box();
-                            ui.label(format!(
-                                "Dimensions [m]: {:.6} × {:.6} × {:.6}",
-                                hi[0] - lo[0],
-                                hi[1] - lo[1],
-                                hi[2] - lo[2]
-                            ));
-                            ui.label("Needs review — closedness, orientation and fluid domain not checked");
-                        }
-                    } else {
-                        ui.label(
-                            "Needs input — preview current geometry and scale before creation",
-                        );
-                    }
-                }
-                ui.label("Material is collected before case generation. Existing directories are never overwritten.");
-                let ready = self.domain.valid(self.preview_bounds())
-                    && (self.geometry.is_empty() || self.preview_ready())
-                    && !self.case.trim().is_empty()
-                    && self.scale.is_finite()
-                    && self.scale > 0.0
-                    && fluidcraft::materials::builtin(&self.fluid)
-                        .and_then(|d| d.evaluate(self.temperature, None))
-                        .is_ok();
-                ui.label(if ready {
-                    "Ready for case generation (not mesh qualification)"
-                } else {
-                    "Needs input — destination, positive scale and valid material required"
-                });
+                let blocker = self.creation_blocker();
+                ui.label(blocker.unwrap_or(
+                    "Ready to create the case. Existing directories are never overwritten.",
+                ));
                 if ui
-                    .add_enabled(ready, egui::Button::new("Create independent case"))
+                    .add_enabled(
+                        blocker.is_none(),
+                        egui::Button::new("Create independent case"),
+                    )
                     .clicked()
                 {
                     self.start(Command::New {
@@ -704,16 +648,13 @@ impl Workspace {
                 self.domain.show(ui, false, bounds);
             }
             2 => {
-                ui.label(
-                    "OpenFOAM blockMesh + snappyHexMesh pipeline. Uses the case dictionaries.",
-                );
                 let ready = std::path::Path::new(&self.case)
                     .join("system/blockMeshDict")
                     .is_file();
                 ui.label(if ready {
-                    "Needs review — inspect domain and boundary dictionaries before meshing"
+                    "Review the domain and boundaries before meshing. The surface preview is not the volume mesh."
                 } else {
-                    "Needs input — create or select a case with system/blockMeshDict"
+                    "Create the case on the Geometry stage first."
                 });
                 if ui
                     .add_enabled(ready, egui::Button::new("Generate mesh"))
@@ -723,7 +664,6 @@ impl Workspace {
                         path: self.case.clone().into(),
                     });
                 }
-                ui.label("Surface preview is not the resulting volume mesh. Mesh quality is reported by the tool.");
             }
             3 => {
                 let fluids =
@@ -749,7 +689,6 @@ impl Workspace {
                 self.domain.show(ui, true, bounds);
             }
             5 => {
-                ui.label("CPU / OpenFOAM Foundation 14");
                 let ranks = ui.add(
                     egui::DragValue::new(&mut self.ranks)
                         .range(1..=256)
@@ -764,14 +703,14 @@ impl Workspace {
                         .join("system/controlDict")
                         .is_file();
                 ui.label(format!(
-                    "Scenario: {} · foamRun / CPU · {} ranks · Storage estimate: unknown",
-                    self.case, self.ranks
+                    "foamRun on CPU (OpenFOAM Foundation 14) · {} ranks",
+                    self.ranks
                 ));
                 let summary_available = self.start_summary_ui(ui);
                 ui.label(if ready {
-                    "Needs review — mesh present; quality not certified"
+                    "A completed run is not verified or validated; mesh quality is not certified."
                 } else {
-                    "Needs input — case controls and generated volume mesh required"
+                    "Generate the mesh on the Mesh stage first."
                 });
                 if ui
                     .add_enabled(
@@ -787,7 +726,6 @@ impl Workspace {
                         parallel: self.ranks,
                     });
                 }
-                ui.label("Execution success is separate from residual diagnostics, numerical verification and experimental validation.");
             }
             _ => {
                 if ui
@@ -824,6 +762,44 @@ impl Workspace {
             && !self.closing;
         case.is_empty() || (!self.case_editable() && !document_write_only)
     }
+    // The case directory, shown once on setup pages; File → New chooses it.
+    fn case_directory_label(&self) -> String {
+        if self.case.is_empty() {
+            "Case directory: none — choose one with File → New".into()
+        } else {
+            format!("Case directory: {}", self.case)
+        }
+    }
+    // Viewport-only actions as kit icon buttons: Fit view ("fit") and the
+    // Show surface toggle ("eye" when shown, "suppress" when hidden).
+    fn viewport_toolbar(&mut self, ui: &mut egui::Ui) {
+        const SIZE: f32 = 28.0;
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIZE), Sense::hover());
+        let fit = Rect::from_min_size(bar.min, vec2(SIZE, SIZE));
+        if kit::icon_button_at(ui, fit, "fit", "Fit view").clicked() {
+            self.fit();
+        }
+        let eye = fit.translate(vec2(SIZE + 4.0, 0.0));
+        let icon = |visible: bool| if visible { "eye" } else { "suppress" };
+        let toggle = kit::icon_button_at(ui, eye, icon(self.visible), "Show surface");
+        if toggle.clicked() {
+            self.visible = !self.visible;
+            // The kit keys the button by its icon; keep focus on the toggle.
+            if toggle.has_focus() {
+                let next =
+                    ui.make_persistent_id(("icon_button", icon(self.visible), "Show surface"));
+                ui.memory_mut(|m| m.request_focus(next));
+            }
+        }
+        let visible = self.visible;
+        ui.ctx().accesskit_node_builder(toggle.id, |node| {
+            node.set_toggled(if visible {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            });
+        });
+    }
     fn viewport(&mut self, ui: &mut egui::Ui) {
         if self.stage == 6 {
             let case = self.result_case().to_owned();
@@ -835,6 +811,7 @@ impl Workspace {
             self.fields.show(ui, &case);
             return;
         }
+        self.viewport_toolbar(ui);
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let t = Tokens::get();
         ui.painter().rect_filled(rect, 0, t.viewport_bottom);
@@ -934,7 +911,9 @@ impl Workspace {
         ui.ctx()
             .accesskit_node_builder(ui.scope_id().with("axis_view_home"), |node| {
                 node.set_role(egui::accesskit::Role::Button);
-                node.set_label("Fit view");
+                // The kit's compass draws its own fit chip; name it apart
+                // from the toolbar's Fit view.
+                node.set_label("Fit view (compass)");
             });
         self.viewport_accessibility(ui, &response);
         ui.painter().text(
@@ -1099,141 +1078,18 @@ impl Workspace {
             }
             return;
         }
-        egui::Panel::top("app").show(root,|ui| { let (bar,_) = ui.allocate_exact_size(vec2(ui.available_width(),kit::app_bar::HEIGHT),Sense::hover());
-            let button=|id,icon,tip,enabled| kit::app_bar::BarButton{id,icon,tip,enabled,narrow:false,wide_only:false};
-            let data=kit::app_bar::AppBar{
-                mark:&|p,at|{p.circle_filled(at,8.0,Tokens::get().accent);},name:"Fluidcraft",
-                home:button("home","home","Start page",self.navigation_enabled()),file:"Case",file_open:false,plugins:None,
-                actions:vec![button("check","settings","Check OpenFOAM tools",self.job.is_none() && self.recovery.is_none()),button("surface","open","Load generated surface",self.job.is_none() && self.recovery.is_none())],
-                quick:0,help:button("help","help","Workflow help",true),settings:button("settings","settings","Material setup",true),
-                report:kit::app_bar::Report{label:"Diagnostics",tip:"Read-only saved results",icon_only:true},search:false,search_shortcut:None,assistant:false,
-                version:None,handles:kit::app_bar::Handles{home:&["home"],home_rect:&["home-rect"],file:&["case"],file_rect:&["case-rect"],plugins:"plugins",button:&["app:"],separator:"separator",search:"search",report:"report",settings:"settings",version:"version"}
-            };
-            let output = kit::app_bar::show(ui,&data,bar,bar);
-            ui.ctx().accesskit_node_builder(ui.scope_id().with("sc_prefs_button"), |node| { node.set_role(egui::accesskit::Role::Button); node.set_label("Material setup"); });
-            for action in output.actions {
-                match action {
-                    kit::app_bar::BarAction::Home=>self.navigate(Route::Home),
-                    kit::app_bar::BarAction::Button{id}=>match id.as_str(){"check"=>self.start(Command::Check),"surface"=>self.load_surface(),"settings"=>self.navigate(Route::Setup(3)),_=>{}},
-                    kit::app_bar::BarAction::File{..}=>self.navigate(Route::Setup(0)),
-                    kit::app_bar::BarAction::Report=>self.navigate(Route::Setup(6)),
-                    kit::app_bar::BarAction::Help{..}=>self.detail="Geometry and material inputs are collected before case creation. Run mesh and solve explicitly; Results never launches a solver. Domain/BC editing and volume-field viewing remain unsupported.".into(),
-                    _=>{}
-                }
-            }
-            let (rect,_) = ui.allocate_exact_size(vec2(ui.available_width(),32.0),Sense::hover());
-            let tabs=kit::ribbon::Tabs { tabs:STAGES.iter().map(|s| kit::ribbon::Tab{id:s,label:s,accent:TabAccent::current(ctx),contextual:false,aliases:&[]}).collect(), active:STAGES[self.stage],add:None,menu_open_from:&|_|false,search_width:0.0,buttons:vec![],floating:false,underline:None,handles:kit::ribbon::TabHandles{tab:"stage:",tab_rect:"stage-rect:",add:"stage-add",action:"stage-action:"}};
-            for action in kit::ribbon::tabs(ui,&tabs,rect).actions { if let kit::ribbon::TabAction::Select{index,..}=action {self.navigate(Route::Setup(index));} }
-        });
-        egui::Panel::top("actions").show(root, |ui| {
-            use kit::ribbon as r;
-            let entries = [
-                ("setup", "Setup", "settings"),
-                ("preview", "Surface", "open"),
-                ("mesh", "Mesh", "mesh"),
-                ("solve", "Run", "play"),
-                ("results", "Results", "report"),
-                ("fit", "Fit view", "home"),
-            ];
-            let group = r::Group {
-                key: "simulation",
-                name: "Simulation",
-                label: "Simulation tools",
-                tip: "Shared engine operations",
-                buttons: entries
-                    .iter()
-                    .map(|(id, label, icon)| r::Button {
-                        id,
-                        run: id,
-                        label,
-                        name: label,
-                        icon,
-                        size: r::ButtonSize {
-                            width: 76.0,
-                            min_width: 54.0,
-                        },
-                        enabled: self.job.is_none() && self.recovery.is_none() || *id == "fit",
-                        pressed: false,
-                        exit: false,
-                        split: None,
-                        app_paints: false,
-                        covers: &[],
-                    })
-                    .collect(),
-                cells: vec![],
-                commands: entries.iter().map(|e| e.0).collect(),
-                icon: Some("settings"),
-                enabled: true,
-                open: false,
-                running: None,
-                more: vec![],
-            };
-            let row = r::Row {
-                groups: vec![group],
-                labels: true,
-                accent: TabAccent::current(ctx),
-                exit: false,
-                reveal: None,
-                more_tip: "More tools",
-                handles: r::Handles {
-                    button: &["tool:"],
-                    button_rect: "tool-rect:",
-                    split: "split:",
-                    cell: &["cell:"],
-                    collapsed: "collapsed:",
-                    section: "section:",
-                    section_target: "section-target:",
-                    group: "group:",
-                    running: "running:",
-                    reveal: "reveal:",
-                    more: "more:",
-                    more_row: "more-row:",
-                    collapsed_count: "collapsed-count",
-                    more_count: "more-count",
-                    trimmed_count: "trimmed-count",
-                    drag: "drag:",
-                    drag_remove: "drag-remove:",
-                },
-            };
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), r::GROUP_HEIGHT), Sense::hover());
-            let actions = r::show(ui, &row, rect, &mut |_, _| false).actions;
-            accessibility::name_unlabeled_focus(ui.ctx(), |focus| {
-                rect.contains(focus.center())
-                    .then(|| "Simulation tools".to_owned())
-            });
-            for action in actions {
-                if let r::Action::Run { id, .. } = action {
-                    match id.as_str() {
-                        "setup" => self.navigate(Route::Setup(0)),
-                        "preview" => self.load_surface(),
-                        "mesh" => self.navigate(Route::Setup(2)),
-                        "solve" => self.navigate(Route::Setup(5)),
-                        "results" => self.navigate(Route::Setup(6)),
-                        "fit" => self.fit(),
-                        _ => {}
-                    }
-                }
-            }
-        });
+        // Setup pages: the stage list on the left, the current stage's task pane
+        // on the right, the viewport between and a status area below. Stages
+        // are chosen from the stage list or Case → stage; the menus hold every
+        // command, so there is no app bar, ribbon or stage tab row.
         egui::Panel::bottom("run")
             .resizable(true)
             .default_size(150.0)
             .show(root, |ui| {
-                egui::ScrollArea::horizontal()
-                    .id_salt("workflow-stages")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if let Some(stage) =
-                                kit::StageBar::header(ui, self.stage, &STAGES, &[]).stage
-                            {
-                                self.navigate(Route::Setup(stage));
-                            }
-                        });
-                    });
                 if let Some(recovery) = &self.recovery {
                     ui.colored_label(Color32::LIGHT_RED, recovery);
                 }
+                ui.label(self.case_directory_label());
                 ui.horizontal_wrapped(|ui| {
                     accessibility::status(ui, &self.status);
                     if let Some(job) = &self.job {
@@ -1266,7 +1122,7 @@ impl Workspace {
                     )
                     .keyboard(true)
                     .header(kit::browser::Header {
-                        title: "Browser",
+                        title: "Stages",
                         ..Default::default()
                     })
                     .show(ui, |rows| {
@@ -1274,9 +1130,10 @@ impl Workspace {
                             rows.row(kit::browser::Node {
                                 id: i as u64,
                                 key: label,
+                                // No icon: the stage names are the rows.
                                 row: kit::Row {
                                     label,
-                                    icon: "folder",
+                                    icon: "",
                                     selected: self.stage == i,
                                     ..Default::default()
                                 },
@@ -1284,11 +1141,12 @@ impl Workspace {
                             });
                         }
                     });
-                    let rows: Vec<_> = output
+                    self.stage_rows = output
                         .drawn
                         .iter()
                         .map(|d| (d.rect, d.label.clone()))
                         .collect();
+                    let rows = &self.stage_rows;
                     accessibility::name_unlabeled_focus(ui.ctx(), |rect| {
                         rows.iter()
                             .find(|(row, _)| row.contains(rect.center()))
@@ -1299,7 +1157,6 @@ impl Workspace {
                             self.navigate(Route::Setup(id as usize));
                         }
                     }
-                    ui.checkbox(&mut self.visible, "Show surface");
                 });
         }
         if self.menu_bar.task_pane {
@@ -1340,11 +1197,15 @@ mod tests {
         }
     }
     #[test]
-    fn selected_folder_and_typing_share_invalidation() {
+    fn picked_and_typed_directories_share_invalidation() {
         let mut picked = case_with_evidence();
+        picked.pending_blank = true;
         picked.finish_folder_pick(Ok(Some("new-case".into())));
+        picked.accept_selection();
         let mut typed = case_with_evidence();
-        typed.set_case("new-case".into());
+        typed.pending_blank = true;
+        typed.pending_case = "new-case".into();
+        typed.accept_selection();
         assert_eq!(picked.case, typed.case);
         assert_eq!(picked.status, typed.status);
         assert!(picked.detail.is_empty() && typed.detail.is_empty());
@@ -1368,6 +1229,7 @@ mod tests {
     #[test]
     fn pending_picker_prevents_overlap_and_operations_and_releases_on_disconnect() {
         let mut app = case_with_evidence();
+        app.pending_blank = true;
         let (sender, receiver) = std::sync::mpsc::channel();
         app.folder_pick = Some(receiver);
         assert!(!app.case_editable());
@@ -1376,14 +1238,15 @@ mod tests {
         assert!(app.job.is_none());
         sender.send(Ok(Some("picked-case".into()))).unwrap();
         app.poll_folder_pick();
-        assert_eq!(app.case, "picked-case");
+        assert_eq!(app.pending_case, "picked-case");
+        assert_eq!(app.case, "old-case", "nothing changes until Start");
         assert!(app.case_editable());
         let (sender, receiver) = std::sync::mpsc::channel();
         app.folder_pick = Some(receiver);
         drop(sender);
         app.poll_folder_pick();
         assert!(app.case_editable());
-        assert!(app.folder_notice.as_ref().unwrap().contains("disconnected"));
+        assert!(app.status.contains("disconnected"), "{}", app.status);
     }
     #[test]
     fn picker_does_not_hold_close_or_overwrite_recovery() {
@@ -1407,10 +1270,12 @@ mod tests {
     fn non_utf8_folder_is_rejected_without_lossy_path_change() {
         use std::os::unix::ffi::OsStringExt;
         let mut app = case_with_evidence();
+        app.pending_blank = true;
         app.finish_folder_pick(Ok(Some(std::ffi::OsString::from_vec(vec![0xff]).into())));
         assert_eq!(app.case, "old-case");
+        assert!(app.pending_case.is_empty());
         assert_eq!(app.detail, "saved diagnostics");
-        assert!(app.folder_notice.unwrap().contains("UTF-8"));
+        assert!(app.status.contains("UTF-8"));
     }
     #[test]
     fn actual_workspace_frames_and_navigation() {
@@ -1588,24 +1453,6 @@ mod tests {
         assert_eq!(app.route(), Route::Setup(2));
     }
     #[test]
-    fn material_setup_gear_is_named_material_setup() {
-        let ctx = kit::test_support::context();
-        ctx.enable_accesskit();
-        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0));
-        let mut app = Workspace::default();
-        app.navigate(Route::Setup(0));
-        let tree = settle(&mut app, &ctx, bounds)
-            .platform_output
-            .accesskit_update
-            .unwrap();
-        let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
-        assert!(labels.contains(&"Material setup"), "{labels:?}");
-        assert!(
-            !labels.iter().any(|l| l.eq_ignore_ascii_case("settings")),
-            "{labels:?}"
-        );
-    }
-    #[test]
     fn fit_resets_camera_not_case() {
         let mut app = Workspace {
             case: "example".into(),
@@ -1626,6 +1473,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.choose_home(HomeAction::New, &ctx);
         app.choose_home(HomeAction::Box, &ctx);
+        app.pending_case = "next-case".into();
         assert_eq!(app.case, "old-case");
         assert_eq!(app.geometry, "part.step");
         assert_eq!(app.zoom, 4.0);
@@ -1662,30 +1510,31 @@ mod tests {
 
     #[test]
     fn both_picker_cancellations_are_neutral() {
-        for geometry in [false, true] {
+        for proposing in [false, true] {
             let mut app = case_with_evidence();
-            app.geometry_picker = geometry;
-            app.folder_notice = Some("chooser open".into());
+            app.pending_box = proposing;
             let route = app.route();
             app.finish_folder_pick(Ok(None));
-            assert!(app.folder_notice.is_none());
+            assert_eq!(app.status, "saved status");
             assert_eq!(app.route(), route);
             assert_eq!(app.case, "old-case");
+            assert!(app.pending_case.is_empty());
         }
     }
 
     #[test]
-    fn step_picker_cancel_and_selection_are_non_destructive() {
+    fn dialog_picker_cancel_and_selection_are_non_destructive() {
         let mut app = case_with_evidence();
-        app.geometry_picker = true;
-        app.geometry = "old.step".into();
+        app.pending_blank = true;
         app.finish_folder_pick(Ok(None));
-        assert!(app.pending_geometry.is_none());
-        app.finish_folder_pick(Ok(Some("new.step".into())));
-        assert_eq!(app.pending_geometry.as_deref(), Some("new.step"));
-        assert_eq!(app.geometry, "old.step");
+        assert!(app.pending_case.is_empty());
+        app.finish_folder_pick(Ok(Some("new-case".into())));
+        assert_eq!(app.pending_case, "new-case");
         assert_eq!(app.case, "old-case");
         assert!(app.mesh.is_some());
+        app.cancel_selection();
+        assert_eq!(app.case, "old-case");
+        assert!(app.pending_case.is_empty());
     }
     #[test]
     fn missing_recent_is_non_destructive() {

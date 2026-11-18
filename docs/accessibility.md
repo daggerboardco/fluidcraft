@@ -1,39 +1,39 @@
 # Native keyboard and accessibility coverage
 
-The native build enables the eframe AccessKit bridge. Pinned SolidCraft components remain in place. A standard menu bar (File, Edit, View, Case, Help) supplies named egui alternatives, not a reduced-capability mode. Tab/Shift+Tab traverses controls; Enter/Space activates buttons. The house-icon Home button (accessible name and tooltip "Home") and Alt+Home return Home while preserving setup and readiness locks. There is no global Back button, route history or Alt+Left; the New and Templates pages have a page-local "Back to Home" link, and setup stages keep Previous and Next.
+The native build enables the eframe AccessKit bridge. Pinned SolidCraft components remain in place. A standard menu bar (File, Edit, View, Case, Help) supplies named egui alternatives, not a reduced-capability mode. Tab/Shift+Tab traverses controls; Enter/Space activates buttons. The house-icon Home button (accessible name and tooltip "Home") and Alt+Home return Home while preserving setup and readiness locks. There is no global Back button, route history or Alt+Left; the New and Templates pages have a page-local "Back to Home" link. Setup pages change stage from the stage list or Case → stage only (see [Stage layout](#stage-layout)).
 
 ## Menu bar
 
 | Menu | Items (shortcut) | Backend |
 |---|---|---|
-| File | New (Ctrl+N), Open… (Ctrl+O), Open Recent, Import geometry…, Templates, Box baseline example, Save (Ctrl+S), Save As… (Ctrl+Shift+S), Save setup as template…, Recover…, Close (Ctrl+W), Quit (Ctrl+Q) | Existing document actions; Close resets to an empty document on the start page through the unsaved-changes prompt; Quit sends the window close request, so the unsaved-changes and cleanup checks run as for the title-bar close. Open Recent lists recent case directories, kept across sessions in the Preferences file (length set in Preferences → Files). Save setup as template… opens the native template destination picker; it is disabled while the case is locked or a picker is already open |
+| File | New (Ctrl+N), New from template…, Open… (Ctrl+O), Open Recent, Box baseline example, Save (Ctrl+S), Save As… (Ctrl+Shift+S), Save setup as template…, Recover…, Close (Ctrl+W), Quit (Ctrl+Q) | Existing document actions; New opens the New page (template first); New from template… opens Templates; both lead to the New case dialog, which asks for the case directory. Close resets to an empty document on the start page through the unsaved-changes prompt; Quit sends the window close request, so the unsaved-changes and cleanup checks run as for the title-bar close. Open Recent lists recent case directories, kept across sessions in the Preferences file (length set in Preferences → Files). Save setup as template… opens the native template destination picker; it is disabled while the case is locked or a picker is already open |
 | Edit | Cut, Copy, Paste; Preferences… | Clipboard commands act on the last focused text field and return focus to it. Preferences opens the [Preferences](#preferences) dialog |
 | View | Stage list, Task pane (checkboxes), Zoom in/out (Ctrl+Plus/Minus), Reset zoom (Ctrl+0), Full screen (F11), Dark theme (checkbox), Camera and surface | egui zoom, window full-screen command, SolidCraft theme switch; Dark theme also sets Preferences → Theme to Light or Dark and saves it |
 | Case | Stages 0–6 (selected state), Resume current setup, Check OpenFOAM tools, Load generated surface, Cancel operation, Simulation history (checkbox), Use current case results | Former Workspace commands items. Simulation history shows or hides the history window. Use current case results switches Results back from retained results; it is disabled while the case is locked |
 | Help | Keyboard shortcuts (F1), Status and workflow help, openfoam.org website, Report an issue, About Fluidcraft | Shortcut, workflow-help and About dialogs (Dialog role, initial focus on Close, Escape closes, focus returns to Help); links open through the desktop opener and announce the outcome in the status region; About shows the Fluidcraft version and the OpenFOAM version detected on demand, with the distribution inferred from the version number |
 
-Omitted because no backend exists yet: a user guide entry in Help and Undo/Redo (#67). Shortcuts are ignored while a dialog, confirmation or recovery list is open. New, Open and Close refused during an operation or lock announce "… unavailable while an operation runs" in the polite status region. Only the menu-bar house icon is named "Home"; the SolidCraft app-bar button and the start-page rail entry are named "Start page".
+Omitted because no backend exists yet: a user guide entry in Help and Undo/Redo (#67). Shortcuts are ignored while a dialog, confirmation or recovery list is open. New, Open and Close refused during an operation or lock announce "… unavailable while an operation runs" in the polite status region. Only the menu-bar house icon is named "Home"; the start-page rail entry is named "Start page".
 
 ## Current action inventory
 
 | Actions | Keyboard and semantic path |
 |---|---|
 | Home | House-icon Home button or Alt+Home |
-| New, Open document, Import, Templates, example, Resume | File and Case menu items; platform-owned native picker |
+| New, New from template, Open document, example, Resume | File and Case menu items; start-page tiles; platform-owned native picker |
 | Recent cases | File → Open Recent, including case path |
 | Back to Home (New and Templates pages only) | Page-local link; focus lands on Home |
-| Ribbon, Browser, bottom workflow stages | Case → selected named stage; task-pane Previous/Next |
-| Destination, advanced geometry path | Label-associated text fields and Browse/Import buttons |
-| Scale, material, temperature, ranks, layers | Named numeric fields, combo and checkbox; keyboard-expandable advanced sections |
+| Stage list | Named rows (Tab to a row, then Enter); Case → selected named stage |
+| New case dialog: case directory | Dialog role, initial focus on Cancel, Tab cycles Case directory → Browse… → Cancel → Start new case; named text field; Browse… holds focus while the folder chooser runs |
+| Material, temperature, ranks, layers | Named numeric fields, combo and checkbox; keyboard-expandable advanced sections |
 | Preview, create, mesh, solve, inspect | Named task-pane buttons; existing readiness/worker guards, no shortcut auto-runs a solver |
 | Tool check, load surface, help, diagnostics | Case and Help menus; Results task pane for read-only inspection |
-| Visibility, Fit, six axis snaps | View → Camera and surface |
+| Visibility, Fit, six axis snaps | Viewport toolbar icon buttons Fit view and Show surface (toggle state published); View → Camera and surface |
 | Orbit, pan, zoom | Named camera buttons; focused Surface camera: arrows orbit, Shift+arrows pan, plus/minus zoom, Home fits |
 | Cancel operation | Named button in workspace and commands |
-| Replace-setup confirmation | Modal, initial Cancel focus, contained Tab, Escape cancels, focus returns to the persistent File menu trigger |
+| New case dialog (replaces the setup) | Modal, initial Cancel focus, contained Tab, Escape cancels, focus returns to the persistent File menu trigger |
 | Preferences | Edit → Preferences…; modal dialog, initial focus on Theme, contained Tab and Shift+Tab, named controls with published values, OK/Apply/Cancel, Escape cancels, focus returns to Edit |
 | Menus | Each trigger is a named button; choosing an item or Escape returns focus to that menu's trigger; items publish their shortcut separately from their name |
-| Status, errors, dimensions, diagnostics | Text nodes, polite live status and camera description; no accuracy inference |
+| Status, case directory, errors, dimensions, diagnostics | Text nodes ("Case directory: …" once, in the status area), polite live status and camera description; no accuracy inference |
 | Close and picker | Platform keyboard controls; existing cleanup lifecycle |
 
 Additional integrated actions require the same native verification gate:
@@ -65,7 +65,7 @@ The document row and the history row that sat under the menu bar duplicated it; 
 | Use current case results | Case → Use current case results, same enabled rule. On the Results page the pane's source status announces the change; elsewhere the status region says "Viewing current case results" |
 | "Results source: current unsnapshotted case" | Polite status text at the top of the Results task pane ("Results source: …"), next to the controls it describes; the saved-field view keeps its source label |
 
-Progress ("Processing document…" with its Cancel buttons), the Saved/Unsaved line and document or history errors stay in a status row. It is shown whenever a document is open (the Saved/Unsaved line), and otherwise only during document progress or after an error. The pinned SolidCraft app bar and Simulation tools ribbon on setup pages also repeat menu commands (Start page, Check OpenFOAM tools, Load generated surface, stage tabs, Workflow help, Diagnostics, Setup/Surface/Mesh/Run/Results, Fit view). They are pinned components and stay; removing them is a separate decision.
+Progress ("Processing document…" with its Cancel buttons), the Saved/Unsaved line and document or history errors stay in a status row. It is shown whenever a document is open (the Saved/Unsaved line), and otherwise only during document progress or after an error. The pinned SolidCraft app bar and Simulation tools ribbon that repeated menu commands are gone too; see [Stage layout](#stage-layout).
 
 ### Native record (folded rows)
 
@@ -83,6 +83,47 @@ Executable: debug `fluidcraft-gui` built from commit `f2758a9` (SHA256 `5292fed5
 | Setup stages 0–6 forward and reverse | Pass: every stop named and on-screen | Pass: same |
 
 Only offscreen tests cover the folded File and Case items while the case is locked (`locked_case_disables_folded_menu_items`); the native runs did not lock the case. The setup journey's case-path step did not take the typed path in this environment, so its saved-field steps found no saved times and the rotation buttons were not reached. The previous executable (`f7fd81b`) fails the same step in the same harness, so this is not caused by this change; the saved-field rows were not re-verified natively here.
+
+## Stage layout
+
+A setup page is the stage list (left), the viewport (centre), the task pane (right) and the status area (below). The stage list and Case → stage are the only stage navigation; the task pane shows the current stage's controls under its heading.
+
+| Removed | Was | Now |
+|---|---|---|
+| Stage tabs (Geometry … Results) in the SolidCraft ribbon tab row | Duplicate stage navigation | Stage list; Case → stage |
+| Previous / Next in the task pane | Duplicate stage navigation | Stage list; Case → stage |
+| Workflow stage strip at the bottom | Duplicate stage navigation | Stage list |
+| App bar: Start page, Case (jumped to Geometry, a second "Case"), Check OpenFOAM tools, Load generated surface, Workflow help, Diagnostics, Material setup | Repeated menu items | Home button; Case menu; Help → Status and workflow help; Case → Results / Materials |
+| Simulation tools ribbon: Setup, Surface, Mesh, Run, Results, Fit view | Repeated stages and menu items | Stage list; Case → Load generated surface; Fit view in the viewport toolbar |
+| Folder icons on stage-list rows | — | Rows show the stage name only |
+| Import STEP… (start page tile and rail, New page tile, File → Import geometry…, Geometry stage), STEP geometry path, Advanced geometry path, Scale to metres, converter text | Start from STEP | A case starts from a template or as a new case |
+| "OpenFOAM case directory (not a .flc document)" field and Browse… on every stage | Per-stage case directory | New case dialog asks once; status area shows it |
+
+The kit's ribbon tab row has no option to hide its tabs, so the app no longer draws the tab row or the tools ribbon. The app bar is dropped for a separate reason: the kit's app bar requires Home, File, Help, Settings and Report buttons, and every one of them duplicates the Home button or a menu item. The pinned components are unchanged. Viewport-only actions are a toolbar of kit icon buttons above the viewport: Fit view (kit icon `fit`) and Show surface (`eye`, or `suppress` when hidden; publishes its toggled state). The compass keeps its own fit chip, which the kit draws with its house icon; it is named "Fit view (compass)" so that only the menu-bar house is named Home and only the toolbar button is named Fit view.
+
+A case starts from a template (the first choice on the start page, the New page and File → New from template…) or as a new case (default setup). Both open the New case dialog (Dialog role, named "New case from template" or "New case"): Case directory (text field), Browse… (native folder chooser), Cancel — keep current setup (initial focus) and Start new case (disabled until a usable directory is given). The directory must be a new path or an existing empty folder; for a folder with files, or a file, the dialog shows "This folder is not empty. Choose an empty or new folder." (or "This path is a file. …") as polite status text and keeps Start disabled, so an existing case is never adopted. Nothing changes until Start; a dirty document then gets the Save/Discard/Cancel prompt first. Start loads the chosen start's setup: the Box baseline template's setup is the default setup, as is a new case's, so material, temperature, ranks, layers and domain edits are reset. The folder chooser only fills the dialog: a result that arrives after the dialog closed is ignored. Folder notices (chooser unavailable, a path that is not UTF-8, Open Recent on a missing folder) go to the polite status area once; the start page banner does not repeat them. A document saved with geometry keeps it, with its preview on the Geometry stage; the STEP converter stays in the library and CLI.
+
+Regression tests: `stage_tabs_previous_next_and_app_bar_buttons_are_gone` (both sizes, every stage), `stage_list_rows_have_no_icons`, `stage_list_navigates_by_keyboard_and_pointer`, `case_menu_goes_to_stage_and_returns_focus_to_case`, `viewport_actions_are_named_icon_buttons`, `step_entry_points_are_gone`, `templates_are_the_primary_start`, `new_from_template_asks_for_the_case_directory_once`, `new_case_asks_for_the_case_directory_once`, `picked_folder_fills_the_dialog_and_focus_returns_to_browse`, `cancelled_case_picker_returns_focus_to_browse`, `leftover_setup_text_is_gone`, `folder_chosen_after_the_dialog_is_cancelled_is_ignored`, `template_start_loads_the_template_setup`, `non_empty_folder_is_refused_with_an_announced_message`, `folder_notices_are_announced_once_in_the_status_area`, `invalid_document_scale_names_the_document`. `stage_buttons_keep_focus_at_first_and_last_stage` and `cancelled_step_picker_returns_focus_to_import` were removed with their controls.
+
+STEP import never showed geometry in the viewport before this change; that was not investigated, since the entry point is gone.
+
+### Native record (stage layout)
+
+Executable: debug `fluidcraft-gui` built from commit `cc97aed` (SHA256 `cdfd2e496fbf1c631ff2c2ecc741be4b0831c88012de8786b1854cc72ffc94da`). Same environment and method as the menu bar record (isolated Xvfb X11 display with Openbox, private D-Bus session, AT-SPI2 2.62.1, Orca 51.1 with fresh default settings, keys synthesized through AT-SPI, speech read from Orca's debug output, no pointer input), with the home and config directories pointed at fresh temporary folders; runs were sequential. Scripted keyboard and reader-output evidence only, not audible listening or acceptance by a screen-reader user.
+
+| Row | 900×600 | 1280×800 |
+|---|---|---|
+| Start page forward and reverse traversal; no STEP or Import name in the tree; "New from template" is reached before "New case" | Pass: 15 named stops each way, none silent or off-screen | Pass: same |
+| Setup stages 0–6, each reached by Tab to its stage-list row and Enter (Results speaks its source status); forward and reverse traversal | Pass: 16–26 named stops per stage, none silent or off-screen | Pass: same |
+| On every stage: none of the removed names (Previous, Next, Start page, Check OpenFOAM tools, Workflow help, Diagnostics, Material setup, Simulation tools, Setup, Surface, Run, Browse…, the case directory field, Import STEP…, Import geometry…, Advanced geometry path, Scale to metres) in the tree; exactly one node named Case; one "Case directory: …" text | Pass | Pass |
+| Viewport toolbar: "Fit view" button, "Show surface" toggle button spoken "pressed"; compass chip "Fit view (compass)" | Pass | Pass |
+| Case → Boundaries: the Boundaries pane shows, focus returns to Case | Pass | Pass |
+| New from template → Box baseline: dialog "New case from template", focus on Cancel, Start new case disabled; Tab cycles Case directory → Browse… → Cancel, Shift+Tab reverses; typed directory → Start new case → status area shows "Case directory: <typed path>"; Create independent case creates the case in that directory ("Operation completed") | Pass | Pass |
+| Ctrl+N → Discard → New case: dialog "New case", focus on Cancel; Escape → focus on File | Pass | Pass |
+
+Review follow-up rerun of the new-case journey on debug `0660e41` (SHA256 `a80cda6bacacbba3fccfd48f9a2b00245ecbc4a3f50d2d5d1f93c8c938878a90`), same environment, at both sizes: Pass. Typing a folder that has files shows and speaks "This folder is not empty. Choose an empty or new folder." with Start new case disabled; the rest of the journey passed as above.
+
+The harness cannot read an egui text field's contents through AT-SPI, so the typed directory was confirmed from the status-area text and the created case directory, not from the field. After Start new case focus lands on File, as after the former confirmation. The native runs did not exercise Browse… (the native folder chooser) or the dialog during a lock; offscreen tests cover both.
 
 ## Preferences
 
@@ -149,10 +190,10 @@ This table lists only defects observed in the native run. Earlier fixes, each co
 
 Earlier fixes in this change (offscreen regressions only):
 
-- Previous/Next keep focus on the opposite button at the first and last stage (`stage_buttons_keep_focus_at_first_and_last_stage`).
+- Previous/Next kept focus on the opposite button at the first and last stage (`stage_buttons_keep_focus_at_first_and_last_stage`; removed with Previous/Next in the stage layout change — stages now change from the stage list, see `stage_list_navigates_by_keyboard_and_pointer`).
 - Collapsing sections publish their open state (`collapsing_sections_publish_open_state`).
 - Keyboard-activated Cancel operation hands focus to Workspace commands when the job ends (`keyboard_cancel_hands_focus_to_commands_when_operation_ends`).
-- A cancelled STEP picker returns focus to Import (`cancelled_step_picker_returns_focus_to_import`).
+- A cancelled STEP picker returned focus to Import (`cancelled_step_picker_returns_focus_to_import`; removed with the STEP start — replaced by `cancelled_case_picker_returns_focus_to_browse`).
 - File → Save from the keyboard returns focus to File after its writer finishes (`keyboard_file_save_returns_focus_to_file_after_writer_finishes`).
 - Retained/current result switching and generated-surface failures update the live status (`failed_generated_surface_read_replaces_reading_status` and the retained-selection tests).
 - Escape or a pointer press during a worker lock ends the focus hold (`escape_or_pointer_press_releases_the_focus_hold`). Opening a document still drops a loaded saved field (`document_write_keeps_loaded_field_and_its_rotation_focus`).

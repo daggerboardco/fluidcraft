@@ -255,6 +255,9 @@ impl Workspace {
     }
 
     /// Native editor mutation, not scenario restoration. Retained evidence is untouched.
+    /// No GUI control replaces geometry since the STEP start was removed; the
+    /// geometry-review tests still drive the history through it.
+    #[cfg(test)]
     pub(super) fn edit_geometry(&mut self, geometry: String, scale: f32) {
         if self.geometry == geometry && self.scale.to_bits() == scale.to_bits() {
             return;

@@ -312,43 +312,6 @@ mod tests {
             .and_then(|(_, node)| node.label().map(str::to_owned))
     }
     #[test]
-    fn stage_buttons_keep_focus_at_first_and_last_stage() {
-        let ctx = kit::test_support::context();
-        ctx.enable_accesskit();
-        for (start, button, expected) in [
-            (1, "Previous", "Next"),
-            (STAGES.len() - 2, "Next", "Previous"),
-        ] {
-            let mut app = Workspace::default();
-            app.navigate(Route::Setup(start));
-            frame(&mut app, &ctx, vec![]);
-            let mut found = false;
-            for _ in 0..80 {
-                frame(
-                    &mut app,
-                    &ctx,
-                    vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
-                );
-                if focus_label(frame(&mut app, &ctx, vec![])).as_deref() == Some(button) {
-                    found = true;
-                    break;
-                }
-            }
-            assert!(found, "{button}");
-            frame(
-                &mut app,
-                &ctx,
-                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-            );
-            frame(&mut app, &ctx, vec![]);
-            assert_ne!(app.stage, start);
-            assert_eq!(
-                focus_label(frame(&mut app, &ctx, vec![])).as_deref(),
-                Some(expected)
-            );
-        }
-    }
-    #[test]
     fn collapsing_sections_publish_open_state() {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
@@ -499,37 +462,24 @@ mod tests {
         assert_ne!(current, "0.0002");
     }
     #[test]
-    fn cancelled_step_picker_returns_focus_to_import() {
+    fn cancelled_case_picker_returns_focus_to_browse() {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         frame(&mut app, &ctx, vec![]);
-        let mut found = false;
-        for _ in 0..30 {
-            frame(
-                &mut app,
-                &ctx,
-                vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
-            );
-            if focus_label(frame(&mut app, &ctx, vec![])).as_deref() == Some("Import geometry…") {
-                found = true;
-                break;
-            }
-        }
-        assert!(found);
+        app.choose_home(HomeAction::Blank, &ctx);
+        frame(&mut app, &ctx, vec![]);
+        assert!(tab_to(&mut app, &ctx, "Browse…"));
         // Stand in for the native chooser that Enter starts on this control.
         let (sender, receiver) = std::sync::mpsc::channel();
-        app.geometry_picker = true;
         app.folder_pick = Some(receiver);
         frame(&mut app, &ctx, vec![]);
         frame(&mut app, &ctx, vec![]);
         sender.send(Ok(None)).unwrap();
         frame(&mut app, &ctx, vec![]);
         assert!(app.folder_pick.is_none());
-        assert_eq!(
-            focus_label(frame(&mut app, &ctx, vec![])).as_deref(),
-            Some("Import geometry…")
-        );
+        assert!(app.pending_case.is_empty() && app.selection_pending());
+        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Browse…"));
     }
     #[test]
     fn small_home_reverse_tab_reveals_example_card() {
@@ -613,7 +563,7 @@ mod tests {
             ..Default::default()
         };
         for (stage, label) in [
-            (0, "Scale to metres"),
+            (1, "Background cell size [m]"),
             (3, "Operating temperature [K]"),
             (5, "Ranks"),
         ] {
@@ -722,6 +672,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Workspace {
             pending_box: true,
+            pending_case: "new-case".into(),
             ..Default::default()
         };
         frame(&mut app, &ctx, vec![]);
@@ -732,16 +683,29 @@ mod tests {
             .iter()
             .any(|(id, node)| *id == tree.focus
                 && node.label() == Some("Cancel — keep current setup")));
+        // Reading order: Case directory, Browse…, Cancel, Start new case.
+        let forward = [
+            "Start new case",
+            "Case directory",
+            "Browse…",
+            "Cancel — keep current setup",
+        ];
+        let backward = [
+            "Browse…",
+            "Case directory",
+            "Start new case",
+            "Cancel — keep current setup",
+        ];
         for index in 0..8 {
             let modifiers = if index < 4 {
                 egui::Modifiers::NONE
             } else {
                 egui::Modifiers::SHIFT
             };
-            let expected = if index % 2 == 0 {
-                "Use in a new setup"
+            let expected = if index < 4 {
+                forward[index]
             } else {
-                "Cancel — keep current setup"
+                backward[index - 4]
             };
             let press = key(egui::Key::Tab, modifiers);
             let mut release = press.clone();
@@ -865,7 +829,7 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, n)| n.role() == egui::accesskit::Role::Dialog
-                && n.label() == Some("Create a new setup?")));
+                && n.label() == Some("New case from template")));
         frame(
             &mut app,
             &ctx,
@@ -923,7 +887,7 @@ mod tests {
                 } else {
                     // A choice that keeps the page: one item per menu.
                     let target = match menu {
-                        "File" => "Templates",
+                        "File" => "New from template…",
                         "View" => "Reset zoom",
                         "Case" => "Results",
                         _ => "Keyboard shortcuts",
@@ -1197,8 +1161,12 @@ mod tests {
     fn edit_menu_copy_refocuses_the_last_text_field() {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let mut app = Workspace::default();
-        app.navigate(Route::Setup(0));
+        // The Results stage's Field name is a setup text field once a case is set.
+        let mut app = Workspace {
+            case: "case-fixture".into(),
+            ..Default::default()
+        };
+        app.navigate(Route::Setup(6));
         frame(&mut app, &ctx, vec![]);
         // Find a text field by Tab.
         let mut field = None;
