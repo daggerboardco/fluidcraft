@@ -20,8 +20,10 @@ inlet/outlet roles. This does not qualify any flow regime or accuracy.
 Without geometry the entire envelope is fluid. With one imported solid, its bounds
 must lie strictly inside the envelope and the retained-fluid seed must lie outside
 its bounding box. This conservative check does not establish solid closedness,
-orientation, connectivity or mesh quality. Internal extraction, arbitrary topology,
-multiple regions and individual face assignment remain unsupported.
+orientation, connectivity or mesh quality. In this box mode, internal extraction,
+arbitrary topology, multiple regions and individual face assignment are unsupported;
+Internal flow, which meshes a named-region fluid region, is described in
+[internal-flow.md](internal-flow.md).
 
 Patch roles remain fixed: x-min inlet has prescribed U and zeroGradient p; x-max
 outlet has zeroGradient U and prescribed p. y-min lowerWall, y-max upperWall, both

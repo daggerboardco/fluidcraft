@@ -162,6 +162,7 @@ mod tests {
         let case = root.join("case");
         let mut job = super::Job::start(crate::cli::Command::New {
             domain: None,
+            internal_flow: None,
             path: case.clone(),
             fluid: None,
             fluid_file: None,

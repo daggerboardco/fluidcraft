@@ -196,7 +196,7 @@ impl Workspace {
                 "domain_setup": merge_metadata(
                     &self.documents.setup_metadata["domain_setup"],
                     &self.documents.domain_baseline,
-                    serde_json::to_value(&self.domain.setup).expect("finite editor controls"))}),
+                    self.domain.metadata_value())}),
         )
     }
     fn view_value(&self) -> serde_json::Value {
@@ -223,8 +223,7 @@ impl Workspace {
             1
         };
         self.ranks = setup["ranks"].as_u64().unwrap_or(default_ranks).max(1) as usize;
-        self.documents.domain_baseline =
-            serde_json::to_value(&self.domain.setup).expect("typed domain controls");
+        self.documents.domain_baseline = self.domain.metadata_value();
         self.documents.setup_baseline = self.setup_value();
     }
     pub(super) fn sync_document(&mut self, capture: bool) -> anyhow::Result<()> {

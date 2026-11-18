@@ -1017,6 +1017,7 @@ endsolid test
         let destination = root.join("must-not-exist");
         app.start(Command::New {
             domain: None,
+            internal_flow: None,
             path: destination.clone(),
             fluid: Some(app.fluid.clone()),
             fluid_file: None,
@@ -1073,6 +1074,7 @@ endsolid test
         std::fs::copy(&snapshot, root.join("approved-source.step")).unwrap();
         app.start(Command::New {
             domain: None,
+            internal_flow: None,
             path: app.case.clone().into(),
             fluid: Some(app.fluid.clone()),
             fluid_file: None,

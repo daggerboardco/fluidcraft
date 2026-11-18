@@ -14,6 +14,10 @@ pub struct Setup {
     pub inlet_velocity: [f64; 3],
     /// Kinematic pressure in m²/s², not pascals.
     pub outlet_pressure: f64,
+    /// Internal flow (docs/adr/0002): mesh the inside of a named-region Fluid
+    /// region STL instead of a box. The box fields above are then unused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal: Option<crate::internal_flow::InternalFlow>,
 }
 impl Default for Setup {
     fn default() -> Self {
@@ -24,6 +28,7 @@ impl Default for Setup {
             cell_size: 0.1,
             inlet_velocity: [0.1, 0., 0.],
             outlet_pressure: 0.,
+            internal: None,
         }
     }
 }
@@ -35,6 +40,10 @@ impl Setup {
         }
     }
     pub fn validate(&self, solid: Option<BoundingBox>) -> Result<()> {
+        if let Some(internal) = &self.internal {
+            // The fluid region's own regions are checked when its STL is read.
+            return internal.validate();
+        }
         ensure!(
             self.envelope_min
                 .iter()

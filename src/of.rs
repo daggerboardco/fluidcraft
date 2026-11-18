@@ -915,6 +915,10 @@ pub async fn create_case_with_setup(
         .into());
     }
 
+    if let Some(setup) = setup.filter(|s| s.internal.is_some()) {
+        return create_internal_case(&resolved, geometry.as_ref(), setup).await;
+    }
+
     // Explicit imports are converted and validated before touching case contents.
     let staging = if setup.is_some() && geometry.is_some() {
         Some(crate::domain::Staging::new()?)
@@ -955,6 +959,76 @@ pub async fn create_case_with_setup(
         .await?;
     }
     write_files(&resolved, geometry.as_ref(), setup, prepared).await?;
+    Ok(())
+}
+
+/// Generate an internal-flow case (docs/adr/0002) from a named-region Fluid
+/// region STL. Every dictionary is generated and validated before the case
+/// directory is touched, so a rejected setup leaves no partial case.
+async fn create_internal_case(
+    case: &Path,
+    geometry: Option<&GeometryProfile>,
+    setup: &crate::domain::Setup,
+) -> Result<()> {
+    let flow = setup.internal.as_ref().expect("internal-flow setup");
+    let profile = geometry.context(
+        "Internal flow needs a Fluid region STL with named regions (--geometry fluid.stl)",
+    )?;
+    anyhow::ensure!(
+        profile
+            .input
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("stl")),
+        "Internal flow reads a Fluid region STL with one named solid per region; STEP carries no boundary regions"
+    );
+    // Parsing and the inside-point search are CPU-bound; keep them off the runtime.
+    let (input, scale, settings) = (
+        profile.input.clone(),
+        f64::from(profile.scale),
+        flow.clone(),
+    );
+    let prepared = tokio::task::spawn_blocking(move || {
+        let surface = crate::internal_flow::FluidRegion::read(&input)?;
+        crate::internal_flow::prepare(&surface, scale, &settings)
+    })
+    .await
+    .context("internal-flow preparation stopped")??;
+    crate::cancellation::check()?;
+    for sub in ["0", "system", "constant/geometry"] {
+        tokio::fs::create_dir_all(case.join(sub))
+            .await
+            .with_context(|| format!("creating {}", case.join(sub).display()))?;
+    }
+    let files = [
+        (
+            format!("constant/geometry/{}", crate::internal_flow::SURFACE_FILE),
+            prepared.surface.as_str(),
+        ),
+        ("system/blockMeshDict".into(), &prepared.block_mesh_dict),
+        (
+            "system/snappyHexMeshDict".into(),
+            &prepared.snappy_hex_mesh_dict,
+        ),
+        ("system/controlDict".into(), &prepared.control_dict),
+        ("system/decomposeParDict".into(), DECOMPOSE_DICT),
+        ("system/fvSchemes".into(), &prepared.fv_schemes),
+        ("system/fvSolution".into(), FV_SOLUTION),
+        ("0/U".into(), &prepared.u),
+        ("0/p".into(), &prepared.p),
+        ("constant/transportProperties".into(), TRANSPORT_PROPERTIES),
+        ("constant/momentumTransport".into(), MOMENTUM_TRANSPORT),
+    ];
+    for (path, text) in files {
+        crate::cancellation::check()?;
+        tokio::fs::write(case.join(&path), text)
+            .await
+            .with_context(|| format!("writing {path}"))?;
+    }
+    tokio::fs::write(
+        case.join("fluidcraft-domain.json"),
+        serde_json::to_vec_pretty(setup)?,
+    )
+    .await?;
     Ok(())
 }
 

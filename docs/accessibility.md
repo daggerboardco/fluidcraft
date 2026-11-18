@@ -44,6 +44,7 @@ Additional integrated actions require the same native verification gate:
 | Unsaved changes | Save/Discard/Cancel modal; safe initial Cancel, contained traversal and focus restoration |
 | Recovery snapshots | Named snapshot and Cancel recovery buttons |
 | Domain kind, bounds, velocity, pressure, cell size | Selected domain kind, named numeric controls; Fit to geometry; explicit unsupported-geometry warning |
+| Flow mode, internal-flow cell size and wall layers, region boundary types | Flow mode combo publishing its value; named numeric fields; per region a "Boundary type for <region>" combo publishing its value, a named speed or pressure field and a "Remove <region>" button; named "New region name" field and Add region button. Visible labels match the names; Remove focuses the next region's type or the new-region field, Add focuses the new region's type |
 | Scenario and simulation selection | Named history entries with selected state and source identity |
 | Rename, variation, deletion | Named text fields; confirmation/cancellation; mutations disabled during owned operations |
 | Geometry review, template export | Named review checkboxes and confirmation; File → Save setup as template… opens the native template destination picker |

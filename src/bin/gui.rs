@@ -566,6 +566,8 @@ impl Workspace {
     fn creation_blocker(&self) -> Option<&'static str> {
         if self.case.trim().is_empty() {
             Some("Choose a case directory with File → New.")
+        } else if self.domain.internal() {
+            Some("Internal-flow cases are created with the fluidcraft CLI until the Geometry stage can import a fluid region (#87).")
         } else if !self.geometry.is_empty() && !self.preview_ready() {
             Some("Preview the geometry before creating the case.")
         } else if !self.domain.valid(self.preview_bounds()) {
@@ -626,6 +628,7 @@ impl Workspace {
                 {
                     self.start(Command::New {
                         domain: self.domain.selected().map(Box::new),
+                        internal_flow: None,
                         path: self.case.clone().into(),
                         fluid: Some(self.fluid.clone()),
                         fluid_file: None,
@@ -635,7 +638,8 @@ impl Workspace {
                         geometry: (!self.geometry.trim().is_empty())
                             .then(|| self.geometry.clone().into()),
                         scale: self.scale,
-                        layers: self.layers,
+                        // Internal flow sets its own wall layers.
+                        layers: self.layers && !self.domain.internal(),
                         solidcraft: None,
                     });
                 }

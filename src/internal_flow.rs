@@ -1,0 +1,1834 @@
+//! Internal flow: mesh the inside of a **Fluid region** whose named surface
+//! regions become patches (docs/adr/0002).
+//!
+//! The input is an ASCII STL with one `solid <name>` block per **Boundary
+//! region** (for a pipe: `inlet`, `outlet`, `wall`). A background blockMesh box
+//! encloses the region; snappyHexMesh keeps the cells on the side of a point
+//! that is verified to lie inside the fluid, and each region becomes one patch
+//! whose boundary type the user assigns.
+//!
+//! Everything here is a pure function of the surface and the settings, so it is
+//! unit-testable without OpenFOAM.
+
+use crate::meshing::BoundingBox;
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+/// Name of the generated triSurface geometry entry and of its file.
+pub const SURFACE_NAME: &str = "fluidRegion";
+pub const SURFACE_FILE: &str = "fluidRegion.stl";
+/// The background box's single patch. snappyHexMesh removes all of its faces
+/// (they lie outside the fluid region), but the empty patch remains in the
+/// mesh, so the fields still define it.
+pub const BACKGROUND_PATCH: &str = "background";
+/// Cell cap for the background mesh, also written as snappyHexMesh's
+/// `maxGlobalCells`. Castellation runs at level 0 (no refinement), so the
+/// background mesh is the largest mesh snappyHexMesh holds before it removes
+/// the cells outside the fluid region; one limit bounds both.
+pub const MAX_CELLS: u64 = 10_000_000;
+/// Largest fluid-region STL read, in bytes (about 400,000 ASCII facets).
+pub const MAX_STL_BYTES: u64 = 128 * 1024 * 1024;
+/// Fallback insidePoint clearance below this many cells is refused.
+const MIN_CLEARANCE_CELLS: f64 = 0.25;
+/// The cell size must not exceed this fraction of an inlet's hydraulic diameter.
+const MAX_CELL_PER_DIAMETER: f64 = 0.25;
+/// Flow-through times the generated run covers (endTime).
+pub const FLOW_THROUGHS: f64 = 3.;
+/// Background cells of padding around the region on every side.
+const MARGIN_CELLS: f64 = 3.;
+
+/// Boundary type of one region.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Boundary {
+    /// Fixed velocity of `speed` m/s along the region's inward normal; zeroGradient p.
+    VelocityInlet { speed: f64 },
+    /// zeroGradient U; fixed kinematic pressure in m²/s² (not Pa).
+    PressureOutlet { pressure: f64 },
+    /// No-slip wall: noSlip U, zeroGradient p. A struct variant, so unknown
+    /// fields are rejected like the others'.
+    Wall {},
+}
+
+impl Boundary {
+    /// User-facing name of the boundary type.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::VelocityInlet { .. } => "Velocity inlet",
+            Self::PressureOutlet { .. } => "Pressure outlet",
+            Self::Wall {} => "No-slip wall",
+        }
+    }
+    fn patch_type(&self) -> &'static str {
+        match self {
+            Self::Wall {} => "wall",
+            _ => "patch",
+        }
+    }
+}
+
+/// Internal-flow settings: the mesh size and a boundary type per region.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InternalFlow {
+    /// Background cell edge length in metres (after the unit scale).
+    pub cell_size: f64,
+    /// Prism layers on every wall region; 0 skips layer addition.
+    pub wall_layers: u32,
+    /// Boundary type of each named region of the Fluid region STL. A region
+    /// named twice is rejected rather than silently keeping the last one.
+    #[serde(deserialize_with = "unique_regions")]
+    pub boundaries: BTreeMap<String, Boundary>,
+}
+
+fn unique_regions<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, Boundary>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Unique;
+    impl<'de> serde::de::Visitor<'de> for Unique {
+        type Value = BTreeMap<String, Boundary>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a map from region name to boundary type")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((name, boundary)) = map.next_entry::<String, Boundary>()? {
+                if out.contains_key(&name) {
+                    return Err(serde::de::Error::custom(format!(
+                        "region `{name}` is assigned twice"
+                    )));
+                }
+                out.insert(name, boundary);
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_map(Unique)
+}
+
+impl Default for InternalFlow {
+    /// The pipe example's base run: 0.5 mm cells, 3 wall layers, 0.1 m/s inlet.
+    fn default() -> Self {
+        Self {
+            cell_size: 0.0005,
+            wall_layers: 3,
+            boundaries: BTreeMap::from([
+                ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
+                ("outlet".into(), Boundary::PressureOutlet { pressure: 0. }),
+                ("wall".into(), Boundary::Wall {}),
+            ]),
+        }
+    }
+}
+
+impl InternalFlow {
+    /// Check the settings on their own, before any surface is read.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.cell_size.is_finite() && self.cell_size > 0.,
+            "Internal-flow cell size must be positive"
+        );
+        ensure!(
+            self.wall_layers <= 10,
+            "Internal flow supports at most 10 wall layers"
+        );
+        ensure!(
+            !self.boundaries.is_empty(),
+            "Assign a boundary type to every region of the fluid region"
+        );
+        for (name, boundary) in &self.boundaries {
+            validate_region_name(name)?;
+            match boundary {
+                Boundary::VelocityInlet { speed } => ensure!(
+                    speed.is_finite() && *speed > 0.,
+                    "Velocity inlet `{name}` needs a positive speed in m/s"
+                ),
+                Boundary::PressureOutlet { pressure } => ensure!(
+                    pressure.is_finite(),
+                    "Pressure outlet `{name}` needs a finite kinematic pressure"
+                ),
+                Boundary::Wall {} => {}
+            }
+        }
+        ensure!(
+            self.boundaries
+                .values()
+                .any(|b| matches!(b, Boundary::VelocityInlet { .. })),
+            "Internal flow needs at least one velocity inlet"
+        );
+        ensure!(
+            self.boundaries
+                .values()
+                .any(|b| matches!(b, Boundary::PressureOutlet { .. })),
+            "Internal flow needs at least one pressure outlet"
+        );
+        Ok(())
+    }
+
+    /// Check that the assignments and the surface's regions match one to one.
+    pub fn validate_regions(&self, surface: &FluidRegion) -> Result<()> {
+        let names: Vec<&str> = surface.regions.iter().map(|r| r.name.as_str()).collect();
+        for name in &names {
+            ensure!(
+                self.boundaries.contains_key(*name),
+                "Region `{name}` of the fluid region has no boundary type; assign velocity inlet, pressure outlet or no-slip wall"
+            );
+        }
+        for name in self.boundaries.keys() {
+            ensure!(
+                names.contains(&name.as_str()),
+                "Unknown region `{name}`: the fluid region has {}",
+                names.join(", ")
+            );
+        }
+        Ok(())
+    }
+}
+
+fn validate_region_name(name: &str) -> Result<()> {
+    ensure!(
+        name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+        "Region name `{name}` must start with a letter and use only letters, digits and underscores"
+    );
+    ensure!(
+        name != BACKGROUND_PATCH && name != SURFACE_NAME,
+        "Region name `{name}` is reserved"
+    );
+    Ok(())
+}
+
+type Vec3 = [f64; 3];
+type Triangle = [Vec3; 3];
+
+/// One named region: an ASCII STL `solid` block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    pub name: String,
+    pub triangles: Vec<Triangle>,
+}
+
+/// A Fluid region surface: closed, made of named regions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FluidRegion {
+    pub regions: Vec<Region>,
+}
+
+impl FluidRegion {
+    /// Read a named-region ASCII STL. Binary STL carries no region names and is refused.
+    pub fn read(path: &Path) -> Result<Self> {
+        Self::read_limited(path, MAX_STL_BYTES)
+    }
+
+    /// [`read`](Self::read) refusing files larger than `limit` bytes.
+    pub fn read_limited(path: &Path, limit: u64) -> Result<Self> {
+        use std::io::Read;
+        let file = std::fs::File::open(path)
+            .with_context(|| format!("reading fluid region {}", path.display()))?;
+        let mut bytes = Vec::new();
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("reading fluid region {}", path.display()))?;
+        ensure!(
+            bytes.len() as u64 <= limit,
+            "Fluid region STL is larger than the {} MiB limit",
+            limit / (1024 * 1024)
+        );
+        let binary = bytes
+            .get(80..84)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize)
+            .and_then(|n| n.checked_mul(50)?.checked_add(84))
+            == Some(bytes.len());
+        ensure!(
+            !binary,
+            "Binary STL has no region names; export the fluid region as ASCII STL with one solid per region"
+        );
+        let text = std::str::from_utf8(&bytes).context("Fluid region STL is not ASCII text")?;
+        Self::parse(text)
+    }
+
+    /// Parse ASCII STL text with one or more named `solid` blocks.
+    pub fn parse(text: &str) -> Result<Self> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut regions: Vec<Region> = Vec::new();
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        while let Some(line) = lines.next() {
+            let mut words = line.split_whitespace();
+            ensure!(
+                words.next() == Some("solid"),
+                "malformed fluid region STL: expected `solid <region>`"
+            );
+            let name = words
+                .next()
+                .context("Every solid in the fluid region STL needs a region name")?
+                .to_string();
+            ensure!(
+                words.next().is_none(),
+                "Region name `{line}` must be one word"
+            );
+            validate_region_name(&name)?;
+            ensure!(
+                regions.iter().all(|r| r.name != name),
+                "Region `{name}` appears twice; put all its facets in one solid"
+            );
+            let mut tokens = Vec::new();
+            let mut closed = false;
+            for line in lines.by_ref() {
+                let mut words = line.split_whitespace();
+                if words.next() == Some("endsolid") {
+                    let closing: Vec<_> = words.collect();
+                    ensure!(
+                        closing.is_empty() || closing == [name.as_str()],
+                        "`endsolid` does not match `solid {name}`"
+                    );
+                    closed = true;
+                    break;
+                }
+                tokens.extend(line.split_whitespace());
+            }
+            ensure!(closed, "Region `{name}` has no `endsolid`");
+            let triangles = parse_facets(&tokens).with_context(|| format!("region `{name}`"))?;
+            ensure!(!triangles.is_empty(), "Region `{name}` has no facets");
+            regions.push(Region { name, triangles });
+        }
+        ensure!(!regions.is_empty(), "Fluid region STL has no solids");
+        Ok(Self { regions })
+    }
+
+    /// The surface with every coordinate multiplied by `scale` (e.g. 0.001 for mm).
+    pub fn scaled(&self, scale: f64) -> Result<Self> {
+        ensure!(
+            scale.is_finite() && scale > 0.,
+            "Unit scale must be finite and positive"
+        );
+        Ok(Self {
+            regions: self
+                .regions
+                .iter()
+                .map(|r| Region {
+                    name: r.name.clone(),
+                    triangles: r
+                        .triangles
+                        .iter()
+                        .map(|t| t.map(|v| v.map(|c| c * scale)))
+                        .collect(),
+                })
+                .collect(),
+        })
+    }
+
+    fn triangles(&self) -> impl Iterator<Item = &Triangle> {
+        self.regions.iter().flat_map(|r| r.triangles.iter())
+    }
+
+    pub fn bounds(&self) -> BoundingBox {
+        let mut b = BoundingBox {
+            min: [f64::INFINITY; 3],
+            max: [f64::NEG_INFINITY; 3],
+        };
+        for v in self.triangles().flatten() {
+            b.min = [0, 1, 2].map(|i| b.min[i].min(v[i]));
+            b.max = [0, 1, 2].map(|i| b.max[i].max(v[i]));
+        }
+        b
+    }
+
+    /// Enclosed volume, positive when the facets wind outward.
+    pub fn signed_volume(&self) -> f64 {
+        self.triangles()
+            .map(|t| dot(t[0], cross(t[1], t[2])) / 6.)
+            .sum()
+    }
+
+    /// Edges not shared by exactly two facets, across all regions.
+    pub fn open_edges(&self) -> usize {
+        let mut edges: HashMap<([u64; 3], [u64; 3]), usize> = HashMap::new();
+        let key = |v: Vec3| v.map(|c| (c + 0.).to_bits());
+        for t in self.triangles() {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let (a, b) = (key(a), key(b));
+                *edges
+                    .entry(if a < b { (a, b) } else { (b, a) })
+                    .or_default() += 1;
+            }
+        }
+        edges.values().filter(|&&n| n != 2).count()
+    }
+
+    /// Directed edges used by more than one facet: neighbours wound the same way.
+    pub fn misoriented_edges(&self) -> usize {
+        let mut edges: HashMap<([u64; 3], [u64; 3]), usize> = HashMap::new();
+        let key = |v: Vec3| v.map(|c| (c + 0.).to_bits());
+        for t in self.triangles() {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                *edges.entry((key(a), key(b))).or_default() += 1;
+            }
+        }
+        edges.values().filter(|&&n| n > 1).count()
+    }
+
+    /// Connected pieces of the surface (facets joined through shared vertices).
+    pub fn shells(&self) -> usize {
+        let mut ids: HashMap<[u64; 3], usize> = HashMap::new();
+        let mut parent: Vec<usize> = Vec::new();
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        for t in self.triangles() {
+            let v: Vec<usize> = t
+                .iter()
+                .map(|v| {
+                    let next = ids.len();
+                    *ids.entry(v.map(|c| (c + 0.).to_bits())).or_insert_with(|| {
+                        parent.push(next);
+                        next
+                    })
+                })
+                .collect();
+            for &other in &v[1..] {
+                let (a, b) = (root(&mut parent, v[0]), root(&mut parent, other));
+                parent[a] = b;
+            }
+        }
+        (0..parent.len())
+            .filter(|&i| root(&mut parent, i) == i)
+            .count()
+    }
+
+    /// Check closedness and size, returning the outward orientation sign.
+    fn orientation(&self) -> Result<f64> {
+        let shells = self.shells();
+        ensure!(
+            shells == 1,
+            "Fluid region has {shells} disjoint shells; mesh one connected fluid region"
+        );
+        let open = self.open_edges();
+        ensure!(
+            open == 0,
+            "Fluid region is not closed: {open} edges are not shared by exactly two facets (regions must share their boundary vertices)"
+        );
+        let flipped = self.misoriented_edges();
+        ensure!(
+            flipped == 0,
+            "Fluid region facets are not consistently oriented: {flipped} edges have neighbours wound the same way"
+        );
+        let volume = self.signed_volume();
+        let b = self.bounds();
+        let box_volume: f64 = (0..3).map(|i| b.max[i] - b.min[i]).product();
+        ensure!(
+            volume.is_finite() && volume.abs() > 1e-9 * box_volume && box_volume > 0.,
+            "Fluid region encloses no volume"
+        );
+        Ok(volume.signum())
+    }
+
+    /// Whether `p` is inside the closed surface: ray parity, majority of three rays.
+    pub fn contains(&self, p: Vec3) -> bool {
+        const RAYS: [Vec3; 3] = [
+            [0.571_428_571_4, 0.618_033_988_7, 0.533_012_798_1],
+            [-0.414_213_562_3, 0.732_050_807_5, -0.541_381_265_1],
+            [0.302_775_637_7, -0.381_966_011_3, 0.873_183_905_6],
+        ];
+        self.contains_along(p, &RAYS)
+    }
+
+    /// Ray parity along each of `rays`; inside when more than half say so. A ray
+    /// through a shared edge counts both facets, so one ray can be wrong.
+    fn contains_along(&self, p: Vec3, rays: &[Vec3]) -> bool {
+        let inside = rays
+            .iter()
+            .filter(|dir| {
+                let dir = normalize(**dir);
+                self.triangles().filter(|t| ray_hits(p, dir, t)).count() % 2 == 1
+            })
+            .count();
+        2 * inside > rays.len()
+    }
+
+    /// Shortest distance from `p` to the surface.
+    pub fn distance(&self, p: Vec3) -> f64 {
+        self.triangles()
+            .map(|t| norm(sub(p, closest_point(p, t))))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Area-weighted outward normal sum of one region (length = area if planar).
+    fn region_normal(&self, region: &Region, outward: f64) -> Vec3 {
+        region.triangles.iter().fold([0.; 3], |acc, t| {
+            add(
+                acc,
+                scale(cross(sub(t[1], t[0]), sub(t[2], t[0])), 0.5 * outward),
+            )
+        })
+    }
+
+    /// ASCII STL with one solid per region, for snappyHexMesh.
+    pub fn to_ascii(&self) -> String {
+        let mut s = String::new();
+        for r in &self.regions {
+            s.push_str(&format!("solid {}\n", r.name));
+            for t in &r.triangles {
+                let n = normalize(cross(sub(t[1], t[0]), sub(t[2], t[0])));
+                s.push_str(&format!(
+                    "  facet normal {:e} {:e} {:e}\n    outer loop\n",
+                    n[0], n[1], n[2]
+                ));
+                for v in t {
+                    s.push_str(&format!(
+                        "      vertex {:.17e} {:.17e} {:.17e}\n",
+                        v[0], v[1], v[2]
+                    ));
+                }
+                s.push_str("    endloop\n  endfacet\n");
+            }
+            s.push_str(&format!("endsolid {}\n", r.name));
+        }
+        s
+    }
+}
+
+fn parse_facets(tokens: &[&str]) -> Result<Vec<Triangle>> {
+    let mut it = tokens.iter().copied();
+    let mut out = Vec::new();
+    let expect = |it: &mut dyn Iterator<Item = &str>, word: &str| -> Result<()> {
+        ensure!(
+            it.next() == Some(word),
+            "malformed fluid region STL: expected `{word}`"
+        );
+        Ok(())
+    };
+    let vector = |it: &mut dyn Iterator<Item = &str>| -> Result<Vec3> {
+        let mut v = [0.; 3];
+        for c in &mut v {
+            let word = it.next().context("incomplete STL vector")?;
+            *c = word
+                .parse::<f64>()
+                .with_context(|| format!("invalid number `{word}` in STL"))?;
+            ensure!(c.is_finite(), "STL coordinates must be finite");
+        }
+        Ok(v)
+    };
+    while let Some(word) = it.next() {
+        ensure!(
+            word == "facet",
+            "malformed fluid region STL: expected `facet`"
+        );
+        expect(&mut it, "normal")?;
+        // Normals are recomputed from the winding; their values are not used.
+        for _ in 0..3 {
+            it.next().context("incomplete STL normal")?;
+        }
+        expect(&mut it, "outer")?;
+        expect(&mut it, "loop")?;
+        let mut t = [[0.; 3]; 3];
+        for v in &mut t {
+            expect(&mut it, "vertex")?;
+            *v = vector(&mut it)?;
+        }
+        expect(&mut it, "endloop")?;
+        expect(&mut it, "endfacet")?;
+        out.push(t);
+    }
+    Ok(out)
+}
+
+/// The background blockMesh grid: cubic cells of the chosen size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub origin: Vec3,
+    pub cell: f64,
+    pub cells: [u64; 3],
+}
+
+impl Grid {
+    /// Cubic cells of `cell` around `bounds` with a margin of a few cells.
+    pub fn around(bounds: &BoundingBox, cell: f64) -> Result<Self> {
+        let margin = MARGIN_CELLS * cell;
+        let origin = bounds.min.map(|v| v - margin);
+        let mut cells = [0u64; 3];
+        let mut total = 1.;
+        for (i, count) in cells.iter_mut().enumerate() {
+            // Tolerate rounding so an exact multiple of the cell size stays exact.
+            let n = ((bounds.max[i] - bounds.min[i] + 2. * margin) / cell - 1e-9).ceil();
+            total *= n;
+            ensure!(
+                n.is_finite() && total <= MAX_CELLS as f64,
+                "Cell size {cell} m gives more than {MAX_CELLS} background cells; check the unit scale or use larger cells"
+            );
+            *count = n as u64;
+        }
+        Ok(Self {
+            origin,
+            cell,
+            cells,
+        })
+    }
+    pub fn max(&self) -> Vec3 {
+        [0, 1, 2].map(|i| self.origin[i] + self.cells[i] as f64 * self.cell)
+    }
+    /// Centre of the background cell that contains `p`.
+    pub fn cell_centre(&self, p: Vec3) -> Vec3 {
+        [0, 1, 2].map(|i| {
+            let k = ((p[i] - self.origin[i]) / self.cell).floor();
+            self.origin[i] + (k + 0.5) * self.cell
+        })
+    }
+}
+
+/// A point inside the fluid for snappyHexMesh's `insidePoint`.
+///
+/// Starts from the largest facets of the inlet (then outlet, then any) region and
+/// steps inward along each facet's inward normal by a few cell sizes. A candidate
+/// is accepted only if ray parity says it is inside the closed surface. The point
+/// is moved to the centre of its background cell, so it never lies on a cell
+/// face; the first centre whose whole cell is inside the fluid wins. Unlike the
+/// bounding-box centre, this holds for bent or otherwise non-convex regions.
+pub fn inside_point(surface: &FluidRegion, flow: &InternalFlow, grid: &Grid) -> Result<Vec3> {
+    let outward = surface.orientation()?;
+    let rank = |name: &str| match flow.boundaries.get(name) {
+        Some(Boundary::VelocityInlet { .. }) => 0,
+        Some(Boundary::PressureOutlet { .. }) => 1,
+        _ => 2,
+    };
+    let mut regions: Vec<&Region> = surface.regions.iter().collect();
+    regions.sort_by_key(|r| rank(&r.name));
+    let half_diagonal = 0.5 * 3f64.sqrt() * grid.cell;
+    let mut candidates = Vec::new();
+    for region in regions {
+        let mut facets: Vec<(f64, &Triangle)> = region
+            .triangles
+            .iter()
+            .map(|t| (norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))), t))
+            .filter(|(area, _)| *area > 0.)
+            .collect();
+        facets.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, t) in facets.into_iter().take(32) {
+            let inward = scale(normalize(cross(sub(t[1], t[0]), sub(t[2], t[0]))), -outward);
+            let centroid = scale(add(add(t[0], t[1]), t[2]), 1. / 3.);
+            for steps in [2., 1.5, 1., 0.5, 0.25] {
+                let p = add(centroid, scale(inward, steps * grid.cell));
+                let centre = grid.cell_centre(p);
+                if surface.contains(centre) {
+                    let clearance = surface.distance(centre);
+                    if clearance >= half_diagonal {
+                        return Ok(centre);
+                    }
+                    candidates.push((centre, clearance));
+                }
+            }
+        }
+    }
+    best_candidate(&candidates, grid.cell)
+}
+
+/// Fallback when no whole cell is clear: the inside candidate furthest from the
+/// surface, refused below a quarter cell of clearance.
+fn best_candidate(candidates: &[(Vec3, f64)], cell: f64) -> Result<Vec3> {
+    let (point, clearance) = candidates
+        .iter()
+        .copied()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .context("No point inside the fluid region was found; check that the surface is closed and the cell size fits the passages")?;
+    ensure!(
+        clearance >= MIN_CLEARANCE_CELLS * cell,
+        "The best point inside the fluid region is only {clearance:.3e} m from its surface (less than a quarter of the {cell} m cell); use a smaller cell size"
+    );
+    Ok(point)
+}
+
+/// Hydraulic diameter 4A/P of a planar region, P from the region's boundary edges.
+fn hydraulic_diameter(region: &Region) -> f64 {
+    let mut edges: HashMap<([u64; 3], [u64; 3]), (usize, f64)> = HashMap::new();
+    let key = |v: Vec3| v.map(|c| (c + 0.).to_bits());
+    let mut area = 0.;
+    for t in &region.triangles {
+        area += 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])));
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let (ka, kb) = (key(a), key(b));
+            let entry = edges
+                .entry(if ka < kb { (ka, kb) } else { (kb, ka) })
+                .or_insert((0, norm(sub(a, b))));
+            entry.0 += 1;
+        }
+    }
+    let perimeter: f64 = edges.values().filter(|e| e.0 == 1).map(|e| e.1).sum();
+    4. * area / perimeter
+}
+
+/// Refuse a cell size larger than a quarter of any inlet's hydraulic diameter:
+/// such a mesh cannot resolve the passage.
+fn check_resolution(surface: &FluidRegion, flow: &InternalFlow) -> Result<()> {
+    for region in &surface.regions {
+        if let Some(Boundary::VelocityInlet { .. }) = flow.boundaries.get(&region.name) {
+            let diameter = hydraulic_diameter(region);
+            ensure!(
+                flow.cell_size <= MAX_CELL_PER_DIAMETER * diameter * (1. + 1e-9),
+                "Cell size {} m is too coarse for inlet `{}` (hydraulic diameter {diameter:.4e} m); use at most {:.4e} m",
+                flow.cell_size,
+                region.name,
+                MAX_CELL_PER_DIAMETER * diameter
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One flow-through time V / Q, with Q the total velocity-inlet flow rate.
+pub fn flow_through_time(surface: &FluidRegion, flow: &InternalFlow) -> f64 {
+    let rate: f64 = surface
+        .regions
+        .iter()
+        .filter_map(|r| match flow.boundaries.get(&r.name) {
+            Some(Boundary::VelocityInlet { speed }) => Some(
+                speed
+                    * r.triangles
+                        .iter()
+                        .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
+                        .sum::<f64>(),
+            ),
+            _ => None,
+        })
+        .sum();
+    surface.signed_volume().abs() / rate
+}
+
+/// Everything an internal-flow case writes, generated before any file is touched.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    /// Scaled named-region STL for `constant/geometry/`.
+    pub surface: String,
+    pub block_mesh_dict: String,
+    pub snappy_hex_mesh_dict: String,
+    pub u: String,
+    pub p: String,
+    pub fv_schemes: String,
+    pub control_dict: String,
+    /// One flow-through time V / Q in seconds; the run covers [`FLOW_THROUGHS`].
+    pub flow_through: f64,
+    pub inside_point: Vec3,
+    pub grid: Grid,
+    /// Enclosed volume in m³ after scaling.
+    pub volume: f64,
+}
+
+/// Validate and generate an internal-flow case from a surface in its own units.
+pub fn prepare(surface: &FluidRegion, unit_scale: f64, flow: &InternalFlow) -> Result<Prepared> {
+    flow.validate()?;
+    flow.validate_regions(surface)?;
+    let surface = surface.scaled(unit_scale)?;
+    let outward = surface.orientation()?;
+    let grid = Grid::around(&surface.bounds(), flow.cell_size)?;
+    check_resolution(&surface, flow)?;
+    let inside = inside_point(&surface, flow, &grid)?;
+    let (u, p) = fields(&surface, flow, outward)?;
+    let through = flow_through_time(&surface, flow);
+    Ok(Prepared {
+        surface: surface.to_ascii(),
+        block_mesh_dict: block_mesh_dict(&grid),
+        snappy_hex_mesh_dict: snappy_hex_mesh_dict(flow, inside),
+        u,
+        p,
+        fv_schemes: FV_SCHEMES.into(),
+        control_dict: control_dict(through),
+        flow_through: through,
+        inside_point: inside,
+        grid,
+        volume: surface.signed_volume().abs(),
+    })
+}
+
+/// Background box of cubic cells with a single patch.
+pub fn block_mesh_dict(grid: &Grid) -> String {
+    let (lo, hi) = (grid.origin, grid.max());
+    let corners = [
+        [lo[0], lo[1], lo[2]],
+        [hi[0], lo[1], lo[2]],
+        [hi[0], hi[1], lo[2]],
+        [lo[0], hi[1], lo[2]],
+        [lo[0], lo[1], hi[2]],
+        [hi[0], lo[1], hi[2]],
+        [hi[0], hi[1], hi[2]],
+        [lo[0], hi[1], hi[2]],
+    ];
+    let mut s = header("blockMeshDict");
+    s.push_str("\nvertices\n(\n");
+    for c in corners {
+        s.push_str(&format!("    ({:.9e} {:.9e} {:.9e})\n", c[0], c[1], c[2]));
+    }
+    let [nx, ny, nz] = grid.cells;
+    s.push_str(&format!(
+        ");\n\nblocks\n(\n    hex (0 1 2 3 4 5 6 7) ({nx} {ny} {nz}) simpleGrading (1 1 1)\n);\n\nedges\n(\n);\n\n"
+    ));
+    s.push_str(&format!(
+        "boundary\n(\n    {BACKGROUND_PATCH}\n    {{\n        type patch;\n        faces\n        (\n            (0 4 7 3)\n            (1 2 6 5)\n            (0 1 5 4)\n            (3 7 6 2)\n            (0 3 2 1)\n            (4 5 6 7)\n        );\n    }}\n);\n\nmergePatchPairs\n(\n);\n"
+    ));
+    s
+}
+
+/// snappyHexMeshDict: castellate, snap and add wall layers inside the region.
+pub fn snappy_hex_mesh_dict(flow: &InternalFlow, inside: Vec3) -> String {
+    let layers = flow.wall_layers > 0;
+    let mut s = header("snappyHexMeshDict");
+    s.push_str(&format!(
+        "\ncastellatedMesh on;\nsnap            on;\naddLayers       {};\n\n",
+        if layers { "on" } else { "off" }
+    ));
+    // snappyHexMesh names region patches `<geometry>_<region>` unless each
+    // region is renamed; keep the region names as the patch names.
+    s.push_str(&format!(
+        "geometry\n{{\n    {SURFACE_NAME}\n    {{\n        type triSurface;\n        file \"{SURFACE_FILE}\";\n        regions\n        {{\n"
+    ));
+    for name in flow.boundaries.keys() {
+        s.push_str(&format!(
+            "            {name}\n            {{\n                name {name};\n            }}\n"
+        ));
+    }
+    s.push_str("        }\n    }\n};\n\n");
+    s.push_str("castellatedMeshControls\n{\n");
+    s.push_str(&format!(
+        "    maxLocalCells {MAX_CELLS};\n    maxGlobalCells {MAX_CELLS};\n"
+    ));
+    s.push_str(
+        "    minRefinementCells 0;\n    maxLoadUnbalance 0.10;\n    nCellsBetweenLevels 3;\n",
+    );
+    s.push_str("    features\n    (\n    );\n\n");
+    s.push_str(&format!(
+        "    refinementSurfaces\n    {{\n        {SURFACE_NAME}\n        {{\n            level (0 0);\n            regions\n            {{\n"
+    ));
+    for (name, boundary) in &flow.boundaries {
+        s.push_str(&format!(
+            "                {name}\n                {{\n                    level (0 0);\n                    patchInfo\n                    {{\n                        type {};\n                    }}\n                }}\n",
+            boundary.patch_type()
+        ));
+    }
+    s.push_str("            }\n        }\n    }\n\n");
+    s.push_str("    resolveFeatureAngle 30;\n\n    refinementRegions\n    {\n    }\n\n");
+    s.push_str(&format!(
+        "    // Verified inside the fluid region; see internal_flow::inside_point.\n    insidePoint ({:.9e} {:.9e} {:.9e});\n\n",
+        inside[0], inside[1], inside[2]
+    ));
+    s.push_str("    allowFreeStandingZoneFaces false;\n}\n\n");
+    // Implicit feature snapping with multi-region snapping keeps the sharp rims
+    // where inlet and outlet caps meet the wall, without an edge-feature file.
+    s.push_str("snapControls\n{\n    nSmoothPatch 3;\n    tolerance 2.0;\n    nSolveIter 50;\n    nRelaxIter 5;\n    nFeatureSnapIter 10;\n    implicitFeatureSnap true;\n    explicitFeatureSnap false;\n    multiRegionFeatureSnap true;\n}\n\n");
+    s.push_str("addLayersControls\n{\n    relativeSizes true;\n\n    layers\n    {\n");
+    for (name, boundary) in &flow.boundaries {
+        if matches!(boundary, Boundary::Wall {}) && layers {
+            s.push_str(&format!(
+                "        {name}\n        {{\n            nSurfaceLayers {};\n        }}\n",
+                flow.wall_layers
+            ));
+        }
+    }
+    s.push_str("    }\n\n");
+    s.push_str("    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n    minThickness 0.1;\n    nGrow 0;\n    featureAngle 120;\n    slipFeatureAngle 30;\n    nRelaxIter 5;\n    nSmoothSurfaceNormals 1;\n    nSmoothNormals 3;\n    nSmoothThickness 10;\n    maxFaceThicknessRatio 0.5;\n    maxThicknessToMedialRatio 0.3;\n    minMedianAxisAngle 90;\n    nBufferCellsNoExtrude 0;\n    nLayerIter 50;\n}\n\n");
+    s.push_str("meshQualityControls\n{\n    #includeEtc \"caseDicts/mesh/generation/meshQualityDict\"\n}\n\n");
+    s.push_str("mergeTolerance 1e-6;\n");
+    s
+}
+
+/// 0/U and 0/p: one entry per region from its boundary type, plus the empty
+/// background patch. Inlet velocity points along the inlet's inward normal.
+fn fields(surface: &FluidRegion, flow: &InternalFlow, outward: f64) -> Result<(String, String)> {
+    let mut u = String::from(
+        "FoamFile { version 2.0; format ascii; class volVectorField; object U; }\ndimensions [0 1 -1 0 0 0 0];\ninternalField uniform (0 0 0);\nboundaryField\n{\n",
+    );
+    let mut p = String::from(
+        "FoamFile { version 2.0; format ascii; class volScalarField; object p; }\ndimensions [0 2 -2 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n",
+    );
+    for region in &surface.regions {
+        match &flow.boundaries[&region.name] {
+            Boundary::VelocityInlet { speed } => {
+                let sum = surface.region_normal(region, outward);
+                let area: f64 = region
+                    .triangles
+                    .iter()
+                    .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
+                    .sum();
+                ensure!(
+                    area > 0. && norm(sum) >= 0.99 * area,
+                    "Velocity inlet `{}` must be flat: a fixed velocity is applied along one normal",
+                    region.name
+                );
+                let v = scale(normalize(sum), -speed);
+                let v = format!("({} {} {})", tidy(v[0]), tidy(v[1]), tidy(v[2]));
+                u.push_str(&format!(
+                    "{} {{ type fixedValue; value uniform {v}; }}\n",
+                    region.name
+                ));
+                p.push_str(&format!("{} {{ type zeroGradient; }}\n", region.name));
+            }
+            Boundary::PressureOutlet { pressure } => {
+                // zeroGradient for outflow, zero velocity where flow would enter.
+                u.push_str(&format!(
+                    "{} {{ type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }}\n",
+                    region.name
+                ));
+                p.push_str(&format!(
+                    "{} {{ type fixedValue; value uniform {pressure}; }}\n",
+                    region.name
+                ));
+            }
+            Boundary::Wall {} => {
+                u.push_str(&format!("{} {{ type noSlip; }}\n", region.name));
+                p.push_str(&format!("{} {{ type zeroGradient; }}\n", region.name));
+            }
+        }
+    }
+    u.push_str(&format!("{BACKGROUND_PATCH} {{ type noSlip; }}\n}}\n"));
+    p.push_str(&format!(
+        "{BACKGROUND_PATCH} {{ type zeroGradient; }}\n}}\n"
+    ));
+    Ok((u, p))
+}
+
+/// Drop floating-point noise below 1e-12 so axis-aligned inlets read cleanly.
+fn tidy(v: f64) -> f64 {
+    if v.abs() < 1e-12 {
+        0.
+    } else {
+        v
+    }
+}
+
+/// Second-order bounded linear-upwind convection with a limited gradient.
+const FV_SCHEMES: &str = "/* Fluidcraft internal-flow fvSchemes */
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    \"system\";
+    object      fvSchemes;
+}
+
+ddtSchemes
+{
+    default         Euler;
+}
+
+gradSchemes
+{
+    default         Gauss linear;
+    grad(U)         cellLimited Gauss linear 1;
+}
+
+divSchemes
+{
+    default         none;
+    div(phi,U)      bounded Gauss linearUpwind grad(U);
+    div((nuEff*dev2(T(grad(U))))) Gauss linear;
+}
+
+laplacianSchemes
+{
+    default         Gauss linear limited corrected 0.5;
+}
+
+interpolationSchemes
+{
+    default         linear;
+}
+
+snGradSchemes
+{
+    default         limited corrected 0.5;
+}
+";
+
+/// Transient run of [`FLOW_THROUGHS`] flow-through times, written twice per
+/// flow-through in ASCII (the saved-field reader's format).
+fn control_dict(flow_through: f64) -> String {
+    let end = FLOW_THROUGHS * flow_through;
+    let write = flow_through / 2.;
+    format!(
+        "/* Fluidcraft internal-flow controlDict: endTime = {FLOW_THROUGHS} flow-through times V/Q */
+FoamFile
+{{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    location    \"system\";
+    object      controlDict;
+}}
+
+solver          incompressibleFluid;
+startFrom       latestTime;
+startTime       0;
+stopAt          endTime;
+endTime         {end:.6e};
+deltaT          1e-05;
+writeControl    adjustableRunTime;
+writeInterval   {write:.6e};
+purgeWrite      0;
+writeFormat     ascii;
+writePrecision  6;
+writeCompression off;
+timeFormat      general;
+timePrecision   6;
+runTimeModifiable yes;
+adjustTimeStep  yes;
+maxCo           1.0;
+"
+    )
+}
+
+fn header(object: &str) -> String {
+    format!(
+        "/* Fluidcraft internal-flow {object} */\nFoamFile {{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    location    \"system\";\n    object      {object};\n}}\n"
+    )
+}
+
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn scale(a: Vec3, s: f64) -> Vec3 {
+    a.map(|c| c * s)
+}
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn norm(a: Vec3) -> f64 {
+    dot(a, a).sqrt()
+}
+fn normalize(a: Vec3) -> Vec3 {
+    let n = norm(a);
+    if n > 0. {
+        scale(a, 1. / n)
+    } else {
+        a
+    }
+}
+
+/// Möller–Trumbore: does the ray from `origin` along `dir` cross the triangle?
+fn ray_hits(origin: Vec3, dir: Vec3, t: &Triangle) -> bool {
+    let e1 = sub(t[1], t[0]);
+    let e2 = sub(t[2], t[0]);
+    let h = cross(dir, e2);
+    let a = dot(e1, h);
+    if a.abs() < 1e-300 {
+        return false;
+    }
+    let f = 1. / a;
+    let s = sub(origin, t[0]);
+    let u = f * dot(s, h);
+    if !(0. ..=1.).contains(&u) {
+        return false;
+    }
+    let q = cross(s, e1);
+    let v = f * dot(dir, q);
+    if v < 0. || u + v > 1. {
+        return false;
+    }
+    f * dot(e2, q) > 0.
+}
+
+/// Closest point on a triangle (Ericson, Real-Time Collision Detection 5.1.5).
+fn closest_point(p: Vec3, t: &Triangle) -> Vec3 {
+    let [a, b, c] = *t;
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0. && d2 <= 0. {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0. && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0. && d1 >= 0. && d3 <= 0. {
+        return add(a, scale(ab, d1 / (d1 - d3)));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0. && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0. && d2 >= 0. && d6 <= 0. {
+        return add(a, scale(ac, d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0. && (d4 - d3) >= 0. && (d5 - d6) >= 0. {
+        return add(b, scale(sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+    }
+    let denom = 1. / (va + vb + vc);
+    add(a, add(scale(ab, vb * denom), scale(ac, vc * denom)))
+}
+
+/// Test fixtures: closed, capped tubes with `inlet`, `outlet` and `wall` regions.
+#[doc(hidden)]
+pub mod fixtures {
+    use super::*;
+
+    /// A capped tube of `radius` following `path` (a polyline of centre points),
+    /// `segments` facets around, inlet cap at the first point, outlet at the last.
+    /// Facets wind outward. Joints use the bisector plane, so bends stay closed.
+    pub fn tube(path: &[Vec3], radius: f64, segments: usize) -> FluidRegion {
+        assert!(path.len() >= 2 && segments >= 3);
+        let tangent = |i: usize| -> Vec3 {
+            let prev = if i > 0 {
+                normalize(sub(path[i], path[i - 1]))
+            } else {
+                [0.; 3]
+            };
+            let next = if i + 1 < path.len() {
+                normalize(sub(path[i + 1], path[i]))
+            } else {
+                [0.; 3]
+            };
+            normalize(add(prev, next))
+        };
+        // A frame carried along the path keeps rings aligned (no twist).
+        let first = normalize(sub(path[1], path[0]));
+        let helper = if first[0].abs() < 0.9 {
+            [1., 0., 0.]
+        } else {
+            [0., 1., 0.]
+        };
+        let mut side = normalize(cross(first, helper));
+        let mut rings: Vec<Vec<Vec3>> = Vec::new();
+        for i in 0..path.len() {
+            let t = tangent(i);
+            side = normalize(sub(side, scale(t, dot(side, t))));
+            let up = cross(t, side);
+            // Stretch the ring on the bisector plane so the tube keeps its radius.
+            let seg = if i > 0 {
+                normalize(sub(path[i], path[i - 1]))
+            } else {
+                first
+            };
+            let stretch = 1. / dot(seg, t).abs().max(1e-6);
+            let in_plane = normalize(sub(seg, scale(t, dot(seg, t))));
+            rings.push(
+                (0..segments)
+                    .map(|k| {
+                        let a = std::f64::consts::TAU * k as f64 / segments as f64;
+                        let r = add(scale(side, a.cos() * radius), scale(up, a.sin() * radius));
+                        // Lengthen the component along the bend direction.
+                        let along = dot(r, in_plane);
+                        let r = add(r, scale(in_plane, along * (stretch - 1.)));
+                        add(path[i], r)
+                    })
+                    .collect(),
+            );
+        }
+        let mut wall = Vec::new();
+        for w in rings.windows(2) {
+            for k in 0..segments {
+                let k1 = (k + 1) % segments;
+                wall.push([w[0][k], w[1][k], w[1][k1]]);
+                wall.push([w[0][k], w[1][k1], w[0][k1]]);
+            }
+        }
+        let cap = |ring: &[Vec3], centre: Vec3, flip: bool| -> Vec<Triangle> {
+            (0..segments)
+                .map(|k| {
+                    let k1 = (k + 1) % segments;
+                    if flip {
+                        [centre, ring[k1], ring[k]]
+                    } else {
+                        [centre, ring[k], ring[k1]]
+                    }
+                })
+                .collect()
+        };
+        let last = path.len() - 1;
+        let mut surface = FluidRegion {
+            regions: vec![
+                Region {
+                    name: "inlet".into(),
+                    triangles: cap(&rings[0], path[0], false),
+                },
+                Region {
+                    name: "outlet".into(),
+                    triangles: cap(&rings[last], path[last], true),
+                },
+                Region {
+                    name: "wall".into(),
+                    triangles: wall,
+                },
+            ],
+        };
+        if surface.signed_volume() < 0. {
+            for r in &mut surface.regions {
+                for t in &mut r.triangles {
+                    t.swap(1, 2);
+                }
+            }
+        }
+        surface
+    }
+
+    /// A closed cuboid duct: `inlet` is the x = lo face, `outlet` the x = hi face,
+    /// `wall` the rest. The inlet's first facet lies in the lower z third; the
+    /// bottom face splits along x = y and the top face along x + y = 1 (unit box).
+    pub fn cuboid(lo: Vec3, hi: Vec3) -> FluidRegion {
+        let [x0, y0, z0] = lo;
+        let [x1, y1, z1] = hi;
+        let quad = |q: [Vec3; 4]| vec![[q[0], q[1], q[2]], [q[0], q[2], q[3]]];
+        let inlet = quad([[x0, y1, z1], [x0, y1, z0], [x0, y0, z0], [x0, y0, z1]]);
+        let outlet = quad([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]]);
+        let mut wall = quad([[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]]);
+        wall.extend(quad([
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+            [x0, y0, z1],
+        ]));
+        wall.extend(quad([
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y0, z1],
+            [x0, y0, z1],
+        ]));
+        wall.extend(quad([
+            [x0, y1, z0],
+            [x0, y1, z1],
+            [x1, y1, z1],
+            [x1, y1, z0],
+        ]));
+        FluidRegion {
+            regions: vec![
+                Region {
+                    name: "inlet".into(),
+                    triangles: inlet,
+                },
+                Region {
+                    name: "outlet".into(),
+                    triangles: outlet,
+                },
+                Region {
+                    name: "wall".into(),
+                    triangles: wall,
+                },
+            ],
+        }
+    }
+
+    /// A straight capped cylinder along +z from the origin.
+    pub fn cylinder(radius: f64, length: f64, segments: usize) -> FluidRegion {
+        tube(&[[0.; 3], [0., 0., length]], radius, segments)
+    }
+
+    /// A U-bend: up `leg`, a semicircular bend of centreline radius `bend`, back down.
+    /// Its bounding-box centre lies outside the tube.
+    pub fn u_bend(radius: f64, leg: f64, bend: f64, segments: usize) -> FluidRegion {
+        let mut path = vec![[0., 0., 0.], [0., 0., leg]];
+        for k in 1..12 {
+            let a = std::f64::consts::PI * k as f64 / 12.;
+            path.push([bend - bend * a.cos(), 0., leg + bend * a.sin()]);
+        }
+        path.push([2. * bend, 0., leg]);
+        path.push([2. * bend, 0., 0.]);
+        tube(&path, radius, segments)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::*;
+    use super::*;
+
+    #[test]
+    fn parses_named_regions_and_round_trips() {
+        let surface = cylinder(5., 20., 24);
+        let text = surface.to_ascii();
+        let parsed = FluidRegion::parse(&text).unwrap();
+        let names: Vec<_> = parsed.regions.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["inlet", "outlet", "wall"]);
+        assert_eq!(parsed.regions[2].triangles.len(), 48);
+        assert_eq!(parsed.open_edges(), 0);
+        assert_eq!(parsed.misoriented_edges(), 0);
+        // Inscribed 24-gon prism: 0.5 * n * r² * sin(2π/n) * L.
+        let expected = 0.5 * 24. * 25. * (std::f64::consts::TAU / 24.).sin() * 20.;
+        assert!((parsed.signed_volume() - expected).abs() < 1e-9 * expected);
+    }
+
+    #[test]
+    fn rejects_malformed_or_unnamed_regions() {
+        let one = "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n";
+        let cases = [
+            (format!("solid\n{one}endsolid\n"), "needs a region name"),
+            (
+                format!("solid inlet\n{one}endsolid inlet\nsolid inlet\n{one}endsolid inlet\n"),
+                "appears twice",
+            ),
+            (
+                format!("solid 1inlet\n{one}endsolid\n"),
+                "must start with a letter",
+            ),
+            (format!("solid background\n{one}endsolid\n"), "reserved"),
+            (format!("solid inlet\n{one}"), "no `endsolid`"),
+            (
+                format!("solid inlet\n{one}endsolid outlet\n"),
+                "does not match",
+            ),
+            ("solid inlet\nendsolid inlet\n".to_string(), "no facets"),
+            (String::new(), "no solids"),
+        ];
+        for (text, message) in cases {
+            let error = format!("{:#}", FluidRegion::parse(&text).unwrap_err());
+            assert!(error.contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn binary_stl_is_refused_with_a_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fluid.stl");
+        let mut bytes = vec![0u8; 84 + 50];
+        bytes[80] = 1;
+        std::fs::write(&path, bytes).unwrap();
+        let error = format!("{:#}", FluidRegion::read(&path).unwrap_err());
+        assert!(error.contains("no region names"), "{error}");
+    }
+
+    #[test]
+    fn settings_reject_missing_unknown_and_invalid_regions() {
+        let surface = cylinder(5., 20., 16);
+        let flow = InternalFlow::default();
+        flow.validate_regions(&surface).unwrap();
+
+        let mut missing = flow.clone();
+        missing.boundaries.remove("wall");
+        let error = missing.validate_regions(&surface).unwrap_err().to_string();
+        assert!(
+            error.contains("Region `wall`") && error.contains("no boundary type"),
+            "{error}"
+        );
+
+        let mut unknown = flow.clone();
+        unknown.boundaries.insert("side".into(), Boundary::Wall {});
+        let error = unknown.validate_regions(&surface).unwrap_err().to_string();
+        assert!(
+            error.contains("Unknown region `side`") && error.contains("inlet, outlet, wall"),
+            "{error}"
+        );
+
+        for (edit, message) in [
+            (
+                (|f: &mut InternalFlow| f.cell_size = 0.) as fn(&mut InternalFlow),
+                "cell size",
+            ),
+            (|f| f.cell_size = f64::NAN, "cell size"),
+            (|f| f.wall_layers = 11, "10 wall layers"),
+            (
+                |f| {
+                    f.boundaries
+                        .insert("inlet".into(), Boundary::VelocityInlet { speed: -1. });
+                },
+                "positive speed",
+            ),
+            (
+                |f| {
+                    f.boundaries.insert(
+                        "outlet".into(),
+                        Boundary::PressureOutlet {
+                            pressure: f64::INFINITY,
+                        },
+                    );
+                },
+                "finite kinematic pressure",
+            ),
+            (
+                |f| {
+                    f.boundaries.insert("inlet".into(), Boundary::Wall {});
+                },
+                "at least one velocity inlet",
+            ),
+            (
+                |f| {
+                    f.boundaries.insert("outlet".into(), Boundary::Wall {});
+                },
+                "at least one pressure outlet",
+            ),
+            (
+                |f| {
+                    f.boundaries.insert("bad name".into(), Boundary::Wall {});
+                },
+                "must start with a letter",
+            ),
+            (|f| f.boundaries.clear(), "Assign a boundary type"),
+        ] {
+            let mut f = flow.clone();
+            edit(&mut f);
+            let error = f.validate().unwrap_err().to_string();
+            assert!(error.contains(message), "{message}: {error}");
+            assert!(prepare(&surface, 1., &f).is_err());
+        }
+    }
+
+    #[test]
+    fn settings_json_is_strict_and_round_trips() {
+        let flow = InternalFlow::default();
+        let json = serde_json::to_string(&flow).unwrap();
+        assert!(
+            json.contains(r#""inlet":{"type":"velocity_inlet","speed":0.1}"#),
+            "{json}"
+        );
+        assert!(json.contains(r#""wall":{"type":"wall"}"#), "{json}");
+        assert_eq!(serde_json::from_str::<InternalFlow>(&json).unwrap(), flow);
+        for bad in [
+            r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"inlet":{"type":"jet"}}}"#,
+            r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{},"extra":1}"#,
+            r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":1,"x":2}}}"#,
+        ] {
+            assert!(serde_json::from_str::<InternalFlow>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn patches_come_from_regions_with_their_types() {
+        let surface = cylinder(5., 20., 16);
+        let flow = InternalFlow {
+            cell_size: 1.,
+            ..Default::default()
+        };
+        let prepared = prepare(&surface, 1., &flow).unwrap();
+        let snappy = &prepared.snappy_hex_mesh_dict;
+        for (name, kind) in [("inlet", "patch"), ("outlet", "patch"), ("wall", "wall")] {
+            let block = snappy
+                .split(&format!("                {name}\n"))
+                .nth(1)
+                .unwrap();
+            assert!(block.contains(&format!("type {kind};")), "{name}: {block}");
+        }
+        assert!(snappy.contains("castellatedMesh on;"));
+        assert!(snappy.contains("snap            on;"));
+        assert!(snappy.contains("addLayers       on;"));
+        assert!(snappy.contains(&format!("file \"{SURFACE_FILE}\"")));
+        for name in ["inlet", "outlet", "wall"] {
+            assert!(snappy.contains(&format!(
+                "{name}\n            {{\n                name {name};"
+            )));
+        }
+        let layers = snappy
+            .split("    layers\n")
+            .nth(1)
+            .unwrap()
+            .split("expansionRatio")
+            .next()
+            .unwrap();
+        assert!(layers.contains("wall\n        {\n            nSurfaceLayers 3;"));
+        assert!(!layers.contains("inlet") && !layers.contains("outlet"));
+        assert!(prepared.surface.starts_with("solid inlet\n"));
+        assert!(prepared.surface.contains("endsolid wall\n"));
+        assert_eq!(
+            prepared.block_mesh_dict.matches(BACKGROUND_PATCH).count(),
+            1
+        );
+
+        let no_layers = InternalFlow {
+            wall_layers: 0,
+            ..flow
+        };
+        let snappy = prepare(&surface, 1., &no_layers)
+            .unwrap()
+            .snappy_hex_mesh_dict;
+        assert!(snappy.contains("addLayers       off;"));
+        assert!(!snappy.contains("nSurfaceLayers"));
+    }
+
+    #[test]
+    fn boundary_types_set_velocity_and_pressure() {
+        let surface = cylinder(5., 20., 16);
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            ..Default::default()
+        };
+        flow.boundaries
+            .insert("inlet".into(), Boundary::VelocityInlet { speed: 0.25 });
+        flow.boundaries
+            .insert("outlet".into(), Boundary::PressureOutlet { pressure: 2.5 });
+        let p = prepare(&surface, 1., &flow).unwrap();
+        // The inlet cap is at z=0, so its inward normal is +z.
+        assert!(
+            p.u.contains("inlet { type fixedValue; value uniform (0 0 0.25); }"),
+            "{}",
+            p.u
+        );
+        assert!(p.u.contains(
+            "outlet { type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }"
+        ));
+        assert!(p.u.contains("wall { type noSlip; }"));
+        assert!(p.u.contains("background { type noSlip; }"));
+        assert!(p.p.contains("inlet { type zeroGradient; }"));
+        assert!(p
+            .p
+            .contains("outlet { type fixedValue; value uniform 2.5; }"));
+        assert!(p.p.contains("wall { type zeroGradient; }"));
+        assert!(p.p.contains("background { type zeroGradient; }"));
+        assert_eq!(p.u.matches('{').count(), p.u.matches('}').count());
+
+        // Inward-wound facets still give an inward inlet velocity.
+        let mut flipped = surface.clone();
+        for r in &mut flipped.regions {
+            for t in &mut r.triangles {
+                t.swap(1, 2);
+            }
+        }
+        let p = prepare(&flipped, 1., &flow).unwrap();
+        assert!(p.u.contains("value uniform (0 0 0.25);"), "{}", p.u);
+
+        // A fixed inlet velocity needs one normal: a curved region is refused.
+        let mut curved = flow.clone();
+        curved
+            .boundaries
+            .insert("wall".into(), Boundary::VelocityInlet { speed: 0.1 });
+        let error = prepare(&surface, 1., &curved).err().unwrap().to_string();
+        assert!(error.contains("`wall` must be flat"), "{error}");
+    }
+
+    #[test]
+    fn inside_point_is_inside_a_bent_region_where_the_box_centre_is_not() {
+        let surface = u_bend(5., 40., 20., 24);
+        assert_eq!(surface.open_edges(), 0);
+        assert_eq!(surface.misoriented_edges(), 0);
+        assert!(surface.signed_volume() > 0.);
+        let centre = surface.bounds().center();
+        assert!(
+            !surface.contains(centre),
+            "fixture must defeat the bbox centre"
+        );
+        let flow = InternalFlow {
+            cell_size: 1.,
+            ..Default::default()
+        };
+        let grid = Grid::around(&surface.bounds(), flow.cell_size).unwrap();
+        let p = inside_point(&surface, &flow, &grid).unwrap();
+        assert!(surface.contains(p));
+        // The whole background cell around the point is fluid, near the inlet.
+        assert!(surface.distance(p) >= 0.5 * 3f64.sqrt());
+        assert!(p[2] > 0. && p[2] < 5. && p[0].hypot(p[1]) < 5.);
+        let again = grid.cell_centre(p);
+        assert!((0..3).all(|i| (again[i] - p[i]).abs() < 1e-9));
+        let snappy = prepare(&surface, 1., &flow).unwrap().snappy_hex_mesh_dict;
+        assert!(snappy.contains(&format!(
+            "insidePoint ({:.9e} {:.9e} {:.9e});",
+            p[0], p[1], p[2]
+        )));
+    }
+
+    #[test]
+    fn unit_scale_converts_millimetres_to_metres() {
+        let surface = cylinder(5., 20., 16);
+        let flow = InternalFlow {
+            cell_size: 0.001,
+            ..Default::default()
+        };
+        let p = prepare(&surface, 0.001, &flow).unwrap();
+        let mm = surface.signed_volume();
+        assert!((p.volume - mm * 1e-9).abs() < 1e-12 * mm);
+        // 10 mm + 3 cells of margin each side at 1 mm = 16 cells across.
+        assert_eq!(p.grid.cells[0], 16);
+        assert_eq!(p.grid.cells[2], 26);
+        assert!(p.inside_point[2] > 0. && p.inside_point[2] < 0.005);
+        assert!(prepare(&surface, 0., &flow).is_err());
+        let error = prepare(&surface, 1., &flow).unwrap_err().to_string();
+        assert!(error.contains("background cells"), "{error}");
+    }
+
+    #[test]
+    fn open_or_inside_out_surfaces_are_reported() {
+        let mut open = cylinder(5., 20., 16);
+        open.regions.retain(|r| r.name != "outlet");
+        let flow = InternalFlow {
+            cell_size: 1.,
+            boundaries: BTreeMap::from([
+                ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
+                ("wall".into(), Boundary::PressureOutlet { pressure: 0. }),
+            ]),
+            ..Default::default()
+        };
+        let error = prepare(&open, 1., &flow).unwrap_err().to_string();
+        assert!(error.contains("not closed"), "{error}");
+        let mut mixed = cylinder(5., 20., 16);
+        for t in &mut mixed.regions[0].triangles {
+            t.swap(1, 2);
+        }
+        let error = prepare(
+            &mixed,
+            1.,
+            &InternalFlow {
+                cell_size: 1.,
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("consistently oriented"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::fixtures::*;
+    use super::*;
+
+    fn duct_flow(cell: f64) -> InternalFlow {
+        InternalFlow {
+            cell_size: cell,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fallback_takes_the_candidate_furthest_from_the_surface() {
+        // 10 x 1 inlet: hydraulic diameter 20/11, so a 0.45 cell is allowed but no
+        // whole cell fits across the 1-unit height: the fallback path is taken.
+        let duct = cuboid([0.; 3], [20., 10., 1.]);
+        let flow = duct_flow(0.45);
+        let grid = Grid::around(&duct.bounds(), flow.cell_size).unwrap();
+        let p = inside_point(&duct, &flow, &grid).unwrap();
+        assert!(duct.contains(p));
+        let clearance = duct.distance(p);
+        assert!(
+            clearance < 0.5 * 3f64.sqrt() * 0.45,
+            "fallback path not taken"
+        );
+        // Cell centres across the height sit at z = 0.225 and 0.675.
+        assert!((clearance - 0.325).abs() < 1e-9, "clearance {clearance}");
+    }
+
+    #[test]
+    fn cell_too_coarse_for_the_inlet_is_refused() {
+        let duct = cuboid([0.; 3], [20., 10., 1.]);
+        let error = format!("{:#}", prepare(&duct, 1., &duct_flow(0.5)).unwrap_err());
+        assert!(
+            error.contains("too coarse") && error.contains("inlet"),
+            "{error}"
+        );
+        prepare(&duct, 1., &duct_flow(0.45)).unwrap();
+    }
+
+    #[test]
+    fn wall_rejects_unknown_fields() {
+        let bad = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"wall":{"type":"wall","speed":1}}}"#;
+        assert!(serde_json::from_str::<InternalFlow>(bad).is_err());
+        let good = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"wall":{"type":"wall"}}}"#;
+        assert!(serde_json::from_str::<InternalFlow>(good).is_ok());
+    }
+
+    #[test]
+    fn duplicate_region_keys_are_rejected() {
+        let bad = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"wall":{"type":"wall"},"wall":{"type":"wall"}}}"#;
+        let error = serde_json::from_str::<InternalFlow>(bad)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("`wall`") && error.contains("twice"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn parser_strips_bom_and_ignores_normals() {
+        let text = cylinder(5., 20., 16)
+            .to_ascii()
+            .replace("facet normal", "facet normal nan nan nan\n    garbage");
+        assert!(
+            FluidRegion::parse(&text).is_err(),
+            "only the three normal values are skipped"
+        );
+        let mut text = String::from("\u{feff}");
+        for line in cylinder(5., 20., 16).to_ascii().lines() {
+            if line.trim_start().starts_with("facet normal") {
+                text.push_str("  facet normal nan inf -nan\n");
+            } else {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        let parsed = FluidRegion::parse(&text).unwrap();
+        assert_eq!(parsed.regions[0].name, "inlet");
+        assert_eq!(parsed.regions.len(), 3);
+    }
+
+    #[test]
+    fn disjoint_shells_are_reported() {
+        let a = cylinder(5., 20., 16);
+        let b = cylinder(5., 20., 16).scaled(1.).unwrap();
+        let mut two = a.clone();
+        for (r, other) in two.regions.iter_mut().zip(&b.regions) {
+            r.triangles.extend(
+                other
+                    .triangles
+                    .iter()
+                    .map(|t| t.map(|v| [v[0] + 30., v[1], v[2]])),
+            );
+        }
+        let error = format!("{:#}", prepare(&two, 1., &duct_flow(1.)).unwrap_err());
+        assert!(error.contains("2 disjoint shells"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn internal_case_numerics_and_run_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let stl = dir.path().join("fluid.stl");
+        let surface = cylinder(5., 30., 32);
+        std::fs::write(&stl, surface.to_ascii()).unwrap();
+        let setup = crate::domain::Setup {
+            internal: Some(duct_flow(0.001)),
+            ..Default::default()
+        };
+        let profile = crate::of::GeometryProfile {
+            input: stl,
+            scale: 0.001,
+            solidcraft: None,
+            add_layers: false,
+        };
+        let case = dir.path().join("case");
+        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup))
+            .await
+            .unwrap();
+        let read = |p: &str| std::fs::read_to_string(case.join(p)).unwrap();
+        assert!(read("system/fvSchemes")
+            .contains("div(phi,U)      bounded Gauss linearUpwind grad(U);"));
+        assert!(!read("system/fvSchemes").contains("Gauss upwind"));
+        // endTime = 3 flow-through times V / Q, Q = speed x inlet area.
+        let area: f64 = surface.regions[0]
+            .triangles
+            .iter()
+            .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
+            .sum();
+        let through = surface.signed_volume() / (0.1 * area * 1e3);
+        let control = read("system/controlDict");
+        let end: f64 = control
+            .lines()
+            .find_map(|l| l.strip_prefix("endTime"))
+            .unwrap()
+            .trim()
+            .trim_end_matches(';')
+            .parse()
+            .unwrap();
+        assert!(
+            (end / (3. * through) - 1.).abs() < 1e-3,
+            "endTime {end} vs {through}"
+        );
+        assert!(read("0/U").contains(
+            "outlet { type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }"
+        ));
+        let snappy = read("system/snappyHexMeshDict");
+        assert!(snappy.contains("#includeEtc \"caseDicts/mesh/generation/meshQualityDict\""));
+        assert!(!snappy.contains("maxNonOrtho"));
+    }
+
+    #[test]
+    fn fallback_below_a_quarter_cell_is_refused() {
+        assert!(best_candidate(&[], 1.).is_err());
+        let error = best_candidate(&[([0.; 3], 0.2), ([1.; 3], 0.24)], 1.)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("quarter") && error.contains("smaller cell"),
+            "{error}"
+        );
+        assert_eq!(
+            best_candidate(&[([0.; 3], 0.2), ([1.; 3], 0.3)], 1.).unwrap(),
+            [1.; 3]
+        );
+    }
+
+    #[test]
+    fn oversized_stl_is_refused_before_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fluid.stl");
+        let text = cylinder(5., 20., 16).to_ascii();
+        std::fs::write(&path, &text).unwrap();
+        let limit = text.len() as u64;
+        FluidRegion::read_limited(&path, limit).unwrap();
+        let error = FluidRegion::read_limited(&path, limit - 1)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("larger than"), "{error}");
+        assert_eq!(MAX_STL_BYTES, 128 * 1024 * 1024);
+    }
+
+    #[test]
+    fn cell_centre_is_half_a_cell_from_the_grid_lines() {
+        let grid = Grid::around(&cylinder(5., 20., 16).bounds(), 0.7).unwrap();
+        for p in [[0.1, -2.3, 7.9], [4.9, 4.9, 0.01], [-4.99, 0., 19.99]] {
+            let c = grid.cell_centre(p);
+            for i in 0..3 {
+                let f = (c[i] - grid.origin[i]) / grid.cell;
+                assert!((f - f.floor() - 0.5).abs() < 1e-9, "{f}");
+                assert!((c[i] - p[i]).abs() <= 0.5 * grid.cell + 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_on_a_facet_does_not_count_that_facet() {
+        let unit = cuboid([0.; 3], [1.; 3]);
+        let top = &unit.regions[2].triangles[2..4];
+        let on_top = [0.25, 0.25, 1.];
+        let hits = top
+            .iter()
+            .filter(|t| ray_hits(on_top, [0., 0., 1.], t))
+            .count();
+        assert_eq!(hits, 0, "a hit at t = 0 is not a crossing");
+        assert_eq!(
+            top.iter()
+                .filter(|t| ray_hits([0.25, 0.25, 0.5], [0., 0., 1.], t))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn majority_outvotes_a_ray_through_a_shared_edge() {
+        let unit = cuboid([0.; 3], [1.; 3]);
+        // The top face splits along x + y = 1, the bottom along x = y. An axis
+        // ray through (0.75, 0.25) crosses the top diagonal: both facets count.
+        let rays = [
+            [0., 0., 1.],
+            [-0.414_213_562_3, 0.732_050_807_5, -0.541_381_265_1],
+            [0.302_775_637_7, -0.381_966_011_3, 0.873_183_905_6],
+        ];
+        let count = |p: Vec3, dir: Vec3| {
+            unit.triangles()
+                .filter(|t| ray_hits(p, normalize(dir), t))
+                .count()
+        };
+        let inside = [0.75, 0.25, 0.5];
+        assert_eq!(
+            count(inside, rays[0]),
+            2,
+            "edge ray miscounts an inside point"
+        );
+        assert!(unit.contains_along(inside, &rays));
+        // Below the box: the axis ray enters through the bottom diagonal (2) and
+        // leaves through the top (1), an odd count for an outside point.
+        let outside = [0.25, 0.25, -0.5];
+        assert_eq!(
+            count(outside, rays[0]),
+            3,
+            "edge ray miscounts an outside point"
+        );
+        assert!(!unit.contains_along(outside, &rays));
+    }
+}

@@ -38,6 +38,11 @@ pub enum Command {
         /// Explicit domain/BC setup as JSON; otherwise historical defaults.
         #[arg(long, value_parser = parse_domain)]
         domain: Option<Box<crate::domain::Setup>>,
+        /// Internal flow (docs/adr/0002) as JSON: mesh the inside of the
+        /// --geometry Fluid region STL; each named solid becomes a patch, e.g.
+        /// {"cell_size":0.0005,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":0.1},"outlet":{"type":"pressure_outlet","pressure":0},"wall":{"type":"wall"}}}
+        #[arg(long, value_parser = parse_internal_flow, conflicts_with_all = ["domain", "layers"], requires = "geometry")]
+        internal_flow: Option<Box<crate::internal_flow::InternalFlow>>,
         /// Output path for the new OpenFOAM case.
         path: std::path::PathBuf,
         /// Built-in fluid: water, dry_air, therminol_66 or liquid_sodium.
@@ -155,6 +160,15 @@ fn parse_domain(text: &str) -> std::result::Result<Box<crate::domain::Setup>, St
     Ok(Box::new(setup))
 }
 
+fn parse_internal_flow(
+    text: &str,
+) -> std::result::Result<Box<crate::internal_flow::InternalFlow>, String> {
+    let flow: crate::internal_flow::InternalFlow =
+        serde_json::from_str(text).map_err(|e| e.to_string())?;
+    flow.validate().map_err(|e| e.to_string())?;
+    Ok(Box::new(flow))
+}
+
 pub async fn run(args: Args) -> Result<()> {
     crate::cancellation::check()?;
     match args.command {
@@ -177,6 +191,7 @@ pub async fn run(args: Args) -> Result<()> {
         }
         Command::New {
             domain,
+            internal_flow,
             path,
             overwrite,
             geometry,
@@ -188,6 +203,18 @@ pub async fn run(args: Args) -> Result<()> {
             temperature_k,
             fluid_overrides,
         } => {
+            // The default transport properties are air; internal-flow cases name their fluid.
+            anyhow::ensure!(
+                internal_flow.is_none() || fluid.is_some() || fluid_file.is_some(),
+                "Internal flow requires --fluid (or --fluid-file) with --temperature-k"
+            );
+            let domain = match internal_flow {
+                Some(flow) => Some(Box::new(crate::domain::Setup {
+                    internal: Some(*flow),
+                    ..Default::default()
+                })),
+                None => domain,
+            };
             if let Some(setup) = &domain {
                 setup.validate(None)?;
             }
@@ -446,5 +473,61 @@ async fn geometry(command: GeometryCommand) -> Result<()> {
             );
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod internal_flow_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn internal_flow_requires_a_fluid_and_creates_nothing_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let stl = dir.path().join("fluid.stl");
+        std::fs::write(
+            &stl,
+            crate::internal_flow::fixtures::cylinder(5., 30., 32).to_ascii(),
+        )
+        .unwrap();
+        let case = dir.path().join("case");
+        let flow = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":0.1},"outlet":{"type":"pressure_outlet","pressure":0},"wall":{"type":"wall"}}}"#;
+        let args = |fluid: bool| {
+            let mut argv = vec![
+                "fluidcraft".to_string(),
+                "new".into(),
+                case.display().to_string(),
+                "--geometry".into(),
+                stl.display().to_string(),
+                "--scale".into(),
+                "0.001".into(),
+                "--internal-flow".into(),
+                flow.into(),
+            ];
+            if fluid {
+                argv.extend(["--fluid", "water", "--temperature-k", "293.15"].map(String::from));
+            }
+            Args::try_parse_from(argv).unwrap()
+        };
+        let error = format!("{:#}", run(args(false)).await.unwrap_err());
+        assert!(error.contains("--fluid"), "{error}");
+        assert!(!case.exists());
+        run(args(true)).await.unwrap();
+        assert!(case.join("fluidcraft-material.json").exists());
+        let duplicate = flow.replace(
+            r#""wall":{"type":"wall"}"#,
+            r#""wall":{"type":"wall"},"wall":{"type":"wall"}"#,
+        );
+        let error = Args::try_parse_from([
+            "fluidcraft",
+            "new",
+            "other",
+            "--geometry",
+            "fluid.stl",
+            "--internal-flow",
+            &duplicate,
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("assigned twice"), "{error}");
     }
 }
