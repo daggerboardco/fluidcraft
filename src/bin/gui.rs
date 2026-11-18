@@ -1,3 +1,5 @@
+#[path = "gui/accessibility.rs"]
+mod accessibility;
 #[path = "gui/documents.rs"]
 mod documents;
 #[path = "gui/domain_editor.rs"]
@@ -71,6 +73,22 @@ struct Workspace {
     home_page: bool,
     home_section: HomeAction,
     history: Vec<Route>,
+    confirmation_focus: Option<Option<egui::Id>>,
+    commands_focus: Option<egui::Id>,
+    restore_commands_focus: u8,
+    // Workspace commands menu: open last frame, and the pending return of
+    // keyboard focus to its trigger once a chosen item closes it.
+    commands_open: bool,
+    // Last focused task-pane control, so only newly focused ones scroll into view.
+    task_focus: Option<egui::Id>,
+    commands_return: Option<(u8, Option<egui::Id>)>,
+    // Control to refocus after a worker lock disables it; see operation_focus().
+    operation_focus: Option<egui::Id>,
+    operation_focus_captured: bool,
+    // Escape or a pointer press during a lock ends the focus hold.
+    operation_hold_released: bool,
+    // Keyboard-activated Cancel operation disappears with its job.
+    cancel_return: Option<egui::Id>,
     pending_geometry: Option<String>,
     pending_box: bool,
     reading_preview: bool,
@@ -119,6 +137,16 @@ impl Default for Workspace {
             home_page: true,
             home_section: HomeAction::Start,
             history: Vec::new(),
+            confirmation_focus: None,
+            commands_focus: None,
+            restore_commands_focus: 0,
+            commands_open: false,
+            task_focus: None,
+            commands_return: None,
+            operation_focus: None,
+            operation_focus_captured: false,
+            operation_hold_released: false,
+            cancel_return: None,
             pending_geometry: None,
             pending_box: false,
             reading_preview: true,
@@ -212,6 +240,7 @@ impl Workspace {
             {
                 self.navigate(Route::Home);
             }
+            self.accessibility_menu(ui);
         });
     }
     fn case_editable(&self) -> bool {
@@ -222,6 +251,60 @@ impl Workspace {
             && self.recovery.is_none()
             && self.folder_pick.is_none()
             && !self.closing
+    }
+    // Worker locks disable the activating control, so egui drops its focus.
+    // Return focus there once the lock clears unless a modal, picker or the
+    // user has chosen another control in the meantime.
+    fn operation_focus(&mut self, ctx: &egui::Context) {
+        // A native STEP/folder chooser also disables its activating control.
+        let working = self.job.is_some()
+            || self.documents.persisting()
+            || self.preview_read.is_some()
+            || self.folder_pick.is_some();
+        let handed_off = self.confirmation_focus.is_some()
+            || self.restore_commands_focus > 0
+            || self.documents.prompting()
+            || self.simulations.prompting()
+            || self.simulations.busy()
+            || self.recovery.is_some();
+        if working && !self.operation_focus_captured {
+            self.operation_focus_captured = true;
+            self.operation_hold_released = false;
+            if !handed_off {
+                self.operation_focus = ctx.memory(|m| m.focused());
+            }
+        }
+        if !working {
+            self.operation_focus_captured = false;
+            if let Some(cancel) = self.cancel_return.take() {
+                if ctx
+                    .memory(|m| m.focused())
+                    .is_none_or(|current| current == cancel)
+                {
+                    self.restore_commands_focus = 2;
+                    self.operation_focus = None;
+                }
+            }
+        }
+        let Some(id) = self.operation_focus else {
+            return;
+        };
+        if handed_off
+            || self.pending_geometry.is_some()
+            || ctx
+                .memory(|m| m.focused())
+                .is_some_and(|current| current != id)
+        {
+            self.operation_focus = None;
+        } else if !working {
+            if self.case_editable() {
+                self.operation_focus = None;
+                ctx.memory_mut(|m| m.request_focus(id));
+            } else if ctx.read_response(id).is_none() {
+                // The control is gone; nothing to return to.
+                self.operation_focus = None;
+            }
+        }
     }
     fn set_case(&mut self, case: String) {
         if self.case != case {
@@ -479,25 +562,30 @@ impl Workspace {
         ui.heading(STAGES[self.stage]);
         ui.separator();
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(self.stage > 0, egui::Button::new("Previous"))
-                .clicked()
-            {
+            let previous = ui.add_enabled(self.stage > 0, egui::Button::new("Previous"));
+            let next = ui.add_enabled(self.stage + 1 < STAGES.len(), egui::Button::new("Next"));
+            // Reaching either end disables the activated button; keep keyboard
+            // focus on the opposite, still-enabled stage button.
+            if previous.clicked() {
                 self.navigate(Route::Setup(self.stage - 1));
+                if self.stage == 0 && previous.has_focus() {
+                    next.request_focus();
+                }
             }
-            if ui
-                .add_enabled(self.stage + 1 < STAGES.len(), egui::Button::new("Next"))
-                .clicked()
-            {
+            if next.clicked() {
                 self.navigate(Route::Setup(self.stage + 1));
+                if self.stage + 1 == STAGES.len() && next.has_focus() {
+                    previous.request_focus();
+                }
             }
         });
-        ui.label("OpenFOAM case directory (not a .flc document)");
+        let case_label = ui.label("OpenFOAM case directory (not a .flc document)");
         ui.horizontal(|ui| {
             let mut case = self.case.clone();
             let width = (ui.available_width() - 80.0).max(40.0);
             if ui
                 .add_sized([width, 22.0], egui::TextEdit::singleline(&mut case))
+                .labelled_by(case_label.id)
                 .changed()
             {
                 self.set_case(case);
@@ -518,15 +606,19 @@ impl Workspace {
                 }
                 let mut geometry = self.geometry.clone();
                 let mut scale = self.scale;
-                ui.collapsing("Advanced geometry path", |ui| {
-                    ui.text_edit_singleline(&mut geometry);
+                let advanced = ui.collapsing("Advanced geometry path", |ui| {
+                    let label = ui.label("STEP geometry path");
+                    ui.text_edit_singleline(&mut geometry).labelled_by(label.id);
                 });
-                ui.label("Scale to metres");
-                ui.add(egui::DragValue::new(&mut scale).speed(0.001));
+                accessibility::disclosure_state(ui, &advanced);
+                let label = ui.label("Scale to metres");
+                ui.add(egui::DragValue::new(&mut scale).speed(0.001))
+                    .labelled_by(label.id);
                 self.edit_geometry(geometry, scale);
-                ui.collapsing("Advanced mesh options", |ui| {
+                let mesh_options = ui.collapsing("Advanced mesh options", |ui| {
                     ui.checkbox(&mut self.layers, "Generate boundary layers");
                 });
+                accessibility::disclosure_state(ui, &mesh_options);
                 ui.label("Converter coordinates × scale = metres. Source units are not inferred. Preview uses the shared STEP converter. Verify the resulting dimensions; conversion is not geometry qualification.");
                 if !self.geometry.is_empty() {
                     if ui.button("Preview geometry and dimensions").clicked() {
@@ -613,15 +705,12 @@ impl Workspace {
                 ui.label("Surface preview is not the resulting volume mesh. Mesh quality is reported by the tool.");
             }
             3 => {
-                egui::ComboBox::from_label("Fluid for new case")
-                    .selected_text(&self.fluid)
-                    .show_ui(ui, |ui| {
-                        for name in ["water", "dry_air", "therminol_66", "liquid_sodium"] {
-                            ui.selectable_value(&mut self.fluid, name.into(), name);
-                        }
-                    });
-                ui.label("Operating temperature [K]");
-                ui.add(egui::DragValue::new(&mut self.temperature).speed(0.1));
+                let fluids =
+                    ["water", "dry_air", "therminol_66", "liquid_sodium"].map(String::from);
+                accessibility::combo(ui, "Fluid for new case", &mut self.fluid, &fluids);
+                let label = ui.label("Operating temperature [K]");
+                ui.add(egui::DragValue::new(&mut self.temperature).speed(0.1))
+                    .labelled_by(label.id);
                 match fluidcraft::materials::builtin(&self.fluid)
                     .and_then(|d| d.evaluate(self.temperature, None))
                 {
@@ -640,11 +729,13 @@ impl Workspace {
             }
             5 => {
                 ui.label("CPU / OpenFOAM Foundation 14");
-                ui.add(
+                let ranks = ui.add(
                     egui::DragValue::new(&mut self.ranks)
                         .range(1..=256)
                         .prefix("Ranks: "),
                 );
+                ui.ctx()
+                    .accesskit_node_builder(ranks.id, |node| node.set_label("Ranks"));
                 let ready = std::path::Path::new(&self.case)
                     .join("constant/polyMesh/boundary")
                     .is_file()
@@ -688,19 +779,32 @@ impl Workspace {
                     self.inspect();
                 }
                 let case = self.result_case().to_owned();
-                let busy = !self.case_editable() || case.is_empty();
+                let locked = !self.case_editable() || case.is_empty();
                 if case.is_empty() {
                     ui.label("Results source unavailable. Select retained results again or use current case results.");
                 }
-                self.fields.controls(ui, &case, busy);
+                let discard = self.discard_saved_field(&case);
+                self.fields.controls(ui, &case, locked, discard);
             }
         }
+    }
+    // A loaded saved field is an in-memory copy. Drop it for operations that may
+    // change the saved case, but not for a document write alone (such as an
+    // automatic recovery snapshot), which only reads it.
+    fn discard_saved_field(&self, case: &str) -> bool {
+        let document_write_only = self.documents.writing()
+            && self.job.is_none()
+            && self.preview_read.is_none()
+            && self.folder_pick.is_none()
+            && self.recovery.is_none()
+            && !self.closing;
+        case.is_empty() || (!self.case_editable() && !document_write_only)
     }
     fn viewport(&mut self, ui: &mut egui::Ui) {
         if self.stage == 6 {
             let case = self.result_case().to_owned();
-            self.fields
-                .synchronize(&case, !self.case_editable() || case.is_empty());
+            let discard = self.discard_saved_field(&case);
+            self.fields.synchronize(&case, discard);
             if !self.simulations.source.is_empty() {
                 ui.label(&self.simulations.source);
             }
@@ -803,6 +907,12 @@ impl Workspace {
                 }
             }
         }
+        ui.ctx()
+            .accesskit_node_builder(ui.scope_id().with("axis_view_home"), |node| {
+                node.set_role(egui::accesskit::Role::Button);
+                node.set_label("Fit view");
+            });
+        self.viewport_accessibility(ui, &response);
         ui.painter().text(
             rect.left_bottom() + vec2(12.0, -12.0),
             egui::Align2::LEFT_BOTTOM,
@@ -897,6 +1007,33 @@ impl Workspace {
         };
     }
     fn render(&mut self, root: &mut egui::Ui) {
+        self.render_panels(root);
+        self.hold_operation_focus(root.ctx());
+    }
+    // A worker lock disables the control that started it (or the one the user
+    // is on), and egui drops focus from disabled widgets, so the next Tab would
+    // restart at the top of the window. Keep focus on that control for the
+    // lock's duration; Tab and Shift+Tab still move on from it normally.
+    fn hold_operation_focus(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.operation_focus else {
+            return;
+        };
+        // Escape or a pointer press means the user let go of that control:
+        // stop holding it for the rest of this lock.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.any_pressed()) {
+            self.operation_hold_released = true;
+        }
+        let moving = ctx.input(|i| i.key_pressed(egui::Key::Tab));
+        if self.operation_focus_captured
+            && !self.operation_hold_released
+            && !moving
+            && ctx.read_response(id).is_some()
+            && ctx.memory(|m| m.focused()).is_none()
+        {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+    }
+    fn render_panels(&mut self, root: &mut egui::Ui) {
         let context = root.ctx().clone();
         let ctx = &context;
         solidcraft_theme::apply(ctx);
@@ -907,14 +1044,18 @@ impl Workspace {
             self.job.as_mut().and_then(Job::poll)
         };
         self.lifecycle(ctx, outcome);
+        self.history_worker_focus(ctx);
         self.document_frame(ctx);
+        self.history_worker_focus(ctx);
         self.poll_preview();
+        self.operation_focus(ctx);
         self.refresh_preview();
         if self.preview_mesh.is_some() {
             root.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
         self.poll_folder_pick();
+        self.accessibility_shortcuts(ctx);
         self.confirm_selection(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         egui::Panel::top("documents").show(root, |ui| {
@@ -938,7 +1079,9 @@ impl Workspace {
                 report:kit::app_bar::Report{label:"Diagnostics",tip:"Read-only saved results",icon_only:true},search:false,search_shortcut:None,assistant:false,
                 version:None,handles:kit::app_bar::Handles{home:&["home"],home_rect:&["home-rect"],file:&["case"],file_rect:&["case-rect"],plugins:"plugins",button:&["app:"],separator:"separator",search:"search",report:"report",settings:"settings",version:"version"}
             };
-            for action in kit::app_bar::show(ui,&data,bar,bar).actions {
+            let output = kit::app_bar::show(ui,&data,bar,bar);
+            ui.ctx().accesskit_node_builder(ui.scope_id().with("sc_prefs_button"), |node| { node.set_role(egui::accesskit::Role::Button); node.set_label("Material setup"); });
+            for action in output.actions {
                 match action {
                     kit::app_bar::BarAction::Home=>self.navigate(Route::Home),
                     kit::app_bar::BarAction::Button{id}=>match id.as_str(){"check"=>self.start(Command::Check),"surface"=>self.load_surface(),"settings"=>self.navigate(Route::Setup(3)),_=>{}},
@@ -1024,7 +1167,12 @@ impl Workspace {
             };
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), r::GROUP_HEIGHT), Sense::hover());
-            for action in r::show(ui, &row, rect, &mut |_, _| false).actions {
+            let actions = r::show(ui, &row, rect, &mut |_, _| false).actions;
+            accessibility::name_unlabeled_focus(ui.ctx(), |focus| {
+                rect.contains(focus.center())
+                    .then(|| "Simulation tools".to_owned())
+            });
+            for action in actions {
                 if let r::Action::Run { id, .. } = action {
                     match id.as_str() {
                         "setup" => self.navigate(Route::Setup(0)),
@@ -1057,11 +1205,15 @@ impl Workspace {
                     ui.colored_label(Color32::LIGHT_RED, recovery);
                 }
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(&self.status);
-                    if self.job.is_some() && ui.button("Cancel operation").clicked() {
-                        if let Some(job) = &self.job {
+                    accessibility::status(ui, &self.status);
+                    if let Some(job) = &self.job {
+                        let cancel = ui.button("Cancel operation");
+                        if cancel.clicked() {
                             job.cancel();
                             self.status = "Cancellation requested; waiting for cleanup".into();
+                            if cancel.has_focus() {
+                                self.cancel_return = Some(cancel.id);
+                            }
                         }
                     }
                 });
@@ -1101,6 +1253,16 @@ impl Workspace {
                         });
                     }
                 });
+                let rows: Vec<_> = output
+                    .drawn
+                    .iter()
+                    .map(|d| (d.rect, d.label.clone()))
+                    .collect();
+                accessibility::name_unlabeled_focus(ui.ctx(), |rect| {
+                    rows.iter()
+                        .find(|(row, _)| row.contains(rect.center()))
+                        .map(|(_, label)| label.clone())
+                });
                 for event in output.events {
                     if let kit::browser::Event::Click(id) = event {
                         self.navigate(Route::Setup(id as usize));
@@ -1111,8 +1273,10 @@ impl Workspace {
         egui::Panel::right("task")
             .default_size(290.0)
             .show(root, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                // Reveal keyboard focus at once rather than animating towards it.
+                egui::ScrollArea::vertical().animated(false).show(ui, |ui| {
                     ui.add_enabled_ui(self.case_editable(), |ui| self.editor(ui));
+                    self.task_focus = accessibility::reveal_new_focus(ui, self.task_focus);
                 });
             });
         egui::CentralPanel::default().show(root, |ui| self.viewport(ui));

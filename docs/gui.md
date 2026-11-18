@@ -18,7 +18,8 @@ the companion CLI remains buildable without display support for headless use.
 The workspace uses the actual SolidCraft application bar, ribbon tabs, Browser,
 workflow stage strip, compass, theme, icon set and fonts, pinned to revision
 
-a7468ec4fd83c877b003b993fa6f9e9302fc58fc.
+5678f0507831954833fd6256711e1c9b20218de8 from the [reviewed fork](https://github.com/PapaEcho13/solidcraft/commit/5678f0507831954833fd6256711e1c9b20218de8).
+The focus-scroll repair is submitted as [upstream PR #17505](https://github.com/tangency-labs/solidcraft/pull/17505); a fork pin does not imply upstream merge or distribution permission.
 
 Geometry, material inputs, case creation, meshing and CPU execution use the shared
 Fluidcraft library, not a second dictionary generator. Operations run on a worker.
@@ -135,8 +136,8 @@ LICENSE-BRAND section 3 requires the SolidCraft maintainers' written permission
 for use in another application and distribution outside SolidCraft. Third-party
 material retains its own terms, including SIL OFL 1.1 for IBM Plex fonts.
 
-See the pinned [NOTICE](https://github.com/tangency-labs/solidcraft/blob/a7468ec4fd83c877b003b993fa6f9e9302fc58fc/NOTICE),
-[interface license](https://github.com/tangency-labs/solidcraft/blob/a7468ec4fd83c877b003b993fa6f9e9302fc58fc/LICENSE-BRAND)
-and [attribution](https://github.com/tangency-labs/solidcraft/blob/a7468ec4fd83c877b003b993fa6f9e9302fc58fc/ATTRIBUTION.md).
+See the pinned [NOTICE](https://github.com/PapaEcho13/solidcraft/blob/5678f0507831954833fd6256711e1c9b20218de8/NOTICE),
+[interface license](https://github.com/PapaEcho13/solidcraft/blob/5678f0507831954833fd6256711e1c9b20218de8/LICENSE-BRAND)
+and [attribution](https://github.com/PapaEcho13/solidcraft/blob/5678f0507831954833fd6256711e1c9b20218de8/ATTRIBUTION.md).
 The dependency also brings its pinned egui-wgpu/winit patches and viewport dependencies.
 Cargo.lock records the full resolved graph. Distribution requires the complete applicable licenses and notices.

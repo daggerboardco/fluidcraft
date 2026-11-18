@@ -49,7 +49,8 @@ impl Editor {
                 ui.label("inlet = x-min: fixed velocity [m/s], pressure zeroGradient");
                 vector(ui, "Inlet velocity", &mut self.setup.inlet_velocity);
                 ui.label("outlet = x-max: velocity zeroGradient, fixed kinematic pressure [m²/s²] (not Pa)");
-                ui.add(egui::DragValue::new(&mut self.setup.outlet_pressure).prefix("Outlet pressure: ").speed(0.01));
+                let response = ui.add(egui::DragValue::new(&mut self.setup.outlet_pressure).prefix("Outlet pressure: ").speed(0.01));
+                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label("Outlet kinematic pressure [m²/s²]"));
                 ui.label("lowerWall = y-min; upperWall = y-max; sideWalls = both z faces; imported surface = solid wall. All use noSlip velocity / zeroGradient pressure. Other patch roles are unsupported.");
             } else {
                 ui.label("Fluid region: entire box, or exterior of one imported solid. Internal-volume extraction and arbitrary topology are unsupported.");
@@ -57,7 +58,8 @@ impl Editor {
                 vector(ui, "Envelope maximum [m]", &mut self.setup.envelope_max);
                 vector(ui, "Retained exterior fluid point [m]", &mut self.setup.fluid_point);
                 ui.label("Background cell size [m]");
-                ui.add(egui::DragValue::new(&mut self.setup.cell_size).prefix("Cell size [m]: ").speed(0.001));
+                let response = ui.add(egui::DragValue::new(&mut self.setup.cell_size).prefix("Cell size [m]: ").speed(0.001));
+                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label("Background cell size [m]"));
                 if let Some(s) = solid {
                     if ui.button("Fit envelope around preview bounds").clicked() {
                         let margin = s.max_extent() * 0.5;
@@ -90,6 +92,52 @@ fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f64; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn scalar_names_survive_keyboard_edit_mode() {
+        for (boundaries, label) in [
+            (true, "Outlet kinematic pressure [m²/s²]"),
+            (false, "Background cell size [m]"),
+        ] {
+            let ctx = solidcraft_ui_kit::test_support::context();
+            ctx.enable_accesskit();
+            let mut editor = Editor {
+                enabled: true,
+                ..Default::default()
+            };
+            let mut frame = |events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| editor.show(ui, boundaries, None),
+                );
+                out.textures_delta.clear();
+                out.platform_output.accesskit_update.unwrap()
+            };
+            frame(vec![]);
+            let tree = frame(vec![]);
+            let (id, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label) && n.role() != egui::accesskit::Role::Label)
+                .unwrap();
+            frame(vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Focus,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: *id,
+                    data: None,
+                },
+            )]);
+            let tree = frame(vec![]);
+            assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some(label)));
+            let tree = frame(vec![]);
+            assert!(ctx.text_edit_focused());
+            assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some(label)));
+        }
+    }
     #[test]
     fn metadata_admission_preserves_drafts_and_rejects_bad_types() {
         let old = Editor::from_metadata(&serde_json::Value::Null).unwrap();

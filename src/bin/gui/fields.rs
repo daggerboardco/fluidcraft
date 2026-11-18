@@ -8,8 +8,12 @@ pub struct View {
     times: Vec<String>,
     data: Option<SavedField>,
     error: String,
+    // Polite live-region announcement of the last discover/load outcome.
+    status: String,
     yaw: f64,
     pitch: f64,
+    #[cfg(test)]
+    layout: Option<(egui::Rect, egui::Rect)>,
 }
 impl View {
     pub fn synchronize(&mut self, case: &str, busy: bool) {
@@ -24,35 +28,69 @@ impl View {
         }
         if busy {
             self.data = None;
+            // A loaded-field announcement must not outlive the field it names.
+            if self.status.starts_with("Loaded") {
+                self.status.clear();
+            }
         }
     }
-    pub fn controls(&mut self, ui: &mut egui::Ui, case: &str, busy: bool) {
-        self.synchronize(case, busy);
+    fn discover(&mut self, case: &str) {
+        self.data = None;
+        self.times.clear();
+        self.time.clear();
+        match fields::times(std::path::Path::new(case)) {
+            Ok(v) => {
+                self.times = v;
+                self.time = self.times.last().cloned().unwrap_or_default();
+                self.error.clear();
+                self.status = match self.times.len() {
+                    0 => "No saved times found".into(),
+                    n => format!(
+                        "Found {n} saved time{}; selected {}",
+                        if n == 1 { "" } else { "s" },
+                        self.time
+                    ),
+                };
+            }
+            Err(e) => {
+                self.error = e.to_string();
+                self.status = "Saved times unavailable — see error".into();
+            }
+        }
+    }
+    fn load(&mut self, case: &str) {
+        self.data = None;
+        match fields::load(std::path::Path::new(case), &self.time, &self.field) {
+            Ok(v) => {
+                self.status = format!(
+                    "Loaded {}{} at time {}",
+                    v.name,
+                    if v.vector { " magnitude" } else { "" },
+                    v.time
+                );
+                self.data = Some(v);
+                self.error.clear();
+            }
+            Err(e) => {
+                self.error = e.to_string();
+                self.status = "Saved field unavailable — see error".into();
+            }
+        }
+    }
+    /// `locked` disables the controls; `discard` also drops the loaded field
+    /// (an operation that may change the saved case is running).
+    pub fn controls(&mut self, ui: &mut egui::Ui, case: &str, locked: bool, discard: bool) {
+        self.synchronize(case, discard);
         ui.label("Read-only saved fields; no solver is launched.");
         ui.label("Static ASCII mesh only. Exterior edges show adjacent internal-cell values, NOT boundary values. Vectors show magnitude.");
-        ui.add_enabled_ui(!busy, |ui| {
+        ui.add_enabled_ui(!locked, |ui| {
             if ui.button("Discover saved times").clicked() {
-                self.data = None;
-                self.times.clear();
-                self.time.clear();
-                match fields::times(std::path::Path::new(case)) {
-                    Ok(v) => {
-                        self.times = v;
-                        self.time = self.times.last().cloned().unwrap_or_default();
-                        self.error.clear();
-                    }
-                    Err(e) => self.error = e.to_string(),
-                }
+                self.discover(case);
             }
-            egui::ComboBox::from_label("Saved time")
-                .selected_text(&self.time)
-                .show_ui(ui, |ui| {
-                    for t in &self.times {
-                        if ui.selectable_value(&mut self.time, t.clone(), t).changed() {
-                            self.data = None;
-                        }
-                    }
-                });
+            if super::accessibility::combo(ui, "Saved time", &mut self.time, &self.times) {
+                self.data = None;
+                self.status.clear();
+            }
             ui.horizontal(|ui| {
                 let label = ui.label("Field name");
                 if ui
@@ -61,22 +99,21 @@ impl View {
                     .changed()
                 {
                     self.data = None;
+                    self.status.clear();
                 }
             });
             if ui.button("Load saved field").clicked() {
-                self.data = None;
-                match fields::load(std::path::Path::new(case), &self.time, &self.field) {
-                    Ok(v) => {
-                        self.data = Some(v);
-                        self.error.clear();
-                    }
-                    Err(e) => self.error = e.to_string(),
-                }
+                self.load(case);
             }
         });
-        if busy {
+        if discard {
             self.data = None;
+        }
+        if locked {
             ui.label("Inspection unavailable during case operations.");
+        }
+        if !self.status.is_empty() {
+            super::accessibility::status(ui, &self.status);
         }
         ui.colored_label(Color32::LIGHT_RED, &self.error);
     }
@@ -88,27 +125,35 @@ impl View {
             ui.label("Choose a saved time and field, then Load saved field.");
             return;
         };
-        ui.label(format!(
-            "Source simulation: saved case {} | time {} | {}{}",
-            d.source.display(),
-            d.time,
-            d.name,
-            if d.vector { " magnitude" } else { "" }
-        ));
-        ui.label(format!("Dimensions (kg m s K mol A cd): {}", d.dimensions));
-        ui.horizontal(|ui| {
-            if d.range[0] == d.range[1] {
-                ui.colored_label(
-                    color(0.5),
-                    format!("{:.5e} (constant internal field)", d.range[0]),
-                );
-            } else {
-                ui.colored_label(color(0.0), format!("{:.5e}", d.range[0]));
-                ui.label("— internal-cell range —");
-                ui.colored_label(color(1.0), format!("{:.5e}", d.range[1]));
-            }
-        });
-        ui.horizontal(|ui| {
+        // Metadata must not consume the canvas at narrow sizes or with long paths.
+        // Keep rotation outside the scroll area so keyboard focus stays visible.
+        let metadata_height = (ui.available_height() - 200.0).clamp(0.0, 120.0);
+        egui::ScrollArea::vertical()
+            .id_salt("saved-field-metadata")
+            .max_height(metadata_height)
+            .show(ui, |ui| {
+                ui.label(format!(
+                    "Source simulation: saved case {} | time {} | {}{}",
+                    d.source.display(),
+                    d.time,
+                    d.name,
+                    if d.vector { " magnitude" } else { "" }
+                ));
+                ui.label(format!("Dimensions (kg m s K mol A cd): {}", d.dimensions));
+                ui.horizontal_wrapped(|ui| {
+                    if d.range[0] == d.range[1] {
+                        ui.colored_label(
+                            color(0.5),
+                            format!("{:.5e} (constant internal field)", d.range[0]),
+                        );
+                    } else {
+                        ui.colored_label(color(0.0), format!("{:.5e}", d.range[0]));
+                        ui.label("— internal-cell range —");
+                        ui.colored_label(color(1.0), format!("{:.5e}", d.range[1]));
+                    }
+                });
+            });
+        ui.horizontal_wrapped(|ui| {
             for (name, dy, dp) in [
                 ("Rotate field left", -0.1, 0.0),
                 ("Rotate field right", 0.1, 0.0),
@@ -123,7 +168,11 @@ impl View {
         });
         ui.label("Drag or use rotation buttons. Orthographic exterior wireframe; no interpolation or slicing.");
         let (rect, response) =
-            ui.allocate_exact_size(ui.available_size().max(vec2(100.0, 100.0)), Sense::drag());
+            ui.allocate_exact_size(ui.available_size().max(vec2(0.0, 0.0)), Sense::drag());
+        #[cfg(test)]
+        {
+            self.layout = Some((rect, ui.clip_rect()));
+        }
         if response.dragged() {
             let delta = ui.input(|i| i.pointer.delta());
             self.yaw += delta.x as f64 * 0.01;
@@ -246,14 +295,15 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    view.controls(ui, "saved-case", false);
+                    view.controls(ui, "saved-case", false, false);
                     view.show(ui, "saved-case");
                 },
             );
             output.textures_delta.clear();
             let tree = output.platform_output.accesskit_update.unwrap();
             let named = |node: &egui::accesskit::Node, name: &str| {
-                node.label() == Some(name)
+                node.label()
+                    .is_some_and(|l| l == name || l.starts_with(&format!("{name}: ")))
                     || node.labelled_by().iter().any(|id| {
                         tree.nodes.iter().any(|(other, label)| {
                             other == id
@@ -299,6 +349,217 @@ mod tests {
             }
         }
     }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn full_workspace_results_rotation_and_canvas_remain_visible() {
+        for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+            for reverse in [false, true] {
+                let ctx = solidcraft_ui_kit::test_support::context();
+                ctx.enable_accesskit();
+                let mut app = crate::Workspace {
+                    stage: 6,
+                    home_page: false,
+                    case: "saved-case".into(),
+                    ..Default::default()
+                };
+                let draw = |app: &mut crate::Workspace, events| {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| app.render(ui),
+                    );
+                    output.textures_delta.clear();
+                    output
+                };
+                let key = |key, pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: if reverse {
+                        egui::Modifiers::SHIFT
+                    } else {
+                        egui::Modifiers::NONE
+                    },
+                };
+                draw(&mut app, vec![]);
+                draw(&mut app, vec![]);
+                app.fields.synchronize("saved-case", false);
+                app.fields.data = Some(SavedField {
+                    source: format!("saved-case/{}", "long-source-label/".repeat(60)).into(),
+                    time: "1".into(),
+                    name: "p".into(),
+                    dimensions: "[0 2 -2 0 0 0 0]".into(),
+                    vector: false,
+                    points: vec![[0.0; 3], [1.0; 3]],
+                    faces: vec![(vec![0, 1], 5.0)],
+                    range: [5.0, 5.0],
+                });
+                draw(&mut app, vec![]);
+                assert!(
+                    app.fields.data.is_some(),
+                    "fixture invalidated: case={} stage={} editable={}",
+                    app.result_case(),
+                    app.stage,
+                    app.case_editable()
+                );
+                let mut seen = std::collections::BTreeSet::new();
+                for _ in 0..100 {
+                    draw(&mut app, vec![key(egui::Key::Tab, true)]);
+                    let output = draw(&mut app, vec![key(egui::Key::Tab, false)]);
+                    let tree = output.platform_output.accesskit_update.unwrap();
+                    let name = tree
+                        .nodes
+                        .iter()
+                        .find(|(id, _)| *id == tree.focus)
+                        .and_then(|(_, node)| node.label())
+                        .unwrap_or_default();
+                    if !name.starts_with("Rotate field ") {
+                        continue;
+                    }
+                    for _ in 0..30 {
+                        draw(&mut app, vec![]);
+                    }
+                    let response = ctx
+                        .read_response(ctx.memory(|m| m.focused()).unwrap())
+                        .unwrap();
+                    let (canvas, clip) = app.fields.layout.unwrap();
+                    assert!(
+                        clip.contains_rect(response.rect),
+                        "{size:?}, reverse={reverse}: {name} clipped: {:?} vs {clip:?}",
+                        response.rect
+                    );
+                    assert!(
+                        clip.contains_rect(canvas) && canvas.height() >= 100.0,
+                        "{size:?}: canvas clipped or collapsed: {canvas:?} vs {clip:?}"
+                    );
+                    let before = (app.fields.yaw, app.fields.pitch);
+                    draw(&mut app, vec![key(egui::Key::Enter, true)]);
+                    draw(&mut app, vec![key(egui::Key::Enter, false)]);
+                    let delta = match name {
+                        "Rotate field left" => (-0.1, 0.0),
+                        "Rotate field right" => (0.1, 0.0),
+                        "Rotate field up" => (0.0, 0.1),
+                        "Rotate field down" => (0.0, -0.1),
+                        _ => unreachable!(),
+                    };
+                    assert!((app.fields.yaw - before.0 - delta.0).abs() < 1e-10);
+                    assert!((app.fields.pitch - before.1 - delta.1).abs() < 1e-10);
+                    // Activation keeps keyboard focus on the same rotation button.
+                    let tree = draw(&mut app, vec![])
+                        .platform_output
+                        .accesskit_update
+                        .unwrap();
+                    let after = tree
+                        .nodes
+                        .iter()
+                        .find(|(id, _)| *id == tree.focus)
+                        .and_then(|(_, node)| node.label());
+                    assert_eq!(after, Some(name), "{size:?}, reverse={reverse}");
+                    seen.insert(name.to_owned());
+                    if seen.len() == 4 {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    seen.len(),
+                    4,
+                    "all rotation buttons reachable at {size:?}, reverse={reverse}"
+                );
+            }
+        }
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<()> {
+        let ctx = solidcraft_ui_kit::test_support::context();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir()?;
+        let mut app = crate::Workspace {
+            stage: 6,
+            home_page: false,
+            case: "saved-case".into(),
+            ..Default::default()
+        };
+        app.sync_document(false)?;
+        let draw = |app: &mut crate::Workspace, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1280.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render(ui),
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        draw(&mut app, vec![]);
+        app.fields.synchronize("saved-case", false);
+        app.fields.data = Some(SavedField {
+            source: "saved-case".into(),
+            time: "1".into(),
+            name: "p".into(),
+            dimensions: "[0 2 -2 0 0 0 0]".into(),
+            vector: false,
+            points: vec![[0.0; 3], [1.0; 3]],
+            faces: vec![(vec![0, 1], 5.0)],
+            range: [5.0, 5.0],
+        });
+        draw(&mut app, vec![]);
+        let tab = |pressed| egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let focus = |tree: &egui::accesskit::TreeUpdate| {
+            tree.nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, n)| n.label().map(str::to_owned))
+        };
+        let mut found = false;
+        for _ in 0..100 {
+            draw(&mut app, vec![tab(true)]);
+            if focus(&draw(&mut app, vec![tab(false)])).as_deref() == Some("Rotate field up") {
+                found = true;
+                break;
+            }
+        }
+        assert!(found);
+        // An automatic recovery-style write reads the document; the field stays.
+        app.save_document(root.path().join("snapshot.flc"))?;
+        assert!(app.documents.persisting());
+        let tree = draw(&mut app, vec![]);
+        assert!(
+            app.fields.data.is_some(),
+            "document write keeps the loaded field"
+        );
+        assert_eq!(focus(&tree).as_deref(), Some("Rotate field up"));
+        while app.documents.persisting() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            draw(&mut app, vec![]);
+        }
+        let tree = draw(&mut app, vec![]);
+        assert!(app.fields.data.is_some());
+        assert_eq!(focus(&tree).as_deref(), Some("Rotate field up"));
+        // Opening a document replaces the case, so the loaded field goes.
+        app.start_open(root.path().join("missing.flc"), false)?;
+        assert!(app.documents.persisting() && !app.documents.writing());
+        assert!(
+            app.discard_saved_field("saved-case"),
+            "opening drops the loaded field"
+        );
+        Ok(())
+    }
     #[test]
     fn operation_outside_results_discards_cached_field() {
         let mut app = crate::Workspace {
@@ -317,5 +578,50 @@ mod tests {
         });
         app.start(fluidcraft::cli::Command::Check);
         assert!(app.fields.data.is_none());
+    }
+    #[test]
+    fn discover_and_load_announce_outcome_in_status() {
+        let root = tempfile::tempdir().unwrap();
+        let case = root.path().to_string_lossy().into_owned();
+        let mut view = View::default();
+        view.synchronize(&case, false);
+        view.discover(&case);
+        assert_eq!(view.status, "No saved times found");
+        std::fs::create_dir(root.path().join("0")).unwrap();
+        std::fs::create_dir(root.path().join("0.5")).unwrap();
+        view.discover(&case);
+        assert_eq!(view.status, "Found 2 saved times; selected 0.5");
+        view.load(&case);
+        assert!(view.data.is_none());
+        assert_eq!(view.status, "Saved field unavailable — see error");
+        assert!(!view.error.is_empty());
+        view.discover(&root.path().join("missing").to_string_lossy());
+        assert_eq!(view.status, "Saved times unavailable — see error");
+        view.status = "Loaded p at time 0.5".into();
+        view.synchronize(&case, true);
+        assert!(
+            view.status.is_empty(),
+            "busy clears stale load announcement"
+        );
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn field_status_is_a_polite_live_region() {
+        use egui::accesskit::{Live, Role};
+        let ctx = solidcraft_ui_kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut view = View {
+            case: "saved-case".into(),
+            status: "Found 2 saved times; selected 1".into(),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            view.controls(ui, "saved-case", false, false)
+        });
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Status
+            && n.live() == Some(Live::Polite)
+            && n.label() == Some("Found 2 saved times; selected 1")));
     }
 }

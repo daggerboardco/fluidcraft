@@ -127,8 +127,13 @@ pub(super) struct Documents {
     pub(super) selection_prompt_focused: bool,
     picker: Option<std::sync::mpsc::Receiver<(bool, Option<PathBuf>)>>,
     last_recovery: Option<Instant>,
+    recovery_keyboard_activity: Option<Instant>,
+    recovery_keyboard_deferred: Option<Instant>,
+    recovery_focus: Option<egui::Id>,
     recovery_path: Option<PathBuf>,
     recovery_candidates: Vec<PathBuf>,
+    // Keyboard focus moves into the recovery list once when it opens.
+    recovery_list_focused: bool,
     error: String,
     allow_close: bool,
     pub(super) capture_failed: bool,
@@ -139,6 +144,14 @@ impl Documents {
     }
     pub(super) fn persisting(&self) -> bool {
         self.worker.is_some() || self.opening.is_some()
+    }
+    // A document write only reads the case; opening replaces it.
+    pub(super) fn writing(&self) -> bool {
+        self.worker.is_some() && self.opening.is_none()
+    }
+    // Picker or modal prompt owns keyboard focus.
+    pub(super) fn prompting(&self) -> bool {
+        self.picker.is_some() || self.pending.is_some() || !self.recovery_candidates.is_empty()
     }
     pub(super) fn busy(&self) -> bool {
         self.worker.is_some()
@@ -307,7 +320,7 @@ impl Workspace {
             self.status = "Operation cancelled before dispatch; waiting for capture".into();
         }
     }
-    fn start_open(&mut self, path: PathBuf, recovery: bool) -> anyhow::Result<()> {
+    pub(super) fn start_open(&mut self, path: PathBuf, recovery: bool) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.documents.persisting()
                 && self.job.is_none()
@@ -378,7 +391,7 @@ impl Workspace {
             ctx.request_repaint();
         });
     }
-    fn save_document(&mut self, path: PathBuf) -> anyhow::Result<()> {
+    pub(super) fn save_document(&mut self, path: PathBuf) -> anyhow::Result<()> {
         self.start_persistence(path, false)
     }
     fn start_persistence(&mut self, path: PathBuf, snapshot: bool) -> anyhow::Result<()> {
@@ -633,11 +646,14 @@ impl Workspace {
             self.documents.selection_prompt_focused = false;
         }
         self.documents.prompt_focused = false;
+        self.restore_commands_focus = 2;
     }
     pub(super) fn request_setup_selection(&mut self, ctx: &egui::Context) {
         self.request_document_action(Action::Selection, ctx);
     }
     fn perform_document_action(&mut self, action: Action, ctx: &egui::Context) {
+        self.documents.prompt_focused = false;
+        self.restore_commands_focus = 2;
         match action {
             Action::Selection => {
                 self.documents = Documents::default();
@@ -689,6 +705,21 @@ impl Workspace {
         }
         self.poll_open();
         self.poll_persistence(ctx);
+        if let Some(id) = self.documents.recovery_focus {
+            // Disabled controls lose focus while the writer owns the document.
+            // Restore only if the user has not moved to another control.
+            if ctx
+                .memory(|m| m.focused())
+                .is_some_and(|current| current != id)
+            {
+                self.documents.recovery_focus = None;
+            } else if !self.documents.persisting() {
+                self.documents.recovery_focus = None;
+                if self.case_editable() {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+            }
+        }
         if self.recovery.is_some() {
             return;
         }
@@ -725,12 +756,20 @@ impl Workspace {
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                 self.documents.picker = None;
                 self.documents.error = "Document picker disconnected".into();
+                self.documents.prompt_focused = false;
+                if self.documents.pending.is_none() {
+                    self.restore_commands_focus = 2;
+                }
                 None
             }
             _ => None,
         };
         if let Some((save, path)) = picked {
             self.documents.picker = None;
+            self.documents.prompt_focused = false;
+            if self.documents.pending.is_none() {
+                self.restore_commands_focus = 2;
+            }
             if let Some(path) = path {
                 let result = if save {
                     self.save_document(path)
@@ -801,11 +840,47 @@ impl Workspace {
         } else {
             self.documents.prompt_focused = false;
         }
-        // Automatic recovery must not take document ownership midway through an
-        // interaction. Include release events: a click can begin and end in one
-        // frame, before its target has been rendered. Explicit saves keep their
-        // existing safety checks and are not subject to this idle-only policy.
+        // Let keyboard traversal/activation finish before locking controls.
+        // Focus alone is not activity. Cap this additional grace at five seconds
+        // so continuous navigation cannot starve recovery. Existing text-edit,
+        // pointer and worker safety exclusions remain in force.
+        let now = Instant::now();
+        let keyboard_active = ctx.input(|i| {
+            !i.keys_down.is_empty()
+                || i.raw.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key { .. }
+                            | egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Ime(_)
+                            | egui::Event::AccessKitActionRequest(_)
+                    )
+                })
+        });
+        if keyboard_active {
+            self.documents.recovery_keyboard_activity = Some(now);
+        }
+        let recovery_due = self
+            .documents
+            .last_recovery
+            .is_none_or(|t| now.duration_since(t) > Duration::from_secs(30));
+        let keyboard_recent = self
+            .documents
+            .recovery_keyboard_activity
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(500));
+        if recovery_due && keyboard_recent {
+            self.documents.recovery_keyboard_deferred.get_or_insert(now);
+        }
+        let keyboard_grace = keyboard_recent
+            && self
+                .documents
+                .recovery_keyboard_deferred
+                .is_none_or(|t| now.duration_since(t) < Duration::from_secs(5));
         if self.case_editable()
+            && recovery_due
+            && !keyboard_grace
+            && !self.documents.allow_close
             && !self.simulations.interacting()
             && !ctx.text_edit_focused()
             && !ctx.input(|i| {
@@ -816,10 +891,6 @@ impl Workspace {
                 .document
                 .as_ref()
                 .is_some_and(Document::dirty)
-            && self
-                .documents
-                .last_recovery
-                .is_none_or(|t| t.elapsed() > Duration::from_secs(30))
         {
             let result = (|| -> anyhow::Result<()> {
                 let dir = recovery_directory()?;
@@ -837,10 +908,13 @@ impl Workspace {
                         ))
                     })
                     .clone();
+                let focus = ctx.memory(|m| m.focused());
                 self.start_persistence(path, true)?;
+                self.documents.recovery_focus = focus;
                 Ok(())
             })();
-            self.documents.last_recovery = Some(Instant::now());
+            self.documents.last_recovery = Some(now);
+            self.documents.recovery_keyboard_deferred = None;
             if let Err(e) = result {
                 self.documents.error = format!("Recovery snapshot failed: {e}");
             }
@@ -895,6 +969,10 @@ impl Workspace {
                     .map(|e| e.path())
                     .filter(|p| p.extension().is_some_and(|x| x == "flc"))
                     .collect();
+                self.documents.recovery_list_focused = false;
+                if self.documents.recovery_candidates.is_empty() {
+                    self.status = "No recovery snapshots found".into();
+                }
             }
             if self.documents.persisting() {
                 ui.spinner();
@@ -926,15 +1004,26 @@ impl Workspace {
         });
         if !self.documents.recovery_candidates.is_empty() {
             let mut selected = None;
+            let focus_list = !std::mem::replace(&mut self.documents.recovery_list_focused, true);
             egui::Window::new("Recovery snapshots").show(ui.ctx(),|ui|{
                 ui.label("Recover into a new unsaved document. Save or discard the active document first.");
                 for path in &self.documents.recovery_candidates {
                     if ui.add_enabled(self.job.is_none() && self.preview_read.is_none() && self.folder_pick.is_none(),egui::Button::new(path.file_name().unwrap_or_default().to_string_lossy())).clicked(){selected=Some(path.clone());}
                 }
-                if ui.button("Cancel recovery").clicked(){selected=Some(PathBuf::new());}
+                let cancel = ui.button("Cancel recovery");
+                // Start on the safe action, as the other confirmations do.
+                if focus_list {
+                    cancel.request_focus();
+                }
+                if cancel.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    selected=Some(PathBuf::new());
+                }
             });
             if let Some(path) = selected {
                 self.documents.recovery_candidates.clear();
+                if path.as_os_str().is_empty() {
+                    self.restore_commands_focus = 2;
+                }
                 if !path.as_os_str().is_empty() {
                     self.request_document_action(Action::Recover(path), ui.ctx());
                 }
@@ -1063,11 +1152,339 @@ mod tests {
             assert!(!app.documents.persisting());
             assert!(app.documents.last_recovery.is_none());
         }
+        app.documents.recovery_keyboard_activity = Some(Instant::now() - Duration::from_secs(1));
         gui_frame(&mut app, &ctx, vec![]);
         assert!(app.documents.persisting());
         finish(&mut app);
         assert!(app.documents.document.as_ref().unwrap().dirty());
         assert!(root.path().join("recovery.flc").exists());
+        Ok(())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn recovery_keyboard_boundary_preserves_traversal() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        let root = tempfile::tempdir()?;
+        app.documents.recovery_path = Some(root.path().join("keyboard.flc"));
+        app.documents.last_recovery = Some(Instant::now());
+        gui_frame(&mut app, &ctx, vec![]);
+        gui_frame(&mut app, &ctx, vec![]);
+        let mut found = false;
+        for _ in 0..20 {
+            let tree = tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
+            if focused(&tree) == Some("New document") {
+                found = true;
+                break;
+            }
+        }
+        assert!(found);
+        app.documents.last_recovery = Some(Instant::now() - Duration::from_secs(31));
+        let tree = gui_frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!app.documents.persisting(), "recovery stole the Tab frame");
+        assert_eq!(focused(&tree), Some("Open document…"));
+        // Held key, release and the following idle repaint all keep the grace.
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(!app.documents.persisting());
+        gui_frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(!app.documents.persisting());
+        app.documents.recovery_keyboard_activity = Some(Instant::now() - Duration::from_secs(1));
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(app.documents.persisting());
+        assert!(!app.case_editable(), "writer still owns the mutation lock");
+        let id = app
+            .documents
+            .recovery_focus
+            .expect("remember focused control");
+        // Wait without polling so the next real render observes completion.
+        while !app
+            .documents
+            .worker
+            .as_ref()
+            .unwrap()
+            .handle
+            .as_ref()
+            .unwrap()
+            .is_finished()
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let tree = gui_frame(&mut app, &ctx, vec![]);
+        assert!(!app.documents.persisting());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+        assert_eq!(focused(&tree), Some("Open document…"));
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        assert!(root.path().join("keyboard.flc").exists());
+        assert_eq!(
+            focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE)),
+            Some("Save")
+        );
+        Ok(())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn recovery_keyboard_grace_is_bounded_and_does_not_steal_new_focus() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        let root = tempfile::tempdir()?;
+        app.documents.recovery_path = Some(root.path().join("bounded.flc"));
+        app.documents.last_recovery = Some(Instant::now());
+        gui_frame(&mut app, &ctx, vec![]);
+        gui_frame(&mut app, &ctx, vec![]);
+        let old_focus = egui::Id::unique("previous-control");
+        ctx.memory_mut(|m| m.request_focus(old_focus));
+        app.documents.last_recovery = Some(Instant::now() - Duration::from_secs(31));
+        app.documents.recovery_keyboard_deferred = Some(Instant::now() - Duration::from_secs(6));
+        gui_frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            app.documents.persisting(),
+            "continuous keys must not starve recovery"
+        );
+        while !app
+            .documents
+            .worker
+            .as_ref()
+            .unwrap()
+            .handle
+            .as_ref()
+            .unwrap()
+            .is_finished()
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let new_focus = app.commands_focus.unwrap();
+        ctx.memory_mut(|m| m.request_focus(new_focus));
+        gui_frame(&mut app, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(new_focus));
+        assert!(app.documents.recovery_focus.is_none());
+        assert!(root.path().join("bounded.flc").exists());
+        Ok(())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn keyboard_save_keeps_focus_on_save_after_writer_finishes() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        let root = tempfile::tempdir()?;
+        app.documents.path = Some(root.path().join("saved.flc"));
+        app.documents.last_recovery = Some(Instant::now());
+        gui_frame(&mut app, &ctx, vec![]);
+        gui_frame(&mut app, &ctx, vec![]);
+        let mut found = false;
+        for _ in 0..20 {
+            if focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE)) == Some("Save")
+            {
+                found = true;
+                break;
+            }
+        }
+        assert!(found);
+        tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(
+            app.documents.persisting(),
+            "Enter started the in-place save"
+        );
+        // The disabled Save button drops egui focus while the writer owns the document.
+        gui_frame(&mut app, &ctx, vec![]);
+        while app.documents.persisting() {
+            std::thread::sleep(Duration::from_millis(1));
+            gui_frame(&mut app, &ctx, vec![]);
+        }
+        let tree = gui_frame(&mut app, &ctx, vec![]);
+        assert!(root.path().join("saved.flc").exists());
+        assert_eq!(focused(&tree), Some("Save"));
+        assert_eq!(
+            focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE)),
+            Some("Save As…")
+        );
+        Ok(())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn background_write_keeps_focus_on_disabled_control_and_tab_moves_on() -> anyhow::Result<()> {
+        for tab in [false, true] {
+            let ctx = kit::test_support::context();
+            ctx.enable_accesskit();
+            let mut app = Workspace::default();
+            app.sync_document(false)?;
+            let root = tempfile::tempdir()?;
+            app.documents.last_recovery = Some(Instant::now());
+            gui_frame(&mut app, &ctx, vec![]);
+            let mut found = false;
+            for _ in 0..30 {
+                if focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE))
+                    == Some("Recover…")
+                {
+                    found = true;
+                    break;
+                }
+            }
+            assert!(found);
+            // An automatic write disables Recover… while it owns the document.
+            app.save_document(root.path().join("held.flc"))?;
+            assert!(app.documents.persisting());
+            let tree = gui_frame(&mut app, &ctx, vec![]);
+            assert_eq!(
+                focused(&tree),
+                Some("Recover…"),
+                "focus held on the disabled control"
+            );
+            if tab {
+                let tree = tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
+                let label = focused(&tree).map(str::to_owned);
+                assert!(
+                    label.is_some()
+                        && label.as_deref() != Some("Recover…")
+                        && label.as_deref() != Some("← Back")
+                        && label.as_deref() != Some("Workspace commands"),
+                    "Tab continues after Recover…, not from the top: {label:?}"
+                );
+            }
+            let expected = focused(&gui_frame(&mut app, &ctx, vec![])).map(str::to_owned);
+            while app.documents.persisting() {
+                std::thread::sleep(Duration::from_millis(1));
+                gui_frame(&mut app, &ctx, vec![]);
+            }
+            let tree = gui_frame(&mut app, &ctx, vec![]);
+            assert_eq!(focused(&tree).map(str::to_owned), expected, "tab={tab}");
+        }
+        Ok(())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn escape_or_pointer_press_releases_the_focus_hold() -> anyhow::Result<()> {
+        for pointer in [false, true] {
+            let ctx = kit::test_support::context();
+            ctx.enable_accesskit();
+            let mut app = Workspace::default();
+            app.sync_document(false)?;
+            let root = tempfile::tempdir()?;
+            app.documents.last_recovery = Some(Instant::now());
+            gui_frame(&mut app, &ctx, vec![]);
+            let mut found = false;
+            for _ in 0..30 {
+                if focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE))
+                    == Some("Recover…")
+                {
+                    found = true;
+                    break;
+                }
+            }
+            assert!(found);
+            app.save_document(root.path().join("released.flc"))?;
+            assert_eq!(
+                focused(&gui_frame(&mut app, &ctx, vec![])),
+                Some("Recover…")
+            );
+            if pointer {
+                let pos = egui::pos2(1200.0, 300.0);
+                for pressed in [true, false] {
+                    gui_frame(
+                        &mut app,
+                        &ctx,
+                        vec![egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                }
+            } else {
+                tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+            }
+            assert!(app.documents.persisting(), "still locked");
+            for _ in 0..3 {
+                assert_ne!(
+                    focused(&gui_frame(&mut app, &ctx, vec![])),
+                    Some("Recover…"),
+                    "pointer={pointer}"
+                );
+            }
+            while app.documents.persisting() {
+                std::thread::sleep(Duration::from_millis(1));
+                gui_frame(&mut app, &ctx, vec![]);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn operation_focus_yields_to_a_newly_chosen_control() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        let root = tempfile::tempdir()?;
+        app.documents.path = Some(root.path().join("moved.flc"));
+        app.documents.last_recovery = Some(Instant::now());
+        gui_frame(&mut app, &ctx, vec![]);
+        let old = egui::Id::unique("save-control");
+        ctx.memory_mut(|m| m.request_focus(old));
+        app.save_document(root.path().join("moved.flc"))?;
+        gui_frame(&mut app, &ctx, vec![]);
+        let chosen = app.commands_focus.unwrap();
+        ctx.memory_mut(|m| m.request_focus(chosen));
+        while app.documents.persisting() {
+            std::thread::sleep(Duration::from_millis(1));
+            gui_frame(&mut app, &ctx, vec![]);
+        }
+        gui_frame(&mut app, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(chosen));
+        assert!(app.operation_focus.is_none());
+        Ok(())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn accepted_close_does_not_start_due_recovery() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        let root = tempfile::tempdir()?;
+        app.documents.recovery_path = Some(root.path().join("closing.flc"));
+        app.perform_document_action(Action::Close, &ctx);
+        assert!(app.documents.allow_close);
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(!app.documents.persisting());
+        assert!(!root.path().join("closing.flc").exists());
         Ok(())
     }
     #[cfg(feature = "gui-tests")]
@@ -1098,6 +1515,36 @@ mod tests {
             .iter()
             .find(|(id, _)| *id == tree.focus)
             .and_then(|(_, n)| n.label())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn recovery_list_starts_on_cancel_and_escape_returns_to_commands() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        gui_frame(&mut app, &ctx, vec![]);
+        app.documents.recovery_candidates = vec![PathBuf::from("recovery-1-2.flc")];
+        app.documents.recovery_list_focused = false;
+        gui_frame(&mut app, &ctx, vec![]);
+        assert_eq!(
+            focused(&gui_frame(&mut app, &ctx, vec![])),
+            Some("Cancel recovery")
+        );
+        // Tab reaches the snapshot without leaving the safe default behind.
+        assert_eq!(
+            focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::SHIFT)),
+            Some("recovery-1-2.flc")
+        );
+        tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(
+            app.documents.recovery_candidates.is_empty(),
+            "Escape cancels recovery"
+        );
+        let mut tree = gui_frame(&mut app, &ctx, vec![]);
+        for _ in 0..3 {
+            tree = gui_frame(&mut app, &ctx, vec![]);
+        }
+        assert_eq!(focused(&tree), Some("Workspace commands"));
     }
     #[cfg(feature = "gui-tests")]
     #[test]
@@ -1143,6 +1590,16 @@ mod tests {
                 );
                 assert!(app.documents.pending.is_none());
                 assert!(!app.pending_box && app.pending_geometry.is_none());
+                assert!(app.confirmation_focus.is_none());
+                gui_frame(&mut app, &ctx, vec![]);
+                let tree = gui_frame(&mut app, &ctx, vec![]);
+                assert_eq!(focused(&tree), Some("Workspace commands"));
+                app.pending_box = true;
+                gui_frame(&mut app, &ctx, vec![]);
+                let tree = gui_frame(&mut app, &ctx, vec![]);
+                assert_eq!(focused(&tree), Some("Cancel — keep current setup"));
+                tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+
                 assert_eq!(app.case, "original-destination");
                 assert_eq!(app.temperature, 310.0);
                 let root = tempfile::tempdir()?;
@@ -1212,6 +1669,16 @@ mod tests {
                 finish(&mut app);
                 assert!(app.documents.pending.is_none(), "{}", app.documents.error);
                 assert!(!app.pending_box && app.pending_geometry.is_none());
+                assert!(app.confirmation_focus.is_none());
+                gui_frame(&mut app, &ctx, vec![]);
+                let tree = gui_frame(&mut app, &ctx, vec![]);
+                assert_eq!(focused(&tree), Some("Workspace commands"));
+                app.pending_box = true;
+                gui_frame(&mut app, &ctx, vec![]);
+                let tree = gui_frame(&mut app, &ctx, vec![]);
+                assert_eq!(focused(&tree), Some("Cancel — keep current setup"));
+                tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+
                 assert_eq!(app.geometry, proposed.unwrap_or_default());
                 assert!(app.case.is_empty());
                 assert_eq!(app.route(), Route::Setup(0));
@@ -1224,6 +1691,41 @@ mod tests {
                     assert_eq!(bytes, b"original geometry");
                 }
             }
+        }
+        Ok(())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn picker_cancel_restores_commands_or_safe_unsaved_prompt() -> anyhow::Result<()> {
+        for (pending, disconnected) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let ctx = kit::test_support::context();
+            ctx.enable_accesskit();
+            let mut app = Workspace::default();
+            app.sync_document(false)?;
+            app.documents.last_recovery = Some(Instant::now());
+            gui_frame(&mut app, &ctx, vec![]);
+            if pending {
+                app.documents.pending = Some(Action::New);
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.documents.picker = Some(rx);
+            app.documents.prompt_focused = true;
+            if !disconnected {
+                tx.send((true, None))?;
+            }
+            drop(tx);
+            gui_frame(&mut app, &ctx, vec![]);
+            gui_frame(&mut app, &ctx, vec![]);
+            let tree = gui_frame(&mut app, &ctx, vec![]);
+            assert_eq!(
+                focused(&tree),
+                Some(if pending {
+                    "Cancel"
+                } else {
+                    "Workspace commands"
+                })
+            );
         }
         Ok(())
     }

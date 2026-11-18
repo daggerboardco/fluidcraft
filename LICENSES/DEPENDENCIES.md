@@ -37,7 +37,7 @@ flags are build configuration, not a designation of the primary frontend as opti
 | Component | Exact pin | Terms / evidence |
 |---|---|---|
 | eframe | 0.37.0 | MIT OR Apache-2.0; exact registry manifest |
-| solidcraft-ui-kit, solidcraft-look, solidcraft-theme | a7468ec4fd83c877b003b993fa6f9e9302fc58fc | LICENSE-BRAND; section 3 requires written permission for use in another application and distribution outside SolidCraft |
+| solidcraft-ui-kit, solidcraft-look, solidcraft-theme | 5678f0507831954833fd6256711e1c9b20218de8 | LICENSE-BRAND; section 3 requires written permission for use in another application and distribution outside SolidCraft |
 | egui-wgpu patch | same SolidCraft revision; 0.37.0 | MIT OR Apache-2.0; exact vendor/egui-wgpu/Cargo.toml and upstream licenses |
 | winit patch | same SolidCraft revision; 0.30.13 | Apache-2.0; exact vendor/winit/Cargo.toml and upstream license |
 | solidcraft-viewport-gpu, solidcraft-ui-registry | same SolidCraft revision; 0.41.0 | MIT OR Apache-2.0; exact component manifests inherit the pinned root workspace license |

@@ -102,6 +102,10 @@ pub(super) struct Simulations {
     variation: Option<u64>,
     variation_name: String,
     delete: Option<u64>,
+    prompt_focused: bool,
+    worker_focus: Option<egui::Id>,
+    worker_focus_captured: bool,
+    prompt_open: bool,
     pub(super) results: Option<tempfile::TempDir>,
     pub(super) source: String,
     show: bool,
@@ -123,6 +127,10 @@ impl Simulations {
     }
     pub(super) fn interacting(&self) -> bool {
         self.show || self.variation.is_some() || self.delete.is_some()
+    }
+    // Confirmation modal owns keyboard focus.
+    pub(super) fn prompting(&self) -> bool {
+        self.prompt_open || self.variation.is_some() || self.delete.is_some()
     }
     pub(super) fn busy(&self) -> bool {
         self.template_picker.is_some()
@@ -478,6 +486,7 @@ impl Workspace {
                 self.fields = Default::default();
                 self.simulations.source = source;
                 self.simulations.result_id = Some(id);
+                self.status = format!("Viewing retained results — {}", self.simulations.source);
                 self.simulations.results = Some(root);
                 self.stage = 6;
                 self.home_page = false;
@@ -605,6 +614,15 @@ impl Workspace {
         })
     }
     pub(super) fn select_simulation_results(&mut self, id: u64) -> anyhow::Result<()> {
+        let result = self.request_simulation_results(id);
+        if result.is_err() {
+            // Announce through the live status; never substitute current results.
+            self.status =
+                "Retained results unavailable — current case results not substituted".into();
+        }
+        result
+    }
+    fn request_simulation_results(&mut self, id: u64) -> anyhow::Result<()> {
         self.ensure_history_idle()?;
         self.fields = Default::default();
         self.simulations.clear_results();
@@ -665,6 +683,40 @@ impl Workspace {
             Ok(HistoryCompletion::Template)
         })
     }
+    // Preserve keyboard continuation across the disabled worker frames.
+    // Modal owners retain their own safe focus handoff.
+    pub(super) fn history_worker_focus(&mut self, ctx: &egui::Context) {
+        if self.documents.persisting() && !self.simulations.worker_focus_captured {
+            self.simulations.worker_focus_captured = true;
+            if self.simulations.show
+                && !self.simulations.prompt_open
+                && self.restore_commands_focus == 0
+            {
+                self.simulations.worker_focus = ctx.memory(|m| m.focused());
+            }
+        }
+        if !self.documents.persisting() {
+            self.simulations.worker_focus_captured = false;
+        }
+        if let Some(id) = self.simulations.worker_focus {
+            if ctx
+                .memory(|m| m.focused())
+                .is_some_and(|current| current != id)
+                || !self.simulations.show
+                || self.simulations.prompt_open
+                || self.documents.busy() && !self.documents.persisting()
+                || self.confirmation_focus.is_some()
+            {
+                self.simulations.worker_focus = None;
+            } else if !self.documents.persisting() {
+                self.simulations.worker_focus = None;
+                if self.case_editable() {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+            }
+        }
+    }
+
     pub(super) fn history_bar(&mut self, ui: &mut egui::Ui) {
         match self
             .simulations
@@ -723,6 +775,7 @@ impl Workspace {
             {
                 self.simulations.clear_results();
                 self.fields = Default::default();
+                self.status = "Viewing current case results".into();
             }
             ui.label(if self.simulations.source.is_empty() {
                 "Results source: current unsnapshotted case"
@@ -758,7 +811,9 @@ impl Workspace {
                 response.context_menu(|ui|{if ui.button("Create variation…").clicked(){variation=Some(*id);ui.close();}});
             }
             if let Some(id)=self.simulations.selected {
-                ui.separator();ui.label("Selected simulation details");ui.text_edit_singleline(&mut self.simulations.name);
+                ui.separator();ui.label("Selected simulation details");
+                let name = ui.text_edit_singleline(&mut self.simulations.name);
+                ui.ctx().accesskit_node_builder(name.id, |node| node.set_label("Simulation name"));
                 if ui.button("Rename simulation").clicked(){rename=true;}
                 if ui.button("View retained results").clicked(){select=Some(id);}
                 if ui.button("Create variation…").clicked(){variation=Some(id);}
@@ -786,28 +841,89 @@ impl Workspace {
         if let Some(id) = remove {
             self.simulations.delete = Some(id);
         }
-        if let Some(id) = self.simulations.variation {
-            egui::Window::new("Create variation").show(ui.ctx(),|ui|{
-                if self.ensure_history_idle().is_err() { ui.disable(); }
-                ui.label("Independent editable configuration, not solver restart. Existing evidence is unchanged.");ui.text_edit_singleline(&mut self.simulations.variation_name);
-                if ui.add_enabled(self.job.is_none(),egui::Button::new("Create named variation")).clicked(){
-                    let name=self.simulations.variation_name.clone();
-                    match self.create_variation(id,&name) {
-                        Ok(())=>{},
-                        Err(e)=>self.simulations.error=e.to_string(),
+        let prompt = self.simulations.variation.is_some() || self.simulations.delete.is_some();
+        if prompt {
+            self.simulations.prompt_open = true;
+            let reverse = ui
+                .ctx()
+                .input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+            let tab = reverse
+                || ui
+                    .ctx()
+                    .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+            if tab {
+                ui.ctx()
+                    .memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            }
+            let idle = self.ensure_history_idle().is_ok();
+            let first = !self.simulations.prompt_focused;
+            // Disabled controls cannot receive focus; retry the safe initial
+            // focus when the worker returns ownership.
+            self.simulations.prompt_focused = idle;
+            let variation = self.simulations.variation;
+            let title = if variation.is_some() {
+                "Create variation"
+            } else {
+                "Delete retained simulation?"
+            };
+            let modal = egui::Modal::new(egui::Id::unique("history-confirmation")).show(ui.ctx(), |ui| {
+                if !idle { ui.disable(); }
+                ui.heading(title);
+                ui.ctx().accesskit_node_builder(ui.scope_id(), |node| {
+                    node.set_role(egui::accesskit::Role::Dialog);
+                    node.set_label(title);
+                });
+                let mut controls = Vec::new();
+                if let Some(id) = variation {
+                    ui.label("Independent editable configuration, not solver restart. Existing evidence is unchanged.");
+                    let name = ui.text_edit_singleline(&mut self.simulations.variation_name);
+                    ui.ctx().accesskit_node_builder(name.id, |node| node.set_label("Variation name"));
+                    controls.push(name);
+                    let create = ui.add_enabled(self.job.is_none(), egui::Button::new("Create named variation"));
+                    if create.clicked() {
+                        let name = self.simulations.variation_name.clone();
+                        if let Err(e) = self.create_variation(id, &name) { self.simulations.error = e.to_string(); }
+                    }
+                    controls.push(create);
+                    let cancel = ui.button("Cancel variation");
+                    if cancel.clicked() { self.simulations.variation = None; }
+                    controls.push(cancel);
+                } else if let Some(id) = self.simulations.delete {
+                    ui.label("This removes this simulation's retained evidence on the next save. Other simulations keep shared assets.");
+                    let delete = ui.button("Delete simulation permanently");
+                    if delete.clicked() {
+                        if let Err(e) = self.delete_simulation(id) { self.simulations.error = e.to_string(); }
+                    }
+                    controls.push(delete);
+                    let keep = ui.button("Keep simulation");
+                    if keep.clicked() { self.simulations.delete = None; }
+                    controls.push(keep);
+                }
+                let controls: Vec<_> = controls.iter().filter(|r| r.enabled()).collect();
+                if let Some(safe) = controls.last() {
+                    if first || ui.ctx().memory(|m| m.focused().is_none()) { safe.request_focus(); }
+                    if tab {
+                        let n = controls.len();
+                        let current = controls.iter().position(|r| r.has_focus()).unwrap_or(n - 1);
+                        controls[(current + if reverse { n - 1 } else { 1 }) % n].request_focus();
                     }
                 }
-                if ui.button("Cancel variation").clicked(){self.simulations.variation=None;}
             });
+            // Escape must respect the same worker lock as the disabled buttons.
+            if idle && modal.should_close() {
+                self.simulations.variation = None;
+                self.simulations.delete = None;
+            }
         }
-        if let Some(id) = self.simulations.delete {
-            egui::Window::new("Delete retained simulation?").show(ui.ctx(),|ui|{
-                if self.ensure_history_idle().is_err() { ui.disable(); }
-                ui.label("This removes this simulation's retained evidence on the next save. Other simulations keep shared assets.");
-                if ui.button("Delete simulation permanently").clicked(){if let Err(e)=self.delete_simulation(id){self.simulations.error=e.to_string();}}
-                if ui.button("Keep simulation").clicked(){self.simulations.delete=None;}
-            });
+        if self.simulations.prompt_open
+            && self.simulations.variation.is_none()
+            && self.simulations.delete.is_none()
+        {
+            self.simulations.prompt_focused = false;
+            self.simulations.prompt_open = false;
+            self.restore_commands_focus = 2;
         }
+        self.history_worker_focus(ui.ctx());
         ui.colored_label(Color32::LIGHT_RED, &self.simulations.error);
     }
 }
@@ -815,6 +931,111 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "gui-tests")]
+    fn keyboard_frame(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    }
+    #[cfg(feature = "gui-tests")]
+    fn keyboard_tap(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) -> egui::accesskit::TreeUpdate {
+        for pressed in [true, false] {
+            keyboard_frame(
+                app,
+                ctx,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }],
+            );
+        }
+        keyboard_frame(app, ctx, vec![])
+    }
+    #[cfg(feature = "gui-tests")]
+    fn focus_label(tree: &egui::accesskit::TreeUpdate) -> Option<&str> {
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .and_then(|(_, n)| n.label())
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn history_modal_keyboard_cycle_escape_and_reopen() -> anyhow::Result<()> {
+        for variation in [false, true] {
+            let ctx = kit::test_support::context();
+            ctx.enable_accesskit();
+            let mut app = Workspace::default();
+            app.sync_document(false)?;
+            app.simulations.show = true;
+            app.simulations.selected = Some(1);
+            for _ in 0..2 {
+                if variation {
+                    app.simulations.variation = Some(1);
+                } else {
+                    app.simulations.delete = Some(1);
+                }
+                keyboard_frame(&mut app, &ctx, vec![]);
+                let tree = keyboard_frame(&mut app, &ctx, vec![]);
+                let safe = if variation {
+                    "Cancel variation"
+                } else {
+                    "Keep simulation"
+                };
+                assert_eq!(focus_label(&tree), Some(safe));
+                assert!(tree
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Simulation name")));
+                for reverse in [false, true] {
+                    let labels = if variation {
+                        if reverse {
+                            vec!["Create named variation", "Variation name", safe]
+                        } else {
+                            vec!["Variation name", "Create named variation", safe]
+                        }
+                    } else {
+                        vec!["Delete simulation permanently", safe]
+                    };
+                    for label in labels {
+                        let tree = keyboard_tap(
+                            &mut app,
+                            &ctx,
+                            egui::Key::Tab,
+                            if reverse {
+                                egui::Modifiers::SHIFT
+                            } else {
+                                egui::Modifiers::NONE
+                            },
+                        );
+                        assert_eq!(focus_label(&tree), Some(label));
+                    }
+                }
+                let tree = keyboard_tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+                assert!(app.simulations.variation.is_none() && app.simulations.delete.is_none());
+                assert_eq!(focus_label(&tree), Some("Workspace commands"));
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn malformed_captured_domain_is_rejected_without_mutation() -> anyhow::Result<()> {
         let mut app = Workspace::default();
@@ -1096,6 +1317,172 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn history_worker_keyboard_continuation() -> anyhow::Result<()> {
+        for outcome in 0..5 {
+            let failure = outcome == 1;
+            let ctx = kit::test_support::context();
+            ctx.enable_accesskit();
+            let mut app = Workspace::default();
+            app.sync_document(false)?;
+            app.simulations.show = true;
+            app.simulations.selected = Some(1);
+            keyboard_frame(&mut app, &ctx, vec![]);
+            keyboard_frame(&mut app, &ctx, vec![]);
+            let mut found = false;
+            for _ in 0..60 {
+                if focus_label(&keyboard_tap(
+                    &mut app,
+                    &ctx,
+                    egui::Key::Tab,
+                    egui::Modifiers::NONE,
+                )) == Some("Rename simulation")
+                {
+                    found = true;
+                    break;
+                }
+            }
+            assert!(found, "rename must be keyboard reachable");
+            let focus = ctx.memory(|m| m.focused());
+            // Hold a real persistence worker across multiple disabled renders.
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.start_history_work(move |_| {
+                rx.recv()?;
+                anyhow::ensure!(!failure, "injected history failure");
+                Ok(HistoryCompletion::Persisted)
+            })?;
+            // The real render captures before disabled controls surrender focus.
+            assert!(focus.is_some());
+            for _ in 0..3 {
+                keyboard_frame(&mut app, &ctx, vec![]);
+            }
+            // Focus stays on the disabled control instead of falling to the window.
+            assert_eq!(ctx.memory(|m| m.focused()), focus);
+            if outcome == 2 {
+                ctx.memory_mut(|m| m.request_focus(app.commands_focus.unwrap()));
+                keyboard_frame(&mut app, &ctx, vec![]);
+                assert!(app.simulations.worker_focus.is_none());
+            } else if outcome >= 3 {
+                if outcome == 3 {
+                    app.simulations.variation = Some(1);
+                } else {
+                    app.simulations.delete = Some(1);
+                }
+                keyboard_frame(&mut app, &ctx, vec![]);
+            }
+            tx.send(())?;
+            wait_history(&mut app)?;
+            let tree = keyboard_frame(&mut app, &ctx, vec![]);
+            if outcome == 2 {
+                assert_eq!(focus_label(&tree), Some("Workspace commands"));
+                continue;
+            } else if outcome >= 3 {
+                assert_eq!(
+                    focus_label(&tree),
+                    Some(if outcome == 3 {
+                        "Cancel variation"
+                    } else {
+                        "Keep simulation"
+                    })
+                );
+                continue;
+            }
+            assert_eq!(focus_label(&tree), Some("Rename simulation"));
+            assert_eq!(
+                focus_label(&keyboard_tap(
+                    &mut app,
+                    &ctx,
+                    egui::Key::Tab,
+                    egui::Modifiers::NONE
+                )),
+                Some("View retained results")
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn history_mutations_keep_keyboard_handoff() -> anyhow::Result<()> {
+        for action in 0..4 {
+            let ctx = kit::test_support::context();
+            ctx.enable_accesskit();
+            let mut app = Workspace::default();
+            app.sync_document(false)?;
+            app.history_start()?;
+            app.history_finish(Status::Completed)?;
+            wait_history(&mut app)?;
+            let id = *app.simulations.history.simulations().keys().next().unwrap();
+            app.simulations.show = true;
+            app.simulations.selected = Some(id);
+            app.simulations.name = "Renamed by keyboard".into();
+            keyboard_frame(&mut app, &ctx, vec![]);
+            keyboard_frame(&mut app, &ctx, vec![]);
+            let label = match action {
+                0 => "Rename simulation",
+                1 | 3 => "Create variation…",
+                _ => "Delete retained simulation…",
+            };
+            let mut found = false;
+            for _ in 0..60 {
+                if focus_label(&keyboard_tap(
+                    &mut app,
+                    &ctx,
+                    egui::Key::Tab,
+                    egui::Modifiers::NONE,
+                )) == Some(label)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            assert!(found);
+            keyboard_tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+            if action != 0 {
+                if action == 1 {
+                    app.simulations.variation_name = "Keyboard variation".into();
+                }
+                keyboard_tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::SHIFT);
+                keyboard_tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+            }
+            wait_history(&mut app)?;
+            keyboard_frame(&mut app, &ctx, vec![]);
+            let mut tree = keyboard_frame(&mut app, &ctx, vec![]);
+            // A slow worker may finish outside the tapped frames; the
+            // two-frame commands handoff then completes on later frames.
+            for _ in 0..2 {
+                if app.restore_commands_focus == 0 {
+                    break;
+                }
+                tree = keyboard_frame(&mut app, &ctx, vec![]);
+            }
+            if action == 3 {
+                assert!(app.simulations.variation.is_some());
+                assert!(!app.simulations.error.is_empty());
+                assert_eq!(focus_label(&tree), Some("Create named variation"));
+                keyboard_tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+                continue;
+            }
+            if action == 0 {
+                assert_eq!(
+                    app.simulations.history.simulations()[&id].name(),
+                    "Renamed by keyboard"
+                );
+                assert_eq!(focus_label(&tree), Some("Rename simulation"));
+            } else {
+                assert_eq!(focus_label(&tree), Some("Workspace commands"));
+                assert!(app.simulations.variation.is_none() && app.simulations.delete.is_none());
+                if action == 1 {
+                    assert_eq!(app.simulations.history.scenarios().len(), 2);
+                } else {
+                    assert!(app.simulations.history.simulations().is_empty());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn wait_history(app: &mut Workspace) -> anyhow::Result<()> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.documents.persisting() {
@@ -1163,8 +1550,13 @@ mod tests {
         output.textures_delta.clear();
         let mut output = ctx.run_ui(Default::default(), |ui| app.render(ui));
         output.textures_delta.clear();
-        tx.send(())?;
         let tree = output.platform_output.accesskit_update.unwrap();
+        keyboard_tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(
+            app.simulations.variation.is_some(),
+            "Escape bypassed the worker lock"
+        );
+        tx.send(())?;
         for title in ["Simulation history", "Create variation"] {
             assert!(
                 tree.nodes.iter().any(|(_, n)| n.label() == Some(title)),
@@ -1286,6 +1678,11 @@ mod tests {
         assert!(app.create_variation(id, "lost").is_err());
         assert!(app.sync_document(false).is_err());
         wait_history(&mut app)?;
+        assert!(
+            app.status.starts_with("Viewing retained results — "),
+            "{}",
+            app.status
+        );
         let source = app.simulations.source.clone();
         let result = app.result_case().to_owned();
         let before = app.simulations.history.clone();
@@ -1371,6 +1768,7 @@ mod tests {
         app.sync_document(true)?;
         assert!(app.select_simulation_results(u64::MAX).is_err());
         assert_ne!(app.result_case(), app.case);
+        assert!(app.status.starts_with("Retained results unavailable"));
         app.detail = "stale report".into();
         app.inspect();
         assert!(app.detail.is_empty());
@@ -1470,6 +1868,11 @@ mod tests {
         let original = app.case.clone();
         app.select_simulation_results(id)?;
         wait_history(&mut app)?;
+        assert!(
+            app.status.starts_with("Viewing retained results — "),
+            "{}",
+            app.status
+        );
         let source = app.simulations.source.clone();
         let result = app.result_case().to_owned();
         let original_simulation = app.simulations.history.simulations()[&id].clone();

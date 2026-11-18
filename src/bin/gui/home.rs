@@ -315,7 +315,15 @@ impl Workspace {
                 self.status = "Preview ready — verify dimensions before creating a case".into();
                 self.refresh_preview();
             }
-            Err(error) => self.detail = format!("Preview unavailable: {error}"),
+            Err(error) => {
+                self.detail = format!("Preview unavailable: {error}");
+                self.status = if self.reading_preview {
+                    "Preview unavailable — see Diagnostics"
+                } else {
+                    "Generated surface unavailable — see Diagnostics"
+                }
+                .into();
+            }
         }
     }
 
@@ -346,6 +354,12 @@ impl Workspace {
     pub(super) fn cancel_selection(&mut self) {
         self.pending_geometry = None;
         self.pending_box = false;
+        self.finish_selection_prompt();
+    }
+    fn finish_selection_prompt(&mut self) {
+        self.confirmation_focus = None;
+        self.documents.selection_prompt_focused = false;
+        self.restore_commands_focus = 2;
     }
     pub(super) fn accept_selection(&mut self) {
         if !self.case_editable() || (self.pending_geometry.is_none() && !self.pending_box) {
@@ -353,6 +367,7 @@ impl Workspace {
         }
         self.geometry = self.pending_geometry.take().unwrap_or_default();
         self.pending_box = false;
+        self.finish_selection_prompt();
         self.set_case(String::new());
         self.preview_source = None;
         self.preview_mesh = None;
@@ -368,7 +383,9 @@ impl Workspace {
         {
             return;
         }
-        // Stop built-in traversal before constructing the manual focus cycle.
+        // egui derives focus traversal before widgets consume key events. Stop its
+        // traversal before creating either button so the bounded cycle below is
+        // the sole owner of Tab (including reverse traversal's deferred focus).
         let tab = ctx.input_mut(|i| {
             i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
                 || i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)
@@ -376,8 +393,10 @@ impl Workspace {
         if tab {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
         }
-        let first_frame = !self.documents.selection_prompt_focused;
+        let first_frame = self.confirmation_focus.is_none();
         if first_frame {
+            self.confirmation_focus =
+                Some(self.commands_focus.or_else(|| ctx.memory(|m| m.focused())));
             self.documents.selection_prompt_focused = true;
         }
         let modal = egui::Modal::new(egui::Id::unique("confirm-new-setup")).show(ctx, |ui| {
@@ -403,7 +422,8 @@ impl Workspace {
             self.cancel_selection();
         }
         if self.pending_geometry.is_none() && !self.pending_box {
-            self.documents.selection_prompt_focused = false;
+            // This frame still owns the modal layer; restore after it is gone.
+            self.finish_selection_prompt();
         }
     }
     pub(super) fn start_page(&mut self, ui: &mut egui::Ui) {
@@ -519,11 +539,13 @@ impl Workspace {
         if let Some(action) = action {
             self.choose_home(action, ui.ctx());
         }
-        if self.job.is_some() {
-            ui.label(&self.status);
-            if ui.button("Cancel operation").clicked() {
-                if let Some(job) = &self.job {
-                    job.cancel();
+        accessibility::status(ui, &self.status);
+        if let Some(job) = &self.job {
+            let cancel = ui.button("Cancel operation");
+            if cancel.clicked() {
+                job.cancel();
+                if cancel.has_focus() {
+                    self.cancel_return = Some(cancel.id);
                 }
             }
         }
@@ -579,6 +601,30 @@ endsolid test
             },
             root,
         )
+    }
+    #[test]
+    fn failed_generated_surface_read_replaces_reading_status() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Workspace {
+            case: root.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.load_surface();
+        assert_eq!(app.status, "Reading generated surface…");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.preview_read.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            app.poll_preview();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // The live status region must announce the failure, not stay "Reading…".
+        assert!(
+            app.status.starts_with("Generated surface unavailable"),
+            "{}",
+            app.status
+        );
+        assert!(app.detail.contains("unavailable"));
+        assert!(app.mesh.is_none());
     }
     #[test]
     fn back_from_import_returns_to_new_then_home_without_replaying_picker() {

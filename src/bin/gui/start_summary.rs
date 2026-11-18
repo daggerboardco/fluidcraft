@@ -82,17 +82,19 @@ impl super::Workspace {
         ui.label("Material identity and operating temperature: unknown from dictionaries alone; saved material snapshots may be stale after edits.");
         ui.label("Unevaluated dictionary source — OpenFOAM parsing/validation is unavailable here. Includes, substitutions, runtime changes and model defaults are NOT resolved. Source presence is not physical compatibility or syntax validation; tool failures are reported during execution.");
         for entry in &entries {
-            ui.collapsing(
-                format!("{} — {}", entry.title, entry.path),
-                |ui| match &entry.source {
-                    Ok(source) => {
-                        ui.monospace(source);
-                    }
-                    Err(error) => {
-                        ui.colored_label(super::Color32::LIGHT_RED, error);
-                    }
-                },
-            );
+            let section =
+                ui.collapsing(
+                    format!("{} — {}", entry.title, entry.path),
+                    |ui| match &entry.source {
+                        Ok(source) => {
+                            ui.monospace(source);
+                        }
+                        Err(error) => {
+                            ui.colored_label(super::Color32::LIGHT_RED, error);
+                        }
+                    },
+                );
+            super::accessibility::disclosure_state(ui, &section);
         }
         let available = entries.iter().all(|entry| entry.source.is_ok());
         if !available {

@@ -22,7 +22,7 @@ Before distribution, verify contribution provenance and all required notices.
 ## SolidCraft interface components
 
 The pinned SolidCraft UI kit, look and theme retain their
-[LICENSE-BRAND](https://github.com/tangency-labs/solidcraft/blob/a7468ec4fd83c877b003b993fa6f9e9302fc58fc/LICENSE-BRAND)
+[LICENSE-BRAND](https://github.com/PapaEcho13/solidcraft/blob/5678f0507831954833fd6256711e1c9b20218de8/LICENSE-BRAND)
 terms; they are not Apache-2.0 components. Section 3 requires the maintainers'
 written permission for use in another application and distribution outside
 SolidCraft. Third-party material keeps its own license, including SIL OFL 1.1
