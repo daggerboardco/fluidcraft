@@ -45,14 +45,7 @@ fn capture_inputs(
         if std::path::Path::new(case).is_dir() {
             fluidcraft::document_case::capture(doc, std::path::Path::new(case))?;
         }
-        doc.delete_asset("source/geometry.step");
-        if !geometry.is_empty() {
-            doc.add_file(
-                "source/geometry.step",
-                fluidcraft::document::AssetKind::SourceGeometry,
-                std::path::Path::new(geometry),
-            )?;
-        }
+        super::documents::replace_source(doc, "source/", geometry)?;
         Ok(())
     })
 }
@@ -189,15 +182,7 @@ pub(super) fn capture_geometry(
     paths: &std::collections::BTreeMap<u64, String>,
 ) -> anyhow::Result<()> {
     for (id, path) in paths {
-        let name = format!("scenario-sources/{id}/geometry.step");
-        doc.delete_asset(&name);
-        if !path.is_empty() {
-            doc.add_file(
-                &name,
-                fluidcraft::document::AssetKind::SourceGeometry,
-                std::path::Path::new(path),
-            )?;
-        }
+        super::documents::replace_source(doc, &format!("scenario-sources/{id}/"), path)?;
     }
     Ok(())
 }
@@ -441,15 +426,17 @@ impl Workspace {
         let mut cases = std::collections::BTreeMap::new();
         let mut paths = std::collections::BTreeMap::new();
         for id in history.scenarios().keys() {
-            let name = format!("scenario-sources/{id}/geometry.step");
-            let name = if !doc.manifest().assets.contains_key(&name) && Some(*id) == selected {
-                "source/geometry.step".to_owned()
-            } else {
-                name
-            };
-            if doc.manifest().assets.contains_key(&name) {
+            let assets = &doc.manifest().assets;
+            let stored =
+                super::documents::stored_source(assets, &format!("scenario-sources/{id}/"))
+                    .or_else(|| {
+                        (Some(*id) == selected)
+                            .then(|| super::documents::stored_source(assets, "source/"))
+                            .flatten()
+                    });
+            if let Some((name, extension)) = stored {
                 let source = tempfile::tempdir()?;
-                let path = source.path().join("geometry.step");
+                let path = source.path().join(format!("geometry.{extension}"));
                 doc.read_asset(&name, std::fs::File::create(&path)?)?;
                 geometry_paths.insert(*id, path.to_string_lossy().into_owned());
                 sources.insert(*id, source);
@@ -601,12 +588,12 @@ impl Workspace {
         }
         self.start_history_work(move |doc| {
             let source_root = tempfile::tempdir()?;
-            let geometry = if let Some(asset) = history.simulations()[&id]
-                .assets()
-                .get("source/geometry.step")
+            let assets = history.simulations()[&id].assets();
+            let geometry = if let Some((name, extension)) =
+                super::documents::stored_source(assets, "source/")
             {
-                let path = source_root.path().join("geometry.step");
-                doc.read_retained_asset(asset, std::fs::File::create(&path)?)?;
+                let path = source_root.path().join(format!("geometry.{extension}"));
+                doc.read_retained_asset(&assets[&name], std::fs::File::create(&path)?)?;
                 path.to_string_lossy().into_owned()
             } else {
                 String::new()

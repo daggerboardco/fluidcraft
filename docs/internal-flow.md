@@ -115,19 +115,59 @@ pressure drop next to the fully developed Poiseuille and Shah (1978) developing-
 estimates over the bore length V/A. `FLUIDCRAFT_PIPE_END_TIME` (default 0.2 s) and `FLUIDCRAFT_PIPE_RANKS`
 (default 1) set that solve.
 
+`openfoam_imported_fluid_region_meshes_and_solves_through_the_app` (GUI, opt-in) drives
+the app itself: Import geometry, Internal flow from the regions, Create, Generate mesh
+and Start simulation through the app's job runner, serial and then parallel, with
+OpenFOAM chosen through the app's Preferences → OpenFOAM setting:
+
+~~~sh
+FLUIDCRAFT_OPENFOAM_BASHRC=<OpenFOAM-14>/etc/bashrc cargo test --release --features gui-tests \
+  --bin fluidcraft-gui openfoam_ -- --ignored --nocapture
+~~~
+
+It uses a generated 10 × 30 mm cylinder unless `FLUIDCRAFT_PIPE_STL` names a
+named-region STL in millimetres; `FLUIDCRAFT_PIPE_CELL` (default 0.001 m),
+`FLUIDCRAFT_PIPE_END_TIME` (default 0.02 s, written into the created case's
+controlDict for the test only) and `FLUIDCRAFT_PIPE_RANKS` (default 2) set the run. It
+checks the region patches, a completed run report with the rank count, and that
+Results opens the solved case.
+
 These are implementation and tool-contract checks. A solve that runs and a pressure
 drop that is recorded are not numerical verification; reference values and the
 comparison with laminar theory belong to the pipe example case (#84).
 
 ## Native app
 
+The whole workflow runs in the app:
+
+1. Start a case (File → New or New from template…) and choose its case directory.
+2. Geometry → **Import geometry…** the fluid region STL. It is previewed at once in
+   the viewport with its dimensions and its boundary regions. Model units default to
+   millimetres; another unit previews it again at that scale.
+3. Domain → tick the explicit setup, then Flow mode → **Internal flow (fluid
+   region)**. The Boundaries stage's region table is filled from the STL's regions,
+   with types guessed from the names: a name with `inlet` or `inflow` (or the word
+   `in`) is a velocity inlet at 0.1 m/s, `outlet` or `outflow` (or `out`) a pressure
+   outlet at 0, anything else a no-slip wall. Check and edit them there.
+4. Geometry → **Create independent case**. Creation is blocked, with the reason,
+   while the geometry is missing, unpreviewed, has no named regions (a STEP model
+   or an unnamed STL is one surface) or does not match the table.
+5. Mesh → **Generate mesh**, then Solve → **Start simulation** on the case's rank
+   count (Preferences → Hardware seeds it; more than one rank runs under MPI). Each
+   tool is announced as it starts; the status area shows the solver time, the latest
+   initial residuals and the last output lines, and Cancel operation stops it.
+6. Results opens the solved case.
+
+Mesh and Solve use the OpenFOAM in Preferences → OpenFOAM ([OpenFOAM
+environment](openfoam-toolchain.md#openfoam-environment)). A STEP model is imported
+as one surface for External flow; naming or splitting its faces in the app is not
+available yet, so internal flow from STEP needs a named-region STL exported
+elsewhere.
+
 Domain → Flow mode selects External flow (box) or Internal flow (fluid region), with
 the cell size and wall layers. Boundaries shows the region → boundary type list: for each region its type,
 its speed or pressure and Remove, stacked so the list fits a narrow task pane, then a
-new region name and Add region. Until the Geometry
-stage can import a fluid region (#87), the app never creates an internal-flow case:
-with Internal flow selected, creation reports that such cases are created with the
-fluidcraft CLI. Remove moves keyboard focus to the next region's type (or the new
+new region name and Add region. Remove moves keyboard focus to the next region's type (or the new
 region field after the last row); Add moves it to the new region's type. Visible field
 labels are the accessible names; cell size (1e-5 to 0.1 m), wall layers (0 to 10) and
 inlet speed (1e-4 to 100 m/s) publish their ranges. Settings are saved with the

@@ -3,9 +3,9 @@
 //! template or as a new case, and the case directory is chosen once.
 use super::*;
 
-const SIZES: [egui::Vec2; 2] = [vec2(1280.0, 800.0), vec2(900.0, 600.0)];
+pub(super) const SIZES: [egui::Vec2; 2] = [vec2(1280.0, 800.0), vec2(900.0, 600.0)];
 
-fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+pub(super) fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::Key {
         key,
         physical_key: None,
@@ -15,7 +15,7 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     }
 }
 
-fn frame_at(
+pub(super) fn frame_at(
     app: &mut Workspace,
     ctx: &egui::Context,
     size: egui::Vec2,
@@ -33,18 +33,22 @@ fn frame_at(
     output
 }
 
-fn frame(app: &mut Workspace, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+pub(super) fn frame(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     frame_at(app, ctx, SIZES[0], events)
 }
 
-fn context() -> egui::Context {
+pub(super) fn context() -> egui::Context {
     let ctx = kit::test_support::context();
     ctx.enable_accesskit();
     solidcraft_look::install(&ctx);
     ctx
 }
 
-fn focus_label(output: egui::FullOutput) -> Option<String> {
+pub(super) fn focus_label(output: egui::FullOutput) -> Option<String> {
     let tree = output.platform_output.accesskit_update.unwrap();
     tree.nodes
         .iter()
@@ -52,7 +56,7 @@ fn focus_label(output: egui::FullOutput) -> Option<String> {
         .and_then(|(_, node)| node.label().map(str::to_owned))
 }
 
-fn labels(output: egui::FullOutput) -> Vec<String> {
+pub(super) fn labels(output: egui::FullOutput) -> Vec<String> {
     let tree = output.platform_output.accesskit_update.unwrap();
     tree.nodes
         .iter()
@@ -62,7 +66,7 @@ fn labels(output: egui::FullOutput) -> Vec<String> {
         .collect()
 }
 
-fn tab_to(app: &mut Workspace, ctx: &egui::Context, target: &str) -> bool {
+pub(super) fn tab_to(app: &mut Workspace, ctx: &egui::Context, target: &str) -> bool {
     for _ in 0..150 {
         frame(app, ctx, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
         if focus_label(frame(app, ctx, vec![])).as_deref() == Some(target) {
@@ -72,7 +76,7 @@ fn tab_to(app: &mut Workspace, ctx: &egui::Context, target: &str) -> bool {
     false
 }
 
-fn settled_focus(app: &mut Workspace, ctx: &egui::Context) -> Option<String> {
+pub(super) fn settled_focus(app: &mut Workspace, ctx: &egui::Context) -> Option<String> {
     let mut label = None;
     for _ in 0..4 {
         label = focus_label(frame(app, ctx, vec![]));
@@ -280,7 +284,7 @@ fn case_menu_goes_to_stage_and_returns_focus_to_case() {
     assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Case"));
 }
 
-/// Names that offered a STEP start or the STEP converter.
+/// Names that offered a STEP start or the old STEP converter controls.
 const STEP_ENTRY: [&str; 7] = [
     "STEP",
     "Import geometry",
@@ -291,6 +295,8 @@ const STEP_ENTRY: [&str; 7] = [
     "optional for box template",
 ];
 
+/// A case starts from a template or a new case, never from geometry; the
+/// Geometry stage imports STEP or STL into a case that already exists (#87).
 #[test]
 fn step_entry_points_are_gone() {
     let ctx = context();
@@ -305,7 +311,14 @@ fn step_entry_points_are_gone() {
         app.navigate(route);
         frame(&mut app, &ctx, vec![]);
         let names = labels(frame(&mut app, &ctx, vec![]));
-        for removed in STEP_ENTRY {
+        let geometry_stage = route == Route::Setup(0);
+        if geometry_stage {
+            assert!(names.iter().any(|n| n == "Import geometry…"), "{names:?}");
+        }
+        for removed in STEP_ENTRY
+            .into_iter()
+            .filter(|n| !geometry_stage || !matches!(*n, "STEP" | "Import geometry"))
+        {
             assert!(
                 !names.iter().any(|n| n.contains(removed)),
                 "{route:?}: {removed} in {names:?}"

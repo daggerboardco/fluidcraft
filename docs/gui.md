@@ -48,7 +48,11 @@ directory (typed, or chosen with the native folder chooser): a new path or an ex
 empty folder; a folder with files is refused with a message. Start new case replaces
 the in-memory setup with the start's setup; existing files remain untouched.
 The setup pages show the case directory once, in the status area. There is no start
-from STEP: geometry comes only with a saved document that already has it.
+from STEP. Geometry is imported into a case on the Geometry stage: Import geometry…
+takes a STEP model or an STL surface, in millimetres unless another unit is chosen,
+and previews it at once (see [internal flow](internal-flow.md#native-app) and
+[accessibility](accessibility.md#geometry-import)). A document saved with geometry
+keeps it.
 
 A setup page is the stage list on the left, the viewport, the task pane on the right
 (the current stage's controls under its heading) and a status area below. Stages are
@@ -80,7 +84,8 @@ not. Picker cancellation is neutral. Completed-case end-time reruns are rejected
 before replacing the saved report; continuation requires explicit controlDict
 changes. Simulation history and variations remain separate work.
 
-For a document that carries geometry, geometry preview dispatches the existing shared Geometry Convert command through the
+An imported STL is read directly from its snapshot (named regions kept, coordinates
+multiplied by the model units' scale) without the converter. For a STEP model, geometry preview dispatches the existing shared Geometry Convert command through the
 cancellable Job host into fresh private temporary storage. Conversion and bounded STL
 parsing run off the UI thread. It shows wireframe and dimensions in metres before
 case creation. A private read-only source snapshot is retained with its exact bytes

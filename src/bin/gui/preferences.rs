@@ -45,6 +45,9 @@ pub(super) struct Preferences {
     /// Rank count a new case starts with; each case keeps its own value.
     pub(super) default_ranks: usize,
     pub(super) default_case_folder: String,
+    /// OpenFOAM's `etc/bashrc`, sourced for meshing and solving; empty uses
+    /// an already-loaded OpenFOAM or a common install location.
+    pub(super) openfoam_bashrc: String,
     pub(super) recovery_interval_secs: u64,
     pub(super) recent_limit: usize,
     pub(super) recent: Vec<String>,
@@ -60,6 +63,7 @@ impl Default for Preferences {
             msaa: 0,
             default_ranks: 1,
             default_case_folder: String::new(),
+            openfoam_bashrc: String::new(),
             recovery_interval_secs: 30,
             recent_limit: 12,
             recent: Vec::new(),
@@ -77,6 +81,7 @@ impl Preferences {
             1.0
         };
         self.msaa = if self.msaa >= 4 { 4 } else { 0 };
+        self.openfoam_bashrc = self.openfoam_bashrc.trim().to_string();
         self.default_ranks = self.default_ranks.clamp(*RANKS.start(), *RANKS.end());
         self.recovery_interval_secs = self
             .recovery_interval_secs
@@ -216,8 +221,46 @@ pub(super) fn native_options(prefs: &Preferences, options: &mut eframe::NativeOp
 }
 
 /// The open dialog: an editable draft, applied only by OK or Apply.
+/// The OpenFOAM selection for one Preferences value, looked up once per value:
+/// the lookup reads the environment and probes several install locations,
+/// too much for every frame. [`refresh`](Self::refresh) looks again.
+#[derive(Default)]
+pub(super) struct InstallCache {
+    cached: std::cell::RefCell<Option<(String, fluidcraft::launch::Install, bool)>>,
+    lookups: std::cell::Cell<usize>,
+}
+
+impl InstallCache {
+    /// The install `preferred` (Preferences → OpenFOAM, empty = automatic)
+    /// selects, and whether a preferred file is missing.
+    pub(super) fn get(&self, preferred: &str) -> (fluidcraft::launch::Install, bool) {
+        let preferred = preferred.trim();
+        if let Some((key, install, missing)) = &*self.cached.borrow() {
+            if key == preferred {
+                return (install.clone(), *missing);
+            }
+        }
+        self.lookups.set(self.lookups.get() + 1);
+        let install = fluidcraft::launch::select_for_host(
+            (!preferred.is_empty()).then(|| Path::new(preferred)),
+        );
+        let missing = matches!(&install, fluidcraft::launch::Install::Preferred(p) if !p.is_file());
+        *self.cached.borrow_mut() = Some((preferred.to_owned(), install.clone(), missing));
+        (install, missing)
+    }
+    /// Forget the cached lookup; the next [`get`](Self::get) looks again.
+    pub(super) fn refresh(&self) {
+        self.cached.borrow_mut().take();
+    }
+    #[cfg(test)]
+    pub(super) fn lookups(&self) -> usize {
+        self.lookups.get()
+    }
+}
+
 pub(super) struct Dialog {
     pub(super) draft: Preferences,
+    install: InstallCache,
     focused: bool,
     // Focusable controls in drawing order last frame, for contained Tab.
     order: Vec<egui::Id>,
@@ -275,6 +318,7 @@ impl Workspace {
     pub(super) fn open_preferences(&mut self) {
         self.prefs_dialog = Some(Dialog {
             draft: self.prefs.clone(),
+            install: Default::default(),
             focused: false,
             order: Vec::new(),
             return_to: self.menu_bar.edit.or(self.commands_focus),
@@ -348,6 +392,7 @@ impl Workspace {
                 node.set_label("Preferences");
             });
             let draft = &mut dialog.draft;
+            let install_cache = &dialog.install;
             egui::ScrollArea::vertical()
                 .max_height((ui.ctx().content_rect().height() - 160.0).max(200.0))
                 .show(ui, |ui| {
@@ -400,6 +445,26 @@ impl Workspace {
                         &mut order,
                     );
                     ui.label("Solving runs with MPI across these ranks; meshing runs serially.");
+                    ui.separator();
+                    ui.strong("OpenFOAM");
+                    let label = ui.label("OpenFOAM environment file (etc/bashrc)");
+                    let bashrc = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut draft.openfoam_bashrc)
+                                .hint_text("Empty: find OpenFOAM automatically"),
+                        )
+                        .labelled_by(label.id);
+                    ui.ctx().accesskit_node_builder(bashrc.id, |node| {
+                        node.set_label("OpenFOAM environment file (etc/bashrc)");
+                    });
+                    order.push(bashrc.id);
+                    let (install, missing) = install_cache.get(&draft.openfoam_bashrc);
+                    ui.label(if missing {
+                        format!("This file does not exist. {}", install.describe())
+                    } else {
+                        install.describe()
+                    });
+                    ui.label("Meshing and solving load this file first, in their own shell; Fluidcraft's environment is not changed.");
                     ui.separator();
                     ui.strong("Files");
                     let label = ui.label("Default case folder");
@@ -555,6 +620,7 @@ mod tests {
             msaa: 4,
             default_ranks: 8,
             default_case_folder: "cases".into(),
+            openfoam_bashrc: "/opt/openfoam14/etc/bashrc".into(),
             recovery_interval_secs: 120,
             recent_limit: 3,
             recent: vec!["a".into(), "b".into()],
@@ -912,13 +978,14 @@ mod gui_tests {
         assert!(app.prefs_dialog.is_some());
     }
 
-    const STOPS: [&str; 11] = [
+    const STOPS: [&str; 12] = [
         "Theme: System",
         "UI scale",
         "Reduce motion (no animations or smooth scrolling)",
         "Vertical sync (applies on restart)",
         "Anti-aliasing (applies on restart): Off",
         "Default solver ranks for new cases",
+        "OpenFOAM environment file (etc/bashrc)",
         "Default case folder",
         "Recovery snapshot interval",
         "Number of recent files",

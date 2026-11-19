@@ -1184,10 +1184,19 @@ async fn generate_geometry_dicts(
     let surface_file = format!("{}.stl", stem);
     let stl_path = geometry_dir.join(&surface_file);
 
-    // Locate the solidcraft binary and convert STEP -> STL -> bounding box.
+    // Convert STEP (with the solidcraft binary) or normalize STL, then read
+    // the bounding box back.
     let bbox = {
-        let bin = geometry::locate_solidcraft(profile.solidcraft.as_deref())?;
-        geometry::step_to_stl(&profile.input, &stl_path, &bin, profile.scale).await?;
+        match geometry::SourceKind::of(&profile.input)? {
+            geometry::SourceKind::Step => {
+                let bin = geometry::locate_solidcraft(profile.solidcraft.as_deref())?;
+                geometry::step_to_stl(&profile.input, &stl_path, &bin, profile.scale).await?;
+            }
+            geometry::SourceKind::Stl => {
+                crate::cancellation::check()?;
+                geometry::stl_to_stl(&profile.input, &stl_path, profile.scale)?;
+            }
+        }
         let mesh = geometry::read_stl(&stl_path)?;
         let (min, max) = mesh.bounding_box();
         meshing::BoundingBox {

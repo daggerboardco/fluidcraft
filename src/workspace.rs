@@ -38,7 +38,30 @@ fn terminal(result: anyhow::Result<()>) -> Result<(), JobFailure> {
         }
     })
 }
+/// Where an operation's tools come from: the OpenFOAM `etc/bashrc` to source
+/// first, if any (see [`crate::launch`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub bashrc: Option<std::path::PathBuf>,
+}
+impl Launch {
+    /// The launch for `command`: OpenFOAM operations (Check, Mesh, Solve,
+    /// Parallel) source `bashrc`; case creation and geometry conversion do not.
+    pub fn for_command(command: &cli::Command, bashrc: Option<std::path::PathBuf>) -> Self {
+        let openfoam = matches!(
+            command,
+            cli::Command::Check
+                | cli::Command::Mesh { .. }
+                | cli::Command::Solve { .. }
+                | cli::Command::Parallel { .. }
+        );
+        Self {
+            bashrc: bashrc.filter(|_| openfoam),
+        }
+    }
+}
 pub struct Job {
+    progress: crate::progress::Sink,
     cancel: watch::Sender<bool>,
     result: Receiver<Result<(), JobFailure>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -46,17 +69,45 @@ pub struct Job {
 }
 impl Job {
     pub fn start(command: cli::Command) -> std::io::Result<Self> {
-        Self::spawn(move |receiver| {
+        Self::start_with(command, Launch::default())
+    }
+    /// Run `command`, first loading the OpenFOAM environment `launch` names;
+    /// every tool it starts gets that environment and reports its progress.
+    pub fn start_with(command: cli::Command, launch: Launch) -> std::io::Result<Self> {
+        let progress = crate::progress::Sink::default();
+        let sink = progress.clone();
+        Self::spawn_with(progress, move |receiver| {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
             runtime.block_on(cancellation::with_receiver(
                 receiver,
-                cli::run(cli::Args { command }),
+                crate::progress::with_sink(sink, async move {
+                    let environment = match &launch.bashrc {
+                        Some(bashrc) => {
+                            crate::progress::begin_step(crate::progress::LOADING_ENVIRONMENT);
+                            crate::launch::Environment::from_bashrc(bashrc).await?
+                        }
+                        None => crate::launch::Environment::default(),
+                    };
+                    crate::launch::with_environment(environment, cli::run(cli::Args { command }))
+                        .await
+                }),
             ))
         })
     }
+    /// What the operation is doing now (display only).
+    pub fn progress(&self) -> crate::progress::Progress {
+        self.progress.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+    #[cfg(test)]
     fn spawn(
+        work: impl FnOnce(watch::Receiver<bool>) -> anyhow::Result<()> + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::spawn_with(Default::default(), work)
+    }
+    fn spawn_with(
+        progress: crate::progress::Sink,
         work: impl FnOnce(watch::Receiver<bool>) -> anyhow::Result<()> + Send + 'static,
     ) -> std::io::Result<Self> {
         let (cancel, receiver) = watch::channel(false);
@@ -67,6 +118,7 @@ impl Job {
                 let _ = send.send(terminal(work(receiver)));
             })?;
         Ok(Self {
+            progress,
             cancel,
             result,
             thread: Some(thread),
@@ -255,5 +307,220 @@ mod tests {
             ),
             "classification must not use strings"
         );
+    }
+    fn finish(job: &mut super::Job) -> Result<(), super::JobFailure> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if let Some(outcome) = job.poll() {
+                return outcome;
+            }
+            assert!(std::time::Instant::now() < deadline, "job did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    /// A fake OpenFOAM install whose tools record their argv and the
+    /// `WM_PROJECT_DIR` they see; `mpirun` records itself, then runs the rest.
+    fn fake_install(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let home = root.join("OpenFOAM-14");
+        let bin = home.join("platforms/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = root.join("tools.log");
+        let record =
+            "echo \"$(basename \"$0\") $* | $WM_PROJECT_DIR\" >> \"$FLUIDCRAFT_TEST_TOOL_LOG\"\n";
+        for (tool, body) in [
+            ("blockMesh", ""),
+            ("snappyHexMesh", ""),
+            ("checkMesh", "echo '    cells:            8'\necho 'Mesh OK.'\n"),
+            ("foamRun", "echo 'smoothSolver:  Solving for Ux, Initial residual = 0.5, Final residual = 1e-06, No Iterations 3'\n"),
+            ("foamDictionary", ""),
+            ("decomposePar", ""),
+            ("reconstructPar", ""),
+            ("mpirun", "shift 2\nexec \"$@\"\n"),
+        ] {
+            let path = bin.join(tool);
+            std::fs::write(&path, format!("#!/bin/sh\n{record}{body}")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::create_dir_all(home.join("etc")).unwrap();
+        let bashrc = home.join("etc/bashrc");
+        std::fs::write(
+            &bashrc,
+            format!(
+                "export WM_PROJECT_DIR={}\nexport PATH={}:$PATH\nexport FLUIDCRAFT_TEST_TOOL_LOG={}\n",
+                home.display(),
+                bin.display(),
+                log.display()
+            ),
+        )
+        .unwrap();
+        (bashrc, log)
+    }
+
+    #[test]
+    fn mesh_and_solve_dispatch_through_the_selected_openfoam() {
+        let root = tempfile::tempdir().unwrap();
+        let (bashrc, log) = fake_install(root.path());
+        let home = root.path().join("OpenFOAM-14").display().to_string();
+        let case = root.path().join("case");
+        std::fs::create_dir(&case).unwrap();
+        let run = |command: crate::cli::Command| {
+            let launch = super::Launch::for_command(&command, Some(bashrc.clone()));
+            let mut job = super::Job::start_with(command, launch).unwrap();
+            assert_eq!(finish(&mut job), Ok(()));
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            std::fs::remove_file(&log).ok();
+            text.lines()
+                .map(|l| {
+                    let (argv, dir) = l.split_once(" | ").unwrap();
+                    assert_eq!(dir, home, "{l}");
+                    argv.split_whitespace().next().unwrap().to_string()
+                        + if argv.contains(" -np 2 foamRun") {
+                            " -np 2 foamRun"
+                        } else {
+                            ""
+                        }
+                })
+                .collect::<Vec<_>>()
+        };
+        let solve = |parallel| crate::cli::Command::Solve {
+            path: case.clone(),
+            solver: "foamRun".into(),
+            backend: crate::of::Backend::Cpu,
+            parallel,
+        };
+        assert_eq!(
+            run(crate::cli::Command::Mesh { path: case.clone() }),
+            ["blockMesh", "snappyHexMesh", "checkMesh"]
+        );
+        assert_eq!(run(solve(1)), ["foamRun"]);
+        std::fs::remove_file(case.join("fluidcraft-run.json")).unwrap();
+        assert_eq!(
+            run(solve(2)),
+            [
+                "foamDictionary",
+                "decomposePar",
+                "mpirun -np 2 foamRun",
+                "foamRun",
+                "reconstructPar"
+            ]
+        );
+        // Case creation and geometry conversion never source OpenFOAM.
+        let new = crate::cli::Command::Geometry {
+            command: crate::cli::GeometryCommand::Convert {
+                input: "a.step".into(),
+                out: "a.stl".into(),
+                scale: 1.0,
+                solidcraft: None,
+            },
+        };
+        assert_eq!(super::Launch::for_command(&new, Some(bashrc)).bashrc, None);
+    }
+
+    /// The environment the bashrc produces (here a multi-line variable with a
+    /// fake secret, as bash functions and `module` exports are) never reaches
+    /// the operation's progress.
+    #[test]
+    fn the_loaded_environment_never_reaches_progress() {
+        use std::os::unix::fs::PermissionsExt;
+        const SECRET: &str = "fake-secret-0d1e";
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("OpenFOAM-14/platforms/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("blockMesh");
+        std::fs::write(&tool, "#!/bin/sh\necho 'foamVersion : 14'\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let etc = root.path().join("OpenFOAM-14/etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        let bashrc = etc.join("bashrc");
+        std::fs::write(
+            &bashrc,
+            format!(
+                "export WM_PROJECT_DIR={}\nexport PATH={}:$PATH\nexport FLUIDCRAFT_TEST_TOKEN='line one\n{SECRET}\nline three'\n",
+                root.path().join("OpenFOAM-14").display(),
+                bin.display()
+            ),
+        )
+        .unwrap();
+        let mut job = super::Job::start_with(
+            crate::cli::Command::Check,
+            super::Launch {
+                bashrc: Some(bashrc),
+            },
+        )
+        .unwrap();
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let outcome = loop {
+            let progress = job.progress();
+            seen.extend(progress.tail.iter().cloned());
+            seen.extend(progress.summary());
+            if let Some(outcome) = job.poll() {
+                break outcome;
+            }
+            assert!(std::time::Instant::now() < deadline, "job did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert_eq!(outcome, Ok(()));
+        let progress = job.progress();
+        seen.extend(progress.tail.iter().cloned());
+        seen.extend(progress.summary());
+        assert!(
+            !seen
+                .iter()
+                .any(|line| line.contains(SECRET) || line.contains("WM_PROJECT_DIR")),
+            "{seen:?}"
+        );
+        assert_eq!(progress.steps_started, 2, "loading, then blockMesh");
+    }
+    #[test]
+    fn jobs_run_tools_from_the_selected_openfoam_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("OpenFOAM-14/platforms/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("blockMesh");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\necho \"foamVersion : 14\"\necho \"accelerator=$OMPI_MCA_accelerator\" >&2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let etc = root.path().join("OpenFOAM-14/etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        let bashrc = etc.join("bashrc");
+        std::fs::write(
+            &bashrc,
+            format!(
+                "export WM_PROJECT_DIR={}\nexport PATH={}:$PATH\n",
+                root.path().join("OpenFOAM-14").display(),
+                bin.display()
+            ),
+        )
+        .unwrap();
+        let mut job = super::Job::start_with(
+            crate::cli::Command::Check,
+            super::Launch {
+                bashrc: Some(bashrc),
+            },
+        )
+        .unwrap();
+        assert_eq!(finish(&mut job), Ok(()));
+        let progress = job.progress();
+        assert_eq!(progress.step.as_deref(), Some("blockMesh"));
+        assert!(progress.steps_started >= 2, "loading, then blockMesh");
+        if std::env::var_os(crate::launch::ACCELERATOR_VAR).is_none() {
+            assert!(progress.tail.contains(&"accelerator=null".to_string()));
+        }
+        // A missing environment file fails the operation and names the file.
+        let mut job = super::Job::start_with(
+            crate::cli::Command::Check,
+            super::Launch {
+                bashrc: Some(root.path().join("absent/etc/bashrc")),
+            },
+        )
+        .unwrap();
+        let error = finish(&mut job).unwrap_err().to_string();
+        assert!(error.contains("Preferences → OpenFOAM"), "{error}");
     }
 }

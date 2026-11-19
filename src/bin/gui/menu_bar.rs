@@ -65,6 +65,8 @@ pub(super) struct State {
     dialog_focused: bool,
     dialog_return: Option<egui::Id>,
     pub(super) openfoam: Probe,
+    /// The `etc/bashrc` the probe ran in (None: the app's own environment).
+    openfoam_probed: Option<Option<std::path::PathBuf>>,
     pub(super) home: Option<egui::Id>,
     help: Option<egui::Id>,
     pub(super) edit: Option<egui::Id>,
@@ -83,6 +85,7 @@ impl Default for State {
             dialog_focused: false,
             dialog_return: None,
             openfoam: Probe::Idle,
+            openfoam_probed: None,
             home: None,
             help: None,
             edit: None,
@@ -303,11 +306,18 @@ impl Workspace {
             MenuCommand::WorkflowHelp => self.open_dialog(Dialog::WorkflowHelp),
             MenuCommand::About => {
                 self.open_dialog(Dialog::About);
-                if !matches!(
-                    self.menu_bar.openfoam,
-                    Probe::Done(Ok(_)) | Probe::Running(_)
-                ) {
-                    self.menu_bar.openfoam = Probe::Running(probe_openfoam());
+                // Probe the OpenFOAM operations would use; again if that changed.
+                self.openfoam.refresh();
+                let bashrc = self.openfoam_install().bashrc().map(Into::into);
+                let same = self.menu_bar.openfoam_probed.as_ref() == Some(&bashrc);
+                if !(same
+                    && matches!(
+                        self.menu_bar.openfoam,
+                        Probe::Done(Ok(_)) | Probe::Running(_)
+                    ))
+                {
+                    self.menu_bar.openfoam = Probe::Running(probe_openfoam(bashrc.clone()));
+                    self.menu_bar.openfoam_probed = Some(bashrc);
                 }
             }
             MenuCommand::OpenFoamSite => self.open_link(OPENFOAM_URL),
@@ -759,7 +769,11 @@ impl Workspace {
     }
 }
 
-fn probe_openfoam() -> std::sync::mpsc::Receiver<Result<String, String>> {
+/// The version of the OpenFOAM in `bashrc` (as Mesh and Solve load it), or
+/// of one already on `PATH`.
+fn probe_openfoam(
+    bashrc: Option<std::path::PathBuf>,
+) -> std::sync::mpsc::Receiver<Result<String, String>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let result = tokio::runtime::Builder::new_current_thread()
@@ -768,7 +782,19 @@ fn probe_openfoam() -> std::sync::mpsc::Receiver<Result<String, String>> {
             .map_err(|e| e.to_string())
             .and_then(|runtime| {
                 runtime
-                    .block_on(fluidcraft::of::openfoam_version())
+                    .block_on(async {
+                        let environment = match &bashrc {
+                            Some(bashrc) => {
+                                fluidcraft::launch::Environment::from_bashrc(bashrc).await?
+                            }
+                            None => Default::default(),
+                        };
+                        fluidcraft::launch::with_environment(
+                            environment,
+                            fluidcraft::of::openfoam_version(),
+                        )
+                        .await
+                    })
                     .map_err(|e| e.to_string())
             });
         let _ = sender.send(result);

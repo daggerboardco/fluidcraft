@@ -6,6 +6,8 @@ mod documents;
 mod domain_editor;
 #[path = "gui/fields.rs"]
 mod fields;
+#[path = "gui/geometry_import.rs"]
+mod geometry_import;
 #[path = "gui/home.rs"]
 mod home;
 #[path = "gui/menu_bar.rs"]
@@ -113,7 +115,14 @@ struct Workspace {
     stage_rows: Vec<(Rect, String)>,
     reading_preview: bool,
     preview_file: Option<std::path::PathBuf>,
-    preview_read: Option<std::sync::mpsc::Receiver<Result<fluidcraft::geometry::StlMesh, String>>>,
+    preview_read: Option<std::sync::mpsc::Receiver<Result<fluidcraft::geometry::Surface, String>>>,
+    // Named boundary regions of the previewed geometry; empty when it has none.
+    regions: Option<Vec<String>>,
+    geometry_pick: Option<std::sync::mpsc::Receiver<Result<Option<std::path::PathBuf>, String>>>,
+    // The running operation's current tool, announced when it changes.
+    progress_step: Option<String>,
+    // Whether the running operation is a solve, for its completion hint.
+    solving: bool,
     // Drop the job before the snapshot it may still be converting.
     job: Option<Job>,
     documents: documents::Documents,
@@ -148,6 +157,7 @@ struct Workspace {
     prefs_store: preferences::Store,
     prefs_dialog: Option<preferences::Dialog>,
     prefs_scale_pending: bool,
+    openfoam: preferences::InstallCache,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -178,6 +188,10 @@ impl Default for Workspace {
             reading_preview: true,
             preview_file: None,
             preview_read: None,
+            regions: None,
+            geometry_pick: None,
+            progress_step: None,
+            solving: false,
             preview_source: None,
             preview_mesh: None,
             preview_reader: None,
@@ -209,6 +223,7 @@ impl Default for Workspace {
             prefs_store: preferences::Store::Memory,
             prefs_dialog: None,
             prefs_scale_pending: false,
+            openfoam: Default::default(),
         }
     }
 }
@@ -275,6 +290,7 @@ impl Workspace {
             && self.job.is_none()
             && self.recovery.is_none()
             && self.folder_pick.is_none()
+            && self.geometry_pick.is_none()
             && !self.closing
     }
     // Worker locks disable the activating control, so egui drops its focus.
@@ -285,7 +301,8 @@ impl Workspace {
         let working = self.job.is_some()
             || self.documents.persisting()
             || self.preview_read.is_some()
-            || self.folder_pick.is_some();
+            || self.folder_pick.is_some()
+            || self.geometry_pick.is_some();
         let handed_off = self.confirmation_focus.is_some()
             || self.restore_commands_focus > 0
             || self.documents.prompting()
@@ -503,16 +520,70 @@ impl Workspace {
             Command::New { path, .. } => Some(path.to_string_lossy().into_owned()),
             _ => None,
         };
-        match Job::start(command) {
+        // Tools of OpenFOAM operations run in the OpenFOAM chosen in Preferences,
+        // looked up afresh for each operation.
+        self.openfoam.refresh();
+        let bashrc = self.openfoam_install().bashrc().map(Into::into);
+        let launch = fluidcraft::workspace::Launch::for_command(&command, bashrc);
+        let solving = matches!(command, Command::Solve { .. } | Command::Parallel { .. });
+        match Job::start_with(command, launch) {
             Ok(job) => {
+                self.solving = solving;
+                self.progress_step = None;
                 self.creating_case = creating_case;
                 self.job = Some(job);
-                self.status = "Running — see terminal for tool output".into();
+                self.status = "Running…".into();
             }
             Err(error) => {
                 self.simulations.captured = None;
                 self.status = format!("Cannot start: {error}");
             }
+        }
+    }
+    /// The OpenFOAM operations use: Preferences → OpenFOAM, else an already
+    /// sourced one, else a common install location.
+    fn openfoam_install(&self) -> fluidcraft::launch::Install {
+        self.openfoam.get(&self.prefs.openfoam_bashrc).0
+    }
+    /// Each new step of a running operation becomes the (polite) status.
+    fn announce_progress(&mut self) {
+        let Some(progress) = self.job.as_ref().map(Job::progress) else {
+            return;
+        };
+        let (Some(step), Some(announcement)) = (progress.step.clone(), progress.announcement())
+        else {
+            return;
+        };
+        if self.progress_step.as_ref() != Some(&step) {
+            self.status = announcement;
+            self.progress_step = Some(step);
+        }
+    }
+    /// Geometry stage → Create independent case.
+    fn create_command(&self) -> Command {
+        Command::New {
+            domain: self.domain.selected().map(Box::new),
+            internal_flow: None,
+            path: self.case.clone().into(),
+            fluid: Some(self.fluid.clone()),
+            fluid_file: None,
+            temperature_k: Some(self.temperature),
+            fluid_overrides: None,
+            overwrite: false,
+            geometry: (!self.geometry.trim().is_empty()).then(|| self.geometry.clone().into()),
+            scale: self.scale,
+            // Internal flow sets its own wall layers.
+            layers: self.layers && !self.domain.internal(),
+            solidcraft: None,
+        }
+    }
+    /// Solve stage → Start simulation, on the case's rank count.
+    fn solve_command(&self) -> Command {
+        Command::Solve {
+            path: self.case.clone().into(),
+            solver: "foamRun".into(),
+            backend: fluidcraft::of::Backend::Cpu,
+            parallel: self.ranks,
         }
     }
     fn fit(&mut self) {
@@ -531,6 +602,7 @@ impl Workspace {
         self.read_surface_background(
             std::path::Path::new(&self.case).join("constant/geometry"),
             false,
+            1.0,
         );
     }
     fn inspect(&mut self) {
@@ -563,22 +635,30 @@ impl Workspace {
         })
     }
     // What still blocks case creation, as one line of guidance; None when ready.
-    fn creation_blocker(&self) -> Option<&'static str> {
+    fn creation_blocker(&self) -> Option<String> {
+        self.creation_blocker_text().map(|cow| cow.into_owned())
+    }
+    fn creation_blocker_text(&self) -> Option<std::borrow::Cow<'static, str>> {
+        let internal = self
+            .domain
+            .internal()
+            .then(|| self.internal_flow_blocker())
+            .flatten();
         if self.case.trim().is_empty() {
-            Some("Choose a case directory with File → New.")
-        } else if self.domain.internal() {
-            Some("Internal-flow cases are created with the fluidcraft CLI until the Geometry stage can import a fluid region (#87).")
+            Some("Choose a case directory with File → New.".into())
+        } else if let Some(blocker) = internal {
+            Some(blocker.into())
         } else if !self.geometry.is_empty() && !self.preview_ready() {
-            Some("Preview the geometry before creating the case.")
+            Some("Preview the geometry before creating the case.".into())
         } else if !self.domain.valid(self.preview_bounds()) {
-            Some("Fix the domain on the Domain stage.")
+            Some("Fix the domain on the Domain stage.".into())
         } else if !(self.scale.is_finite() && self.scale > 0.0) {
-            Some("This document's geometry scale is invalid.")
+            Some("This document's geometry scale is invalid.".into())
         } else if fluidcraft::materials::builtin(&self.fluid)
             .and_then(|d| d.evaluate(self.temperature, None))
             .is_err()
         {
-            Some("Choose a valid material on the Materials stage.")
+            Some("Choose a valid material on the Materials stage.".into())
         } else {
             None
         }
@@ -591,32 +671,14 @@ impl Workspace {
         self.geometry_review_ui(ui);
         match self.stage {
             0 => {
-                // A document saved with geometry keeps it; there is no STEP start.
-                if !self.geometry.is_empty() {
-                    let name = std::path::Path::new(&self.geometry)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    ui.label(format!("Geometry: {name}"));
-                    if ui.button("Preview geometry and dimensions").clicked() {
-                        self.preview_geometry();
-                    }
-                    if let (true, Some(mesh)) = (self.preview_ready(), &self.preview_mesh) {
-                        let (lo, hi) = mesh.bounding_box();
-                        ui.label(format!(
-                            "Dimensions [m]: {:.6} × {:.6} × {:.6}",
-                            hi[0] - lo[0],
-                            hi[1] - lo[1],
-                            hi[2] - lo[2]
-                        ));
-                    }
-                }
+                self.geometry_stage(ui);
+                ui.separator();
                 let mesh_options = ui.collapsing("Advanced mesh options", |ui| {
                     ui.checkbox(&mut self.layers, "Generate boundary layers");
                 });
                 accessibility::disclosure_state(ui, &mesh_options);
                 let blocker = self.creation_blocker();
-                ui.label(blocker.unwrap_or(
+                ui.label(blocker.as_deref().unwrap_or(
                     "Ready to create the case. Existing directories are never overwritten.",
                 ));
                 if ui
@@ -626,22 +688,7 @@ impl Workspace {
                     )
                     .clicked()
                 {
-                    self.start(Command::New {
-                        domain: self.domain.selected().map(Box::new),
-                        internal_flow: None,
-                        path: self.case.clone().into(),
-                        fluid: Some(self.fluid.clone()),
-                        fluid_file: None,
-                        temperature_k: Some(self.temperature),
-                        fluid_overrides: None,
-                        overwrite: false,
-                        geometry: (!self.geometry.trim().is_empty())
-                            .then(|| self.geometry.clone().into()),
-                        scale: self.scale,
-                        // Internal flow sets its own wall layers.
-                        layers: self.layers && !self.domain.internal(),
-                        solidcraft: None,
-                    });
+                    self.start(self.create_command());
                 }
                 if ui.button("Load generated surface").clicked() {
                     self.load_surface();
@@ -710,6 +757,7 @@ impl Workspace {
                     "foamRun on CPU (OpenFOAM Foundation 14) · {} ranks",
                     self.ranks
                 ));
+                ui.label(format!("OpenFOAM: {}", self.openfoam_install().describe()));
                 let summary_available = self.start_summary_ui(ui);
                 ui.label(if ready {
                     "A completed run is not verified or validated; mesh quality is not certified."
@@ -723,12 +771,7 @@ impl Workspace {
                     )
                     .clicked()
                 {
-                    self.start(Command::Solve {
-                        path: self.case.clone().into(),
-                        solver: "foamRun".into(),
-                        backend: fluidcraft::of::Backend::Cpu,
-                        parallel: self.ranks,
-                    });
+                    self.start(self.solve_command());
                 }
             }
             _ => {
@@ -1007,7 +1050,10 @@ impl Workspace {
                 self.recovery = Some(format!("{error}. Preserve the case lock and partial files. Inspect and stop remaining owned processes, then confirm cleanup before manually recovering the case. Close the window again explicitly to exit; closing does not perform recovery."));
             }
         }
+        let solved = std::mem::take(&mut self.solving);
+        self.progress_step = None;
         self.status = match result {
+            Ok(()) if solved => "Solve completed — choose Results in the stage list to inspect it (a completed run is not verified)".into(),
             Ok(()) => "Operation completed — inspect diagnostics separately".into(),
             Err(JobFailure::Cancelled) => "Operation cancelled; cleanup completed".into(),
             Err(e) => format!("Operation failed: {e}"),
@@ -1063,6 +1109,8 @@ impl Workspace {
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
         self.poll_folder_pick();
+        self.poll_geometry_pick();
+        self.announce_progress();
         self.accessibility_shortcuts(ctx);
         self.confirm_selection(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
@@ -1077,7 +1125,11 @@ impl Workspace {
                 self.back_link(ui);
                 self.start_page(ui);
             });
-            if self.preview_read.is_some() || self.folder_pick.is_some() || self.job.is_some() {
+            if self.preview_read.is_some()
+                || self.folder_pick.is_some()
+                || self.geometry_pick.is_some()
+                || self.job.is_some()
+            {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
             return;
@@ -1107,11 +1159,23 @@ impl Workspace {
                         }
                     }
                 });
+                let progress = self.job.as_ref().map(Job::progress);
+                if let Some(summary) = progress.as_ref().and_then(|p| p.summary()) {
+                    // Not a live region: the status above announces each step.
+                    ui.label(summary);
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("pane-content")
+                    .stick_to_bottom(progress.is_some())
                     .show(ui, |ui| {
-                        ui.push_id("diagnostics", |ui| {
-                            ui.monospace(&self.detail);
+                        ui.push_id("diagnostics", |ui| match &progress {
+                            Some(p) if !p.tail.is_empty() => {
+                                let tail: Vec<&str> = p.tail.iter().map(String::as_str).collect();
+                                ui.monospace(tail.join("\n"));
+                            }
+                            _ => {
+                                ui.monospace(&self.detail);
+                            }
                         });
                     });
             });
@@ -1175,7 +1239,11 @@ impl Workspace {
                 });
         }
         egui::CentralPanel::default().show(root, |ui| self.viewport(ui));
-        if self.preview_read.is_some() || self.job.is_some() || self.folder_pick.is_some() {
+        if self.preview_read.is_some()
+            || self.job.is_some()
+            || self.folder_pick.is_some()
+            || self.geometry_pick.is_some()
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }

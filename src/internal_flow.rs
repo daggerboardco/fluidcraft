@@ -176,7 +176,13 @@ impl InternalFlow {
     /// Check that the assignments and the surface's regions match one to one.
     pub fn validate_regions(&self, surface: &FluidRegion) -> Result<()> {
         let names: Vec<&str> = surface.regions.iter().map(|r| r.name.as_str()).collect();
-        for name in &names {
+        self.validate_region_names(&names)
+    }
+
+    /// [`validate_regions`](Self::validate_regions) against region names alone,
+    /// so the app can say what is wrong before it creates the case.
+    pub fn validate_region_names(&self, names: &[&str]) -> Result<()> {
+        for name in names {
             ensure!(
                 self.boundaries.contains_key(*name),
                 "Region `{name}` of the fluid region has no boundary type; assign velocity inlet, pressure outlet or no-slip wall"
@@ -190,6 +196,49 @@ impl InternalFlow {
             );
         }
         Ok(())
+    }
+
+    /// Fill the region → boundary-type table from the fluid region's region
+    /// names. A region already in the table keeps its
+    /// type and value; a new one gets the type its name suggests
+    /// ([`guess_boundary`]); a name the STL does not have is dropped.
+    pub fn assign_regions<S: AsRef<str>>(&mut self, regions: &[S]) {
+        let mut previous = std::mem::take(&mut self.boundaries);
+        for name in regions {
+            let name = name.as_ref();
+            let boundary = previous
+                .remove(name)
+                .unwrap_or_else(|| guess_boundary(name));
+            self.boundaries.insert(name.to_string(), boundary);
+        }
+    }
+}
+
+/// The boundary type a region's name suggests: a name with "outlet" or
+/// "outflow" (or exactly "out") is a pressure outlet at 0, one with "inlet" or
+/// "inflow" (or exactly "in") a velocity inlet at the pipe example's 0.1 m/s,
+/// and anything else a no-slip wall. Matching ignores case. The user edits the
+/// result; it is only a starting point.
+pub fn guess_boundary(name: &str) -> Boundary {
+    let lower = name.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |stem: &str, word: &str| lower.contains(stem) || words.contains(&word);
+    if has("outlet", "out") || lower.contains("outflow") {
+        Boundary::PressureOutlet { pressure: 0. }
+    } else if has("inlet", "in") || lower.contains("inflow") {
+        Boundary::VelocityInlet { speed: 0.1 }
+    } else {
+        Boundary::Wall {}
+    }
+}
+
+impl FluidRegion {
+    /// Region names in the order of the STL's solids.
+    pub fn region_names(&self) -> Vec<String> {
+        self.regions.iter().map(|r| r.name.clone()).collect()
     }
 }
 
@@ -1252,6 +1301,65 @@ pub mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
+
+    #[test]
+    fn region_names_guess_their_boundary_type() {
+        for (name, expected) in [
+            ("inlet", "Velocity inlet"),
+            ("Inlet_1", "Velocity inlet"),
+            ("pipe_in", "Velocity inlet"),
+            ("inflow", "Velocity inlet"),
+            ("outlet", "Pressure outlet"),
+            ("OUTLET2", "Pressure outlet"),
+            ("main_out", "Pressure outlet"),
+            ("outflow", "Pressure outlet"),
+            ("wall", "No-slip wall"),
+            ("inner_wall", "No-slip wall"),
+            ("bore", "No-slip wall"),
+        ] {
+            assert_eq!(guess_boundary(name).label(), expected, "{name}");
+        }
+        assert_eq!(
+            guess_boundary("inlet"),
+            Boundary::VelocityInlet { speed: 0.1 }
+        );
+        assert_eq!(
+            guess_boundary("outlet"),
+            Boundary::PressureOutlet { pressure: 0. }
+        );
+    }
+
+    #[test]
+    fn imported_regions_fill_the_table_and_keep_edits() {
+        let mut flow = InternalFlow {
+            boundaries: BTreeMap::from([
+                ("inlet".into(), Boundary::VelocityInlet { speed: 0.4 }),
+                ("stale".into(), Boundary::Wall {}),
+            ]),
+            ..Default::default()
+        };
+        let surface = cylinder(5., 20., 12);
+        let names = surface.region_names();
+        assert_eq!(names, ["inlet", "outlet", "wall"]);
+        flow.assign_regions(&names);
+        assert_eq!(
+            flow.boundaries,
+            BTreeMap::from([
+                // An edited region keeps its type and value.
+                ("inlet".into(), Boundary::VelocityInlet { speed: 0.4 }),
+                ("outlet".into(), Boundary::PressureOutlet { pressure: 0. }),
+                ("wall".into(), Boundary::Wall {}),
+            ])
+        );
+        flow.validate_regions(&surface).unwrap();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        flow.validate_region_names(&refs).unwrap();
+        let error = flow
+            .validate_region_names(&["inlet", "outlet"])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Unknown region `wall`"), "{error}");
+    }
 
     #[test]
     fn parses_named_regions_and_round_trips() {

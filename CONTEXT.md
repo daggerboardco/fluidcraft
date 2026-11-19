@@ -32,8 +32,12 @@ A reusable starting setup for a **New case**, without geometry or results. Box b
 _Avoid_: Example case (see below)
 
 **New case**:
-A case started from a **Template** or from the default setup ("New case"). Starting one asks for its **Case directory** once, in the New case dialog (a new path or an empty folder; a folder with files is refused), and replaces the in-memory setup with the start's setup (Box baseline's setup is the default setup). There is no STEP start: geometry comes only with a saved document that already has it.
-_Avoid_: Import geometry, start from STEP
+A case started from a **Template** or from the default setup ("New case"). Starting one asks for its **Case directory** once, in the New case dialog (a new path or an empty folder; a folder with files is refused), and replaces the in-memory setup with the start's setup (Box baseline's setup is the default setup). There is no STEP start: geometry is brought in afterwards with **Import geometry**, or comes with a saved document that already has it.
+_Avoid_: start from STEP
+
+**Import geometry**:
+The Geometry stage action that brings a STEP model or an STL surface into the current case (Import geometry…). It previews the geometry at once with its dimensions and model units (millimetres by default). An STL with one named solid per **Boundary region** keeps those regions; a STEP model or an unnamed STL is one surface. It never starts a case.
+_Avoid_: STEP start, Open geometry
 
 **Case directory**:
 The OpenFOAM case folder a setup creates, meshes and runs in. It belongs to the case, not a stage: chosen once when a **New case** starts, then shown in the status area below every setup page ("Case directory: …"). File → New starts another case to use another directory; File → Save As saves the setup and case into a new document and keeps the directory. Open Recent reopens a recent one.

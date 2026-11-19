@@ -50,6 +50,10 @@ log, diagnostics, analysis and view assets. Names are inert logical identifiers;
 engine admission does not extract files. Native Open then materializes admitted
 case files and source geometry into private temporary directories, without
 invoking tools or executing dictionary directives.
+Source geometry is stored as `source/geometry.step` or `source/geometry.stl`
+(per scenario, `scenario-sources/<id>/geometry.<ext>`); the extension is its
+kind, so a reopened STL is read as STL and never reaches the STEP converter.
+Documents saved before STL import have only `.step`.
 Only frozen, completed files should be imported. A running solver must expose a
 consistent completed-output snapshot; marking interrupted alone cannot make
 live file copying consistent. File associations remain opt-in and unimplemented.

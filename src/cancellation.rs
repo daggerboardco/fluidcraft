@@ -141,6 +141,17 @@ fn drain(pipe: &mut impl std::io::Read, bytes: &mut Vec<u8>) -> Result<bool> {
     Ok(false)
 }
 pub async fn output(argv: &[String], cwd: Option<&Path>) -> Result<std::process::Output> {
+    run(argv, cwd, true).await
+}
+/// [`output`] for a child whose output is private: it gets neither the
+/// operation's environment nor its defaults, and reports no progress.
+pub(crate) async fn output_unreported(
+    argv: &[String],
+    cwd: Option<&Path>,
+) -> Result<std::process::Output> {
+    run(argv, cwd, false).await
+}
+async fn run(argv: &[String], cwd: Option<&Path>, reported: bool) -> Result<std::process::Output> {
     check()?;
     let mut command = std::process::Command::new(&argv[0]);
     command
@@ -151,7 +162,18 @@ pub async fn output(argv: &[String], cwd: Option<&Path>) -> Result<std::process:
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    if reported {
+        crate::launch::prepare(&mut command);
+    }
     let mut child = command.spawn()?;
+    let feed = |bytes: &[u8]| {
+        if reported {
+            crate::progress::feed(bytes);
+        }
+    };
+    if reported {
+        crate::progress::begin(argv);
+    }
     let group = child.id() as i32;
     let mut stdout = child.stdout.take().expect("configured stdout pipe");
     let mut stderr = child.stderr.take().expect("configured stderr pipe");
@@ -162,8 +184,11 @@ pub async fn output(argv: &[String], cwd: Option<&Path>) -> Result<std::process:
         nonblocking(&stderr)?;
         loop {
             check()?;
+            let seen = (out.len(), err.len());
             drain(&mut stdout, &mut out)?;
             drain(&mut stderr, &mut err)?;
+            feed(&out[seen.0..]);
+            feed(&err[seen.1..]);
             if exited(group)? { break; }
             tokio::select! { _ = cancelled() => { check()?; }, _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {} }
         }
@@ -180,8 +205,11 @@ pub async fn output(argv: &[String], cwd: Option<&Path>) -> Result<std::process:
         kill?;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
+            let seen = (out.len(), err.len());
             let eof_out = drain(&mut stdout, &mut out)?;
             let eof_err = drain(&mut stderr, &mut err)?;
+            feed(&out[seen.0..]);
+            feed(&err[seen.1..]);
             if exited(group)? && !live_members(group)? && eof_out && eof_err {
                 break;
             }

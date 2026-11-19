@@ -20,6 +20,8 @@ pub struct Editor {
     new_region: String,
     /// Control to focus next frame after Remove or Add in the region table.
     focus: Option<Focus>,
+    /// Named regions of the imported geometry; they fill the region table.
+    regions: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Focus {
@@ -68,6 +70,22 @@ impl Editor {
         value
     }
 
+    /// The imported geometry's named regions: the internal-flow table (and
+    /// the one kept while External flow is selected) gets exactly these
+    /// regions, keeping the type of any region already in it and guessing
+    /// the others from their names. No named regions leaves the table alone.
+    pub fn import_regions(&mut self, regions: &[String]) {
+        self.regions = regions.to_vec();
+        if regions.is_empty() {
+            return;
+        }
+        for flow in [&mut self.setup.internal, &mut self.internal_draft]
+            .into_iter()
+            .flatten()
+        {
+            flow.assign_regions(regions);
+        }
+    }
     pub fn selected(&self) -> Option<Setup> {
         self.enabled.then(|| self.setup.clone())
     }
@@ -90,6 +108,12 @@ impl Editor {
             self.mode(ui);
             if let Some(flow) = &mut self.setup.internal {
                 if boundaries {
+                    if !self.regions.is_empty() {
+                        ui.label(format!(
+                            "Regions from the imported geometry: {}. Types are guessed from the names; check each one.",
+                            self.regions.join(", ")
+                        ));
+                    }
                     boundary_table(ui, flow, &mut self.new_region, &mut self.focus);
                 } else {
                     ui.label("Fluid region: the inside of a closed STL with one named solid per boundary region (for a pipe: inlet, outlet, wall). The mesh fills it from a point found inside the fluid near the inlet.");
@@ -152,13 +176,22 @@ impl Editor {
         .to_string();
         let modes = [EXTERNAL, INTERNAL].map(String::from);
         if super::accessibility::combo(ui, "Flow mode", &mut mode, &modes) {
-            if mode == INTERNAL {
-                if self.setup.internal.is_none() {
-                    self.setup.internal = Some(self.internal_draft.take().unwrap_or_default());
+            self.set_internal(mode == INTERNAL);
+        }
+    }
+    /// Choose Internal or External flow. Internal flow starts from the
+    /// imported geometry's regions, if it has named ones.
+    pub fn set_internal(&mut self, internal: bool) {
+        if internal {
+            if self.setup.internal.is_none() {
+                let mut flow = self.internal_draft.take().unwrap_or_default();
+                if !self.regions.is_empty() {
+                    flow.assign_regions(&self.regions);
                 }
-            } else if let Some(flow) = self.setup.internal.take() {
-                self.internal_draft = Some(flow);
+                self.setup.internal = Some(flow);
             }
+        } else if let Some(flow) = self.setup.internal.take() {
+            self.internal_draft = Some(flow);
         }
     }
 }
@@ -576,22 +609,6 @@ mod tests {
             }
         }
         assert!(checked >= 9, "{checked}");
-    }
-    #[cfg(feature = "gui-tests")]
-    #[test]
-    fn app_never_creates_an_internal_flow_case_before_fluid_region_import() {
-        let mut app = super::super::Workspace {
-            case: "case".into(),
-            geometry: "fluid.stl".into(),
-            ..Default::default()
-        };
-        app.domain.enabled = true;
-        app.domain.setup.internal = Some(InternalFlow::default());
-        let blocker = app.creation_blocker().unwrap();
-        assert!(
-            blocker.contains("fluidcraft CLI") && blocker.contains("#87"),
-            "{blocker}"
-        );
     }
     #[test]
     fn internal_flow_metadata_round_trips_and_switching_back_is_saved() {

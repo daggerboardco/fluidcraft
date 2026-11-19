@@ -22,6 +22,38 @@ Old generated cases with only decomposeDict must be regenerated or migrated to t
 supported dictionary contract before parallel solving. No destructive migration is
 performed. Reconstruction guarantees only the latest saved time, not full time history.
 
+## OpenFOAM environment
+
+The app (`fluidcraft-gui`) runs Check OpenFOAM tools, meshing and solving in the
+OpenFOAM chosen in Preferences → OpenFOAM, in this order:
+
+1. The `etc/bashrc` named there.
+2. An OpenFOAM already sourced in the app's own environment (`WM_PROJECT_DIR` set).
+3. The first existing `etc/bashrc` among common openfoam.org install locations,
+   newest release (14, 13, 12) first: `/opt/openfoamN`, `~/OpenFOAM/OpenFOAM-N`
+   and `/opt/OpenFOAM/OpenFOAM-N`.
+
+For 1 and 3 each operation first sources the file ("Loading the OpenFOAM
+environment…") in a separate non-interactive `bash` with `BASH_ENV` cleared, and
+gives the variables it sets to every tool the operation starts. The path must be
+absolute; the file must source without error and set `WM_PROJECT_DIR`, and a
+failure names the file with the last lines it wrote to stderr. That shell's
+output is the environment itself, so it is never shown in the status, the task
+pane or the accessibility tree; each tool's step shows only its own output. The
+app's own environment is never changed. Help → About reports the version of the
+same selected OpenFOAM.
+The CLI uses the environment it is started in. Choosing among several installed
+versions, and installing them, is the OpenFOAM version manager (#71).
+
+Host-compatibility default: every tool an operation starts gets
+`OMPI_MCA_accelerator=null` unless the user's environment or the sourced
+OpenFOAM environment sets `OMPI_MCA_accelerator`. The shell that sources the
+`etc/bashrc` does not get the default, so a bashrc that chooses a value
+conditionally (`${OMPI_MCA_accelerator:-cuda}`) sees only the user's own. It keeps Open MPI from initialising CUDA and ROCm
+accelerator components on hosts that have both, which can stop `mpirun` before
+the solver starts; the CPU solvers do not use accelerator memory. To let Open MPI
+choose, set the variable yourself (any value, including empty, is kept).
+
 ## Reproduce tool compatibility checks
 
 After sourcing Foundation 14 and building Fluidcraft, run:

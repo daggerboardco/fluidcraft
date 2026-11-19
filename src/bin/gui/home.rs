@@ -32,7 +32,12 @@ impl Drop for PreviewReader {
     }
 }
 // Parse a private bounded copy: metadata on a mutable path is not a read bound.
-fn read_display_surface(path: &std::path::Path) -> anyhow::Result<fluidcraft::geometry::StlMesh> {
+// `scale` multiplies coordinates: a converted STEP preview is already in
+// metres (1.0); an imported STL is in its model units.
+fn read_display_surface(
+    path: &std::path::Path,
+    scale: f32,
+) -> anyhow::Result<fluidcraft::geometry::Surface> {
     use std::io::Read;
     const LIMIT: u64 = 32 * 1024 * 1024;
     let file = std::fs::File::open(path)?;
@@ -68,12 +73,12 @@ fn read_display_surface(path: &std::path::Path) -> anyhow::Result<fluidcraft::ge
     let _cleanup = Cleanup(root.clone());
     let copy = root.join("surface.stl");
     std::fs::write(&copy, bytes)?;
-    let mesh = fluidcraft::geometry::read_stl(&copy)?;
+    let surface = fluidcraft::geometry::parse_surface(&std::fs::read(&copy)?, scale)?;
     anyhow::ensure!(
-        !mesh.triangles.is_empty() && mesh.triangles.len() <= 100_000,
+        !surface.mesh.triangles.is_empty() && surface.mesh.triangles.len() <= 100_000,
         "preview supports 1–100000 triangles"
     );
-    Ok(mesh)
+    Ok(surface)
 }
 // Fixed-memory exact comparison detects same-size, same-mtime replacement.
 fn source_matches(path: &str, expected: &[u8]) -> bool {
@@ -185,7 +190,19 @@ impl Workspace {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        let staged = root.join("source.step");
+        let kind = match fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
+        {
+            Ok(kind) => kind,
+            Err(error) => {
+                self.status = format!("Cannot import: {error}");
+                return;
+            }
+        };
+        // Case creation reads this snapshot; its extension says how.
+        let staged = root.join(match kind {
+            fluidcraft::geometry::SourceKind::Step => "source.step",
+            fluidcraft::geometry::SourceKind::Stl => "source.stl",
+        });
         let result = (|| -> anyhow::Result<Vec<u8>> {
             builder.create(&root)?;
             let bytes = std::fs::read(&self.geometry)?;
@@ -203,6 +220,7 @@ impl Workspace {
             }
         };
         self.preview_mesh = None;
+        self.regions = None;
         self.preview_source = Some(PreviewSource {
             original: self.geometry.clone(),
             scale: self.scale.to_bits(),
@@ -214,6 +232,12 @@ impl Workspace {
             staged: staged.clone(),
             successful: false,
         });
+        if kind == fluidcraft::geometry::SourceKind::Stl {
+            // An STL needs no conversion: read the snapshot in model units.
+            self.status = "Reading imported geometry…".into();
+            self.read_surface_background(staged, true, self.scale);
+            return;
+        }
         let out = root.join("preview.stl");
         self.start(Command::Geometry {
             command: fluidcraft::cli::GeometryCommand::Convert {
@@ -238,9 +262,14 @@ impl Workspace {
             );
             return;
         }
-        self.read_surface_background(path, true);
+        self.read_surface_background(path, true, 1.0);
     }
-    pub(super) fn read_surface_background(&mut self, path: std::path::PathBuf, preview: bool) {
+    pub(super) fn read_surface_background(
+        &mut self,
+        path: std::path::PathBuf,
+        preview: bool,
+        scale: f32,
+    ) {
         let source = if preview {
             self.preview_source
                 .as_ref()
@@ -269,7 +298,7 @@ impl Workspace {
                         );
                         path
                     };
-                    let mesh = read_display_surface(&path)?;
+                    let mesh = read_display_surface(&path, scale)?;
                     if let Some((original, bytes)) = source {
                         anyhow::ensure!(
                             source_matches(&original, &bytes),
@@ -301,18 +330,35 @@ impl Workspace {
         self.preview_read = None;
         drop(self.preview_reader.take());
         match result {
-            Ok(mesh) if !self.reading_preview => {
-                self.mesh = Some(mesh);
+            Ok(surface) if !self.reading_preview => {
+                self.mesh = Some(surface.mesh);
                 self.fit();
                 self.status = "Generated surface loaded (not a volume mesh)".into();
             }
-            Ok(mesh) => {
-                self.preview_mesh = Some(mesh);
+            Ok(mut surface) => {
+                // A converted STEP model is one surface; its STL solid name
+                // comes from the converter, not from the model.
+                if fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
+                    .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Step)
+                {
+                    surface.regions.clear();
+                }
+                self.preview_mesh = Some(surface.mesh);
                 if let Some(source) = &mut self.preview_source {
                     source.successful = true;
                 }
                 self.fit();
-                self.status = "Preview ready — verify dimensions before creating a case".into();
+                self.domain.import_regions(&surface.regions);
+                self.status = if surface.regions.is_empty() {
+                    "Geometry imported as one surface with no named regions — verify dimensions"
+                        .into()
+                } else {
+                    format!(
+                        "Geometry imported with regions {} — verify dimensions",
+                        surface.regions.join(", ")
+                    )
+                };
+                self.regions = Some(surface.regions);
                 self.refresh_preview();
             }
             Err(error) => {
@@ -643,9 +689,9 @@ impl Workspace {
 }
 
 #[cfg(all(test, feature = "gui-tests"))]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    fn fixture(name: &str) -> (Workspace, std::path::PathBuf) {
+    pub(in super::super) fn fixture(name: &str) -> (Workspace, std::path::PathBuf) {
         let root =
             std::env::temp_dir().join(format!("preview-regression-{}-{name}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
@@ -846,7 +892,7 @@ endsolid test
             assert!(!app.pending_box);
         }
     }
-    fn drain(app: &mut Workspace) {
+    pub(in super::super) fn drain(app: &mut Workspace) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
         let ctx = egui::Context::default();
         while app.job.is_some() || app.preview_read.is_some() || app.documents.persisting() {

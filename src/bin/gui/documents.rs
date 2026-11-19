@@ -55,6 +55,47 @@ pub(super) enum CaptureNext {
     Dispatch(Command),
     Terminal(Result<(), JobFailure>),
 }
+
+/// Source geometry is stored as `<prefix>geometry.<ext>`. The extension keeps
+/// its kind (STEP or STL), which restoring needs: an STL must not reach the
+/// STEP converter. Documents from before STL import only have `.step`.
+const SOURCE_EXTENSIONS: [&str; 2] = ["step", "stl"];
+pub(super) fn source_asset_name(prefix: &str, geometry: &str) -> String {
+    let extension = match fluidcraft::geometry::SourceKind::of(std::path::Path::new(geometry)) {
+        Ok(fluidcraft::geometry::SourceKind::Stl) => "stl",
+        _ => "step",
+    };
+    format!("{prefix}geometry.{extension}")
+}
+/// Replace the source stored under `prefix` with `geometry` (none if empty).
+pub(super) fn replace_source(
+    doc: &mut Document,
+    prefix: &str,
+    geometry: &str,
+) -> anyhow::Result<()> {
+    for extension in SOURCE_EXTENSIONS {
+        doc.delete_asset(&format!("{prefix}geometry.{extension}"));
+    }
+    if !geometry.is_empty() {
+        doc.add_file(
+            &source_asset_name(prefix, geometry),
+            AssetKind::SourceGeometry,
+            std::path::Path::new(geometry),
+        )?;
+    }
+    Ok(())
+}
+/// The source stored under `prefix`: its asset name and file extension.
+pub(super) fn stored_source<V>(
+    assets: &std::collections::BTreeMap<String, V>,
+    prefix: &str,
+) -> Option<(String, &'static str)> {
+    SOURCE_EXTENSIONS.into_iter().find_map(|extension| {
+        let name = format!("{prefix}geometry.{extension}");
+        assets.contains_key(&name).then_some((name, extension))
+    })
+}
+
 struct OpenedDocument {
     simulations: simulations::Simulations,
     case: String,
@@ -76,14 +117,10 @@ impl OpenedDocument {
         let mut case = working.path().to_string_lossy().into_owned();
         let simulations = Workspace::prepare_history(&document, &mut case)?;
         let source_directory = tempfile::tempdir()?;
-        if document
-            .manifest()
-            .assets
-            .contains_key("source/geometry.step")
-        {
+        if let Some((name, extension)) = stored_source(&document.manifest().assets, "source/") {
             document.read_asset(
-                "source/geometry.step",
-                std::fs::File::create(source_directory.path().join("source.step"))?,
+                &name,
+                std::fs::File::create(source_directory.path().join(format!("source.{extension}")))?,
             )?;
         }
         Ok(Self {
@@ -248,14 +285,7 @@ impl Workspace {
                 if std::path::Path::new(&self.case).is_dir() {
                     document_case::capture(doc, std::path::Path::new(&self.case))?;
                 }
-                doc.delete_asset("source/geometry.step");
-                if !self.geometry.is_empty() {
-                    doc.add_file(
-                        "source/geometry.step",
-                        AssetKind::SourceGeometry,
-                        std::path::Path::new(&self.geometry),
-                    )?;
-                }
+                replace_source(doc, "source/", &self.geometry)?;
                 Ok(())
             })?;
         }
@@ -282,14 +312,7 @@ impl Workspace {
                     if std::path::Path::new(&case).is_dir() {
                         document_case::capture(doc, std::path::Path::new(&case))?;
                     }
-                    doc.delete_asset("source/geometry.step");
-                    if !geometry.is_empty() {
-                        doc.add_file(
-                            "source/geometry.step",
-                            AssetKind::SourceGeometry,
-                            std::path::Path::new(&geometry),
-                        )?;
-                    }
+                    replace_source(doc, "source/", &geometry)?;
                     Ok(())
                 })
             },
@@ -446,14 +469,7 @@ impl Workspace {
                         if std::path::Path::new(&case).is_dir() {
                             document_case::capture(doc, std::path::Path::new(&case))?;
                         }
-                        doc.delete_asset("source/geometry.step");
-                        if !geometry.is_empty() {
-                            doc.add_file(
-                                "source/geometry.step",
-                                AssetKind::SourceGeometry,
-                                std::path::Path::new(&geometry),
-                            )?;
-                        }
+                        replace_source(doc, "source/", &geometry)?;
                         Ok(())
                     })?;
                 }
@@ -570,7 +586,7 @@ impl Workspace {
         }
     }
     #[cfg(test)]
-    fn open_document(&mut self, path: PathBuf, recovery: bool) -> anyhow::Result<()> {
+    pub(super) fn open_document(&mut self, path: PathBuf, recovery: bool) -> anyhow::Result<()> {
         anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
         let opened = OpenedDocument::load(&path)?;
         self.install_opened(opened, path, recovery);
@@ -595,7 +611,11 @@ impl Workspace {
         let setup = doc.manifest().setup.clone();
         let view = doc.manifest().view.clone();
         self.documents.view_metadata = view.clone();
-        let source = source_directory.path().join("source.step");
+        let source = SOURCE_EXTENSIONS
+            .map(|extension| source_directory.path().join(format!("source.{extension}")))
+            .into_iter()
+            .find(|path| path.is_file())
+            .unwrap_or_default();
         self.apply_setup_value(&setup, false);
         self.yaw = view["yaw"].as_f64().unwrap_or(0.65);
         self.pitch = view["pitch"].as_f64().unwrap_or(0.45);

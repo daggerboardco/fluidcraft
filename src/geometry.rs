@@ -73,10 +73,14 @@ impl StlMesh {
 pub fn read_stl(path: &Path) -> Result<StlMesh> {
     let bytes =
         std::fs::read(path).with_context(|| format!("reading STL file {}", path.display()))?;
+    parse_stl(&bytes)
+}
 
+/// [`read_stl`] on bytes already read.
+pub fn parse_stl(bytes: &[u8]) -> Result<StlMesh> {
     // Binary headers are arbitrary, even when they contain ASCII keywords.
-    if binary_stl_len(&bytes) == Some(bytes.len()) {
-        return read_stl_binary(&bytes);
+    if binary_stl_len(bytes) == Some(bytes.len()) {
+        return read_stl_binary(bytes);
     }
     if bytes
         .iter()
@@ -85,9 +89,116 @@ pub fn read_stl(path: &Path) -> Result<StlMesh> {
         .take(5)
         .eq(b"solid".iter().copied())
     {
-        return read_stl_ascii(&bytes);
+        return read_stl_ascii(bytes);
     }
-    read_stl_binary(&bytes)
+    read_stl_binary(bytes)
+}
+
+/// The kind of geometry file the Geometry stage imports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    /// A CAD model, converted to one triangulated surface.
+    Step,
+    /// A triangulated surface; ASCII STL may name its boundary regions.
+    Stl,
+}
+
+impl SourceKind {
+    /// From the file extension: `.step`/`.stp` or `.stl`, any case.
+    pub fn of(path: &Path) -> Result<Self> {
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        match extension.as_deref() {
+            Some("step" | "stp") => Ok(Self::Step),
+            Some("stl") => Ok(Self::Stl),
+            _ => Err(FluidcraftError::Geometry(format!(
+                "{} is not a STEP (.step, .stp) or STL (.stl) file",
+                path.display()
+            ))
+            .into()),
+        }
+    }
+}
+
+/// An imported surface: its triangles and its named boundary regions.
+#[derive(Clone, Debug, Default)]
+pub struct Surface {
+    pub mesh: StlMesh,
+    /// Region names in file order: one per ASCII `solid <name>` block of a
+    /// named-region STL (see [`crate::internal_flow::FluidRegion`]). Empty
+    /// for a surface whose regions are not named (binary STL, an unnamed
+    /// `solid`, or a converted STEP model): it is one region.
+    pub regions: Vec<String>,
+}
+
+/// Read STL bytes for import, multiplying coordinates by `scale`. A
+/// named-region STL keeps its region names; any other STL is one unnamed region.
+pub fn parse_surface(bytes: &[u8], scale: f32) -> Result<Surface> {
+    validate_scale(scale)?;
+    let named = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|_| binary_stl_len(bytes) != Some(bytes.len()))
+        .and_then(|text| crate::internal_flow::FluidRegion::parse(text).ok());
+    let (mut mesh, regions) = match named {
+        Some(surface) => {
+            let regions = surface.region_names();
+            let triangles = surface
+                .regions
+                .iter()
+                .flat_map(|r| r.triangles.iter())
+                .map(|t| {
+                    let [a, b, c] = t.map(|v| v.map(|x| x as f32));
+                    StlTriangle {
+                        normal: facet_normal(a, b, c),
+                        v0: a,
+                        v1: b,
+                        v2: c,
+                    }
+                })
+                .collect();
+            (StlMesh { triangles }, regions)
+        }
+        None => (parse_stl(bytes)?, Vec::new()),
+    };
+    for t in &mut mesh.triangles {
+        for v in [&mut t.v0, &mut t.v1, &mut t.v2] {
+            *v = v.map(|x| x * scale);
+        }
+        anyhow::ensure!(
+            [t.v0, t.v1, t.v2].iter().flatten().all(|x| x.is_finite()),
+            "scaled STL coordinates must be finite"
+        );
+    }
+    Ok(Surface { mesh, regions })
+}
+
+fn facet_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    let u: [f32; 3] = std::array::from_fn(|i| b[i] - a[i]);
+    let v: [f32; 3] = std::array::from_fn(|i| c[i] - a[i]);
+    let n = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let length = n.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if length > 0.0 && length.is_finite() {
+        n.map(|x| x / length)
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// Normalize an imported STL into one ASCII surface at `output`, scaled by
+/// `scale`: the STL counterpart of [`step_to_stl`] for external flow, where
+/// every imported surface is a wall.
+pub fn stl_to_stl(input: &Path, output: &Path, scale: f32) -> Result<()> {
+    validate_scale(scale)?;
+    let bytes =
+        std::fs::read(input).with_context(|| format!("reading STL file {}", input.display()))?;
+    let surface = parse_surface(&bytes, 1.0)?;
+    write_stl_ascii(output, &surface.mesh, scale)
 }
 
 fn binary_stl_len(bytes: &[u8]) -> Option<usize> {
@@ -416,6 +527,76 @@ pub async fn step_to_stl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_region_stl_keeps_regions_and_scales_millimetres() {
+        let text = crate::internal_flow::fixtures::cylinder(5., 30., 16).to_ascii();
+        let surface = parse_surface(text.as_bytes(), 0.001).unwrap();
+        assert_eq!(surface.regions, ["inlet", "outlet", "wall"]);
+        // 16 facets per cap and 32 around.
+        assert_eq!(surface.mesh.triangles.len(), 64);
+        let (lo, hi) = surface.mesh.bounding_box();
+        let size: Vec<f32> = (0..3).map(|i| hi[i] - lo[i]).collect();
+        assert!((size[0] - 0.010).abs() < 1e-6, "{size:?}");
+        assert!((size[1] - 0.010).abs() < 1e-4, "{size:?}");
+        assert!((size[2] - 0.030).abs() < 1e-6, "{size:?}");
+        // Normals come from the winding, unit length.
+        let n = surface.mesh.triangles[0].normal;
+        assert!(((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn plain_stl_is_one_unnamed_region_and_scale_is_validated() {
+        let mut bytes = vec![0_u8; 80];
+        bytes.extend(1_u32.to_le_bytes());
+        for v in [0_f32, 0., 1., 0., 0., 0., 2., 0., 0., 0., 3., 0.] {
+            bytes.extend(v.to_le_bytes());
+        }
+        bytes.extend([0, 0]);
+        let surface = parse_surface(&bytes, 1.0).unwrap();
+        assert!(surface.regions.is_empty());
+        assert_eq!(surface.mesh.triangles[0].v2, [0., 3., 0.]);
+        let inches = parse_surface(&bytes, 0.0254).unwrap();
+        assert!((inches.mesh.triangles[0].v1[0] - 0.0508).abs() < 1e-7);
+        let unnamed = "solid\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid\n";
+        assert!(parse_surface(unnamed.as_bytes(), 1.0)
+            .unwrap()
+            .regions
+            .is_empty());
+        for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(parse_surface(&bytes, scale).is_err(), "{scale}");
+        }
+    }
+
+    #[test]
+    fn source_kind_from_extension() {
+        for (name, kind) in [
+            ("fluid.stl", Some(SourceKind::Stl)),
+            ("FLUID.STL", Some(SourceKind::Stl)),
+            ("pipe.step", Some(SourceKind::Step)),
+            ("pipe.STP", Some(SourceKind::Step)),
+            ("pipe.iges", None),
+            ("pipe", None),
+        ] {
+            assert_eq!(SourceKind::of(Path::new(name)).ok(), kind, "{name}");
+        }
+    }
+
+    #[test]
+    fn stl_import_normalizes_to_one_scaled_ascii_surface() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("fluid.stl");
+        std::fs::write(
+            &input,
+            crate::internal_flow::fixtures::cylinder(5., 30., 16).to_ascii(),
+        )
+        .unwrap();
+        let output = dir.path().join("out.stl");
+        stl_to_stl(&input, &output, 0.001).unwrap();
+        let mesh = read_stl(&output).unwrap();
+        assert_eq!(mesh.triangles.len(), 64);
+        assert!((mesh.max_extent() - 0.030).abs() < 1e-6);
+    }
 
     fn sample_mesh() -> StlMesh {
         StlMesh {
