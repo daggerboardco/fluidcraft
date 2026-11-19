@@ -95,7 +95,10 @@ Create never reopens the original path. Path, content or scale changes invalidat
 approval and require another preview, including changes during conversion. Preview
 mesh and dimensions are separate from loaded case surfaces and diagnostic operations.
 Coordinates are multiplied by explicit scale; units are not inferred from STEP metadata.
-The display reader accepts at most 32 MiB / 100000 triangles. This is not a whole-
+The display reader accepts at most 32 MiB / 100000 triangles for an STL. A STEP model's
+face file is read up to the import's own limits (500000 triangles, 1500000 vertices), so
+every model the import accepts lists its faces; past 100000 triangles the viewport leaves
+the drawing out and the Geometry stage says so ("3D preview left out: …"). This is not a whole-
 pipeline memory bound: the shared converter parses STL earlier, and source snapshot
 initial copying reads source bytes into memory. Per-frame readiness is cached;
 an owned background worker compares exact contents at most twice per second,

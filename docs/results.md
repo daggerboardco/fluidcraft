@@ -22,10 +22,25 @@ execution errors. Failed records do not expose potentially private error text. I
 runs remain incomplete. A new run replaces the latest report, not an immutable run archive.
 
 An exclusive .fluidcraft-run.lock prevents cooperating Fluidcraft writers from overlapping.
-Reports use a same-directory temporary file and rename so readers never see partial JSON.
-Inspection refuses a case with a lock. After a killed process, verify no process still uses
-the case before manually removing a stale lock or .fluidcraft-run.tmp file. No automatic
-cleanup guesses whether another process is alive. External tools do not honor this lock.
+It records its owner (process id, start time and boot) and why it is held: a mutation or
+a document capture. Reports use a same-directory temporary file and rename so readers never
+see partial JSON. Inspection refuses a case with a lock, except a capture lock, which only
+reads the case. A lock records its owner: process, start time, boot, host name, machine ID,
+PID namespace and a unique nonce. It is stale when its owner has exited (the process is
+gone, its PID now belongs to a process started at another time, or the machine has
+restarted) and no process works in its case. A stale lock is cleared when a lock is next
+acquired and when the app opens its case (one check per case at a time, waited for at most
+0.25 s, so a slow mount never holds the app); the status says so. Acquiring a lock waits up
+to 1 s while another thread of the same app is clearing it. Start-up reads no case. One process clears at a time,
+under a `.fluidcraft-run.lock.clearing` file (written aside and linked into place, so never seen empty), and removes the lock only if it still holds
+the record judged stale. A lock is never cleared automatically when it has no owner record
+(an earlier version), was taken on another machine or in another PID namespace, lies on a
+file system that is not a known local one (ext2/3/4, XFS, Btrfs, tmpfs, ZFS, F2FS,
+overlayfs, ramfs, vfat, exFAT, NTFS, bcachefs, JFS, ReiserFS; so never on NFS, SMB/CIFS,
+FUSE and the like), when /proc hides or denies the owner's process, or when a `.clearing`
+file is left without a live owner (or empty); verify no process still uses the case before removing it, a leftover
+`.clearing` file or a .fluidcraft-run.tmp file by hand. External tools do not honor this
+lock.
 
 ## Exit status and limits
 

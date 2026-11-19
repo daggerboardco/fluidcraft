@@ -142,3 +142,58 @@ fn atomic_save_survives_sigkill() {
         );
     }
 }
+#[test]
+#[ignore = "subprocess entry point; invoked by killed_capture_leaves_no_stale_lock"]
+fn killed_capture() {
+    let root = std::path::PathBuf::from(std::env::var_os("DOCUMENT_KILL_ROOT").unwrap());
+    let mut doc = Document::new("capture", Limits::default()).unwrap();
+    fs::write(root.join("ready"), b"ready").unwrap();
+    loop {
+        // Capture again and again until killed, as recovery snapshots do.
+        fluidcraft::document_case::capture_for_recovery(&mut doc, &root.join("case")).unwrap();
+        doc.set_setup(serde_json::json!({ "again": true }));
+        fs::remove_file(root.join("case/1/U")).unwrap();
+        fs::write(root.join("case/1/U"), vec![3_u8; 64 << 20]).unwrap();
+    }
+}
+/// A process killed while a recovery capture holds the case lock leaves the
+/// lock behind; the next acquire (or the app on start) sees that its owner
+/// is gone and clears it. No lock is cleared while its owner runs.
+#[test]
+fn killed_capture_leaves_no_stale_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let case = root.path().join("case");
+    fs::create_dir_all(case.join("1")).unwrap();
+    std::io::copy(
+        &mut Noise {
+            remaining: 64 << 20,
+            state: 7,
+        },
+        &mut fs::File::create(case.join("1/U")).unwrap(),
+    )
+    .unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "killed_capture", "--nocapture"])
+        .env("DOCUMENT_KILL_ROOT", root.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let lock = case.join(fluidcraft::reports::LOCK_FILE);
+    wait_until(|| lock.exists(), &mut child);
+    // Held by a live owner: never cleared (it may have just been released).
+    let found = fluidcraft::reports::clear_stale_lock(&case).unwrap();
+    assert_ne!(found, fluidcraft::reports::StaleLock::Cleared);
+    assert_ne!(found, fluidcraft::reports::StaleLock::Unknown);
+    wait_until(|| lock.exists(), &mut child);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    if !lock.exists() {
+        // Killed between captures; the lock was released. Nothing to clear.
+        println!("killed between captures");
+        return;
+    }
+    let lock = fluidcraft::reports::RunLock::acquire(&case).expect("stale lock cleared");
+    drop(lock);
+    assert!(!case.join(fluidcraft::reports::LOCK_FILE).exists());
+    println!("killed mid-capture; stale lock cleared");
+}

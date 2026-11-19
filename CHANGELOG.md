@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- STEP faces as boundary regions for internal flow: the STEP converter's face-tagged
+  export keeps each B-rep face; the Geometry stage lists the faces (area, centre,
+  planar normal) and names each one (inlet, outlet, wall or a custom name), guessing
+  the open-end caps as inlet (the lower) and outlet. Faces with the same name merge
+  into one region and feed the same internal-flow path as a named-region STL.
+  `fluidcraft geometry faces` writes the face-tagged surface.
+
+### Fixed
+
+- Recovery snapshots no longer block the UI (#93): they write in the background without
+  disabling controls, reuse unchanged case files and skip identical snapshots, and a
+  case lock left by a killed process is recognised by its owner record and cleared.
+- "Loading the OpenFOAM environment…" and other short step announcements stay at least
+  1.5 s, so a screen reader speaks them; the operation itself never waits. The
+  published status changes at most every 0.15 s, so Orca's filter for announcements
+  less than 0.1 s apart no longer drops the last status of a burst.
+
 - Results: section-plane view for internal flow at real mesh sizes (#89). A native,
   streaming, read-only reader for reconstructed `constant/polyMesh` and volume
   fields in ASCII or binary, optionally gzip-compressed, bounded by documented

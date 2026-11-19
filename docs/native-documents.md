@@ -59,7 +59,30 @@ consistent completed-output snapshot; marking interrupted alone cannot make
 live file copying consistent. File associations remain opt-in and unimplemented.
 
 Save/Save As write a same-directory temporary file, sync, rename and sync the
-parent. Recovery snapshots do not clear dirty state. SQLite writes are incremental
+parent. Recovery snapshots do not clear dirty state.
+
+Automatic recovery snapshots (#93) write in the background: the workspace stays
+editable and nothing is disabled, while operations and document actions asked for
+meanwhile run once the snapshot is written, in the order they were asked for. Save and
+Save As are always accepted (a repeat merges into the one waiting); past eight waiting
+operations and actions, the status refuses the next one. A case switch waits in the same
+queue, without blocking the window, and happens when the snapshot is written, so the
+captured case is archived; operations and actions waiting for the case it leaves are
+dropped and the status says so, again when the switch happens. Starting a new case from
+the New case dialog waits the same way, as one step: its setup, route and status appear
+together with the case. Open Recent waits by the path chosen, and requests made after it
+are for that case. They capture the case under a capture
+lock, which lets read-only inspection (saved fields, Results) go on, and keep the
+asset of every case file whose device, inode, size, modification and status-change
+times are unchanged since this session last read it, so solved fields are not read,
+hashed and compressed again every interval. The stamp is taken before the read, and a file
+whose modification or status-change time was within 2 s of that moment is always read
+again (a write in the same timestamp tick may leave the stamp unchanged); Save and Save As still read every file.
+A chunk already stored is never compressed again, and a snapshot identical to the last
+one written to the same unchanged file is not written again. On a 242 MB solved pipe
+case a repeated snapshot after a setup edit takes about 0.2 s instead of about 8 s
+(`tests/recovery_snapshot_timing.rs`); the first snapshot still reads everything, in
+the background. SQLite writes are incremental
 inside private staging; publishing a portable artifact currently copies the
 whole database. No WAL sidecar is required. Full-file copying is a known cost,
 not a claim that explicit saves are incremental.

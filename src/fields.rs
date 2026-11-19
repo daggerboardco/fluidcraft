@@ -201,15 +201,16 @@ fn open<'a>(
 
 fn case_root(case: &Path) -> Result<PathBuf> {
     let root = case.canonicalize().context("saved case unavailable")?;
+    // A document capture only reads the case; anything else may change it.
     ensure!(
-        !root.join(".fluidcraft-run.lock").exists(),
+        !crate::reports::locked_for_reading(&root),
         "case operation in progress"
     );
     Ok(root)
 }
 fn unlocked(root: &Path) -> Result<()> {
     ensure!(
-        !root.join(".fluidcraft-run.lock").exists(),
+        !crate::reports::locked_for_reading(root),
         "case changed during inspection"
     );
     Ok(())

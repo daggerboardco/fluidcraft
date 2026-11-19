@@ -1,0 +1,759 @@
+//! STEP faces as selectable groups for internal flow.
+//!
+//! The STEP converter ([`crate::geometry::locate_solidcraft`]) exports a
+//! face-tagged 3MF: every triangle carries the index of the B-rep face it
+//! came from. Each face becomes one [`FaceGroup`]. The user names the groups
+//! (for a pipe `inlet`, `outlet` and `wall`); groups with the same name merge
+//! into one boundary region, and the result is the same named-region
+//! [`FluidRegion`] a named-region STL gives.
+//!
+//! Coordinates stay in the model's units, as an imported STL's do; the case's
+//! unit scale applies later, exactly as for an STL.
+use crate::error::FluidcraftError;
+use crate::internal_flow::{FluidRegion, Region};
+use anyhow::{ensure, Context, Result};
+use std::path::Path;
+
+type Vec3 = [f64; 3];
+type Triangle = [Vec3; 3];
+
+/// Largest 3MF model part read, uncompressed.
+const MODEL_LIMIT: u64 = 512 * 1024 * 1024;
+/// Most triangles imported from one STEP model, and listed as faces.
+pub const TRIANGLE_LIMIT: usize = 500_000;
+/// Most vertices read from one model: three per triangle at most.
+pub const VERTEX_LIMIT: usize = 3 * TRIANGLE_LIMIT;
+/// Most triangles drawn as a 3D preview. A larger model's faces are still
+/// listed and named; only the drawing is left out.
+pub const PREVIEW_TRIANGLE_LIMIT: usize = 100_000;
+/// Largest face-tagged ASCII STL the preview reads: [`TRIANGLE_LIMIT`]
+/// facets of at most 512 bytes each, and the `solid` lines.
+pub const FACE_FILE_LIMIT: u64 = TRIANGLE_LIMIT as u64 * 512 + 16 * 1024 * 1024;
+// Every model the import accepts can be listed by the preview's reader.
+const _: () = assert!(PREVIEW_TRIANGLE_LIMIT <= TRIANGLE_LIMIT);
+
+/// How much of a 3MF model [`parse_tagged_3mf`] reads.
+#[derive(Clone, Copy, Debug)]
+struct ReadLimits {
+    triangles: usize,
+    vertices: usize,
+}
+const READ_LIMITS: ReadLimits = ReadLimits {
+    triangles: TRIANGLE_LIMIT,
+    vertices: VERTEX_LIMIT,
+};
+
+/// The triangles of one B-rep face, in model units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceGroup {
+    pub triangles: Vec<Triangle>,
+}
+
+/// What the Geometry stage shows of a face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceSummary {
+    /// Area in model units squared.
+    pub area: f64,
+    /// Area-weighted centre in model units.
+    pub centroid: Vec3,
+    /// Unit normal along the facets' winding, for a planar face only.
+    pub normal: Option<Vec3>,
+}
+
+/// What a saved face name is checked against: the face's area and
+/// centre, in model units.
+pub type FaceFingerprint = [f64; 4];
+
+impl FaceSummary {
+    pub fn fingerprint(&self) -> FaceFingerprint {
+        [
+            self.area,
+            self.centroid[0],
+            self.centroid[1],
+            self.centroid[2],
+        ]
+    }
+}
+
+/// Relative tolerance of a face fingerprint: a re-tessellation of the same
+/// model moves areas and centres by far less.
+const FINGERPRINT_TOLERANCE: f64 = 1e-4;
+
+/// Whether `saved` fingerprints describe the faces summarised, one for one:
+/// each area within [`FINGERPRINT_TOLERANCE`] of the total area, each centre
+/// within it of the model's characteristic length (√ total area).
+pub fn fingerprints_match(saved: &[FaceFingerprint], faces: &[FaceSummary]) -> bool {
+    let total: f64 = faces.iter().map(|f| f.area).sum();
+    let (area_tol, length_tol) = (
+        FINGERPRINT_TOLERANCE * total,
+        FINGERPRINT_TOLERANCE * total.sqrt(),
+    );
+    saved.len() == faces.len()
+        && saved.iter().zip(faces).all(|(saved, face)| {
+            let now = face.fingerprint();
+            (saved[0] - now[0]).abs() <= area_tol
+                && (1..4).all(|i| (saved[i] - now[i]).abs() <= length_tol)
+        })
+}
+
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn length(a: Vec3) -> f64 {
+    dot(a, a).sqrt()
+}
+
+impl FaceGroup {
+    /// Area, centre and, when every facet lies in one plane, its normal.
+    pub fn summary(&self) -> FaceSummary {
+        let mut area = 0.;
+        let mut centroid = [0.; 3];
+        let mut normal = [0.; 3];
+        for t in &self.triangles {
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            let a = length(n) / 2.;
+            area += a;
+            for i in 0..3 {
+                centroid[i] += a * (t[0][i] + t[1][i] + t[2][i]) / 3.;
+                normal[i] += n[i] / 2.;
+            }
+        }
+        if area > 0. {
+            centroid = centroid.map(|c| c / area);
+        }
+        let size = self.size().max(f64::MIN_POSITIVE);
+        let normal_length = length(normal);
+        // Planar: the summed normal is (almost) as long as the area, so no
+        // facet turns away, and every vertex lies on the plane.
+        let planar = area > 0.
+            && normal_length >= area * (1. - 1e-9)
+            && self
+                .triangles
+                .iter()
+                .flatten()
+                .all(|v| (dot(sub(*v, centroid), normal) / normal_length).abs() <= 1e-7 * size);
+        FaceSummary {
+            area,
+            centroid,
+            normal: planar.then(|| normal.map(|c| c / normal_length)),
+        }
+    }
+
+    /// Largest bounding-box edge.
+    fn size(&self) -> f64 {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for v in self.triangles.iter().flatten() {
+            for i in 0..3 {
+                lo[i] = lo[i].min(v[i]);
+                hi[i] = hi[i].max(v[i]);
+            }
+        }
+        (0..3).map(|i| hi[i] - lo[i]).fold(0., f64::max)
+    }
+}
+
+/// The faces of a face-tagged surface, one per region, in order.
+pub fn faces_of(surface: &FluidRegion) -> Vec<FaceGroup> {
+    surface
+        .regions
+        .iter()
+        .map(|r| FaceGroup {
+            triangles: r.triangles.clone(),
+        })
+        .collect()
+}
+
+/// A face-tagged surface: one region per face, named `face_1`, `face_2`, …
+pub fn tagged_surface(faces: &[FaceGroup]) -> FluidRegion {
+    FluidRegion {
+        regions: faces
+            .iter()
+            .enumerate()
+            .map(|(i, f)| Region {
+                name: format!("face_{}", i + 1),
+                triangles: f.triangles.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Starting names for the faces: open-end caps are the inlet and the outlet,
+/// everything else is wall.
+///
+/// A cap candidate is a planar face with the whole body on its inner side, so
+/// it closes an end. Of the candidates the two smallest are the caps (a
+/// duct's ends are smaller than its flat sides). The lower cap (smaller
+/// centre z) is the inlet, and on a tie the first face. One candidate is the
+/// inlet alone; none leaves every face a wall. It is only a guess: the user
+/// names each face.
+pub fn guess_names(faces: &[FaceGroup]) -> Vec<String> {
+    let summaries: Vec<FaceSummary> = faces.iter().map(FaceGroup::summary).collect();
+    let all: Vec<Vec3> = faces
+        .iter()
+        .flat_map(|f| f.triangles.iter().flatten().copied())
+        .collect();
+    let volume: f64 = faces
+        .iter()
+        .flat_map(|f| &f.triangles)
+        .map(|t| dot(t[0], cross(t[1], t[2])) / 6.)
+        .sum();
+    // Outward normals follow the winding when the enclosed volume is positive.
+    let outward = if volume < 0. { -1. } else { 1. };
+    let size = faces.iter().map(FaceGroup::size).fold(0., f64::max);
+    let mut caps: Vec<usize> = (0..faces.len())
+        .filter(|&i| {
+            summaries[i].normal.is_some_and(|n| {
+                let n = n.map(|c| c * outward);
+                all.iter()
+                    .all(|v| dot(sub(*v, summaries[i].centroid), n) <= 1e-7 * size)
+            })
+        })
+        .collect();
+    caps.sort_by(|&a, &b| {
+        summaries[a]
+            .area
+            .total_cmp(&summaries[b].area)
+            .then(a.cmp(&b))
+    });
+    caps.truncate(2);
+    caps.sort_by(|&a, &b| {
+        let (za, zb) = (summaries[a].centroid[2], summaries[b].centroid[2]);
+        if (za - zb).abs() <= 1e-9 * size.max(1.) {
+            a.cmp(&b)
+        } else {
+            za.total_cmp(&zb)
+        }
+    });
+    (0..faces.len())
+        .map(|i| match caps.iter().position(|&c| c == i) {
+            Some(0) => "inlet",
+            Some(_) => "outlet",
+            None => "wall",
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// The named-region surface from the faces and one name per face. Faces with
+/// the same name merge into one region; regions are in the order their first
+/// face appears.
+pub fn named_region(faces: &[FaceGroup], names: &[String]) -> Result<FluidRegion> {
+    ensure!(
+        faces.len() == names.len(),
+        "{} faces but {} names",
+        faces.len(),
+        names.len()
+    );
+    let mut regions: Vec<Region> = Vec::new();
+    for (face, name) in faces.iter().zip(names) {
+        crate::internal_flow::validate_region_name(name)?;
+        match regions.iter_mut().find(|r| &r.name == name) {
+            Some(region) => region.triangles.extend_from_slice(&face.triangles),
+            None => regions.push(Region {
+                name: name.clone(),
+                triangles: face.triangles.clone(),
+            }),
+        }
+    }
+    ensure!(!regions.is_empty(), "The geometry has no faces");
+    Ok(FluidRegion { regions })
+}
+
+/// Convert a STEP model to its faces with the STEP converter, in the
+/// model's units (millimetres for the converter's export).
+pub async fn step_to_faces(input: &Path, solidcraft_bin: &Path) -> Result<Vec<FaceGroup>> {
+    if !input.is_file() {
+        return Err(FluidcraftError::Geometry(format!(
+            "input STEP file not found: {}",
+            input.display()
+        ))
+        .into());
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".fluidcraft-faces-")
+        .tempdir()
+        .context("reserving face export directory")?;
+    let model = staging.path().join("faces.3mf");
+    let script = staging.path().join("export.json");
+    std::fs::write(
+        &script,
+        serde_json::to_vec(&serde_json::json!([{
+            "command": "file.export",
+            "params": {"path": model, "format": "3mf-tagged"}
+        }]))?,
+    )?;
+    crate::cancellation::check()?;
+    let args = vec![
+        solidcraft_bin.to_string_lossy().into_owned(),
+        "run".into(),
+        script.to_string_lossy().into_owned(),
+        "--in".into(),
+        input.to_string_lossy().into_owned(),
+        "--quiet".into(),
+    ];
+    let status = crate::cancellation::output(&args, None)
+        .await
+        .with_context(|| format!("failed to run {}", solidcraft_bin.display()))?;
+    crate::cancellation::check()?;
+    if !status.status.success() {
+        return Err(FluidcraftError::Geometry(format!(
+            "solidcraft failed to export the STEP faces (exit {}): {}",
+            status.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&status.stderr).trim()
+        ))
+        .into());
+    }
+    let bytes = std::fs::read(&model).context("reading the face-tagged export")?;
+    parse_tagged_3mf(&bytes)
+}
+
+/// Write the faces of a STEP model as a face-tagged ASCII STL (one solid per
+/// face, `face_1`, `face_2`, …) in model units.
+pub async fn step_to_face_stl(input: &Path, output: &Path, solidcraft_bin: &Path) -> Result<usize> {
+    let faces = step_to_faces(input, solidcraft_bin).await?;
+    let text = tagged_surface(&faces).to_ascii();
+    std::fs::write(output, text).with_context(|| format!("writing {}", output.display()))?;
+    Ok(faces.len())
+}
+
+/// The faces of a face-tagged 3MF: one model object, whose triangles carry
+/// `ft:face` indices.
+pub fn parse_tagged_3mf(bytes: &[u8]) -> Result<Vec<FaceGroup>> {
+    parse_tagged_3mf_within(bytes, READ_LIMITS)
+}
+
+fn parse_tagged_3mf_within(bytes: &[u8], limits: ReadLimits) -> Result<Vec<FaceGroup>> {
+    let model = zip_entry(bytes, "3D/3dmodel.model")?;
+    let text = std::str::from_utf8(&model).context("3MF model is not UTF-8")?;
+    let objects = text.matches("<object ").count();
+    ensure!(
+        objects == 1,
+        "The STEP model has {objects} bodies; import the fluid region on its own"
+    );
+    let mut vertices: Vec<Vec3> = Vec::new();
+    let mut faces: Vec<FaceGroup> = Vec::new();
+    let mut triangles = 0_usize;
+    for tag in text.split('<').skip(1) {
+        if tag.starts_with("vertex ") {
+            ensure!(
+                vertices.len() < limits.vertices,
+                "The model has more than {} vertices",
+                limits.vertices
+            );
+            let mut v: Vec3 = [0.; 3];
+            for (i, name) in ["x", "y", "z"].iter().enumerate() {
+                v[i] = attribute(tag, name)
+                    .with_context(|| format!("3MF vertex without {name}"))?
+                    .parse()
+                    .context("3MF vertex coordinate")?;
+                ensure!(v[i].is_finite(), "3MF coordinates must be finite");
+            }
+            vertices.push(v);
+        } else if tag.starts_with("triangle ") {
+            let index = |name: &str| -> Result<usize> {
+                attribute(tag, name)
+                    .with_context(|| format!("3MF triangle without {name}"))?
+                    .parse()
+                    .with_context(|| format!("3MF triangle {name}"))
+            };
+            let face = index("ft:face").context("The converter's export has no face tags")?;
+            ensure!(face < 100_000, "3MF face index out of range");
+            let corners = [index("v1")?, index("v2")?, index("v3")?];
+            let mut t = [[0.; 3]; 3];
+            for (k, c) in corners.into_iter().enumerate() {
+                t[k] = *vertices
+                    .get(c)
+                    .context("3MF triangle vertex out of range")?;
+            }
+            if faces.len() <= face {
+                faces.resize(
+                    face + 1,
+                    FaceGroup {
+                        triangles: Vec::new(),
+                    },
+                );
+            }
+            triangles += 1;
+            ensure!(
+                triangles <= limits.triangles,
+                "The model has more than {} triangles",
+                limits.triangles
+            );
+            faces[face].triangles.push(t);
+        }
+    }
+    faces.retain(|f| !f.triangles.is_empty());
+    ensure!(!faces.is_empty(), "The STEP model has no faces");
+    Ok(faces)
+}
+
+/// The value of ` name="…"` in a tag's attribute text.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!("{name}=\"");
+    let mut search = tag;
+    loop {
+        let at = search.find(&key)?;
+        let before = search[..at].chars().next_back();
+        let rest = &search[at + key.len()..];
+        if before.is_some_and(char::is_whitespace) {
+            return rest.split('"').next();
+        }
+        search = rest;
+    }
+}
+
+/// One entry of a ZIP archive (stored or deflated), as 3MF packages are.
+fn zip_entry(bytes: &[u8], wanted: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let u16_at = |at: usize| -> Result<usize> {
+        Ok(
+            u16::from_le_bytes(bytes.get(at..at + 2).context("truncated 3MF")?.try_into()?)
+                as usize,
+        )
+    };
+    let u32_at = |at: usize| -> Result<usize> {
+        Ok(
+            u32::from_le_bytes(bytes.get(at..at + 4).context("truncated 3MF")?.try_into()?)
+                as usize,
+        )
+    };
+    ensure!(
+        bytes.len() >= 22,
+        "The converter's export is not a 3MF package"
+    );
+    let floor = bytes.len().saturating_sub(22 + 65_535);
+    let end = (floor..=bytes.len() - 22)
+        .rev()
+        .find(|&i| bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
+        .context("The converter's export is not a 3MF package")?;
+    let entries = u16_at(end + 10)?;
+    let mut at = u32_at(end + 16)?;
+    for _ in 0..entries {
+        ensure!(u32_at(at)? == 0x0201_4b50, "corrupt 3MF directory");
+        let method = u16_at(at + 10)?;
+        let compressed = u32_at(at + 20)?;
+        let size = u32_at(at + 24)?;
+        let name_length = u16_at(at + 28)?;
+        let skip = name_length + u16_at(at + 30)? + u16_at(at + 32)?;
+        let local = u32_at(at + 42)?;
+        let name = bytes
+            .get(at + 46..at + 46 + name_length)
+            .context("truncated 3MF")?;
+        at += 46 + skip;
+        if name != wanted.as_bytes() {
+            continue;
+        }
+        ensure!(
+            compressed != u32::MAX as usize && size != u32::MAX as usize,
+            "ZIP64 3MF packages are not supported"
+        );
+        ensure!(size as u64 <= MODEL_LIMIT, "3MF model is too large");
+        ensure!(u32_at(local)? == 0x0403_4b50, "corrupt 3MF entry");
+        let start = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
+        let data = bytes
+            .get(start..start.checked_add(compressed).context("corrupt 3MF")?)
+            .context("truncated 3MF")?;
+        let mut out = Vec::with_capacity(size);
+        match method {
+            0 => out.extend_from_slice(data),
+            8 => {
+                flate2::read::DeflateDecoder::new(data)
+                    .take(MODEL_LIMIT + 1)
+                    .read_to_end(&mut out)
+                    .context("inflating the 3MF model")?;
+            }
+            _ => anyhow::bail!("unsupported 3MF compression {method}"),
+        }
+        ensure!(out.len() == size, "3MF model length mismatch");
+        return Ok(out);
+    }
+    anyhow::bail!("The converter's export has no {wanted}")
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::internal_flow::fixtures;
+
+    /// A face-tagged 3MF of the fixture cylinder: caps as faces 0 and 1,
+    /// the side split into two half faces 2 and 3, as a B-rep cylinder is.
+    pub(crate) fn tagged_cylinder(deflate: bool) -> Vec<u8> {
+        let surface = fixtures::cylinder(5., 30., 16);
+        let mut vertices: Vec<Vec3> = Vec::new();
+        let mut index = |v: Vec3| -> usize {
+            match vertices.iter().position(|w| *w == v) {
+                Some(i) => i,
+                None => {
+                    vertices.push(v);
+                    vertices.len() - 1
+                }
+            }
+        };
+        let mut triangles = Vec::new();
+        for region in &surface.regions {
+            for t in &region.triangles {
+                let face = match region.name.as_str() {
+                    "inlet" => 0,
+                    "outlet" => 1,
+                    _ if (t[0][1] + t[1][1] + t[2][1]) >= 0. => 2,
+                    _ => 3,
+                };
+                triangles.push((t.map(&mut index), face));
+            }
+        }
+        let mut xml = String::from("<?xml version=\"1.0\"?>\n<model unit=\"millimeter\" xmlns:ft=\"x\">\n <resources>\n  <object id=\"2\" type=\"model\" ft:faces=\"4\">\n   <mesh>\n    <vertices>\n");
+        for v in &vertices {
+            xml += &format!(
+                "     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>\n",
+                v[0], v[1], v[2]
+            );
+        }
+        xml += "    </vertices>\n    <triangles>\n";
+        for (t, face) in &triangles {
+            xml += &format!(
+                "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\" ft:face=\"{face}\"/>\n",
+                t[0], t[1], t[2]
+            );
+        }
+        xml += "    </triangles>\n   </mesh>\n  </object>\n </resources>\n</model>\n";
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(if deflate {
+            zip::CompressionMethod::Deflated
+        } else {
+            zip::CompressionMethod::Stored
+        });
+        use std::io::Write;
+        zip.start_file("[Content_Types].xml", options).unwrap();
+        zip.write_all(b"<Types/>").unwrap();
+        zip.start_file("3D/3dmodel.model", options).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// The triangle and vertex caps refuse a model past them, before it is
+    /// read whole.
+    #[test]
+    fn a_model_past_the_triangle_or_vertex_cap_is_refused() {
+        let bytes = tagged_cylinder(false);
+        let all = parse_tagged_3mf(&bytes).unwrap();
+        let count: usize = all.iter().map(|f| f.triangles.len()).sum();
+        let within = |triangles, vertices| {
+            parse_tagged_3mf_within(
+                &bytes,
+                ReadLimits {
+                    triangles,
+                    vertices,
+                },
+            )
+        };
+        assert!(within(count, 3 * count).is_ok());
+        let error = within(count - 1, 3 * count).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("more than {} triangles", count - 1)),
+            "{error}"
+        );
+        let error = within(count, 10).unwrap_err().to_string();
+        assert!(error.contains("more than 10 vertices"), "{error}");
+    }
+
+    /// A re-tessellated model moves areas and centres slightly: within a
+    /// ten-thousandth (relative) the saved names still apply; beyond, not.
+    #[test]
+    fn fingerprints_match_within_a_relative_ten_thousandth() {
+        let faces: Vec<FaceSummary> = parse_tagged_3mf(&tagged_cylinder(false))
+            .unwrap()
+            .iter()
+            .map(FaceGroup::summary)
+            .collect();
+        let total: f64 = faces.iter().map(|f| f.area).sum();
+        let shifted = |by: f64| -> Vec<FaceFingerprint> {
+            faces
+                .iter()
+                .map(|f| {
+                    let mut p = f.fingerprint();
+                    p[0] += by * total;
+                    p[3] += by * total.sqrt();
+                    p
+                })
+                .collect()
+        };
+        assert!(fingerprints_match(&shifted(0.), &faces));
+        assert!(fingerprints_match(&shifted(5e-5), &faces));
+        assert!(!fingerprints_match(&shifted(2e-4), &faces));
+    }
+
+    #[test]
+    fn tagged_3mf_keeps_every_face_stored_or_deflated() {
+        for deflate in [false, true] {
+            let faces = parse_tagged_3mf(&tagged_cylinder(deflate)).unwrap();
+            assert_eq!(faces.len(), 4, "deflate={deflate}");
+            assert_eq!(faces[0].triangles.len(), 16);
+            assert_eq!(faces[1].triangles.len(), 16);
+            assert_eq!(
+                faces[2].triangles.len() + faces[3].triangles.len(),
+                32,
+                "the side's facets"
+            );
+        }
+        assert!(parse_tagged_3mf(b"not a zip at all, long enough to scan").is_err());
+    }
+
+    #[test]
+    fn summaries_give_area_centre_and_a_normal_for_planar_faces_only() {
+        let faces = parse_tagged_3mf(&tagged_cylinder(true)).unwrap();
+        let inlet = faces[0].summary();
+        // A 16-gon of radius 5: area 8 r² sin(π/8) ≈ 76.54.
+        let polygon = 8. * 25. * (std::f64::consts::PI / 8.).sin();
+        assert!((inlet.area - polygon).abs() < 1e-9, "{inlet:?}");
+        assert!(inlet.centroid.iter().all(|c| c.abs() < 1e-9), "{inlet:?}");
+        let n = inlet.normal.expect("a cap is planar");
+        assert!((n[2].abs() - 1.).abs() < 1e-12, "{n:?}");
+        let outlet = faces[1].summary();
+        assert!((outlet.centroid[2] - 30.).abs() < 1e-9);
+        // The two caps face opposite ways.
+        assert!(n[2] * outlet.normal.unwrap()[2] < 0.);
+        let side = faces[2].summary();
+        assert_eq!(side.normal, None, "a half cylinder is curved");
+        assert!(side.centroid[1] > 0.);
+    }
+
+    #[test]
+    fn caps_are_guessed_lowest_first_and_the_rest_is_wall() {
+        let mut faces = parse_tagged_3mf(&tagged_cylinder(false)).unwrap();
+        assert_eq!(guess_names(&faces), ["inlet", "outlet", "wall", "wall"]);
+        // The lower cap is the inlet whatever the face order.
+        faces.swap(0, 1);
+        assert_eq!(guess_names(&faces), ["outlet", "inlet", "wall", "wall"]);
+        // Inward winding: the caps are still found.
+        let flipped: Vec<FaceGroup> = faces
+            .iter()
+            .map(|f| FaceGroup {
+                triangles: f.triangles.iter().map(|t| [t[0], t[2], t[1]]).collect(),
+            })
+            .collect();
+        assert_eq!(guess_names(&flipped), ["outlet", "inlet", "wall", "wall"]);
+        // A unit box (all faces planar): the two smallest ends are the caps.
+        let duct = fixtures::cuboid([0.; 3], [2., 2., 10.]);
+        let faces: Vec<FaceGroup> = duct
+            .regions
+            .iter()
+            .flat_map(|r| {
+                // One face per box side: split the wall by normal.
+                let mut sides: Vec<(Vec3, FaceGroup)> = Vec::new();
+                for t in &r.triangles {
+                    let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+                    let n = n.map(|c| (c / length(n)).round());
+                    match sides.iter_mut().find(|(m, _)| *m == n) {
+                        Some((_, f)) => f.triangles.push(*t),
+                        None => sides.push((
+                            n,
+                            FaceGroup {
+                                triangles: vec![*t],
+                            },
+                        )),
+                    }
+                }
+                sides.into_iter().map(|(_, f)| f)
+            })
+            .collect();
+        assert_eq!(faces.len(), 6);
+        let names = guess_names(&faces);
+        assert_eq!(
+            names.iter().filter(|n| *n == "wall").count(),
+            4,
+            "{names:?}"
+        );
+        let inlet = names.iter().position(|n| n == "inlet").unwrap();
+        let outlet = names.iter().position(|n| n == "outlet").unwrap();
+        assert!(faces[inlet].summary().centroid[2] < faces[outlet].summary().centroid[2]);
+    }
+
+    #[test]
+    fn same_names_merge_into_one_region_that_internal_flow_accepts() {
+        let faces = parse_tagged_3mf(&tagged_cylinder(true)).unwrap();
+        let names: Vec<String> = ["intake", "exhaust", "wall", "wall"]
+            .map(String::from)
+            .into();
+        let surface = named_region(&faces, &names).unwrap();
+        assert_eq!(surface.region_names(), ["intake", "exhaust", "wall"]);
+        assert_eq!(surface.regions[2].triangles.len(), 32);
+        // The merged surface is the same closed fluid region as the
+        // named-region STL, and the internal-flow case is prepared from it.
+        let mut flow = crate::internal_flow::InternalFlow {
+            cell_size: 0.0005,
+            ..Default::default()
+        };
+        flow.assign_regions(&surface.region_names());
+        flow.boundaries.insert(
+            "intake".into(),
+            crate::internal_flow::Boundary::VelocityInlet { speed: 0.1 },
+        );
+        flow.boundaries.insert(
+            "exhaust".into(),
+            crate::internal_flow::Boundary::PressureOutlet { pressure: 0. },
+        );
+        let reparsed = FluidRegion::parse(&surface.to_ascii()).unwrap();
+        crate::internal_flow::prepare(&reparsed, 0.001, &flow).unwrap();
+        // Names are checked, and one name per face is required.
+        let bad: Vec<String> = ["in let", "outlet", "wall", "wall"]
+            .map(String::from)
+            .into();
+        assert!(named_region(&faces, &bad).is_err());
+        assert!(named_region(&faces, &names[..3]).is_err());
+    }
+
+    #[test]
+    fn face_tagged_stl_round_trips_the_faces() {
+        let faces = parse_tagged_3mf(&tagged_cylinder(true)).unwrap();
+        let text = tagged_surface(&faces).to_ascii();
+        let back = faces_of(&FluidRegion::parse(&text).unwrap());
+        assert_eq!(back.len(), 4);
+        for (a, b) in faces.iter().zip(&back) {
+            assert_eq!(a.triangles.len(), b.triangles.len());
+            assert!((a.summary().area - b.summary().area).abs() < 1e-9);
+        }
+    }
+
+    // A fake converter: copies the prepared 3MF to the path in the script.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn step_faces_come_through_the_converter_script() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let prepared = dir.path().join("prepared.3mf");
+        std::fs::write(&prepared, tagged_cylinder(true)).unwrap();
+        let fake = dir.path().join("fake-solidcraft");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\n# args: run <script> --in <step> --quiet\n[ \"$1\" = run ] && [ \"$3\" = --in ] || exit 9\nout=$(sed 's/.*\"path\":\"\\([^\"]*\\)\".*/\\1/' \"$2\")\ngrep -q 3mf-tagged \"$2\" || exit 8\ncp {} \"$out\"\n",
+                prepared.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let step = dir.path().join("part.step");
+        std::fs::write(&step, b"ISO-10303-21;").unwrap();
+        let out = dir.path().join("faces.stl");
+        assert_eq!(step_to_face_stl(&step, &out, &fake).await.unwrap(), 4);
+        let surface = FluidRegion::read(&out).unwrap();
+        assert_eq!(
+            surface.region_names(),
+            ["face_1", "face_2", "face_3", "face_4"]
+        );
+        assert!(step_to_faces(&dir.path().join("missing.step"), &fake)
+            .await
+            .is_err());
+    }
+}

@@ -61,6 +61,54 @@ fn main() -> eframe::Result {
         }),
     )
 }
+/// How long opening a case waits for its stale-lock check; a slow or hung
+/// mount answers later, or never, without holding the app.
+const STALE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+#[cfg(test)]
+thread_local! {
+    static STALE_LOCK_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Clear the stale lock of the case being opened (see
+/// [`fluidcraft::reports::clear_stale_lock`]) and say so. The check runs on
+/// its own thread and is waited for at most [`STALE_LOCK_WAIT`].
+fn stale_lock_notice(case: &str) -> Option<String> {
+    if case.is_empty() {
+        return None;
+    }
+    // One check per case: a case whose check still runs (a hung mount) is
+    // not checked again.
+    static CHECKING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if !CHECKING.lock().ok()?.insert(case.to_owned()) {
+        return None;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let path = std::path::PathBuf::from(case);
+    let key = case.to_owned();
+    let spawned = std::thread::Builder::new()
+        .name("stale-lock-check".into())
+        .spawn(move || {
+            let found = fluidcraft::reports::clear_stale_lock(&path);
+            if let Ok(mut checking) = CHECKING.lock() {
+                checking.remove(&key);
+            }
+            let _ = sender.send(found);
+        });
+    if spawned.is_err() {
+        if let Ok(mut checking) = CHECKING.lock() {
+            checking.remove(case);
+        }
+        return None;
+    }
+    #[cfg(test)]
+    STALE_LOCK_CHECKS.with(|n| n.set(n.get() + 1));
+    match receiver.recv_timeout(STALE_LOCK_WAIT) {
+        Ok(Ok(fluidcraft::reports::StaleLock::Cleared)) => Some(format!(
+            "Cleared a case lock left by an interrupted Fluidcraft: {case}."
+        )),
+        _ => None,
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HomeAction {
     Start,
@@ -115,12 +163,28 @@ struct Workspace {
     stage_rows: Vec<(Rect, String)>,
     reading_preview: bool,
     preview_file: Option<std::path::PathBuf>,
-    preview_read: Option<std::sync::mpsc::Receiver<Result<fluidcraft::geometry::Surface, String>>>,
+    preview_read: Option<std::sync::mpsc::Receiver<Result<home::ReadSurface, String>>>,
     // Named boundary regions of the previewed geometry; empty when it has none.
     regions: Option<Vec<String>>,
+    // The faces of a previewed STEP model; each is named a boundary region.
+    step_faces: Option<home::StepFaces>,
+    // One region name per STEP face, saved with the setup.
+    face_names: Vec<String>,
+    // Area and centre of each named face, saved with the names: names apply
+    // to a model only when its faces still match.
+    face_fingerprints: Vec<fluidcraft::step_faces::FaceFingerprint>,
+    // Region names added on the Geometry stage, offered for every face.
+    face_name_choices: Vec<String>,
+    new_face_name: String,
+    // Focus the new region name field again after Add region name.
+    focus_new_face_name: bool,
     geometry_pick: Option<std::sync::mpsc::Receiver<Result<Option<std::path::PathBuf>, String>>>,
     // The running operation's current tool, announced when it changes.
     progress_step: Option<String>,
+    // Paces those announcements so each stays long enough to be spoken.
+    announcer: fluidcraft::progress::Announcer,
+    // The status as published, spaced so a screen reader drops none.
+    status_pacer: fluidcraft::progress::StatusPacer,
     // Whether the running operation is a solve, for its completion hint.
     solving: bool,
     // Drop the job before the snapshot it may still be converting.
@@ -130,6 +194,8 @@ struct Workspace {
     preview_reader: Option<home::PreviewReader>,
     preview_source: Option<home::PreviewSource>,
     preview_mesh: Option<fluidcraft::geometry::StlMesh>,
+    // The preview is small enough to draw in the viewport.
+    preview_drawn: bool,
     recent: Vec<String>,
     creating_case: Option<String>,
     stage: usize,
@@ -189,11 +255,20 @@ impl Default for Workspace {
             preview_file: None,
             preview_read: None,
             regions: None,
+            step_faces: None,
+            face_names: Vec::new(),
+            face_fingerprints: Vec::new(),
+            face_name_choices: Vec::new(),
+            new_face_name: String::new(),
+            focus_new_face_name: false,
             geometry_pick: None,
             progress_step: None,
+            announcer: Default::default(),
+            status_pacer: Default::default(),
             solving: false,
             preview_source: None,
             preview_mesh: None,
+            preview_drawn: true,
             preview_reader: None,
             recent: Vec::new(),
             creating_case: None,
@@ -243,9 +318,9 @@ impl Workspace {
             folder_dialog,
             ..Default::default()
         };
-        if let Some(notice) = notice {
-            app.status = notice;
-        }
+        // Start-up reads no case: a stale lock is cleared when its case is
+        // opened, so a slow mount among the recent cases never delays it.
+        app.status = notice.unwrap_or_default();
         app
     }
     fn route(&self) -> Route {
@@ -301,7 +376,7 @@ impl Workspace {
         // A saved-field read disables Load saved field until it ends.
         let working = self.job.is_some()
             || self.fields.reading()
-            || self.documents.persisting()
+            || (self.documents.persisting() && !self.documents.recovering())
             || self.preview_read.is_some()
             || self.folder_pick.is_some()
             || self.geometry_pick.is_some();
@@ -351,6 +426,14 @@ impl Workspace {
         }
     }
     fn set_case(&mut self, case: String) {
+        // A recovery snapshot holds the document, and archiving needs it
+        // back: the switch waits in the queue, and the UI does not.
+        if self.documents.recovering() {
+            if self.queued_case() != case {
+                self.after_recovery(documents::AfterRecovery::SetCase(case));
+            }
+            return;
+        }
         if self.case != case {
             if let Some(doc) = self.documents.document.as_mut() {
                 doc.archive_case_attachment();
@@ -361,6 +444,9 @@ impl Workspace {
             self.mesh = None;
             self.detail.clear();
             self.status = "Case changed; inspect current evidence".into();
+            if let Some(cleared) = stale_lock_notice(&self.case) {
+                self.status = format!("{} {cleared}", self.status);
+            }
         }
     }
     fn remember_case(&mut self, path: String) {
@@ -458,6 +544,12 @@ impl Workspace {
         if !self.case_editable() {
             return;
         }
+        // An operation captures the document first; a recovery snapshot
+        // holds it for a moment, so the operation starts right after.
+        if self.documents.recovering() {
+            self.after_recovery(documents::AfterRecovery::Command(command));
+            return;
+        }
         if let Err(error) = self.require_geometry_review(&command) {
             self.status = error.to_string();
             return;
@@ -473,6 +565,19 @@ impl Workspace {
                 return;
             }
             *input = self.preview_source.as_ref().unwrap().staged.clone();
+            // Internal flow from a STEP model: its named faces, merged by
+            // name, are the named-region surface a named-region STL gives.
+            if self.domain.internal() {
+                if let Some(faces) = &self.step_faces {
+                    match self.write_face_regions(&faces.faces.clone(), input) {
+                        Ok(regions) => *input = regions,
+                        Err(error) => {
+                            self.status = format!("Cannot use the named faces: {error}");
+                            return;
+                        }
+                    }
+                }
+            }
         }
         if !matches!(command, Command::Check | Command::New { .. }) {
             if let Err(error) = self.start_capture(documents::CaptureNext::Dispatch(command)) {
@@ -532,6 +637,7 @@ impl Workspace {
             Ok(job) => {
                 self.solving = solving;
                 self.progress_step = None;
+                self.announcer = Default::default();
                 self.creating_case = creating_case;
                 self.job = Some(job);
                 self.status = "Running…".into();
@@ -548,18 +654,24 @@ impl Workspace {
         self.openfoam.get(&self.prefs.openfoam_bashrc).0
     }
     /// Each new step of a running operation becomes the (polite) status.
-    fn announce_progress(&mut self) {
-        let Some(progress) = self.job.as_ref().map(Job::progress) else {
-            return;
-        };
-        let (Some(step), Some(announcement)) = (progress.step.clone(), progress.announcement())
-        else {
-            return;
-        };
-        if self.progress_step.as_ref() != Some(&step) {
-            self.status = announcement;
-            self.progress_step = Some(step);
+    /// Each announcement stays at least [`fluidcraft::progress::MIN_ANNOUNCEMENT`]
+    /// so a screen reader speaks it; the operation itself never waits.
+    /// Returns when the next waiting announcement is due.
+    fn announce_progress(&mut self) -> Option<std::time::Instant> {
+        let now = std::time::Instant::now();
+        let progress = self.job.as_ref().map(Job::progress)?;
+        if let (Some(step), Some(announcement)) = (progress.step.clone(), progress.announcement()) {
+            if self.progress_step.as_ref() != Some(&step) {
+                self.progress_step = Some(step);
+                if let Some(text) = self.announcer.step(announcement, now) {
+                    self.status = text;
+                }
+            }
         }
+        if let Some(text) = self.announcer.due_over(&self.status, now) {
+            self.status = text;
+        }
+        self.announcer.next_due_over(&self.status)
     }
     /// Geometry stage → Create independent case.
     fn create_command(&self) -> Command {
@@ -892,6 +1004,15 @@ impl Workspace {
             up: [sy * sp, cy * sp, cp],
             back: [-sy * cp, -cy * cp, sp],
         };
+        if let Some(reason) = self.preview_left_out() {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                reason,
+                egui::FontId::proportional(14.0),
+                t.text_dim,
+            );
+        }
         if self.visible {
             if let Some(mesh) = self.display_mesh() {
                 let mut lo = [f32::INFINITY; 3];
@@ -1054,12 +1175,17 @@ impl Workspace {
         }
         let solved = std::mem::take(&mut self.solving);
         self.progress_step = None;
+        // Steps too quick to have their own announcement are named here.
+        let unannounced = self.announcer.finish();
         self.status = match result {
             Ok(()) if solved => "Solve completed — choose Results in the stage list to inspect it (a completed run is not verified)".into(),
             Ok(()) => "Operation completed — inspect diagnostics separately".into(),
             Err(JobFailure::Cancelled) => "Operation cancelled; cleanup completed".into(),
             Err(e) => format!("Operation failed: {e}"),
         };
+        if let Some(steps) = unannounced {
+            self.status = format!("{} ({steps})", self.status);
+        }
     }
     fn render(&mut self, root: &mut egui::Ui) {
         self.render_panels(root);
@@ -1115,7 +1241,9 @@ impl Workspace {
         }
         self.poll_folder_pick();
         self.poll_geometry_pick();
-        self.announce_progress();
+        if let Some(due) = self.announce_progress() {
+            ctx.request_repaint_after(due.saturating_duration_since(std::time::Instant::now()));
+        }
         self.accessibility_shortcuts(ctx);
         self.confirm_selection(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
@@ -1152,7 +1280,15 @@ impl Workspace {
                 }
                 ui.label(self.case_directory_label());
                 ui.horizontal_wrapped(|ui| {
-                    accessibility::status(ui, &self.status);
+                    let (shown, again) = self
+                        .status_pacer
+                        .publish(&self.status, std::time::Instant::now());
+                    accessibility::status(ui, shown);
+                    if let Some(again) = again {
+                        ui.ctx().request_repaint_after(
+                            again.saturating_duration_since(std::time::Instant::now()),
+                        );
+                    }
                     if let Some(job) = &self.job {
                         let cancel = ui.button("Cancel operation");
                         if cancel.clicked() {
@@ -1262,6 +1398,83 @@ impl eframe::App for Workspace {
 #[cfg(all(test, feature = "gui-tests"))]
 mod tests {
     use super::*;
+    /// A case lock left by a Fluidcraft killed during a recovery write is
+    /// cleared when the app starts or opens the case, and the status says
+    /// so; a lock without an owner record (older versions) is kept.
+    /// A lock record of this machine's PID namespace, written before a
+    /// restart: its owner is gone.
+    fn write_stale_lock(case: &std::path::Path) {
+        use std::os::unix::fs::MetadataExt;
+        let read = |path: &str| std::fs::read_to_string(path).unwrap().trim().to_owned();
+        std::fs::create_dir_all(case).unwrap();
+        let record = serde_json::json!({
+            "version": 2, "pid": 1, "start": 1, "boot": "an-earlier-boot",
+            "purpose": "capture",
+            "host": read("/proc/sys/kernel/hostname"),
+            "machine": read("/etc/machine-id"),
+            "pidns": std::fs::metadata("/proc/self/ns/pid").unwrap().ino(),
+            "nonce": 7,
+        });
+        std::fs::write(case.join(".fluidcraft-run.lock"), record.to_string()).unwrap();
+    }
+    /// A case lock left by a Fluidcraft killed during a write is cleared when
+    /// its case is opened, and the status says so. Start-up reads no case,
+    /// and a lock without an owner record (older versions) is kept.
+    #[test]
+    fn a_stale_case_lock_is_cleared_when_its_case_is_opened() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (root.path().join("a"), root.path().join("b"));
+        write_stale_lock(&a);
+        write_stale_lock(&b);
+        let prefs = preferences::Preferences {
+            recent: vec![a.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let store = preferences::Store::File(root.path().join("prefs.json"));
+        let app = Workspace::with_preferences(prefs, store, None, Default::default());
+        assert!(
+            a.join(".fluidcraft-run.lock").exists(),
+            "start-up cleared a recent case"
+        );
+        assert!(!app.status.contains("Cleared"), "{}", app.status);
+        let mut app = Workspace::default();
+        app.set_case(b.to_string_lossy().into_owned());
+        assert!(!b.join(".fluidcraft-run.lock").exists());
+        assert!(app.status.contains("Cleared a case lock"), "{}", app.status);
+        // An empty (older) lock names no owner and stays.
+        let c = root.path().join("c");
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join(".fluidcraft-run.lock"), "").unwrap();
+        app.set_case(c.to_string_lossy().into_owned());
+        assert!(c.join(".fluidcraft-run.lock").exists());
+        assert!(!app.status.contains("Cleared"), "{}", app.status);
+    }
+    /// A case whose lock never answers (a hung mount; here a FIFO nobody
+    /// writes) opens without waiting for it.
+    #[test]
+    fn opening_a_case_never_waits_on_a_hung_lock_check() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = tempfile::tempdir().unwrap();
+        let lock = root.path().join(".fluidcraft-run.lock");
+        let name = std::ffi::CString::new(lock.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a valid NUL-terminated path; mkfifo retains no pointer.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut app = Workspace::default();
+        let started = std::time::Instant::now();
+        app.set_case(root.path().to_string_lossy().into_owned());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(app.case, root.path().to_string_lossy());
+        // Opening it again while that check still hangs starts no second one.
+        let before = STALE_LOCK_CHECKS.with(|n| n.get());
+        assert_eq!(stale_lock_notice(&app.case), None);
+        assert_eq!(
+            STALE_LOCK_CHECKS.with(|n| n.get()),
+            before,
+            "a second checker"
+        );
+        // Let the waiting check finish.
+        drop(std::fs::OpenOptions::new().write(true).open(&lock).unwrap());
+    }
     fn case_with_evidence() -> Workspace {
         Workspace {
             case: "old-case".into(),

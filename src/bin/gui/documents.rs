@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 #[derive(Clone)]
-enum Action {
+pub(super) enum Action {
     Open,
     Close,
     New,
@@ -21,6 +21,9 @@ struct PersistenceWorker {
     handle: Option<std::thread::JoinHandle<(Document, Result<(), String>)>>,
     path: PathBuf,
     snapshot: bool,
+    // An automatic recovery snapshot: it writes in the background and locks
+    // nothing but the document itself.
+    background: bool,
 }
 impl PersistenceWorker {
     fn spawn(
@@ -40,6 +43,7 @@ impl PersistenceWorker {
             handle: Some(handle),
             path,
             snapshot,
+            background: false,
         }
     }
 }
@@ -50,6 +54,45 @@ impl Drop for PersistenceWorker {
             let _ = handle.join();
         }
     }
+}
+/// Most operations and actions waiting for a recovery snapshot. Save, Save
+/// As and a case switch are always accepted.
+const AFTER_RECOVERY_LIMIT: usize = 8;
+/// What the user asked for while a recovery snapshot was being written; it
+/// runs as soon as the snapshot is done, so nothing waits on the user's side.
+pub(super) enum AfterRecovery {
+    Command(Command),
+    Action(Action),
+    Save,
+    SaveAs,
+    /// Open Recent, by the path chosen (the list may change meanwhile).
+    Recent(String),
+    /// Switch to this case once the snapshot's document is back, so the
+    /// captured case is archived.
+    SetCase(String),
+    /// Start the new case accepted in the New case dialog: its setup,
+    /// route and status change together with the case.
+    Accept(String),
+}
+impl AfterRecovery {
+    /// Kept across a case switch: a Save writes the document, not a case.
+    fn document_wide(&self) -> bool {
+        matches!(self, Self::Save | Self::SaveAs) || self.switch().is_some()
+    }
+    /// The case a switch request (case switch or new case) changes to.
+    fn switch(&self) -> Option<&str> {
+        match self {
+            Self::SetCase(case) | Self::Accept(case) => Some(case),
+            _ => None,
+        }
+    }
+}
+/// A waiting request and the case it was asked for.
+pub(super) struct Queued {
+    case: String,
+    // Said again when a switch runs: what it dropped.
+    notice: Option<String>,
+    pub(super) next: AfterRecovery,
 }
 pub(super) enum CaptureNext {
     Dispatch(Command),
@@ -162,13 +205,14 @@ pub(super) struct Documents {
     view_baseline: serde_json::Value,
     view_metadata: serde_json::Value,
     pending: Option<Action>,
+    // Requests made during a recovery snapshot, in the order they were made.
+    pub(super) after_recovery: std::collections::VecDeque<Queued>,
     prompt_focused: bool,
     pub(super) selection_prompt_focused: bool,
     pub(super) picker: Option<std::sync::mpsc::Receiver<(bool, Option<PathBuf>)>>,
     pub(super) last_recovery: Option<Instant>,
     recovery_keyboard_activity: Option<Instant>,
     recovery_keyboard_deferred: Option<Instant>,
-    recovery_focus: Option<egui::Id>,
     // Folder the last document picker started in.
     pub(super) picker_start: Option<String>,
     pub(super) recovery_path: Option<PathBuf>,
@@ -186,6 +230,12 @@ impl Documents {
     pub(super) fn persisting(&self) -> bool {
         self.worker.is_some() || self.opening.is_some()
     }
+    /// An automatic recovery snapshot is being written in the background.
+    /// It holds the document, not the workspace: setup, navigation and
+    /// read-only Results stay available, and operations wait for it.
+    pub(super) fn recovering(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.background)
+    }
     // A document write only reads the case; opening replaces it.
     pub(super) fn writing(&self) -> bool {
         self.worker.is_some() && self.opening.is_none()
@@ -195,7 +245,7 @@ impl Documents {
         self.picker.is_some() || self.pending.is_some() || !self.recovery_candidates.is_empty()
     }
     pub(super) fn busy(&self) -> bool {
-        self.worker.is_some()
+        (self.worker.is_some() && !self.recovering())
             || self.opening.is_some()
             || self.picker.is_some()
             || self.pending.is_some()
@@ -230,6 +280,8 @@ impl Workspace {
             &self.documents.setup_baseline,
             serde_json::json!({"scale":self.scale,"layers":self.layers,"fluid":self.fluid,"temperature":self.temperature,"ranks":self.ranks,
                 "domain_enabled": self.domain.enabled,
+                "face_names": self.face_names,
+                "face_fingerprints": self.face_fingerprints,
                 "domain_setup": merge_metadata(
                     &self.documents.setup_metadata["domain_setup"],
                     &self.documents.domain_baseline,
@@ -260,6 +312,32 @@ impl Workspace {
             1
         };
         self.ranks = setup["ranks"].as_u64().unwrap_or(default_ranks).max(1) as usize;
+        // A STEP model's face names; they apply when its preview has as many faces.
+        self.face_names = setup["face_names"]
+            .as_array()
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|n| n.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.face_fingerprints = setup["face_fingerprints"]
+            .as_array()
+            .map(|faces| {
+                faces
+                    .iter()
+                    .filter_map(|f| {
+                        let f = f.as_array()?;
+                        let mut out = [0.; 4];
+                        for (i, v) in f.iter().enumerate() {
+                            *out.get_mut(i)? = v.as_f64()?;
+                        }
+                        (f.len() == 4).then_some(out)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         self.documents.domain_baseline = self.domain.metadata_value();
         self.documents.setup_baseline = self.setup_value();
     }
@@ -439,6 +517,17 @@ impl Workspace {
         self.start_persistence(path, false)
     }
     fn start_persistence(&mut self, path: PathBuf, snapshot: bool) -> anyhow::Result<()> {
+        self.start_persistence_as(path, snapshot, false)
+    }
+    /// `recovery`: an automatic recovery snapshot, written in the background
+    /// under a capture lock that leaves the case readable, reading only the
+    /// case files changed since this session last read them.
+    fn start_persistence_as(
+        &mut self,
+        path: PathBuf,
+        snapshot: bool,
+        recovery: bool,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
         anyhow::ensure!(
             self.preview_read.is_none() && self.folder_pick.is_none() && self.recovery.is_none(),
@@ -467,7 +556,12 @@ impl Workspace {
                         simulations::capture_scenarios(doc, &scenario_paths)?;
                         simulations::capture_geometry(doc, &geometry_paths)?;
                         if std::path::Path::new(&case).is_dir() {
-                            document_case::capture(doc, std::path::Path::new(&case))?;
+                            let case = std::path::Path::new(&case);
+                            if recovery {
+                                document_case::capture_for_recovery(doc, case)?;
+                            } else {
+                                document_case::capture(doc, case)?;
+                            }
                         }
                         replace_source(doc, "source/", &geometry)?;
                         Ok(())
@@ -481,7 +575,118 @@ impl Workspace {
                 }
             },
         ));
+        if let Some(worker) = &mut self.documents.worker {
+            worker.background = recovery;
+        }
         Ok(())
+    }
+    /// The case the next queued request would run on: the target of a
+    /// waiting case switch, else the current case.
+    pub(super) fn queued_case(&self) -> String {
+        self.documents
+            .after_recovery
+            .iter()
+            .rev()
+            .find_map(|q| match &q.next {
+                AfterRecovery::Recent(case) => Some(case.clone()),
+                next => next.switch().map(String::from),
+            })
+            .unwrap_or_else(|| self.case.clone())
+    }
+    /// Defer `next` until the recovery snapshot is written; says so.
+    /// Requests are kept in order, so a Save asked for before an operation is
+    /// written first. Save and Save As are always accepted, and a repeat
+    /// merges into the one waiting; past the limit any other request is
+    /// refused and the status says so. A case switch drops the operations
+    /// and actions waiting for the case it leaves, and says so.
+    pub(super) fn after_recovery(&mut self, next: AfterRecovery) {
+        const WAITING: &str = "Waiting a moment for the recovery snapshot…";
+        let queue = &self.documents.after_recovery;
+        match &next {
+            AfterRecovery::Save | AfterRecovery::SaveAs => {
+                let same = std::mem::discriminant(&next);
+                if queue
+                    .iter()
+                    .any(|q| std::mem::discriminant(&q.next) == same)
+                {
+                    self.status = format!("{WAITING} Already waiting to save.");
+                    return;
+                }
+            }
+            AfterRecovery::SetCase(_) | AfterRecovery::Accept(_) => {}
+            _ => {
+                if queue.iter().filter(|q| !q.next.document_wide()).count() >= AFTER_RECOVERY_LIMIT
+                {
+                    self.status = "Still waiting for the recovery snapshot; this request was not queued. Try again in a moment.".into();
+                    return;
+                }
+            }
+        }
+        let mut status = WAITING.to_owned();
+        let mut notice = None;
+        if let Some(case) = next.switch() {
+            // Only the last switch is kept; what waited for the cases it
+            // leaves is dropped, and said so now and when the switch runs.
+            let mut operations = 0;
+            self.documents.after_recovery.retain(|q| {
+                let switch = q.next.switch().is_some();
+                let keep = !switch && (q.next.document_wide() || q.case == case);
+                operations += usize::from(!keep && !switch);
+                keep
+            });
+            if operations > 0 {
+                let dropped = format!(
+                    "{operations} waiting request{} for the previous case",
+                    if operations == 1 { "" } else { "s" }
+                );
+                status = format!("{WAITING} The case changes: {dropped} will not run.");
+                notice = Some(format!("{dropped} did not run."));
+            }
+        }
+        let case = self.queued_case();
+        self.status = status;
+        self.documents
+            .after_recovery
+            .push_back(Queued { case, notice, next });
+    }
+    /// Run the requests that waited for a recovery snapshot, oldest first.
+    /// Each waits until the work started by the one before it lets it run:
+    /// a document write for every request, and a running job for anything
+    /// but Save and Save As. A request asked for another case than the
+    /// current one is never run.
+    pub(super) fn run_after_recovery(&mut self, ctx: &egui::Context) {
+        while let Some(next) = self.documents.after_recovery.front() {
+            let saving = matches!(next.next, AfterRecovery::Save | AfterRecovery::SaveAs);
+            if self.documents.persisting()
+                || self.documents.picker.is_some()
+                || (self.job.is_some() && !saving)
+            {
+                return;
+            }
+            let Queued { case, notice, next } = self.documents.after_recovery.pop_front().unwrap();
+            if self
+                .status
+                .starts_with("Waiting a moment for the recovery snapshot…")
+            {
+                self.status.clear();
+            }
+            if !next.document_wide() && case != self.case {
+                self.status = "A request made for the previous case was not run.".into();
+                continue;
+            }
+            match next {
+                AfterRecovery::Command(command) => self.start(command),
+                AfterRecovery::Action(action) => self.request_document_action(action, ctx),
+                AfterRecovery::Save => self.file_save(ctx),
+                AfterRecovery::SaveAs => self.file_save_as(ctx),
+                AfterRecovery::Recent(path) => self.open_recent(path),
+                AfterRecovery::SetCase(case) => self.set_case(case),
+                AfterRecovery::Accept(case) => self.start_accepted_case(case),
+            }
+            if let Some(notice) = notice {
+                self.status = format!("{} {notice}", self.status);
+            }
+        }
     }
     pub(super) fn poll_persistence(&mut self, ctx: &egui::Context) {
         if !self
@@ -667,6 +872,10 @@ impl Workspace {
         self.request_document_action(Action::Open, ctx);
     }
     fn request_document_action(&mut self, action: Action, ctx: &egui::Context) {
+        if self.documents.recovering() && self.job.is_none() && self.documents.picker.is_none() {
+            self.after_recovery(AfterRecovery::Action(action));
+            return;
+        }
         if self.job.is_some() || self.documents.picker.is_some() || self.documents.persisting() {
             return;
         }
@@ -745,7 +954,8 @@ impl Workspace {
         self.case_editable()
     }
     pub(super) fn file_save_enabled(&self) -> bool {
-        !self.documents.persisting() && self.documents.picker.is_none()
+        (!self.documents.persisting() || self.documents.recovering())
+            && self.documents.picker.is_none()
     }
     pub(super) fn file_save_as_enabled(&self) -> bool {
         !self.documents.busy()
@@ -779,6 +989,10 @@ impl Workspace {
         if !self.file_save_enabled() {
             return;
         }
+        if self.documents.recovering() {
+            self.after_recovery(AfterRecovery::Save);
+            return;
+        }
         if let Some(path) = self.documents.path.clone() {
             if let Err(e) = self.save_document(path) {
                 self.documents.error = e.to_string();
@@ -788,7 +1002,9 @@ impl Workspace {
         }
     }
     pub(super) fn file_save_as(&mut self, ctx: &egui::Context) {
-        if self.file_save_as_enabled() {
+        if self.documents.recovering() && self.documents.picker.is_none() {
+            self.after_recovery(AfterRecovery::SaveAs);
+        } else if self.file_save_as_enabled() {
             self.document_picker(true, ctx);
         }
     }
@@ -823,21 +1039,7 @@ impl Workspace {
         }
         self.poll_open();
         self.poll_persistence(ctx);
-        if let Some(id) = self.documents.recovery_focus {
-            // Disabled controls lose focus while the writer owns the document.
-            // Restore only if the user has not moved to another control.
-            if ctx
-                .memory(|m| m.focused())
-                .is_some_and(|current| current != id)
-            {
-                self.documents.recovery_focus = None;
-            } else if !self.documents.persisting() {
-                self.documents.recovery_focus = None;
-                if self.case_editable() {
-                    ctx.memory_mut(|m| m.request_focus(id));
-                }
-            }
-        }
+        self.run_after_recovery(ctx);
         if self.recovery.is_some() {
             return;
         }
@@ -996,6 +1198,7 @@ impl Workspace {
                 .recovery_keyboard_deferred
                 .is_none_or(|t| now.duration_since(t) < Duration::from_secs(5));
         if self.case_editable()
+            && !self.documents.persisting()
             && recovery_due
             && !keyboard_grace
             && !self.documents.allow_close
@@ -1027,9 +1230,7 @@ impl Workspace {
                         ))
                     })
                     .clone();
-                let focus = ctx.memory(|m| m.focused());
-                self.start_persistence(path, true)?;
-                self.documents.recovery_focus = focus;
+                self.start_persistence_as(path, true, true)?;
                 Ok(())
             })();
             self.documents.last_recovery = Some(now);
@@ -1295,13 +1496,15 @@ mod tests {
         gui_frame(&mut app, &ctx, vec![]);
         assert!(!app.documents.persisting());
         app.documents.recovery_keyboard_activity = Some(Instant::now() - Duration::from_secs(1));
-        gui_frame(&mut app, &ctx, vec![]);
+        let tree = gui_frame(&mut app, &ctx, vec![]);
         assert!(app.documents.persisting());
-        assert!(!app.case_editable(), "writer still owns the mutation lock");
-        let id = app
-            .documents
-            .recovery_focus
-            .expect("remember focused control");
+        // The snapshot writes in the background: nothing is locked and focus stays.
+        assert!(
+            app.case_editable(),
+            "a recovery snapshot locks the workspace"
+        );
+        assert_eq!(focused(&tree), Some("File"));
+        let id = ctx.memory(|m| m.focused()).expect("focus kept");
         // Wait without polling so the next real render observes completion.
         while !app
             .documents
@@ -1325,6 +1528,409 @@ mod tests {
             focused(&tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE)),
             Some("Edit")
         );
+        Ok(())
+    }
+    /// A recovery snapshot of a solved case writes in the background (#93):
+    /// no control is disabled while it runs, navigation and setup edits go
+    /// on, and an operation or Save asked for meanwhile runs as soon as it is
+    /// written, so nothing the user does is dropped.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn recovery_snapshot_disables_nothing_and_defers_operations() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir()?;
+        let case = root.path().join("case");
+        std::fs::create_dir_all(case.join("1"))?;
+        std::fs::write(case.join("1/U"), vec![7_u8; 3 << 20])?;
+        std::fs::write(case.join("system"), "controlDict")?;
+        let mut app = Workspace {
+            case: case.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.sync_document(false)?;
+        app.documents.recovery_path = Some(root.path().join("background.flc"));
+        app.documents.last_recovery = Some(Instant::now());
+        app.navigate(Route::Setup(6));
+        let disabled = |tree: &egui::accesskit::TreeUpdate| -> Vec<String> {
+            tree.nodes
+                .iter()
+                .filter(|(_, n)| n.is_disabled())
+                .filter_map(|(_, n)| n.label().map(String::from))
+                .collect()
+        };
+        gui_frame(&mut app, &ctx, vec![]);
+        let before = disabled(&gui_frame(&mut app, &ctx, vec![]));
+        app.documents.last_recovery = Some(Instant::now() - Duration::from_secs(31));
+        let during = disabled(&gui_frame(&mut app, &ctx, vec![]));
+        assert!(app.documents.recovering(), "the snapshot started");
+        assert_eq!(during, before, "controls disabled by the snapshot");
+        let during = disabled(&gui_frame(&mut app, &ctx, vec![]));
+        assert!(app.documents.persisting());
+        assert_eq!(during, before, "controls disabled by the snapshot");
+        // Navigation and setup edits go on meanwhile.
+        assert!(app.case_editable() && app.navigation_enabled());
+        app.navigate(Route::Setup(3));
+        assert_eq!(app.route(), Route::Setup(3));
+        app.temperature = 300.0;
+        // An operation asked for now waits for the snapshot, then starts.
+        app.start(Command::Check);
+        assert!(app.job.is_none());
+        assert!(app.status.contains("recovery snapshot"), "{}", app.status);
+        while !app
+            .documents
+            .worker
+            .as_ref()
+            .unwrap()
+            .handle
+            .as_ref()
+            .unwrap()
+            .is_finished()
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(
+            app.job.is_some(),
+            "deferred operation started: {}",
+            app.status
+        );
+        if let Some(job) = &app.job {
+            job.cancel();
+        }
+        super::super::home::tests::drain(&mut app);
+        assert!(root.path().join("background.flc").exists());
+        // The edit made during the write is in the document.
+        assert_eq!(
+            app.documents.document.as_ref().unwrap().manifest().setup["temperature"],
+            300.0
+        );
+        assert!(!case.join(".fluidcraft-run.lock").exists());
+        Ok(())
+    }
+    /// A workspace whose recovery snapshot of a 3 MiB case is being written.
+    #[cfg(feature = "gui-tests")]
+    fn writing_recovery_snapshot(
+        ctx: &egui::Context,
+        root: &std::path::Path,
+    ) -> anyhow::Result<Workspace> {
+        let case = root.join("case");
+        std::fs::create_dir_all(case.join("1"))?;
+        std::fs::write(case.join("1/U"), vec![7_u8; 3 << 20])?;
+        std::fs::write(case.join("system"), "controlDict")?;
+        let mut app = Workspace {
+            case: case.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.sync_document(false)?;
+        app.documents.recovery_path = Some(root.join("background.flc"));
+        app.documents.last_recovery = Some(Instant::now());
+        app.navigate(Route::Setup(6));
+        gui_frame(&mut app, ctx, vec![]);
+        app.documents.last_recovery = Some(Instant::now() - Duration::from_secs(31));
+        gui_frame(&mut app, ctx, vec![]);
+        anyhow::ensure!(app.documents.recovering(), "the snapshot started");
+        Ok(app)
+    }
+    #[cfg(feature = "gui-tests")]
+    fn wait_for_worker(app: &Workspace) {
+        while app
+            .documents
+            .worker
+            .as_ref()
+            .is_some_and(|w| !w.handle.as_ref().unwrap().is_finished())
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    /// Ctrl+S and then Check during a recovery snapshot: both run, Save first.
+    /// A second deferred request must never replace the first.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn requests_during_a_recovery_snapshot_all_run_in_order() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        let saved = root.path().join("saved.flc");
+        app.documents.path = Some(saved.clone());
+        app.temperature = 301.0;
+        let ctrl_s = egui::Event::Key {
+            key: egui::Key::S,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        gui_frame(&mut app, &ctx, vec![ctrl_s]);
+        app.start(Command::Check);
+        assert!(app.job.is_none(), "Check waits for the snapshot");
+        assert_eq!(app.documents.after_recovery.len(), 2, "{}", app.status);
+        wait_for_worker(&app);
+        gui_frame(&mut app, &ctx, vec![]);
+        // Save runs first; Check waits for the Save to be written.
+        assert!(app.job.is_none(), "Check started before Save was written");
+        assert!(app.documents.writing() && !app.documents.recovering());
+        wait_for_worker(&app);
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(saved.exists(), "the Save was dropped");
+        assert!(app.job.is_some(), "the Check was dropped: {}", app.status);
+        if let Some(job) = &app.job {
+            job.cancel();
+        }
+        super::super::home::tests::drain(&mut app);
+        let saved = Document::open(&saved, Default::default())?;
+        assert_eq!(saved.manifest().setup["temperature"], 301.0);
+        Ok(())
+    }
+    /// Render frames until the queue is empty and nothing persists; returns
+    /// whether a job ever ran meanwhile.
+    #[cfg(feature = "gui-tests")]
+    fn settle(app: &mut Workspace, ctx: &egui::Context) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut job = false;
+        while !app.documents.after_recovery.is_empty() || app.documents.persisting() {
+            gui_frame(app, ctx, vec![]);
+            job |= app.job.is_some();
+            assert!(Instant::now() < deadline, "queue never drained");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        job
+    }
+    /// Past the limit, operations and actions are refused out loud; Save and
+    /// Save As are always accepted, and a repeat merges into the waiting one.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn a_full_recovery_queue_refuses_operations_but_never_a_save() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        for _ in 0..super::AFTER_RECOVERY_LIMIT {
+            app.after_recovery(AfterRecovery::Command(Command::Check));
+        }
+        app.after_recovery(AfterRecovery::Command(Command::Check));
+        assert!(app.status.contains("not queued"), "{}", app.status);
+        let limit = super::AFTER_RECOVERY_LIMIT;
+        assert_eq!(app.documents.after_recovery.len(), limit);
+        app.file_save(&ctx);
+        app.file_save(&ctx);
+        app.file_save_as(&ctx);
+        app.file_save_as(&ctx);
+        let kinds = |app: &Workspace, save: bool| {
+            app.documents
+                .after_recovery
+                .iter()
+                .filter(|q| {
+                    if save {
+                        matches!(q.next, AfterRecovery::Save)
+                    } else {
+                        matches!(q.next, AfterRecovery::SaveAs)
+                    }
+                })
+                .count()
+        };
+        assert_eq!(
+            (kinds(&app, true), kinds(&app, false)),
+            (1, 1),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.documents.after_recovery.len(), limit + 2);
+        // A case switch is accepted too, and the full queue's operations for
+        // the case it leaves are dropped.
+        let other = root.path().join("other");
+        std::fs::create_dir_all(&other)?;
+        app.set_case(other.to_string_lossy().into_owned());
+        assert!(
+            app.documents
+                .after_recovery
+                .iter()
+                .any(|q| matches!(q.next, AfterRecovery::SetCase(_))),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.documents.after_recovery.len(), 3);
+        app.documents.after_recovery.clear();
+        super::super::home::tests::drain(&mut app);
+        Ok(())
+    }
+    /// An operation queued for one case never runs on the case switched to
+    /// meanwhile: it is dropped, and the status says so. A Save is kept.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn queued_operations_never_run_on_the_case_switched_to() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        let saved = root.path().join("saved.flc");
+        app.documents.path = Some(saved.clone());
+        app.start(Command::Check);
+        app.file_save(&ctx);
+        let other = root.path().join("other");
+        std::fs::create_dir_all(&other)?;
+        app.set_case(other.to_string_lossy().into_owned());
+        assert!(app.status.contains("not run"), "{}", app.status);
+        let ran = settle(&mut app, &ctx);
+        assert_eq!(app.case, other.to_string_lossy());
+        assert!(
+            !ran,
+            "the Check queued for the old case ran on {}",
+            app.case
+        );
+        assert!(saved.exists(), "the Save was dropped");
+        // A case replaced without set_case (opening a document) is caught
+        // when the request would run.
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        app.start(Command::Check);
+        app.case = other.to_string_lossy().into_owned();
+        let ran = settle(&mut app, &ctx);
+        assert!(!ran, "a Check queued for another case ran");
+        assert!(app.status.contains("was not run"), "{}", app.status);
+        Ok(())
+    }
+    /// A case switch during a recovery snapshot does not wait for it: the UI
+    /// keeps rendering, and the switch, with the archive of the captured case,
+    /// happens when the snapshot is written.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn a_case_switch_during_a_recovery_snapshot_waits_without_blocking() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        let old = app.case.clone();
+        let other = root.path().join("other");
+        std::fs::create_dir_all(&other)?;
+        app.set_case(other.to_string_lossy().into_owned());
+        assert!(app.documents.recovering(), "set_case waited for the write");
+        assert_eq!(app.case, old, "switched before the archive");
+        gui_frame(&mut app, &ctx, vec![]);
+        settle(&mut app, &ctx);
+        assert_eq!(app.case, other.to_string_lossy());
+        let assets: Vec<String> = app
+            .documents
+            .document
+            .as_ref()
+            .expect("document back")
+            .manifest()
+            .assets
+            .keys()
+            .cloned()
+            .collect();
+        assert!(
+            assets
+                .iter()
+                .any(|n| n.starts_with("attachments/") && n.ends_with("case/1/U")),
+            "old case evidence lost: {assets:?}"
+        );
+        assert!(
+            !assets.iter().any(|n| n.starts_with("case/1/")),
+            "{assets:?}"
+        );
+        Ok(())
+    }
+    /// An operation asked for after a queued switch is for the case switched
+    /// to, and runs there; asking for the same switch twice queues it once.
+    /// A queued Open Recent counts as a switch too.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn requests_after_a_queued_switch_run_on_the_new_case() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        let b = root.path().join("b");
+        std::fs::create_dir_all(&b)?;
+        let b = b.to_string_lossy().into_owned();
+        app.set_case(b.clone());
+        app.set_case(b.clone());
+        let switches = |app: &Workspace| {
+            app.documents
+                .after_recovery
+                .iter()
+                .filter(|q| matches!(q.next, AfterRecovery::SetCase(_)))
+                .count()
+        };
+        assert_eq!(switches(&app), 1);
+        app.start(Command::Check);
+        let ran = settle(&mut app, &ctx);
+        assert_eq!(app.case, b);
+        assert!(
+            ran,
+            "the Check asked for after the switch never ran: {}",
+            app.status
+        );
+        if let Some(job) = &app.job {
+            job.cancel();
+        }
+        super::super::home::tests::drain(&mut app);
+        // Open Recent, queued, is a switch target as well.
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        app.recent = vec![b.clone()];
+        app.choose_home(HomeAction::Recent(0), &ctx);
+        assert_eq!(app.queued_case(), b);
+        app.start(Command::Check);
+        let ran = settle(&mut app, &ctx);
+        assert_eq!(app.case, b);
+        assert!(ran, "the Check after Open Recent never ran: {}", app.status);
+        if let Some(job) = &app.job {
+            job.cancel();
+        }
+        super::super::home::tests::drain(&mut app);
+        Ok(())
+    }
+    /// Starting a new case during a snapshot waits as one request: nothing of
+    /// the new case shows while the old one is still current; then its setup,
+    /// route and the dropped-requests announcement all appear.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn a_new_case_accepted_during_a_snapshot_switches_as_one_step() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        app.temperature = 333.0;
+        app.start(Command::Check);
+        let route = app.route();
+        app.choose_home(HomeAction::Blank, &ctx);
+        app.pending_case = root.path().join("new").to_string_lossy().into_owned();
+        assert!(app.selection_pending() && app.documents.recovering());
+        // selection_ready needs an editable case; a snapshot leaves it so.
+        app.accept_selection();
+        assert_eq!(app.temperature, 333.0, "the new setup showed early");
+        assert_eq!(app.route(), route, "the new case's route showed early");
+        assert!(!app.status.contains("Set up each stage"), "{}", app.status);
+        assert!(app.status.contains("will not run"), "{}", app.status);
+        let ran = settle(&mut app, &ctx);
+        assert!(!ran);
+        assert!(app.case.ends_with("new"), "{}", app.case);
+        assert_ne!(app.temperature, 333.0);
+        assert_eq!(app.route(), Route::Setup(0));
+        assert!(app.status.contains("Set up each stage"), "{}", app.status);
+        assert!(app.status.contains("not run"), "{}", app.status);
+        Ok(())
+    }
+    /// Open Recent asked for during a snapshot opens the case chosen, even if
+    /// the recent list changes before it runs.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn a_queued_open_recent_opens_the_case_chosen() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        let (a, b) = (root.path().join("a"), root.path().join("b"));
+        std::fs::create_dir_all(&a)?;
+        std::fs::create_dir_all(&b)?;
+        app.recent = vec![a.to_string_lossy().into_owned()];
+        app.choose_home(HomeAction::Recent(0), &ctx);
+        app.recent.insert(0, b.to_string_lossy().into_owned());
+        settle(&mut app, &ctx);
+        assert_eq!(app.case, a.to_string_lossy());
         Ok(())
     }
     #[cfg(feature = "gui-tests")]
@@ -1374,7 +1980,6 @@ mod tests {
         ctx.memory_mut(|m| m.request_focus(new_focus));
         gui_frame(&mut app, &ctx, vec![]);
         assert_eq!(ctx.memory(|m| m.focused()), Some(new_focus));
-        assert!(app.documents.recovery_focus.is_none());
         assert!(root.path().join("bounded.flc").exists());
         Ok(())
     }

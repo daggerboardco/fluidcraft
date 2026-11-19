@@ -3,7 +3,7 @@
 use crate::error::FluidcraftError;
 use crate::geometry;
 use crate::of;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 /// A CFD application with an OpenFOAM backend.
@@ -148,6 +148,19 @@ pub enum GeometryCommand {
         /// Unit scale applied to vertices (1.0 = as-is, 0.001 = mm->m).
         #[arg(long, default_value_t = 1.0)]
         scale: f32,
+        /// Path to the solidcraft-cli binary (else $FLUIDCRAFT_SOLIDCRAFT / PATH).
+        #[arg(long)]
+        solidcraft: Option<std::path::PathBuf>,
+    },
+    /// Split a STEP model into its faces: an ASCII STL with one solid per
+    /// face (`face_1`, `face_2`, …) in the model's units, for naming boundary
+    /// regions. Prints each face's area, centre, planar normal and guessed name.
+    Faces {
+        /// Input STEP file.
+        input: std::path::PathBuf,
+        /// Output face-tagged ASCII STL.
+        #[arg(long, short)]
+        out: std::path::PathBuf,
         /// Path to the solidcraft-cli binary (else $FLUIDCRAFT_SOLIDCRAFT / PATH).
         #[arg(long)]
         solidcraft: Option<std::path::PathBuf>,
@@ -471,6 +484,34 @@ async fn geometry(command: GeometryCommand) -> Result<()> {
                 mesh.triangles.len(),
                 scale
             );
+            Ok(())
+        }
+        GeometryCommand::Faces {
+            input,
+            out,
+            solidcraft,
+        } => {
+            let bin = geometry::locate_solidcraft(solidcraft.as_deref())?;
+            let faces = crate::step_faces::step_to_faces(&input, &bin).await?;
+            std::fs::write(&out, crate::step_faces::tagged_surface(&faces).to_ascii())
+                .with_context(|| format!("writing {}", out.display()))?;
+            let names = crate::step_faces::guess_names(&faces);
+            println!("{} faces -> {}", faces.len(), out.display());
+            for (i, (face, name)) in faces.iter().zip(&names).enumerate() {
+                let s = face.summary();
+                let c = s.centroid;
+                let normal = s.normal.map_or("curved".to_string(), |n| {
+                    format!("planar, normal ({:.3}, {:.3}, {:.3})", n[0], n[1], n[2])
+                });
+                println!(
+                    "  face_{}: area {:.4}, centre ({:.4}, {:.4}, {:.4}), {normal}; guess {name}",
+                    i + 1,
+                    s.area,
+                    c[0],
+                    c[1],
+                    c[2]
+                );
+            }
             Ok(())
         }
     }

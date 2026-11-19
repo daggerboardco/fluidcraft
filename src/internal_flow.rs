@@ -242,7 +242,9 @@ impl FluidRegion {
     }
 }
 
-fn validate_region_name(name: &str) -> Result<()> {
+/// Check a boundary region name: a letter first, then letters, digits and
+/// underscores, and not a name the generated case reserves.
+pub fn validate_region_name(name: &str) -> Result<()> {
     ensure!(
         name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
             && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),

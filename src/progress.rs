@@ -112,6 +112,134 @@ impl Progress {
     }
 }
 
+/// How long a step's announcement stays in the status before the next one
+/// replaces it, so a screen reader speaks a short step (such as loading the
+/// OpenFOAM environment) before the next step's text replaces it.
+pub const MIN_ANNOUNCEMENT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Paces step announcements in the status. The operation never waits for it:
+/// it only decides when the status shows each step. A step that starts while
+/// the shown one is younger than [`MIN_ANNOUNCEMENT`] waits; steps waiting
+/// together are shown as one announcement ("Loading the OpenFOAM environment…
+/// then Running blockMesh…"), so none is dropped and the status never lags
+/// more than one interval behind the operation.
+#[derive(Clone, Debug, Default)]
+pub struct Announcer {
+    shown: Option<std::time::Instant>,
+    waiting: Vec<String>,
+    // The status this announcer last set.
+    last: Option<String>,
+}
+
+impl Announcer {
+    /// A new step's announcement: what to show now, if anything.
+    pub fn step(&mut self, announcement: String, now: std::time::Instant) -> Option<String> {
+        self.waiting.push(announcement);
+        self.due(now)
+    }
+
+    /// The waiting announcements, once the shown one has had its time.
+    pub fn due(&mut self, now: std::time::Instant) -> Option<String> {
+        if self.waiting.is_empty()
+            || self
+                .shown
+                .is_some_and(|t| now.duration_since(t) < MIN_ANNOUNCEMENT)
+        {
+            return None;
+        }
+        self.shown = Some(now);
+        let text = std::mem::take(&mut self.waiting).join(" then ");
+        self.last = Some(text.clone());
+        Some(text)
+    }
+
+    /// [`due`](Self::due), but only while `status` is still what this
+    /// announcer last set: a status set by anything else meanwhile (a save,
+    /// a refusal, a rename) is not replaced by steps that were waiting. They
+    /// keep waiting, for the next step or the outcome to name.
+    pub fn due_over(&mut self, status: &str, now: std::time::Instant) -> Option<String> {
+        if self.replaced(status) {
+            return None;
+        }
+        self.due(now)
+    }
+
+    /// Whether something other than this announcer set `status`.
+    fn replaced(&self, status: &str) -> bool {
+        self.last.as_deref().is_some_and(|last| last != status)
+    }
+
+    /// When the next waiting announcement is due, if one waits.
+    pub fn next_due(&self) -> Option<std::time::Instant> {
+        (!self.waiting.is_empty())
+            .then(|| self.shown.map(|t| t + MIN_ANNOUNCEMENT))
+            .flatten()
+    }
+
+    /// [`next_due`](Self::next_due) for [`due_over`](Self::due_over): none
+    /// while another status stands.
+    pub fn next_due_over(&self, status: &str) -> Option<std::time::Instant> {
+        self.next_due().filter(|_| !self.replaced(status))
+    }
+
+    /// The operation ended: its outcome replaces the status at once. Steps
+    /// still waiting are not shown after it; they are returned for the
+    /// outcome to name ("last step: blockMesh"), so none goes unannounced.
+    pub fn finish(&mut self) -> Option<String> {
+        let waiting = std::mem::take(self).waiting;
+        let steps: Vec<&str> = waiting
+            .iter()
+            .flat_map(|a| a.split(" then "))
+            .map(|a| a.strip_prefix("Running ").unwrap_or(a))
+            .map(|a| a.trim_end_matches('\u{2026}'))
+            .collect();
+        match steps.as_slice() {
+            [] => None,
+            [step] => Some(format!("last step: {step}")),
+            steps => Some(format!("last steps: {}", steps.join(", "))),
+        }
+    }
+}
+
+/// Least time between two changes of the published status. Orca ignores an
+/// announcement that comes less than 0.1 s after the previous one from the
+/// same application, and keeps ignoring a burst of them, so the last of a
+/// burst (often the outcome) would go unspoken.
+pub const MIN_STATUS_GAP: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The status as published to assistive technology: it follows the app's
+/// status, but changes at most once per [`MIN_STATUS_GAP`]. A status replaced
+/// within the gap is skipped and the newest one is published when the gap
+/// ends, so a burst ends in one announcement of its last status.
+#[derive(Clone, Debug, Default)]
+pub struct StatusPacer {
+    shown: String,
+    at: Option<std::time::Instant>,
+}
+
+impl StatusPacer {
+    /// The status to publish for `latest`, and when to look again if it
+    /// still has to wait.
+    pub fn publish(
+        &mut self,
+        latest: &str,
+        now: std::time::Instant,
+    ) -> (&str, Option<std::time::Instant>) {
+        if latest != self.shown {
+            match self.at {
+                Some(at) if now.duration_since(at) < MIN_STATUS_GAP => {
+                    return (&self.shown, Some(at + MIN_STATUS_GAP));
+                }
+                _ => {
+                    self.shown = latest.to_string();
+                    self.at = Some(now);
+                }
+            }
+        }
+        (&self.shown, None)
+    }
+}
+
 fn step_name(argv: &[String]) -> String {
     let base = |s: &str| {
         std::path::Path::new(s)
@@ -202,6 +330,125 @@ mod tests {
             "Loading the OpenFOAM environment…"
         );
         assert!(p.tail.is_empty());
+    }
+
+    /// Waiting steps come back only over the announcer's own status: a
+    /// status set meanwhile by something else stays, and the outcome names
+    /// the steps instead.
+    #[test]
+    fn waiting_steps_never_replace_a_status_set_by_something_else() {
+        use std::time::Instant;
+        let t0 = Instant::now();
+        let later = t0 + MIN_ANNOUNCEMENT;
+        let mut a = Announcer::default();
+        let loading = "Loading the OpenFOAM environment…".to_string();
+        assert_eq!(a.step(loading.clone(), t0), Some(loading.clone()));
+        assert_eq!(a.step("Running blockMesh…".into(), t0), None);
+        let saved = "Document saved";
+        assert_eq!(a.next_due_over(saved), None);
+        assert_eq!(a.due_over(saved, later), None);
+        assert_eq!(a.finish().as_deref(), Some("last step: blockMesh"));
+        // Over its own status the waiting step comes back.
+        assert_eq!(a.step(loading.clone(), t0), Some(loading.clone()));
+        assert_eq!(a.step("Running blockMesh…".into(), t0), None);
+        assert_eq!(a.next_due_over(&loading), Some(later));
+        assert_eq!(
+            a.due_over(&loading, later).as_deref(),
+            Some("Running blockMesh…")
+        );
+    }
+
+    #[test]
+    fn each_step_announcement_stays_long_enough_and_waiting_steps_merge() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut a = Announcer::default();
+        // The first step shows at once.
+        let loading = "Loading the OpenFOAM environment…".to_string();
+        assert_eq!(a.step(loading.clone(), t0), Some(loading));
+        // The next step 0.4 s later waits for the minimum time.
+        assert_eq!(a.step("Running blockMesh…".into(), ms(400)), None);
+        assert_eq!(a.next_due(), Some(t0 + MIN_ANNOUNCEMENT));
+        assert_eq!(a.due(ms(1000)), None);
+        assert_eq!(
+            a.due(t0 + MIN_ANNOUNCEMENT).as_deref(),
+            Some("Running blockMesh…")
+        );
+        assert_eq!(a.next_due(), None);
+        // Two quick steps behind it become one announcement.
+        let later = t0 + MIN_ANNOUNCEMENT;
+        assert_eq!(
+            a.step(
+                "Running snappyHexMesh…".into(),
+                later + Duration::from_millis(10)
+            ),
+            None
+        );
+        assert_eq!(
+            a.step(
+                "Running checkMesh…".into(),
+                later + Duration::from_millis(20)
+            ),
+            None
+        );
+        assert_eq!(
+            a.due(later + MIN_ANNOUNCEMENT).as_deref(),
+            Some("Running snappyHexMesh… then Running checkMesh…")
+        );
+        // A step after a long one shows at once.
+        let much_later = later + MIN_ANNOUNCEMENT * 3;
+        assert_eq!(
+            a.step("Running foamRun…".into(), much_later).as_deref(),
+            Some("Running foamRun…")
+        );
+        // The end of the operation names what still waits, for its outcome.
+        a.step("Running reconstructPar…".into(), much_later);
+        assert_eq!(a.finish().as_deref(), Some("last step: reconstructPar"));
+        assert_eq!(a.due(much_later + MIN_ANNOUNCEMENT), None);
+        assert_eq!(a.next_due(), None);
+        assert_eq!(a.finish(), None);
+        // A new operation's first step shows at once.
+        let first = "Loading the OpenFOAM environment…".to_string();
+        assert_eq!(a.step(first.clone(), much_later), Some(first.clone()));
+        a.step("Running blockMesh…".into(), much_later);
+        a.step("Running snappyHexMesh…".into(), much_later);
+        assert_eq!(
+            a.finish().as_deref(),
+            Some("last steps: blockMesh, snappyHexMesh")
+        );
+    }
+
+    #[test]
+    fn a_burst_of_status_changes_publishes_its_last_one_after_the_gap() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut p = StatusPacer::default();
+        assert_eq!(
+            p.publish("Capturing document…", t0),
+            ("Capturing document…", None)
+        );
+        // Unchanged: nothing to do.
+        assert_eq!(
+            p.publish("Capturing document…", ms(5)),
+            ("Capturing document…", None)
+        );
+        // Two quick changes wait; the newest is published when the gap ends.
+        assert_eq!(
+            p.publish("Operation completed", ms(10)),
+            ("Capturing document…", Some(t0 + MIN_STATUS_GAP))
+        );
+        assert_eq!(
+            p.publish("Geometry imported", ms(30)).0,
+            "Capturing document…"
+        );
+        assert_eq!(
+            p.publish("Geometry imported", t0 + MIN_STATUS_GAP),
+            ("Geometry imported", None)
+        );
+        // A change after a quiet spell is published at once.
+        assert_eq!(p.publish("Ready", ms(1000)), ("Ready", None));
     }
 
     #[test]

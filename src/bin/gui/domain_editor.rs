@@ -116,7 +116,7 @@ impl Editor {
                     }
                     boundary_table(ui, flow, &mut self.new_region, &mut self.focus);
                 } else {
-                    ui.label("Fluid region: the inside of a closed STL with one named solid per boundary region (for a pipe: inlet, outlet, wall). The mesh fills it from a point found inside the fluid near the inlet.");
+                    ui.label("Fluid region: the inside of the imported closed geometry, whose named faces (STEP) or named solids (STL) are its boundary regions (for a pipe: inlet, outlet, wall). The mesh fills it from a point found inside the fluid near the inlet.");
                     // Visible text and accessible name are the same words.
                     number(
                         ui,

@@ -9,9 +9,17 @@ use std::{fs, path::Path};
 /// callers save the previous frozen capture, never the live working directory.
 pub fn capture(document: &mut Document, case: &Path) -> Result<()> {
     let _lock = RunLock::acquire(case)?;
-    document.update_assets(|document| capture_locked(document, case))
+    document.update_assets(|document| capture_locked(document, case, false))
 }
-fn capture_locked(document: &mut Document, case: &Path) -> Result<()> {
+/// [`capture`] for a recovery snapshot: under a capture lock, which lets
+/// read-only inspection of the case go on, and keeping the asset of every
+/// file unchanged since this session last read it (large solved fields are
+/// not read, hashed and compressed again every interval).
+pub fn capture_for_recovery(document: &mut Document, case: &Path) -> Result<()> {
+    let _lock = RunLock::acquire_for_capture(case)?;
+    document.update_assets(|document| capture_locked(document, case, true))
+}
+fn capture_locked(document: &mut Document, case: &Path, reuse: bool) -> Result<()> {
     let mut files = Vec::new();
     fn visit(root: &Path, dir: &Path, files: &mut Vec<(String, std::path::PathBuf)>) -> Result<()> {
         ensure!(files.len() < 100_000, "case entry limit");
@@ -19,7 +27,11 @@ fn capture_locked(document: &mut Document, case: &Path) -> Result<()> {
             let entry = entry?;
             let path = entry.path();
             let relative = path.strip_prefix(root)?;
-            if relative == Path::new(".fluidcraft-run.lock") {
+            // The lock, and a stale lock being cleared beside it.
+            if relative
+                .to_str()
+                .is_some_and(|n| n.starts_with(crate::reports::LOCK_FILE))
+            {
                 continue;
             }
             let ty = entry.file_type()?;
@@ -52,7 +64,11 @@ fn capture_locked(document: &mut Document, case: &Path) -> Result<()> {
         } else {
             AssetKind::Output
         };
-        document.add_file(&format!("case/{name}"), kind, path)?;
+        if reuse {
+            document.add_file_if_changed(&format!("case/{name}"), kind, path)?;
+        } else {
+            document.add_file(&format!("case/{name}"), kind, path)?;
+        }
     }
     let keep: std::collections::BTreeSet<_> =
         files.iter().map(|(n, _)| format!("case/{n}")).collect();
@@ -121,6 +137,67 @@ mod tests {
         let restored = materialize(&doc)?;
         assert!(!restored.path().join("1/p").exists());
         assert_eq!(doc.manifest().assets.len(), 2);
+        Ok(())
+    }
+    #[test]
+    fn recovery_capture_reads_only_changed_files_and_skips_an_identical_snapshot() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let case = tempfile::tempdir()?;
+        fs::create_dir_all(case.path().join("1"))?;
+        let field = case.path().join("1/U");
+        fs::write(&field, "first")?;
+        fs::write(case.path().join("1/p"), "pressure")?;
+        let mut doc = Document::new("case", Default::default())?;
+        // Files just written are racy clean and always read again; this
+        // checks files that were already settled when they were stamped.
+        crate::document::CLOCK_OFFSET.with(|c| c.set(std::time::Duration::from_secs(10)));
+        // A saved capture reads everything; a recovery capture after it
+        // reads nothing that has not changed.
+        capture(&mut doc, case.path())?;
+        let before = doc.manifest().assets.clone();
+        let read = |doc: &mut Document| -> Result<usize> {
+            let mut count = 0;
+            for name in ["1/U", "1/p"] {
+                count += usize::from(doc.add_file_if_changed(
+                    &format!("case/{name}"),
+                    AssetKind::Output,
+                    &case.path().join(name),
+                )?);
+            }
+            Ok(count)
+        };
+        assert_eq!(read(&mut doc)?, 0);
+        capture_for_recovery(&mut doc, case.path())?;
+        assert_eq!(doc.manifest().assets, before);
+        // Same size, new content: read again.
+        fs::write(&field, "again")?;
+        assert_eq!(read(&mut doc)?, 1);
+        let mut bytes = Vec::new();
+        doc.read_asset("case/1/U", &mut bytes)?;
+        assert_eq!(bytes, b"again");
+        // The capture lock is gone afterwards and inspection was never refused.
+        assert!(!case.path().join(".fluidcraft-run.lock").exists());
+        // An identical snapshot is not written again; a changed one is.
+        let out = tempfile::tempdir()?;
+        let path = out.path().join("recovery.flc");
+        capture_for_recovery(&mut doc, case.path())?;
+        doc.save_snapshot(&path)?;
+        let first = fs::metadata(&path)?.ino();
+        capture_for_recovery(&mut doc, case.path())?;
+        doc.save_snapshot(&path)?;
+        assert_eq!(
+            fs::metadata(&path)?.ino(),
+            first,
+            "identical snapshot rewritten"
+        );
+        doc.set_setup(serde_json::json!({"edited": true}));
+        doc.save_snapshot(&path)?;
+        assert_ne!(fs::metadata(&path)?.ino(), first);
+        // A replaced file on disk is written again even when nothing changed.
+        fs::write(&path, b"damaged")?;
+        doc.save_snapshot(&path)?;
+        assert!(Document::open(&path, Default::default()).is_ok());
+        crate::document::CLOCK_OFFSET.with(|c| c.set(std::time::Duration::ZERO));
         Ok(())
     }
     #[test]

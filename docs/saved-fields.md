@@ -76,7 +76,7 @@ never read or interpreted. Paths must resolve within the case; the final file is
 without following symlinks and must be a regular file (a FIFO is refused). Time
 directories with their own `polyMesh` (moving meshes) and `processor` patches
 (decomposed meshes) are refused. A case with `.fluidcraft-run.lock` is refused, before
-and after reading. External tools must not rewrite a case while it is read: the reader
+and after reading, unless the lock is a document capture's, which only reads the case. External tools must not rewrite a case while it is read: the reader
 is not a transactional filesystem snapshot.
 
 ## Limits

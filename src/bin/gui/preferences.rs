@@ -252,7 +252,7 @@ impl InstallCache {
     pub(super) fn refresh(&self) {
         self.cached.borrow_mut().take();
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gui-tests"))]
     pub(super) fn lookups(&self) -> usize {
         self.lookups.get()
     }

@@ -104,6 +104,75 @@ pub struct Document {
     manifest: Manifest,
     limits: Limits,
     dirty: bool,
+    // Session-only: the stamp of each file an asset was read from, so a
+    // recovery capture can keep an asset whose file is unchanged.
+    // Also when the stamp was taken: a file changed within RACY_WINDOW of
+    // that is read again, since a write in the same timestamp tick may not
+    // have changed its stamp.
+    stamps: std::collections::HashMap<String, (FileStamp, Asset, std::time::SystemTime)>,
+    // Session-only: the last snapshot written, so an identical one is skipped.
+    last_snapshot: Option<(std::path::PathBuf, Vec<u8>, FileStamp)>,
+}
+
+/// Identity and change stamp of a file: device, inode, size, modification
+/// and status-change times. Any write changes the status-change time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp([u64; 5], i64, i64);
+
+impl FileStamp {
+    #[cfg(unix)]
+    fn of(metadata: &fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Some(Self(
+            [
+                metadata.dev(),
+                metadata.ino(),
+                metadata.len(),
+                metadata.mtime_nsec() as u64,
+                metadata.ctime_nsec() as u64,
+            ],
+            metadata.mtime(),
+            metadata.ctime(),
+        ))
+    }
+    #[cfg(not(unix))]
+    fn of(_: &fs::Metadata) -> Option<Self> {
+        None
+    }
+    /// Whether the file's modification and status-change times are both at
+    /// least [`RACY_WINDOW`] before `at`.
+    fn settled_before(&self, at: std::time::SystemTime) -> bool {
+        let time = |secs: i64, nanos: u64| {
+            u64::try_from(secs)
+                .ok()
+                .map(|secs| std::time::UNIX_EPOCH + std::time::Duration::new(secs, nanos as u32))
+        };
+        [time(self.1, self.0[3]), time(self.2, self.0[4])]
+            .into_iter()
+            .all(|t| t.is_some_and(|t| t + RACY_WINDOW <= at))
+    }
+}
+
+/// A file whose stamp is this close to the moment it was taken is "racy
+/// clean": a write in the same timestamp tick (coarse on some file systems)
+/// may leave the stamp unchanged, so its asset is never reused.
+const RACY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(test)]
+thread_local! {
+    /// Tests move the clock forward, so files they just wrote count as settled.
+    pub(crate) static CLOCK_OFFSET: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(std::time::Duration::ZERO) };
+    /// Tests run this right after a file was read (a concurrent write).
+    pub(crate) static AFTER_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn now() -> std::time::SystemTime {
+    let now = std::time::SystemTime::now();
+    #[cfg(test)]
+    let now = now + CLOCK_OFFSET.with(|c| c.get());
+    now
 }
 impl Document {
     pub fn new(title: &str, limits: Limits) -> Result<Self> {
@@ -123,6 +192,8 @@ impl Document {
             },
             limits,
             dirty: true,
+            stamps: Default::default(),
+            last_snapshot: None,
         })
     }
     pub fn manifest(&self) -> &Manifest {
@@ -191,11 +262,63 @@ impl Document {
     /// Import only an already-frozen regular file. Live solver directories must be
     /// snapshotted at a completed-output boundary by the caller, never raced here.
     pub fn add_file(&mut self, name: &str, kind: AssetKind, path: &Path) -> Result<()> {
+        let metadata = fs::symlink_metadata(path)?;
         ensure!(
-            fs::symlink_metadata(path)?.file_type().is_file(),
+            metadata.file_type().is_file(),
             "asset must be a regular file, not a link"
         );
-        self.add_reader(name, kind, File::open(path)?)
+        // Stamped before reading: a write during the read changes the file's
+        // stamp, so the next reuse check reads it again.
+        let stamp = FileStamp::of(&metadata);
+        let taken = now();
+        self.add_reader(name, kind, File::open(path)?)?;
+        #[cfg(test)]
+        if let Some(during) = AFTER_READ.with(|hook| hook.borrow_mut().take()) {
+            during();
+        }
+        match (stamp, self.manifest.assets.get(name)) {
+            (Some(stamp), Some(asset)) => {
+                self.stamps
+                    .insert(name.into(), (stamp, asset.clone(), taken));
+            }
+            _ => {
+                self.stamps.remove(name);
+            }
+        }
+        Ok(())
+    }
+
+    /// [`add_file`](Self::add_file), except that an asset read from the same
+    /// unchanged file in this session is kept without reading the file again.
+    /// The file counts as unchanged when its device, inode, size, modification
+    /// and status-change times all match, and both times were at least
+    /// [`RACY_WINDOW`] old when they were stamped. Returns whether the file
+    /// was read.
+    /// For recovery snapshots; a saved document reads every file.
+    pub fn add_file_if_changed(
+        &mut self,
+        name: &str,
+        kind: AssetKind,
+        path: &Path,
+    ) -> Result<bool> {
+        let metadata = fs::symlink_metadata(path)?;
+        ensure!(
+            metadata.file_type().is_file(),
+            "asset must be a regular file, not a link"
+        );
+        if let (Some(stamp), Some((known, asset, taken))) =
+            (FileStamp::of(&metadata), self.stamps.get(name))
+        {
+            if stamp == *known
+                && known.settled_before(*taken)
+                && asset.kind == kind
+                && self.manifest.assets.get(name) == Some(asset)
+            {
+                return Ok(false);
+            }
+        }
+        self.add_file(name, kind, path)?;
+        Ok(true)
     }
     pub fn add_reader(&mut self, name: &str, kind: AssetKind, mut input: impl Read) -> Result<()> {
         ensure!(safe_name(name), "invalid logical asset name");
@@ -242,12 +365,20 @@ impl Document {
             );
             let data = &buffer[..used];
             let digest = hash(data);
-            let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
-            z.write_all(data)?;
-            tx.execute(
-                "INSERT OR IGNORE INTO chunks VALUES(?1,?2,?3)",
-                params![digest, used as i64, z.finish()?],
+            // A chunk already stored is not compressed again.
+            let stored: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chunks WHERE hash=?1)",
+                [&digest],
+                |r| r.get(0),
             )?;
+            if !stored {
+                let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+                z.write_all(data)?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO chunks VALUES(?1,?2,?3)",
+                    params![digest, used as i64, z.finish()?],
+                )?;
+            }
             chunks.push(digest);
         }
         tx.commit()?;
@@ -396,12 +527,37 @@ impl Document {
     /// A complete copy is intentional: SQLite incremental writes remain in staging,
     /// while the portable artifact never depends on WAL or external sidecars.
     pub fn save(&mut self, path: &Path) -> Result<()> {
-        self.save_snapshot(path)?;
+        self.write_to(path, false)?;
         self.dirty = false;
         Ok(())
     }
     /// Autosave must target a distinct recovery path and must not clear unsaved changes.
+    /// Write a snapshot without marking the document saved. A snapshot
+    /// identical to the last one this session wrote to `path`, with that file
+    /// unchanged since, is not written again.
     pub fn save_snapshot(&mut self, path: &Path) -> Result<()> {
+        self.write_to(path, true)
+    }
+    fn write_to(&mut self, path: &Path, skip_unchanged: bool) -> Result<()> {
+        let manifest = serde_json::to_vec(&self.manifest)?;
+        let on_disk = || {
+            fs::symlink_metadata(path)
+                .ok()
+                .and_then(|m| FileStamp::of(&m))
+        };
+        if skip_unchanged {
+            if let (Some((last, bytes, stamp)), Some(now)) = (&self.last_snapshot, on_disk()) {
+                if last == path && *bytes == manifest && *stamp == now {
+                    return Ok(());
+                }
+            }
+        }
+        self.last_snapshot = None;
+        self.write_file(path)?;
+        self.last_snapshot = on_disk().map(|stamp| (path.to_path_buf(), manifest, stamp));
+        Ok(())
+    }
+    fn write_file(&mut self, path: &Path) -> Result<()> {
         self.flush()?;
         let parent = path
             .parent()
@@ -532,6 +688,8 @@ impl Document {
             manifest: Manifest::default(),
             limits,
             dirty: false,
+            stamps: Default::default(),
+            last_snapshot: None,
         };
         doc.manifest = manifest;
         for name in doc.manifest.assets.keys() {
@@ -552,6 +710,88 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Run `f` with the clock `ahead` of the real one.
+    fn with_clock_ahead<T>(ahead: std::time::Duration, f: impl FnOnce() -> T) -> T {
+        CLOCK_OFFSET.with(|c| c.set(ahead));
+        let out = f();
+        CLOCK_OFFSET.with(|c| c.set(std::time::Duration::ZERO));
+        out
+    }
+    fn content(doc: &Document, name: &str) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        doc.read_asset(name, &mut bytes).unwrap();
+        bytes
+    }
+    /// A file changed within two seconds of its stamp may change again in the
+    /// same timestamp tick without changing its stamp: it is read again.
+    #[test]
+    fn a_racy_clean_file_is_read_again() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("U");
+        fs::write(&path, "first")?;
+        let mut doc = Document::new("Test", Limits::default())?;
+        doc.add_file("case/U", AssetKind::Output, &path)?;
+        // Just written: read again, however often.
+        assert!(doc.add_file_if_changed("case/U", AssetKind::Output, &path)?);
+        assert!(doc.add_file_if_changed("case/U", AssetKind::Output, &path)?);
+        // Stamped when it was already old: kept.
+        let ahead = std::time::Duration::from_secs(10);
+        with_clock_ahead(ahead, || -> Result<()> {
+            doc.add_file("case/U", AssetKind::Output, &path)?;
+            assert!(!doc.add_file_if_changed("case/U", AssetKind::Output, &path)?);
+            Ok(())
+        })?;
+        // A stamp taken within the window is not trusted even later.
+        with_clock_ahead(std::time::Duration::from_secs(1), || {
+            doc.add_file("case/U", AssetKind::Output, &path)
+        })?;
+        assert!(with_clock_ahead(ahead, || doc.add_file_if_changed(
+            "case/U",
+            AssetKind::Output,
+            &path
+        ))?);
+        Ok(())
+    }
+    /// The asset is kept only while the document still holds the asset read
+    /// from the file: one replaced under that name meanwhile is read again.
+    #[test]
+    fn a_replaced_asset_is_read_again_from_its_unchanged_file() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("U");
+        fs::write(&path, "on disk")?;
+        let mut doc = Document::new("Test", Limits::default())?;
+        with_clock_ahead(std::time::Duration::from_secs(10), || -> Result<()> {
+            doc.add_file("case/U", AssetKind::Output, &path)?;
+            doc.add_reader("case/U", AssetKind::Output, &b"replaced"[..])?;
+            assert!(doc.add_file_if_changed("case/U", AssetKind::Output, &path)?);
+            Ok(())
+        })?;
+        assert_eq!(content(&doc, "case/U"), b"on disk");
+        Ok(())
+    }
+    /// A write that lands while the file is read must not be hidden: the
+    /// stamp is taken before the read, so the next check sees the change.
+    #[test]
+    fn a_write_during_the_read_is_read_next_time() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("U");
+        fs::write(&path, "before")?;
+        let mut doc = Document::new("Test", Limits::default())?;
+        with_clock_ahead(std::time::Duration::from_secs(10), || -> Result<()> {
+            let during = path.clone();
+            AFTER_READ.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    fs::write(&during, "after!").unwrap();
+                }))
+            });
+            doc.add_file("case/U", AssetKind::Output, &path)?;
+            assert_eq!(content(&doc, "case/U"), b"before");
+            assert!(doc.add_file_if_changed("case/U", AssetKind::Output, &path)?);
+            Ok(())
+        })?;
+        assert_eq!(content(&doc, "case/U"), b"after!");
+        Ok(())
+    }
     #[test]
     fn lossless_relocation_dedup_and_recovery() -> Result<()> {
         let root = tempfile::tempdir()?;

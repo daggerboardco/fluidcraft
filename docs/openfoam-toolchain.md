@@ -34,7 +34,7 @@ OpenFOAM chosen in Preferences → OpenFOAM, in this order:
    and `/opt/OpenFOAM/OpenFOAM-N`.
 
 For 1 and 3 each operation first sources the file ("Loading the OpenFOAM
-environment…") in a separate non-interactive `bash` with `BASH_ENV` cleared, and
+environment…", announced for at least 1.5 s; see [accessibility](accessibility.md)) in a separate non-interactive `bash` with `BASH_ENV` cleared, and
 gives the variables it sets to every tool the operation starts. The path must be
 absolute; the file must source without error and set `WM_PROJECT_DIR`, and a
 failure names the file with the last lines it wrote to stderr. That shell's

@@ -606,6 +606,38 @@ mod tests {
                 .any(|(_, n)| n.label() == Some("Surface camera")));
         }
     }
+    /// Orca ignores an announcement less than 0.1 s after the previous one,
+    /// so the outcome at the end of a burst of status changes went unspoken
+    /// (seen when a STEP import finished). The published status skips what
+    /// is replaced within the gap and publishes the newest after it.
+    #[test]
+    fn a_burst_of_status_changes_publishes_only_its_last_status_after_the_gap() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        let published = |app: &mut Workspace| -> Vec<String> {
+            let output = frame(app, &ctx, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            tree.nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::accesskit::Role::Status)
+                .filter_map(|(_, n)| n.label().map(String::from))
+                .collect()
+        };
+        app.status = "Capturing document…".into();
+        assert!(published(&mut app).contains(&app.status));
+        let mut seen = Vec::new();
+        for status in ["Operation completed", "Geometry imported"] {
+            app.status = status.into();
+            seen.extend(published(&mut app));
+        }
+        assert!(!seen.iter().any(|s| s == "Operation completed"), "{seen:?}");
+        std::thread::sleep(fluidcraft::progress::MIN_STATUS_GAP);
+        assert!(published(&mut app).contains(&"Geometry imported".to_string()));
+    }
     fn tab_to(app: &mut Workspace, ctx: &egui::Context, target: &str) -> bool {
         for _ in 0..120 {
             frame(app, ctx, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);

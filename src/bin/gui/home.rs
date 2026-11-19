@@ -37,19 +37,44 @@ impl Drop for PreviewReader {
 fn read_display_surface(
     path: &std::path::Path,
     scale: f32,
-) -> anyhow::Result<fluidcraft::geometry::Surface> {
+    faces: bool,
+) -> anyhow::Result<ReadSurface> {
+    read_display_surface_within(
+        path,
+        scale,
+        faces,
+        fluidcraft::step_faces::PREVIEW_TRIANGLE_LIMIT,
+    )
+}
+// A STEP model's face file is read up to the import's own limits, so every
+// model it accepts lists its faces; past `drawn` triangles only the drawing
+// is left out. An STL keeps the 32 MiB, 100000-triangle preview limit.
+pub(super) fn read_display_surface_within(
+    path: &std::path::Path,
+    scale: f32,
+    faces: bool,
+    drawn: usize,
+) -> anyhow::Result<ReadSurface> {
     use std::io::Read;
-    const LIMIT: u64 = 32 * 1024 * 1024;
+    let (limit, triangles) = if faces {
+        (
+            fluidcraft::step_faces::FACE_FILE_LIMIT,
+            fluidcraft::step_faces::TRIANGLE_LIMIT,
+        )
+    } else {
+        (32 * 1024 * 1024, 100_000)
+    };
     let file = std::fs::File::open(path)?;
     anyhow::ensure!(
         file.metadata()?.is_file(),
         "display STL must be a regular file"
     );
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     anyhow::ensure!(
-        bytes.len() as u64 <= LIMIT,
-        "display STL exceeds 32 MiB limit"
+        bytes.len() as u64 <= limit,
+        "display STL exceeds the {} MiB limit",
+        limit >> 20
     );
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
@@ -73,12 +98,46 @@ fn read_display_surface(
     let _cleanup = Cleanup(root.clone());
     let copy = root.join("surface.stl");
     std::fs::write(&copy, bytes)?;
-    let surface = fluidcraft::geometry::parse_surface(&std::fs::read(&copy)?, scale)?;
+    let bytes = std::fs::read(&copy)?;
+    let surface = fluidcraft::geometry::parse_surface(&bytes, scale)?;
     anyhow::ensure!(
-        !surface.mesh.triangles.is_empty() && surface.mesh.triangles.len() <= 100_000,
-        "preview supports 1–100000 triangles"
+        !surface.mesh.triangles.is_empty() && surface.mesh.triangles.len() <= triangles,
+        "preview supports 1–{triangles} triangles"
     );
-    Ok(surface)
+    let drawn = surface.mesh.triangles.len() <= drawn;
+    // A STEP preview is the converter's face-tagged surface: one solid per face.
+    let faces = faces
+        .then(|| std::str::from_utf8(&bytes).ok())
+        .flatten()
+        .and_then(|text| fluidcraft::internal_flow::FluidRegion::parse(text).ok())
+        .map(|tagged| {
+            let faces = fluidcraft::step_faces::faces_of(&tagged);
+            StepFaces {
+                summaries: faces.iter().map(|f| f.summary()).collect(),
+                guess: fluidcraft::step_faces::guess_names(&faces),
+                faces: std::sync::Arc::new(faces),
+            }
+        });
+    Ok(ReadSurface {
+        surface,
+        faces,
+        drawn,
+    })
+}
+/// A read preview: the surface and, for a STEP model, its faces.
+pub(super) struct ReadSurface {
+    pub(super) surface: fluidcraft::geometry::Surface,
+    pub(super) faces: Option<StepFaces>,
+    /// Small enough to draw in the viewport.
+    pub(super) drawn: bool,
+}
+/// The faces of a previewed STEP model, what the Geometry stage lists of
+/// each, and the converter-independent first guess at their names.
+#[derive(Clone)]
+pub(super) struct StepFaces {
+    pub(super) faces: std::sync::Arc<Vec<fluidcraft::step_faces::FaceGroup>>,
+    pub(super) summaries: Vec<fluidcraft::step_faces::FaceSummary>,
+    pub(super) guess: Vec<String>,
 }
 // Fixed-memory exact comparison detects same-size, same-mtime replacement.
 fn source_matches(path: &str, expected: &[u8]) -> bool {
@@ -163,9 +222,20 @@ impl Workspace {
             self.status = "Source or scale changed — preview again before creation".into();
         }
     }
+    /// Why the previewed model is not drawn: too many triangles.
+    pub(super) fn preview_left_out(&self) -> Option<String> {
+        let mesh = self.preview_mesh.as_ref()?;
+        (self.stage == 0 && self.preview_ready() && !self.preview_drawn).then(|| {
+            format!(
+                "3D preview left out: the model has {} triangles, more than {}. Its faces are listed and can be named.",
+                mesh.triangles.len(),
+                fluidcraft::step_faces::PREVIEW_TRIANGLE_LIMIT
+            )
+        })
+    }
     pub(super) fn display_mesh(&self) -> Option<&fluidcraft::geometry::StlMesh> {
         if self.stage == 0 && !self.geometry.is_empty() {
-            if self.preview_ready() {
+            if self.preview_ready() && self.preview_drawn {
                 self.preview_mesh.as_ref()
             } else {
                 None
@@ -221,6 +291,7 @@ impl Workspace {
         };
         self.preview_mesh = None;
         self.regions = None;
+        self.step_faces = None;
         self.preview_source = Some(PreviewSource {
             original: self.geometry.clone(),
             scale: self.scale.to_bits(),
@@ -238,12 +309,12 @@ impl Workspace {
             self.read_surface_background(staged, true, self.scale);
             return;
         }
-        let out = root.join("preview.stl");
+        // A STEP model is split into its faces, which the user names.
+        let out = root.join("faces.stl");
         self.start(Command::Geometry {
-            command: fluidcraft::cli::GeometryCommand::Convert {
+            command: fluidcraft::cli::GeometryCommand::Faces {
                 input: staged,
                 out: out.clone(),
-                scale: self.scale,
                 solidcraft: None,
             },
         });
@@ -262,7 +333,8 @@ impl Workspace {
             );
             return;
         }
-        self.read_surface_background(path, true, 1.0);
+        // The face-tagged surface is in model units, as an imported STL.
+        self.read_surface_background(path, true, self.scale);
     }
     pub(super) fn read_surface_background(
         &mut self,
@@ -270,6 +342,8 @@ impl Workspace {
         preview: bool,
         scale: f32,
     ) {
+        let step = fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
+            .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Step);
         let source = if preview {
             self.preview_source
                 .as_ref()
@@ -298,7 +372,7 @@ impl Workspace {
                         );
                         path
                     };
-                    let mesh = read_display_surface(&path, scale)?;
+                    let mesh = read_display_surface(&path, scale, preview && step)?;
                     if let Some((original, bytes)) = source {
                         anyhow::ensure!(
                             source_matches(&original, &bytes),
@@ -330,35 +404,78 @@ impl Workspace {
         self.preview_read = None;
         drop(self.preview_reader.take());
         match result {
-            Ok(surface) if !self.reading_preview => {
-                self.mesh = Some(surface.mesh);
+            Ok(read) if !self.reading_preview => {
+                self.mesh = Some(read.surface.mesh);
                 self.fit();
                 self.status = "Generated surface loaded (not a volume mesh)".into();
             }
-            Ok(mut surface) => {
-                // A converted STEP model is one surface; its STL solid name
-                // comes from the converter, not from the model.
-                if fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
-                    .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Step)
-                {
-                    surface.regions.clear();
-                }
+            Ok(ReadSurface {
+                mut surface,
+                faces,
+                drawn,
+            }) => {
+                let step =
+                    fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
+                        .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Step);
                 self.preview_mesh = Some(surface.mesh);
+                self.preview_drawn = drawn;
                 if let Some(source) = &mut self.preview_source {
                     source.successful = true;
                 }
                 self.fit();
-                self.domain.import_regions(&surface.regions);
-                self.status = if surface.regions.is_empty() {
-                    "Geometry imported as one surface with no named regions — verify dimensions"
-                        .into()
-                } else {
-                    format!(
-                        "Geometry imported with regions {} — verify dimensions",
-                        surface.regions.join(", ")
-                    )
-                };
-                self.regions = Some(surface.regions);
+                match faces.filter(|_| step) {
+                    Some(faces) => {
+                        // Names kept from the document (or this geometry's
+                        // last preview) when they still fit, else the guess.
+                        // Each saved name must still describe its face (area
+                        // and centre): a changed model gets the guess, and
+                        // the status says the saved names were not used.
+                        let fits = self.face_names.len() == faces.faces.len()
+                            && fluidcraft::step_faces::fingerprints_match(
+                                &self.face_fingerprints,
+                                &faces.summaries,
+                            );
+                        let replaced = !fits && !self.face_names.is_empty();
+                        if !fits {
+                            self.face_names = faces.guess.clone();
+                        }
+                        self.face_fingerprints =
+                            faces.summaries.iter().map(|f| f.fingerprint()).collect();
+                        let count = faces.faces.len();
+                        self.step_faces = Some(faces);
+                        let regions = self.face_regions();
+                        self.domain.import_regions(&regions);
+                        self.status = format!(
+                            "{}Geometry imported with {count} faces named {} — check the names and verify dimensions",
+                            if replaced {
+                                "The saved face names do not match this model's faces, so they were guessed again. "
+                            } else {
+                                ""
+                            },
+                            regions.join(", ")
+                        );
+                        self.regions = Some(regions);
+                    }
+                    None => {
+                        // A STEP model whose faces could not be told apart
+                        // is one surface; its solid name is the converter's.
+                        self.step_faces = None;
+                        if step {
+                            surface.regions.clear();
+                        }
+                        self.domain.import_regions(&surface.regions);
+                        self.status = if surface.regions.is_empty() {
+                            "Geometry imported as one surface with no named regions — verify dimensions"
+                                .into()
+                        } else {
+                            format!(
+                                "Geometry imported with regions {} — verify dimensions",
+                                surface.regions.join(", ")
+                            )
+                        };
+                        self.regions = Some(surface.regions);
+                    }
+                }
                 self.refresh_preview();
             }
             Err(error) => {
@@ -377,14 +494,14 @@ impl Workspace {
         if !self.navigation_enabled() {
             return;
         }
+        // Another case replaces the one a recovery snapshot is capturing.
         match action {
             HomeAction::Recent(index) => {
                 if let Some(path) = self.recent.get(index).cloned() {
-                    if std::path::Path::new(&path).is_dir() {
-                        self.set_case(path);
-                        self.navigate(Route::Setup(self.stage));
+                    if self.documents.recovering() {
+                        self.after_recovery(documents::AfterRecovery::Recent(path));
                     } else {
-                        self.status = "Directory is missing; nothing changed.".into();
+                        self.open_recent(path);
                     }
                 }
             }
@@ -395,6 +512,14 @@ impl Workspace {
             HomeAction::Start => self.navigate(Route::Home),
             HomeAction::New => self.navigate(Route::New),
             HomeAction::Templates => self.navigate(Route::Templates),
+        }
+    }
+    pub(super) fn open_recent(&mut self, path: String) {
+        if std::path::Path::new(&path).is_dir() {
+            self.set_case(path);
+            self.navigate(Route::Setup(self.stage));
+        } else {
+            self.status = "Directory is missing; nothing changed.".into();
         }
     }
     // Opens the New case dialog, which asks for the case directory.
@@ -443,6 +568,16 @@ impl Workspace {
         self.pending_box = false;
         self.pending_blank = false;
         self.finish_selection_prompt();
+        // A recovery snapshot holds the document: the new case starts as one
+        // queued step, so its setup and route never show beside the old case.
+        if self.documents.recovering() {
+            self.after_recovery(documents::AfterRecovery::Accept(case));
+            return;
+        }
+        self.start_accepted_case(case);
+    }
+    /// The New case dialog's Start: the new case with the default setup.
+    pub(super) fn start_accepted_case(&mut self, case: String) {
         self.geometry.clear();
         // Both starts load their setup: the Box baseline template's setup is
         // the default setup (the engine's box baseline), as is a new case's.
@@ -692,16 +827,8 @@ impl Workspace {
 pub(super) mod tests {
     use super::*;
     pub(in super::super) fn fixture(name: &str) -> (Workspace, std::path::PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("preview-regression-{}-{name}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        let original = root.join("original.step");
-        let staged = root.join("source.step");
-        std::fs::write(&original, b"original").unwrap();
-        std::fs::write(&staged, b"original").unwrap();
-        let path = root.join("preview.stl");
-        std::fs::write(
-            &path,
+        fixture_with(
+            name,
             "solid test
 facet normal 0 0 1
 outer loop
@@ -712,15 +839,33 @@ endloop
 endfacet
 endsolid test
 ",
+            1.0,
         )
-        .unwrap();
+    }
+    /// A STEP import whose converter run is done: `preview` is what the
+    /// converter wrote, read at `scale` once the preview finishes.
+    pub(in super::super) fn fixture_with(
+        name: &str,
+        preview: &str,
+        scale: f32,
+    ) -> (Workspace, std::path::PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("preview-regression-{}-{name}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let original = root.join("original.step");
+        let staged = root.join("source.step");
+        std::fs::write(&original, b"original").unwrap();
+        std::fs::write(&staged, b"original").unwrap();
+        let path = root.join("preview.stl");
+        std::fs::write(&path, preview).unwrap();
         let geometry = original.to_string_lossy().into_owned();
         (
             Workspace {
                 geometry: geometry.clone(),
+                scale,
                 preview_source: Some(PreviewSource {
                     original: geometry,
-                    scale: 1_f32.to_bits(),
+                    scale: scale.to_bits(),
                     bytes: std::sync::Arc::from(&b"original"[..]),
                     fresh: true,
                     checked: std::time::Instant::now(),

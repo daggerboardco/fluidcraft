@@ -221,6 +221,10 @@ impl Workspace {
             self.case_editable() && self.preview_reader.is_none(),
             "Wait for the current workspace operation"
         );
+        anyhow::ensure!(
+            !self.documents.recovering(),
+            "The recovery snapshot is being written; try again in a moment"
+        );
         anyhow::ensure!(self.documents.document.is_some(), "no document");
         Ok(())
     }
@@ -684,7 +688,11 @@ impl Workspace {
     // Preserve keyboard continuation across the disabled worker frames.
     // Modal owners retain their own safe focus handoff.
     pub(super) fn history_worker_focus(&mut self, ctx: &egui::Context) {
-        if self.documents.persisting() && !self.simulations.worker_focus_captured {
+        // A background recovery snapshot disables nothing.
+        if self.documents.persisting()
+            && !self.documents.recovering()
+            && !self.simulations.worker_focus_captured
+        {
             self.simulations.worker_focus_captured = true;
             if self.simulations.show
                 && !self.simulations.prompt_open
