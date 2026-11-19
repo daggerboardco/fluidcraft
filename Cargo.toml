@@ -55,22 +55,31 @@ optional = true
 
 [dependencies.solidcraft-ui-kit]
 git = "https://github.com/PapaEcho13/solidcraft.git"
-rev = "5678f0507831954833fd6256711e1c9b20218de8"
+rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
 optional = true
 
 [dependencies.solidcraft-look]
 git = "https://github.com/PapaEcho13/solidcraft.git"
-rev = "5678f0507831954833fd6256711e1c9b20218de8"
+rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
 optional = true
 
 [dependencies.solidcraft-theme]
 git = "https://github.com/PapaEcho13/solidcraft.git"
-rev = "5678f0507831954833fd6256711e1c9b20218de8"
+rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
 optional = true
 
 [patch.crates-io]
-egui-wgpu = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "5678f0507831954833fd6256711e1c9b20218de8" }
-winit = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "5678f0507831954833fd6256711e1c9b20218de8" }
+# Mirror SolidCraft's own patch set: its vendored egui 0.37.0 and winit 0.30.
+ecolor = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+eframe = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+egui = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+egui-wgpu = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+egui-winit = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+egui_glow = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+emath = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+epaint = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+epaint_default_fonts = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+winit = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
 
 [profile.dev]
 opt-level = 0

@@ -22,11 +22,24 @@ Before distribution, verify contribution provenance and all required notices.
 ## SolidCraft interface components
 
 The pinned SolidCraft UI kit, look and theme retain their
-[LICENSE-BRAND](https://github.com/PapaEcho13/solidcraft/blob/5678f0507831954833fd6256711e1c9b20218de8/LICENSE-BRAND)
+[LICENSE-BRAND](https://github.com/PapaEcho13/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/LICENSE-BRAND)
 terms; they are not Apache-2.0 components. Section 3 requires the maintainers'
 written permission for use in another application and distribution outside
 SolidCraft. Third-party material keeps its own license, including SIL OFL 1.1
 for IBM Plex fonts. See [component provenance](docs/gui.md#third-party-provenance).
+
+**Permission held.** The project owner confirms that the SolidCraft maintainers
+(tangency-labs) gave Fluidcraft written permission to use their work. That permission
+was first recorded in this repository on 2026-11-06 as permission to use "any and all"
+of solidcore's and SolidCraft's work, and it covers Fluidcraft's use of the UI kit, look
+and theme. The owner holds the written permission; keep a copy with the project's
+records before any public release. In return, Fluidcraft keeps its SolidCraft fork in
+step with upstream tangency-labs/solidcraft.
+
+**Third-party logos are not used.** solidcraft-look compiles Discord and Ko-fi symbols
+into its icon table. Those are other companies' trademarks, outside LICENSE-BRAND, MIT
+and Apache-2.0. Fluidcraft never displays them and must not add them to any screen,
+link or menu (owner decision).
 
 ## Every other dependency must fall into one of these categories
 
@@ -91,10 +104,8 @@ These moving references are discovery sources, not evidence for a historical pin
 Before bundling, linking or adopting assets, record exact revisions, component
 licenses/notices, distribution obligations and any applicable asset exclusions.
 
-Earlier text asserted an unrestricted special grant. No supporting grant text,
-asset scope or terms are retained here; do not rely on that assertion for clearance.
-If separate permission is needed, retain verifiable rights-holder authorization.
-This absence of evidence does not establish infringement or revoke any actual grant.
+The tangency-labs permission is recorded under "SolidCraft interface components"
+above. Keep the written permission itself with the project's records.
 
 Keeping development copies synchronized with upstream remains project policy,
 not a legal duty inferred from Apache-2.0 or MIT. Review upstream changes rather

@@ -36,13 +36,14 @@ flags are build configuration, not a designation of the primary frontend as opti
 
 | Component | Exact pin | Terms / evidence |
 |---|---|---|
-| eframe | 0.37.0 | MIT OR Apache-2.0; exact registry manifest |
-| solidcraft-ui-kit, solidcraft-look, solidcraft-theme | 5678f0507831954833fd6256711e1c9b20218de8 | LICENSE-BRAND; section 3 requires written permission for use in another application and distribution outside SolidCraft |
-| egui-wgpu patch | same SolidCraft revision; 0.37.0 | MIT OR Apache-2.0; exact vendor/egui-wgpu/Cargo.toml and upstream licenses |
+| eframe | 0.37.0, patched to the SolidCraft revision below | MIT OR Apache-2.0; vendor/egui manifest (see the egui patch set row) |
+| solidcraft-ui-kit, solidcraft-look, solidcraft-theme | eb7932b7ff6b622c20181bdb9e089c1daa2e7373 | LICENSE-BRAND; the written permission section 3 requires is held (see licensing.md, SolidCraft interface components) |
+| egui 0.37.0 patch set: ecolor, eframe, egui, egui-wgpu, egui-winit, egui_glow, emath, epaint, epaint_default_fonts | same SolidCraft revision; 0.37.0 | MIT OR Apache-2.0 (vendor/egui workspace manifest, LICENSE-MIT, LICENSE-APACHE); epaint_default_fonts adds OFL-1.1 and Ubuntu-font-1.0 for its font files |
 | winit patch | same SolidCraft revision; 0.30.13 | Apache-2.0; exact vendor/winit/Cargo.toml and upstream license |
-| solidcraft-viewport-gpu, solidcraft-ui-registry | same SolidCraft revision; 0.41.0 | MIT OR Apache-2.0; exact component manifests inherit the pinned root workspace license |
-| solidcore, solidcore-tess, solidcore-record | same SolidCraft revision; 1.0.1, 0.1.0, 0.1.0 respectively | Apache-2.0; exact component manifests inherit solidcore/Cargo.toml workspace license, with solidcore/LICENSE retained upstream |
+| solidcraft-viewport-gpu, solidcraft-ui-registry, solidcraft-color, solidcraft-ui-text, solidcraft-viewport, solidcraft-viewport-egui | same SolidCraft revision; 0.45.0 | MIT OR Apache-2.0; exact component manifests inherit the pinned root workspace license |
+| solidcore, solidcore-tess, solidcore-record, solidcore-convert | same SolidCraft revision; 1.0.1, 0.1.0, 0.1.0, 0.1.0 respectively | Apache-2.0; exact component manifests inherit solidcore/Cargo.toml workspace license, with solidcore/LICENSE retained upstream |
 | IBM Plex Mono and Sans fonts brought by solidcraft-look | same SolidCraft revision | SIL OFL 1.1; upstream crates/look/fonts/*/OFL.txt and ATTRIBUTION.md |
+| Discord and Ko-fi symbols in solidcraft-look's compiled icon table (flat/discord.svg, flat/kofi.svg) | same SolidCraft revision | Third-party trademarks under the Discord and Ko-fi brand terms per upstream ATTRIBUTION.md; not LICENSE-BRAND, MIT or Apache-2.0. Embedded in the GUI binary by solidcraft-look; Fluidcraft never shows them. Owner decision: they are not used anywhere in Fluidcraft (no screen, link or menu). |
 
 The pinned NOTICE, LICENSE-BRAND and ATTRIBUTION.md are linked in
 [component provenance](../docs/gui.md#third-party-provenance). Distribution requires

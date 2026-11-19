@@ -799,7 +799,7 @@ impl Workspace {
         }));
         let action = h::show(ui, h::Page {
             id:"fluidcraft-home", name:"Fluidcraft".into(), interactive:self.navigation_enabled(),
-            back:h::Back { template:"Resume {name}".into(), document:"current setup".into(), shortcut:"".into(), chosen:HomeAction::Resume },
+            back:Some(h::Back { template:"Resume {name}".into(), document:"current setup".into(), shortcut:"".into(), chosen:HomeAction::Resume, escape:false }),
             rail, title:if templates { "Templates" } else if new { "New case" } else { "Welcome to Fluidcraft" }.into(),
             hint:"Start from a template or a new case, then set up, mesh, solve and inspect results. Nothing meshes or solves automatically.".into(),
             error:None, body,
