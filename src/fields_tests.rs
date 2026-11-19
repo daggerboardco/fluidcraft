@@ -1,0 +1,438 @@
+use super::*;
+use crate::foam::{Counting, Lexer};
+use crate::test_mesh::{self, Style};
+use std::io::BufReader;
+
+fn case() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+/// A 3×2×2 grid case with U and p at time 1.
+fn fixture(style: Style, gzip: bool) -> (tempfile::TempDir, Mesh, Vec<[f64; 3]>, Vec<f64>) {
+    let dir = case();
+    let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
+    test_mesh::write_mesh(dir.path(), &mesh, style, gzip);
+    let u: Vec<[f64; 3]> = (0..mesh.cells)
+        .map(|c| [c as f64 * 0.5, 0.0, -1.25])
+        .collect();
+    let p: Vec<f64> = (0..mesh.cells).map(|c| 10.0 - c as f64).collect();
+    test_mesh::write_field(dir.path(), "1", "U", style, gzip, &[], &u);
+    test_mesh::write_field(dir.path(), "1", "p", style, gzip, &p, &[]);
+    (dir, mesh, u, p)
+}
+fn load(dir: &Path) -> Result<Mesh> {
+    load_mesh(dir, &Limits::default(), &Progress::default())
+}
+fn field(mesh: &Mesh, name: &str) -> Result<Field> {
+    load_field(mesh, "1", name, &Limits::default(), &Progress::default())
+}
+fn err(r: Result<impl std::fmt::Debug>) -> String {
+    format!("{:#}", r.unwrap_err())
+}
+
+#[test]
+fn ascii_compact_binary_and_gzip_read_the_same_mesh_and_fields() {
+    let styles = [
+        Style::Ascii,
+        Style::AsciiCompact,
+        Style::Binary { label64: false },
+        Style::Binary { label64: true },
+    ];
+    for style in styles {
+        for gzip in [false, true] {
+            let (dir, expected, u, p) = fixture(style, gzip);
+            let mesh = load(dir.path()).unwrap();
+            assert_eq!(mesh.points, expected.points, "{style:?} {gzip}");
+            assert_eq!(mesh.faces, expected.faces);
+            assert_eq!(mesh.owner, expected.owner);
+            assert_eq!(mesh.neighbour, expected.neighbour);
+            assert_eq!(mesh.cells, 12);
+            assert_eq!(mesh.patches, expected.patches);
+            assert_eq!(mesh.bounds, [[0.0; 3], [3.0, 2.0, 1.0]]);
+            assert_eq!(mesh.binary, matches!(style, Style::Binary { .. }));
+            assert_eq!(mesh.compressed, gzip);
+            let fu = field(&mesh, "U").unwrap();
+            assert!(fu.vector);
+            assert_eq!(fu.units(), "m/s");
+            assert_eq!(fu.label(), "|U|");
+            for (got, want) in fu.values.iter().zip(&u) {
+                assert!((got - want[0].hypot(want[2])).abs() < 1e-12);
+            }
+            let fp = field(&mesh, "p").unwrap();
+            assert!(!fp.vector);
+            assert_eq!(fp.units(), "m²/s²");
+            assert_eq!(fp.values, p);
+            assert_eq!(fp.range, [-1.0, 10.0]);
+            assert_eq!(fp.source, dir.path().canonicalize().unwrap());
+        }
+    }
+}
+
+#[test]
+fn reading_is_read_only() {
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let snapshot = |d: &Path| {
+        let mut v: Vec<_> = walk(d)
+            .into_iter()
+            .map(|p| (p.clone(), fs::read(&p).unwrap()))
+            .collect();
+        v.sort();
+        v
+    };
+    let before = snapshot(dir.path());
+    let mesh = load(dir.path()).unwrap();
+    field(&mesh, "U").unwrap();
+    field_names(dir.path(), "1").unwrap();
+    assert_eq!(snapshot(dir.path()), before);
+}
+fn walk(d: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(d).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn uniform_fields_and_uniform_lists() {
+    let (dir, mesh, ..) = fixture(Style::Ascii, false);
+    let mesh2 = load(dir.path()).unwrap();
+    assert_eq!(mesh2.cells, mesh.cells);
+    let h = test_mesh::header(Style::Ascii, "volVectorField", "U");
+    fs::write(
+        dir.path().join("1/U"),
+        h.clone() + "dimensions [0 1 -1 0 0 0 0]; internalField uniform (3 4 0); boundaryField {}",
+    )
+    .unwrap();
+    let f = field(&mesh2, "U").unwrap();
+    assert_eq!(f.range, [5.0, 5.0]);
+    assert_eq!(f.values.len(), 12);
+    let h = test_mesh::header(Style::Ascii, "volScalarField", "p");
+    fs::write(
+        dir.path().join("1/p"),
+        h + "dimensions [1 -1 -2 0 0 0 0]; internalField nonuniform List<scalar> 12{2.5};",
+    )
+    .unwrap();
+    let f = field(&mesh2, "p").unwrap();
+    assert_eq!(f.values, vec![2.5; 12]);
+    assert_eq!(f.units(), "Pa");
+}
+
+#[test]
+fn field_reading_stops_before_boundary_entries() {
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let mesh = load(dir.path()).unwrap();
+    let path = dir.path().join("1/p");
+    let mut s = fs::read_to_string(&path).unwrap();
+    // Boundary entries may hold directives; they are never read.
+    s = s.replace("type zeroGradient;", "#include \"elsewhere\"");
+    fs::write(&path, s).unwrap();
+    assert!(field(&mesh, "p").is_ok());
+}
+
+#[test]
+fn field_names_lists_volume_fields_only() {
+    let (dir, ..) = fixture(Style::Binary { label64: false }, true);
+    fs::write(
+        dir.path().join("1/phi"),
+        test_mesh::header(Style::Ascii, "surfaceScalarField", "phi")
+            + "dimensions [0 3 -1 0 0 0 0];",
+    )
+    .unwrap();
+    fs::write(dir.path().join("1/notes.txt"), "not a field").unwrap();
+    fs::create_dir(dir.path().join("1/uniform")).unwrap();
+    assert_eq!(
+        field_names(dir.path(), "1").unwrap(),
+        vec![("U".into(), true), ("p".into(), false)]
+    );
+    assert!(field_names(dir.path(), "../1").is_err());
+}
+
+#[test]
+fn units_from_dimensions() {
+    assert_eq!(units(&[0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0]), "m/s");
+    assert_eq!(units(&[0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]), "m²/s²");
+    assert_eq!(units(&[1.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0]), "Pa");
+    assert_eq!(units(&[0.0; 7]), "dimensionless");
+    assert_eq!(units(&[0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]), "1/s");
+}
+
+#[test]
+fn malformed_fields_are_rejected() {
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let mesh = load(dir.path()).unwrap();
+    let path = dir.path().join("1/p");
+    let original = fs::read_to_string(&path).unwrap();
+    for (old, new) in [
+        ("12\n(", "13\n("),
+        ("\n10\n", "\nnan\n"),
+        ("\n10\n", "\n1e400\n"),
+        ("format ascii", "format other"),
+        ("object p", "object q"),
+        ("volScalarField", "surfaceScalarField"),
+        ("dimensions", "#include \"x\"\ndimensions"),
+        (
+            "internalField nonuniform List<scalar> 12",
+            "internalField $value",
+        ),
+        ("List<scalar>", "List<vector>"),
+        ("dimensions [0 2 -2 0 0 0 0];", ""),
+        ("version 2.0;", "version 2.0; note2 #codeStream {};"),
+    ] {
+        assert!(original.contains(old), "{old}");
+        fs::write(&path, original.replace(old, new)).unwrap();
+        let e = err(field(&mesh, "p"));
+        if new.contains('#') || new.contains('$') {
+            assert!(e.contains("directives"), "{old} -> {new}: {e}");
+        }
+    }
+    // Truncated binary data.
+    let (dir, ..) = fixture(Style::Binary { label64: false }, false);
+    let mesh = load(dir.path()).unwrap();
+    let path = dir.path().join("1/U");
+    let bytes = fs::read(&path).unwrap();
+    let cut = bytes.windows(2).position(|w| w == b"\n(").unwrap() + 2 + 50;
+    fs::write(&path, &bytes[..cut]).unwrap();
+    assert!(err(field(&mesh, "U")).contains("truncated"));
+}
+
+#[test]
+fn malformed_meshes_are_rejected() {
+    for (file, old, new) in [
+        ("faces", "4(0 ", "4(999 "),
+        ("faces", "4(0 ", "2(0 "),
+        ("owner", "\n0\n", "\n99\n"),
+        ("neighbour", "\n1\n", "\n0\n"),
+        ("points", "(0 0 0)", "(inf 0 0)"),
+        ("boundary", "nFaces 4;", "nFaces 3;"),
+        ("boundary", "type patch;", "type processor;"),
+        ("boundary", "startFace", "#include x\nstartFace"),
+    ] {
+        let (dir, ..) = fixture(Style::Ascii, false);
+        let p = dir.path().join("constant/polyMesh").join(file);
+        let s = fs::read_to_string(&p).unwrap();
+        assert!(s.contains(old), "{file}: {old}");
+        fs::write(&p, s.replacen(old, new, 1)).unwrap();
+        assert!(load(dir.path()).is_err(), "{file}: {old} -> {new}");
+    }
+    // Hostile faceCompactList offsets: huge, decreasing, repeated, past the
+    // labels. Rejected as errors, never by overflow or a slicing panic.
+    for (old, new) in [
+        ("(\n0\n4\n", "(\n0\n4294967295\n"),
+        ("\n4\n8\n", "\n4\n4294967294\n"),
+        ("\n4\n8\n12\n", "\n4\n12\n8\n"),
+        ("\n4\n8\n", "\n4\n4\n"),
+        ("(\n0\n4\n", "(\n4294967295\n4\n"),
+    ] {
+        let (dir, ..) = fixture(Style::AsciiCompact, false);
+        let p = dir.path().join("constant/polyMesh/faces");
+        let s = fs::read_to_string(&p).unwrap();
+        assert!(s.contains(old), "{old}");
+        fs::write(&p, s.replacen(old, new, 1)).unwrap();
+        let e = err(load(dir.path()));
+        assert!(
+            e.contains("face offsets") || e.contains("face size"),
+            "{old} -> {new}: {e}"
+        );
+    }
+}
+
+#[test]
+fn repeated_face_vertex_is_rejected() {
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let p = dir.path().join("constant/polyMesh/faces");
+    let s = fs::read_to_string(&p).unwrap();
+    let at = s.find("\n4(").unwrap() + 1;
+    let end = at + s[at..].find('\n').unwrap();
+    let mut v: Vec<&str> = s[at + 2..end - 1].split(' ').collect();
+    v[1] = v[0];
+    let line = format!("4({})", v.join(" "));
+    fs::write(&p, format!("{}{line}{}", &s[..at], &s[end..])).unwrap();
+    assert!(err(load(dir.path())).contains("repeated face vertex"));
+}
+
+#[test]
+fn limits_are_enforced_before_allocation() {
+    let (dir, ..) = fixture(Style::Binary { label64: false }, false);
+    let d = Limits::default();
+    for (limits, message) in [
+        (Limits { points: 10, ..d }, "point count"),
+        (Limits { faces: 10, ..d }, "face"),
+        (
+            Limits {
+                face_points: 10,
+                ..d
+            },
+            "face point count",
+        ),
+        (Limits { cells: 5, ..d }, "cell"),
+        (
+            Limits {
+                file_bytes: 200,
+                ..d
+            },
+            "file size limit",
+        ),
+        (Limits { patches: 2, ..d }, "patch count"),
+    ] {
+        let e = err(load_mesh(dir.path(), &limits, &Progress::default()));
+        assert!(e.contains(message), "{limits:?}: {e}");
+    }
+    // A forged huge count fails on the limit, not on allocation.
+    let p = dir.path().join("constant/polyMesh/owner");
+    let mut bytes = fs::read(&p).unwrap();
+    let at = bytes.windows(2).position(|w| w == b"\n(").unwrap();
+    let start = bytes[..at].iter().rposition(|b| *b == b'\n').unwrap() + 1;
+    bytes.splice(start..at, b"999999999999".iter().copied());
+    fs::write(&p, bytes).unwrap();
+    assert!(err(load(dir.path())).contains("exceeds the limit"));
+    // Defaults admit meshes of at least two million cells.
+    assert!(d.cells >= 2_000_000 && d.faces >= 6_100_000 && d.face_points >= 24_400_000);
+    assert!(d.points >= 2_100_000);
+}
+
+#[test]
+fn cancel_stops_loading() {
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let progress = Progress::default();
+    progress.cancel();
+    let e = load_mesh(dir.path(), &Limits::default(), &progress).unwrap_err();
+    assert!(e.is::<Cancelled>(), "{e:#}");
+    // Cancelling part-way through a stream stops at the next read.
+    struct CancelAfterFirstRead<'a>(&'a Progress, &'a [u8], usize);
+    impl std::io::Read for CancelAfterFirstRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(16).min(self.1.len() - self.2);
+            buf[..n].copy_from_slice(&self.1[self.2..self.2 + n]);
+            self.2 += n;
+            self.0.cancel();
+            Ok(n)
+        }
+    }
+    let progress = Progress::default();
+    let data = format!(
+        "{}5\n(1 2 3 4 5)",
+        test_mesh::header(Style::Ascii, "labelList", "owner")
+    );
+    let mut lexer = Lexer::new(
+        BufReader::with_capacity(
+            16,
+            Counting {
+                inner: CancelAfterFirstRead(&progress, data.as_bytes(), 0),
+                progress: &progress,
+            },
+        ),
+        1 << 20,
+    );
+    let e = lexer
+        .header(&["labelList"], None)
+        .and_then(|_| lexer.labels(10, 10, "cell"))
+        .unwrap_err();
+    assert!(e.is::<Cancelled>(), "{e:#}");
+    assert!(progress.fraction() <= 1.0);
+}
+
+#[test]
+fn progress_reaches_completion() {
+    let (dir, ..) = fixture(Style::Ascii, true);
+    let progress = Progress::default();
+    load_mesh(dir.path(), &Limits::default(), &progress).unwrap();
+    assert!(progress.fraction() > 0.99, "{}", progress.fraction());
+}
+
+#[test]
+fn times_are_sorted_numerically() {
+    let dir = case();
+    for t in ["0", "10", "2", "0.5", "constant", "processor0"] {
+        fs::create_dir(dir.path().join(t)).unwrap();
+    }
+    assert_eq!(times(dir.path()).unwrap(), ["0", "0.5", "2", "10"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn reject_fifo_without_writer() {
+    use std::os::unix::ffi::OsStrExt;
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let path = dir.path().join("constant/polyMesh/points");
+    fs::remove_file(&path).unwrap();
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: name is a valid NUL-terminated path; mkfifo retains no pointer.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    assert!(load(dir.path()).is_err());
+}
+
+#[test]
+fn reject_paths_locks_and_moving_mesh() {
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let mesh = load(dir.path()).unwrap();
+    assert!(load_field(&mesh, "../1", "p", &Limits::default(), &Progress::default()).is_err());
+    assert!(field(&mesh, "../p").is_err());
+    fs::write(dir.path().join(".fluidcraft-run.lock"), "").unwrap();
+    assert!(load(dir.path()).is_err());
+    assert!(field(&mesh, "p").is_err());
+    fs::remove_file(dir.path().join(".fluidcraft-run.lock")).unwrap();
+    fs::create_dir(dir.path().join("1/polyMesh")).unwrap();
+    assert!(load(dir.path()).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn reject_symlink_escape() {
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let (other, ..) = fixture(Style::Ascii, false);
+    let mesh = load(dir.path()).unwrap();
+    fs::remove_file(dir.path().join("1/p")).unwrap();
+    std::os::unix::fs::symlink(other.path().join("1/p"), dir.path().join("1/p")).unwrap();
+    assert!(err(field(&mesh, "p")).contains("escapes"));
+}
+
+#[test]
+fn unknown_header_entries_are_skipped() {
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let mesh = load(dir.path()).unwrap();
+    let path = dir.path().join("1/p");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        original.replace(
+            "version 2.0;",
+            "version 2.0; originalName p_0; info { a 1; b (2 3); } note \"x\";",
+        ),
+    )
+    .unwrap();
+    assert_eq!(field(&mesh, "p").unwrap().values.len(), mesh.cells);
+}
+
+#[test]
+fn ascii_file_size_limit_is_enforced() {
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let limits = Limits {
+        file_bytes: 200,
+        ..Limits::default()
+    };
+    let e = err(load_mesh(dir.path(), &limits, &Progress::default()));
+    assert!(e.contains("file size limit"), "{e}");
+}
+
+/// The total is known before reading starts, so the bar never goes back
+/// when the field file is opened after the mesh.
+#[test]
+fn progress_total_covers_mesh_and_field_up_front() {
+    let (dir, ..) = fixture(Style::Ascii, true);
+    let progress = Progress::default();
+    presize(&progress, dir.path(), "1", "U", true).unwrap();
+    let mesh = load_mesh(dir.path(), &Limits::default(), &progress).unwrap();
+    let after_mesh = progress.fraction();
+    assert!(after_mesh > 0.05 && after_mesh < 0.999, "{after_mesh}");
+    load_field(&mesh, "1", "U", &Limits::default(), &progress).unwrap();
+    let after_field = progress.fraction();
+    assert!(
+        after_field >= after_mesh && after_field > 0.99,
+        "{after_field}"
+    );
+}

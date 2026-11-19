@@ -298,7 +298,9 @@ impl Workspace {
     // user has chosen another control in the meantime.
     fn operation_focus(&mut self, ctx: &egui::Context) {
         // A native STEP/folder chooser also disables its activating control.
+        // A saved-field read disables Load saved field until it ends.
         let working = self.job.is_some()
+            || self.fields.reading()
             || self.documents.persisting()
             || self.preview_read.is_some()
             || self.folder_pick.is_some()
@@ -851,7 +853,7 @@ impl Workspace {
         if self.stage == 6 {
             let case = self.result_case().to_owned();
             let discard = self.discard_saved_field(&case);
-            self.fields.synchronize(&case, discard);
+            self.fields.synchronize(ui.ctx(), &case, discard);
             if !self.simulations.source.is_empty() {
                 ui.label(&self.simulations.source);
             }
@@ -1098,6 +1100,9 @@ impl Workspace {
             self.job.as_mut().and_then(Job::poll)
         };
         self.lifecycle(ctx, outcome);
+        // Collect a finished saved-field read on any stage, so it never keeps
+        // recovery (or anything else waiting on it) blocked off Results.
+        self.fields.collect(ctx);
         self.history_worker_focus(ctx);
         self.document_frame(ctx);
         self.history_worker_focus(ctx);

@@ -1,0 +1,1129 @@
+use super::*;
+#[cfg(feature = "gui-tests")]
+use fluidcraft::test_mesh::{self, Style};
+
+/// A loaded 4×1×2 grid with |U| = cell index, for views that skip the files.
+fn loaded(case: &str) -> View {
+    let mut view = View::default();
+    view.synchronize(&egui::Context::default(), case, false);
+    let mesh = Arc::new(grid());
+    let cells = mesh.cells;
+    view.loaded(Ok((
+        mesh,
+        Arc::new(Field {
+            source: case.into(),
+            time: "1".into(),
+            name: "U".into(),
+            vector: true,
+            dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
+            values: (0..cells).map(|c| c as f64).collect(),
+            range: [0.0, cells as f64 - 1.0],
+        }),
+    )));
+    view.time = "1".into();
+    view.times = vec!["0".into(), "1".into()];
+    view.fields = vec!["U".into(), "p".into()];
+    view.synchronize(&egui::Context::default(), case, false);
+    view
+}
+/// Unit cubes along x (4) and z (2); inlet at x = 0, outlet at x = 4, walls.
+fn grid() -> Mesh {
+    let (nx, nz) = (4usize, 2usize);
+    let id = |i: usize, j: usize, k: usize| (i + (nx + 1) * (j + 2 * k)) as u32;
+    let cell = |i: usize, k: usize| (i + nx * k) as u32;
+    let mut points = Vec::new();
+    for k in 0..=nz {
+        for j in 0..2 {
+            for i in 0..=nx {
+                points.push([i as f64, j as f64, k as f64]);
+            }
+        }
+    }
+    let x = |i, k| vec![id(i, 0, k), id(i, 1, k), id(i, 1, k + 1), id(i, 0, k + 1)];
+    let y = |i, j, k| {
+        vec![
+            id(i, j, k),
+            id(i, j, k + 1),
+            id(i + 1, j, k + 1),
+            id(i + 1, j, k),
+        ]
+    };
+    let z = |i, k| vec![id(i, 0, k), id(i + 1, 0, k), id(i + 1, 1, k), id(i, 1, k)];
+    let (mut faces, mut owner, mut neighbour) = (Vec::new(), Vec::new(), Vec::new());
+    for k in 0..nz {
+        for i in 0..nx {
+            if i + 1 < nx {
+                faces.push(x(i + 1, k));
+                owner.push(cell(i, k));
+                neighbour.push(cell(i + 1, k));
+            }
+            if k + 1 < nz {
+                faces.push(z(i, k + 1));
+                owner.push(cell(i, k));
+                neighbour.push(cell(i, k + 1));
+            }
+        }
+    }
+    let mut patches = Vec::new();
+    let mut patch = |name: &str, kind, list: Vec<(Vec<u32>, u32)>| {
+        patches.push(fields::Patch {
+            name: name.into(),
+            kind,
+            start: faces.len(),
+            len: list.len(),
+        });
+        for (f, c) in list {
+            faces.push(f);
+            owner.push(c);
+        }
+    };
+    patch(
+        "inlet",
+        PatchKind::Inlet,
+        (0..nz).map(|k| (x(0, k), cell(0, k))).collect(),
+    );
+    patch(
+        "outlet",
+        PatchKind::Outlet,
+        (0..nz).map(|k| (x(nx, k), cell(nx - 1, k))).collect(),
+    );
+    let mut walls = Vec::new();
+    for i in 0..nx {
+        for k in 0..nz {
+            walls.push((y(i, 0, k), cell(i, k)));
+            walls.push((y(i, 1, k), cell(i, k)));
+        }
+        walls.push((z(i, 0), cell(i, 0)));
+        walls.push((z(i, nz), cell(i, nz - 1)));
+    }
+    patch("walls", PatchKind::Wall, walls);
+    let mut offsets = vec![0];
+    let mut labels = Vec::new();
+    for f in &faces {
+        labels.extend_from_slice(f);
+        offsets.push(labels.len() as u32);
+    }
+    Mesh {
+        source: Default::default(),
+        points,
+        faces: fields::Faces { offsets, labels },
+        owner,
+        neighbour,
+        cells: nx * nz,
+        patches,
+        bounds: [[0.0; 3], [nx as f64, 1.0, nz as f64]],
+        binary: false,
+        compressed: false,
+    }
+}
+#[cfg(feature = "gui-tests")]
+fn wait(view: &mut View, ctx: &egui::Context, case: &str) {
+    for _ in 0..2000 {
+        view.synchronize(ctx, case, false);
+        if view.loading.is_none() && view.cutting.is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("load did not finish");
+}
+
+#[test]
+fn loading_chooses_the_default_plane_and_summarises_it() {
+    let view = loaded("saved-case");
+    // Extents 4 × 1 × 2: the y-normal plane through the middle.
+    assert_eq!(view.plane, Some((Axis::Y, 0.5)));
+    let section = view.section.as_ref().expect("section computed");
+    assert_eq!(section.cell_count(), 8);
+    assert_eq!(
+        view.summary,
+        "Section Y = 0.5000 m, |U| at time 1: min 0 m/s, max 7.000 m/s, area-weighted mean 3.500 m/s, over 8 cells"
+    );
+    assert_eq!(view.status, view.summary, "the summary is announced");
+    assert_eq!((view.yaw, view.pitch), orientation(Axis::Y));
+}
+
+#[test]
+fn moving_the_plane_recuts_and_reports_a_miss() {
+    let mut view = loaded("saved-case");
+    let ctx = egui::Context::default();
+    view.plane = Some((Axis::X, 0.5));
+    view.synchronize(&ctx, "saved-case", false);
+    let s = view.section.clone().unwrap();
+    assert_eq!(s.plane, Some(Plane::axis(Axis::X, 0.5)));
+    assert_eq!(s.cell_count(), 2);
+    assert!(
+        view.summary.contains("min 0 m/s, max 4.000 m/s"),
+        "{}",
+        view.summary
+    );
+    view.plane = Some((Axis::Z, 9.0));
+    view.synchronize(&ctx, "saved-case", false);
+    assert_eq!(
+        view.summary,
+        "Section Z = 9.000 m does not cut the fluid region"
+    );
+}
+
+#[test]
+fn scene_colours_the_section_and_shows_boundary_patches() {
+    let view = loaded("saved-case");
+    let (mesh, section, field) = (
+        view.mesh.clone().unwrap(),
+        view.section.clone().unwrap(),
+        view.data.clone().unwrap(),
+    );
+    let with = build_scene(
+        &mesh,
+        &section,
+        &field,
+        Boundary::Kind,
+        (0, 0, Boundary::Kind),
+    );
+    let without = build_scene(
+        &mesh,
+        &section,
+        &field,
+        Boundary::Off,
+        (0, 0, Boundary::Off),
+    );
+    // Eight square cells, fanned from the centroid: four triangles each.
+    assert_eq!(without.triangles.len(), 32);
+    let boundary_faces: usize = mesh.patches.iter().map(|p| p.len).sum();
+    assert_eq!(with.triangles.len(), 32 + 2 * boundary_faces);
+    assert_eq!(without.range, [0.0, 7.0]);
+    assert_eq!(with.range_label, "section range");
+    assert!(without.colors.contains(&color(0.0)) && without.colors.contains(&color(1.0)));
+    assert!(with.colors.contains(&patch_color(PatchKind::Inlet)));
+    assert!(with.colors.contains(&patch_color(PatchKind::Outlet)));
+    assert!(with.colors.contains(&patch_color(PatchKind::Wall)));
+    assert!(
+        patch_color(PatchKind::Wall).a() < 64,
+        "walls are translucent"
+    );
+    let projected = project(
+        &with,
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0)),
+        0.3,
+        0.2,
+        1.0,
+        egui::Vec2::ZERO,
+    );
+    assert_eq!(projected.indices.len(), with.triangles.len() * 3);
+    assert!(projected.vertices.iter().all(|v| Rect::from_min_size(
+        pos2(0.0, 0.0),
+        vec2(400.0, 300.0)
+    )
+    .contains(v.pos)));
+}
+
+#[test]
+fn numbers_keep_four_significant_figures() {
+    assert_eq!(number(0.0), "0");
+    assert_eq!(number(0.18491), "0.1849");
+    assert_eq!(number(12.5), "12.50");
+    assert_eq!(number(-2.5e-5), "-2.500e-5");
+    assert_eq!(number(1.2e6), "1.200e6");
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn files_load_off_the_ui_thread_with_progress_and_announcement() {
+    let root = tempfile::tempdir().unwrap();
+    let mesh = test_mesh::grid([6, 2, 3], [0.0; 3], [3.0, 0.5, 1.5]);
+    test_mesh::write_mesh(root.path(), &mesh, Style::Binary { label64: false }, true);
+    let u: Vec<[f64; 3]> = (0..mesh.cells).map(|c| [0.0, 0.0, c as f64]).collect();
+    test_mesh::write_field(root.path(), "0", "U", Style::Ascii, false, &[], &u);
+    test_mesh::write_field(root.path(), "2", "U", Style::Ascii, false, &[], &u);
+    test_mesh::write_field(
+        root.path(),
+        "2",
+        "p",
+        Style::Ascii,
+        false,
+        &vec![1.0; mesh.cells],
+        &[],
+    );
+    let case = root.path().to_string_lossy().into_owned();
+    let ctx = egui::Context::default();
+    let mut view = View::default();
+    view.synchronize(&ctx, &case, false);
+    view.discover(&case);
+    assert_eq!(view.status, "Found 2 saved times; selected 2");
+    assert_eq!(view.fields, ["U", "p"]);
+    assert_eq!(view.field, "U");
+    view.load(&ctx, &case);
+    assert!(view.loading.is_some());
+    assert_eq!(view.status, "Loading U at time 2…");
+    wait(&mut view, &ctx, &case);
+    assert!(view.error.is_empty(), "{}", view.error);
+    assert_eq!(view.data.as_ref().unwrap().label(), "|U|");
+    assert_eq!(view.plane, Some((Axis::Y, 0.25)));
+    assert!(view
+        .summary
+        .starts_with("Section Y = 0.2500 m, |U| at time 2: min 0 m/s, max 29.00 m/s"));
+    assert_eq!(view.status, view.summary);
+    // A second field reuses the loaded mesh.
+    let mesh = view.mesh.clone().unwrap();
+    view.field = "p".into();
+    view.load(&ctx, &case);
+    wait(&mut view, &ctx, &case);
+    assert!(Arc::ptr_eq(view.mesh.as_ref().unwrap(), &mesh));
+    assert!(
+        view.summary.contains("p at time 2: min 1.000 m²/s²"),
+        "{}",
+        view.summary
+    );
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn cancel_loading_stops_the_worker_and_is_announced() {
+    let root = tempfile::tempdir().unwrap();
+    let mesh = test_mesh::grid([2, 2, 2], [0.0; 3], [1.0; 3]);
+    test_mesh::write_mesh(root.path(), &mesh, Style::Ascii, false);
+    test_mesh::write_field(root.path(), "1", "p", Style::Ascii, false, &[0.0; 8], &[]);
+    let case = root.path().to_string_lossy().into_owned();
+    let ctx = egui::Context::default();
+    let mut view = View::default();
+    view.synchronize(&ctx, &case, false);
+    view.discover(&case);
+    view.load(&ctx, &case);
+    let progress = view.loading.as_ref().unwrap().progress.clone();
+    view.cancel_loading();
+    assert!(progress.cancelled(), "the worker sees the cancellation");
+    assert!(view.loading.is_none() && view.data.is_none());
+    assert_eq!(view.status, "Loading cancelled");
+    // A busy case also cancels a running load.
+    view.load(&ctx, &case);
+    let progress = view.loading.as_ref().unwrap().progress.clone();
+    view.synchronize(&ctx, &case, true);
+    assert!(progress.cancelled());
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn results_controls_bind_retained_case_not_active_setup() {
+    let ctx = solidcraft_ui_kit::test_support::context();
+    let retained = tempfile::tempdir().unwrap();
+    let mut app = super::super::Workspace {
+        stage: 6,
+        case: "mutable-case".into(),
+        ..Default::default()
+    };
+    app.simulations.results = Some(retained);
+    app.simulations.source = "Simulation 7".into();
+    let expected = app.result_case().to_owned();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.editor(ui));
+    output.textures_delta.clear();
+    assert_eq!(app.fields.case, expected);
+}
+
+#[cfg(feature = "gui-tests")]
+fn named(tree: &egui::accesskit::TreeUpdate, node: &egui::accesskit::Node, name: &str) -> bool {
+    node.label()
+        .is_some_and(|l| l == name || l.starts_with(&format!("{name}: ")))
+        || node.labelled_by().iter().any(|id| {
+            tree.nodes.iter().any(|(other, label)| {
+                other == id
+                    && (label.value() == Some(name)
+                        || label.label() == Some(name)
+                        || label.children().iter().any(|child| {
+                            tree.nodes
+                                .iter()
+                                .any(|(other, text)| other == child && text.value() == Some(name))
+                        }))
+            })
+        })
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn results_controls_expose_accessible_names_and_summary() {
+    use egui::accesskit::{Action, Role};
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let mut view = loaded("saved-case");
+    for _ in 0..2 {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.controls(ui, "saved-case", false, false);
+                view.show(ui, "saved-case");
+            },
+        );
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        for name in [
+            "Discover saved times",
+            "Saved time",
+            "Field",
+            "Load saved field",
+            "Section normal",
+            "Section offset [m]",
+            "Default section",
+            "Show boundary surfaces",
+            "Rotate field left",
+            "Rotate field right",
+            "Rotate field up",
+            "Rotate field down",
+            "Zoom field in",
+            "Zoom field out",
+            "Fit field view",
+        ] {
+            assert!(
+                tree.nodes.iter().any(
+                    |(_, node)| named(&tree, node, name) && node.supports_action(Action::Focus)
+                ),
+                "missing focusable {name}: {:?}",
+                tree.nodes
+            );
+        }
+        assert!(tree.nodes.iter().any(|(_, n)| named(&tree, n, "Field")
+            && n.role() == Role::ComboBox
+            && n.value() == Some("U")));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| named(&tree, n, "Section normal") && n.value() == Some("Y")));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| named(&tree, n, "Section offset [m]")
+                && n.role() == Role::Slider
+                && n.numeric_value() == Some(0.5)));
+        // The text summary is in the tree, and announced politely.
+        let summary = view.summary.clone();
+        assert!(summary.contains("area-weighted mean"));
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Status
+            && n.live() == Some(egui::accesskit::Live::Polite)
+            && n.label() == Some(summary.as_str())));
+    }
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn loading_shows_named_progress_and_cancel() {
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let mut view = View::default();
+    view.synchronize(&ctx, "saved-case", false);
+    let (_sender, receiver) = mpsc::channel();
+    view.loading = Some(Loading {
+        progress: Arc::new(Progress::default()),
+        receiver,
+        what: "Loading U at time 1…".into(),
+    });
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        view.controls(ui, "saved-case", false, false)
+    });
+    output.textures_delta.clear();
+    let tree = output.platform_output.accesskit_update.unwrap();
+    assert!(tree
+        .nodes
+        .iter()
+        .any(|(_, n)| n.label() == Some("Loading progress") && n.numeric_value() == Some(0.0)));
+    assert!(tree.nodes.iter().any(
+        |(_, n)| named(&tree, n, "Cancel loading") && n.role() == egui::accesskit::Role::Button
+    ));
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn full_workspace_results_rotation_and_canvas_remain_visible() {
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        for reverse in [false, true] {
+            let ctx = solidcraft_ui_kit::test_support::context();
+            ctx.enable_accesskit();
+            let mut app = crate::Workspace {
+                stage: 6,
+                home_page: false,
+                case: "saved-case".into(),
+                ..Default::default()
+            };
+            let draw = |app: &mut crate::Workspace, events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.render(ui),
+                );
+                output.textures_delta.clear();
+                output
+            };
+            let key = |key, pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: if reverse {
+                    egui::Modifiers::SHIFT
+                } else {
+                    egui::Modifiers::NONE
+                },
+            };
+            draw(&mut app, vec![]);
+            draw(&mut app, vec![]);
+            app.fields = loaded("saved-case");
+            draw(&mut app, vec![]);
+            assert!(
+                app.fields.data.is_some(),
+                "fixture invalidated: case={} stage={} editable={}",
+                app.result_case(),
+                app.stage,
+                app.case_editable()
+            );
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..140 {
+                draw(&mut app, vec![key(egui::Key::Tab, true)]);
+                let output = draw(&mut app, vec![key(egui::Key::Tab, false)]);
+                let tree = output.platform_output.accesskit_update.unwrap();
+                let name = tree
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == tree.focus)
+                    .and_then(|(_, node)| node.label())
+                    .unwrap_or_default();
+                if !name.starts_with("Rotate field ") {
+                    continue;
+                }
+                for _ in 0..30 {
+                    draw(&mut app, vec![]);
+                }
+                let response = ctx
+                    .read_response(ctx.memory(|m| m.focused()).unwrap())
+                    .unwrap();
+                let (canvas, clip) = app.fields.layout.unwrap();
+                assert!(
+                    clip.contains_rect(response.rect),
+                    "{size:?}, reverse={reverse}: {name} clipped: {:?} vs {clip:?}",
+                    response.rect
+                );
+                assert!(
+                    clip.contains_rect(canvas) && canvas.height() >= 100.0,
+                    "{size:?}: canvas clipped or collapsed: {canvas:?} vs {clip:?}"
+                );
+                let before = (app.fields.yaw, app.fields.pitch);
+                draw(&mut app, vec![key(egui::Key::Enter, true)]);
+                draw(&mut app, vec![key(egui::Key::Enter, false)]);
+                let delta = match name {
+                    "Rotate field left" => (-0.1, 0.0),
+                    "Rotate field right" => (0.1, 0.0),
+                    "Rotate field up" => (0.0, 0.1),
+                    "Rotate field down" => (0.0, -0.1),
+                    _ => unreachable!(),
+                };
+                assert!((app.fields.yaw - before.0 - delta.0).abs() < 1e-10);
+                assert!((app.fields.pitch - before.1 - delta.1).abs() < 1e-10);
+                // Activation keeps keyboard focus on the same rotation button.
+                let tree = draw(&mut app, vec![])
+                    .platform_output
+                    .accesskit_update
+                    .unwrap();
+                let after = tree
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == tree.focus)
+                    .and_then(|(_, node)| node.label());
+                assert_eq!(after, Some(name), "{size:?}, reverse={reverse}");
+                seen.insert(name.to_owned());
+                if seen.len() == 4 {
+                    break;
+                }
+            }
+            assert_eq!(
+                seen.len(),
+                4,
+                "all rotation buttons reachable at {size:?}, reverse={reverse}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<()> {
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let root = tempfile::tempdir()?;
+    let mut app = crate::Workspace {
+        stage: 6,
+        home_page: false,
+        case: "saved-case".into(),
+        ..Default::default()
+    };
+    app.sync_document(false)?;
+    let draw = |app: &mut crate::Workspace, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1280.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    };
+    draw(&mut app, vec![]);
+    app.fields = loaded("saved-case");
+    draw(&mut app, vec![]);
+    let tab = |pressed| egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let focus = |tree: &egui::accesskit::TreeUpdate| {
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .and_then(|(_, n)| n.label().map(str::to_owned))
+    };
+    let mut found = false;
+    for _ in 0..140 {
+        draw(&mut app, vec![tab(true)]);
+        if focus(&draw(&mut app, vec![tab(false)])).as_deref() == Some("Rotate field up") {
+            found = true;
+            break;
+        }
+    }
+    assert!(found);
+    // An automatic recovery-style write reads the document; the field stays.
+    app.save_document(root.path().join("snapshot.flc"))?;
+    assert!(app.documents.persisting());
+    let tree = draw(&mut app, vec![]);
+    assert!(
+        app.fields.data.is_some(),
+        "document write keeps the loaded field"
+    );
+    assert_eq!(focus(&tree).as_deref(), Some("Rotate field up"));
+    while app.documents.persisting() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        draw(&mut app, vec![]);
+    }
+    let tree = draw(&mut app, vec![]);
+    assert!(app.fields.data.is_some());
+    assert_eq!(focus(&tree).as_deref(), Some("Rotate field up"));
+    // Opening a document replaces the case, so the loaded field goes.
+    app.start_open(root.path().join("missing.flc"), false)?;
+    assert!(app.documents.persisting() && !app.documents.writing());
+    assert!(
+        app.discard_saved_field("saved-case"),
+        "opening drops the loaded field"
+    );
+    Ok(())
+}
+
+#[test]
+fn operation_outside_results_discards_cached_field() {
+    let mut app = crate::Workspace {
+        stage: 2,
+        ..Default::default()
+    };
+    app.fields = loaded("");
+    assert!(app.fields.data.is_some());
+    app.start(fluidcraft::cli::Command::Check);
+    assert!(app.fields.data.is_none() && app.fields.mesh.is_none());
+}
+
+#[test]
+fn discover_announces_outcome_in_status() {
+    let root = tempfile::tempdir().unwrap();
+    let case = root.path().to_string_lossy().into_owned();
+    let ctx = egui::Context::default();
+    let mut view = View::default();
+    view.synchronize(&ctx, &case, false);
+    view.discover(&case);
+    assert_eq!(view.status, "No saved times found");
+    std::fs::create_dir(root.path().join("0")).unwrap();
+    std::fs::create_dir(root.path().join("0.5")).unwrap();
+    view.discover(&case);
+    assert_eq!(view.status, "Found 2 saved times; selected 0.5");
+    view.discover(&root.path().join("missing").to_string_lossy());
+    assert_eq!(view.status, "Saved times unavailable — see error");
+    view.status = "Loaded p at time 0.5".into();
+    view.synchronize(&ctx, &case, true);
+    assert!(
+        view.status.is_empty(),
+        "busy clears stale load announcement"
+    );
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn missing_field_load_fails_with_announcement() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("0.5")).unwrap();
+    let case = root.path().to_string_lossy().into_owned();
+    let ctx = egui::Context::default();
+    let mut view = View::default();
+    view.synchronize(&ctx, &case, false);
+    view.discover(&case);
+    view.field = "p".into();
+    view.load(&ctx, &case);
+    wait(&mut view, &ctx, &case);
+    assert!(view.data.is_none());
+    assert_eq!(view.status, "Saved field unavailable — see error");
+    assert!(!view.error.is_empty());
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn field_status_is_a_polite_live_region() {
+    use egui::accesskit::{Live, Role};
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let mut view = View {
+        case: "saved-case".into(),
+        status: "Found 2 saved times; selected 1".into(),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        view.controls(ui, "saved-case", false, false)
+    });
+    output.textures_delta.clear();
+    let tree = output.platform_output.accesskit_update.unwrap();
+    assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Status
+        && n.live() == Some(Live::Polite)
+        && n.label() == Some("Found 2 saved times; selected 1")));
+}
+
+/// Notices and the loading block come and go above the status (a document
+/// write locks the controls; a load shows progress and Cancel). The status
+/// live region must stay the same node: a re-added node is announced again,
+/// and the real update that follows within a frame is then dropped by Orca as
+/// a repeat.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn locking_keeps_the_status_live_region_the_same_node() {
+    use egui::accesskit::Role;
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let mut view = loaded("saved-case");
+    assert_eq!(view.status, view.summary);
+    let status_node = |view: &mut View, locked: bool| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            view.controls(ui, "saved-case", locked, false)
+        });
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let ids: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Status)
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(ids.len(), 1, "one status node (locked: {locked})");
+        ids[0]
+    };
+    let before = status_node(&mut view, false);
+    assert_eq!(before, status_node(&mut view, true), "lock notice");
+    assert_eq!(before, status_node(&mut view, false));
+    let hold = view.start_test_reading();
+    view.status = "Loading U at time 1…".into();
+    assert_eq!(before, status_node(&mut view, false), "loading block");
+    drop(hold);
+    view.cancel_loading();
+    assert_eq!(before, status_node(&mut view, false), "loading block gone");
+}
+
+/// A large mesh is cut on a worker after it loads. The live region must go
+/// straight from "Loading …" to the section summary: screen readers drop an
+/// update that replaces another within a frame, so an intermediate
+/// "Loaded …" would be the only outcome heard.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn a_worker_cut_announces_only_the_summary_after_loading() {
+    let mesh = Arc::new(test_mesh::grid([60, 60, 20], [0.0; 3], [6.0, 6.0, 2.0]));
+    assert!(
+        mesh.faces.len() >= INLINE_CUT_FACES,
+        "cut runs on the worker"
+    );
+    let ctx = egui::Context::default();
+    let mut view = View::default();
+    view.synchronize(&ctx, "big-case", false);
+    view.status = "Loading U at time 1…".into();
+    let cells = mesh.cells;
+    view.loaded(Ok((
+        mesh,
+        Arc::new(Field {
+            source: "big-case".into(),
+            time: "1".into(),
+            name: "U".into(),
+            vector: true,
+            dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
+            values: vec![1.0; cells],
+            range: [1.0, 1.0],
+        }),
+    )));
+    view.synchronize(&ctx, "big-case", false);
+    assert!(view.cutting.is_some(), "the cut is still running");
+    assert_eq!(view.status, "Loading U at time 1…");
+    wait(&mut view, &ctx, "big-case");
+    assert!(
+        view.summary
+            .starts_with("Section Z = 1.000 m, |U| at time 1:"),
+        "{}",
+        view.summary
+    );
+    assert_eq!(view.status, view.summary);
+}
+
+/// Load saved field is disabled while it loads, which drops keyboard focus;
+/// it gets focus back when the load ends.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn keyboard_load_returns_focus_to_load_saved_field() {
+    let root = tempfile::tempdir().unwrap();
+    let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 0.5, 1.0]);
+    test_mesh::write_mesh(root.path(), &mesh, Style::Ascii, false);
+    let u: Vec<[f64; 3]> = (0..mesh.cells).map(|c| [c as f64, 0.0, 0.0]).collect();
+    test_mesh::write_field(root.path(), "1", "U", Style::Ascii, false, &[], &u);
+    let case = root.path().to_string_lossy().into_owned();
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let mut app = crate::Workspace {
+        stage: 6,
+        home_page: false,
+        case: case.clone(),
+        ..Default::default()
+    };
+    let draw = |app: &mut crate::Workspace, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1280.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    };
+    let key = |key, pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let focus = |tree: &egui::accesskit::TreeUpdate| {
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .and_then(|(_, n)| n.label().map(str::to_owned))
+    };
+    draw(&mut app, vec![]);
+    app.fields.discover(&case);
+    draw(&mut app, vec![]);
+    let mut found = false;
+    for _ in 0..140 {
+        draw(&mut app, vec![key(egui::Key::Tab, true)]);
+        if focus(&draw(&mut app, vec![key(egui::Key::Tab, false)])).as_deref()
+            == Some("Load saved field")
+        {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "Load saved field is reachable by Tab");
+    draw(&mut app, vec![key(egui::Key::Enter, true)]);
+    // Hold the read open across frames, as a real mesh load does.
+    let hold = app.fields.start_test_reading();
+    let mut tree = draw(&mut app, vec![key(egui::Key::Enter, false)]);
+    for _ in 0..5 {
+        tree = draw(&mut app, vec![]);
+    }
+    assert!(app.fields.reading());
+    drop(hold);
+    app.fields.cancel_loading();
+    for _ in 0..3 {
+        tree = draw(&mut app, vec![]);
+    }
+    assert_eq!(focus(&tree).as_deref(), Some("Load saved field"));
+}
+
+/// The section canvas has no keyboard behaviour (Rotate, Zoom and Fit are
+/// buttons), so it is not a Tab stop; it is a named image that describes
+/// what it shows, and every Tab stop in the Results view has a name.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn section_canvas_is_a_named_image_and_not_a_silent_tab_stop() {
+    use egui::accesskit::Role;
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let mut view = loaded("saved-case");
+    let summary = view.summary.clone();
+    let frame = |view: &mut View, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1280.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::Panel::right("task")
+                    .show(ui, |ui| view.controls(ui, "saved-case", false, false));
+                egui::CentralPanel::default().show(ui, |ui| view.show(ui, "saved-case"));
+            },
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    };
+    let tree = frame(&mut view, vec![]);
+    let canvas: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::Image && n.label() == Some("Field section view"))
+        .collect();
+    assert_eq!(canvas.len(), 1, "one named section image");
+    assert_eq!(canvas[0].1.description(), Some(summary.as_str()));
+    let tab = |pressed| egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut stops = Vec::new();
+    for _ in 0..40 {
+        frame(&mut view, vec![tab(true)]);
+        let tree = frame(&mut view, vec![tab(false)]);
+        let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+        // A name of its own, or one from the label it is labelled by.
+        let name = focused.and_then(|(_, n)| {
+            n.label().map(str::to_owned).or_else(|| {
+                n.labelled_by().iter().find_map(|by| {
+                    tree.nodes
+                        .iter()
+                        .find(|(id, _)| id == by)
+                        .and_then(|(_, l)| l.label().or(l.value()).map(str::to_owned))
+                })
+            })
+        });
+        assert!(
+            name.as_deref().is_some_and(|n| !n.trim().is_empty()),
+            "silent Tab stop: {:?}",
+            focused.map(|(_, n)| (n.role(), n.bounds()))
+        );
+        stops.push(name.unwrap());
+    }
+    assert!(stops.iter().any(|n| n == "Fit field view"), "{stops:?}");
+    assert!(
+        !stops.iter().any(|n| n == "Field section view"),
+        "the image is never a Tab stop: {stops:?}"
+    );
+    // Boundary colouring by field is offered, off by default.
+    let tree = frame(&mut view, vec![]);
+    let option = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Colour boundary by field"))
+        .map(|(_, n)| (n.role(), n.toggled()));
+    assert_eq!(
+        option,
+        Some((Role::CheckBox, Some(egui::accesskit::Toggled::False)))
+    );
+}
+
+/// Orca drops a second event of a kind from the same app within 0.1 s, so
+/// a fast outcome ("Loading p …" then its summary a frame later) went
+/// unheard. The live region shows a new status only once the previous one
+/// has stood for a moment, and then the latest one.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn status_updates_are_paced_so_the_latest_is_announced() {
+    use egui::accesskit::Role;
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let mut view = loaded("saved-case");
+    let shown = |view: &mut View| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            view.controls(ui, "saved-case", false, false)
+        });
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        tree.nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Status)
+            .and_then(|(_, n)| n.label().map(str::to_owned))
+    };
+    let summary = view.summary.clone();
+    assert_eq!(shown(&mut view).as_deref(), Some(summary.as_str()));
+    view.status = "Loading p at time 1…".into();
+    std::thread::sleep(STATUS_GAP);
+    assert_eq!(shown(&mut view).as_deref(), Some("Loading p at time 1…"));
+    // The outcome arrives at once: it waits, superseding nothing heard.
+    view.status = "Section Y = 0.5000 m, p at time 1: …".into();
+    assert_eq!(shown(&mut view).as_deref(), Some("Loading p at time 1…"));
+    std::thread::sleep(STATUS_GAP);
+    assert_eq!(
+        shown(&mut view).as_deref(),
+        Some("Section Y = 0.5000 m, p at time 1: …")
+    );
+    // A message replaced while waiting is skipped; the latest is shown.
+    view.status = "first".into();
+    view.status = "second".into();
+    std::thread::sleep(STATUS_GAP);
+    assert_eq!(shown(&mut view).as_deref(), Some("second"));
+    assert!(STATUS_GAP >= std::time::Duration::from_millis(200));
+}
+
+/// Colouring the boundary by the field: each boundary face takes its
+/// owner cell's value (cell-centred, as the section), on the colour scale
+/// shared with the section; the kind colouring stays the default.
+#[test]
+fn boundary_can_be_coloured_by_the_field() {
+    let view = loaded("saved-case");
+    let (mesh, section, field) = (
+        view.mesh.clone().unwrap(),
+        view.section.clone().unwrap(),
+        view.data.clone().unwrap(),
+    );
+    assert!(!view.boundary_by_field, "kind colouring is the default");
+    let by = build_scene(
+        &mesh,
+        &section,
+        &field,
+        Boundary::Field,
+        (0, 0, Boundary::Field),
+    );
+    let kind = build_scene(
+        &mesh,
+        &section,
+        &field,
+        Boundary::Kind,
+        (0, 0, Boundary::Kind),
+    );
+    assert_eq!(by.triangles.len(), kind.triangles.len());
+    assert_eq!(by.range, [0.0, 7.0]);
+    assert_eq!(by.range_label, "section and boundary range");
+    for k in [PatchKind::Inlet, PatchKind::Outlet, PatchKind::Wall] {
+        assert!(!by.colors.contains(&patch_color(k)), "{k:?}");
+    }
+    // The outlet faces' owners are cells 3 and 7; inlet 0 and 4.
+    for value in [0.0, 3.0, 4.0, 7.0] {
+        assert!(
+            by.colors.contains(&boundary_tint(color(value / 7.0))),
+            "{value}"
+        );
+    }
+}
+
+/// A cut that finishes after the plane moved on is not shown or announced
+/// as the new plane; the summary names the plane the section was cut at.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn a_stale_cut_is_discarded_and_summaries_name_their_own_plane() {
+    let mesh = Arc::new(test_mesh::grid([60, 60, 20], [0.0; 3], [6.0, 6.0, 2.0]));
+    let ctx = egui::Context::default();
+    let mut view = View::default();
+    view.synchronize(&ctx, "big-case", false);
+    let cells = mesh.cells;
+    view.loaded(Ok((
+        mesh,
+        Arc::new(Field {
+            source: "big-case".into(),
+            time: "1".into(),
+            name: "U".into(),
+            vector: true,
+            dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
+            values: (0..cells).map(|c| c as f64).collect(),
+            range: [0.0, cells as f64 - 1.0],
+        }),
+    )));
+    view.synchronize(&ctx, "big-case", false);
+    assert_eq!(view.plane, Some((Axis::Z, 1.0)));
+    assert!(view.cutting.is_some());
+    // The plane moves before the running cut is collected.
+    view.plane = Some((Axis::Z, 0.55));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    view.poll(&ctx);
+    if let Some(s) = &view.section {
+        assert_eq!(s.plane, view.current_plane(), "stale section shown");
+    }
+    assert!(
+        !view.status.starts_with("Section Z = 0.5500 m") || view.section.is_some(),
+        "{}",
+        view.status
+    );
+    wait(&mut view, &ctx, "big-case");
+    assert!(
+        view.summary.starts_with("Section Z = 0.5500 m"),
+        "{}",
+        view.summary
+    );
+    // A summary is built from the section's own plane.
+    let old = section::cut(
+        view.mesh.as_ref().unwrap(),
+        Plane::axis(Axis::Z, 1.0),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(
+        view.summary_for(&old).starts_with("Section Z = 1.000 m"),
+        "{}",
+        view.summary_for(&old)
+    );
+}
+
+/// The same outcome again (Default section pressed twice) is announced
+/// again: the live region empties for a moment and refills. The node stays.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn a_repeated_outcome_is_announced_again() {
+    use egui::accesskit::Role;
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let mut view = loaded("saved-case");
+    let summary = view.summary.clone();
+    let shown = |view: &mut View| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            view.controls(ui, "saved-case", false, false)
+        });
+        output.textures_delta.clear();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let status: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Status)
+            .map(|(_, n)| n.label().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(status.len(), 1, "the live region stays one node");
+        status[0].clone()
+    };
+    assert_eq!(shown(&mut view), summary);
+    std::thread::sleep(STATUS_GAP);
+    // What Default section does when the plane is already the default.
+    view.announce_section = true;
+    let mut seen = vec![shown(&mut view)];
+    for _ in 0..3 {
+        std::thread::sleep(STATUS_GAP);
+        seen.push(shown(&mut view));
+    }
+    let blank = seen.iter().position(String::is_empty);
+    assert!(blank.is_some(), "{seen:?}");
+    assert_eq!(seen.last(), Some(&summary), "{seen:?}");
+    // Nothing more to say: no further blanking.
+    std::thread::sleep(STATUS_GAP);
+    assert_eq!(shown(&mut view), summary);
+}

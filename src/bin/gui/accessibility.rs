@@ -1161,9 +1161,10 @@ mod tests {
     fn edit_menu_copy_refocuses_the_last_text_field() {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        // The Results stage's Field name is a setup text field once a case is set.
+        // The New case dialog's Case directory is a text field.
         let mut app = Workspace {
             case: "case-fixture".into(),
+            pending_blank: true,
             ..Default::default()
         };
         app.navigate(Route::Setup(6));

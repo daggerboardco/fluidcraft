@@ -6,6 +6,7 @@ pub mod document_case;
 pub mod domain;
 pub mod error;
 pub mod fields;
+mod foam;
 pub mod geometry;
 pub mod history;
 pub mod internal_flow;
@@ -15,4 +16,8 @@ pub mod meshing;
 pub mod of;
 pub mod progress;
 pub mod reports;
+pub mod section;
+#[cfg(any(test, feature = "gui-tests"))]
+#[doc(hidden)]
+pub mod test_mesh;
 pub mod workspace;

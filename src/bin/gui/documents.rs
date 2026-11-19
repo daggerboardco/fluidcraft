@@ -1000,6 +1000,7 @@ impl Workspace {
             && !keyboard_grace
             && !self.documents.allow_close
             && !self.simulations.interacting()
+            && !self.fields.reading()
             && !ctx.text_edit_focused()
             && !ctx.input(|i| {
                 i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released()
@@ -1375,6 +1376,62 @@ mod tests {
         assert_eq!(ctx.memory(|m| m.focused()), Some(new_focus));
         assert!(app.documents.recovery_focus.is_none());
         assert!(root.path().join("bounded.flc").exists());
+        Ok(())
+    }
+    /// A recovery write captures the case under its run lock; started during
+    /// a saved-field read it would make that read fail ("case changed during
+    /// inspection"), so it waits for the read to finish.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn recovery_waits_for_a_saved_field_read() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        let root = tempfile::tempdir()?;
+        app.documents.recovery_path = Some(root.path().join("reading.flc"));
+        app.documents.last_recovery = Some(Instant::now() - Duration::from_secs(31));
+        let reading = app.fields.start_test_reading();
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(app.fields.reading());
+        assert!(
+            !app.documents.persisting(),
+            "no case capture during a saved-field read"
+        );
+        drop(reading);
+        app.fields.cancel_loading();
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(
+            app.documents.persisting(),
+            "recovery runs once the read ends"
+        );
+        finish(&mut app);
+        Ok(())
+    }
+    /// A read that finishes while the user is on another stage is collected
+    /// there: it must not keep recovery waiting until Results is shown.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn a_read_finished_off_results_does_not_block_recovery() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(0));
+        app.sync_document(false)?;
+        let root = tempfile::tempdir()?;
+        app.documents.recovery_path = Some(root.path().join("off-results.flc"));
+        app.documents.last_recovery = Some(Instant::now() - Duration::from_secs(31));
+        let reading = app.fields.start_test_reading();
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(!app.documents.persisting(), "waits while reading");
+        reading.send(Err(anyhow::anyhow!("saved field unavailable")))?;
+        for _ in 0..3 {
+            gui_frame(&mut app, &ctx, vec![]);
+        }
+        assert_eq!(app.route(), Route::Setup(0));
+        assert!(!app.fields.reading(), "the finished read was collected");
+        assert!(app.documents.persisting(), "recovery is no longer blocked");
+        finish(&mut app);
         Ok(())
     }
     #[cfg(feature = "gui-tests")]

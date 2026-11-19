@@ -31,7 +31,8 @@ claiming recovery succeeded.
 Creation refuses existing nonempty cases. Material changes apply to new cases only.
 Tool output currently remains in the launching terminal; the GUI shows operation outcomes.
 
-The viewport is a bounded surface wireframe preview, not a volume-mesh or field viewer.
+On setup stages the viewport is a bounded surface wireframe preview. On the Results
+stage it is the section-plane field view ([saved results](saved-fields.md)).
 General domain extraction and boundary assignment are explicitly unsupported in this
 initial workspace. Native document save/restore is available; an immutable
 simulation-history workflow remains separate.

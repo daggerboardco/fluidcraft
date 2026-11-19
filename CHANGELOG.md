@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Results: section-plane view for internal flow at real mesh sizes (#89). A native,
+  streaming, read-only reader for reconstructed `constant/polyMesh` and volume
+  fields in ASCII or binary, optionally gzip-compressed, bounded by documented
+  limits (about five million cells), run off the UI thread with progress and
+  cancel. A section plane (default: through the centre, normal to the smallest
+  extent; X/Y/Z normal and offset controls) is cut exactly through the cells and
+  coloured by |U| or p with a colour bar, units and range; boundary patches are
+  drawn for context by kind, or optionally coloured by the field; orbit, zoom, pan and fit; a spoken text summary of min, max
+  and area-weighted mean on the plane. Replaces the 100,000-item / 16 MiB exterior
+  wireframe viewer.
+
 ### Changed
 
 - Adopt Apache-2.0 only for current Fluidcraft code and documentation, replacing
