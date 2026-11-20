@@ -575,7 +575,7 @@ pub(super) fn update_text(update: &CaseUpdate) -> Option<String> {
 }
 
 #[cfg(all(test, feature = "gui-tests"))]
-mod tests {
+pub(super) mod tests {
     use super::super::stage_layout_tests::{context, frame, tab_to};
     use super::super::{Operation, Route};
     use super::*;
@@ -590,7 +590,7 @@ mod tests {
     }
 
     /// A created, meshed and solved internal-flow case, open in the app.
-    fn open_case(dir: &std::path::Path) -> (Workspace, std::path::PathBuf) {
+    pub(in super::super) fn open_case(dir: &std::path::Path) -> (Workspace, std::path::PathBuf) {
         let stl = dir.join("fluid.stl");
         let surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32);
         std::fs::write(&stl, surface.to_ascii()).unwrap();

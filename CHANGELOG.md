@@ -30,6 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Top toolbar over the viewport, the same on every setup stage (#105): **Solve** (F5)
+  checks each stage's readiness first, including a mesh to generate again; Solve → Start simulation uses the same checks. When something is missing it starts nothing and
+  lists what is needed, per stage, as a tooltip and as a keyboard list whose items go to
+  their stage; when ready it runs the Solve stage's solve, writing the case files first,
+  and shows progress with a Cancel while it runs. The view's orbit, zoom and fit tools
+  are kit icon buttons on Geometry and Results (Results' text-button row is gone), and
+  **Slice** on Results creates or focuses the section plane (several slices are #106).
+
 - STEP faces as boundary regions for internal flow: the STEP converter's face-tagged
   export keeps each B-rep face; the Geometry stage lists the faces (area, centre,
   planar normal) and names each one (inlet, outlet, wall or a custom name), guessing

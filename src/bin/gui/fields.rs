@@ -92,9 +92,11 @@ pub struct View {
     shown_said: u64,
     shown_at: Option<std::time::Instant>,
     error: String,
+    // The Slice tool asked for the section's controls to take focus.
+    focus_section: bool,
     pub(super) yaw: f64,
     pub(super) pitch: f64,
-    zoom: f32,
+    pub(super) zoom: f32,
     pan: egui::Vec2,
     scene: Option<Scene>,
     projected: Option<([u32; 8], Arc<egui::Mesh>)>,
@@ -464,7 +466,12 @@ impl View {
             ui.add_enabled_ui(!locked, |ui| {
                 let mut name = axis.name().to_owned();
                 let axes = Axis::ALL.map(|a| a.name().to_owned());
-                if super::accessibility::combo(ui, "Section normal", &mut name, &axes) {
+                let (changed, normal) =
+                    super::accessibility::combo_with_id(ui, "Section normal", &mut name, &axes);
+                if std::mem::take(&mut self.focus_section) {
+                    ui.memory_mut(|m| m.request_focus(normal));
+                }
+                if changed {
                     axis = Axis::ALL[axes.iter().position(|a| *a == name).unwrap_or(1)];
                     offset = section::centre(&mesh.bounds, axis);
                     (self.yaw, self.pitch) = orientation(axis);
@@ -559,6 +566,46 @@ impl View {
         ui.colored_label(Color32::LIGHT_RED, &self.error);
     }
 
+    /// The toolbar's view tools, on the field view's camera.
+    pub(super) fn view_tool(&mut self, tool: super::toolbar::ViewTool) {
+        use super::toolbar::ViewTool;
+        match tool {
+            ViewTool::OrbitLeft => self.yaw -= 0.1,
+            ViewTool::OrbitRight => self.yaw += 0.1,
+            ViewTool::OrbitUp => self.pitch = (self.pitch + 0.1).clamp(-1.55, 1.55),
+            ViewTool::OrbitDown => self.pitch = (self.pitch - 0.1).clamp(-1.55, 1.55),
+            ViewTool::ZoomIn => self.zoom = (self.zoom * 1.25).min(50.0),
+            ViewTool::ZoomOut => self.zoom = (self.zoom / 1.25).max(0.1),
+            // As Fit view on Geometry: orientation, zoom and pan, here
+            // facing the section plane.
+            ViewTool::Fit => {
+                let axis = self.plane.map_or(Axis::Y, |(axis, _)| axis);
+                (self.yaw, self.pitch) = orientation(axis);
+                self.zoom = 1.0;
+                self.pan = egui::Vec2::ZERO;
+            }
+        }
+    }
+
+    /// The Slice tool: the one section plane, created at its default if
+    /// there is none, and its controls focused. The hook for #106, which
+    /// adds a slice to a list here instead.
+    pub(super) fn slice(&mut self) -> super::toolbar::Slice {
+        use super::toolbar::Slice;
+        let Some(mesh) = self.mesh.clone() else {
+            return Slice::NothingLoaded;
+        };
+        self.focus_section = true;
+        self.announce_section = true;
+        if self.plane.is_some() {
+            return Slice::Focused;
+        }
+        let (axis, offset) = section::default_plane(&mesh.bounds);
+        self.plane = Some((axis, offset));
+        (self.yaw, self.pitch) = orientation(axis);
+        Slice::Created
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, case: &str) {
         if self.case != case {
             self.data = None;
@@ -572,7 +619,6 @@ impl View {
             return;
         };
         // Metadata must not consume the canvas at narrow sizes or with long paths.
-        // Keep the view buttons outside the scroll area so keyboard focus stays visible.
         let metadata_height = (ui.available_height() - 200.0).clamp(0.0, 90.0);
         egui::ScrollArea::vertical()
             .id_salt("saved-field-metadata")
@@ -594,32 +640,9 @@ impl View {
                     "Cell values, flat per cell (not interpolated). Boundary: inlet blue, outlet orange, walls translucent grey."
                 });
             });
-        ui.horizontal_wrapped(|ui| {
-            for (name, dy, dp) in [
-                ("Rotate field left", -0.1, 0.0),
-                ("Rotate field right", 0.1, 0.0),
-                ("Rotate field up", 0.0, 0.1),
-                ("Rotate field down", 0.0, -0.1),
-            ] {
-                if ui.button(name).clicked() {
-                    self.yaw += dy;
-                    self.pitch = (self.pitch + dp).clamp(-1.55, 1.55);
-                }
-            }
-            if ui.button("Zoom field in").clicked() {
-                self.zoom = (self.zoom * 1.25).min(50.0);
-            }
-            if ui.button("Zoom field out").clicked() {
-                self.zoom = (self.zoom / 1.25).max(0.1);
-            }
-            if ui.button("Fit field view").clicked() {
-                self.zoom = 1.0;
-                self.pan = egui::Vec2::ZERO;
-            }
-        });
         ui.label("Drag to orbit · scroll to zoom · middle-drag to pan.");
-        // Pointer only: the buttons above orbit, zoom and fit by keyboard, so
-        // the canvas is not a Tab stop. It is a named image described by the
+        // Pointer only: the toolbar's view tools orbit, zoom and fit by
+        // keyboard, so the canvas is not a Tab stop. It is a named image described by the
         // section summary.
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size().max(vec2(0.0, 0.0)), Sense::DRAG);

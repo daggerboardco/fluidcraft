@@ -369,13 +369,6 @@ fn results_controls_expose_accessible_names_and_summary() {
             "Section offset [m]",
             "Default section",
             "Show boundary surfaces",
-            "Rotate field left",
-            "Rotate field right",
-            "Rotate field up",
-            "Rotate field down",
-            "Zoom field in",
-            "Zoom field out",
-            "Fit field view",
         ] {
             assert!(
                 tree.nodes.iter().any(
@@ -492,7 +485,7 @@ fn full_workspace_results_rotation_and_canvas_remain_visible() {
                     .find(|(id, _)| *id == tree.focus)
                     .and_then(|(_, node)| node.label())
                     .unwrap_or_default();
-                if !name.starts_with("Rotate field ") {
+                if !name.starts_with("Orbit view ") {
                     continue;
                 }
                 for _ in 0..30 {
@@ -515,10 +508,10 @@ fn full_workspace_results_rotation_and_canvas_remain_visible() {
                 draw(&mut app, vec![key(egui::Key::Enter, true)]);
                 draw(&mut app, vec![key(egui::Key::Enter, false)]);
                 let delta = match name {
-                    "Rotate field left" => (-0.1, 0.0),
-                    "Rotate field right" => (0.1, 0.0),
-                    "Rotate field up" => (0.0, 0.1),
-                    "Rotate field down" => (0.0, -0.1),
+                    "Orbit view left" => (-0.1, 0.0),
+                    "Orbit view right" => (0.1, 0.0),
+                    "Orbit view up" => (0.0, 0.1),
+                    "Orbit view down" => (0.0, -0.1),
                     _ => unreachable!(),
                 };
                 assert!((app.fields.yaw - before.0 - delta.0).abs() < 1e-10);
@@ -595,7 +588,7 @@ fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<
     let mut found = false;
     for _ in 0..140 {
         draw(&mut app, vec![tab(true)]);
-        if focus(&draw(&mut app, vec![tab(false)])).as_deref() == Some("Rotate field up") {
+        if focus(&draw(&mut app, vec![tab(false)])).as_deref() == Some("Orbit view up") {
             found = true;
             break;
         }
@@ -609,14 +602,14 @@ fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<
         app.fields.data.is_some(),
         "document write keeps the loaded field"
     );
-    assert_eq!(focus(&tree).as_deref(), Some("Rotate field up"));
+    assert_eq!(focus(&tree).as_deref(), Some("Orbit view up"));
     while app.documents.persisting() {
         std::thread::sleep(std::time::Duration::from_millis(1));
         draw(&mut app, vec![]);
     }
     let tree = draw(&mut app, vec![]);
     assert!(app.fields.data.is_some());
-    assert_eq!(focus(&tree).as_deref(), Some("Rotate field up"));
+    assert_eq!(focus(&tree).as_deref(), Some("Orbit view up"));
     // Opening a document replaces the case, so the loaded field goes.
     app.start_open(root.path().join("missing.flc"), false)?;
     assert!(app.documents.persisting() && !app.documents.writing());
@@ -927,7 +920,7 @@ fn section_canvas_is_a_named_image_and_not_a_silent_tab_stop() {
         );
         stops.push(name.unwrap());
     }
-    assert!(stops.iter().any(|n| n == "Fit field view"), "{stops:?}");
+    assert!(stops.iter().any(|n| n == "Default section"), "{stops:?}");
     assert!(
         !stops.iter().any(|n| n == "Field section view"),
         "the image is never a Tab stop: {stops:?}"
@@ -1126,4 +1119,129 @@ fn a_repeated_outcome_is_announced_again() {
     // Nothing more to say: no further blanking.
     std::thread::sleep(STATUS_GAP);
     assert_eq!(shown(&mut view), summary);
+}
+
+/// Results in the full workspace with a loaded field, at `size`.
+#[cfg(feature = "gui-tests")]
+fn results_app(
+    ctx: &egui::Context,
+    size: egui::Vec2,
+) -> (
+    crate::Workspace,
+    impl Fn(&mut crate::Workspace, Vec<egui::Event>) -> egui::accesskit::TreeUpdate + '_,
+) {
+    let mut app = crate::Workspace {
+        stage: 5,
+        home_page: false,
+        case: "saved-case".into(),
+        ..Default::default()
+    };
+    let draw = move |app: &mut crate::Workspace, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    };
+    draw(&mut app, vec![]);
+    app.fields = loaded("saved-case");
+    draw(&mut app, vec![]);
+    (app, draw)
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn results_view_tools_are_toolbar_icons_and_the_text_row_is_gone() {
+    use super::super::toolbar::ViewTool;
+    for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
+        let ctx = solidcraft_ui_kit::test_support::context();
+        ctx.enable_accesskit();
+        let (mut app, draw) = results_app(&ctx, size);
+        let tree = draw(&mut app, vec![]);
+        for old in [
+            "Rotate field left",
+            "Rotate field right",
+            "Rotate field up",
+            "Rotate field down",
+            "Zoom field in",
+            "Zoom field out",
+            "Fit field view",
+        ] {
+            assert!(
+                !tree.nodes.iter().any(|(_, n)| named(&tree, n, old)),
+                "{size:?}: the text button {old} is still there"
+            );
+        }
+        for tool in ViewTool::ALL {
+            let button = tree.nodes.iter().find(|(_, n)| {
+                n.role() == egui::accesskit::Role::Button && n.label() == Some(tool.name())
+            });
+            let (_, node) = button.unwrap_or_else(|| panic!("{size:?}: no {tool:?}"));
+            assert!(node.supports_action(egui::accesskit::Action::Focus));
+            // An icon only: the name is not drawn as text.
+            assert!(
+                !tree
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == egui::accesskit::Role::Label
+                        && n.value() == Some(tool.name())),
+                "{tool:?}"
+            );
+        }
+        // Each acts on the field view's camera.
+        let (yaw, pitch, zoom) = (app.fields.yaw, app.fields.pitch, app.fields.zoom);
+        app.apply_view_tool(ViewTool::OrbitRight);
+        app.apply_view_tool(ViewTool::OrbitDown);
+        app.apply_view_tool(ViewTool::ZoomIn);
+        assert!((app.fields.yaw - yaw - 0.1).abs() < 1e-10);
+        assert!((app.fields.pitch - (pitch - 0.1).clamp(-1.55, 1.55)).abs() < 1e-10);
+        assert!((app.fields.zoom - zoom * 1.25).abs() < 1e-5);
+        app.fields.pan = vec2(5.0, 5.0);
+        app.apply_view_tool(ViewTool::Fit);
+        // As on Geometry: orientation, zoom and pan all reset (facing the section).
+        assert_eq!(app.fields.zoom, 1.0);
+        assert_eq!(app.fields.pan, egui::Vec2::ZERO);
+        let facing = orientation(app.fields.plane.unwrap().0);
+        assert_eq!((app.fields.yaw, app.fields.pitch), facing);
+    }
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn slice_focuses_the_section_and_says_so_when_nothing_is_loaded() {
+    use super::super::toolbar::Slice;
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let (mut app, draw) = results_app(&ctx, vec2(900.0, 600.0));
+    app.menu_bar.task_pane = false;
+    assert_eq!(app.toolbar_slice(), Slice::Focused);
+    assert!(app.menu_bar.task_pane, "the section's controls are shown");
+    let mut focus = None;
+    for _ in 0..4 {
+        let tree = draw(&mut app, vec![]);
+        focus = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .and_then(|(_, n)| n.label().map(str::to_owned));
+    }
+    assert!(
+        focus
+            .as_deref()
+            .is_some_and(|f| f.starts_with("Section normal")),
+        "{focus:?}"
+    );
+    // A new section where there is none.
+    app.fields.plane = None;
+    assert_eq!(app.toolbar_slice(), Slice::Created);
+    assert!(app.fields.plane.is_some());
+    // Nothing to slice before a field is loaded: said, nothing else.
+    app.fields = View::default();
+    assert_eq!(app.toolbar_slice(), Slice::NothingLoaded);
+    assert_eq!(app.status, "Load a saved field first, then slice it.");
 }

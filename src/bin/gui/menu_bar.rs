@@ -36,6 +36,8 @@ pub(super) enum MenuCommand {
     CheckTools,
     LoadSurface,
     CancelOperation,
+    // The toolbar's Solve (F5); not a menu item.
+    Solve,
     SimulationHistory,
     CurrentResults,
     Shortcuts,
@@ -97,7 +99,7 @@ impl Default for State {
 }
 
 /// Shortcut text shown in the menus and in Help → Keyboard shortcuts.
-pub(super) const SHORTCUTS: [(&str, &str); 16] = [
+pub(super) const SHORTCUTS: [(&str, &str); 17] = [
     ("New", "Ctrl+N"),
     ("Open document", "Ctrl+O"),
     ("Save", "Ctrl+S"),
@@ -109,6 +111,10 @@ pub(super) const SHORTCUTS: [(&str, &str); 16] = [
     ("Full screen", "F11"),
     ("Keyboard shortcuts", "F1"),
     ("Home", "Alt+Home"),
+    (
+        "Solve, or list what it needs",
+        super::toolbar::SOLVE_SHORTCUT,
+    ),
     (
         "Open the menu bar's menus",
         "Tab to File, Edit, View, Case or Help, then Enter",
@@ -215,8 +221,10 @@ impl Workspace {
             || self.prefs_dialog.is_open()
     }
 
-    /// Standard shortcuts. Modified keys only, so text editing keeps its keys;
-    /// zoom (Ctrl+Plus/Minus/0) and clipboard keys stay with egui.
+    /// Standard shortcuts: modified keys, plus F1, F5 and F11, which text
+    /// editing does not use. F5 (Solve) is ignored while a text field or a
+    /// value is being edited, so an unfinished entry never starts a solve.
+    /// Zoom (Ctrl+Plus/Minus/0) and clipboard keys stay with egui.
     pub(super) fn accessibility_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut as S, Modifiers as M};
         if self.modal_open() {
@@ -234,8 +242,13 @@ impl Workspace {
             (S::new(M::NONE, Key::F11), MenuCommand::FullScreen),
             (S::new(M::NONE, Key::F1), MenuCommand::Shortcuts),
             (S::new(M::ALT, Key::Home), MenuCommand::Home),
+            (S::new(M::NONE, Key::F5), MenuCommand::Solve),
         ];
+        let editing = ctx.text_edit_focused();
         for (keys, command) in table {
+            if command == MenuCommand::Solve && editing {
+                continue;
+            }
             if ctx.input_mut(|i| i.consume_shortcut(&keys)) {
                 self.run_menu_command(command, ctx);
                 // The focused control usually vanishes with its page; land on
@@ -302,6 +315,9 @@ impl Workspace {
                     self.status = "Cancellation requested; waiting for cleanup".into();
                 }
             }
+            // Setup pages only: the toolbar with Solve is there.
+            MenuCommand::Solve if !self.home_page => self.toolbar_solve(),
+            MenuCommand::Solve => {}
             MenuCommand::Shortcuts => self.open_dialog(Dialog::Shortcuts),
             MenuCommand::WorkflowHelp => self.open_dialog(Dialog::WorkflowHelp),
             MenuCommand::About => {

@@ -72,6 +72,12 @@ fn read_source(path: &Path) -> Result<String, String> {
     }
     Ok(source)
 }
+/// Every dictionary the Solve stage's summary shows is readable: the summary
+/// gate on Start simulation, also used by the toolbar's Solve.
+pub(super) fn available(case: &Path) -> bool {
+    inspect(case).iter().all(|entry| entry.source.is_ok())
+}
+
 impl super::Workspace {
     pub(super) fn start_summary_ui(&self, ui: &mut super::egui::Ui) -> bool {
         let entries = inspect(Path::new(&self.case));

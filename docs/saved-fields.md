@@ -38,9 +38,10 @@ field and cancel a running load; a document write alone keeps them.
    translucent, by its owner cell's value instead: cell-centred like the section, not
    the patch value, on one scale shared with the section ("section and boundary
    range" under the colour bar). The patch-kind colours remain the default context.
-6. The view orbits (drag, or Rotate field left/right/up/down), zooms (wheel, or Zoom
-   field in/out), pans (middle drag) and fits (Fit field view). Changing the section
-   normal turns the view to face the new plane.
+6. The view orbits (drag, or the toolbar's Orbit view left/right/up/down icons), zooms
+   (wheel, or Zoom view in/out), pans (middle drag) and fits (Fit view). The toolbar's
+   Slice focuses the section's controls. Changing the section normal turns the view to
+   face the new plane.
 
 The text summary, also announced politely once when a section settles (not on every
 slider step, and not again when a document write briefly locks the controls), names

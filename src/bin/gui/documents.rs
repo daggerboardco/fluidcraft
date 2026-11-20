@@ -441,6 +441,14 @@ impl Workspace {
         self.status = "Capturing document…".into();
         Ok(())
     }
+    /// The operation a document capture will dispatch, if one is pending.
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn capture_dispatch(&self) -> Option<&Command> {
+        match &self.documents.capture_next {
+            Some(CaptureNext::Dispatch(command)) => Some(command),
+            _ => None,
+        }
+    }
     pub(super) fn start_history_work(
         &mut self,
         work: impl FnOnce(&mut Document) -> anyhow::Result<simulations::HistoryCompletion>

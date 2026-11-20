@@ -27,6 +27,8 @@ mod stage_layout_tests;
 mod stages;
 #[path = "gui/start_summary.rs"]
 mod start_summary;
+#[path = "gui/toolbar.rs"]
+mod toolbar;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
 use fluidcraft::{
     cli::Command,
@@ -256,6 +258,8 @@ struct Workspace {
     commands_open: bool,
     menu_trigger: Option<egui::Id>,
     menu_bar: menu_bar::State,
+    // The toolbar over the viewport: Solve's readiness list.
+    toolbar: toolbar::State,
     // Last focused task-pane control, so only newly focused ones scroll into view.
     task_focus: Option<egui::Id>,
     // Frames left, the control focused when it was scheduled, and the target.
@@ -377,6 +381,7 @@ impl Default for Workspace {
             commands_open: false,
             menu_trigger: None,
             menu_bar: Default::default(),
+            toolbar: Default::default(),
             task_focus: None,
             commands_return: None,
             operation_focus: None,
@@ -725,6 +730,14 @@ impl Workspace {
                 return;
             }
         }
+        // Solve starts only when every stage is ready, from any entry point.
+        if matches!(command, Command::Solve { .. } | Command::Parallel { .. }) {
+            let needs = self.all_solve_needs();
+            if !needs.is_empty() {
+                self.status = toolbar::readiness_announcement(&needs);
+                return;
+            }
+        }
         if let Command::New {
             geometry: Some(input),
             scale,
@@ -1044,6 +1057,11 @@ impl Workspace {
                 ));
                 ui.label(format!("OpenFOAM: {}", self.openfoam_install().describe()));
                 let summary_available = self.start_summary_ui(ui);
+                // The toolbar's needs: both ways to start agree.
+                let needs = self.solve_needs();
+                for need in &needs {
+                    ui.label(&need.text);
+                }
                 ui.label(if ready {
                     "A completed run is not verified or validated; mesh quality is not certified."
                 } else {
@@ -1051,7 +1069,7 @@ impl Workspace {
                 });
                 if ui
                     .add_enabled(
-                        ready && summary_available,
+                        ready && summary_available && needs.is_empty(),
                         egui::Button::new("Start simulation"),
                     )
                     .clicked()
@@ -1102,38 +1120,9 @@ impl Workspace {
             format!("Case directory: {}", self.case)
         }
     }
-    // Viewport-only actions as kit icon buttons: Fit view ("fit") and the
-    // Show surface toggle ("eye" when shown, "suppress" when hidden).
-    fn viewport_toolbar(&mut self, ui: &mut egui::Ui) {
-        const SIZE: f32 = 28.0;
-        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIZE), Sense::hover());
-        let fit = Rect::from_min_size(bar.min, vec2(SIZE, SIZE));
-        if kit::icon_button_at(ui, fit, "fit", "Fit view").clicked() {
-            self.fit();
-        }
-        let eye = fit.translate(vec2(SIZE + 4.0, 0.0));
-        let icon = |visible: bool| if visible { "eye" } else { "suppress" };
-        let toggle = kit::icon_button_at(ui, eye, icon(self.visible), "Show surface");
-        if toggle.clicked() {
-            self.visible = !self.visible;
-            // The kit keys the button by its icon; keep focus on the toggle.
-            if toggle.has_focus() {
-                let next =
-                    ui.make_persistent_id(("icon_button", icon(self.visible), "Show surface"));
-                ui.memory_mut(|m| m.request_focus(next));
-            }
-        }
-        let visible = self.visible;
-        ui.ctx().accesskit_node_builder(toggle.id, |node| {
-            node.set_toggled(if visible {
-                egui::accesskit::Toggled::True
-            } else {
-                egui::accesskit::Toggled::False
-            });
-        });
-    }
     fn viewport(&mut self, ui: &mut egui::Ui) {
         if self.stage == RESULTS {
+            self.viewport_toolbar(ui);
             let case = self.result_case().to_owned();
             let discard = self.discard_saved_field(&case);
             self.fields.synchronize(ui.ctx(), &case, discard);
