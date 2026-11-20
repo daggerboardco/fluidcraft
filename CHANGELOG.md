@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Pick boundary regions by clicking faces in the 3D view (#98). A STEP model's faces are
+  drawn in their region's colour (inlet blue, outlet orange, wall grey, other names from
+  a palette) with a legend, so the guess is corrected visually. Hover highlights a face,
+  click selects, Shift or Ctrl+click adds or removes, empty space clears; a toolbar over
+  the viewport and a right-click menu assign the selection to a region or a new name.
+  The face list stays as the keyboard route, with short names ("Face 3, planar,
+  304 mm²"), details in the description, and a selection shared with the view.
+
 ### Changed
 
 - Setup stages in study order: Geometry, Physics, Boundary conditions, Mesh, Solve,

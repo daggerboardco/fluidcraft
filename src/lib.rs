@@ -6,6 +6,7 @@ pub mod document;
 pub mod document_case;
 pub mod domain;
 pub mod error;
+pub mod face_raster;
 pub mod fields;
 mod foam;
 pub mod geometry;

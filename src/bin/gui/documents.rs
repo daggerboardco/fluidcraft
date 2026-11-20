@@ -306,6 +306,7 @@ impl Workspace {
             serde_json::json!({"scale":self.scale,"layers":self.layers,"fluid":self.fluid,"temperature":self.temperature,"ranks":self.ranks,
                 "domain_enabled": self.domain.enabled,
                 "face_names": self.face_names,
+                "face_name_choices": self.face_name_choices,
                 "face_fingerprints": self.face_fingerprints,
                 "domain_setup": merge_metadata(
                     &self.documents.setup_metadata["domain_setup"],
@@ -348,6 +349,19 @@ impl Workspace {
                     .collect()
             })
             .unwrap_or_default();
+        // Region names added on the Geometry stage, in order: their colours.
+        // An older setup has none: the custom names in use, in face order,
+        // so their colours stay when a name is added.
+        self.face_name_choices = match setup["face_name_choices"].as_array() {
+            Some(names) => names
+                .iter()
+                .filter_map(|n| n.as_str().map(String::from))
+                .collect(),
+            None => {
+                self.face_name_choices.clear();
+                self.custom_region_order()
+            }
+        };
         self.face_fingerprints = setup["face_fingerprints"]
             .as_array()
             .map(|faces| {

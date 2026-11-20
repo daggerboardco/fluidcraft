@@ -270,6 +270,152 @@ pub fn named_region(faces: &[FaceGroup], names: &[String]) -> Result<FluidRegion
     Ok(FluidRegion { regions })
 }
 
+/// The boundary regions of named faces: each name once, in the order of its
+/// first face.
+pub fn region_names(names: &[String]) -> Vec<String> {
+    let mut regions: Vec<String> = Vec::new();
+    for name in names {
+        if !regions.contains(name) {
+            regions.push(name.clone());
+        }
+    }
+    regions
+}
+
+/// The face a ray meets first: `origin` and `direction` in the faces' units.
+/// Both sides of a facet count, so a cap is picked from inside or outside;
+/// `None` when the ray misses every face.
+pub fn pick_face(faces: &[FaceGroup], origin: Vec3, direction: Vec3) -> Option<usize> {
+    let mut nearest: Option<(f64, usize)> = None;
+    for (index, face) in faces.iter().enumerate() {
+        for t in &face.triangles {
+            if let Some(distance) = ray_triangle(origin, direction, t) {
+                if nearest.is_none_or(|(d, _)| distance < d) {
+                    nearest = Some((distance, index));
+                }
+            }
+        }
+    }
+    nearest.map(|(_, index)| index)
+}
+
+/// Distance along the ray (in units of `direction`) to where it meets the
+/// triangle, either side (Moeller-Trumbore).
+fn ray_triangle(origin: Vec3, direction: Vec3, t: &Triangle) -> Option<f64> {
+    let (e1, e2) = (sub(t[1], t[0]), sub(t[2], t[0]));
+    let p = cross(direction, e2);
+    let det = dot(e1, p);
+    // A facet seen edge-on (or degenerate) is never picked.
+    let scale = length(e1) * length(e2) * length(direction);
+    if det.abs() <= 1e-12 * scale {
+        return None;
+    }
+    let s = sub(origin, t[0]);
+    let u = dot(s, p) / det;
+    if !(0. ..=1.).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(direction, q) / det;
+    if v < 0. || u + v > 1. {
+        return None;
+    }
+    let distance = dot(e2, q) / det;
+    (distance > 0.).then_some(distance)
+}
+
+/// The faces picked in the 3D view or ticked in the face list: indices in
+/// ascending order, each once. Picking and the list share it, so both show
+/// the same faces.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FaceSelection(Vec<usize>);
+
+impl FaceSelection {
+    pub fn faces(&self) -> &[usize] {
+        &self.0
+    }
+    pub fn contains(&self, face: usize) -> bool {
+        self.0.binary_search(&face).is_ok()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+    /// Add `face`, or remove it when selected.
+    pub fn toggle(&mut self, face: usize) {
+        match self.0.binary_search(&face) {
+            Ok(i) => {
+                self.0.remove(i);
+            }
+            Err(i) => self.0.insert(i, face),
+        }
+    }
+    /// A click on `face`, or on empty space (`None`). A plain click selects
+    /// that face alone, or clears on empty space; with `extend` (Shift or
+    /// Ctrl held) it toggles the face and empty space keeps the selection.
+    pub fn click(&mut self, face: Option<usize>, extend: bool) {
+        match (face, extend) {
+            (Some(face), true) => self.toggle(face),
+            (Some(face), false) => self.0 = vec![face],
+            (None, true) => {}
+            (None, false) => self.clear(),
+        }
+    }
+    /// Drop faces past `count`, after the model changed.
+    pub fn truncate(&mut self, count: usize) {
+        self.0.retain(|&f| f < count);
+    }
+}
+
+/// Name every selected face `name`. Returns how many faces were assigned.
+pub fn assign(names: &mut [String], selection: &FaceSelection, name: &str) -> Result<usize> {
+    crate::internal_flow::validate_region_name(name)?;
+    let mut count = 0;
+    for &face in selection.faces() {
+        if let Some(slot) = names.get_mut(face) {
+            *slot = name.to_string();
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Colours of the regions without a fixed one, in turn: green, purple,
+/// teal, magenta, olive, brown, then again.
+const PALETTE: [[u8; 3]; 6] = [
+    [76, 175, 80],
+    [149, 117, 205],
+    [38, 166, 154],
+    [216, 67, 160],
+    [175, 180, 43],
+    [141, 110, 99],
+];
+
+/// Display colour of a boundary region: inlet blue, outlet orange, wall
+/// grey, and other names from a palette by their place in `custom`, the
+/// custom names in the order they were added, so a name keeps its colour as
+/// faces change. Fixed names in `custom` are skipped.
+pub fn region_colour(name: &str, custom: &[String]) -> [u8; 3] {
+    match name {
+        "inlet" => [51, 120, 222],
+        "outlet" => [242, 140, 40],
+        "wall" => [150, 150, 150],
+        _ => {
+            let custom = custom
+                .iter()
+                .filter(|r| !["inlet", "outlet", "wall"].contains(&r.as_str()))
+                .position(|r| r == name)
+                .unwrap_or(0);
+            PALETTE[custom % PALETTE.len()]
+        }
+    }
+}
+
 /// Convert a STEP model to its faces with the STEP converter, in the
 /// model's units (millimetres for the converter's export).
 pub async fn step_to_faces(input: &Path, solidcraft_bin: &Path) -> Result<Vec<FaceGroup>> {
@@ -485,6 +631,134 @@ fn zip_entry(bytes: &[u8], wanted: &str) -> Result<Vec<u8>> {
 pub(crate) mod tests {
     use super::*;
     use crate::internal_flow::fixtures;
+
+    /// The fixture cylinder as B-rep faces: caps 0 (z = 0) and 1 (z = 30),
+    /// the side in halves 2 (y ≥ 0) and 3.
+    pub(crate) fn cylinder_faces() -> Vec<FaceGroup> {
+        let surface = fixtures::cylinder(5., 30., 16);
+        let mut faces = vec![
+            FaceGroup {
+                triangles: Vec::new()
+            };
+            4
+        ];
+        for region in &surface.regions {
+            for t in &region.triangles {
+                let face = match region.name.as_str() {
+                    "inlet" => 0,
+                    "outlet" => 1,
+                    _ if (t[0][1] + t[1][1] + t[2][1]) >= 0. => 2,
+                    _ => 3,
+                };
+                faces[face].triangles.push(*t);
+            }
+        }
+        faces
+    }
+
+    #[test]
+    fn a_ray_picks_the_nearest_face_cap_or_wall() {
+        let faces = cylinder_faces();
+        // Down the axis from above: the top cap, not the bottom one behind it.
+        assert_eq!(pick_face(&faces, [0., 0., 100.], [0., 0., -1.]), Some(1));
+        // Up the axis from below: the bottom cap.
+        assert_eq!(pick_face(&faces, [0., 0., -100.], [0., 0., 1.]), Some(0));
+        // From the side at mid-height: the near half of the wall.
+        assert_eq!(pick_face(&faces, [0., 50., 15.], [0., -1., 0.]), Some(2));
+        assert_eq!(pick_face(&faces, [0., -50., 15.], [0., 1., 0.]), Some(3));
+        // Past the radius, or pointing away: nothing.
+        assert_eq!(pick_face(&faces, [8., 50., 15.], [0., -1., 0.]), None);
+        assert_eq!(pick_face(&faces, [0., 0., 100.], [0., 0., 1.]), None);
+        // From inside the bore the far cap is met first (both sides count).
+        assert_eq!(pick_face(&faces, [0., 0., 10.], [0., 0., 1.]), Some(1));
+        // A slanted ray through the top rim region hits the cap, not the wall.
+        assert_eq!(pick_face(&faces, [0., 0., 40.], [0.1, 0., -1.]), Some(1));
+    }
+
+    #[test]
+    fn clicks_select_extend_toggle_and_clear() {
+        let mut s = FaceSelection::default();
+        s.click(Some(3), false);
+        assert_eq!(s.faces(), [3]);
+        s.click(Some(1), false);
+        assert_eq!(s.faces(), [1], "a plain click replaces the selection");
+        s.click(Some(4), true);
+        s.click(Some(0), true);
+        assert_eq!(s.faces(), [0, 1, 4], "Shift or Ctrl adds, kept in order");
+        s.click(Some(1), true);
+        assert_eq!(
+            s.faces(),
+            [0, 4],
+            "Shift or Ctrl on a selected face removes it"
+        );
+        s.click(None, true);
+        assert_eq!(s.faces(), [0, 4], "empty space with a modifier keeps it");
+        s.toggle(2);
+        s.toggle(0);
+        assert_eq!(s.faces(), [2, 4]);
+        assert!(s.contains(4) && !s.contains(0));
+        s.truncate(3);
+        assert_eq!(s.faces(), [2]);
+        s.click(None, false);
+        assert!(s.is_empty(), "empty space clears");
+    }
+
+    #[test]
+    fn assigned_faces_with_one_name_merge_into_one_region() {
+        let faces = cylinder_faces();
+        let mut names: Vec<String> = ["wall"; 4].map(String::from).into();
+        let mut selection = FaceSelection::default();
+        selection.click(Some(0), false);
+        selection.click(Some(1), true);
+        assert_eq!(assign(&mut names, &selection, "ends").unwrap(), 2);
+        assert_eq!(names, ["ends", "ends", "wall", "wall"]);
+        assert_eq!(region_names(&names), ["ends", "wall"]);
+        let surface = named_region(&faces, &names).unwrap();
+        assert_eq!(surface.regions.len(), 2);
+        assert_eq!(
+            surface.regions[0].triangles.len(),
+            faces[0].triangles.len() + faces[1].triangles.len()
+        );
+        // A refused name changes nothing.
+        assert!(assign(&mut names, &selection, "two words").is_err());
+        assert_eq!(names[0], "ends");
+        // An empty selection assigns nothing.
+        assert_eq!(
+            assign(&mut names, &FaceSelection::default(), "inlet").unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn regions_have_fixed_colours_and_custom_names_a_palette() {
+        let regions: Vec<String> = ["wall", "bend", "inlet", "tee", "outlet"]
+            .map(String::from)
+            .into();
+        let (inlet, outlet, wall) = (
+            region_colour("inlet", &regions),
+            region_colour("outlet", &regions),
+            region_colour("wall", &regions),
+        );
+        assert!(inlet[2] > inlet[0] && inlet[2] > inlet[1], "inlet blue");
+        assert!(
+            outlet[0] > outlet[1] && outlet[1] > outlet[2],
+            "outlet orange"
+        );
+        assert!(wall[0] == wall[1] && wall[1] == wall[2], "wall grey");
+        let (bend, tee) = (
+            region_colour("bend", &regions),
+            region_colour("tee", &regions),
+        );
+        let all = [inlet, outlet, wall, bend, tee];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b, "every region its own colour");
+            }
+        }
+        // The colour follows the name's place among custom names, so it is
+        // stable as other faces change.
+        assert_eq!(region_colour("bend", &["bend".into()]), bend);
+    }
 
     /// A face-tagged 3MF of the fixture cylinder: caps as faces 0 and 1,
     /// the side split into two half faces 2 and 3, as a B-rep cylinder is.

@@ -443,6 +443,7 @@ impl Workspace {
                             faces.summaries.iter().map(|f| f.fingerprint()).collect();
                         let count = faces.faces.len();
                         self.step_faces = Some(faces);
+                        self.face_selection.clear();
                         let regions = self.face_regions();
                         self.domain.import_regions(&regions);
                         self.status = format!(

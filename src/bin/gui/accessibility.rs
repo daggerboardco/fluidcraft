@@ -55,10 +55,24 @@ impl Workspace {
     }
 
     fn surface_description(&self) -> String {
+        let legend = self.pickable_faces().map(|_| {
+            let regions: Vec<String> = self
+                .face_regions()
+                .iter()
+                .map(|name| {
+                    let count = self.face_names.iter().filter(|n| *n == name).count();
+                    format!("{name} ({})", face_picking::faces_count(count))
+                })
+                .collect();
+            format!(
+                "Faces coloured by boundary region: {}. Click a face to select it, Shift or Ctrl+click adds; right-click, Shift+F10 or the Menu key opens the assignment menu. By keyboard, tick faces in the face list on the task pane and assign them there, or with Shift+F10 here. ",
+                regions.join(", ")
+            )
+        });
         match self.display_mesh() {
             Some(mesh) => {
                 let (lo, hi) = mesh.bounding_box();
-                format!("Surface wireframe: {} triangles; dimensions in metres: {:.6} × {:.6} × {:.6}. Visibility: {}. Surface preview is not volume-mesh or accuracy qualification.", mesh.triangles.len(),hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2],self.visible)
+                format!("{}Surface {}: {} triangles; dimensions in metres: {:.6} × {:.6} × {:.6}. Visibility: {}. Surface preview is not volume-mesh or accuracy qualification.", legend.as_deref().unwrap_or(""), if legend.is_some() { "faces" } else { "wireframe" }, mesh.triangles.len(),hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2],self.visible)
             }
             None => {
                 "No current surface loaded. Create or open a case, then load its generated surface."

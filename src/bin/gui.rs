@@ -4,6 +4,8 @@ mod accessibility;
 mod documents;
 #[path = "gui/domain_editor.rs"]
 mod domain_editor;
+#[path = "gui/face_picking.rs"]
+mod face_picking;
 #[path = "gui/fields.rs"]
 mod fields;
 #[path = "gui/geometry_import.rs"]
@@ -290,6 +292,22 @@ struct Workspace {
     new_face_name: String,
     // Focus the new region name field again after Add region name.
     focus_new_face_name: bool,
+    // Faces picked in the 3D view or ticked in the face list.
+    face_selection: fluidcraft::step_faces::FaceSelection,
+    // The face under the pointer in the 3D view, and the face whose list
+    // row is hovered or focused: both are highlighted.
+    face_hover: Option<usize>,
+    face_list_focus: Option<usize>,
+    // Custom region name typed in the viewport toolbar or menu.
+    face_custom_name: String,
+    // The faces as last drawn, for picking and redrawing.
+    face_cache: Option<face_picking::FaceCache>,
+    // The assignment menu over the view: where it opens, whether it is open
+    // and held focus, and whether a keyboard opening focuses its first item.
+    face_menu_at: Option<egui::Pos2>,
+    face_menu_open: bool,
+    face_menu_had_focus: bool,
+    face_menu_focus_first: bool,
     geometry_pick: Option<std::sync::mpsc::Receiver<Result<Option<std::path::PathBuf>, String>>>,
     // The running operation's current tool, announced when it changes.
     progress_step: Option<String>,
@@ -380,6 +398,15 @@ impl Default for Workspace {
             face_name_choices: Vec::new(),
             new_face_name: String::new(),
             focus_new_face_name: false,
+            face_selection: Default::default(),
+            face_hover: None,
+            face_list_focus: None,
+            face_custom_name: String::new(),
+            face_cache: None,
+            face_menu_at: None,
+            face_menu_open: false,
+            face_menu_had_focus: false,
+            face_menu_focus_first: false,
             geometry_pick: None,
             progress_step: None,
             announcer: Default::default(),
@@ -1117,6 +1144,7 @@ impl Workspace {
             return;
         }
         self.viewport_toolbar(ui);
+        self.face_toolbar(ui);
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let t = Tokens::get();
         ui.painter().rect_filled(rect, 0, t.viewport_bottom);
@@ -1157,7 +1185,14 @@ impl Workspace {
                 t.text_dim,
             );
         }
-        if self.visible {
+        let picking = self.visible && self.pickable_faces().is_some();
+        if picking {
+            self.faces_viewport(ui, rect, &response, axes, compass_rect);
+        } else {
+            self.face_cache = None;
+            self.face_hover = None;
+        }
+        if self.visible && !picking {
             if let Some(mesh) = self.display_mesh() {
                 let mut lo = [f32::INFINITY; 3];
                 let mut hi = [f32::NEG_INFINITY; 3];
@@ -1230,11 +1265,10 @@ impl Workspace {
                 node.set_label("Fit view (compass)");
             });
         self.viewport_accessibility(ui, &response);
-        ui.painter().text(
-            rect.left_bottom() + vec2(12.0, -12.0),
-            egui::Align2::LEFT_BOTTOM,
-            "Surface wireframe · right-drag orbit · middle-drag pan · wheel zoom",
-            egui::FontId::proportional(12.0),
+        let hint = face_picking::viewport_hint(ui, rect, picking);
+        ui.painter().with_clip_rect(rect).galley(
+            rect.left_bottom() + vec2(12.0, -12.0 - hint.size().y),
+            hint,
             t.text_dim,
         );
     }
@@ -1365,6 +1399,8 @@ impl Workspace {
         }
     }
     fn render_panels(&mut self, root: &mut egui::Ui) {
+        // Set again by the face list when one of its rows is hovered or focused.
+        self.face_list_focus = None;
         let context = root.ctx().clone();
         let ctx = &context;
         self.apply_preferences(ctx);
