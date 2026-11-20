@@ -1121,6 +1121,7 @@ mod gui_tests {
         app.prefs.openfoam_bashrc = fake_openfoam_with_secret(root.path())
             .to_string_lossy()
             .into_owned();
+        app.allow_openfoam_environment();
         let ctx = context();
         app.start(Command::Check);
         let mut seen = Vec::new();
@@ -1162,6 +1163,7 @@ mod gui_tests {
         std::fs::write(&tool, "#!/bin/sh\nsleep 2.5\necho 'foamVersion : 14'\n").unwrap();
         let mut app = Workspace::default();
         app.prefs.openfoam_bashrc = bashrc.to_string_lossy().into_owned();
+        app.allow_openfoam_environment();
         let started = Instant::now();
         app.start(Command::Check);
         let mut shown: Vec<(String, Instant)> = Vec::new();
@@ -1219,6 +1221,7 @@ mod gui_tests {
         std::fs::write(&tool, "#!/bin/sh\necho 'foamVersion : 77'\n").unwrap();
         let mut app = Workspace::default();
         app.prefs.openfoam_bashrc = bashrc.to_string_lossy().into_owned();
+        app.allow_openfoam_environment();
         let ctx = context();
         app.run_menu_command(MenuCommand::About, &ctx);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -1259,6 +1262,7 @@ mod gui_tests {
         let root = tempfile::tempdir().unwrap();
         let mut app = Workspace::default();
         app.prefs.openfoam_bashrc = fake_openfoam(root.path()).to_string_lossy().into_owned();
+        app.allow_openfoam_environment();
         app.start(Command::Check);
         assert!(app.job.is_some(), "{}", app.status);
         let mut announced = Vec::new();
@@ -1320,6 +1324,7 @@ mod gui_tests {
             let (dir, generated, mut app) = pipe();
             let stl = env("FLUIDCRAFT_PIPE_STL").map_or(generated, Into::into);
             app.prefs.openfoam_bashrc = bashrc.clone();
+            app.allow_openfoam_environment();
             app.prefs.default_ranks = ranks;
             app.ranks = ranks;
             app.finish_geometry_pick(Ok(Some(stl)));

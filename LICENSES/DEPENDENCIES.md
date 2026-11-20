@@ -45,6 +45,10 @@ flags are build configuration, not a designation of the primary frontend as opti
 | IBM Plex Mono and Sans fonts brought by solidcraft-look | same SolidCraft revision | SIL OFL 1.1; upstream crates/look/fonts/*/OFL.txt and ATTRIBUTION.md |
 | Discord and Ko-fi symbols in solidcraft-look's compiled icon table (flat/discord.svg, flat/kofi.svg) | same SolidCraft revision | Third-party trademarks under the Discord and Ko-fi brand terms per upstream ATTRIBUTION.md; not LICENSE-BRAND, MIT or Apache-2.0. Embedded in the GUI binary by solidcraft-look; Fluidcraft never shows them. Owner decision: they are not used anywhere in Fluidcraft (no screen, link or menu). |
 
+solidcraft-ui-text and solidcraft-ui-registry are also direct dependencies of the `gui`
+feature: Fluidcraft gives the kit's Preferences window its own English messages through the
+first, and finds the window's footer buttons (so Enter presses them) through the second.
+
 The pinned NOTICE, LICENSE-BRAND and ATTRIBUTION.md are linked in
 [component provenance](../docs/gui.md#third-party-provenance). Distribution requires
 complete transitive licenses, notices and compliance with applicable permission

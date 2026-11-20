@@ -36,7 +36,7 @@ zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate
 [features]
 default = []
 gui-tests = ["gui", "solidcraft-ui-kit/test-support"]
-gui = ["dep:rfd", "dep:eframe", "dep:solidcraft-ui-kit", "dep:solidcraft-look", "dep:solidcraft-theme"]
+gui = ["dep:rfd", "dep:eframe", "dep:solidcraft-ui-kit", "dep:solidcraft-look", "dep:solidcraft-theme", "dep:solidcraft-ui-text", "dep:solidcraft-ui-registry"]
 
 [[bin]]
 name = "fluidcraft-gui"
@@ -64,6 +64,16 @@ rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
 optional = true
 
 [dependencies.solidcraft-theme]
+git = "https://github.com/PapaEcho13/solidcraft.git"
+rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
+optional = true
+
+[dependencies.solidcraft-ui-text]
+git = "https://github.com/PapaEcho13/solidcraft.git"
+rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
+optional = true
+
+[dependencies.solidcraft-ui-registry]
 git = "https://github.com/PapaEcho13/solidcraft.git"
 rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
 optional = true

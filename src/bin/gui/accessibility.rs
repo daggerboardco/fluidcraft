@@ -564,7 +564,7 @@ mod tests {
         };
         for (stage, label) in [
             (1, "Background cell size [m]"),
-            (3, "Operating temperature [K]"),
+            (3, "Operating temperature [°C]"),
             (5, "Ranks"),
         ] {
             app.stage = stage;

@@ -8,6 +8,7 @@ pub mod error;
 pub mod fields;
 mod foam;
 pub mod geometry;
+pub mod hardware;
 pub mod history;
 pub mod internal_flow;
 pub mod launch;
@@ -21,4 +22,5 @@ pub mod step_faces;
 #[cfg(any(test, feature = "gui-tests"))]
 #[doc(hidden)]
 pub mod test_mesh;
+pub mod units;
 pub mod workspace;

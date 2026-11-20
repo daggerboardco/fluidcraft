@@ -564,7 +564,7 @@ fn template_start_loads_the_template_setup() {
     let template = Workspace::default();
     assert_eq!(app.fluid, template.fluid);
     assert_eq!(app.temperature, template.temperature);
-    assert_eq!(app.ranks, app.prefs.default_ranks);
+    assert_eq!(app.ranks, app.prefs.solver_cores());
     assert_eq!(app.layers, template.layers);
     assert!(!app.domain.enabled);
 }

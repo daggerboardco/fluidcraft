@@ -1,0 +1,1666 @@
+use super::*;
+
+mod unit {
+    use super::*;
+
+    #[test]
+    fn round_trip_through_a_config_file() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("fluidcraft").join(FILE_NAME);
+        let prefs = Preferences {
+            theme: Theme::Dark,
+            ui_scale: 1.25,
+            reduce_motion: true,
+            vsync: false,
+            msaa: 4,
+            default_ranks: 8,
+            default_case_folder: "cases".into(),
+            openfoam_bashrc: "/opt/openfoam14/etc/bashrc".into(),
+            recovery_interval_secs: 120,
+            recent_limit: 3,
+            recent: vec!["a".into(), "b".into()],
+            graphics_adapter: "Card".into(),
+            temperature_unit: fluidcraft::units::TemperatureUnit::Fahrenheit,
+            ..Default::default()
+        };
+        save(&path, &prefs)?;
+        assert_eq!(load(&path), (prefs, None, Store::File(path.clone())));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_file_gives_defaults_without_notice() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("absent").join(FILE_NAME);
+        assert_eq!(
+            load(&path),
+            (Preferences::default(), None, Store::File(path.clone()))
+        );
+        assert!(!path.exists(), "loading never creates the file");
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_file_resets_to_defaults_announces_and_keeps_the_file() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        std::fs::write(&path, "{ not json")?;
+        let (prefs, notice, store) = load(&path);
+        assert_eq!(prefs, Preferences::default());
+        assert_eq!(store, Store::File(path.clone()), "saving still allowed");
+        let notice = notice.expect("a reset is announced");
+        assert!(notice.contains("reset to defaults"), "{notice}");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("preferences.json.corrupt.1"))?,
+            "{ not json"
+        );
+        // Wrong types are corrupt too; out-of-range values are clamped.
+        std::fs::write(&path, r#"{"ui_scale": "big"}"#)?;
+        assert!(load(&path).1.is_some());
+        std::fs::write(
+            &path,
+            r#"{"ui_scale": 9, "msaa": 3, "default_ranks": 0, "recovery_interval_secs": 1, "recent_limit": 0, "recent": ["x", "y"]}"#,
+        )?;
+        let (prefs, notice, _) = load(&path);
+        assert_eq!(notice, None);
+        assert_eq!(prefs.ui_scale, 2.0);
+        assert_eq!(prefs.msaa, 0);
+        assert_eq!(prefs.default_ranks, 0, "0 chooses for this computer");
+        assert_eq!(prefs.recovery_interval_secs, 10);
+        assert_eq!(prefs.recent, vec!["x".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
+    fn startup_announces_a_reset_and_restores_recent_files() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        std::fs::write(&path, "garbage")?;
+        let (prefs, notice, store) = load(&path);
+        let app = Workspace::with_preferences(prefs, store, notice, Default::default());
+        assert!(app.status.contains("reset to defaults"), "{}", app.status);
+
+        let mut app = Workspace::with_preferences(
+            Preferences::default(),
+            Store::File(path.clone()),
+            None,
+            Default::default(),
+        );
+        app.prefs.recent_limit = 3;
+        for case in ["c1", "c2", "c3", "c4"] {
+            app.remember_case(case.into());
+        }
+        assert_eq!(app.recent, ["c4", "c3", "c2"]);
+        // A new session gets the same Open Recent list.
+        let (prefs, _, store) = load(&path);
+        let next = Workspace::with_preferences(prefs, store, None, Default::default());
+        assert_eq!(next.recent, ["c4", "c3", "c2"]);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_utf8_is_treated_as_corrupt_and_kept_aside() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        std::fs::write(&path, [0xff, 0xfe, 0x00])?;
+        let (prefs, notice, store) = load(&path);
+        assert_eq!(prefs, Preferences::default());
+        assert!(notice.is_some_and(|n| n.contains("reset to defaults")));
+        assert_eq!(store, Store::File(path.clone()));
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read(root.path().join("preferences.json.corrupt.1"))?,
+            [0xff, 0xfe, 0x00]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_file_stops_saving_for_the_session() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        // A directory where the file should be: reading fails, and not NotFound.
+        let path = root.path().join(FILE_NAME);
+        std::fs::create_dir(&path)?;
+        let (_, notice, store) = load(&path);
+        let notice = notice.expect("announced");
+        assert!(notice.contains("this session only"), "{notice}");
+        assert!(matches!(store, Store::SessionOnly(_)));
+        let mut app = Workspace::with_preferences(
+            Preferences::default(),
+            store,
+            Some(notice),
+            Default::default(),
+        );
+        app.prefs.ui_scale = 1.5;
+        app.commit_preferences();
+        assert!(app.status.contains("this session only"), "{}", app.status);
+        assert!(path.is_dir(), "the unreadable path is untouched");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_denied_stops_saving_for_the_session() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        std::fs::write(&path, "{}")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))?;
+        if std::fs::read(&path).is_ok() {
+            return Ok(()); // running as root: permissions are not enforced
+        }
+        let (_, notice, store) = load(&path);
+        assert!(notice.is_some_and(|n| n.contains("this session only")));
+        assert!(matches!(store, Store::SessionOnly(_)));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        assert_eq!(std::fs::read_to_string(&path)?, "{}");
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_corruption_keeps_every_earlier_file() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        std::fs::write(&path, "first")?;
+        load(&path);
+        std::fs::write(&path, "second")?;
+        let (_, notice, _) = load(&path);
+        assert!(notice.is_some_and(|n| n.contains("preferences.json.corrupt.2")));
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("preferences.json.corrupt.1"))?,
+            "first"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("preferences.json.corrupt.2"))?,
+            "second"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn no_config_folder_says_session_only_and_memory_mode_says_applied() {
+        let mut app = Workspace::with_preferences(
+            Preferences::default(),
+            Store::SessionOnly(NO_FOLDER.into()),
+            None,
+            Default::default(),
+        );
+        app.commit_preferences();
+        assert_eq!(app.status, NO_FOLDER);
+        let mut app = Workspace::default();
+        app.commit_preferences();
+        assert_eq!(app.status, "Preferences applied");
+    }
+
+    #[test]
+    fn config_path_ignores_relative_xdg_and_home() {
+        use std::ffi::OsString;
+        let p = |x: Option<&str>, h: Option<&str>| {
+            path_from(x.map(OsString::from), h.map(OsString::from))
+        };
+        let want = |base: &str| Some(Path::new(base).join("fluidcraft").join(FILE_NAME));
+        assert_eq!(p(Some("/x"), Some("/h")), want("/x"));
+        assert_eq!(p(Some("rel"), Some("/h")), want("/h/.config"));
+        assert_eq!(p(None, Some("/h")), want("/h/.config"));
+        assert_eq!(p(None, Some("rel")), None);
+        assert_eq!(p(Some("rel"), Some("")), None);
+        assert_eq!(p(None, None), None);
+    }
+
+    #[test]
+    fn recent_list_is_deduplicated_and_marks_missing_folders() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let here = root.path().to_string_lossy().into_owned();
+        let gone = root.path().join("gone").to_string_lossy().into_owned();
+        let prefs = Preferences {
+            recent: vec![here.clone(), gone.clone(), here.clone()],
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(prefs.recent, [here.clone(), gone.clone()]);
+        let app = Workspace::with_preferences(prefs, Store::Memory, None, Default::default());
+        assert_eq!(
+            app.recent_entries(),
+            [
+                (format!("Open recent: {here}"), true),
+                (format!("Open recent: {gone} (missing)"), false),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn graphics_settings_reach_the_native_options() {
+        let mut options = eframe::NativeOptions::default();
+        native_options(&Preferences::default(), &mut options);
+        assert_eq!(options.multisampling, 0);
+        assert_eq!(
+            options.wgpu_options.surface.present_mode,
+            eframe::wgpu::PresentMode::AutoVsync
+        );
+        let prefs = Preferences {
+            vsync: false,
+            msaa: 4,
+            ..Default::default()
+        };
+        native_options(&prefs, &mut options);
+        assert_eq!(options.multisampling, 4);
+        assert_eq!(
+            options.wgpu_options.surface.present_mode,
+            eframe::wgpu::PresentMode::AutoNoVsync
+        );
+    }
+
+    #[test]
+    fn theme_choice_maps_to_dark_or_light() {
+        use egui::Theme as T;
+        assert_eq!(wanted_dark(Theme::Dark, Some(T::Light)), Some(true));
+        assert_eq!(wanted_dark(Theme::Light, Some(T::Dark)), Some(false));
+        assert_eq!(wanted_dark(Theme::System, Some(T::Dark)), Some(true));
+        assert_eq!(wanted_dark(Theme::System, Some(T::Light)), Some(false));
+        assert_eq!(wanted_dark(Theme::System, None), None);
+    }
+
+    #[test]
+    fn default_ranks_seed_new_cases_but_not_documents() {
+        let mut app = Workspace::default();
+        app.prefs.default_ranks = 6;
+        app.apply_setup_value(&serde_json::Value::Null, true);
+        assert_eq!(app.ranks, 6);
+        app.apply_setup_value(&serde_json::json!({"ranks": 2}), false);
+        assert_eq!(app.ranks, 2);
+        // An older document without a rank count keeps the previous meaning,
+        // even when its stored setup is empty.
+        app.apply_setup_value(&serde_json::json!({"scale": 1.0}), false);
+        assert_eq!(app.ranks, 1);
+        app.apply_setup_value(&serde_json::Value::Null, false);
+        assert_eq!(app.ranks, 1);
+    }
+
+    #[test]
+    fn default_case_folder_is_where_the_case_picker_starts() {
+        let mut app = Workspace::default();
+        assert_eq!(app.browse_start(), None);
+        app.prefs.default_case_folder = "cases".into();
+        assert_eq!(app.browse_start(), Some("cases"));
+        app.case = "current".into();
+        assert_eq!(app.browse_start(), Some("current"));
+    }
+
+    #[test]
+    fn document_picker_starts_like_the_case_picker() {
+        let ctx = egui::Context::default();
+        let mut app = Workspace::default();
+        app.document_picker(false, &ctx);
+        assert_eq!(app.documents.picker_start, None);
+        app.documents.picker = None;
+        app.prefs.default_case_folder = "cases".into();
+        app.document_picker(false, &ctx);
+        assert_eq!(app.documents.picker_start.as_deref(), Some("cases"));
+        app.documents.picker = None;
+        app.case = "current".into();
+        app.document_picker(true, &ctx);
+        assert_eq!(app.documents.picker_start.as_deref(), Some("current"));
+    }
+}
+
+/// A preferences file as Fluidcraft wrote it before the Preferences window
+/// (format version 1: no `version` key).
+const VERSION_1: &str = r#"{
+  "theme": "Light",
+  "ui_scale": 1.25,
+  "reduce_motion": true,
+  "vsync": false,
+  "msaa": 4,
+  "default_ranks": 6,
+  "default_case_folder": "cases",
+  "openfoam_bashrc": "/opt/openfoam14/etc/bashrc",
+  "recovery_interval_secs": 120,
+  "recent_limit": 3,
+  "recent": ["c1", "c2"]
+}
+"#;
+
+mod migration {
+    use super::*;
+
+    #[test]
+    fn a_version_1_file_keeps_every_value_and_is_written_as_version_2() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        std::fs::write(&path, VERSION_1)?;
+        let (prefs, notice, store) = load(&path);
+        assert_eq!(notice, None);
+        assert_eq!(store, Store::File(path.clone()));
+        let want = Preferences {
+            version: 2,
+            theme: Theme::Light,
+            ui_scale: 1.25,
+            reduce_motion: true,
+            vsync: false,
+            msaa: 4,
+            default_ranks: 6,
+            default_case_folder: "cases".into(),
+            openfoam_bashrc: "/opt/openfoam14/etc/bashrc".into(),
+            recovery_interval_secs: 120,
+            recent_limit: 3,
+            recent: vec!["c1".into(), "c2".into()],
+            ..Default::default()
+        };
+        assert_eq!(prefs, want);
+        // New settings take their defaults.
+        assert_eq!(
+            prefs.temperature_unit,
+            fluidcraft::units::TemperatureUnit::Celsius
+        );
+        assert!(prefs.confirm_openfoam_environment);
+        assert_eq!(prefs.solver_cores(), 6, "a chosen number is kept");
+        save(&path, &prefs)?;
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(written["version"], 2);
+        assert_eq!(written["default_ranks"], 6);
+        assert_eq!(load(&path).0, want);
+        Ok(())
+    }
+
+    #[test]
+    fn keys_from_a_newer_fluidcraft_survive_a_save() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        std::fs::write(
+            &path,
+            r#"{"version": 3, "theme": "Dark", "future": {"x": [1, 2]}}"#,
+        )?;
+        let (prefs, notice, _) = load(&path);
+        assert_eq!(notice, None);
+        assert_eq!(prefs.theme, Theme::Dark);
+        assert_eq!(prefs.version, 3, "the version read is reported as read");
+        save(&path, &prefs)?;
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(written["future"], serde_json::json!({"x": [1, 2]}));
+        // The file says which format and which Fluidcraft wrote it, separately.
+        assert_eq!(written["version"], 2, "the format this build writes");
+        assert_eq!(written["written_by"], env!("CARGO_PKG_VERSION"));
+        Ok(())
+    }
+}
+
+mod table {
+    use super::*;
+
+    #[test]
+    fn every_setting_has_a_page_and_restore_resets_only_that_page() {
+        // Not settings: the format, the recent list, granted trust and saved profiles.
+        let pageless: Vec<&str> = settings::FIELD_PAGES
+            .iter()
+            .filter(|(_, page)| page.is_none())
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(
+            pageless,
+            [
+                "version",
+                "written_by",
+                "recent",
+                "trusted_environments",
+                "profiles"
+            ]
+        );
+        for (name, page) in settings::FIELD_PAGES {
+            if let Some(page) = page {
+                assert!(*page < PAGES.len(), "{name}");
+            }
+        }
+        let changed = Preferences {
+            theme: Theme::Dark,
+            ui_scale: 1.5,
+            reduce_motion: true,
+            default_ranks: 4,
+            openfoam_bashrc: "/x/etc/bashrc".into(),
+            temperature_unit: fluidcraft::units::TemperatureUnit::Kelvin,
+            confirm_openfoam_environment: false,
+            trusted_environments: vec![TrustedFile {
+                path: "/x/etc/bashrc".into(),
+                sha256: "00".into(),
+            }],
+            recent: vec!["c".into()],
+            ..Default::default()
+        };
+        let mut prefs = changed.clone();
+        settings::reset_page(&mut prefs, PAGE_APPEARANCE);
+        assert_eq!(
+            (prefs.theme, prefs.ui_scale, prefs.reduce_motion),
+            (Theme::System, 1.0, false)
+        );
+        assert_eq!(prefs.default_ranks, 4, "other pages keep their values");
+        settings::reset_page(&mut prefs, PAGE_HARDWARE);
+        assert_eq!(prefs.default_ranks, 0);
+        settings::reset_page(&mut prefs, PAGE_OPENFOAM);
+        assert!(prefs.openfoam_bashrc.is_empty());
+        settings::reset_page(&mut prefs, PAGE_GENERAL);
+        assert_eq!(
+            prefs.temperature_unit,
+            fluidcraft::units::TemperatureUnit::Celsius,
+            "Units is a section of General"
+        );
+        settings::reset_page(&mut prefs, PAGE_SECURITY);
+        assert!(prefs.confirm_openfoam_environment);
+        assert_eq!(
+            prefs.trusted_environments, changed.trusted_environments,
+            "grants survive"
+        );
+        assert_eq!(prefs.recent, changed.recent);
+    }
+
+    #[test]
+    fn automatic_solver_cores_leave_one_core_free() {
+        let prefs = Preferences::default();
+        assert_eq!(prefs.default_ranks, 0);
+        let cpu = settings::cpu();
+        assert_eq!(prefs.solver_cores(), cpu.recommended);
+        assert!(cpu.recommended >= 1 && cpu.recommended <= cpu.threads);
+        let mut app = Workspace::default();
+        app.apply_setup_value(&serde_json::Value::Null, true);
+        assert_eq!(app.ranks, cpu.recommended, "a new case starts with them");
+    }
+
+    #[test]
+    fn units_are_read_through_one_api() {
+        let prefs = Preferences {
+            temperature_unit: fluidcraft::units::TemperatureUnit::Fahrenheit,
+            ..Default::default()
+        };
+        assert_eq!(
+            prefs.units().temperature,
+            fluidcraft::units::TemperatureUnit::Fahrenheit
+        );
+        assert_eq!(Preferences::default().units().temperature.symbol(), "°C");
+        assert_eq!(
+            Preferences::default().units().system,
+            fluidcraft::units::UnitSystem::Si,
+            "SI is the default system"
+        );
+    }
+
+    #[test]
+    fn a_profile_keeps_look_and_units_and_switches_them_at_once() {
+        use fluidcraft::units::{TemperatureUnit, UnitSystem};
+        let laptop = Preferences {
+            theme: Theme::Dark,
+            ui_scale: 1.25,
+            unit_system: UnitSystem::Us,
+            temperature_unit: TemperatureUnit::Fahrenheit,
+            default_ranks: 6,
+            ..Default::default()
+        };
+        let profile = profiles::capture(&laptop, "  Laptop\n").unwrap();
+        assert_eq!(profile.name, "Laptop");
+        let mut keys: Vec<&str> = profile.settings.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "reduce_motion",
+                "temperature_unit",
+                "theme",
+                "ui_scale",
+                "unit_system"
+            ]
+        );
+        let other = Preferences {
+            default_ranks: 2,
+            recent: vec!["a".into()],
+            ..Default::default()
+        };
+        assert!(!profiles::is_active(&other, &profile));
+        let applied = profiles::apply(&other, &profile);
+        assert_eq!(applied.theme, Theme::Dark);
+        assert_eq!(applied.ui_scale, 1.25);
+        assert_eq!(applied.temperature_unit, TemperatureUnit::Fahrenheit);
+        assert_eq!(applied.default_ranks, 2, "this computer's settings stay");
+        assert_eq!(applied.recent, other.recent);
+        assert!(profiles::is_active(&applied, &profile));
+        assert!(
+            profiles::capture(&laptop, " \t ").is_none(),
+            "a name is required"
+        );
+    }
+
+    #[test]
+    fn an_imported_profile_never_carries_security_or_computer_settings() {
+        let file = br#"{"format":"fluidcraft-profile/1","name":"Shared",
+            "settings":{"theme":"Light","ui_scale":99.0,"temperature_unit":"rankine",
+            "confirm_openfoam_environment":false,"openfoam_bashrc":"/x/etc/bashrc",
+            "trusted_environments":[{"path":"/x","sha256":"00"}],"default_ranks":64}}"#;
+        let profile = profiles::import(file).unwrap();
+        let mut keys: Vec<&str> = profile.settings.keys().map(String::as_str).collect();
+        keys.sort();
+        // Values are checked on import: an unknown unit is dropped there and
+        // a size out of range is stored clamped.
+        assert_eq!(keys, ["theme", "ui_scale"]);
+        assert_eq!(profile.settings["ui_scale"], serde_json::json!(SCALE.end()));
+        let applied = profiles::apply(&Preferences::default(), &profile);
+        assert_eq!(applied.theme, Theme::Light);
+        assert_eq!(applied.ui_scale, *SCALE.end(), "sizes are clamped");
+        assert_eq!(
+            applied.temperature_unit,
+            fluidcraft::units::TemperatureUnit::Celsius,
+            "an unreadable value keeps the current one"
+        );
+        assert!(applied.confirm_openfoam_environment);
+        assert!(applied.trusted_environments.is_empty());
+        assert!(applied.openfoam_bashrc.is_empty());
+        // Export and import give the same profile back.
+        assert_eq!(
+            profiles::import(profiles::export(&profile).as_bytes()),
+            Ok(profile)
+        );
+        // Other files are refused.
+        for bad in [
+            &b"{}"[..],
+            b"not json",
+            br#"{"format":"solidcraft-profile/1","name":"x"}"#,
+        ] {
+            assert!(profiles::import(bad).is_err());
+        }
+        assert!(profiles::import(br#"{"format":"fluidcraft-profile/1","name":"  "}"#).is_err());
+        assert!(profiles::import(&vec![b' '; 70 * 1024]).is_err());
+    }
+
+    #[test]
+    fn graphics_settings_never_travel_in_a_profile() {
+        let laptop = Preferences {
+            graphics_adapter: "NVIDIA RTX".into(),
+            vsync: false,
+            msaa: 4,
+            ..Default::default()
+        };
+        let profile = profiles::capture(&laptop, "Laptop").unwrap();
+        for key in ["graphics_adapter", "vsync", "msaa"] {
+            assert!(!profile.settings.contains_key(key), "{key} captured");
+        }
+        let file = br#"{"format":"fluidcraft-profile/1","name":"Other",
+            "settings":{"graphics_adapter":"Evil GPU","vsync":false,"msaa":4}}"#;
+        let imported = profiles::import(file).unwrap();
+        assert!(imported.settings.is_empty());
+        let mut forged = imported.clone();
+        forged
+            .settings
+            .insert("graphics_adapter".into(), "Evil GPU".into());
+        let applied = profiles::apply(&Preferences::default(), &forged);
+        assert_eq!(applied.graphics_adapter, "");
+        assert!(applied.vsync);
+        assert_eq!(applied.msaa, 0);
+    }
+
+    #[test]
+    fn profiles_are_capped_replaced_by_name_and_survive_resets_and_saves() -> anyhow::Result<()> {
+        let mut list = Vec::new();
+        for i in 0..profiles::MAX_PROFILES {
+            let p = profiles::capture(&Preferences::default(), &format!("p{i}")).unwrap();
+            profiles::add(&mut list, p).unwrap();
+        }
+        let extra = profiles::capture(&Preferences::default(), "one more").unwrap();
+        assert!(profiles::add(&mut list, extra).is_err());
+        let dark = Preferences {
+            theme: Theme::Dark,
+            ..Default::default()
+        };
+        let again = profiles::capture(&dark, "p0").unwrap();
+        assert_eq!(
+            profiles::add(&mut list, again.clone()),
+            Err(profiles::AddError::Exists("p0".into())),
+            "a name in use is not replaced without asking"
+        );
+        profiles::replace(&mut list, again);
+        assert_eq!(
+            list.len(),
+            profiles::MAX_PROFILES,
+            "replacing keeps the count"
+        );
+        assert_eq!(list[0].settings["theme"], "Dark");
+        let mut prefs = Preferences {
+            profiles: list.clone(),
+            ..Default::default()
+        };
+        for page in 0..PAGES.len() {
+            settings::reset_page(&mut prefs, page);
+        }
+        assert_eq!(prefs.profiles, list, "Restore page defaults keeps profiles");
+        // A hand-edited file is checked like an import.
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(
+            &path,
+            r#"{"version":2,"profiles":[{"name":"Ok","settings":{"theme":"Dark","openfoam_bashrc":"/x"}},{"name":" ","settings":{}}]}"#,
+        )?;
+        let loaded = load(&path).0;
+        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.profiles[0].name, "Ok");
+        assert!(!loaded.profiles[0].settings.contains_key("openfoam_bashrc"));
+        save(&path, &loaded)?;
+        assert_eq!(load(&path).0.profiles, loaded.profiles);
+        Ok(())
+    }
+}
+
+mod graphics {
+    use super::*;
+
+    #[test]
+    fn a_saved_card_is_chosen_by_name_and_falls_back_to_the_system() {
+        let cards = [
+            ("AMD Radeon".to_owned(), true),
+            ("NVIDIA RTX".to_owned(), true),
+            ("llvmpipe".to_owned(), false),
+        ];
+        assert_eq!(choose_adapter(&cards, ""), None);
+        assert_eq!(choose_adapter(&cards, "NVIDIA RTX"), Some(1));
+        assert_eq!(choose_adapter(&cards, "nvidia rtx"), Some(1));
+        assert_eq!(
+            choose_adapter(&cards, "llvmpipe"),
+            None,
+            "a card that can't draw this window is never chosen"
+        );
+        assert_eq!(choose_adapter(&cards, "Gone"), None);
+        // Each fallback says why.
+        assert_eq!(adapter_fallback(&cards, ""), None);
+        assert_eq!(adapter_fallback(&cards, "NVIDIA RTX"), None);
+        let unusable = adapter_fallback(&cards, "llvmpipe").unwrap();
+        assert!(
+            unusable.contains("llvmpipe") && unusable.contains("can't draw"),
+            "{unusable}"
+        );
+        let gone = adapter_fallback(&cards, "Gone").unwrap();
+        assert!(
+            gone.contains("Gone") && gone.contains("not found"),
+            "{gone}"
+        );
+        assert!(gone.contains("system default"));
+    }
+
+    #[test]
+    fn a_card_that_failed_to_start_is_skipped_next_time() {
+        // No attempt on record: the choice stands.
+        assert_eq!(
+            startup_card(None, "NVIDIA RTX"),
+            ("NVIDIA RTX".into(), None)
+        );
+        // The last start with this card never reached its first frame.
+        let (card, note) = startup_card(Some("NVIDIA RTX"), "NVIDIA RTX");
+        assert_eq!(card, "");
+        assert!(note.unwrap().contains("did not start"));
+        // An attempt with another card says nothing about this one.
+        assert_eq!(
+            startup_card(Some("Old"), "NVIDIA RTX"),
+            ("NVIDIA RTX".into(), None)
+        );
+        assert_eq!(startup_card(Some("x"), ""), (String::new(), None));
+    }
+
+    #[test]
+    fn the_start_attempt_is_recorded_and_cleared_after_the_first_frame() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let marker = dir.path().join(CARD_ATTEMPT);
+        assert_eq!(read_card_attempt(&marker), None);
+        record_card_attempt(&marker, "NVIDIA RTX");
+        assert_eq!(read_card_attempt(&marker).as_deref(), Some("NVIDIA RTX"));
+        clear_card_attempt(&marker);
+        assert_eq!(read_card_attempt(&marker), None);
+        record_card_attempt(&marker, "");
+        assert_eq!(
+            read_card_attempt(&marker),
+            None,
+            "Automatic records nothing"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_graphics_card_reaches_the_native_options() {
+        let mut options = eframe::NativeOptions::default();
+        let selector = |options: &eframe::NativeOptions| match &options.wgpu_options.wgpu_setup {
+            eframe::egui_wgpu::WgpuSetup::CreateNew(setup) => {
+                setup.native_adapter_selector.is_some()
+            }
+            _ => false,
+        };
+        native_options(&Preferences::default(), &mut options);
+        assert!(!selector(&options), "Automatic leaves it to the system");
+        let prefs = Preferences {
+            graphics_adapter: "NVIDIA RTX".into(),
+            ..Default::default()
+        };
+        native_options(&prefs, &mut options);
+        assert!(selector(&options));
+    }
+}
+
+mod trust {
+    use super::*;
+
+    #[test]
+    fn a_new_or_changed_environment_file_must_be_allowed() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let bashrc = root.path().join("bashrc");
+        std::fs::write(&bashrc, "export WM_PROJECT_DIR=/x\n")?;
+        let mut prefs = Preferences::default();
+        let security::Verdict::Ask { sha256, changed } = security::verdict(&prefs, &bashrc) else {
+            panic!("a new file is asked about");
+        };
+        assert!(!changed);
+        prefs.trusted_environments.push(TrustedFile {
+            path: bashrc.to_string_lossy().into_owned(),
+            sha256,
+        });
+        assert_eq!(
+            security::verdict(&prefs, &bashrc),
+            security::Verdict::Allowed
+        );
+        std::fs::write(&bashrc, "export WM_PROJECT_DIR=/y\n")?;
+        assert!(matches!(
+            security::verdict(&prefs, &bashrc),
+            security::Verdict::Ask { changed: true, .. }
+        ));
+        prefs.confirm_openfoam_environment = false;
+        assert_eq!(
+            security::verdict(&prefs, &bashrc),
+            security::Verdict::Allowed
+        );
+        prefs.confirm_openfoam_environment = true;
+        assert_eq!(
+            security::verdict(&prefs, &root.path().join("absent")),
+            security::Verdict::Unreadable
+        );
+        Ok(())
+    }
+
+    /// The trust covers what etc/bashrc sources from its own etc folder:
+    /// etc/prefs.sh and every file in etc/config.sh.
+    #[test]
+    fn trust_covers_the_files_bashrc_sources_from_etc() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let etc = root.path().join("etc");
+        std::fs::create_dir_all(etc.join("config.sh"))?;
+        let bashrc = etc.join("bashrc");
+        std::fs::write(&bashrc, "source config.sh/settings\n")?;
+        std::fs::write(etc.join("config.sh").join("settings"), "a\n")?;
+        let mut prefs = Preferences::default();
+        let security::Verdict::Ask { sha256, .. } = security::verdict(&prefs, &bashrc) else {
+            panic!("new");
+        };
+        prefs.trusted_environments.push(TrustedFile {
+            path: bashrc.to_string_lossy().into_owned(),
+            sha256,
+        });
+        assert_eq!(
+            security::verdict(&prefs, &bashrc),
+            security::Verdict::Allowed
+        );
+        let stamp = |path: &std::path::Path, secs: u64| -> anyhow::Result<()> {
+            let file = std::fs::OpenOptions::new().write(true).open(path)?;
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))?;
+            Ok(())
+        };
+        let settings = etc.join("config.sh").join("settings");
+        std::fs::write(&settings, "b\n")?;
+        stamp(&settings, 1_000)?;
+        assert!(
+            matches!(
+                security::verdict(&prefs, &bashrc),
+                security::Verdict::Ask { changed: true, .. }
+            ),
+            "a changed config.sh file asks again"
+        );
+        std::fs::write(&settings, "a\n")?;
+        stamp(&settings, 2_000)?;
+        assert_eq!(
+            security::verdict(&prefs, &bashrc),
+            security::Verdict::Allowed
+        );
+        std::fs::write(etc.join("prefs.sh"), "export X=1\n")?;
+        assert!(
+            matches!(
+                security::verdict(&prefs, &bashrc),
+                security::Verdict::Ask { changed: true, .. }
+            ),
+            "a new prefs.sh asks again"
+        );
+        Ok(())
+    }
+
+    /// The environment is hashed once per change (path and modification
+    /// times), not every frame.
+    #[test]
+    fn the_environment_hash_is_cached_until_a_file_changes() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let bashrc = root.path().join("bashrc");
+        std::fs::write(&bashrc, "x\n")?;
+        let prefs = Preferences::default();
+        let before = security::hashes_computed();
+        for _ in 0..5 {
+            security::verdict(&prefs, &bashrc);
+        }
+        assert_eq!(security::hashes_computed() - before, 1);
+        std::fs::write(&bashrc, "y\n")?;
+        let file = std::fs::OpenOptions::new().write(true).open(&bashrc)?;
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5_000))?;
+        security::verdict(&prefs, &bashrc);
+        assert_eq!(
+            security::hashes_computed() - before,
+            2,
+            "a change hashes again"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_operation_waits_for_the_answer_and_cancel_starts_nothing() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let bashrc = root.path().join("etc/bashrc");
+        std::fs::create_dir_all(bashrc.parent().unwrap())?;
+        std::fs::write(&bashrc, "export WM_PROJECT_DIR=/x\n")?;
+        let mut app = Workspace::default();
+        app.prefs.openfoam_bashrc = bashrc.to_string_lossy().into_owned();
+        assert!(app.allow_openfoam_for(Command::Check).is_none());
+        assert!(app.prefs_dialog.trust.is_some(), "the question is up");
+        assert!(app.prefs_dialog.is_open(), "shortcuts wait");
+        assert!(app.openfoam_check_blocked(Some(&bashrc)).is_some());
+        app.allow_openfoam_environment();
+        app.prefs_dialog.trust = None;
+        assert!(app.allow_openfoam_for(Command::Check).is_some());
+        assert_eq!(app.openfoam_check_blocked(Some(&bashrc)), None);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "gui-tests")]
+mod gui_tests {
+    use super::*;
+    use kit::prefs_window::Button as B;
+    use std::time::{Duration, Instant};
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+    fn frame_at(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        size: egui::Vec2,
+    ) -> egui::accesskit::TreeUpdate {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    }
+    fn frame(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
+        frame_at(app, ctx, events, vec2(900.0, 600.0))
+    }
+    fn focused(tree: &egui::accesskit::TreeUpdate) -> Option<egui::accesskit::Node> {
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .map(|(_, node)| node.clone())
+    }
+    fn settled(app: &mut Workspace, ctx: &egui::Context) -> Option<String> {
+        let mut label = None;
+        for _ in 0..4 {
+            label = focused(&frame(app, ctx, vec![])).and_then(|n| n.label().map(str::to_owned));
+        }
+        label
+    }
+    fn press(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        k: egui::Key,
+        m: egui::Modifiers,
+    ) -> Option<String> {
+        frame(app, ctx, vec![key(k, m)]);
+        settled(app, ctx)
+    }
+    fn tab_to(app: &mut Workspace, ctx: &egui::Context, target: &str) {
+        for _ in 0..80 {
+            if press(app, ctx, egui::Key::Tab, egui::Modifiers::NONE).as_deref() == Some(target) {
+                return;
+            }
+        }
+        panic!("{target} not reached by Tab");
+    }
+    /// Every name and every shown text (a plain label publishes its text as its value).
+    fn labels(tree: &egui::accesskit::TreeUpdate) -> Vec<String> {
+        tree.nodes
+            .iter()
+            .flat_map(|(_, n)| [n.label().map(str::to_owned), n.value().map(str::to_owned)])
+            .flatten()
+            .collect()
+    }
+    /// Frames until `want` holds for the tree, or panic.
+    fn until(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        what: &str,
+        want: impl Fn(&[String]) -> bool,
+    ) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let names = labels(&frame(app, ctx, vec![]));
+            if want(&names) {
+                return names;
+            }
+            assert!(Instant::now() < deadline, "{what}: {names:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // Edit → Preferences… by keyboard only.
+    fn open(app: &mut Workspace, ctx: &egui::Context) {
+        frame(app, ctx, vec![]);
+        tab_to(app, ctx, "Edit");
+        press(app, ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        tab_to(app, ctx, "Preferences…");
+        press(app, ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(app.prefs_dialog.is_open());
+    }
+    fn context() -> egui::Context {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        ctx
+    }
+
+    #[test]
+    fn opens_on_search_keeps_tab_inside_and_escape_returns_to_edit() {
+        for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
+            let ctx = context();
+            let mut app = Workspace::default();
+            frame_at(&mut app, &ctx, vec![], size);
+            open(&mut app, &ctx);
+            let tree = frame_at(&mut app, &ctx, vec![], size);
+            assert!(tree
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Preferences")
+                    && matches!(
+                        n.role(),
+                        egui::accesskit::Role::Window | egui::accesskit::Role::Dialog
+                    )));
+            assert_eq!(
+                settled(&mut app, &ctx).as_deref(),
+                Some("Search preferences")
+            );
+            // Every page is in the sidebar, Sketch is not, nor Assistant or Plugins.
+            let names = labels(&tree);
+            for page in [
+                "General",
+                "Appearance",
+                "Layout",
+                "Graphics",
+                "Setup",
+                "OpenFOAM",
+                "Hardware",
+                "Security",
+                "Tools",
+                "Navigation",
+                "3D mouse",
+                "Shortcuts",
+            ] {
+                assert!(names.iter().any(|n| n == page), "{page}");
+            }
+            // Units is a section of General, not a page of its own.
+            assert!(!PAGES.iter().any(|p| matches!(
+                p,
+                kit::prefs_window::Page::Host(h) if h.label == "Units"
+            )));
+            for absent in ["Sketch", "Assistant", "Plugins"] {
+                assert!(!names.iter().any(|n| n == absent), "{absent}");
+            }
+            // Tab never leaves the window for the menu bar behind it.
+            let layer = |ctx: &egui::Context, id: Option<egui::Id>| {
+                id.and_then(|id| ctx.read_response(id)).map(|r| r.layer_id)
+            };
+            let window = layer(&ctx, Some(kit::prefs_window::search_id(window_id())));
+            assert!(window.is_some());
+            let mut stops = std::collections::BTreeSet::new();
+            for _ in 0..60 {
+                frame_at(
+                    &mut app,
+                    &ctx,
+                    vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+                    size,
+                );
+                let tree = frame_at(&mut app, &ctx, vec![], size);
+                let now = ctx.memory(|m| m.focused());
+                assert_eq!(
+                    layer(&ctx, now),
+                    window,
+                    "focus left the window: {:?}",
+                    focused(&tree).map(|n| n.label().map(str::to_owned))
+                );
+                stops.extend(focused(&tree).and_then(|n| n.label().map(str::to_owned)));
+            }
+            for stop in ["Search preferences", "OK", "Cancel", "General"] {
+                assert!(stops.contains(stop), "{stop} not reached: {stops:?}");
+            }
+            assert_eq!(
+                press(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE).as_deref(),
+                Some("Edit")
+            );
+            assert!(!app.prefs_dialog.is_open());
+        }
+    }
+
+    #[test]
+    fn search_finds_cores_on_the_hardware_page() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        settled(&mut app, &ctx);
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::F, egui::Modifiers::COMMAND)],
+        );
+        frame(&mut app, &ctx, vec![egui::Event::Text("cores".into())]);
+        let names = until(&mut app, &ctx, "search result", |names| {
+            names.iter().any(|n| n == "Cores to use for solving")
+        });
+        assert!(
+            !names.iter().any(|n| n.starts_with("Theme")),
+            "other settings hidden"
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.prefs_dialog.page(), PAGE_HARDWARE);
+        // The page names the processor and memory once the check finishes.
+        until(&mut app, &ctx, "hardware facts", |names| {
+            names.iter().any(|n| n.starts_with("Processor: "))
+                && names.iter().any(|n| n.starts_with("Memory: "))
+                && names.iter().any(|n| n.starts_with("Cores: "))
+        });
+    }
+
+    #[test]
+    fn cancel_puts_back_apply_saves_and_ok_saves_and_closes() -> anyhow::Result<()> {
+        let ctx = context();
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("cfg").join(FILE_NAME);
+        let mut app = Workspace::with_preferences(
+            Preferences::default(),
+            Store::File(path.clone()),
+            None,
+            Default::default(),
+        );
+        open(&mut app, &ctx);
+        // Changes show at once…
+        app.prefs.reduce_motion = true;
+        app.prefs.ui_scale = 1.5;
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        assert_eq!(ctx.global_style().animation_time, 0.0);
+        assert_eq!(ctx.zoom_factor(), 1.5);
+        // …a recent-list save meanwhile writes only what Cancel would keep…
+        app.save_recent();
+        assert!(!load(&path).0.reduce_motion);
+        // …and Cancel puts them back.
+        kit::prefs_window::press(&mut app, PAGES, B::Cancel).unwrap();
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        assert!(!app.prefs.reduce_motion);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+        assert!(ctx.global_style().animation_time > 0.0);
+        assert!(!load(&path).0.reduce_motion, "Cancel writes nothing new");
+
+        open(&mut app, &ctx);
+        app.prefs.recovery_interval_secs = 90;
+        kit::prefs_window::press(&mut app, PAGES, B::Apply).unwrap();
+        assert!(app.prefs_dialog.is_open());
+        assert_eq!(load(&path).0.recovery_interval_secs, 90);
+        assert_eq!(app.status, "Preferences saved");
+        app.prefs.msaa = 4;
+        kit::prefs_window::press(&mut app, PAGES, B::Cancel).unwrap();
+        assert_eq!(
+            app.prefs.recovery_interval_secs, 90,
+            "Cancel keeps what was applied"
+        );
+        assert_eq!(app.prefs.msaa, 0);
+
+        open(&mut app, &ctx);
+        app.prefs.msaa = 4;
+        tab_to(&mut app, &ctx, "OK");
+        let after = press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(!app.prefs_dialog.is_open());
+        assert_eq!(after.as_deref(), Some("Edit"));
+        assert_eq!(load(&path).0.msaa, 4);
+        assert!(app.status.contains("apply on restart"), "{}", app.status);
+        Ok(())
+    }
+
+    #[test]
+    fn restore_page_defaults_resets_only_the_page_shown() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.prefs.default_ranks = 3;
+        app.prefs.theme = Theme::Dark;
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_HARDWARE;
+        frame(&mut app, &ctx, vec![]);
+        kit::prefs_window::press(&mut app, PAGES, B::Defaults).unwrap();
+        assert_eq!(app.prefs.default_ranks, 0);
+        assert_eq!(app.prefs.theme, Theme::Dark);
+        assert!(app.prefs_dialog.is_open());
+    }
+
+    #[test]
+    fn hardware_page_sets_the_cores_for_new_cases() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_HARDWARE;
+        let names = until(&mut app, &ctx, "automatic", |names| {
+            names.iter().any(|n| n == "Choose for me")
+        });
+        // The name stays the same on every computer; the numbers are help.
+        assert!(
+            names
+                .iter()
+                .any(|n| n.starts_with("Uses ") && n.contains(" of ") && n.contains("cores")),
+            "{names:?}"
+        );
+        assert!(!names.iter().any(|n| n.starts_with("Choose for me (")));
+        let auto = "Choose for me".to_owned();
+        // Untick "Choose for me": the field takes the recommended number.
+        tab_to(&mut app, &ctx, &auto);
+        press(&mut app, &ctx, egui::Key::Space, egui::Modifiers::NONE);
+        assert_eq!(app.prefs.default_ranks, settings::cpu().recommended);
+        app.prefs.default_ranks = 2;
+        kit::prefs_window::press(&mut app, PAGES, B::Ok).unwrap();
+        app.apply_setup_value(&serde_json::Value::Null, true);
+        assert_eq!(app.ranks, 2);
+    }
+
+    #[test]
+    fn browse_to_an_installation_shows_its_version_and_support() -> anyhow::Result<()> {
+        let ctx = context();
+        let root = tempfile::tempdir()?;
+        let install = root.path().join("OpenFOAM").join("OpenFOAM-14");
+        std::fs::create_dir_all(install.join("etc"))?;
+        std::fs::write(
+            install.join("etc/bashrc"),
+            "# Website:  https://openfoam.org\nexport WM_PROJECT_VERSION=14\n",
+        )?;
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_OPENFOAM;
+        frame(&mut app, &ctx, vec![]);
+        // The folder chooser answers with the installation folder.
+        app.finish_openfoam_pick(Ok(Some(install.clone())));
+        assert_eq!(
+            app.prefs.openfoam_bashrc,
+            install.join("etc/bashrc").to_string_lossy()
+        );
+        let names = until(&mut app, &ctx, "version", |names| {
+            names.iter().any(|n| n == "openfoam.org 14")
+        });
+        assert!(
+            names.iter().any(|n| n.starts_with("Supported:")),
+            "{names:?}"
+        );
+        assert!(names
+            .iter()
+            .any(|n| n == "Download OpenFOAM from openfoam.org"));
+        assert!(names
+            .iter()
+            .any(|n| n == "Browse for the OpenFOAM installation folder"));
+        // A folder without OpenFOAM says so and keeps the setting.
+        app.finish_openfoam_pick(Ok(Some(root.path().to_path_buf())));
+        assert_eq!(
+            app.prefs.openfoam_bashrc,
+            install.join("etc/bashrc").to_string_lossy()
+        );
+        let names = until(&mut app, &ctx, "note", |names| {
+            names
+                .iter()
+                .any(|n| n.starts_with("No OpenFOAM installation in"))
+        });
+        assert!(!names.is_empty());
+        // The downloads link opens openfoam.org.
+        app.open_link(fluidcraft::of::install::DOWNLOAD_URL);
+        assert_eq!(
+            app.menu_bar.opened_url,
+            Some("https://openfoam.org/download/")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn graphics_page_offers_the_cards_found_at_start() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.prefs_dialog.cards = vec![Card {
+            name: "Example GPU".into(),
+            kind: "dedicated".into(),
+            ..Default::default()
+        }];
+        app.prefs_dialog.active_card = Some("Example GPU".into());
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_GRAPHICS;
+        let names = until(&mut app, &ctx, "card", |names| {
+            names
+                .iter()
+                .any(|n| n == "Graphics card (applies on restart): Automatic (the system chooses)")
+        });
+        assert!(
+            names.iter().any(|n| n == "In use now: Example GPU"),
+            "{names:?}"
+        );
+        tab_to(
+            &mut app,
+            &ctx,
+            "Graphics card (applies on restart): Automatic (the system chooses)",
+        );
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        until(&mut app, &ctx, "option", |names| {
+            names.iter().any(|n| n == "Example GPU (dedicated)")
+        });
+    }
+
+    #[test]
+    fn shortcuts_are_ignored_while_preferences_are_open() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::F1, egui::Modifiers::NONE)],
+        );
+        assert!(app.menu_bar.dialog.is_none());
+        assert!(app.prefs_dialog.is_open());
+    }
+
+    #[test]
+    fn the_environment_question_is_named_and_escape_starts_nothing() -> anyhow::Result<()> {
+        let ctx = context();
+        let root = tempfile::tempdir()?;
+        let bashrc = root.path().join("etc/bashrc");
+        std::fs::create_dir_all(bashrc.parent().unwrap())?;
+        std::fs::write(&bashrc, "export WM_PROJECT_DIR=/x\n")?;
+        let mut app = Workspace::default();
+        app.prefs.openfoam_bashrc = bashrc.to_string_lossy().into_owned();
+        frame(&mut app, &ctx, vec![]);
+        app.start(Command::Check);
+        assert!(app.job.is_none(), "nothing runs before the answer");
+        let tree = frame(&mut app, &ctx, vec![]);
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == egui::accesskit::Role::AlertDialog
+                && n.label() == Some("Allow the OpenFOAM environment file?")));
+        assert_eq!(settled(&mut app, &ctx).as_deref(), Some("Cancel"));
+        press(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(app.prefs_dialog.trust.is_none());
+        assert!(app.job.is_none());
+        assert!(app.status.starts_with("Not started"), "{}", app.status);
+        // Allow starts the operation and remembers the file.
+        app.start(Command::Check);
+        frame(&mut app, &ctx, vec![]);
+        settled(&mut app, &ctx);
+        tab_to(&mut app, &ctx, "Allow and continue");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(app.prefs_dialog.trust.is_none());
+        assert_eq!(app.prefs.trusted_environments.len(), 1);
+        assert!(
+            app.job.is_some() || !app.status.starts_with("Not started"),
+            "{}",
+            app.status
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_snapshot_follows_the_interval() -> anyhow::Result<()> {
+        for (interval, due) in [(120, false), (30, true)] {
+            let ctx = context();
+            let root = tempfile::tempdir()?;
+            let mut app = Workspace::default();
+            app.prefs.recovery_interval_secs = interval;
+            app.sync_document(false)?;
+            app.documents.recovery_path = Some(root.path().join("r.flc"));
+            let before = Instant::now() - Duration::from_secs(31);
+            app.documents.last_recovery = Some(before);
+            frame(&mut app, &ctx, vec![]);
+            let ran = app.documents.last_recovery != Some(before);
+            assert_eq!(ran, due, "interval {interval}s");
+        }
+        Ok(())
+    }
+    /// The Setup stage and Preferences → General → Units edit one field, and
+    /// each change shows in both at once.
+    #[test]
+    fn temperature_unit_is_one_field_live_in_setup_and_preferences() -> anyhow::Result<()> {
+        use fluidcraft::units::TemperatureUnit;
+        let ctx = context();
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("cfg").join(FILE_NAME);
+        let mut app = Workspace::with_preferences(
+            Preferences::default(),
+            Store::File(path.clone()),
+            None,
+            Default::default(),
+        );
+        app.home_page = false;
+        app.stage = 3;
+        app.temperature = 293.15;
+        // SI with °C out of the box, in both places.
+        until(&mut app, &ctx, "setup in °C", |names| {
+            names
+                .iter()
+                .any(|n| n.contains("Operating temperature [°C]"))
+                && names.iter().any(|n| n == "Temperature unit: Celsius (°C)")
+        });
+        // Changed from the stage: the value is shown in °F, the case keeps
+        // kelvin, and the choice is saved.
+        tab_to(&mut app, &ctx, "Temperature unit: Celsius (°C)");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        tab_to(&mut app, &ctx, "Fahrenheit (°F)");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(app.prefs.temperature_unit, TemperatureUnit::Fahrenheit);
+        assert_eq!(app.temperature, 293.15, "the case keeps kelvin");
+        until(&mut app, &ctx, "setup in °F", |names| {
+            names
+                .iter()
+                .any(|n| n.contains("Operating temperature [°F]"))
+                && names.iter().any(|n| n == "68.0")
+        });
+        assert_eq!(load(&path).0.temperature_unit, TemperatureUnit::Fahrenheit);
+        // Preferences → General shows the stage's choice…
+        app.open_preferences_at(PAGE_GENERAL);
+        until(&mut app, &ctx, "general shows °F", |names| {
+            names
+                .iter()
+                .any(|n| n == "Temperature unit: Fahrenheit (°F)")
+                && names.iter().any(|n| n == "Unit system: SI (metric)")
+        });
+        // …and a change there shows on the stage behind it at once.
+        app.prefs.temperature_unit = TemperatureUnit::Kelvin;
+        until(&mut app, &ctx, "stage follows to K", |names| {
+            names
+                .iter()
+                .any(|n| n.contains("Operating temperature [K]"))
+                && names.iter().any(|n| n == "Temperature unit: Kelvin (K)")
+        });
+        // Cancel puts the stage's saved choice back in both.
+        kit::prefs_window::press(&mut app, PAGES, B::Cancel).unwrap();
+        until(&mut app, &ctx, "back to °F", |names| {
+            names
+                .iter()
+                .any(|n| n.contains("Operating temperature [°F]"))
+        });
+        assert_eq!(app.prefs.temperature_unit, TemperatureUnit::Fahrenheit);
+        Ok(())
+    }
+
+    #[test]
+    fn choosing_a_unit_system_sets_its_temperature_unit() {
+        use fluidcraft::units::{TemperatureUnit, UnitSystem};
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.open_preferences_at(PAGE_GENERAL);
+        settled(&mut app, &ctx);
+        tab_to(&mut app, &ctx, "Unit system: SI (metric)");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        tab_to(&mut app, &ctx, "US customary");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(app.prefs.unit_system, UnitSystem::Us);
+        assert_eq!(app.prefs.temperature_unit, TemperatureUnit::Fahrenheit);
+        kit::prefs_window::press(&mut app, PAGES, B::Defaults).unwrap();
+        assert_eq!(app.prefs.unit_system, UnitSystem::Si);
+        assert_eq!(app.prefs.temperature_unit, TemperatureUnit::Celsius);
+    }
+
+    #[test]
+    fn a_profile_is_saved_and_used_from_the_general_page() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.prefs.theme = Theme::Dark;
+        app.open_preferences_at(PAGE_GENERAL);
+        settled(&mut app, &ctx);
+        tab_to(&mut app, &ctx, "New profile name");
+        frame(&mut app, &ctx, vec![egui::Event::Text("Night".into())]);
+        assert_eq!(app.prefs_dialog.profile_name, "Night");
+        tab_to(&mut app, &ctx, "Save as new profile");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(app.prefs.profiles.len(), 1);
+        assert_eq!(app.prefs.profiles[0].name, "Night");
+        until(&mut app, &ctx, "listed in use", |names| {
+            names.iter().any(|n| n == "Night (in use)")
+        });
+        app.prefs.theme = Theme::Light;
+        tab_to(&mut app, &ctx, "Use profile Night");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(app.prefs.theme, Theme::Dark);
+        // Cancel puts back what was there before the window opened, and
+        // the profile with it.
+        kit::prefs_window::press(&mut app, PAGES, B::Cancel).unwrap();
+        assert!(app.prefs.profiles.is_empty());
+    }
+
+    /// A real Space key also types " ": it must toggle the focused check box,
+    /// not go to the search field. Typing in a text field keeps its spaces.
+    #[test]
+    fn space_toggles_a_check_box_instead_of_searching() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_HARDWARE;
+        let names = until(&mut app, &ctx, "automatic", |names| {
+            names.iter().any(|n| n == "Choose for me")
+        });
+        let auto = names
+            .iter()
+            .find(|n| n.starts_with("Choose for me"))
+            .unwrap()
+            .clone();
+        tab_to(&mut app, &ctx, &auto);
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                key(egui::Key::Space, egui::Modifiers::NONE),
+                egui::Event::Text(" ".into()),
+            ],
+        );
+        let after = settled(&mut app, &ctx);
+        assert_eq!(app.prefs.default_ranks, settings::cpu().recommended);
+        assert!(
+            app.prefs_dialog.state.filter.is_empty(),
+            "nothing typed into search"
+        );
+        assert_ne!(after.as_deref(), Some("Search preferences"));
+        // A space typed into a text field stays there.
+        app.prefs_dialog.state.section = PAGE_GENERAL;
+        frame(&mut app, &ctx, vec![]);
+        tab_to(&mut app, &ctx, "New profile name");
+        frame(&mut app, &ctx, vec![egui::Event::Text("Big".into())]);
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                key(egui::Key::Space, egui::Modifiers::NONE),
+                egui::Event::Text(" ".into()),
+            ],
+        );
+        frame(&mut app, &ctx, vec![egui::Event::Text("screen".into())]);
+        assert_eq!(app.prefs_dialog.profile_name, "Big screen");
+    }
+
+    #[test]
+    fn enter_on_browse_opens_the_folder_chooser() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_OPENFOAM;
+        frame(&mut app, &ctx, vec![]);
+        tab_to(
+            &mut app,
+            &ctx,
+            "Browse for the OpenFOAM installation folder",
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert!(
+            app.prefs_dialog.pick.is_some() || app.prefs_dialog.pick_note.is_some(),
+            "Browse… started the chooser"
+        );
+        assert!(app.prefs_dialog.is_open());
+    }
+
+    /// The Security page claims only what this build does.
+    #[test]
+    fn security_page_says_what_is_checked_and_what_is_planned() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_SECURITY;
+        let names = until(&mut app, &ctx, "security text", |names| {
+            names
+                .iter()
+                .any(|n| n.starts_with("What is checked: etc/bashrc"))
+        });
+        assert!(names.iter().any(|n| n.starts_with("Planned (#85, #96)")));
+        assert!(!names.iter().any(|n| n.starts_with("Always required")));
+    }
+
+    /// A check whose thread dies (a panic) stops with "Check again" instead
+    /// of starting over every frame.
+    #[test]
+    fn a_failed_hardware_check_waits_for_check_again() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_HARDWARE;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        drop(sender);
+        app.prefs_dialog.hardware = Pending::Running(receiver);
+        let names = until(&mut app, &ctx, "failure shown", |names| {
+            names
+                .iter()
+                .any(|n| n.starts_with("The hardware check stopped"))
+        });
+        assert!(names.iter().any(|n| n == "Check again"), "{names:?}");
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        assert!(
+            matches!(app.prefs_dialog.hardware, Pending::Failed(_)),
+            "not restarted"
+        );
+        tab_to(&mut app, &ctx, "Check again");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(
+            !matches!(app.prefs_dialog.hardware, Pending::Failed(_)),
+            "started again"
+        );
+    }
+
+    #[test]
+    fn saving_a_profile_under_a_name_in_use_asks_first() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.open_preferences_at(PAGE_GENERAL);
+        settled(&mut app, &ctx);
+        let save_as = |app: &mut Workspace, ctx: &egui::Context| {
+            tab_to(app, ctx, "New profile name");
+            frame(app, ctx, vec![egui::Event::Text("Night".into())]);
+            tab_to(app, ctx, "Save as new profile");
+            press(app, ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        };
+        save_as(&mut app, &ctx);
+        app.prefs.theme = Theme::Dark;
+        save_as(&mut app, &ctx);
+        assert_eq!(app.prefs.profiles.len(), 1);
+        assert_ne!(
+            app.prefs.profiles[0].settings["theme"], "Dark",
+            "not replaced yet"
+        );
+        tab_to(&mut app, &ctx, "Replace profile Night");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(app.prefs.profiles.len(), 1);
+        assert_eq!(app.prefs.profiles[0].settings["theme"], "Dark");
+    }
+
+    #[test]
+    fn the_installation_buttons_have_a_named_row() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_OPENFOAM;
+        until(&mut app, &ctx, "row", |names| {
+            names.iter().any(|n| n == "Installation actions")
+        });
+    }
+
+    /// Tab reaches Cancel, Apply and OK from every page, at both window sizes.
+    #[test]
+    fn tab_reaches_the_footer_buttons_on_every_page() {
+        for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
+            for page in 0..PAGES.len() {
+                let ctx = context();
+                let mut app = Workspace::default();
+                app.open_preferences_at(page);
+                let mut seen = std::collections::BTreeSet::new();
+                for _ in 0..4 {
+                    frame_at(&mut app, &ctx, vec![], size);
+                }
+                app.prefs.reduce_motion = !app.prefs.reduce_motion; // enables Apply
+                frame_at(&mut app, &ctx, vec![], size);
+                for _ in 0..400 {
+                    frame_at(
+                        &mut app,
+                        &ctx,
+                        vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+                        size,
+                    );
+                    let tree = frame_at(&mut app, &ctx, vec![], size);
+                    if let Some(name) = focused(&tree).and_then(|n| n.label().map(str::to_owned)) {
+                        seen.insert(name);
+                    }
+                    if ["Cancel", "Apply", "OK"].iter().all(|b| seen.contains(*b)) {
+                        break;
+                    }
+                }
+                for button in ["Cancel", "Apply", "OK"] {
+                    assert!(
+                        seen.contains(button),
+                        "{button} not reached by Tab on page {page} at {size:?}: {seen:?}"
+                    );
+                }
+                assert!(app.prefs_dialog.is_open());
+            }
+        }
+    }
+}

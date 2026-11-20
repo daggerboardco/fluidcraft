@@ -38,7 +38,8 @@ const STAGES: [&str; 7] = [
     "Results",
 ];
 fn main() -> eframe::Result {
-    let (prefs, notice, store) = preferences::startup();
+    let (mut prefs, notice, store) = preferences::startup();
+    let notice = preferences::guard_card(&mut prefs, &store).or(notice);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -52,12 +53,14 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             solidcraft_look::install(&cc.egui_ctx);
             solidcraft_theme::apply(&cc.egui_ctx);
-            Ok(Box::new(Workspace::with_preferences(
+            let mut app = Workspace::with_preferences(
                 prefs,
                 store,
                 notice,
                 rfd::AsyncFileDialog::new().set_parent(cc),
-            )))
+            );
+            (app.prefs_dialog.cards, app.prefs_dialog.active_card) = preferences::cards(cc);
+            Ok(Box::new(app))
         }),
     )
 }
@@ -221,7 +224,7 @@ struct Workspace {
     folder_pick: Option<std::sync::mpsc::Receiver<Result<Option<std::path::PathBuf>, String>>>,
     prefs: preferences::Preferences,
     prefs_store: preferences::Store,
-    prefs_dialog: Option<preferences::Dialog>,
+    prefs_dialog: preferences::Dialog,
     prefs_scale_pending: bool,
     openfoam: preferences::InstallCache,
 }
@@ -296,7 +299,7 @@ impl Default for Workspace {
             folder_pick: None,
             prefs: Default::default(),
             prefs_store: preferences::Store::Memory,
-            prefs_dialog: None,
+            prefs_dialog: Default::default(),
             prefs_scale_pending: false,
             openfoam: Default::default(),
         }
@@ -311,7 +314,7 @@ impl Workspace {
     ) -> Self {
         let mut app = Self {
             recent: prefs.recent.clone(),
-            ranks: prefs.default_ranks,
+            ranks: prefs.solver_cores(),
             prefs: prefs.sanitized(),
             prefs_store,
             prefs_scale_pending: true,
@@ -620,6 +623,11 @@ impl Workspace {
         self.launch_command(command);
     }
     fn launch_command(&mut self, command: Command) {
+        // Preferences → Security: a new or changed OpenFOAM environment file
+        // waits for the user to allow it.
+        let Some(command) = self.allow_openfoam_for(command) else {
+            return;
+        };
         self.detail.clear();
         self.fields = Default::default();
         self.mesh = None;
@@ -834,9 +842,7 @@ impl Workspace {
                 let fluids =
                     ["water", "dry_air", "therminol_66", "liquid_sodium"].map(String::from);
                 accessibility::combo(ui, "Fluid for new case", &mut self.fluid, &fluids);
-                let label = ui.label("Operating temperature [K]");
-                ui.add(egui::DragValue::new(&mut self.temperature).speed(0.1))
-                    .labelled_by(label.id);
+                self.setup_temperature(ui);
                 match fluidcraft::materials::builtin(&self.fluid)
                     .and_then(|d| d.evaluate(self.temperature, None))
                 {

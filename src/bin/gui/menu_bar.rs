@@ -212,7 +212,7 @@ impl Workspace {
         self.documents.prompting()
             || self.selection_pending()
             || self.menu_bar.dialog.is_some()
-            || self.prefs_dialog.is_some()
+            || self.prefs_dialog.is_open()
     }
 
     /// Standard shortcuts. Modified keys only, so text editing keeps its keys;
@@ -316,7 +316,10 @@ impl Workspace {
                         Probe::Done(Ok(_)) | Probe::Running(_)
                     ))
                 {
-                    self.menu_bar.openfoam = Probe::Running(probe_openfoam(bashrc.clone()));
+                    self.menu_bar.openfoam = match self.openfoam_check_blocked(bashrc.as_deref()) {
+                        Some(reason) => Probe::Done(Err(reason)),
+                        None => Probe::Running(probe_openfoam(bashrc.clone())),
+                    };
                     self.menu_bar.openfoam_probed = Some(bashrc);
                 }
             }
@@ -331,7 +334,7 @@ impl Workspace {
         self.menu_bar.dialog_return = self.menu_bar.help.or(self.commands_focus);
     }
 
-    fn open_link(&mut self, url: &'static str) {
+    pub(super) fn open_link(&mut self, url: &'static str) {
         self.menu_bar.opened_url = Some(url);
         #[cfg(not(test))]
         let result = std::process::Command::new("xdg-open")

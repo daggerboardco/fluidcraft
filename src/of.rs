@@ -4,6 +4,8 @@
 //! invokes `blockMesh`, `snappyHexMesh`, `decomposePar`, and solvers as
 //! subprocesses. No FFI.
 
+pub mod install;
+
 use crate::error::FluidcraftError;
 use crate::geometry;
 use crate::meshing;

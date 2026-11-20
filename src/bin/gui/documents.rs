@@ -307,7 +307,7 @@ impl Workspace {
         self.fluid = setup["fluid"].as_str().unwrap_or("water").into();
         self.temperature = setup["temperature"].as_f64().unwrap_or(293.15);
         let default_ranks = if new_case {
-            self.prefs.default_ranks as u64
+            self.prefs.solver_cores() as u64
         } else {
             1
         };

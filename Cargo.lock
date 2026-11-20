@@ -1216,6 +1216,8 @@ dependencies = [
  "solidcraft-look",
  "solidcraft-theme",
  "solidcraft-ui-kit",
+ "solidcraft-ui-registry",
+ "solidcraft-ui-text",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
