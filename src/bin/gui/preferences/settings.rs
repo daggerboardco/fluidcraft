@@ -86,6 +86,9 @@ preference_settings! {
         => number("Number of recent files", "How many cases File → Open Recent lists.", RECENT);
     /// Open Recent, newest first. Not a setting: no page resets it.
     recent: Vec<String> = Vec::new();
+    /// The flow type the last new case used: the New case dialog's default.
+    /// Not a setting: no page resets it.
+    internal_flow: bool = false;
     // Appearance
     theme: Theme = Theme::System, PAGE_APPEARANCE;
     ui_scale: f32 = 1.0, PAGE_APPEARANCE;

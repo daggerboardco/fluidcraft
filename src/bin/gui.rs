@@ -12,6 +12,8 @@ mod geometry_import;
 mod home;
 #[path = "gui/menu_bar.rs"]
 mod menu_bar;
+#[path = "gui/physics.rs"]
+mod physics;
 #[path = "gui/preferences.rs"]
 mod preferences;
 #[path = "gui/simulations.rs"]
@@ -19,6 +21,8 @@ mod simulations;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/stage_layout_tests.rs"]
 mod stage_layout_tests;
+#[path = "gui/stages.rs"]
+mod stages;
 #[path = "gui/start_summary.rs"]
 mod start_summary;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
@@ -28,15 +32,111 @@ use fluidcraft::{
 };
 use solidcraft_theme::Tokens;
 use solidcraft_ui_kit as kit;
-const STAGES: [&str; 7] = [
+/// The setup stages in study order (#100).
+const STAGES: [&str; 6] = [
     "Geometry",
-    "Domain",
+    "Physics",
+    "Boundary conditions",
     "Mesh",
-    "Materials",
-    "Boundaries",
     "Solve",
     "Results",
 ];
+const GEOMETRY: usize = 0;
+const PHYSICS: usize = 1;
+const BOUNDARY_CONDITIONS: usize = 2;
+const MESH: usize = 3;
+const SOLVE: usize = 4;
+const RESULTS: usize = 5;
+/// Size of the state word at the end of each Stage list row.
+const STATE_FONT: f32 = 11.0;
+/// Room in a Stage list row besides its name and state word: the row's
+/// indent before the name, a gap, and the margin after the word.
+const STAGE_ROW_ROOM: f32 = 52.0;
+
+/// WCAG relative luminance of an sRGB colour.
+fn luminance(c: Color32) -> f64 {
+    let lin = |v: u8| {
+        let v = v as f64 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// WCAG contrast ratio of two colours.
+fn contrast(a: Color32, b: Color32) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `weak`, moved toward `strong` only as far as small text needs to be
+/// readable on `background` (4.5:1).
+fn readable(weak: Color32, strong: Color32, background: Color32) -> Color32 {
+    (0..=20)
+        .map(|step| weak.lerp_to_gamma(strong, step as f32 / 20.0))
+        .find(|c| contrast(*c, background) >= 4.5)
+        .unwrap_or(strong)
+}
+
+/// The colour of the state word in each Stage list row: the theme's faint
+/// text, made readable on the panel.
+fn stage_state_color(visuals: &egui::Visuals) -> Color32 {
+    readable(
+        visuals.weak_text_color(),
+        visuals.text_color(),
+        visuals.panel_fill,
+    )
+}
+
+/// The state word's colour on the selected row, which is drawn on the
+/// accent's tint: the faint text, moved toward the accent's ink (the
+/// selected name's colour) as far as that tint needs.
+fn selected_stage_state_color(
+    visuals: &egui::Visuals,
+    accent: solidcraft_theme::TabAccent,
+) -> Color32 {
+    readable(
+        visuals.weak_text_color(),
+        accent.ink,
+        over(accent.soft, visuals.panel_fill),
+    )
+}
+
+/// `top` painted over the opaque `bottom` (premultiplied alpha).
+fn over(top: Color32, bottom: Color32) -> Color32 {
+    let a = top.a() as f32 / 255.0;
+    let mix = |t: u8, b: u8| (t as f32 + b as f32 * (1.0 - a)).round().min(255.0) as u8;
+    Color32::from_rgb(
+        mix(top.r(), bottom.r()),
+        mix(top.g(), bottom.g()),
+        mix(top.b(), bottom.b()),
+    )
+}
+
+/// The narrowest Stage list in which every stage name (semibold, as the
+/// selected row draws it) and every state word fit side by side.
+fn stage_list_min_width(ctx: &egui::Context) -> f32 {
+    let label = Tokens::get().font_label;
+    let width = |text: &str, font: egui::FontId| {
+        ctx.fonts_mut(|f| {
+            f.layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+                .size()
+                .x
+        })
+    };
+    let name = STAGES
+        .iter()
+        .map(|s| width(s, kit::type_face::semibold(label)))
+        .fold(0.0, f32::max);
+    let word = ["Complete", "Incomplete", "Review", "Rerun", "Stale"]
+        .iter()
+        .map(|w| width(w, egui::FontId::proportional(STATE_FONT)))
+        .fold(0.0, f32::max);
+    (name + word + STAGE_ROW_ROOM).ceil()
+}
 fn main() -> eframe::Result {
     let (mut prefs, notice, store) = preferences::startup();
     let notice = preferences::guard_card(&mut prefs, &store).or(notice);
@@ -112,6 +212,13 @@ fn stale_lock_notice(case: &str) -> Option<String> {
         _ => None,
     }
 }
+/// The operation a job runs, for what its success brings up to date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operation {
+    Create,
+    Mesh,
+    Solve,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HomeAction {
     Start,
@@ -163,6 +270,8 @@ struct Workspace {
     pending_box: bool,
     pending_blank: bool,
     pending_case: String,
+    // The New case dialog's flow type: Internal (true) or External flow.
+    pending_internal: bool,
     stage_rows: Vec<(Rect, String)>,
     reading_preview: bool,
     preview_file: Option<std::path::PathBuf>,
@@ -227,6 +336,12 @@ struct Workspace {
     prefs_dialog: preferences::Dialog,
     prefs_scale_pending: bool,
     openfoam: preferences::InstallCache,
+    // Stage marks (review, stale mesh and results), the case directory as
+    // last looked at, and setting edits on their way to the case files.
+    marks: stages::Marks,
+    disk: stages::Disk,
+    sync: stages::CaseSync,
+    operation: Option<Operation>,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -253,6 +368,7 @@ impl Default for Workspace {
             pending_box: false,
             pending_blank: false,
             pending_case: String::new(),
+            pending_internal: false,
             stage_rows: Vec::new(),
             reading_preview: true,
             preview_file: None,
@@ -302,6 +418,10 @@ impl Default for Workspace {
             prefs_dialog: Default::default(),
             prefs_scale_pending: false,
             openfoam: Default::default(),
+            marks: Default::default(),
+            disk: Default::default(),
+            sync: Default::default(),
+            operation: None,
         }
     }
 }
@@ -343,6 +463,16 @@ impl Workspace {
         self.case_editable() && !self.selection_pending()
     }
     fn apply_route(&mut self, route: Route) {
+        // Leaving a stage marked for review means it has been seen.
+        if let Route::Setup(stage) = self.route() {
+            if route != Route::Setup(stage) {
+                self.marks.review.remove(&stage);
+                if self.marks.review.is_empty() {
+                    // Both stages seen: the current flow type is the new baseline.
+                    self.marks.flow_before_review = None;
+                }
+            }
+        }
         self.home_page = !matches!(route, Route::Setup(_));
         match route {
             Route::Home => self.home_section = HomeAction::Start,
@@ -442,6 +572,7 @@ impl Workspace {
                 doc.archive_case_attachment();
             }
             self.simulations.clear_results();
+            self.marks = Default::default();
             self.case = case;
             self.fields = Default::default();
             self.mesh = None;
@@ -557,6 +688,16 @@ impl Workspace {
             self.status = error.to_string();
             return;
         }
+        // Mesh and solve read the case files: write pending setting edits first.
+        if matches!(
+            command,
+            Command::Mesh { .. } | Command::Solve { .. } | Command::Parallel { .. }
+        ) {
+            if let Err(error) = self.flush_case_files() {
+                self.status = error.to_string();
+                return;
+            }
+        }
         if let Command::New {
             geometry: Some(input),
             scale,
@@ -641,9 +782,16 @@ impl Workspace {
         let bashrc = self.openfoam_install().bashrc().map(Into::into);
         let launch = fluidcraft::workspace::Launch::for_command(&command, bashrc);
         let solving = matches!(command, Command::Solve { .. } | Command::Parallel { .. });
+        let operation = match &command {
+            Command::New { .. } => Some(Operation::Create),
+            Command::Mesh { .. } => Some(Operation::Mesh),
+            Command::Solve { .. } | Command::Parallel { .. } => Some(Operation::Solve),
+            _ => None,
+        };
         match Job::start_with(command, launch) {
             Ok(job) => {
                 self.solving = solving;
+                self.operation = operation;
                 self.progress_step = None;
                 self.announcer = Default::default();
                 self.creating_case = creating_case;
@@ -773,14 +921,14 @@ impl Workspace {
         } else if !self.geometry.is_empty() && !self.preview_ready() {
             Some("Preview the geometry before creating the case.".into())
         } else if !self.domain.valid(self.preview_bounds()) {
-            Some("Fix the domain on the Domain stage.".into())
+            Some("Fix the flow box on the Geometry stage.".into())
         } else if !(self.scale.is_finite() && self.scale > 0.0) {
             Some("This document's geometry scale is invalid.".into())
         } else if fluidcraft::materials::builtin(&self.fluid)
             .and_then(|d| d.evaluate(self.temperature, None))
             .is_err()
         {
-            Some("Choose a valid material on the Materials stage.".into())
+            Some("Choose a fluid and a temperature in its valid range on the Physics stage.".into())
         } else {
             None
         }
@@ -791,21 +939,28 @@ impl Workspace {
         ui.heading(STAGES[self.stage]);
         ui.separator();
         self.geometry_review_ui(ui);
+        self.stage_notice(ui);
         match self.stage {
-            0 => {
+            GEOMETRY => {
                 self.geometry_stage(ui);
+                if !self.domain.internal() {
+                    ui.separator();
+                    let bounds = self.preview_bounds();
+                    self.domain.flow_box(ui, bounds);
+                }
                 ui.separator();
-                let mesh_options = ui.collapsing("Advanced mesh options", |ui| {
-                    ui.checkbox(&mut self.layers, "Generate boundary layers");
-                });
-                accessibility::disclosure_state(ui, &mesh_options);
                 let blocker = self.creation_blocker();
-                ui.label(blocker.as_deref().unwrap_or(
-                    "Ready to create the case. Existing directories are never overwritten.",
-                ));
+                let created = self.case_created();
+                ui.label(match (&blocker, created) {
+                    (_, true) => "The case files exist. Changes on any stage update them at once.",
+                    (Some(blocker), false) => blocker.as_str(),
+                    (None, false) => {
+                        "Ready to create the case. Existing directories are never overwritten."
+                    }
+                });
                 if ui
                     .add_enabled(
-                        blocker.is_none(),
+                        blocker.is_none() && !created,
                         egui::Button::new("Create independent case"),
                     )
                     .clicked()
@@ -816,16 +971,20 @@ impl Workspace {
                     self.load_surface();
                 }
             }
-            1 => {
+            PHYSICS => self.physics_stage(ui),
+            BOUNDARY_CONDITIONS => {
                 let bounds = self.preview_bounds();
-                self.domain.show(ui, false, bounds);
+                self.domain.boundary_conditions(ui, bounds);
             }
-            2 => {
+            MESH => {
+                self.domain
+                    .mesh_settings(ui, &mut self.layers, !self.geometry.is_empty());
+                ui.separator();
                 let ready = std::path::Path::new(&self.case)
                     .join("system/blockMeshDict")
                     .is_file();
                 ui.label(if ready {
-                    "Review the domain and boundaries before meshing. The surface preview is not the volume mesh."
+                    "The surface preview is not the volume mesh."
                 } else {
                     "Create the case on the Geometry stage first."
                 });
@@ -838,28 +997,7 @@ impl Workspace {
                     });
                 }
             }
-            3 => {
-                let fluids =
-                    ["water", "dry_air", "therminol_66", "liquid_sodium"].map(String::from);
-                accessibility::combo(ui, "Fluid for new case", &mut self.fluid, &fluids);
-                self.setup_temperature(ui);
-                match fluidcraft::materials::builtin(&self.fluid)
-                    .and_then(|d| d.evaluate(self.temperature, None))
-                {
-                    Ok(snapshot) => {
-                        ui.label(serde_json::to_string_pretty(&snapshot).unwrap_or_default());
-                    }
-                    Err(e) => {
-                        ui.colored_label(Color32::LIGHT_RED, e.to_string());
-                    }
-                }
-                ui.label("Isothermal properties, not solved heat transfer. Changes apply only to the next new case.");
-            }
-            4 => {
-                let bounds = self.preview_bounds();
-                self.domain.show(ui, true, bounds);
-            }
-            5 => {
+            SOLVE => {
                 let ranks = ui.add(
                     egui::DragValue::new(&mut self.ranks)
                         .range(1..=256)
@@ -968,7 +1106,7 @@ impl Workspace {
         });
     }
     fn viewport(&mut self, ui: &mut egui::Ui) {
-        if self.stage == 6 {
+        if self.stage == RESULTS {
             let case = self.result_case().to_owned();
             let discard = self.discard_saved_field(&case);
             self.fields.synchronize(ui.ctx(), &case, discard);
@@ -1165,6 +1303,12 @@ impl Workspace {
                 self.remember_case(path);
             }
         }
+        let operation = self.operation.take();
+        if result.is_ok() && !self.documents.capture_failed {
+            self.operation_succeeded(operation);
+        } else {
+            self.recheck_disk();
+        }
         self.job = None;
         self.finish_preview(result.is_ok());
         self.job = None;
@@ -1232,6 +1376,7 @@ impl Workspace {
             self.job.as_mut().and_then(Job::poll)
         };
         self.lifecycle(ctx, outcome);
+        self.poll_case_files(ctx);
         // Collect a finished saved-field read on any stage, so it never keeps
         // recovery (or anything else waiting on it) blocked off Results.
         self.fields.collect(ctx);
@@ -1327,8 +1472,13 @@ impl Workspace {
                     });
             });
         if self.menu_bar.stage_list {
+            let states: Vec<stages::State> =
+                (0..STAGES.len()).map(|i| self.stage_state(i)).collect();
+            let descriptions: Vec<String> = states.iter().map(stages::State::description).collect();
+            let min_width = stage_list_min_width(root.ctx());
             egui::Panel::left("browser")
-                .default_size(210.0)
+                .default_size(210.0_f32.max(min_width))
+                .min_size(min_width)
                 .show(root, |ui| {
                     let output = kit::browser::Browser::new(
                         &mut self.browser,
@@ -1361,11 +1511,34 @@ impl Workspace {
                         .iter()
                         .map(|d| (d.rect, d.label.clone()))
                         .collect();
+                    // Each row's completion state, right-aligned in the row.
+                    let weak = stage_state_color(ui.visuals());
+                    let on_selected = selected_stage_state_color(
+                        ui.visuals(),
+                        solidcraft_theme::TabAccent::current(ui.ctx()),
+                    );
+                    for (rect, label) in &self.stage_rows {
+                        if let Some(index) = STAGES.iter().position(|s| s == label) {
+                            // The same test as the row's own `selected`.
+                            let color = if self.stage == index {
+                                on_selected
+                            } else {
+                                weak
+                            };
+                            ui.painter().text(
+                                pos2(rect.right() - 6.0, rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                states[index].word(),
+                                egui::FontId::proportional(STATE_FONT),
+                                color,
+                            );
+                        }
+                    }
                     let rows = &self.stage_rows;
-                    accessibility::name_unlabeled_focus(ui.ctx(), |rect| {
-                        rows.iter()
-                            .find(|(row, _)| row.contains(rect.center()))
-                            .map(|(_, label)| label.clone())
+                    // Every row says its state (not only the focused one).
+                    accessibility::describe_rows(ui, rows, |label| {
+                        let index = STAGES.iter().position(|s| *s == label)?;
+                        Some(descriptions[index].clone())
                     });
                     for event in output.events {
                         if let kit::browser::Event::Click(id) = event {
@@ -1662,7 +1835,7 @@ mod tests {
                 Route::New,
                 Route::Templates,
                 Route::Setup(0),
-                Route::Setup(6),
+                Route::Setup(5),
             ] {
                 app.navigate(route);
                 let output = settle(&mut app, &ctx, bounds);

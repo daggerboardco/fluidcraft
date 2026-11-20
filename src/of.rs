@@ -1071,13 +1071,7 @@ async fn write_files(
     } else {
         match geometry {
             Some(profile) => generate_geometry_dicts(case, profile, setup).await?,
-            None => (
-                setup.map_or_else(|| BLOCK_MESH_DICT.to_string(), |s| s.block_mesh()),
-                setup.map_or_else(
-                    || SNAPPYHEXMESH_DICT.to_string(),
-                    |s| s.box_snappy(SNAPPYHEXMESH_DICT),
-                ),
-            ),
+            None => box_dicts(setup),
         }
     };
 
@@ -1097,36 +1091,8 @@ async fn write_files(
     // Initial + boundary-condition fields. When geometry is imported, the
     // snappy generator creates a wall patch for the imported triSurface, so the
     // fields must define a matching BC for that patch (audit 2026-11-05).
-    let stem = geometry
-        .map(|g| imported_surface_name(&g.input))
-        .unwrap_or_else(|| "part".to_string());
-    let has_geometry = geometry.is_some();
-
-    let u = if has_geometry {
-        with_surface_bc(FIELD_U, &surface_wall_bc(&stem, "noSlip", None))
-    } else {
-        FIELD_U.to_string()
-    };
-    let p = if has_geometry {
-        with_surface_bc(FIELD_P, &surface_wall_bc(&stem, "zeroGradient", None))
-    } else {
-        FIELD_P.to_string()
-    };
-    let (u, p) = setup.map_or((u, p), |s| s.fields(has_geometry.then_some(stem.as_str())));
-    let nut = if has_geometry {
-        with_surface_bc(FIELD_NUT, &surface_wall_bc(&stem, "zeroGradient", None))
-    } else {
-        FIELD_NUT.to_string()
-    };
-    let nu_tilda = if has_geometry {
-        with_surface_bc(
-            FIELD_NUTTILDA,
-            &surface_wall_bc(&stem, "fixedValue", Some("uniform 1e-05")),
-        )
-    } else {
-        FIELD_NUTTILDA.to_string()
-    };
-
+    let stem = geometry.map(|g| imported_surface_name(&g.input));
+    let [u, p, nut, nu_tilda] = external_fields(stem.as_deref(), setup);
     crate::cancellation::check()?;
     tokio::fs::write(case.join("0").join("U"), u).await?;
     crate::cancellation::check()?;
@@ -1207,30 +1173,78 @@ async fn generate_geometry_dicts(
         }
     };
     let _ = case;
+    external_dicts(&bbox, &stem, profile.add_layers, setup)
+}
 
+/// The mesh dictionaries of an external-flow case without a part: the
+/// baseline box, or the explicit setup's box.
+pub(crate) fn box_dicts(setup: Option<&crate::domain::Setup>) -> (String, String) {
+    (
+        setup.map_or_else(|| BLOCK_MESH_DICT.to_string(), |s| s.block_mesh()),
+        setup.map_or_else(
+            || SNAPPYHEXMESH_DICT.to_string(),
+            |s| s.box_snappy(SNAPPYHEXMESH_DICT),
+        ),
+    )
+}
+
+/// The mesh dictionaries of an external-flow case around the imported
+/// surface `constant/geometry/<stem>.stl` with this bounding box.
+pub(crate) fn external_dicts(
+    bbox: &meshing::BoundingBox,
+    stem: &str,
+    add_layers: bool,
+    setup: Option<&crate::domain::Setup>,
+) -> Result<(String, String)> {
     if let Some(setup) = setup {
-        setup.validate(Some(bbox))?;
+        setup.validate(Some(*bbox))?;
     }
+    let surface_file = format!("{stem}.stl");
     let margin = 0.5 * bbox.max_extent();
     let config = meshing::MeshingConfig {
-        geometry: bbox,
+        geometry: *bbox,
         box_margin: margin,
         // Keep the background resolution independent of STEP unit scale.
         base_cell_size: bbox.max_extent() / 10.0,
-        add_layers: profile.add_layers,
+        add_layers,
         ..Default::default()
     };
 
     let block_mesh_dict = setup.map_or_else(
-        || meshing::generate_block_mesh_dict(&bbox, margin, config.base_cell_size),
+        || meshing::generate_block_mesh_dict(bbox, margin, config.base_cell_size),
         |s| s.block_mesh(),
     );
     let snappy_dict = setup.map_or_else(
-        || meshing::generate_snappy_hex_mesh_dict(&config, &stem, &surface_file),
-        |s| meshing::generate_snappy_hex_mesh_dict_at(&config, &stem, &surface_file, s.fluid_point),
+        || meshing::generate_snappy_hex_mesh_dict(&config, stem, &surface_file),
+        |s| meshing::generate_snappy_hex_mesh_dict_at(&config, stem, &surface_file, s.fluid_point),
     );
 
     Ok((block_mesh_dict, snappy_dict))
+}
+
+/// The initial fields `0/U`, `0/p`, `0/nut` and `0/nuTilda` of an
+/// external-flow case, with a wall condition for the imported surface `stem`.
+pub(crate) fn external_fields(
+    stem: Option<&str>,
+    setup: Option<&crate::domain::Setup>,
+) -> [String; 4] {
+    let wall = |base: &str, kind: &str, value: Option<&str>| match stem {
+        Some(stem) => with_surface_bc(base, &surface_wall_bc(stem, kind, value)),
+        None => base.to_string(),
+    };
+    let (u, p) = match setup {
+        Some(s) => s.fields(stem),
+        None => (
+            wall(FIELD_U, "noSlip", None),
+            wall(FIELD_P, "zeroGradient", None),
+        ),
+    };
+    [
+        u,
+        p,
+        wall(FIELD_NUT, "zeroGradient", None),
+        wall(FIELD_NUTTILDA, "fixedValue", Some("uniform 1e-05")),
+    ]
 }
 
 /// Run `blockMesh` for the base hex mesh, then `snappyHexMesh` for

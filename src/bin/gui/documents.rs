@@ -273,6 +273,31 @@ fn merge_metadata(
     }
     merged
 }
+/// Stage indices before the study order (#100): Geometry, Domain, Mesh,
+/// Materials, Boundaries, Solve, Results. Domain and Materials became
+/// Physics; Boundaries became Boundary conditions.
+const LEGACY_STAGES: [usize; 7] = [
+    super::GEOMETRY,
+    super::PHYSICS,
+    super::MESH,
+    super::PHYSICS,
+    super::BOUNDARY_CONDITIONS,
+    super::SOLVE,
+    super::RESULTS,
+];
+/// The stage a saved view opens on: `study_stage`, else the older `stage`
+/// mapped to the stage that took over its settings.
+pub(super) fn stage_from_view(view: &serde_json::Value) -> usize {
+    match view["study_stage"].as_u64() {
+        Some(stage) => (stage as usize).min(super::RESULTS),
+        None => LEGACY_STAGES[(view["stage"].as_u64().unwrap_or(0) as usize).min(6)],
+    }
+}
+/// The older index of a stage, still saved as `stage` so earlier versions
+/// open on the stage holding the same settings (Physics opens Materials).
+pub(super) fn legacy_stage(stage: usize) -> usize {
+    [0, 3, 4, 2, 5, 6][stage.min(super::RESULTS)]
+}
 impl Workspace {
     pub(super) fn setup_value(&self) -> serde_json::Value {
         merge_metadata(
@@ -292,7 +317,8 @@ impl Workspace {
         merge_metadata(
             &self.documents.view_metadata,
             &self.documents.view_baseline,
-            serde_json::json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,"pan":[self.pan.x,self.pan.y],"visible":self.visible,"stage":self.stage}),
+            serde_json::json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,"pan":[self.pan.x,self.pan.y],"visible":self.visible,
+                "stage": legacy_stage(self.stage), "study_stage": self.stage, "stage_marks": self.marks.value()}),
         )
     }
     /// `new_case`: an empty setup for a new or closed document starts from the
@@ -340,6 +366,8 @@ impl Workspace {
             .unwrap_or_default();
         self.documents.domain_baseline = self.domain.metadata_value();
         self.documents.setup_baseline = self.setup_value();
+        // The loaded setup is what the case files were written with.
+        self.settle_case_files();
     }
     pub(super) fn sync_document(&mut self, capture: bool) -> anyhow::Result<()> {
         anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
@@ -529,6 +557,8 @@ impl Workspace {
         recovery: bool,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
+        // A case-file update holds the case lock the capture needs: let it finish.
+        self.wait_for_case_update();
         anyhow::ensure!(
             self.preview_read.is_none() && self.folder_pick.is_none() && self.recovery.is_none(),
             "Workspace is not quiescent"
@@ -830,7 +860,8 @@ impl Workspace {
             view["pan"][1].as_f64().unwrap_or(0.0) as f32,
         );
         self.visible = view["visible"].as_bool().unwrap_or(true);
-        self.stage = (view["stage"].as_u64().unwrap_or(0) as usize).min(6);
+        self.stage = stage_from_view(&view);
+        self.marks = super::stages::Marks::from_value(&view["stage_marks"]);
         self.documents.view_baseline = serde_json::Value::Null;
         self.documents.view_baseline = self.view_value();
         self.fields = Default::default();
@@ -1331,6 +1362,57 @@ fn recovery_directory() -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_indices_map_both_ways_between_the_old_and_the_study_order() {
+        use serde_json::json;
+        // Old order: Geometry, Domain, Mesh, Materials, Boundaries, Solve, Results.
+        let old_to_new = [
+            GEOMETRY,
+            PHYSICS,
+            MESH,
+            PHYSICS,
+            BOUNDARY_CONDITIONS,
+            SOLVE,
+            RESULTS,
+        ];
+        for (old, new) in old_to_new.into_iter().enumerate() {
+            assert_eq!(stage_from_view(&json!({"stage": old})), new, "old {old}");
+        }
+        // Each study stage is saved with the older index holding its settings.
+        let new_to_old = [
+            (GEOMETRY, 0),
+            (PHYSICS, 3),
+            (BOUNDARY_CONDITIONS, 4),
+            (MESH, 2),
+            (SOLVE, 5),
+            (RESULTS, 6),
+        ];
+        for (new, old) in new_to_old {
+            assert_eq!(legacy_stage(new), old, "{}", STAGES[new]);
+            // …which an older index maps back to the same stage.
+            assert_eq!(
+                stage_from_view(&json!({"stage": old})),
+                new,
+                "{}",
+                STAGES[new]
+            );
+            // The study index wins over the older one, and round-trips.
+            assert_eq!(
+                stage_from_view(&json!({"stage": legacy_stage(new), "study_stage": new})),
+                new
+            );
+            assert_eq!(
+                stage_from_view(&json!({"stage": 0, "study_stage": new})),
+                new
+            );
+        }
+        // Out of range clamps to the last stage; nothing saved opens Geometry.
+        assert_eq!(stage_from_view(&json!({"stage": 99})), RESULTS);
+        assert_eq!(stage_from_view(&json!({"study_stage": 99})), RESULTS);
+        assert_eq!(stage_from_view(&json!({})), GEOMETRY);
+        assert_eq!(legacy_stage(99), 6);
+    }
     #[test]
     fn opening_exported_template_instantiates_unsaved_copy() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
@@ -1551,7 +1633,7 @@ mod tests {
         app.sync_document(false)?;
         app.documents.recovery_path = Some(root.path().join("background.flc"));
         app.documents.last_recovery = Some(Instant::now());
-        app.navigate(Route::Setup(6));
+        app.navigate(Route::Setup(5));
         let disabled = |tree: &egui::accesskit::TreeUpdate| -> Vec<String> {
             tree.nodes
                 .iter()
@@ -1570,8 +1652,8 @@ mod tests {
         assert_eq!(during, before, "controls disabled by the snapshot");
         // Navigation and setup edits go on meanwhile.
         assert!(app.case_editable() && app.navigation_enabled());
-        app.navigate(Route::Setup(3));
-        assert_eq!(app.route(), Route::Setup(3));
+        app.navigate(Route::Setup(1));
+        assert_eq!(app.route(), Route::Setup(1));
         app.temperature = 300.0;
         // An operation asked for now waits for the snapshot, then starts.
         app.start(Command::Check);
@@ -1625,7 +1707,7 @@ mod tests {
         app.sync_document(false)?;
         app.documents.recovery_path = Some(root.join("background.flc"));
         app.documents.last_recovery = Some(Instant::now());
-        app.navigate(Route::Setup(6));
+        app.navigate(Route::Setup(5));
         gui_frame(&mut app, ctx, vec![]);
         app.documents.last_recovery = Some(Instant::now() - Duration::from_secs(31));
         gui_frame(&mut app, ctx, vec![]);
@@ -3208,6 +3290,85 @@ mod tests {
         app.apply_setup_value(&serde_json::Value::Null, true);
         assert!(!app.domain.enabled);
         assert_eq!(app.domain.setup, fluidcraft::domain::Setup::default());
+        Ok(())
+    }
+    /// Documents saved before the study order (#100) open on the stage that
+    /// took over their settings, with their Domain and Materials data on
+    /// Physics, Boundary conditions and Mesh, and unchanged until edited.
+    #[test]
+    fn documents_from_before_the_study_order_open_on_the_new_stages() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("old.flc");
+        let mut app = Workspace::default();
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        let db = rusqlite::Connection::open(&path)?;
+        let bytes: Vec<u8> = db.query_row("SELECT data FROM manifest", [], |r| r.get(0))?;
+        let mut metadata: serde_json::Value = serde_json::from_slice(&bytes)?;
+        // An older document: a Domain-stage internal-flow setup, a Materials
+        // fluid and temperature, and a view with the seven-stage index only.
+        metadata["setup"]["fluid"] = serde_json::json!("dry_air");
+        metadata["setup"]["temperature"] = serde_json::json!(300.0);
+        metadata["setup"]["domain_enabled"] = serde_json::json!(true);
+        metadata["setup"]["domain_setup"] = serde_json::json!({
+            "internal": {"cell_size": 0.002, "wall_layers": 2,
+                "boundaries": {"in": {"type": "velocity_inlet", "speed": 0.3}, "out": {"type": "pressure_outlet", "pressure": 0.0}, "side": {"type": "wall"}}}});
+        let view = metadata["view"].as_object_mut().unwrap();
+        view.remove("study_stage");
+        view.remove("stage_marks");
+        db.execute(
+            "UPDATE manifest SET data=?1",
+            [serde_json::to_vec(&metadata)?],
+        )?;
+        let mut opened_on = Vec::new();
+        for (old, new, name) in [
+            (0, GEOMETRY, "Geometry"),
+            (1, PHYSICS, "Domain"),
+            (2, MESH, "Mesh"),
+            (3, PHYSICS, "Materials"),
+            (4, BOUNDARY_CONDITIONS, "Boundaries"),
+            (5, SOLVE, "Solve"),
+            (6, RESULTS, "Results"),
+        ] {
+            metadata["view"]["stage"] = serde_json::json!(old);
+            db.execute(
+                "UPDATE manifest SET data=?1",
+                [serde_json::to_vec(&metadata)?],
+            )?;
+            app.open_document(path.clone(), false)?;
+            assert_eq!(app.stage, new, "old {name} stage");
+            opened_on.push(STAGES[app.stage]);
+            // Opening alone changes nothing in the document.
+            app.sync_document(false)?;
+            assert!(!app.documents.document.as_ref().unwrap().dirty(), "{name}");
+        }
+        drop(db);
+        // Domain and Materials data, on the stages that took them over.
+        assert!(app.domain.internal(), "Physics: internal flow");
+        assert_eq!(app.fluid, "dry_air");
+        assert_eq!(app.temperature, 300.0);
+        let flow = app.domain.setup.internal.as_ref().unwrap();
+        assert_eq!((flow.cell_size, flow.wall_layers), (0.002, 2), "Mesh");
+        assert_eq!(
+            flow.boundaries.keys().collect::<Vec<_>>(),
+            ["in", "out", "side"],
+            "Boundary conditions"
+        );
+        // Saved again: the study-order stage, and the nearest older index.
+        app.navigate(Route::Setup(MESH));
+        app.marks.mesh_stale = true;
+        app.sync_document(false)?;
+        let copy = root.path().join("new.flc");
+        app.save_document(copy.clone())?;
+        finish(&mut app);
+        let saved = serde_json::to_value(Document::open(&copy, Default::default())?.manifest())?;
+        assert_eq!(saved["view"]["study_stage"], MESH);
+        assert_eq!(saved["view"]["stage"], 2, "older versions open Mesh");
+        assert_eq!(saved["view"]["stage_marks"]["mesh_stale"], true);
+        app.open_document(copy, false)?;
+        assert_eq!(app.stage, MESH);
+        assert!(app.marks.mesh_stale);
+        assert_eq!(opened_on.len(), 7);
         Ok(())
     }
     #[test]

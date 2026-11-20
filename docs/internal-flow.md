@@ -146,9 +146,9 @@ The whole workflow runs in the app:
    STL. It is previewed at once in the viewport with its dimensions and its boundary
    regions. Model units default to millimetres; another unit previews it again at
    that scale. For a STEP model, name its faces ([STEP faces](#step-faces)).
-3. Domain → tick the explicit setup, then Flow mode → **Internal flow (fluid
-   region)**. The Boundaries stage's region table is filled from the STL's regions,
-   with types guessed from the names: a name with `inlet` or `inflow` (or the word
+3. Choose **Internal flow** in the New case dialog (or Physics → Flow type). The
+   Boundary conditions stage lists the regions named on Geometry, with types guessed
+   from the names: a name with `inlet` or `inflow` (or the word
    `in`) is a velocity inlet at 0.1 m/s, `outlet` or `outflow` (or `out`) a pressure
    outlet at 0, anything else a no-slip wall. Check and edit them there.
 4. Geometry → **Create independent case**. Creation is blocked, with the reason,
@@ -193,11 +193,11 @@ The guess is only a starting point. With Internal flow, Create independent case
 merges the faces by name into a named-region STL and creates the case exactly as from
 a named-region STL; External flow still converts the model to one wall surface.
 
-Domain → Flow mode selects External flow (box) or Internal flow (fluid region), with
-the cell size and wall layers. Boundaries shows the region → boundary type list: for each region its type,
-its speed or pressure and Remove, stacked so the list fits a narrow task pane, then a
-new region name and Add region. Remove moves keyboard focus to the next region's type (or the new
-region field after the last row); Add moves it to the new region's type. Visible field
+Physics → Flow type selects External or Internal flow; Mesh holds the cell size and
+wall layers. Boundary conditions shows the region → boundary type list for the regions
+named on the Geometry stage: for each region its type and its speed or pressure,
+stacked so the list fits a narrow task pane. Regions are named, added and renamed on
+the Geometry stage only. Visible field
 labels are the accessible names; cell size (1e-5 to 0.1 m), wall layers (0 to 10) and
 inlet speed (1e-4 to 100 m/s) publish their ranges. Settings are saved with the
 document: documents written by this version carry `internal` in their domain setup

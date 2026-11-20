@@ -232,7 +232,7 @@ fn stage_list_navigates_by_keyboard_and_pointer() {
         vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
     );
     frame(&mut app, &ctx, vec![]);
-    assert_eq!(app.route(), Route::Setup(5));
+    assert_eq!(app.route(), Route::Setup(4));
     // The task pane shows the chosen stage under its heading.
     assert!(labels(frame(&mut app, &ctx, vec![]))
         .iter()
@@ -258,7 +258,7 @@ fn stage_list_navigates_by_keyboard_and_pointer() {
             ],
         );
     }
-    assert_eq!(app.route(), Route::Setup(2));
+    assert_eq!(app.route(), Route::Setup(3));
 }
 
 #[test]
@@ -274,13 +274,13 @@ fn case_menu_goes_to_stage_and_returns_focus_to_case() {
         vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
     );
     frame(&mut app, &ctx, vec![]);
-    assert!(tab_to(&mut app, &ctx, "Boundaries"));
+    assert!(tab_to(&mut app, &ctx, "Boundary conditions"));
     frame(
         &mut app,
         &ctx,
         vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
     );
-    assert_eq!(app.route(), Route::Setup(4));
+    assert_eq!(app.route(), Route::Setup(2));
     assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Case"));
 }
 
@@ -412,22 +412,30 @@ fn new_case_asks_for_directory_once(template: bool) {
     assert!(names.iter().any(|n| n == "Case directory"), "{names:?}");
     app.request_setup_selection(&ctx);
     assert!(app.case.is_empty() && app.selection_pending());
-    // Start is disabled without a directory, so Tab from Cancel goes to Case directory.
-    frame(
-        &mut app,
-        &ctx,
-        vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
-    );
-    assert_eq!(
-        settled_focus(&mut app, &ctx).as_deref(),
-        Some("Case directory")
-    );
+    // Start is disabled without a directory, so Tab from Cancel wraps to
+    // the first question: the flow type (a template sets it), then the
+    // case directory.
+    let mut stops = vec!["Case directory"];
+    if !template {
+        stops.splice(0..0, [physics::INTERNAL_FLOW, physics::EXTERNAL_FLOW]);
+    }
+    for stop in &stops {
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some(*stop));
+    }
     type_text(&mut app, &ctx, &case);
-    frame(
-        &mut app,
-        &ctx,
-        vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)],
-    );
+    // Back past the start of the dialog wraps to Start new case.
+    for _ in 0..stops.len() {
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)],
+        );
+    }
     assert_eq!(
         settled_focus(&mut app, &ctx).as_deref(),
         Some("Start new case")
@@ -467,6 +475,77 @@ fn new_from_template_asks_for_the_case_directory_once() {
 #[test]
 fn new_case_asks_for_the_case_directory_once() {
     new_case_asks_for_directory_once(false);
+}
+
+/// The New case dialog asks for the flow type, defaulting to the last one
+/// used; the Box baseline template sets External flow.
+#[test]
+fn new_case_asks_for_the_flow_type_and_remembers_it() {
+    let ctx = context();
+    let root = tempfile::tempdir().unwrap();
+    let mut prefs = preferences::Preferences::default();
+    for (round, choose_internal) in [(0, true), (1, false)] {
+        // The preference is what carries over to the next new case.
+        let mut app = Workspace {
+            prefs: prefs.clone(),
+            ..Default::default()
+        };
+        app.run_menu_command(menu_bar::MenuCommand::New, &ctx);
+        app.choose_home(HomeAction::Blank, &ctx);
+        frame(&mut app, &ctx, vec![]);
+        // The last flow type used is the default: External at first.
+        assert_eq!(app.pending_internal, round == 1, "round {round}");
+        let target = if choose_internal {
+            physics::INTERNAL_FLOW
+        } else {
+            physics::EXTERNAL_FLOW
+        };
+        assert!(tab_to(&mut app, &ctx, target), "round {round}");
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Space, egui::Modifiers::NONE)],
+        );
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.pending_internal, choose_internal);
+        app.pending_case = root
+            .path()
+            .join(format!("case-{round}"))
+            .to_string_lossy()
+            .into_owned();
+        app.request_setup_selection(&ctx);
+        frame(&mut app, &ctx, vec![]);
+        assert!(!app.selection_pending());
+        assert_eq!(app.domain.internal(), choose_internal, "round {round}");
+        assert_eq!(app.prefs.internal_flow, choose_internal);
+        prefs = app.prefs.clone();
+    }
+    // A template sets the flow type: Box baseline is External flow.
+    let mut app = Workspace::default();
+    app.prefs.internal_flow = true;
+    app.run_menu_command(menu_bar::MenuCommand::Templates, &ctx);
+    app.choose_home(HomeAction::Box, &ctx);
+    frame(&mut app, &ctx, vec![]);
+    let names = labels(frame(&mut app, &ctx, vec![]));
+    assert!(names
+        .iter()
+        .any(|n| n == "Flow type: External flow (set by the template)."));
+    assert!(!app.pending_internal);
+    // Starting from the template does not change the remembered choice: only
+    // a flow type chosen in the New case dialog is remembered.
+    app.pending_case = root
+        .path()
+        .join("case-template")
+        .to_string_lossy()
+        .into_owned();
+    app.request_setup_selection(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    assert!(!app.selection_pending());
+    assert!(
+        !app.domain.internal(),
+        "the template's External flow is used"
+    );
+    assert!(app.prefs.internal_flow, "the dialog's last choice is kept");
 }
 
 #[test]
@@ -710,5 +789,115 @@ fn leftover_setup_text_is_gone() {
                 "stage {stage}: {leftover} in {names:?}"
             );
         }
+    }
+}
+
+/// Every painted text in `output`, with its screen rect.
+fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.text().to_string(),
+                text.galley.rect.translate(text.pos.to_vec2()),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn stage_names_never_run_into_their_state_words() {
+    // "Boundary conditions" met "Complete" in the default-width Stage list.
+    let ctx = context();
+    for size in SIZES {
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(PHYSICS));
+        frame_at(&mut app, &ctx, size, vec![]);
+        let texts = painted_texts(&frame_at(&mut app, &ctx, size, vec![]));
+        let words = ["Complete", "Incomplete", "Review", "Rerun", "Stale"];
+        let mut rows = 0;
+        for (stage, name_rect) in texts.iter().filter(|(text, rect)| {
+            STAGES.iter().any(|s| {
+                text == s || (text.ends_with('…') && s.starts_with(text.trim_end_matches('…')))
+            }) && rect.left() < 400.0
+        }) {
+            let Some((word, word_rect)) = texts.iter().find(|(text, rect)| {
+                words.contains(&text.as_str())
+                    && (rect.center().y - name_rect.center().y).abs() < 4.0
+            }) else {
+                continue;
+            };
+            rows += 1;
+            assert!(
+                name_rect.right() <= word_rect.left(),
+                "{size:?}: {stage:?} ends at {} past {word:?} at {}",
+                name_rect.right(),
+                word_rect.left()
+            );
+        }
+        assert_eq!(
+            rows,
+            STAGES.len(),
+            "{size:?}: a state word on each row: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn every_stage_row_carries_its_state_as_description_without_focus() {
+    let ctx = context();
+    let mut app = Workspace::default();
+    app.navigate(Route::Setup(PHYSICS));
+    frame(&mut app, &ctx, vec![]);
+    ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+    let tree = frame(&mut app, &ctx, vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap();
+    for (index, stage) in STAGES.iter().enumerate() {
+        let expected = app.stage_state(index).description();
+        let row = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(stage) && n.role() == egui::accesskit::Role::Button);
+        let description = row.and_then(|(_, n)| n.description());
+        assert_eq!(
+            description,
+            Some(expected.as_str()),
+            "{stage}: {:?}",
+            tree.nodes
+                .iter()
+                .filter(|(_, n)| n.description().is_some()
+                    || n.label().is_some_and(|l| STAGES.contains(&l)))
+                .map(|(_, n)| (n.role(), n.label(), n.description()))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn stage_state_words_meet_text_contrast_in_both_themes() {
+    // Small text (11 px): WCAG AA asks for 4.5:1 against the panel.
+    let ctx = context();
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let visuals = ctx.style_of(theme).visuals.clone();
+        let ratio = contrast(stage_state_color(&visuals), visuals.panel_fill);
+        assert!(ratio >= 4.5, "{theme:?}: {ratio:.2}:1");
+    }
+}
+
+#[test]
+fn stage_state_words_meet_text_contrast_on_the_selected_row_too() {
+    let ctx = context();
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let visuals = ctx.style_of(theme).visuals.clone();
+        let tokens = Tokens::themed(theme == egui::Theme::Dark, Default::default());
+        let accent =
+            solidcraft_theme::TabAccent::for_ramp(&tokens, solidcraft_theme::AccentRamp::Main);
+        let background = over(accent.soft, visuals.panel_fill);
+        let ratio = contrast(selected_stage_state_color(&visuals, accent), background);
+        assert!(ratio >= 4.5, "{theme:?}: {ratio:.2}:1 on the selected row");
     }
 }

@@ -342,7 +342,7 @@ impl Workspace {
         match &self.regions {
             Some(regions) if !regions.is_empty() => {
                 ui.label(format!(
-                    "Boundary regions: {}. For internal flow, choose Flow mode → Internal flow on the Domain stage; the regions fill its boundary table.",
+                    "Boundary regions: {}. For Internal flow (Physics stage), set each region's condition on the Boundary conditions stage.",
                     regions.join(", ")
                 ));
             }
@@ -381,7 +381,7 @@ impl Workspace {
                 flow.validate()
                     .and_then(|()| flow.validate_region_names(&names))
                     .err()
-                    .map(|e| format!("{e} (Boundaries stage)"))
+                    .map(|e| format!("{e} (Boundary conditions stage)"))
             }
             _ => Some("Internal flow needs named boundary regions, and this geometry has none. Import a STEP model and name its faces, or an ASCII STL with one solid per region.".into()),
         }
@@ -1003,7 +1003,7 @@ mod gui_tests {
         drain(&mut app);
         app.domain.enabled = true;
         app.domain.set_internal(true);
-        app.navigate(Route::Setup(4));
+        app.navigate(Route::Setup(2));
         let ctx = context();
         frame(&mut app, &ctx, vec![]);
         let names = labels(frame(&mut app, &ctx, vec![]));
@@ -1011,7 +1011,7 @@ mod gui_tests {
             names
                 .iter()
                 .any(|n| n
-                    .starts_with("Regions from the imported geometry: pipe_in, main_out, bore.")),
+                    .starts_with("Regions named on the Geometry stage: pipe_in, main_out, bore.")),
             "{names:?}"
         );
         assert!(tab_to(
@@ -1067,7 +1067,7 @@ mod gui_tests {
             app.openfoam_install(),
             fluidcraft::launch::Install::Preferred("/opt/openfoam14/etc/bashrc".into())
         );
-        app.navigate(Route::Setup(5));
+        app.navigate(Route::Setup(4));
         let ctx = context();
         frame(&mut app, &ctx, vec![]);
         let names = labels(frame(&mut app, &ctx, vec![]));
@@ -1241,7 +1241,7 @@ mod gui_tests {
     fn the_openfoam_lookup_runs_once_per_preferences_value() {
         let mut app = Workspace::default();
         app.prefs.openfoam_bashrc = "/opt/openfoam14/etc/bashrc".into();
-        app.navigate(Route::Setup(5));
+        app.navigate(Route::Setup(4));
         let ctx = context();
         for _ in 0..5 {
             frame(&mut app, &ctx, vec![]);
@@ -1395,8 +1395,8 @@ mod gui_tests {
             assert!(report.contains("\"completed\""), "{report}");
             assert!(report.contains(&format!("\"ranks\": {ranks}")), "{report}");
             // Results opens the solved case.
-            app.navigate(Route::Setup(6));
-            assert_eq!(app.route(), Route::Setup(6));
+            app.navigate(Route::Setup(5));
+            assert_eq!(app.route(), Route::Setup(5));
             assert_eq!(app.result_case(), app.case);
             drop(dir);
         }

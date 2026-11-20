@@ -307,7 +307,7 @@ fn results_controls_bind_retained_case_not_active_setup() {
     let ctx = solidcraft_ui_kit::test_support::context();
     let retained = tempfile::tempdir().unwrap();
     let mut app = super::super::Workspace {
-        stage: 6,
+        stage: 5,
         case: "mutable-case".into(),
         ..Default::default()
     };
@@ -442,7 +442,7 @@ fn full_workspace_results_rotation_and_canvas_remain_visible() {
             let ctx = solidcraft_ui_kit::test_support::context();
             ctx.enable_accesskit();
             let mut app = crate::Workspace {
-                stage: 6,
+                stage: 5,
                 home_page: false,
                 case: "saved-case".into(),
                 ..Default::default()
@@ -555,7 +555,7 @@ fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<
     ctx.enable_accesskit();
     let root = tempfile::tempdir()?;
     let mut app = crate::Workspace {
-        stage: 6,
+        stage: 5,
         home_page: false,
         case: "saved-case".into(),
         ..Default::default()
@@ -796,7 +796,7 @@ fn keyboard_load_returns_focus_to_load_saved_field() {
     let ctx = solidcraft_ui_kit::test_support::context();
     ctx.enable_accesskit();
     let mut app = crate::Workspace {
-        stage: 6,
+        stage: 5,
         home_page: false,
         case: case.clone(),
         ..Default::default()

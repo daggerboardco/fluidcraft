@@ -869,32 +869,6 @@ impl Workspace {
         };
     }
 
-    /// The Setup stage's operating temperature, shown and typed in the
-    /// temperature unit from Preferences, with that same unit's dropdown
-    /// beside it. The case keeps kelvin. A unit picked here is saved at once,
-    /// as a change applied in Preferences would be.
-    pub(super) fn setup_temperature(&mut self, ui: &mut egui::Ui) {
-        let unit = self.prefs.units().temperature;
-        ui.horizontal(|ui| {
-            let label = ui.label(format!("Operating temperature [{}]", unit.symbol()));
-            let shown = unit.from_kelvin(self.temperature);
-            let mut value = shown;
-            ui.add(
-                egui::DragValue::new(&mut value)
-                    .speed(0.1)
-                    .range(unit.absolute_zero()..=f64::MAX),
-            )
-            .labelled_by(label.id);
-            if value != shown {
-                self.temperature = unit.to_kelvin(value);
-            }
-        });
-        pages::temperature_unit(ui, self, "setup_temperature_unit");
-        if self.prefs.temperature_unit != unit && !self.prefs_dialog.state.open {
-            self.save_recent();
-        }
-    }
-
     /// Restore page defaults for `page`.
     fn restore_page_defaults(&mut self, page: usize) {
         settings::reset_page(&mut self.prefs, page);

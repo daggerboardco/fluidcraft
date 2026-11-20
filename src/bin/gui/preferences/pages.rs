@@ -70,7 +70,7 @@ pub(in crate::preferences) fn temperature_unit(
     let mut selected = TemperatureUnit::ALL
         .iter()
         .position(|u| *u == app.prefs.temperature_unit)
-        .unwrap_or(1);
+        .unwrap_or(0);
     let response = choice(ui, "Temperature unit", id, &mut selected, &labels);
     if let Some(unit) = TemperatureUnit::ALL.get(selected) {
         app.prefs.temperature_unit = *unit;

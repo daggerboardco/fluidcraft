@@ -390,7 +390,8 @@ mod table {
 
     #[test]
     fn every_setting_has_a_page_and_restore_resets_only_that_page() {
-        // Not settings: the format, the recent list, granted trust and saved profiles.
+        // Not settings: the format, the recent list, the last flow type, granted
+        // trust and saved profiles.
         let pageless: Vec<&str> = settings::FIELD_PAGES
             .iter()
             .filter(|(_, page)| page.is_none())
@@ -402,6 +403,7 @@ mod table {
                 "version",
                 "written_by",
                 "recent",
+                "internal_flow",
                 "trusted_environments",
                 "profiles"
             ]
@@ -1370,20 +1372,20 @@ mod gui_tests {
             Default::default(),
         );
         app.home_page = false;
-        app.stage = 3;
+        app.stage = crate::PHYSICS;
         app.temperature = 293.15;
         // SI with °C out of the box, in both places.
         until(&mut app, &ctx, "setup in °C", |names| {
             names
                 .iter()
                 .any(|n| n.contains("Operating temperature [°C]"))
-                && names.iter().any(|n| n == "Temperature unit: Celsius (°C)")
+                && names.iter().any(|n| n == "Temperature unit: °C")
         });
         // Changed from the stage: the value is shown in °F, the case keeps
         // kelvin, and the choice is saved.
-        tab_to(&mut app, &ctx, "Temperature unit: Celsius (°C)");
+        tab_to(&mut app, &ctx, "Temperature unit: °C");
         press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-        tab_to(&mut app, &ctx, "Fahrenheit (°F)");
+        tab_to(&mut app, &ctx, "°F");
         press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
         assert_eq!(app.prefs.temperature_unit, TemperatureUnit::Fahrenheit);
         assert_eq!(app.temperature, 293.15, "the case keeps kelvin");
@@ -1391,7 +1393,7 @@ mod gui_tests {
             names
                 .iter()
                 .any(|n| n.contains("Operating temperature [°F]"))
-                && names.iter().any(|n| n == "68.0")
+                && names.iter().any(|n| n == "68.00")
         });
         assert_eq!(load(&path).0.temperature_unit, TemperatureUnit::Fahrenheit);
         // Preferences → General shows the stage's choice…
@@ -1408,7 +1410,7 @@ mod gui_tests {
             names
                 .iter()
                 .any(|n| n.contains("Operating temperature [K]"))
-                && names.iter().any(|n| n == "Temperature unit: Kelvin (K)")
+                && names.iter().any(|n| n == "Temperature unit: K")
         });
         // Cancel puts the stage's saved choice back in both.
         kit::prefs_window::press(&mut app, PAGES, B::Cancel).unwrap();

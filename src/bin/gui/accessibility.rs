@@ -208,31 +208,41 @@ pub(super) fn combo_with_id(
     (changed, id)
 }
 
-// Pinned SolidCraft browser rows and ribbon group labels are focus stops that
-// publish no name, so readers announce nothing. Name the focused one from the
-// host's knowledge of what it drew there; labelled widgets are untouched.
-pub(super) fn name_unlabeled_focus(
-    ctx: &egui::Context,
-    name: impl FnOnce(egui::Rect) -> Option<String>,
+/// Name every row widget of `ui`'s layer drawn at one of `rows` (its rect
+/// and text) by its text, and give it the description `describe` returns:
+/// each row says its name and state to a screen reader, focused or not.
+pub(super) fn describe_rows(
+    ui: &egui::Ui,
+    rows: &[(egui::Rect, String)],
+    describe: impl Fn(&str) -> Option<String>,
 ) {
-    let Some(id) = ctx.memory(|m| m.focused()) else {
-        return;
-    };
-    let Some(rect) = ctx.read_response(id).map(|r| r.rect) else {
-        return;
-    };
-    let unnamed = ctx
-        .accesskit_node_builder(id, |n| {
-            n.label().is_none() && n.role() == egui::accesskit::Role::Unknown
-        })
-        .unwrap_or(false);
-    if !unnamed {
-        return;
-    }
-    if let Some(label) = name(rect) {
+    let ctx = ui.ctx();
+    let layer = ui.layer_id();
+    let ids: Vec<(egui::Id, String)> = ctx.viewport(|v| {
+        v.this_pass
+            .widgets
+            .get_layer(layer)
+            .filter(|w| w.sense.senses_click() || w.sense.is_focusable())
+            .filter_map(|w| {
+                rows.iter()
+                    .find(|(row, _)| {
+                        row.contains(w.rect.center()) && w.rect.height() <= row.height() + 1.0
+                    })
+                    .map(|(_, text)| (w.id, text.clone()))
+            })
+            .collect()
+    });
+    for (id, text) in ids {
+        let description = describe(&text);
         ctx.accesskit_node_builder(id, |n| {
-            n.set_role(egui::accesskit::Role::Button);
-            n.set_label(label);
+            // An unnamed row is named by its text, as a button, focused or not.
+            if n.label().is_none() && n.role() == egui::accesskit::Role::Unknown {
+                n.set_role(egui::accesskit::Role::Button);
+                n.set_label(text);
+            }
+            if let Some(description) = description {
+                n.set_description(description);
+            }
         });
     }
 }
@@ -352,7 +362,7 @@ mod tests {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
-        app.navigate(Route::Setup(5));
+        app.navigate(Route::Setup(4));
         // A joined job stays owned (never polled again) until lifecycle consumes it.
         let mut job = fluidcraft::workspace::Job::start(Command::Check)?;
         job.shutdown_and_join().ok();
@@ -562,10 +572,15 @@ mod tests {
             home_page: false,
             ..Default::default()
         };
+        app.domain.enabled = true;
         for (stage, label) in [
-            (1, "Background cell size [m]"),
-            (3, "Operating temperature [°C]"),
-            (5, "Ranks"),
+            (MESH, "Background cell size [m]"),
+            (PHYSICS, "Operating temperature [°C]"),
+            (PHYSICS, "Flow type"),
+            (PHYSICS, "Fluid"),
+            (PHYSICS, "Temperature unit"),
+            (BOUNDARY_CONDITIONS, "Outlet kinematic pressure [m²/s²]"),
+            (SOLVE, "Ranks"),
         ] {
             app.stage = stage;
             frame(&mut app, &ctx, vec![]);
@@ -931,7 +946,7 @@ mod tests {
                         vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
                     );
                     if menu == "Case" {
-                        assert_eq!(app.stage, 6);
+                        assert_eq!(app.stage, 5);
                     }
                     if menu == "Help" {
                         // The dialog takes focus; closing it returns to Help.
@@ -1199,7 +1214,7 @@ mod tests {
             pending_blank: true,
             ..Default::default()
         };
-        app.navigate(Route::Setup(6));
+        app.navigate(Route::Setup(5));
         frame(&mut app, &ctx, vec![]);
         // Find a text field by Tab.
         let mut field = None;
@@ -1306,7 +1321,7 @@ mod tests {
         for shortcut in [egui::Key::Home] {
             let mut app = Workspace::default();
             app.navigate(Route::Home);
-            app.navigate(Route::Setup(6));
+            app.navigate(Route::Setup(5));
             frame(&mut app, &ctx, vec![]);
             for _ in 0..3 {
                 frame(
@@ -1349,7 +1364,7 @@ mod tests {
     ];
     #[test]
     fn document_and_history_toolbar_rows_are_gone() {
-        for route in [Route::Home, Route::Setup(0), Route::Setup(6)] {
+        for route in [Route::Home, Route::Setup(0), Route::Setup(5)] {
             let ctx = kit::test_support::context();
             ctx.enable_accesskit();
             let mut app = Workspace::default();
@@ -1359,7 +1374,7 @@ mod tests {
             let names = labels(frame(&mut app, &ctx, vec![]));
             for removed in REMOVED_ROW {
                 // The Results pane states the source as status text instead.
-                if route == Route::Setup(6) && removed.starts_with("Results source") {
+                if route == Route::Setup(5) && removed.starts_with("Results source") {
                     continue;
                 }
                 assert!(
@@ -1378,7 +1393,7 @@ mod tests {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
-        app.navigate(Route::Setup(6));
+        app.navigate(Route::Setup(5));
         frame(&mut app, &ctx, vec![]);
         let names = labels(frame(&mut app, &ctx, vec![]));
         assert!(
@@ -1484,7 +1499,7 @@ mod tests {
         use menu_bar::MenuCommand as M;
         let ctx = kit::test_support::context();
         let mut app = Workspace::default();
-        app.navigate(Route::Setup(6));
+        app.navigate(Route::Setup(5));
         app.status = "before".into();
         app.simulations.source = "Simulation 7".into();
         app.run_menu_command(M::CurrentResults, &ctx);

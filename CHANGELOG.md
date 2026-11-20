@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Setup stages in study order: Geometry, Physics, Boundary conditions, Mesh, Solve,
+  Results (#100). Domain and Materials are retired: flow type, fluid and temperature
+  are on Physics, the Flow box on Geometry, cell size and wall layers on Mesh. Boundary
+  conditions apply to the regions named on Geometry (no second region table). The
+  Stage list shows each stage's state and marks stages to review or rerun; the New
+  case dialog asks for the flow type. Older documents open on the matching stage.
+- Temperatures default to °C with a quick °C/K/°F selector beside the Physics temperature field; the fluid is shown as readable
+  properties with units, its source and licence behind Details (#103).
+
 ### Added
 
 - STEP faces as boundary regions for internal flow: the STEP converter's face-tagged
@@ -18,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Setup edits apply to the open case: its files are written again at once, and an
+  existing mesh or results are marked to rerun or stale, never deleted (#104).
 - Recovery snapshots no longer block the UI (#93): they write in the background without
   disabling controls, reuse unchanged case files and skip identical snapshots, and a
   case lock left by a killed process is recognised by its owner record and cleared.

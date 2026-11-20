@@ -1,0 +1,672 @@
+//! Apply setup edits to an existing case (#104): the setup files of the open
+//! case are generated again from the current settings, and only files whose
+//! contents change are rewritten. The mesh and solved results are never
+//! removed; the caller marks them stale from [`CaseUpdate`].
+use anyhow::{ensure, Context, Result};
+use std::path::{Path, PathBuf};
+
+/// The settings an existing case is brought up to date with.
+pub struct CaseSettings<'a> {
+    /// The explicit setup, or `None` for the baseline box templates.
+    pub setup: Option<&'a crate::domain::Setup>,
+    /// External flow around an imported part: generate prism wall layers.
+    pub layers: bool,
+    /// The fluid at its operating temperature.
+    pub material: Option<&'a crate::materials::Snapshot>,
+    /// Internal flow: a named-region STL (and its unit scale) that replaces
+    /// the case's fluid region, after its boundary regions were renamed.
+    pub surface: Option<(&'a Path, f64)>,
+}
+
+/// What [`update_case`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaseUpdate {
+    /// Case-relative files rewritten because their contents changed.
+    pub changed: Vec<String>,
+    /// A mesh input (mesh dictionary or surface) changed.
+    pub mesh_changed: bool,
+    /// The case already had a mesh.
+    pub has_mesh: bool,
+    /// The case already had solved results (a time directory after 0).
+    pub has_results: bool,
+}
+
+impl CaseUpdate {
+    /// The existing mesh no longer matches the case files.
+    pub fn mesh_stale(&self) -> bool {
+        self.mesh_changed && self.has_mesh
+    }
+    /// The existing results no longer match the case files.
+    pub fn results_stale(&self) -> bool {
+        !self.changed.is_empty() && self.has_results
+    }
+}
+
+/// An update that failed: what it had already done to the case when it
+/// stopped (nothing, when the files are written all or nothing), so the
+/// caller can still mark the mesh and results stale from it.
+#[derive(Debug)]
+pub struct PartialUpdate {
+    pub update: CaseUpdate,
+    pub error: anyhow::Error,
+}
+
+impl std::fmt::Display for PartialUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.error)?;
+        if !self.update.changed.is_empty() {
+            write!(f, "; already replaced: {}", self.update.changed.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for PartialUpdate {}
+
+/// The update did not start because another operation holds the case lock:
+/// worth trying again shortly.
+pub fn is_lock_contention(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+    })
+}
+
+/// Whether `case` is a case Fluidcraft created (it has its setup files).
+pub fn is_created(case: &Path) -> bool {
+    case.join("system/controlDict").is_file()
+}
+
+/// Bring the setup files of the created case `case` up to date with
+/// `settings`, under the case lock. All or nothing up to the rename phase:
+/// every changed file is written and synced to a temporary file first, so a
+/// failure while writing changes nothing. Then all are renamed in and their
+/// folders synced; a rename failing part-way returns a [`PartialUpdate`]
+/// naming the files already replaced (the rest keep their old contents).
+/// Leftover temporary files from an interrupted update are removed first.
+/// The mesh, time directories and other files are kept.
+pub fn update_case(case: &Path, settings: &CaseSettings) -> Result<CaseUpdate> {
+    ensure!(
+        is_created(case),
+        "The case files have not been created yet: {}",
+        case.display()
+    );
+    let _lock = crate::reports::RunLock::acquire(case)?;
+    // A crash between writing and renaming leaves temporary files: under the
+    // lock no update is running, so any found now are stale.
+    remove_leftovers(case);
+    let files = generate(case, settings)?;
+    let mut update = CaseUpdate {
+        has_mesh: case.join("constant/polyMesh/boundary").is_file(),
+        has_results: has_results(case),
+        ..Default::default()
+    };
+    // All or nothing: every changed file is first written and synced beside
+    // its target; only when all of them are on disk are they renamed in.
+    let mut staged = Vec::new();
+    for (path, text) in files {
+        let target = case.join(&path);
+        if std::fs::read(&target).ok().as_deref() == Some(text.as_bytes()) {
+            continue;
+        }
+        match stage(&target, text.as_bytes()).with_context(|| format!("writing {path}")) {
+            Ok(temporary) => staged.push((path, temporary, target)),
+            Err(error) => {
+                for (_, temporary, _) in &staged {
+                    let _ = std::fs::remove_file(temporary);
+                }
+                return Err(PartialUpdate { update, error }.into());
+            }
+        }
+    }
+    let mut staged = staged.into_iter();
+    for (path, temporary, target) in staged.by_ref() {
+        if let Err(error) =
+            std::fs::rename(&temporary, &target).with_context(|| format!("replacing {path}"))
+        {
+            let _ = std::fs::remove_file(&temporary);
+            for (_, temporary, _) in staged {
+                let _ = std::fs::remove_file(temporary);
+            }
+            // The files renamed before this one are in the update.
+            return Err(PartialUpdate { update, error }.into());
+        }
+        if path.starts_with("constant/geometry/") || is_mesh_dictionary(&path) {
+            update.mesh_changed = true;
+        }
+        update.changed.push(path);
+    }
+    // Make the renames themselves durable: sync each folder they happened in.
+    let folders: std::collections::BTreeSet<PathBuf> = update
+        .changed
+        .iter()
+        .filter_map(|path| case.join(path).parent().map(Path::to_path_buf))
+        .collect();
+    for folder in folders {
+        if let Ok(dir) = std::fs::File::open(&folder) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(update)
+}
+
+/// The suffix of a file being written by an update, before its rename.
+const TEMPORARY_SUFFIX: &str = ".fluidcraft-update";
+
+/// Remove temporary update files from the folders updates write to.
+fn remove_leftovers(case: &Path) {
+    for folder in ["", "system", "constant", "constant/geometry", "0"] {
+        let Ok(entries) = std::fs::read_dir(case.join(folder)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.')
+                && name.ends_with(TEMPORARY_SUFFIX)
+                && entry.file_type().is_ok_and(|t| t.is_file())
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+fn is_mesh_dictionary(path: &str) -> bool {
+    matches!(path, "system/blockMeshDict" | "system/snappyHexMeshDict")
+}
+
+/// Whether the case has a solved time directory (a number above zero),
+/// serial or decomposed.
+pub fn has_results(case: &Path) -> bool {
+    let solved = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|e| {
+                e.path().is_dir()
+                    && e.file_name()
+                        .to_str()
+                        .and_then(|n| n.parse::<f64>().ok())
+                        .is_some_and(|t| t > 0.)
+            })
+        })
+    };
+    solved(case) || solved(&case.join("processor0"))
+}
+
+/// Write `bytes` to a temporary file beside `target` and sync it to disk;
+/// returns the temporary file, for the caller to rename over `target`.
+fn stage(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    use std::io::Write;
+    let parent = target.parent().context("case file without a folder")?;
+    std::fs::create_dir_all(parent)?;
+    let name = target
+        .file_name()
+        .context("case file without a name")?
+        .to_string_lossy();
+    let temporary = parent.join(format!(".{name}{TEMPORARY_SUFFIX}"));
+    let written = (|| {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(error) = written {
+        if temporary.is_file() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        return Err(error.into());
+    }
+    Ok(temporary)
+}
+
+/// Every setup file the settings decide, by case-relative path.
+fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)>> {
+    let mut files = Vec::new();
+    match settings
+        .setup
+        .and_then(|s| s.internal.as_ref().map(|f| (s, f)))
+    {
+        Some((setup, flow)) => {
+            let surface = match settings.surface {
+                Some((path, scale)) => (crate::internal_flow::FluidRegion::read(path)?, scale),
+                None => {
+                    let path = case
+                        .join("constant/geometry")
+                        .join(crate::internal_flow::SURFACE_FILE);
+                    ensure!(
+                        path.is_file(),
+                        "This case was created for External flow. Internal flow needs the fluid region with named boundary regions: name the faces on the Geometry stage."
+                    );
+                    (crate::internal_flow::FluidRegion::read(&path)?, 1.)
+                }
+            };
+            let prepared = crate::internal_flow::prepare(&surface.0, surface.1, flow)?;
+            files.extend([
+                (
+                    format!("constant/geometry/{}", crate::internal_flow::SURFACE_FILE),
+                    prepared.surface,
+                ),
+                ("system/blockMeshDict".into(), prepared.block_mesh_dict),
+                (
+                    "system/snappyHexMeshDict".into(),
+                    prepared.snappy_hex_mesh_dict,
+                ),
+                ("system/controlDict".into(), prepared.control_dict),
+                ("system/fvSchemes".into(), prepared.fv_schemes),
+                ("0/U".into(), prepared.u),
+                ("0/p".into(), prepared.p),
+                (
+                    "fluidcraft-domain.json".into(),
+                    String::from_utf8(serde_json::to_vec_pretty(setup)?)?,
+                ),
+            ]);
+        }
+        None => {
+            let part = external_surface(case)?;
+            let (block, snappy) = match &part {
+                Some((stem, path)) => {
+                    let mesh = crate::geometry::read_stl(path)?;
+                    let (min, max) = mesh.bounding_box();
+                    let bbox = crate::meshing::BoundingBox {
+                        min: min.map(f64::from),
+                        max: max.map(f64::from),
+                    };
+                    crate::of::external_dicts(&bbox, stem, settings.layers, settings.setup)?
+                }
+                None => {
+                    if let Some(setup) = settings.setup {
+                        setup.validate(None)?;
+                    }
+                    crate::of::box_dicts(settings.setup)
+                }
+            };
+            let [u, p, nut, nu_tilda] = crate::of::external_fields(
+                part.as_ref().map(|(stem, _)| stem.as_str()),
+                settings.setup,
+            );
+            files.extend([
+                ("system/blockMeshDict".into(), block),
+                ("system/snappyHexMeshDict".into(), snappy),
+                ("0/U".into(), u),
+                ("0/p".into(), p),
+                ("0/nut".into(), nut),
+                ("0/nuTilda".into(), nu_tilda),
+            ]);
+            if let Some(setup) = settings.setup {
+                files.push((
+                    "fluidcraft-domain.json".into(),
+                    String::from_utf8(serde_json::to_vec_pretty(setup)?)?,
+                ));
+            }
+        }
+    }
+    if let Some(snapshot) = settings.material {
+        files.extend(
+            crate::materials::case_files(snapshot)?.map(|(path, text)| (path.to_string(), text)),
+        );
+    }
+    Ok(files)
+}
+
+/// The imported part of an external-flow case: `constant/geometry/<stem>.stl`.
+fn external_surface(case: &Path) -> Result<Option<(String, PathBuf)>> {
+    let dir = case.join("constant/geometry");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(None);
+    };
+    let mut parts = Vec::new();
+    let mut fluid_region = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == crate::internal_flow::SURFACE_FILE {
+            fluid_region = true;
+        } else if let Some(stem) = name.strip_suffix(".stl") {
+            parts.push((stem.to_string(), path));
+        }
+    }
+    ensure!(
+        parts.len() <= 1,
+        "This case has more than one imported surface; the case files were not updated."
+    );
+    ensure!(
+        !(fluid_region && parts.is_empty()),
+        "This case was created for Internal flow; External flow needs the case created again with File → New."
+    );
+    Ok(parts.pop())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::Setup;
+    use crate::internal_flow::{fixtures::cylinder, Boundary, InternalFlow};
+
+    fn water(temperature: f64) -> crate::materials::Snapshot {
+        crate::materials::builtin("water")
+            .unwrap()
+            .evaluate(temperature, None)
+            .unwrap()
+    }
+
+    fn duct() -> InternalFlow {
+        InternalFlow {
+            cell_size: 0.001,
+            wall_layers: 0,
+            ..Default::default()
+        }
+    }
+
+    /// An internal-flow case as the app creates it: a 5 mm × 30 mm duct of water.
+    async fn internal_case(dir: &Path) -> (PathBuf, Setup) {
+        let stl = dir.join("fluid.stl");
+        std::fs::write(&stl, cylinder(5., 30., 32).to_ascii()).unwrap();
+        let setup = Setup {
+            internal: Some(duct()),
+            ..Default::default()
+        };
+        let profile = crate::of::GeometryProfile {
+            input: stl,
+            scale: 0.001,
+            solidcraft: None,
+            add_layers: false,
+        };
+        let case = dir.join("case");
+        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup))
+            .await
+            .unwrap();
+        crate::materials::write_case(&case, &water(293.15)).unwrap();
+        (case, setup)
+    }
+
+    fn settings<'a>(
+        setup: Option<&'a Setup>,
+        material: &'a crate::materials::Snapshot,
+    ) -> CaseSettings<'a> {
+        CaseSettings {
+            setup,
+            layers: false,
+            material: Some(material),
+            surface: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_same_settings_rewrite_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (case, setup) = internal_case(dir.path()).await;
+        let material = water(293.15);
+        let update = update_case(&case, &settings(Some(&setup), &material)).unwrap();
+        assert_eq!(update.changed, Vec::<String>::new());
+
+        // The baseline box and an explicit box are reproduced too.
+        for explicit in [None, Some(Setup::default())] {
+            let case = dir
+                .path()
+                .join(format!("box-{}", u8::from(explicit.is_some())));
+            crate::of::create_case_with_setup(&case, false, None, explicit.as_ref())
+                .await
+                .unwrap();
+            crate::materials::write_case(&case, &material).unwrap();
+            let update = update_case(&case, &settings(explicit.as_ref(), &material)).unwrap();
+            assert_eq!(update.changed, Vec::<String>::new());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_external_part_case_is_reproduced_and_its_wall_layers_follow_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let stl = dir.path().join("part.stl");
+        let mut part = cylinder(5., 30., 16);
+        let triangles = part.regions.drain(..).flat_map(|r| r.triangles).collect();
+        part.regions.push(crate::internal_flow::Region {
+            name: "part".into(),
+            triangles,
+        });
+        std::fs::write(&stl, part.to_ascii()).unwrap();
+        let case = dir.path().join("case");
+        let profile = crate::of::GeometryProfile {
+            input: stl,
+            scale: 0.001,
+            solidcraft: None,
+            add_layers: false,
+        };
+        crate::of::create_case_with_setup(&case, false, Some(profile), None)
+            .await
+            .unwrap();
+        let material = water(293.15);
+        crate::materials::write_case(&case, &material).unwrap();
+        let update = update_case(&case, &settings(None, &material)).unwrap();
+        assert_eq!(update.changed, Vec::<String>::new());
+        let layers = CaseSettings {
+            layers: true,
+            ..settings(None, &material)
+        };
+        let update = update_case(&case, &layers).unwrap();
+        assert_eq!(update.changed, ["system/snappyHexMeshDict"]);
+        assert!(update.mesh_changed && !update.mesh_stale());
+    }
+
+    #[tokio::test]
+    async fn a_temperature_edit_rewrites_the_fluid_properties_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (case, setup) = internal_case(dir.path()).await;
+        let before = std::fs::read_to_string(case.join("constant/transportProperties")).unwrap();
+        let material = water(313.15);
+        let update = update_case(&case, &settings(Some(&setup), &material)).unwrap();
+        assert_eq!(
+            update.changed,
+            ["constant/transportProperties", "fluidcraft-material.json"]
+        );
+        assert!(!update.mesh_changed);
+        let after = std::fs::read_to_string(case.join("constant/transportProperties")).unwrap();
+        assert_ne!(before, after);
+        let snapshot: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(case.join("fluidcraft-material.json")).unwrap())
+                .unwrap();
+        assert_eq!(snapshot["temperature_k"], 313.15);
+    }
+
+    #[tokio::test]
+    async fn an_inlet_edit_rewrites_the_fields_and_run_length_but_not_the_mesh() {
+        let dir = tempfile::tempdir().unwrap();
+        let (case, mut setup) = internal_case(dir.path()).await;
+        setup
+            .internal
+            .as_mut()
+            .unwrap()
+            .boundaries
+            .insert("inlet".into(), Boundary::VelocityInlet { speed: 0.25 });
+        let material = water(293.15);
+        let before = std::fs::read_to_string(case.join("0/U")).unwrap();
+        let update = update_case(&case, &settings(Some(&setup), &material)).unwrap();
+        assert_eq!(
+            update.changed,
+            ["system/controlDict", "0/U", "fluidcraft-domain.json"]
+        );
+        assert!(!update.mesh_changed);
+        assert_ne!(std::fs::read_to_string(case.join("0/U")).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn a_cell_size_edit_keeps_the_mesh_and_results_and_says_they_are_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let (case, mut setup) = internal_case(dir.path()).await;
+        // A meshed and solved case.
+        std::fs::create_dir_all(case.join("constant/polyMesh")).unwrap();
+        std::fs::write(case.join("constant/polyMesh/boundary"), "mesh").unwrap();
+        std::fs::create_dir_all(case.join("0.5")).unwrap();
+        std::fs::write(case.join("0.5/U"), "result").unwrap();
+        setup.internal.as_mut().unwrap().cell_size = 0.0008;
+        let material = water(293.15);
+        let update = update_case(&case, &settings(Some(&setup), &material)).unwrap();
+        assert!(update.changed.contains(&"system/blockMeshDict".to_string()));
+        assert!(update.mesh_stale() && update.results_stale());
+        assert_eq!(
+            std::fs::read_to_string(case.join("constant/polyMesh/boundary")).unwrap(),
+            "mesh"
+        );
+        assert_eq!(
+            std::fs::read_to_string(case.join("0.5/U")).unwrap(),
+            "result"
+        );
+    }
+
+    #[tokio::test]
+    async fn renamed_regions_replace_the_fluid_region() {
+        let dir = tempfile::tempdir().unwrap();
+        let (case, mut setup) = internal_case(dir.path()).await;
+        let mut surface = cylinder(5., 30., 32);
+        for region in &mut surface.regions {
+            if region.name == "wall" {
+                region.name = "pipe_wall".into();
+            }
+        }
+        let renamed = dir.path().join("renamed.stl");
+        std::fs::write(&renamed, surface.to_ascii()).unwrap();
+        let flow = setup.internal.as_mut().unwrap();
+        flow.boundaries.remove("wall");
+        flow.boundaries
+            .insert("pipe_wall".into(), Boundary::Wall {});
+        let material = water(293.15);
+        let update = update_case(
+            &case,
+            &CaseSettings {
+                surface: Some((&renamed, 0.001)),
+                ..settings(Some(&setup), &material)
+            },
+        )
+        .unwrap();
+        assert!(update.mesh_changed);
+        let snappy = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
+        assert!(snappy.contains("pipe_wall"));
+    }
+
+    /// Temporary update files left anywhere in the case.
+    fn leftovers(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                found.extend(leftovers(&path));
+            } else if name.ends_with(".fluidcraft-update") {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[tokio::test]
+    async fn a_rename_failing_midway_says_what_was_already_replaced() {
+        // Two files change; one rename fails (its target became a non-empty
+        // folder). Whatever was replaced before it is named in the message.
+        let mut any_replaced = false;
+        for blocked in ["constant/transportProperties", "fluidcraft-material.json"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (case, setup) = internal_case(dir.path()).await;
+            update_case(&case, &settings(Some(&setup), &water(293.15))).unwrap();
+            let other = if blocked == "fluidcraft-material.json" {
+                "constant/transportProperties"
+            } else {
+                "fluidcraft-material.json"
+            };
+            let other_before = std::fs::read(case.join(other)).unwrap();
+            let target = case.join(blocked);
+            std::fs::remove_file(&target).unwrap();
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("keep"), "x").unwrap();
+            let error = update_case(&case, &settings(Some(&setup), &water(313.15))).unwrap_err();
+            let partial = error
+                .downcast_ref::<PartialUpdate>()
+                .expect("the update's state");
+            let replaced = std::fs::read(case.join(other)).unwrap() != other_before;
+            assert_eq!(
+                partial.update.changed.contains(&other.to_string()),
+                replaced,
+                "{blocked}"
+            );
+            let message = format!("{error:#}");
+            any_replaced |= replaced;
+            if replaced {
+                assert!(
+                    message.contains(&format!("already replaced: {other}")),
+                    "{message}"
+                );
+            }
+            assert!(leftovers(&case).is_empty(), "{:?}", leftovers(&case));
+        }
+        assert!(
+            any_replaced,
+            "one order replaces a file before the failing one"
+        );
+    }
+
+    #[tokio::test]
+    async fn leftover_temporary_files_are_removed_by_the_next_update() {
+        // A crash between writing and renaming leaves temporary files.
+        let dir = tempfile::tempdir().unwrap();
+        let (case, setup) = internal_case(dir.path()).await;
+        for stray in [
+            "constant/.transportProperties.fluidcraft-update",
+            "system/.controlDict.fluidcraft-update",
+        ] {
+            std::fs::write(case.join(stray), "half written").unwrap();
+        }
+        update_case(&case, &settings(Some(&setup), &water(293.15))).unwrap();
+        assert!(leftovers(&case).is_empty(), "{:?}", leftovers(&case));
+    }
+
+    #[tokio::test]
+    async fn a_failed_update_changes_no_file() {
+        // A temperature change rewrites two files; whichever one cannot be
+        // written, the other must not have been replaced either.
+        for blocked in ["constant/transportProperties", "fluidcraft-material.json"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (case, setup) = internal_case(dir.path()).await;
+            let material = water(293.15);
+            update_case(&case, &settings(Some(&setup), &material)).unwrap();
+            let read = |p: &str| std::fs::read(case.join(p)).unwrap();
+            let before = (
+                read("constant/transportProperties"),
+                read("fluidcraft-material.json"),
+            );
+            let target = case.join(blocked);
+            let name = target.file_name().unwrap().to_string_lossy().into_owned();
+            // A folder where the temporary file would go: writing it fails.
+            std::fs::create_dir(target.with_file_name(format!(".{name}.fluidcraft-update")))
+                .unwrap();
+            let warmer = water(313.15);
+            let error = update_case(&case, &settings(Some(&setup), &warmer)).unwrap_err();
+            assert_eq!(
+                (
+                    read("constant/transportProperties"),
+                    read("fluidcraft-material.json")
+                ),
+                before,
+                "{blocked} blocked: {error:#}"
+            );
+            let partial = error
+                .downcast_ref::<PartialUpdate>()
+                .expect("the update's state");
+            assert!(partial.update.changed.is_empty(), "{:?}", partial.update);
+            // The folder the test put in the way is the only thing left.
+            assert!(leftovers(&case).is_empty(), "{:?}", leftovers(&case));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_created_and_unlocked_cases_are_updated() {
+        let dir = tempfile::tempdir().unwrap();
+        let material = water(293.15);
+        let error = update_case(dir.path(), &settings(None, &material)).unwrap_err();
+        assert!(error.to_string().contains("not been created"), "{error}");
+        let (case, setup) = internal_case(dir.path()).await;
+        let _held = crate::reports::RunLock::acquire(&case).unwrap();
+        let changed = water(313.15);
+        assert!(update_case(&case, &settings(Some(&setup), &changed)).is_err());
+        drop(_held);
+        // A flow type the case's files cannot give is refused, not guessed.
+        let error = update_case(&case, &settings(None, &material)).unwrap_err();
+        assert!(error.to_string().contains("Internal flow"), "{error}");
+    }
+}

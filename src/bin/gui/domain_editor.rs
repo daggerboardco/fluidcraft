@@ -1,12 +1,11 @@
-//! Native controls for the shared engine contract; edits affect new cases only.
+//! Native controls for the shared engine contract: the Flow box (Geometry
+//! stage), boundary conditions and mesh settings. Edits apply to the open case.
 use eframe::egui;
 use fluidcraft::{
     domain::Setup,
     internal_flow::{Boundary, InternalFlow},
     meshing::BoundingBox,
 };
-const EXTERNAL: &str = "External flow (box)";
-const INTERNAL: &str = "Internal flow (fluid region)";
 const VELOCITY_INLET: &str = "Velocity inlet";
 const PRESSURE_OUTLET: &str = "Pressure outlet";
 const WALL: &str = "No-slip wall";
@@ -16,18 +15,8 @@ pub struct Editor {
     pub setup: Setup,
     /// Internal-flow settings kept while External flow is selected.
     internal_draft: Option<InternalFlow>,
-    /// Region name typed for "Add region".
-    new_region: String,
-    /// Control to focus next frame after Remove or Add in the region table.
-    focus: Option<Focus>,
     /// Named regions of the imported geometry; they fill the region table.
     regions: Vec<String>,
-}
-#[derive(Clone, Debug, PartialEq)]
-enum Focus {
-    /// The boundary-type combo of this region.
-    Region(String),
-    NewRegion,
 }
 impl Editor {
     /// Restore known controls without executing or discarding unknown metadata.
@@ -89,100 +78,135 @@ impl Editor {
     pub fn selected(&self) -> Option<Setup> {
         self.enabled.then(|| self.setup.clone())
     }
-    /// Whether the next new case is an internal-flow case.
+    /// Whether the case is an internal-flow case.
     pub fn internal(&self) -> bool {
         self.enabled && self.setup.internal.is_some()
     }
     pub fn valid(&self, solid: Option<BoundingBox>) -> bool {
         !self.enabled || self.setup.validate(solid).is_ok()
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, boundaries: bool, solid: Option<BoundingBox>) {
-        ui.checkbox(
-            &mut self.enabled,
-            "Explicit domain and boundary setup for next new case",
-        );
-        ui.label(
-            "Existing case dictionaries and saved results are never modified by these controls.",
-        );
-        ui.add_enabled_ui(self.enabled, |ui| {
-            self.mode(ui);
-            if let Some(flow) = &mut self.setup.internal {
-                if boundaries {
-                    if !self.regions.is_empty() {
-                        ui.label(format!(
-                            "Regions from the imported geometry: {}. Types are guessed from the names; check each one.",
-                            self.regions.join(", ")
-                        ));
-                    }
-                    boundary_table(ui, flow, &mut self.new_region, &mut self.focus);
-                } else {
-                    ui.label("Fluid region: the inside of the imported closed geometry, whose named faces (STEP) or named solids (STL) are its boundary regions (for a pipe: inlet, outlet, wall). The mesh fills it from a point found inside the fluid near the inlet.");
-                    // Visible text and accessible name are the same words.
-                    number(
-                        ui,
-                        "Internal-flow cell size [m]",
-                        egui::DragValue::new(&mut flow.cell_size)
-                            .range(1e-5..=0.1)
-                            .clamp_existing_to_range(false)
-                            .speed(0.0001)
-                            .max_decimals(6),
-                    );
-                    number(
-                        ui,
-                        "Wall layers",
-                        egui::DragValue::new(&mut flow.wall_layers)
-                            .range(0..=10)
-                            .clamp_existing_to_range(false),
-                    );
-                }
-            } else if boundaries {
-                ui.label("inlet = x-min: fixed velocity [m/s], pressure zeroGradient");
-                vector(ui, "Inlet velocity", &mut self.setup.inlet_velocity);
-                ui.label("outlet = x-max: velocity zeroGradient, fixed kinematic pressure [m²/s²] (not Pa)");
-                let response = ui.add(egui::DragValue::new(&mut self.setup.outlet_pressure).prefix("Outlet pressure: ").speed(0.01));
-                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label("Outlet kinematic pressure [m²/s²]"));
-                ui.label("lowerWall = y-min; upperWall = y-max; sideWalls = both z faces; any solid surface = wall. All use noSlip velocity / zeroGradient pressure. Other patch roles are unsupported.");
-            } else {
-                ui.label("Fluid region: the entire box, or the exterior of the case's one solid if it has geometry.");
-                vector(ui, "Envelope minimum [m]", &mut self.setup.envelope_min);
-                vector(ui, "Envelope maximum [m]", &mut self.setup.envelope_max);
-                vector(ui, "Retained exterior fluid point [m]", &mut self.setup.fluid_point);
-                ui.label("Background cell size [m]");
-                let response = ui.add(egui::DragValue::new(&mut self.setup.cell_size).prefix("Cell size [m]: ").speed(0.001));
-                ui.ctx().accesskit_node_builder(response.id, |node| node.set_label("Background cell size [m]"));
-                if let Some(s) = solid {
-                    if ui.button("Fit envelope around preview bounds").clicked() {
-                        let margin = s.max_extent() * 0.5;
-                        self.setup.envelope_min = s.min.map(|v| v - margin);
-                        self.setup.envelope_max = s.max.map(|v| v + margin);
-                        self.setup.fluid_point = s.min.map(|v| v - margin * 0.5);
-                        self.setup.cell_size = s.max_extent() / 10.;
-                    }
-                }
-            }
-            // Only what blocks generation; the Geometry stage says when it is ready.
-            if let Err(e) = self.setup.validate(solid) {
-                ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
-            }
-        });
-    }
-    /// External (box) or Internal (fluid region) flow; switching keeps the other's settings.
-    fn mode(&mut self, ui: &mut egui::Ui) {
-        let mut mode = if self.setup.internal.is_some() {
-            INTERNAL
-        } else {
-            EXTERNAL
+    /// Geometry stage, External flow: the Flow box around the part.
+    pub fn flow_box(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) {
+        ui.label("Flow box");
+        ui.checkbox(&mut self.enabled, "Set the flow box");
+        if !self.enabled {
+            ui.label(
+                "The baseline box: inlet at x-min, outlet at x-max, walls on the other faces.",
+            );
+            return;
         }
-        .to_string();
-        let modes = [EXTERNAL, INTERNAL].map(String::from);
-        if super::accessibility::combo(ui, "Flow mode", &mut mode, &modes) {
-            self.set_internal(mode == INTERNAL);
+        ui.label("Fluid region: the entire box, or the exterior of the case's one solid if it has geometry.");
+        vector(ui, "Envelope minimum [m]", &mut self.setup.envelope_min);
+        vector(ui, "Envelope maximum [m]", &mut self.setup.envelope_max);
+        vector(
+            ui,
+            "Retained exterior fluid point [m]",
+            &mut self.setup.fluid_point,
+        );
+        if let Some(s) = solid {
+            if ui.button("Fit envelope around preview bounds").clicked() {
+                let margin = s.max_extent() * 0.5;
+                self.setup.envelope_min = s.min.map(|v| v - margin);
+                self.setup.envelope_max = s.max.map(|v| v + margin);
+                self.setup.fluid_point = s.min.map(|v| v - margin * 0.5);
+                self.setup.cell_size = s.max_extent() / 10.;
+            }
+        }
+        self.problem(ui, solid);
+    }
+
+    /// Boundary conditions stage: the condition on each region named on the
+    /// Geometry stage (Internal flow), or on the flow box's faces (External).
+    pub fn boundary_conditions(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) {
+        if let Some(flow) = &mut self.setup.internal {
+            if flow.boundaries.is_empty() {
+                ui.label("No boundary regions yet. Name the faces of the model on the Geometry stage (for example inlet, outlet, wall).");
+                return;
+            }
+            if !self.regions.is_empty() {
+                ui.label(format!(
+                    "Regions named on the Geometry stage: {}. Types are guessed from the names; check each one.",
+                    self.regions.join(", ")
+                ));
+            }
+            boundary_table(ui, flow);
+        } else if self.enabled {
+            ui.label("inlet = x-min: fixed velocity [m/s], pressure zeroGradient");
+            vector(ui, "Inlet velocity", &mut self.setup.inlet_velocity);
+            ui.label(
+                "outlet = x-max: velocity zeroGradient, fixed kinematic pressure [m²/s²] (not Pa)",
+            );
+            let response = ui.add(
+                egui::DragValue::new(&mut self.setup.outlet_pressure)
+                    .prefix("Outlet pressure: ")
+                    .speed(0.01),
+            );
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_label("Outlet kinematic pressure [m²/s²]")
+            });
+            ui.label("lowerWall = y-min; upperWall = y-max; sideWalls = both z faces; any solid surface = wall. All use noSlip velocity / zeroGradient pressure. Other patch roles are unsupported.");
+        } else {
+            ui.label("The baseline box: velocity inlet at x-min, pressure outlet at x-max, no-slip walls elsewhere and on the part. To set the inlet velocity and outlet pressure, choose Set the flow box on the Geometry stage.");
+        }
+        self.problem(ui, solid);
+    }
+
+    /// Mesh stage: cell size and wall layers.
+    pub fn mesh_settings(&mut self, ui: &mut egui::Ui, layers: &mut bool, part: bool) {
+        if let Some(flow) = &mut self.setup.internal {
+            ui.label("The mesh fills the fluid region from a point found inside the fluid near the inlet.");
+            // Visible text and accessible name are the same words.
+            number(
+                ui,
+                "Internal-flow cell size [m]",
+                egui::DragValue::new(&mut flow.cell_size)
+                    .range(1e-5..=0.1)
+                    .clamp_existing_to_range(false)
+                    .speed(0.0001)
+                    .max_decimals(6),
+            );
+            number(
+                ui,
+                "Wall layers",
+                egui::DragValue::new(&mut flow.wall_layers)
+                    .range(0..=10)
+                    .clamp_existing_to_range(false),
+            );
+            return;
+        }
+        if self.enabled {
+            ui.label("Background cell size [m]");
+            let response = ui.add(
+                egui::DragValue::new(&mut self.setup.cell_size)
+                    .prefix("Cell size [m]: ")
+                    .speed(0.001),
+            );
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_label("Background cell size [m]")
+            });
+        } else {
+            ui.label("Cell size: the baseline box's. Choose Set the flow box on the Geometry stage to set it.");
+        }
+        if part {
+            ui.checkbox(layers, "Generate boundary layers");
+        }
+    }
+
+    // Only what blocks generation; the Stage list says when a stage is complete.
+    fn problem(&self, ui: &mut egui::Ui, solid: Option<BoundingBox>) {
+        if !self.enabled {
+            return;
+        }
+        if let Err(e) = self.setup.validate(solid) {
+            ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
         }
     }
     /// Choose Internal or External flow. Internal flow starts from the
     /// imported geometry's regions, if it has named ones.
     pub fn set_internal(&mut self, internal: bool) {
         if internal {
+            // Internal flow is always an explicit setup.
+            self.enabled = true;
             if self.setup.internal.is_none() {
                 let mut flow = self.internal_draft.take().unwrap_or_default();
                 if !self.regions.is_empty() {
@@ -205,37 +229,18 @@ fn number(ui: &mut egui::Ui, label: &str, value: egui::DragValue<'_>) {
             .accesskit_node_builder(response.id, |node| node.set_label(name));
     });
 }
-/// Region → boundary type table for internal flow. Region names must match the
-/// fluid region STL's solids; case creation reports any missing or unknown one.
-/// After Remove, focus moves to the next row's type (or the new-region field);
-/// after Add, to the new row's type.
-fn boundary_table(
-    ui: &mut egui::Ui,
-    flow: &mut InternalFlow,
-    new_region: &mut String,
-    focus: &mut Option<Focus>,
-) {
-    ui.label("Each named region of the fluid region STL becomes a patch. Velocity inlet: fixed velocity along the region's inward normal, pressure zeroGradient. Pressure outlet: velocity zeroGradient (zero where flow would enter), fixed kinematic pressure [m²/s²] (not Pa). No-slip wall: noSlip velocity, pressure zeroGradient.");
+/// Region → boundary type table for internal flow: one row per region named
+/// on the Geometry stage, each with its type and value.
+fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow) {
+    ui.label("Each named region becomes a patch. Velocity inlet: fixed velocity along the region's inward normal, pressure zeroGradient. Pressure outlet: velocity zeroGradient (zero where flow would enter), fixed kinematic pressure [m²/s²] (not Pa). No-slip wall: noSlip velocity, pressure zeroGradient.");
     let types = [VELOCITY_INLET, PRESSURE_OUTLET, WALL].map(String::from);
-    let names: Vec<String> = flow.boundaries.keys().cloned().collect();
-    let pending = focus.take();
-    let mut remove = None;
-    // Each region stacks its type, value and Remove, so the table fits a
-    // narrow task pane; Tab order is type, value, Remove.
-    for name in &names {
+    // Each region stacks its type and value, so the table fits a narrow
+    // task pane; Tab order is type, then value.
+    for (name, boundary) in flow.boundaries.iter_mut() {
         ui.separator();
-        let boundary = flow.boundaries.get_mut(name).expect("listed region");
         let mut kind = boundary.label().to_string();
-        let (changed, combo) = super::accessibility::combo_with_id(
-            ui,
-            &format!("Boundary type for {name}"),
-            &mut kind,
-            &types,
-        );
-        if pending.as_ref() == Some(&Focus::Region(name.clone())) {
-            ui.memory_mut(|m| m.request_focus(combo));
-        }
-        if changed {
+        let label = format!("Boundary type for {name}");
+        if super::accessibility::combo(ui, &label, &mut kind, &types) {
             *boundary = match kind.as_str() {
                 VELOCITY_INLET => Boundary::VelocityInlet { speed: 0.1 },
                 PRESSURE_OUTLET => Boundary::PressureOutlet { pressure: 0. },
@@ -258,44 +263,7 @@ fn boundary_table(
             ),
             Boundary::Wall {} => {}
         }
-        if ui.button(format!("Remove {name}")).clicked() {
-            remove = Some(name.clone());
-        }
     }
-    ui.separator();
-    if let Some(name) = remove {
-        flow.boundaries.remove(&name);
-        *focus = Some(
-            names
-                .iter()
-                .skip_while(|n| **n != name)
-                .nth(1)
-                .map_or(Focus::NewRegion, |next| Focus::Region(next.clone())),
-        );
-    }
-    ui.horizontal_wrapped(|ui| {
-        let label = ui.label("New region name");
-        let field = ui
-            .add(egui::TextEdit::singleline(new_region).desired_width(120.))
-            .labelled_by(label.id);
-        ui.ctx()
-            .accesskit_node_builder(field.id, |node| node.set_label("New region name"));
-        if pending == Some(Focus::NewRegion) {
-            field.request_focus();
-        }
-        let name = new_region.trim().to_string();
-        if ui
-            .add_enabled(
-                !name.is_empty() && !flow.boundaries.contains_key(&name),
-                egui::Button::new("Add region"),
-            )
-            .clicked()
-        {
-            flow.boundaries.insert(name.clone(), Boundary::Wall {});
-            new_region.clear();
-            *focus = Some(Focus::Region(name));
-        }
-    });
 }
 fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f64; 3]) {
     ui.label(label);
@@ -312,6 +280,17 @@ fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f64; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "gui-tests")]
+    impl Editor {
+        /// Boundary conditions stage, or (`boundaries` false) the Mesh stage.
+        fn show(&mut self, ui: &mut egui::Ui, boundaries: bool, solid: Option<BoundingBox>) {
+            if boundaries {
+                self.boundary_conditions(ui, solid);
+            } else {
+                self.mesh_settings(ui, &mut false, false);
+            }
+        }
+    }
     #[cfg(feature = "gui-tests")]
     #[test]
     fn scalar_names_survive_keyboard_edit_mode() {
@@ -376,14 +355,7 @@ mod tests {
         for (boundaries, expected) in [
             (
                 false,
-                vec![
-                    (
-                        "Flow mode: Internal flow (fluid region)",
-                        Some("Internal flow (fluid region)"),
-                    ),
-                    ("Internal-flow cell size [m]", None),
-                    ("Wall layers", None),
-                ],
+                vec![("Internal-flow cell size [m]", None), ("Wall layers", None)],
             ),
             (
                 true,
@@ -399,9 +371,6 @@ mod tests {
                     ("Boundary type for wall: No-slip wall", Some("No-slip wall")),
                     ("Inlet speed for inlet [m/s]", None),
                     ("Outlet kinematic pressure for outlet [m²/s²]", None),
-                    ("Remove wall", None),
-                    ("New region name", None),
-                    ("Add region", None),
                 ],
             ),
         ] {
@@ -469,68 +438,40 @@ mod tests {
             .unwrap_or_else(|| panic!("no control {label}"))
             .0
     }
-    #[cfg(feature = "gui-tests")]
-    fn focused_label(tree: &egui::accesskit::TreeUpdate) -> Option<String> {
-        tree.nodes
-            .iter()
-            .find(|(id, _)| *id == tree.focus)
-            .and_then(|(_, n)| n.label().map(str::to_owned))
-    }
-    #[cfg(feature = "gui-tests")]
-    fn click(ctx: &egui::Context, editor: &mut Editor, label: &str) -> egui::accesskit::TreeUpdate {
-        let tree = frame(ctx, editor, true, vec![]);
-        let target = node_id(&tree, label);
-        frame(
-            ctx,
-            editor,
-            true,
-            vec![egui::Event::AccessKitActionRequest(
-                egui::accesskit::ActionRequest {
-                    action: egui::accesskit::Action::Click,
-                    target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: target,
-                    data: None,
-                },
-            )],
-        );
-        frame(ctx, editor, true, vec![]);
-        frame(ctx, editor, true, vec![])
-    }
+    /// Boundary conditions apply to the regions named on the Geometry
+    /// stage: there is no second region table to add or remove regions in.
     #[cfg(feature = "gui-tests")]
     #[test]
-    fn remove_and_add_keep_keyboard_focus_in_the_table() {
+    fn boundary_conditions_list_only_the_regions_named_on_geometry() {
         let (ctx, mut editor) = harness();
+        editor.import_regions(&["inlet".into(), "outlet".into(), "wall".into()]);
         frame(&ctx, &mut editor, true, vec![]);
-        // Removing a row focuses the next row's type.
-        let tree = click(&ctx, &mut editor, "Remove inlet");
-        assert!(!editor
-            .setup
-            .internal
-            .as_ref()
-            .unwrap()
-            .boundaries
-            .contains_key("inlet"));
-        assert_eq!(
-            focused_label(&tree).as_deref(),
-            Some("Boundary type for outlet: Pressure outlet")
-        );
-        // Removing the last row focuses the new-region field.
-        let tree = click(&ctx, &mut editor, "Remove wall");
-        assert_eq!(focused_label(&tree).as_deref(), Some("New region name"));
-        // Adding a region focuses its type.
-        editor.new_region = "side".into();
-        let tree = click(&ctx, &mut editor, "Add region");
-        assert!(editor
-            .setup
-            .internal
-            .as_ref()
-            .unwrap()
-            .boundaries
-            .contains_key("side"));
-        assert_eq!(
-            focused_label(&tree).as_deref(),
-            Some("Boundary type for side: No-slip wall")
-        );
+        let tree = frame(&ctx, &mut editor, true, vec![]);
+        let labels: Vec<&str> = tree
+            .nodes
+            .iter()
+            .flat_map(|(_, n)| [n.label(), n.value()])
+            .flatten()
+            .collect();
+        for gone in [
+            "Add region",
+            "New region name",
+            "Remove inlet",
+            "Remove wall",
+        ] {
+            assert!(!labels.contains(&gone), "{gone} in {labels:?}");
+        }
+        assert!(labels
+            .iter()
+            .any(|l| l.starts_with("Regions named on the Geometry stage: inlet, outlet, wall.")));
+        // No named regions: the stage says where they are named.
+        editor.setup.internal.as_mut().unwrap().boundaries.clear();
+        frame(&ctx, &mut editor, true, vec![]);
+        let tree = frame(&ctx, &mut editor, true, vec![]);
+        assert!(tree.nodes.iter().any(|(_, n)| [n.label(), n.value()]
+            .into_iter()
+            .flatten()
+            .any(|l| l.starts_with("No boundary regions yet. Name the faces"))));
     }
     #[cfg(feature = "gui-tests")]
     #[test]
@@ -608,7 +549,7 @@ mod tests {
                 );
             }
         }
-        assert!(checked >= 9, "{checked}");
+        assert!(checked >= 5, "{checked}");
     }
     #[test]
     fn internal_flow_metadata_round_trips_and_switching_back_is_saved() {

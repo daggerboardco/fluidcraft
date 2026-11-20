@@ -300,7 +300,7 @@ impl Workspace {
             ui.heading("Geometry assignments need review");
             ui.label("Path or scale changed. Existing case dictionaries and mesh are NOT updated automatically. Create an independent case at a fresh destination for the replacement geometry; inspect/edit its dictionaries outside this GUI. Do not reuse the old volume mesh.");
             ui.checkbox(&mut self.simulations.geometry_review[0], "Domain reviewed: current geometry, scale and fluid envelope");
-            ui.checkbox(&mut self.simulations.geometry_review[1], "Boundaries reviewed: current patch names and conditions");
+            ui.checkbox(&mut self.simulations.geometry_review[1], "Boundary conditions reviewed: current patch names and conditions");
             ui.checkbox(&mut self.simulations.geometry_review[2], "Mesh reviewed: current dictionaries; old mesh discarded or regenerated");
             if ui.add_enabled(self.simulations.geometry_review.iter().all(|v| *v),
                 egui::Button::new("Confirm domain, boundary and mesh review")).clicked() {
@@ -490,7 +490,7 @@ impl Workspace {
                 self.simulations.result_id = Some(id);
                 self.status = format!("Viewing retained results — {}", self.simulations.source);
                 self.simulations.results = Some(root);
-                self.stage = 6;
+                self.stage = super::RESULTS;
                 self.home_page = false;
             }
             HistoryCompletion::Activate {
@@ -776,7 +776,7 @@ impl Workspace {
         }
     }
     pub(super) fn results_pane_visible(&self) -> bool {
-        !self.home_page && self.stage == 6 && self.menu_bar.task_pane
+        !self.home_page && self.stage == super::RESULTS && self.menu_bar.task_pane
     }
     /// Results-source status line for the Results task pane.
     pub(super) fn results_source_label(&self) -> String {
@@ -1296,7 +1296,7 @@ mod tests {
         };
         let labels = [
             "Domain reviewed: current geometry, scale and fluid envelope",
-            "Boundaries reviewed: current patch names and conditions",
+            "Boundary conditions reviewed: current patch names and conditions",
             "Mesh reviewed: current dictionaries; old mesh discarded or regenerated",
             "Confirm domain, boundary and mesh review",
         ];

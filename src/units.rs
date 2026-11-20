@@ -15,8 +15,9 @@ pub enum TemperatureUnit {
 }
 
 impl TemperatureUnit {
-    /// Every unit, in the order Preferences lists them.
-    pub const ALL: [TemperatureUnit; 3] = [Self::Kelvin, Self::Celsius, Self::Fahrenheit];
+    /// Every unit, in the order Preferences and the Physics quick selector
+    /// list them: °C first (the default), then K, then °F.
+    pub const ALL: [TemperatureUnit; 3] = [Self::Celsius, Self::Kelvin, Self::Fahrenheit];
 
     /// The symbol shown after a value: "K", "°C" or "°F".
     pub fn symbol(self) -> &'static str {
@@ -150,6 +151,15 @@ mod tests {
             "\"fahrenheit\""
         );
         assert_eq!(TemperatureUnit::Celsius.symbol(), "°C");
+    }
+
+    #[test]
+    fn units_are_listed_celsius_kelvin_fahrenheit_everywhere() {
+        // The owner's order, for Preferences and the Physics quick selector alike.
+        assert_eq!(
+            TemperatureUnit::ALL.map(TemperatureUnit::symbol),
+            ["°C", "K", "°F"]
+        );
     }
 
     #[test]

@@ -1,9 +1,11 @@
 # Supported domain and boundary setup
 
-Native Domain and Boundaries edit the next new case, not an opened case or its results.
-Enable explicit setup in either section; both share one setup. Fit envelope uses current
-preview bounds without changing the inlet or pressure. Return to Geometry to create a
-fresh case. Disabling explicit setup retains historical generation defaults.
+The Flow box (Geometry stage, External flow), the inlet velocity and outlet pressure
+(Boundary conditions) and the cell size (Mesh) share one explicit setup, enabled with
+Set the flow box. Edits apply to the open case: once the case exists, its files are
+written again at once (see [GUI](gui.md#stages-in-study-order)). Fit envelope uses
+current preview bounds without changing the inlet or pressure. Without Set the flow box
+the historical generation defaults are kept.
 
 The companion CLI accepts the same engine settings as JSON:
 

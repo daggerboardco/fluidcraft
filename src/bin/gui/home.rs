@@ -527,6 +527,8 @@ impl Workspace {
         self.pending_box = !blank;
         self.pending_blank = blank;
         self.pending_case.clear();
+        // The last flow type used; the Box baseline template is External flow.
+        self.pending_internal = blank && self.prefs.internal_flow;
     }
     pub(super) fn cancel_selection(&mut self) {
         self.pending_box = false;
@@ -565,6 +567,11 @@ impl Workspace {
             return;
         }
         let case = std::mem::take(&mut self.pending_case).trim().to_owned();
+        // Remember only a flow type chosen in the dialog; a template sets its own.
+        if !self.pending_box && self.prefs.internal_flow != self.pending_internal {
+            self.prefs.internal_flow = self.pending_internal;
+            self.save_recent();
+        }
         self.pending_box = false;
         self.pending_blank = false;
         self.finish_selection_prompt();
@@ -582,7 +589,10 @@ impl Workspace {
         // Both starts load their setup: the Box baseline template's setup is
         // the default setup (the engine's box baseline), as is a new case's.
         self.apply_setup_value(&serde_json::Value::Null, true);
+        self.domain.set_internal(self.pending_internal);
         self.set_case(case);
+        self.marks = Default::default();
+        self.settle_case_files();
         self.preview_source = None;
         self.preview_mesh = None;
         self.mesh = None;
@@ -628,12 +638,29 @@ impl Workspace {
                 node.set_role(egui::accesskit::Role::Dialog);
                 node.set_label(title);
             });
+            let mut controls = Vec::new();
             if self.pending_box {
                 ui.label("Template: Box baseline, a generated box domain around the fluid.");
+                ui.label("Flow type: External flow (set by the template).");
+            } else {
+                ui.label("Flow type");
+                for (internal, text) in [
+                    (true, super::physics::INTERNAL_FLOW),
+                    (false, super::physics::EXTERNAL_FLOW),
+                ] {
+                    let option = ui
+                        .add_enabled(
+                            editable,
+                            egui::RadioButton::new(self.pending_internal == internal, text),
+                        );
+                    if option.clicked() {
+                        self.pending_internal = internal;
+                    }
+                    controls.push(option);
+                }
             }
             ui.label("Choose a new directory for the OpenFOAM case. Existing files are never overwritten; the current setup is replaced.");
             let label = ui.label("Case directory");
-            let mut controls = Vec::new();
             ui.horizontal(|ui| {
                 let field = ui.add_enabled(
                     editable,
@@ -943,7 +970,7 @@ endsolid test
         // path taken: Home after a long chain is still just Home.
         app.navigate(Route::Home);
         assert_eq!(app.route(), Route::Home);
-        app.navigate(Route::Setup(6));
+        app.navigate(Route::Setup(5));
         app.navigate(Route::New);
         assert_eq!(app.route(), Route::New);
     }

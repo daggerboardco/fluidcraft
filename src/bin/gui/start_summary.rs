@@ -75,9 +75,7 @@ fn read_source(path: &Path) -> Result<String, String> {
 impl super::Workspace {
     pub(super) fn start_summary_ui(&self, ui: &mut super::egui::Ui) -> bool {
         let entries = inspect(Path::new(&self.case));
-        ui.label(
-            "Case configuration, from the case's dictionaries rather than the Materials stage",
-        );
+        ui.label("Case configuration, from the case's dictionaries");
         ui.label("Shown as written: not parsed, evaluated or validated. Material precedence, includes and model defaults are not resolved; the tools report errors when they run.");
         ui.label("Material identity and operating temperature are unknown from the dictionaries and saved material snapshots may be stale; restart time and fields follow controlDict.");
         for entry in &entries {

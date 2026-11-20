@@ -28,7 +28,8 @@ If cleanup cannot be confirmed, the window stays open with recovery instructions
 and new operations are blocked. Preserve the case lock and partial files; inspect
 remaining processes before recovery. A later explicit window close exits without
 claiming recovery succeeded.
-Creation refuses existing nonempty cases. Material changes apply to new cases only.
+Creation refuses existing nonempty cases. Setup changes apply to the open case
+([stages](#stages-in-study-order)).
 Tool output currently remains in the launching terminal; the GUI shows operation outcomes.
 
 On setup stages the viewport is a bounded surface wireframe preview. On the Results
@@ -38,6 +39,45 @@ initial workspace. Native document save/restore is available; an immutable
 simulation-history workflow remains separate.
 Results inspect the latest saved report without invoking a solver. Execution success,
 residual diagnostics and physical accuracy are distinct. No new physics is qualified.
+
+## Stages in study order
+
+The setup stages are Geometry, Physics, Boundary conditions, Mesh, Solve and Results
+(#100). Physics holds the flow type (Internal or External flow, first chosen in the
+New case dialog, which defaults to the last one used; the Box baseline template sets
+External flow), the fluid and its operating temperature, and the momentum model
+(laminar; turbulence models are not available yet). Geometry imports the model, names
+its boundary regions and, for External flow, holds the Flow box. Boundary conditions
+sets the condition on each region named on Geometry. Mesh holds the cell size and wall
+layers. The old Domain and Materials stages are retired.
+
+The Stage list shows each stage's state: Complete, Incomplete, Review (a flow-type
+change affects Geometry and Boundary conditions; cleared once the stage has been
+visited), Rerun (Mesh or Solve is out of date) or Stale (Results come from an earlier
+setup). A later stage names what an earlier one is missing.
+
+Every setting edit applies to the open case (#104). Before the case exists, the
+settings are used when it is created. Once it exists, the case files are written
+again shortly after the edit (0.4 s after the last change, on a worker thread, under
+the case lock), and only files whose contents change are rewritten. Mesh and Solve
+write pending edits before they start. A change to a mesh input (mesh dictionaries,
+or the fluid region after renamed regions) marks an existing mesh for rerun; any
+change marks existing results stale. The mesh and results are never deleted; the
+status says which files changed and what is stale. A successful mesh or solve clears
+its mark. Changing the flow type of an existing case works where its files allow it
+(External to Internal needs named regions; Internal to External needs a new case),
+and an update that fails says why on the stage.
+
+Temperatures are shown in °C by default, with a quick °C/K/°F selector beside the field (one shared preference); the
+setup keeps kelvin, and switching the unit converts the shown value only
+(293.15 K = 20.00 °C = 68.00 °F). The fluid is shown as text: name and composition,
+phase, valid range in the chosen unit, and density and viscosity at the operating
+temperature with units; source and licence are behind Details (#103).
+
+Documents saved before this order open on the stage that took over their settings
+(Domain and Materials open Physics, Boundaries opens Boundary conditions); their setup
+data is unchanged. Documents now save `study_stage` with the stage marks, and still
+save the nearest older `stage` index for earlier versions.
 
 ## Home and guided setup increment
 

@@ -159,16 +159,26 @@ impl Definition {
 /// Persist a self-contained definition and the exact properties consumed by OpenFOAM.
 /// Existing cases are not refreshed when external library definitions change.
 pub fn write_case(case: &std::path::Path, snapshot: &Snapshot) -> Result<()> {
+    for (path, text) in case_files(snapshot)? {
+        std::fs::write(case.join(path), text)?;
+    }
+    Ok(())
+}
+
+/// The case files a material snapshot writes: the transport properties
+/// OpenFOAM reads and the self-contained snapshot, by case-relative path.
+pub fn case_files(snapshot: &Snapshot) -> Result<[(&'static str, String); 2]> {
     let dictionary = format!(
         "FoamFile\n{{\n version 2.0;\n format ascii;\n class dictionary;\n object transportProperties;\n}}\ntransportModel Newtonian;\nviscosityModel constant;\nrho {:.17e};\nmu {:.17e};\nnu {:.17e};\n",
         snapshot.density_kg_m3, snapshot.dynamic_viscosity_pa_s, snapshot.kinematic_viscosity_m2_s
     );
-    std::fs::write(case.join("constant/transportProperties"), dictionary)?;
-    std::fs::write(
-        case.join("fluidcraft-material.json"),
-        serde_json::to_vec_pretty(snapshot)?,
-    )?;
-    Ok(())
+    Ok([
+        ("constant/transportProperties", dictionary),
+        (
+            "fluidcraft-material.json",
+            String::from_utf8(serde_json::to_vec_pretty(snapshot)?)?,
+        ),
+    ])
 }
 
 pub fn builtin(name: &str) -> Result<Definition> {
