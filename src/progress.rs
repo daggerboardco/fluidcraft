@@ -218,6 +218,13 @@ pub struct StatusPacer {
 }
 
 impl StatusPacer {
+    /// Say the status again even if its text is unchanged: the region is
+    /// emptied for one [`MIN_STATUS_GAP`], then shows the status again.
+    pub fn repeat(&mut self, now: std::time::Instant) {
+        self.shown.clear();
+        self.at = Some(now);
+    }
+
     /// The status to publish for `latest`, and when to look again if it
     /// still has to wait.
     pub fn publish(

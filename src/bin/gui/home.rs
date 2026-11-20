@@ -260,10 +260,12 @@ impl Workspace {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
+        self.preview_failed = None;
         let kind = match fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
         {
             Ok(kind) => kind,
             Err(error) => {
+                self.preview_failed = Some((self.geometry.clone(), self.scale.to_bits()));
                 self.status = format!("Cannot import: {error}");
                 return;
             }
@@ -480,6 +482,9 @@ impl Workspace {
                 self.refresh_preview();
             }
             Err(error) => {
+                if self.reading_preview {
+                    self.preview_failed = Some((self.geometry.clone(), self.scale.to_bits()));
+                }
                 self.detail = format!("Preview unavailable: {error}");
                 self.status = if self.reading_preview {
                     "Preview unavailable — see Diagnostics"

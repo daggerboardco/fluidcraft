@@ -36,8 +36,9 @@ pub(super) enum MenuCommand {
     CheckTools,
     LoadSurface,
     CancelOperation,
-    // The toolbar's Solve (F5); not a menu item.
+    // The toolbar's Solve (F8) and build the current stage (F7); not menu items.
     Solve,
+    Build,
     SimulationHistory,
     CurrentResults,
     Shortcuts,
@@ -99,7 +100,7 @@ impl Default for State {
 }
 
 /// Shortcut text shown in the menus and in Help → Keyboard shortcuts.
-pub(super) const SHORTCUTS: [(&str, &str); 17] = [
+pub(super) const SHORTCUTS: [(&str, &str); 18] = [
     ("New", "Ctrl+N"),
     ("Open document", "Ctrl+O"),
     ("Save", "Ctrl+S"),
@@ -111,6 +112,10 @@ pub(super) const SHORTCUTS: [(&str, &str); 17] = [
     ("Full screen", "F11"),
     ("Keyboard shortcuts", "F1"),
     ("Home", "Alt+Home"),
+    (
+        "Build the current stage: preview or create the case, generate the mesh, or solve",
+        super::toolbar::BUILD_SHORTCUT,
+    ),
     (
         "Solve, or list what it needs",
         super::toolbar::SOLVE_SHORTCUT,
@@ -221,9 +226,10 @@ impl Workspace {
             || self.prefs_dialog.is_open()
     }
 
-    /// Standard shortcuts: modified keys, plus F1, F5 and F11, which text
-    /// editing does not use. F5 (Solve) is ignored while a text field or a
-    /// value is being edited, so an unfinished entry never starts a solve.
+    /// Standard shortcuts: modified keys, plus F1, F7, F8 and F11, which text
+    /// editing does not use. F7 (Build) and F8 (Solve) are
+    /// ignored while a text field or a value is being edited, so an
+    /// unfinished entry never starts an operation.
     /// Zoom (Ctrl+Plus/Minus/0) and clipboard keys stay with egui.
     pub(super) fn accessibility_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut as S, Modifiers as M};
@@ -242,11 +248,12 @@ impl Workspace {
             (S::new(M::NONE, Key::F11), MenuCommand::FullScreen),
             (S::new(M::NONE, Key::F1), MenuCommand::Shortcuts),
             (S::new(M::ALT, Key::Home), MenuCommand::Home),
-            (S::new(M::NONE, Key::F5), MenuCommand::Solve),
+            (S::new(M::NONE, Key::F8), MenuCommand::Solve),
+            (S::new(M::NONE, Key::F7), MenuCommand::Build),
         ];
         let editing = ctx.text_edit_focused();
         for (keys, command) in table {
-            if command == MenuCommand::Solve && editing {
+            if matches!(command, MenuCommand::Solve | MenuCommand::Build) && editing {
                 continue;
             }
             if ctx.input_mut(|i| i.consume_shortcut(&keys)) {
@@ -318,6 +325,8 @@ impl Workspace {
             // Setup pages only: the toolbar with Solve is there.
             MenuCommand::Solve if !self.home_page => self.toolbar_solve(),
             MenuCommand::Solve => {}
+            MenuCommand::Build if !self.home_page => self.build_stage(),
+            MenuCommand::Build => {}
             MenuCommand::Shortcuts => self.open_dialog(Dialog::Shortcuts),
             MenuCommand::WorkflowHelp => self.open_dialog(Dialog::WorkflowHelp),
             MenuCommand::About => {

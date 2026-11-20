@@ -323,6 +323,9 @@ struct Workspace {
     announcer: fluidcraft::progress::Announcer,
     // The status as published, spaced so a screen reader drops none.
     status_pacer: fluidcraft::progress::StatusPacer,
+    // The geometry and scale whose last preview failed: F7 does not preview
+    // it again on its own.
+    preview_failed: Option<(String, u32)>,
     // Whether the running operation is a solve, for its completion hint.
     solving: bool,
     // Drop the job before the snapshot it may still be converting.
@@ -421,6 +424,7 @@ impl Default for Workspace {
             progress_step: None,
             announcer: Default::default(),
             status_pacer: Default::default(),
+            preview_failed: None,
             solving: false,
             preview_source: None,
             preview_mesh: None,
@@ -1048,21 +1052,17 @@ impl Workspace {
                 self.domain
                     .mesh_settings(ui, &mut self.layers, !self.geometry.is_empty());
                 ui.separator();
-                let ready = std::path::Path::new(&self.case)
-                    .join("system/blockMeshDict")
-                    .is_file();
+                let ready = self.mesh_ready();
                 ui.label(if ready {
                     "The surface preview is not the volume mesh."
                 } else {
-                    "Create the case on the Geometry stage first."
+                    toolbar::MESH_FIRST
                 });
                 if ui
                     .add_enabled(ready, egui::Button::new("Generate mesh"))
                     .clicked()
                 {
-                    self.start(Command::Mesh {
-                        path: self.case.clone().into(),
-                    });
+                    self.start(self.mesh_command());
                 }
             }
             SOLVE => {

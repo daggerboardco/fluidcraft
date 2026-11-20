@@ -4,9 +4,11 @@
 //! Every button is a kit icon with an accessible name and a tooltip.
 use super::*;
 
-/// The Solve shortcut. F5 is free in the menus and in egui (Ctrl+R is not
-/// used either, but F5 needs no modifier and is the usual "run" key).
-pub(super) const SOLVE_SHORTCUT: &str = "F5";
+/// The Solve shortcut (F8). F7 builds the current
+/// stage. Neither key is used by the menus or egui.
+pub(super) const SOLVE_SHORTCUT: &str = "F8";
+/// The build-the-current-stage shortcut.
+pub(super) const BUILD_SHORTCUT: &str = "F7";
 /// Solve's accessible name. The visible label is "Solve"; the name says
 /// more so it is not a second "Solve" next to the Stage list's row.
 pub(super) const SOLVE_NAME: &str = "Solve case";
@@ -149,7 +151,64 @@ impl Workspace {
         None
     }
 
-    /// Toolbar Solve (and F5): start the Solve stage's solve when ready,
+    /// F7: build the current stage through the stage's own button path:
+    /// Geometry previews the geometry or creates the case, Mesh generates the
+    /// mesh, Solve is the guarded solve. Other stages build nothing.
+    pub(super) fn build_stage(&mut self) {
+        match self.stage {
+            SOLVE => self.toolbar_solve(),
+            _ if !matches!(self.stage, GEOMETRY | MESH) => self.announce(NOTHING_TO_BUILD),
+            _ if !self.case_editable() => self.announce(BUILD_BUSY),
+            GEOMETRY => {
+                let failed = self.preview_failed.as_ref()
+                    == Some(&(self.geometry.clone(), self.scale.to_bits()));
+                if self.case_created() {
+                    self.announce(&format!("{NOTHING_TO_BUILD}: the case is created."));
+                } else if !self.geometry.is_empty() && !self.preview_ready() && !failed {
+                    self.preview_geometry();
+                } else if let Some(blocker) = self.creation_blocker() {
+                    let text = if failed {
+                        format!("{PREVIEW_FAILED} {blocker}")
+                    } else {
+                        blocker
+                    };
+                    self.announce(&text);
+                } else {
+                    self.start(self.create_command());
+                }
+            }
+            _ => {
+                if self.mesh_ready() {
+                    self.start(self.mesh_command());
+                } else {
+                    self.announce(MESH_FIRST);
+                }
+            }
+        }
+    }
+
+    /// Set the status from a key press: the same text again is said again.
+    pub(super) fn announce(&mut self, text: &str) {
+        if self.status == text {
+            self.status_pacer.repeat(std::time::Instant::now());
+        }
+        self.status = text.to_owned();
+    }
+
+    /// Mesh → Generate mesh can run: the case has its mesh dictionaries.
+    pub(super) fn mesh_ready(&self) -> bool {
+        std::path::Path::new(&self.case)
+            .join("system/blockMeshDict")
+            .is_file()
+    }
+
+    pub(super) fn mesh_command(&self) -> Command {
+        Command::Mesh {
+            path: self.case.clone().into(),
+        }
+    }
+
+    /// Toolbar Solve (and F8): start the Solve stage's solve when ready,
     /// otherwise list and announce what it needs and start nothing.
     pub(super) fn toolbar_solve(&mut self) {
         if self.job.is_some() {
@@ -158,7 +217,7 @@ impl Workspace {
         if !self.case_editable() {
             // Nothing in a list could be acted on: say so only.
             self.toolbar.readiness_open = false;
-            self.status = BUSY.into();
+            self.announce(BUSY);
             return;
         }
         // Pending edits first, so a mesh they make stale is seen now.
@@ -176,7 +235,7 @@ impl Workspace {
         }
         self.toolbar.readiness_open = true;
         self.toolbar.focus_readiness = true;
-        self.status = readiness_announcement(&needs);
+        self.announce(&readiness_announcement(&needs));
         self.toolbar.needs = needs;
     }
 
@@ -369,6 +428,16 @@ impl Workspace {
     }
 }
 
+/// What F7 says while another operation holds the case.
+pub(super) const BUILD_BUSY: &str = "Unavailable: wait for the current operation to finish.";
+/// What F7 says when the last preview of this geometry failed.
+pub(super) const PREVIEW_FAILED: &str =
+    "The last preview of this geometry failed; see Diagnostics.";
+/// Why Mesh cannot build yet.
+pub(super) const MESH_FIRST: &str = "Create the case on the Geometry stage first.";
+/// What F7 says on a stage that builds nothing.
+pub(super) const NOTHING_TO_BUILD: &str = "Nothing to build on this stage";
+
 /// What toolbar Solve says while another operation holds the case.
 pub(super) const BUSY: &str = "Solve is unavailable: wait for the current operation to finish.";
 
@@ -535,18 +604,18 @@ mod tests {
     #[test]
     fn solve_while_not_ready_lists_and_announces_what_it_needs_and_starts_nothing() {
         for size in SIZES {
-            for press in ["F5", "click"] {
+            for press in ["F8", "click"] {
                 let ctx = context();
                 let mut app = blocked();
                 frame_at(&mut app, &ctx, size, vec![]);
                 let solve = tree(frame_at(&mut app, &ctx, size, vec![]));
                 assert!(solve_node(&solve).is_some(), "{size:?}");
-                if press == "F5" {
+                if press == "F8" {
                     frame_at(
                         &mut app,
                         &ctx,
                         size,
-                        vec![key(egui::Key::F5, egui::Modifiers::NONE)],
+                        vec![key(egui::Key::F8, egui::Modifiers::NONE)],
                     );
                 } else {
                     app.toolbar_solve();
@@ -622,14 +691,14 @@ mod tests {
             description.contains(PHYSICS_NEED) && description.contains(MESH_NEED),
             "{description}"
         );
-        // F5 is listed and bound to nothing else.
+        // F8 is listed and bound to nothing else.
         assert!(super::super::menu_bar::SHORTCUTS
             .iter()
-            .any(|(what, keys)| what.starts_with("Solve") && *keys == "F5"));
+            .any(|(what, keys)| what.starts_with("Solve") && *keys == "F8"));
         assert_eq!(
             super::super::menu_bar::SHORTCUTS
                 .iter()
-                .filter(|(_, keys)| keys.split(", ").any(|k| k == "F5"))
+                .filter(|(_, keys)| keys.split(", ").any(|k| k == "F8"))
                 .count(),
             1
         );
@@ -675,7 +744,7 @@ mod tests {
             &mut app,
             &ctx,
             SIZES[0],
-            vec![key(egui::Key::F5, egui::Modifiers::NONE)],
+            vec![key(egui::Key::F8, egui::Modifiers::NONE)],
         );
         assert!(!app.toolbar.readiness_open, "{}", app.status);
         assert!(
@@ -699,12 +768,12 @@ mod tests {
         (app, case, ctx)
     }
 
-    fn f5(app: &mut Workspace, ctx: &egui::Context) {
+    fn f8(app: &mut Workspace, ctx: &egui::Context) {
         frame_at(
             app,
             ctx,
             SIZES[0],
-            vec![key(egui::Key::F5, egui::Modifiers::NONE)],
+            vec![key(egui::Key::F8, egui::Modifiers::NONE)],
         );
     }
 
@@ -714,7 +783,7 @@ mod tests {
         let (mut app, _case, ctx) = ready_case(dir.path());
         // Not yet written to the case: Solve writes it, then sees the mesh is stale.
         app.domain.setup.internal.as_mut().unwrap().wall_layers = 2;
-        f5(&mut app, &ctx);
+        f8(&mut app, &ctx);
         assert!(app.capture_dispatch().is_none(), "{}", app.status);
         assert!(app.toolbar.readiness_open);
         let again = "Mesh: The mesh settings or geometry changed: generate the mesh again.";
@@ -762,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn f5_does_nothing_while_a_value_is_being_edited() {
+    fn f8_does_nothing_while_a_value_is_being_edited() {
         let ctx = context();
         let mut app = blocked();
         app.navigate(Route::Setup(PHYSICS));
@@ -773,7 +842,7 @@ mod tests {
         ));
         frame_at(&mut app, &ctx, SIZES[0], vec![]);
         assert!(ctx.text_edit_focused(), "the value is being edited");
-        f5(&mut app, &ctx);
+        f8(&mut app, &ctx);
         assert!(!app.toolbar.readiness_open);
         assert!(!app.status.starts_with("Solve needs"), "{}", app.status);
     }
@@ -784,7 +853,7 @@ mod tests {
         let (mut app, _case, ctx) = ready_case(dir.path());
         let (_keep, pick) = std::sync::mpsc::channel();
         app.folder_pick = Some(pick);
-        f5(&mut app, &ctx);
+        f8(&mut app, &ctx);
         assert!(!app.toolbar.readiness_open);
         assert!(app.capture_dispatch().is_none());
         assert_eq!(
@@ -798,7 +867,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, case, ctx) = ready_case(dir.path());
         std::fs::remove_file(case.join("system/fvSolution")).unwrap();
-        f5(&mut app, &ctx);
+        f8(&mut app, &ctx);
         assert!(app.capture_dispatch().is_none());
         assert!(
             app.status
@@ -820,12 +889,12 @@ mod tests {
     }
 
     #[test]
-    fn f5_on_home_does_nothing() {
+    fn f8_on_home_does_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _case, ctx) = ready_case(dir.path());
         app.navigate(Route::Home);
         assert!(app.home_page);
-        f5(&mut app, &ctx);
+        f8(&mut app, &ctx);
         assert!(app.capture_dispatch().is_none() && app.job.is_none());
         assert!(!app.toolbar.readiness_open);
     }
@@ -918,5 +987,282 @@ mod tests {
         assert!(app.zoom > zoom);
         app.apply_view_tool(ViewTool::Fit);
         assert_eq!((app.yaw, app.zoom), (0.65, 1.0));
+    }
+
+    fn f7(app: &mut Workspace, ctx: &egui::Context) {
+        frame_at(
+            app,
+            ctx,
+            SIZES[0],
+            vec![key(egui::Key::F7, egui::Modifiers::NONE)],
+        );
+    }
+
+    #[test]
+    fn f5_no_longer_solves_and_f8_is_named_on_solve() {
+        let ctx = context();
+        let mut app = blocked();
+        frame_at(&mut app, &ctx, SIZES[0], vec![]);
+        frame_at(
+            &mut app,
+            &ctx,
+            SIZES[0],
+            vec![key(egui::Key::F5, egui::Modifiers::NONE)],
+        );
+        assert!(!app.toolbar.readiness_open);
+        assert!(!app.status.starts_with("Solve needs"), "{}", app.status);
+        assert_eq!(SOLVE_SHORTCUT, "F8");
+        assert!(!super::super::menu_bar::SHORTCUTS
+            .iter()
+            .any(|(_, keys)| keys.split(", ").any(|k| k == "F5")));
+    }
+
+    #[test]
+    fn f7_on_geometry_previews_then_creates_or_says_what_blocks_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context();
+        // No case directory: the stage's own blocker is announced.
+        let mut app = Workspace::default();
+        app.documents.last_recovery = Some(std::time::Instant::now());
+        app.navigate(Route::Setup(GEOMETRY));
+        f7(&mut app, &ctx);
+        assert_eq!(app.status, "Choose a case directory with File → New.");
+        assert!(app.job.is_none());
+        // Geometry chosen, not previewed: F7 previews it.
+        let stl = dir.path().join("part.stl");
+        std::fs::write(
+            &stl,
+            fluidcraft::internal_flow::fixtures::cylinder(5., 30., 16).to_ascii(),
+        )
+        .unwrap();
+        app.case = dir.path().join("case").to_string_lossy().into_owned();
+        app.geometry = stl.to_string_lossy().into_owned();
+        f7(&mut app, &ctx);
+        assert!(app.preview_read.is_some(), "{}", app.status);
+        // Nothing left to build once the case exists.
+        let (mut made, _case, ctx) = ready_case(dir.path());
+        made.navigate(Route::Setup(GEOMETRY));
+        f7(&mut made, &ctx);
+        assert!(made.job.is_none() && made.capture_dispatch().is_none());
+        assert!(made.status.starts_with(NOTHING_TO_BUILD), "{}", made.status);
+    }
+
+    #[test]
+    fn f7_on_geometry_creates_the_case_when_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context();
+        let mut app = Workspace {
+            case: dir.path().join("case").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.documents.last_recovery = Some(std::time::Instant::now());
+        app.navigate(Route::Setup(GEOMETRY));
+        assert_eq!(app.creation_blocker(), None);
+        f7(&mut app, &ctx);
+        assert!(
+            matches!(app.operation, Some(Operation::Create)),
+            "{}",
+            app.status
+        );
+        if let Some(job) = app.job.take() {
+            job.cancel();
+        }
+    }
+
+    #[test]
+    fn f7_on_mesh_generates_the_mesh_or_says_to_create_the_case() {
+        let ctx = context();
+        let mut app = blocked();
+        app.navigate(Route::Setup(MESH));
+        f7(&mut app, &ctx);
+        assert_eq!(app.status, "Create the case on the Geometry stage first.");
+        assert!(app.capture_dispatch().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, case, ctx) = ready_case(dir.path());
+        app.navigate(Route::Setup(MESH));
+        f7(&mut app, &ctx);
+        assert!(
+            matches!(app.capture_dispatch(), Some(Command::Mesh { path }) if *path == case),
+            "{}",
+            app.status
+        );
+        // The Mesh button's own check: the mesh dictionaries.
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, case, ctx) = ready_case(dir.path());
+        app.navigate(Route::Setup(MESH));
+        std::fs::remove_file(case.join("system/blockMeshDict")).unwrap();
+        f7(&mut app, &ctx);
+        assert_eq!(app.status, MESH_FIRST);
+        assert!(app.capture_dispatch().is_none());
+    }
+
+    #[test]
+    fn f7_on_solve_is_the_guarded_solve() {
+        let ctx = context();
+        let mut app = blocked();
+        app.navigate(Route::Setup(SOLVE));
+        f7(&mut app, &ctx);
+        assert!(app.toolbar.readiness_open);
+        assert!(app.status.starts_with("Solve needs: "), "{}", app.status);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _case, ctx) = ready_case(dir.path());
+        app.navigate(Route::Setup(SOLVE));
+        f7(&mut app, &ctx);
+        assert!(
+            matches!(app.capture_dispatch(), Some(Command::Solve { .. })),
+            "{}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn f7_elsewhere_has_nothing_to_build_and_never_fires_while_editing_or_on_home() {
+        for stage in [PHYSICS, BOUNDARY_CONDITIONS, RESULTS] {
+            let ctx = context();
+            let mut app = blocked();
+            app.navigate(Route::Setup(stage));
+            f7(&mut app, &ctx);
+            assert_eq!(app.status, NOTHING_TO_BUILD, "{}", STAGES[stage]);
+        }
+        let ctx = context();
+        let mut app = blocked();
+        app.navigate(Route::Setup(PHYSICS));
+        assert!(super::super::stage_layout_tests::tab_to(
+            &mut app,
+            &ctx,
+            "Operating temperature [°C]"
+        ));
+        frame_at(&mut app, &ctx, SIZES[0], vec![]);
+        assert!(ctx.text_edit_focused());
+        f7(&mut app, &ctx);
+        assert_ne!(app.status, NOTHING_TO_BUILD);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _case, ctx) = ready_case(dir.path());
+        app.navigate(Route::Setup(MESH));
+        app.navigate(Route::Home);
+        f7(&mut app, &ctx);
+        assert!(app.capture_dispatch().is_none() && app.job.is_none());
+    }
+
+    #[test]
+    fn help_lists_f7_and_f8() {
+        let list = super::super::menu_bar::SHORTCUTS;
+        assert!(list
+            .iter()
+            .any(|(what, keys)| what.starts_with("Build") && *keys == "F7"));
+        assert!(list
+            .iter()
+            .any(|(what, keys)| what.starts_with("Solve") && *keys == "F8"));
+    }
+
+    #[test]
+    fn f7_while_a_job_or_a_preview_runs_announces_the_wait_and_dispatches_nothing() {
+        for stage in [GEOMETRY, MESH] {
+            for kind in ["job", "preview"] {
+                let dir = tempfile::tempdir().unwrap();
+                let (mut app, _case, ctx) = ready_case(dir.path());
+                app.navigate(Route::Setup(stage));
+                let (_keep, read) = std::sync::mpsc::channel();
+                if kind == "job" {
+                    app.job = Some(fluidcraft::workspace::Job::start(Command::Check).unwrap());
+                } else {
+                    app.preview_read = Some(read);
+                }
+                f7(&mut app, &ctx);
+                assert_eq!(app.status, BUILD_BUSY, "{} {kind}", STAGES[stage]);
+                assert!(app.capture_dispatch().is_none());
+                assert!(!matches!(
+                    app.operation,
+                    Some(Operation::Create | Operation::Mesh)
+                ));
+                if let Some(job) = app.job.take() {
+                    job.cancel();
+                }
+            }
+        }
+    }
+
+    fn wait_preview(app: &mut Workspace, ctx: &egui::Context) {
+        for _ in 0..500 {
+            frame_at(app, ctx, SIZES[0], vec![]);
+            if app.preview_read.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the preview did not end");
+    }
+
+    #[test]
+    fn f7_does_not_rerun_a_preview_that_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context();
+        let mut app = Workspace {
+            case: dir.path().join("case").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.documents.last_recovery = Some(std::time::Instant::now());
+        app.navigate(Route::Setup(GEOMETRY));
+        // Fails before reading: an unsupported kind.
+        app.geometry = dir.path().join("part.xyz").to_string_lossy().into_owned();
+        f7(&mut app, &ctx);
+        assert!(app.status.starts_with("Cannot import"), "{}", app.status);
+        f7(&mut app, &ctx);
+        assert!(app.status.starts_with(PREVIEW_FAILED), "{}", app.status);
+        assert!(app.preview_read.is_none());
+        // Fails while reading: a broken STL.
+        let stl = dir.path().join("broken.stl");
+        std::fs::write(&stl, "solid broken\n facet nonsense\n").unwrap();
+        app.geometry = stl.to_string_lossy().into_owned();
+        f7(&mut app, &ctx);
+        assert!(app.preview_read.is_some(), "{}", app.status);
+        wait_preview(&mut app, &ctx);
+        assert!(
+            app.status.starts_with("Preview unavailable"),
+            "{}",
+            app.status
+        );
+        f7(&mut app, &ctx);
+        assert!(app.preview_read.is_none(), "not previewed again");
+        assert!(app.status.starts_with(PREVIEW_FAILED), "{}", app.status);
+        // Another geometry is previewed again.
+        app.geometry = dir.path().join("other.xyz").to_string_lossy().into_owned();
+        f7(&mut app, &ctx);
+        assert!(app.status.starts_with("Cannot import"), "{}", app.status);
+    }
+
+    /// The status region's text, as published this frame.
+    fn status_region(tree: &egui::accesskit::TreeUpdate) -> Vec<String> {
+        tree.nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Status)
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn a_repeated_key_press_announces_the_same_status_again() {
+        let ctx = context();
+        let mut app = blocked();
+        app.navigate(Route::Setup(PHYSICS));
+        f7(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let shown = status_region(&tree(frame_at(&mut app, &ctx, SIZES[0], vec![])));
+        assert!(shown.iter().any(|t| t == NOTHING_TO_BUILD), "{shown:?}");
+        frame_at(
+            &mut app,
+            &ctx,
+            SIZES[0],
+            vec![key(egui::Key::F7, egui::Modifiers::NONE)],
+        );
+        // Cleared for a moment, then said again.
+        let cleared = status_region(&tree(frame_at(&mut app, &ctx, SIZES[0], vec![])));
+        assert!(
+            !cleared.iter().any(|t| t == NOTHING_TO_BUILD),
+            "{cleared:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let again = status_region(&tree(frame_at(&mut app, &ctx, SIZES[0], vec![])));
+        assert!(again.iter().any(|t| t == NOTHING_TO_BUILD), "{again:?}");
     }
 }

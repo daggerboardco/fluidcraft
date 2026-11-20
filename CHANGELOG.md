@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Shortcuts (owner decision): F8 solves (guarded, as the toolbar's Solve) and F7
+  builds the current stage (Geometry: preview or create the case; Mesh: generate the mesh;
+  Solve: solve). F5 no longer solves. Neither key fires while a value is being edited.
+
 - Setup stages in study order: Geometry, Physics, Boundary conditions, Mesh, Solve,
   Results (#100). Domain and Materials are retired: flow type, fluid and temperature
   are on Physics, the Flow box on Geometry, cell size and wall layers on Mesh. Boundary
@@ -30,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Top toolbar over the viewport, the same on every setup stage (#105): **Solve** (F5)
+- Top toolbar over the viewport, the same on every setup stage (#105): **Solve** (F8)
   checks each stage's readiness first, including a mesh to generate again; Solve → Start simulation uses the same checks. When something is missing it starts nothing and
   lists what is needed, per stage, as a tooltip and as a keyboard list whose items go to
   their stage; when ready it runs the Solve stage's solve, writing the case files first,
