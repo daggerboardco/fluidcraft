@@ -20,7 +20,7 @@ The **Menu bar** menu for the current case's workflow: the setup stages (Geometr
 _Avoid_: Workspace commands, Simulation menu
 
 **Stage list**:
-The list of setup stages (Geometry, Domain, Mesh, Materials, Boundaries, Solve, Results) on the left of a setup page, and the one on-screen way to change stage; **Case menu** → stage is the menu route. Rows show the stage name only, with no icon. View → Stage list hides or shows it.
+The list of setup stages (Geometry, Domain, Mesh, Materials, Boundaries, Solve, Results) on the left of a setup page, and the one on-screen way to change stage; **Case menu** → stage is the menu route. Rows show the stage name only, with no icon. View → Stage list hides or shows it. A stage's own items are nested under its row with a show/hide eye: the **Slices** under Results (and later the geometry pieces under Geometry, #107).
 _Avoid_: Browser, stage tabs, ribbon, Previous/Next
 
 **Task pane**:
@@ -53,6 +53,10 @@ The Versions section of **Preferences**. It lists installed OpenFOAM versions, s
 **OpenFOAM distribution**:
 One of two independently developed lines of OpenFOAM with incompatible case formats: **openfoam.org** (OpenFOAM Foundation, numbered releases such as v14) and **openfoam.com** (dated releases such as v2412). Fluidcraft supports openfoam.org now and plans to add openfoam.com (docs/adr/0001).
 _Avoid_: "OpenFOAM version" when the distribution is meant
+
+**Slice**:
+A named plane through the saved results (Slice 1, Slice 2, …): a normal (X, Y or Z) and an offset, shown or hidden. Results can have any number; all visible slices are drawn with the loaded field. They are saved with the document.
+_Avoid_: Section (one plane), cut plane
 
 **Home button**:
 A house-icon button, always visible outside the menus, that returns to the start page. It has the accessible name and tooltip "Home".

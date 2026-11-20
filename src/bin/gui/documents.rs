@@ -319,7 +319,8 @@ impl Workspace {
             &self.documents.view_metadata,
             &self.documents.view_baseline,
             serde_json::json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,"pan":[self.pan.x,self.pan.y],"visible":self.visible,
-                "stage": legacy_stage(self.stage), "study_stage": self.stage, "stage_marks": self.marks.value()}),
+                "stage": legacy_stage(self.stage), "study_stage": self.stage, "stage_marks": self.marks.value(),
+                "slices": self.fields.slices.value()}),
         )
     }
     /// `new_case`: an empty setup for a new or closed document starts from the
@@ -884,9 +885,12 @@ impl Workspace {
         self.visible = view["visible"].as_bool().unwrap_or(true);
         self.stage = stage_from_view(&view);
         self.marks = super::stages::Marks::from_value(&view["stage_marks"]);
+        // A document from before slices has none: its field load adds the
+        // one default slice it used to show.
+        self.fields = Default::default();
+        self.fields.slices = fluidcraft::slices::Slices::from_value(&view["slices"]);
         self.documents.view_baseline = serde_json::Value::Null;
         self.documents.view_baseline = self.view_value();
-        self.fields = Default::default();
         self.case = case;
         self.geometry = if let Some(geometry) = simulations.selected_geometry() {
             geometry.to_owned()
@@ -3312,6 +3316,79 @@ mod tests {
         app.apply_setup_value(&serde_json::Value::Null, true);
         assert!(!app.domain.enabled);
         assert_eq!(app.domain.setup, fluidcraft::domain::Setup::default());
+        Ok(())
+    }
+    /// Slices are saved with the document's view and reopen as they were;
+    /// a document from before slices has none defined, so its first field
+    /// load adds the one default slice it used to show, and opening it
+    /// alone changes nothing.
+    #[test]
+    fn slices_are_saved_with_the_document_and_older_documents_migrate() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("slices.flc");
+        let bounds = [[0.0, 0.0, 0.0], [4.0, 1.0, 2.0]];
+        let mut app = Workspace::default();
+        let first = app.fields.slices.add_default(&bounds).unwrap();
+        let second = app.fields.slices.add_default(&bounds).unwrap();
+        app.fields.slices.set_visible(first, false);
+        app.fields.slices.get_mut(second).unwrap().offset = 3.5;
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        let saved = serde_json::to_value(Document::open(&path, Default::default())?.manifest())?;
+        assert_eq!(
+            saved["view"]["slices"]["items"].as_array().map(Vec::len),
+            Some(2)
+        );
+        let mut reopened = Workspace::default();
+        reopened.open_document(path.clone(), false)?;
+        let slices: Vec<_> = reopened
+            .fields
+            .slices
+            .items()
+            .iter()
+            .map(|s| (s.name.clone(), s.axis, s.offset, s.visible))
+            .collect();
+        use fluidcraft::section::Axis;
+        assert_eq!(
+            slices,
+            [
+                ("Slice 1".to_owned(), Axis::Y, 0.5, false),
+                ("Slice 2".to_owned(), Axis::X, 3.5, true)
+            ]
+        );
+        assert_eq!(
+            reopened
+                .fields
+                .slices
+                .selected_slice()
+                .map(|s| s.name.as_str()),
+            Some("Slice 2")
+        );
+        reopened.sync_document(false)?;
+        assert!(!reopened.documents.document.as_ref().unwrap().dirty());
+        // A document from before slices: no `slices` entry.
+        let db = rusqlite::Connection::open(&path)?;
+        let bytes: Vec<u8> = db.query_row("SELECT data FROM manifest", [], |r| r.get(0))?;
+        let mut metadata: serde_json::Value = serde_json::from_slice(&bytes)?;
+        metadata["view"].as_object_mut().unwrap().remove("slices");
+        db.execute(
+            "UPDATE manifest SET data=?1",
+            [serde_json::to_vec(&metadata)?],
+        )?;
+        drop(db);
+        let mut legacy = Workspace::default();
+        legacy.open_document(path.clone(), false)?;
+        assert!(!legacy.fields.slices.defined() && legacy.fields.slices.items().is_empty());
+        legacy.sync_document(false)?;
+        let doc = legacy.documents.document.as_ref().unwrap();
+        assert!(!doc.dirty(), "opening alone changes nothing");
+        assert!(doc.manifest().view.get("slices").is_none());
+        // Its first field load adds the default slice, which is then saved.
+        assert!(legacy.fields.slices.ensure_default(&bounds));
+        legacy.sync_document(false)?;
+        let doc = legacy.documents.document.as_ref().unwrap();
+        assert!(doc.dirty());
+        assert_eq!(doc.manifest().view["slices"]["items"][0]["name"], "Slice 1");
         Ok(())
     }
     /// Documents saved before the study order (#100) open on the stage that

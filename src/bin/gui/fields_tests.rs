@@ -120,7 +120,7 @@ fn grid() -> Mesh {
 fn wait(view: &mut View, ctx: &egui::Context, case: &str) {
     for _ in 0..2000 {
         view.synchronize(ctx, case, false);
-        if view.loading.is_none() && view.cutting.is_none() {
+        if view.loading.is_none() && !view.cutting() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -128,18 +128,29 @@ fn wait(view: &mut View, ctx: &egui::Context, case: &str) {
     panic!("load did not finish");
 }
 
+/// The scene of one slice, its range its own.
+fn one_slice_scene(mesh: &Mesh, section: &Section, field: &Field, boundary: Boundary) -> Scene {
+    let key = SceneKey {
+        sections: vec![],
+        field: 0,
+        boundary,
+        range: None,
+    };
+    build_scene(mesh, &[(0, section)], None, field, boundary, key)
+}
+
 #[test]
 fn loading_chooses_the_default_plane_and_summarises_it() {
     let view = loaded("saved-case");
     // Extents 4 × 1 × 2: the y-normal plane through the middle.
-    assert_eq!(view.plane, Some((Axis::Y, 0.5)));
-    let section = view.section.as_ref().expect("section computed");
+    assert_eq!(view.plane(), Some((Axis::Y, 0.5)));
+    let section = view.section().expect("section computed");
     assert_eq!(section.cell_count(), 8);
     assert_eq!(
-        view.summary,
-        "Section Y = 0.5000 m, |U| at time 1: min 0 m/s, max 7.000 m/s, area-weighted mean 3.500 m/s, over 8 cells"
+        view.summary_text(),
+        "Slice 1: Y = 0.5000 m, |U| at time 1: min 0 m/s, max 7.000 m/s, area-weighted mean 3.500 m/s, over 8 cells"
     );
-    assert_eq!(view.status, view.summary, "the summary is announced");
+    assert_eq!(view.status, view.summary_text(), "the summary is announced");
     assert_eq!((view.yaw, view.pitch), orientation(Axis::Y));
 }
 
@@ -147,21 +158,21 @@ fn loading_chooses_the_default_plane_and_summarises_it() {
 fn moving_the_plane_recuts_and_reports_a_miss() {
     let mut view = loaded("saved-case");
     let ctx = egui::Context::default();
-    view.plane = Some((Axis::X, 0.5));
+    view.set_plane(Axis::X, 0.5);
     view.synchronize(&ctx, "saved-case", false);
-    let s = view.section.clone().unwrap();
+    let s = view.section().unwrap();
     assert_eq!(s.plane, Some(Plane::axis(Axis::X, 0.5)));
     assert_eq!(s.cell_count(), 2);
     assert!(
-        view.summary.contains("min 0 m/s, max 4.000 m/s"),
+        view.summary_text().contains("min 0 m/s, max 4.000 m/s"),
         "{}",
-        view.summary
+        view.summary_text()
     );
-    view.plane = Some((Axis::Z, 9.0));
+    view.set_plane(Axis::Z, 9.0);
     view.synchronize(&ctx, "saved-case", false);
     assert_eq!(
-        view.summary,
-        "Section Z = 9.000 m does not cut the fluid region"
+        view.summary_text(),
+        "Slice 1: Z = 9.000 m. Doesn't cut the fluid at this offset"
     );
 }
 
@@ -170,29 +181,17 @@ fn scene_colours_the_section_and_shows_boundary_patches() {
     let view = loaded("saved-case");
     let (mesh, section, field) = (
         view.mesh.clone().unwrap(),
-        view.section.clone().unwrap(),
+        view.section().unwrap(),
         view.data.clone().unwrap(),
     );
-    let with = build_scene(
-        &mesh,
-        &section,
-        &field,
-        Boundary::Kind,
-        (0, 0, Boundary::Kind),
-    );
-    let without = build_scene(
-        &mesh,
-        &section,
-        &field,
-        Boundary::Off,
-        (0, 0, Boundary::Off),
-    );
+    let with = one_slice_scene(&mesh, &section, &field, Boundary::Kind);
+    let without = one_slice_scene(&mesh, &section, &field, Boundary::Off);
     // Eight square cells, fanned from the centroid: four triangles each.
     assert_eq!(without.triangles.len(), 32);
     let boundary_faces: usize = mesh.patches.iter().map(|p| p.len).sum();
     assert_eq!(with.triangles.len(), 32 + 2 * boundary_faces);
     assert_eq!(without.range, [0.0, 7.0]);
-    assert_eq!(with.range_label, "section range");
+    assert_eq!(with.range_label, "visible slices range");
     assert!(without.colors.contains(&color(0.0)) && without.colors.contains(&color(1.0)));
     assert!(with.colors.contains(&patch_color(PatchKind::Inlet)));
     assert!(with.colors.contains(&patch_color(PatchKind::Outlet)));
@@ -258,11 +257,11 @@ fn files_load_off_the_ui_thread_with_progress_and_announcement() {
     wait(&mut view, &ctx, &case);
     assert!(view.error.is_empty(), "{}", view.error);
     assert_eq!(view.data.as_ref().unwrap().label(), "|U|");
-    assert_eq!(view.plane, Some((Axis::Y, 0.25)));
+    assert_eq!(view.plane(), Some((Axis::Y, 0.25)));
     assert!(view
-        .summary
-        .starts_with("Section Y = 0.2500 m, |U| at time 2: min 0 m/s, max 29.00 m/s"));
-    assert_eq!(view.status, view.summary);
+        .summary_text()
+        .starts_with("Slice 1: Y = 0.2500 m, |U| at time 2: min 0 m/s, max 29.00 m/s"));
+    assert_eq!(view.status, view.summary_text());
     // A second field reuses the loaded mesh.
     let mesh = view.mesh.clone().unwrap();
     view.field = "p".into();
@@ -270,9 +269,9 @@ fn files_load_off_the_ui_thread_with_progress_and_announcement() {
     wait(&mut view, &ctx, &case);
     assert!(Arc::ptr_eq(view.mesh.as_ref().unwrap(), &mesh));
     assert!(
-        view.summary.contains("p at time 2: min 1.000 m²/s²"),
+        view.summary_text().contains("p at time 2: min 1.000 m²/s²"),
         "{}",
-        view.summary
+        view.summary_text()
     );
 }
 
@@ -365,9 +364,9 @@ fn results_controls_expose_accessible_names_and_summary() {
             "Saved time",
             "Field",
             "Load saved field",
-            "Section normal",
-            "Section offset [m]",
-            "Default section",
+            "Slice normal",
+            "Slice offset [m]",
+            "Default slice plane",
             "Show boundary surfaces",
         ] {
             assert!(
@@ -384,15 +383,15 @@ fn results_controls_expose_accessible_names_and_summary() {
         assert!(tree
             .nodes
             .iter()
-            .any(|(_, n)| named(&tree, n, "Section normal") && n.value() == Some("Y")));
+            .any(|(_, n)| named(&tree, n, "Slice normal") && n.value() == Some("Y")));
         assert!(tree
             .nodes
             .iter()
-            .any(|(_, n)| named(&tree, n, "Section offset [m]")
+            .any(|(_, n)| named(&tree, n, "Slice offset [m]")
                 && n.role() == Role::Slider
                 && n.numeric_value() == Some(0.5)));
         // The text summary is in the tree, and announced politely.
-        let summary = view.summary.clone();
+        let summary = view.summary_text().clone();
         assert!(summary.contains("area-weighted mean"));
         assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Status
             && n.live() == Some(egui::accesskit::Live::Polite)
@@ -706,7 +705,7 @@ fn locking_keeps_the_status_live_region_the_same_node() {
     let ctx = solidcraft_ui_kit::test_support::context();
     ctx.enable_accesskit();
     let mut view = loaded("saved-case");
-    assert_eq!(view.status, view.summary);
+    assert_eq!(view.status, view.summary_text());
     let status_node = |view: &mut View, locked: bool| {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             view.controls(ui, "saved-case", locked, false)
@@ -763,16 +762,16 @@ fn a_worker_cut_announces_only_the_summary_after_loading() {
         }),
     )));
     view.synchronize(&ctx, "big-case", false);
-    assert!(view.cutting.is_some(), "the cut is still running");
+    assert!(view.cutting(), "the cut is still running");
     assert_eq!(view.status, "Loading U at time 1…");
     wait(&mut view, &ctx, "big-case");
     assert!(
-        view.summary
-            .starts_with("Section Z = 1.000 m, |U| at time 1:"),
+        view.summary_text()
+            .starts_with("Slice 1: Z = 1.000 m, |U| at time 1:"),
         "{}",
-        view.summary
+        view.summary_text()
     );
-    assert_eq!(view.status, view.summary);
+    assert_eq!(view.status, view.summary_text());
 }
 
 /// Load saved field is disabled while it loads, which drops keyboard focus;
@@ -862,7 +861,7 @@ fn section_canvas_is_a_named_image_and_not_a_silent_tab_stop() {
     let ctx = solidcraft_ui_kit::test_support::context();
     ctx.enable_accesskit();
     let mut view = loaded("saved-case");
-    let summary = view.summary.clone();
+    let summary = view.summary_text().clone();
     let frame = |view: &mut View, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -920,7 +919,10 @@ fn section_canvas_is_a_named_image_and_not_a_silent_tab_stop() {
         );
         stops.push(name.unwrap());
     }
-    assert!(stops.iter().any(|n| n == "Default section"), "{stops:?}");
+    assert!(
+        stops.iter().any(|n| n == "Default slice plane"),
+        "{stops:?}"
+    );
     assert!(
         !stops.iter().any(|n| n == "Field section view"),
         "the image is never a Tab stop: {stops:?}"
@@ -960,18 +962,18 @@ fn status_updates_are_paced_so_the_latest_is_announced() {
             .find(|(_, n)| n.role() == Role::Status)
             .and_then(|(_, n)| n.label().map(str::to_owned))
     };
-    let summary = view.summary.clone();
+    let summary = view.summary_text().clone();
     assert_eq!(shown(&mut view).as_deref(), Some(summary.as_str()));
     view.status = "Loading p at time 1…".into();
     std::thread::sleep(STATUS_GAP);
     assert_eq!(shown(&mut view).as_deref(), Some("Loading p at time 1…"));
     // The outcome arrives at once: it waits, superseding nothing heard.
-    view.status = "Section Y = 0.5000 m, p at time 1: …".into();
+    view.status = "Slice 1: Y = 0.5000 m, p at time 1: …".into();
     assert_eq!(shown(&mut view).as_deref(), Some("Loading p at time 1…"));
     std::thread::sleep(STATUS_GAP);
     assert_eq!(
         shown(&mut view).as_deref(),
-        Some("Section Y = 0.5000 m, p at time 1: …")
+        Some("Slice 1: Y = 0.5000 m, p at time 1: …")
     );
     // A message replaced while waiting is skipped; the latest is shown.
     view.status = "first".into();
@@ -989,27 +991,15 @@ fn boundary_can_be_coloured_by_the_field() {
     let view = loaded("saved-case");
     let (mesh, section, field) = (
         view.mesh.clone().unwrap(),
-        view.section.clone().unwrap(),
+        view.section().unwrap(),
         view.data.clone().unwrap(),
     );
     assert!(!view.boundary_by_field, "kind colouring is the default");
-    let by = build_scene(
-        &mesh,
-        &section,
-        &field,
-        Boundary::Field,
-        (0, 0, Boundary::Field),
-    );
-    let kind = build_scene(
-        &mesh,
-        &section,
-        &field,
-        Boundary::Kind,
-        (0, 0, Boundary::Kind),
-    );
+    let by = one_slice_scene(&mesh, &section, &field, Boundary::Field);
+    let kind = one_slice_scene(&mesh, &section, &field, Boundary::Kind);
     assert_eq!(by.triangles.len(), kind.triangles.len());
     assert_eq!(by.range, [0.0, 7.0]);
-    assert_eq!(by.range_label, "section and boundary range");
+    assert_eq!(by.range_label, "slices and boundary range");
     for k in [PatchKind::Inlet, PatchKind::Outlet, PatchKind::Wall] {
         assert!(!by.colors.contains(&patch_color(k)), "{k:?}");
     }
@@ -1045,25 +1035,25 @@ fn a_stale_cut_is_discarded_and_summaries_name_their_own_plane() {
         }),
     )));
     view.synchronize(&ctx, "big-case", false);
-    assert_eq!(view.plane, Some((Axis::Z, 1.0)));
-    assert!(view.cutting.is_some());
+    assert_eq!(view.plane(), Some((Axis::Z, 1.0)));
+    assert!(view.cutting());
     // The plane moves before the running cut is collected.
-    view.plane = Some((Axis::Z, 0.55));
+    view.set_plane(Axis::Z, 0.55);
     std::thread::sleep(std::time::Duration::from_millis(300));
     view.poll(&ctx);
-    if let Some(s) = &view.section {
+    if let Some(s) = &view.section() {
         assert_eq!(s.plane, view.current_plane(), "stale section shown");
     }
     assert!(
-        !view.status.starts_with("Section Z = 0.5500 m") || view.section.is_some(),
+        !view.status.starts_with("Slice 1: Z = 0.5500 m") || view.section().is_some(),
         "{}",
         view.status
     );
     wait(&mut view, &ctx, "big-case");
     assert!(
-        view.summary.starts_with("Section Z = 0.5500 m"),
+        view.summary_text().starts_with("Slice 1: Z = 0.5500 m"),
         "{}",
-        view.summary
+        view.summary_text()
     );
     // A summary is built from the section's own plane.
     let old = section::cut(
@@ -1073,13 +1063,14 @@ fn a_stale_cut_is_discarded_and_summaries_name_their_own_plane() {
     )
     .unwrap();
     assert!(
-        view.summary_for(&old).starts_with("Section Z = 1.000 m"),
+        view.selected_summary_for(&old)
+            .starts_with("Slice 1: Z = 1.000 m"),
         "{}",
-        view.summary_for(&old)
+        view.selected_summary_for(&old)
     );
 }
 
-/// The same outcome again (Default section pressed twice) is announced
+/// The same outcome again (Default slice plane pressed twice) is announced
 /// again: the live region empties for a moment and refills. The node stays.
 #[cfg(feature = "gui-tests")]
 #[test]
@@ -1088,7 +1079,7 @@ fn a_repeated_outcome_is_announced_again() {
     let ctx = solidcraft_ui_kit::test_support::context();
     ctx.enable_accesskit();
     let mut view = loaded("saved-case");
-    let summary = view.summary.clone();
+    let summary = view.summary_text().clone();
     let shown = |view: &mut View| {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             view.controls(ui, "saved-case", false, false)
@@ -1106,7 +1097,7 @@ fn a_repeated_outcome_is_announced_again() {
     };
     assert_eq!(shown(&mut view), summary);
     std::thread::sleep(STATUS_GAP);
-    // What Default section does when the plane is already the default.
+    // What Default slice plane does when the plane is already the default.
     view.announce_section = true;
     let mut seen = vec![shown(&mut view)];
     for _ in 0..3 {
@@ -1206,21 +1197,40 @@ fn results_view_tools_are_toolbar_icons_and_the_text_row_is_gone() {
         // As on Geometry: orientation, zoom and pan all reset (facing the section).
         assert_eq!(app.fields.zoom, 1.0);
         assert_eq!(app.fields.pan, egui::Vec2::ZERO);
-        let facing = orientation(app.fields.plane.unwrap().0);
+        let facing = orientation(app.fields.plane().unwrap().0);
         assert_eq!((app.fields.yaw, app.fields.pitch), facing);
     }
 }
 
 #[cfg(feature = "gui-tests")]
 #[test]
-fn slice_focuses_the_section_and_says_so_when_nothing_is_loaded() {
+fn slice_adds_a_selected_slice_and_says_so_when_nothing_is_loaded() {
     use super::super::toolbar::Slice;
     let ctx = solidcraft_ui_kit::test_support::context();
     ctx.enable_accesskit();
     let (mut app, draw) = results_app(&ctx, vec2(900.0, 600.0));
     app.menu_bar.task_pane = false;
-    assert_eq!(app.toolbar_slice(), Slice::Focused);
-    assert!(app.menu_bar.task_pane, "the section's controls are shown");
+    assert_eq!(
+        app.fields.slices.items().len(),
+        1,
+        "the default slice on load"
+    );
+    assert_eq!(app.toolbar_slice(), Slice::Created);
+    assert!(app.menu_bar.task_pane, "the slice's controls are shown");
+    let names: Vec<&str> = app
+        .fields
+        .slices
+        .items()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["Slice 1", "Slice 2"]);
+    let new = app.fields.slices.selected_slice().unwrap();
+    assert_eq!(
+        (new.name.as_str(), new.axis),
+        ("Slice 2", Axis::X),
+        "selected, on an unused axis"
+    );
     let mut focus = None;
     for _ in 0..4 {
         let tree = draw(&mut app, vec![]);
@@ -1233,15 +1243,602 @@ fn slice_focuses_the_section_and_says_so_when_nothing_is_loaded() {
     assert!(
         focus
             .as_deref()
-            .is_some_and(|f| f.starts_with("Section normal")),
+            .is_some_and(|f| f.starts_with("Slice normal")),
         "{focus:?}"
     );
-    // A new section where there is none.
-    app.fields.plane = None;
-    assert_eq!(app.toolbar_slice(), Slice::Created);
-    assert!(app.fields.plane.is_some());
+    assert!(
+        app.fields.status.starts_with("Slice 2: X = 2.000 m"),
+        "{}",
+        app.fields.status
+    );
     // Nothing to slice before a field is loaded: said, nothing else.
     app.fields = View::default();
     assert_eq!(app.toolbar_slice(), Slice::NothingLoaded);
     assert_eq!(app.status, "Load a saved field first, then slice it.");
+}
+
+/// A Results page with the grid loaded (Slice 1 on the default plane),
+/// drawn with the Stage list and task pane at `size`.
+#[cfg(feature = "gui-tests")]
+fn slices_app(ctx: &egui::Context, size: egui::Vec2) -> crate::Workspace {
+    use crate::stage_layout_tests::frame_at;
+    let mut app = crate::Workspace {
+        stage: 5,
+        home_page: false,
+        case: "saved-case".into(),
+        ..Default::default()
+    };
+    frame_at(&mut app, ctx, size, vec![]);
+    app.fields = loaded("saved-case");
+    for _ in 0..3 {
+        frame_at(&mut app, ctx, size, vec![]);
+    }
+    app
+}
+#[cfg(feature = "gui-tests")]
+fn click(app: &mut crate::Workspace, ctx: &egui::Context, size: egui::Vec2, at: egui::Pos2) {
+    use crate::stage_layout_tests::frame_at;
+    for pressed in [true, false] {
+        frame_at(
+            app,
+            ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    frame_at(app, ctx, size, vec![egui::Event::PointerGone]);
+}
+#[cfg(feature = "gui-tests")]
+fn tab_to_at(
+    app: &mut crate::Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    target: &str,
+) -> bool {
+    use crate::stage_layout_tests::{focus_label, frame_at, key};
+    for _ in 0..150 {
+        frame_at(
+            app,
+            ctx,
+            size,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        if focus_label(frame_at(app, ctx, size, vec![])).as_deref() == Some(target) {
+            return true;
+        }
+    }
+    false
+}
+#[cfg(feature = "gui-tests")]
+fn node_description(tree: &egui::accesskit::TreeUpdate, label: &str) -> Option<String> {
+    tree.nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(label))
+        .and_then(|(_, n)| n.description().map(str::to_owned))
+}
+
+/// Slices are rows nested under Results in the Stage list, after it, each
+/// with an eye; the eye shows and hides the slice, a click (or Tab and
+/// Enter) selects it, and every row says whether it is shown and its
+/// summary.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn stage_list_nests_slices_under_results_with_eye_toggles() {
+    use crate::stage_layout_tests::{context, frame_at, key, SIZES};
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        app.toolbar_slice();
+        let out = (0..3)
+            .map(|_| frame_at(&mut app, &ctx, size, vec![]))
+            .last()
+            .unwrap();
+        let names: Vec<&str> = app.slice_rows.iter().map(|(_, _, n)| n.as_str()).collect();
+        assert_eq!(names, ["Slice 1", "Slice 2"], "{size:?}");
+        let results = app
+            .stage_rows
+            .iter()
+            .find(|(_, n)| n == "Results")
+            .unwrap()
+            .0;
+        for (rect, _, _) in &app.slice_rows {
+            assert!(
+                rect.top() >= results.bottom() - 0.5,
+                "{size:?}: below Results"
+            );
+        }
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let one = node_description(&tree, "Slice 1").unwrap_or_default();
+        assert!(
+            one.starts_with("Shown. Slice 1: Y = 0.5000 m, |U| at time 1:"),
+            "{size:?}: {one}"
+        );
+        // The eye: the one icon drawn in the slice's row.
+        let (row, id, _) = app.slice_rows[0].clone();
+        let eye = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m.calc_bounds())
+                }
+                _ => None,
+            })
+            .find(|b| row.contains(b.center()))
+            .expect("an eye in the row");
+        click(&mut app, &ctx, size, eye.center());
+        assert!(
+            !app.fields.slices.get(id).unwrap().visible,
+            "{size:?}: hidden"
+        );
+        assert_eq!(app.fields.status, "Slice 1 hidden");
+        assert_eq!(app.fields.slices.selected_slice().unwrap().name, "Slice 2");
+        let tree = frame_at(&mut app, &ctx, size, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        assert!(
+            node_description(&tree, "Slice 1").is_some_and(|d| d.starts_with("Hidden. Slice 1:"))
+        );
+        click(&mut app, &ctx, size, eye.center());
+        assert!(
+            app.fields.slices.get(id).unwrap().visible,
+            "{size:?}: shown again"
+        );
+        // A click on the name selects the slice.
+        click(&mut app, &ctx, size, row.left_center() + vec2(40.0, 0.0));
+        assert_eq!(app.fields.slices.selected(), Some(id), "{size:?}");
+        assert!(app
+            .fields
+            .status
+            .starts_with("Slice 1 selected. Slice 1: Y"));
+        // By keyboard: Tab to the row, Enter.
+        let two = app.slice_rows[1].1;
+        assert!(tab_to_at(&mut app, &ctx, size, "Slice 2"), "{size:?}");
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(app.fields.slices.selected(), Some(two), "{size:?}");
+    }
+}
+
+/// Showing, hiding and removing a slice by keyboard in the task pane:
+/// announced, and focus goes to the control that takes the removed
+/// slice's place.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn slices_hide_and_remove_by_keyboard_with_focus_returned() {
+    use crate::stage_layout_tests::{context, frame_at, key, settled_focus, SIZES};
+    let space = || key(egui::Key::Space, egui::Modifiers::NONE);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        app.toolbar_slice();
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(tab_to_at(&mut app, &ctx, size, "Show Slice 2"), "{size:?}");
+        frame_at(&mut app, &ctx, size, vec![space()]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(!app.fields.slices.selected_slice().unwrap().visible);
+        assert_eq!(app.fields.status, "Slice 2 hidden");
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Remove Slice 2"),
+            "{size:?}"
+        );
+        frame_at(&mut app, &ctx, size, vec![space()]);
+        assert_eq!(app.fields.status, "Removed Slice 2. Slice 1 selected");
+        let focus = settled_focus_at(&mut app, &ctx, size);
+        assert_eq!(
+            focus.as_deref(),
+            Some("Selected slice: Slice 1"),
+            "{size:?}"
+        );
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Remove Slice 1"),
+            "{size:?}"
+        );
+        frame_at(&mut app, &ctx, size, vec![space()]);
+        assert!(app.fields.slices.items().is_empty());
+        assert!(app
+            .fields
+            .status
+            .starts_with("Removed Slice 1. No slices left"));
+        let focus = settled_focus_at(&mut app, &ctx, size);
+        assert!(
+            focus
+                .as_deref()
+                .is_some_and(|f| f.starts_with("Colour range")),
+            "{size:?}: {focus:?}"
+        );
+        assert!(app.slice_rows.is_empty(), "no rows left under Results");
+        let _ = settled_focus;
+    }
+}
+#[cfg(feature = "gui-tests")]
+fn settled_focus_at(
+    app: &mut crate::Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+) -> Option<String> {
+    use crate::stage_layout_tests::{focus_label, frame_at};
+    let mut label = None;
+    for _ in 0..4 {
+        label = focus_label(frame_at(app, ctx, size, vec![]));
+    }
+    label
+}
+
+/// Inside the extent of a connected fluid every plane cuts it: the offset
+/// slider reaches 5 % past each side so a slice can be moved off it.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_offset_slider_reaches_past_the_fluid() {
+    use crate::stage_layout_tests::{context, frame_at};
+    let size = vec2(1280.0, 800.0);
+    let ctx = context();
+    let mut app = slices_app(&ctx, size);
+    let tree = frame_at(&mut app, &ctx, size, vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap();
+    // Slice 1 is y-normal; the grid spans y 0 to 1.
+    let slider = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| named(&tree, n, "Slice offset [m]"))
+        .map(|(_, n)| (n.min_numeric_value(), n.max_numeric_value()));
+    assert_eq!(slider, Some((Some(-0.05), Some(1.05))));
+}
+
+/// A slice that misses the fluid no longer puts a message over the view:
+/// its row and the task pane say so, accessibly.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn a_slice_that_misses_says_so_in_its_row_and_pane_not_over_the_view() {
+    use crate::stage_layout_tests::{context, frame_at, SIZES};
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        app.fields.set_plane(Axis::Z, 9.0);
+        let out = (0..3)
+            .map(|_| frame_at(&mut app, &ctx, size, vec![]))
+            .last()
+            .unwrap();
+        let (canvas, _) = app.fields.layout.unwrap();
+        let texts: Vec<(String, Rect)> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !texts
+                .iter()
+                .any(|(t, r)| canvas.intersects(*r) && t.contains("cut")),
+            "{size:?}: a message over the view: {texts:?}"
+        );
+        assert!(!texts
+            .iter()
+            .any(|(t, _)| t.contains("does not cut the fluid region")));
+        let rows = app.fields.slice_rows();
+        assert!(rows[0].misses);
+        assert!(
+            rows[0].description.ends_with(super::MISSES),
+            "{}",
+            rows[0].description
+        );
+        let tree = out.platform_output.accesskit_update.unwrap();
+        assert!(
+            node_description(&tree, "Slice 1").is_some_and(|d| d.contains(super::MISSES)),
+            "{size:?}: the row says it"
+        );
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some(super::MISSES) || n.label() == Some(super::MISSES)),
+            "{size:?}: the task pane says it"
+        );
+    }
+}
+
+/// Every visible slice is drawn (its polygons), hidden ones are not, the
+/// canvas describes every visible slice, and the colour range is shared
+/// over the visible slices or the selected slice's own.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn every_visible_slice_is_drawn_and_described() {
+    use crate::stage_layout_tests::{context, frame_at};
+    let size = vec2(1280.0, 800.0);
+    let ctx = context();
+    let mut app = slices_app(&ctx, size);
+    app.toolbar_slice();
+    app.toolbar_slice();
+    let tree = (0..3)
+        .map(|_| frame_at(&mut app, &ctx, size, vec![]))
+        .last()
+        .unwrap()
+        .platform_output
+        .accesskit_update
+        .unwrap();
+    let ids: Vec<u32> = app.fields.slices.items().iter().map(|s| s.id).collect();
+    let counts = |app: &crate::Workspace| -> Vec<(u32, usize)> {
+        ids.iter()
+            .filter(|id| app.fields.slices.get(**id).unwrap().visible)
+            .map(|id| (*id, app.fields.cuts[id].section.as_ref().unwrap().len()))
+            .collect()
+    };
+    let drawn = app.fields.scene_polygons().unwrap();
+    assert_eq!(drawn, counts(&app));
+    // Y = 0.5 cuts all eight cells; X = 2 two; Z = 1 four.
+    assert_eq!(drawn.iter().map(|(_, n)| *n).collect::<Vec<_>>(), [8, 2, 4]);
+    let canvas = node_description(&tree, "Field section view").unwrap();
+    for name in ["Slice 1:", "Slice 2:", "Slice 3:"] {
+        assert!(canvas.contains(name), "{canvas}");
+    }
+    assert_eq!(app.fields.scene.as_ref().unwrap().range, [0.0, 7.0]);
+    app.fields.set_slice_visible(ids[0], false);
+    let tree = frame_at(&mut app, &ctx, size, vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap();
+    let drawn = app.fields.scene_polygons().unwrap();
+    assert_eq!(drawn, counts(&app));
+    assert_eq!(drawn.len(), 2, "the hidden slice is not drawn");
+    let canvas = node_description(&tree, "Field section view").unwrap();
+    assert!(
+        !canvas.contains("Slice 1:") && canvas.contains("Slice 3:"),
+        "{canvas}"
+    );
+    // The selected slice's own range.
+    app.fields.slices.range = Range::Selected;
+    frame_at(&mut app, &ctx, size, vec![]);
+    let stats = |id: u32| {
+        let s = app.fields.cuts[&id].section.clone().unwrap();
+        let s = s.stats(app.fields.data.as_ref().unwrap()).unwrap();
+        [s.min, s.max]
+    };
+    let (own, other) = (stats(ids[2]), stats(ids[1]));
+    let scene = app.fields.scene.as_ref().unwrap();
+    assert_eq!(
+        (scene.range, scene.range_label.as_str()),
+        (own, "Slice 3 range")
+    );
+    assert_ne!(own, other);
+    // Shared over the visible slices.
+    app.fields.slices.range = Range::Visible;
+    frame_at(&mut app, &ctx, size, vec![]);
+    let scene = app.fields.scene.as_ref().unwrap();
+    let shared = [own[0].min(other[0]), own[1].max(other[1])];
+    assert_eq!(
+        (scene.range, scene.range_label.as_str()),
+        (shared, "visible slices range")
+    );
+}
+
+/// Tab passing through the offset's value box leaves the offset exact: the
+/// box shows four significant figures, and reading them back would move
+/// the plane (onto another layer of mesh nodes, cutting other cells).
+#[cfg(feature = "gui-tests")]
+#[test]
+fn tabbing_through_the_offset_box_keeps_the_offset() {
+    use crate::stage_layout_tests::{context, frame_at, key};
+    let size = vec2(1280.0, 800.0);
+    let ctx = context();
+    let mut app = slices_app(&ctx, size);
+    app.fields.set_plane(Axis::Y, 0.123456789);
+    frame_at(&mut app, &ctx, size, vec![]);
+    let mut on_slider = false;
+    for _ in 0..80 {
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        let tree = frame_at(&mut app, &ctx, size, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        if tree
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.role() == egui::accesskit::Role::Slider)
+        {
+            on_slider = true;
+            break;
+        }
+    }
+    assert!(on_slider, "the offset slider takes focus");
+    for _ in 0..3 {
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+    }
+    assert_eq!(app.fields.plane(), Some((Axis::Y, 0.123456789)));
+}
+
+/// A loaded grid big enough to be cut on worker threads.
+#[cfg(feature = "gui-tests")]
+fn loaded_big(ctx: &egui::Context) -> View {
+    let mesh = Arc::new(test_mesh::grid([60, 30, 40], [0.0; 3], [6.0, 3.0, 4.0]));
+    assert!(mesh.faces.len() >= INLINE_CUT_FACES);
+    let cells = mesh.cells;
+    let mut view = View::default();
+    view.synchronize(ctx, "saved-case", false);
+    view.loaded(Ok((
+        mesh,
+        Arc::new(Field {
+            source: "saved-case".into(),
+            time: "1".into(),
+            name: "U".into(),
+            vector: true,
+            dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
+            values: (0..cells).map(|c| c as f64).collect(),
+            range: [0.0, cells as f64 - 1.0],
+        }),
+    )));
+    view
+}
+
+/// At most `MAX_WORKER_CUTS` slices are cut on worker threads at once; the
+/// rest are cut as those finish.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn worker_cuts_are_limited_and_all_finish() {
+    let ctx = egui::Context::default();
+    let mut view = loaded_big(&ctx);
+    let mesh = view.mesh.clone().unwrap();
+    for k in 0..9 {
+        let id = view.slices.add_default(&mesh.bounds).unwrap();
+        view.slices.get_mut(id).unwrap().offset = 0.1 + 0.05 * k as f64;
+    }
+    view.cuts.clear();
+    let mut most = 0;
+    for _ in 0..2000 {
+        view.synchronize(&ctx, "saved-case", false);
+        let running = view.cuts.values().filter(|c| c.cutting.is_some()).count();
+        most = most.max(running);
+        if running == 0 && view.cuts.values().all(|c| c.section.is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(most <= MAX_WORKER_CUTS && most > 0, "{most} at once");
+    assert_eq!(view.cuts.len(), 10);
+    assert!(view.cuts.values().all(|c| c.section.is_some()), "all cut");
+}
+
+/// A pending cut is not a miss: the shown section is for an older plane.
+#[test]
+fn a_stale_miss_is_not_reported_for_a_moved_slice() {
+    let mut view = loaded("saved-case");
+    view.set_plane(Axis::Z, 9.0);
+    view.synchronize(&egui::Context::default(), "saved-case", false);
+    assert!(view.slice_rows()[0].misses);
+    // Moved back onto the fluid, not yet cut.
+    view.set_plane(Axis::Z, 1.0);
+    assert!(
+        !view.slice_rows()[0].misses,
+        "the old miss is not the new plane's"
+    );
+}
+
+/// A slice hidden before its field loads is still cut and summarised.
+#[test]
+fn a_hidden_slice_keeps_its_summary() {
+    let bounds = [[0.0, 0.0, 0.0], [4.0, 1.0, 2.0]];
+    let mut slices = Slices::default();
+    let id = slices.add_default(&bounds).unwrap();
+    slices.set_visible(id, false);
+    let mut view = View {
+        slices,
+        ..Default::default()
+    };
+    view.synchronize(&egui::Context::default(), "saved-case", false);
+    let mut loaded = loaded("saved-case");
+    std::mem::swap(&mut loaded.slices, &mut view.slices);
+    loaded.cuts.clear();
+    loaded.synchronize(&egui::Context::default(), "saved-case", false);
+    let row = &loaded.slice_rows()[0];
+    assert!(
+        row.description
+            .starts_with("Hidden. Slice 1: Y = 0.5000 m, |U|"),
+        "{}",
+        row.description
+    );
+}
+
+/// With no slice values to scale by, the colour bar says it is the whole
+/// field's range.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_colour_bar_names_the_field_range_when_it_falls_back() {
+    use crate::stage_layout_tests::{context, frame_at};
+    let size = vec2(1280.0, 800.0);
+    let ctx = context();
+    let mut app = slices_app(&ctx, size);
+    let id = app.fields.slices.selected().unwrap();
+    app.fields.set_slice_visible(id, false);
+    frame_at(&mut app, &ctx, size, vec![]);
+    let scene = app.fields.scene.as_ref().unwrap();
+    assert_eq!(
+        (scene.range, scene.range_label.as_str()),
+        ([0.0, 7.0], "field range")
+    );
+    // The selected slice misses: its own range falls back too.
+    app.fields.set_slice_visible(id, true);
+    app.fields.set_plane(Axis::Z, 9.0);
+    app.fields.slices.range = Range::Selected;
+    for _ in 0..2 {
+        frame_at(&mut app, &ctx, size, vec![]);
+    }
+    let scene = app.fields.scene.as_ref().unwrap();
+    assert_eq!(scene.range_label, "field range");
+}
+
+/// Two slices with one name: each row says its own state (rows are matched
+/// by id, not name).
+#[cfg(feature = "gui-tests")]
+#[test]
+fn rows_with_one_name_keep_their_own_descriptions() {
+    use crate::stage_layout_tests::{context, frame_at};
+    let size = vec2(1280.0, 800.0);
+    let ctx = context();
+    let mut app = slices_app(&ctx, size);
+    app.toolbar_slice();
+    let ids: Vec<u32> = app.fields.slices.items().iter().map(|s| s.id).collect();
+    for id in &ids {
+        app.fields.slices.get_mut(*id).unwrap().name = "Same".into();
+    }
+    app.fields.set_slice_visible(ids[1], false);
+    let tree = (0..3)
+        .map(|_| frame_at(&mut app, &ctx, size, vec![]))
+        .last()
+        .unwrap()
+        .platform_output
+        .accesskit_update
+        .unwrap();
+    let mut described: Vec<String> = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some("Same"))
+        .filter_map(|(_, n)| n.description().map(|d| d[..6].to_owned()))
+        .collect();
+    described.sort();
+    assert_eq!(described, ["Hidden", "Shown."]);
+}
+
+/// The Slice tool says when the list is full.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn slice_refuses_past_the_limit() {
+    use super::super::toolbar::Slice;
+    let ctx = solidcraft_ui_kit::test_support::context();
+    ctx.enable_accesskit();
+    let (mut app, _draw) = results_app(&ctx, vec2(1280.0, 800.0));
+    while app.fields.slices.items().len() < fluidcraft::slices::MAX_SLICES {
+        assert_eq!(app.toolbar_slice(), Slice::Created);
+    }
+    assert_eq!(app.toolbar_slice(), Slice::Full);
+    assert_eq!(app.status, "64 slices at most; remove one first.");
 }

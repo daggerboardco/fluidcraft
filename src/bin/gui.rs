@@ -23,6 +23,8 @@ mod simulations;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/stage_layout_tests.rs"]
 mod stage_layout_tests;
+#[path = "gui/stage_tree.rs"]
+mod stage_tree;
 #[path = "gui/stages.rs"]
 mod stages;
 #[path = "gui/start_summary.rs"]
@@ -279,6 +281,8 @@ struct Workspace {
     // The New case dialog's flow type: Internal (true) or External flow.
     pending_internal: bool,
     stage_rows: Vec<(Rect, String)>,
+    // The slice rows nested under Results: rect, slice id and name.
+    slice_rows: Vec<(Rect, u32, String)>,
     reading_preview: bool,
     preview_file: Option<std::path::PathBuf>,
     preview_read: Option<std::sync::mpsc::Receiver<Result<home::ReadSurface, String>>>,
@@ -393,6 +397,7 @@ impl Default for Workspace {
             pending_case: String::new(),
             pending_internal: false,
             stage_rows: Vec::new(),
+            slice_rows: Vec::new(),
             reading_preview: true,
             preview_file: None,
             preview_read: None,
@@ -520,6 +525,29 @@ impl Workspace {
             self.apply_route(route);
         }
     }
+    /// A Stage list row's click or eye: a stage row changes stage; a slice
+    /// row opens Results with that slice selected; its eye shows or hides it.
+    fn stage_list_event(&mut self, event: kit::browser::Event) {
+        use kit::browser::Event;
+        use stage_tree::Target;
+        match event {
+            Event::Click(row) => match stage_tree::target(row) {
+                Target::Stage(stage) => self.navigate(Route::Setup(stage)),
+                Target::Child { stage, id } => {
+                    self.navigate(Route::Setup(stage));
+                    if stage == RESULTS && self.stage == RESULTS {
+                        self.fields.select_slice(id);
+                    }
+                }
+            },
+            Event::Eye { id: row, visible } => {
+                if let Target::Child { stage: RESULTS, id } = stage_tree::target(row) {
+                    self.fields.set_slice_visible(id, visible);
+                }
+            }
+            _ => {}
+        }
+    }
     fn navigation_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| self.menu_bar(ui));
     }
@@ -606,7 +634,7 @@ impl Workspace {
             self.simulations.clear_results();
             self.marks = Default::default();
             self.case = case;
-            self.fields = Default::default();
+            self.fields.discard();
             self.mesh = None;
             self.detail.clear();
             self.status = "Case changed; inspect current evidence".into();
@@ -810,7 +838,7 @@ impl Workspace {
             return;
         };
         self.detail.clear();
-        self.fields = Default::default();
+        self.fields.discard();
         self.mesh = None;
         let creating_case = match &command {
             Command::New { path, .. } => Some(path.to_string_lossy().into_owned()),
@@ -906,7 +934,7 @@ impl Workspace {
         if !self.case_editable() {
             return;
         }
-        self.fields = Default::default();
+        self.fields.discard();
         self.mesh = None;
         self.status = "Reading generated surface…".into();
         self.read_surface_background(
@@ -1501,6 +1529,9 @@ impl Workspace {
                 (0..STAGES.len()).map(|i| self.stage_state(i)).collect();
             let descriptions: Vec<String> = states.iter().map(stages::State::description).collect();
             let min_width = stage_list_min_width(root.ctx());
+            let slices = self.fields.slice_rows();
+            let slice_keys: Vec<String> =
+                slices.iter().map(|s| format!("slice-{}", s.id)).collect();
             egui::Panel::left("browser")
                 .default_size(210.0_f32.max(min_width))
                 .min_size(min_width)
@@ -1529,13 +1560,35 @@ impl Workspace {
                                 },
                                 ..Default::default()
                             });
+                            if i == RESULTS {
+                                for (slice, key) in slices.iter().zip(&slice_keys) {
+                                    rows.row(stage_tree::node(
+                                        &stage_tree::Child {
+                                            stage: RESULTS,
+                                            id: slice.id,
+                                            label: &slice.name,
+                                            visible: slice.visible,
+                                            selected: self.stage == RESULTS && slice.selected,
+                                            warning: slice.misses.then_some(fields::MISSES),
+                                        },
+                                        key,
+                                    ));
+                                }
+                            }
                         }
                     });
-                    self.stage_rows = output
-                        .drawn
-                        .iter()
-                        .map(|d| (d.rect, d.label.clone()))
-                        .collect();
+                    self.stage_rows.clear();
+                    self.slice_rows.clear();
+                    for d in &output.drawn {
+                        match stage_tree::target(d.id) {
+                            stage_tree::Target::Stage(_) => {
+                                self.stage_rows.push((d.rect, d.label.clone()))
+                            }
+                            stage_tree::Target::Child { id, .. } => {
+                                self.slice_rows.push((d.rect, id, d.label.clone()))
+                            }
+                        }
+                    }
                     // Each row's completion state, right-aligned in the row.
                     let weak = stage_state_color(ui.visuals());
                     let on_selected = selected_stage_state_color(
@@ -1565,10 +1618,23 @@ impl Workspace {
                         let index = STAGES.iter().position(|s| *s == label)?;
                         Some(descriptions[index].clone())
                     });
+                    // A slice row says whether it is shown and its summary
+                    // (or that it misses the fluid).
+                    let slice_rows: Vec<(Rect, String)> = self
+                        .slice_rows
+                        .iter()
+                        .map(|(rect, _, label)| (*rect, label.clone()))
+                        .collect();
+                    // By id: two slices may share a name.
+                    let ids: Vec<u32> = self.slice_rows.iter().map(|(_, id, _)| *id).collect();
+                    accessibility::describe_named_rows(ui, &slice_rows, |index| {
+                        slices
+                            .iter()
+                            .find(|s| s.id == ids[index])
+                            .map(|s| s.description.clone())
+                    });
                     for event in output.events {
-                        if let kit::browser::Event::Click(id) = event {
-                            self.navigate(Route::Setup(id as usize));
-                        }
+                        self.stage_list_event(event);
                     }
                 });
         }

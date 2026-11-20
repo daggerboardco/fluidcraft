@@ -23,40 +23,69 @@ field and cancel a running load; a document write alone keeps them.
 2. Choose **Saved time** and **Field**, then **Load saved field**. The mesh and field
    load on a worker thread with a named progress bar and **Cancel loading**; the UI
    stays responsive. Loading another field or time at the same case reuses the mesh.
-3. The default section is the plane through the centre of the mesh bounding box,
-   normal to its smallest extent (the first axis on a tie). For a pipe bent in the
-   x–z plane this is the y-normal midplane, which shows both bends. A centre within a
-   billionth of the extent of 0 (rounding residue of a symmetric region) is exactly 0.
-4. **Section normal** (X, Y or Z) and **Section offset [m]** (a slider over the mesh
-   extent) move the plane; **Default section** restores it. Meshes with 200,000 faces
-   or more are cut on a worker thread; a newer plane cancels an older cut.
-5. **Show boundary surfaces** draws the patches: inlets blue, outlets orange (both
+3. **Slices.** The first load of a document's results adds **Slice 1** on the default
+   plane: through the centre of the mesh bounding box, normal to its smallest extent
+   (the first axis on a tie). For a pipe bent in the x–z plane this is the y-normal
+   midplane, which shows both bends. A centre within a billionth of the extent of 0
+   (rounding residue of a symmetric region) is exactly 0. The toolbar's **Slice** adds
+   another (Slice 2, Slice 3, …; names are not reused) on the first axis no slice uses
+   yet, through the centre, selects it and focuses its controls.
+4. Slices are listed under **Results** in the Stage list, each with a show/hide eye; a
+   click (or Tab and Enter) selects one, and the task pane shows the selected slice's
+   controls: **Selected slice**, **Show Slice N**, **Slice normal** (X, Y or Z), **Slice
+   offset [m]** (a slider over the mesh extent and 5 % past each side, so a slice can
+   be moved off the fluid; its value box shows four significant figures and, unedited,
+   keeps the exact offset), **Default slice plane** and **Remove
+   Slice N**. Every slice is cut; meshes with 200,000 faces or more are cut on worker
+   threads, and a newer plane cancels a slice's older cut. A slice whose plane misses
+   the fluid says "Doesn't cut the fluid at this offset" in its row (a warning mark and
+   tooltip, and its accessible description) and in the task pane; nothing is written
+   over the view.
+5. Every visible slice is drawn with the loaded field. Slices share that field and
+   its one colour bar: Fluidcraft holds one loaded field at a time, so a per-slice
+   field would mean a load per slice. **Colour range** is **All visible slices** (one
+   scale over every visible slice; the default) or **Selected slice** (its own minimum
+   and maximum, named under the bar).
+6. **Show boundary surfaces** draws the patches: inlets blue, outlets orange (both
    semi-transparent), walls and other patches translucent grey. Patches are inlets or
    outlets by name (`inlet`/`outlet` in the name) and walls by type or `wall` group.
    Boundaries above 400,000 triangles are thinned evenly, and the view says so.
    **Colour boundary by field** (off by default) colours each boundary face, still
-   translucent, by its owner cell's value instead: cell-centred like the section, not
-   the patch value, on one scale shared with the section ("section and boundary
-   range" under the colour bar). The patch-kind colours remain the default context.
-6. The view orbits (drag, or the toolbar's Orbit view left/right/up/down icons), zooms
-   (wheel, or Zoom view in/out), pans (middle drag) and fits (Fit view). The toolbar's
-   Slice focuses the section's controls. Changing the section normal turns the view to
-   face the new plane.
+   translucent, by its owner cell's value instead: cell-centred like the slices, not
+   the patch value, on one scale shared with them ("slices and boundary range" under
+   the colour bar). The patch-kind colours remain the default context.
+7. The view orbits (drag, or the toolbar's Orbit view left/right/up/down icons), zooms
+   (wheel, or Zoom view in/out), pans (middle drag) and fits (Fit view, facing the
+   selected slice). Changing a slice's normal turns the view to face it.
 
-The text summary, also announced politely once when a section settles (not on every
-slider step, and not again when a document write briefly locks the controls), names
-the plane, field, time, minimum, maximum and area-weighted mean on the section with
+Slices are saved with the document (the view's `slices` entry: each slice's name,
+normal, offset and visibility, the selection and the colour range). A document saved
+before slices has no entry: it opens with no slice defined and its first field load
+adds Slice 1 on the default plane, which is what it used to show; opening it alone
+changes nothing. A saved list that is empty stays empty. A saved offset outside the
+loaded mesh is kept, and its slice says it misses the fluid. A list holds at most 64 slices (a saved list
+is cut there, and Slice refuses more); names are cut to 64 characters, duplicate names
+get " (2)" added, and default numbers stop at 1,000,000, so a hostile document cannot
+overflow the counter. At most four slices are cut on worker threads at once; the
+others wait their turn. When no drawn slice has values (all hidden or missing), the
+colour bar uses the whole field's range and says "field range".
+
+The selected slice's text summary, also announced politely once when it settles (not
+on every slider step, and not again when a document write briefly locks the controls),
+names the slice, plane, field, time, minimum, maximum and area-weighted mean with
 units, and the number of cells cut, for example
-`Section Y = 0 m, |U| at time 7.862826: min 2.531e-4 m/s, max 0.1849 m/s,
+`Slice 1: Y = 0 m, |U| at time 7.862826: min 2.531e-4 m/s, max 0.1849 m/s,
 area-weighted mean 0.1078 m/s, over 15714 cells`. The same outcome again (for
-example Default section pressed twice) is announced again.
+example Default slice plane pressed twice) is announced again. Showing, hiding,
+selecting and removing a slice are announced ("Slice 2 hidden", "Removed Slice 2.
+Slice 1 selected"). The view's description is every visible slice's summary.
 
 ## What the colours mean
 
 Each section polygon is the exact intersection of the plane with one cell and is
 filled with that cell's value: cell-centred, flat, not interpolated. Vectors are shown
-as magnitude (|U|). The colour scale is viridis over the section's own minimum and
-maximum, with the field, units and range on the colour bar. Units come from the
+as magnitude (|U|). The colour scale is viridis over the visible slices' minimum and
+maximum (or the selected slice's), with the field, units and range on the colour bar. Units come from the
 field's dimension exponents: `m/s`, `m²/s²` for kinematic pressure (never relabelled
 as Pa), `Pa` for `[1 -1 -2 0 0 0 0]`.
 
@@ -155,8 +184,13 @@ only touch the plane left out, grid totals for
 axis and oblique planes, a plane through mesh nodes counted once, area-weighted
 statistics, the default plane and cancellation.
 
+`cargo test --locked --lib slices::` covers slice naming, axes, removal and selection,
+hiding, the saved form and the migration of documents from before slices.
 `cargo test --locked --features gui-tests --bin fluidcraft-gui fields::` covers the
-default plane and summary on load, re-cutting and a plane that misses, a stale cut
+default plane and summary on load, re-cutting and a plane that misses (said in its
+row and the task pane, never over the view), slices nested under Results with their
+eyes, keyboard showing, hiding and removal with focus returned, every visible slice
+drawn and described with the shared or selected range, a stale cut
 dropped, scene colours, boundary patches by kind and by field, the off-thread load with progress and announcements, Cancel
 loading, accessible names and values of every Results control, the polite summary,
 and keyboard reach of the view buttons at 900×600 and 1280×800.

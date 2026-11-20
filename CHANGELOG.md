@@ -36,7 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their stage; when ready it runs the Solve stage's solve, writing the case files first,
   and shows progress with a Cancel while it runs. The view's orbit, zoom and fit tools
   are kit icon buttons on Geometry and Results (Results' text-button row is gone), and
-  **Slice** on Results creates or focuses the section plane (several slices are #106).
+  **Slice** on Results adds a slice.
+- Results: any number of slices (#106). Each is named (Slice 1, Slice 2, …), has its
+  own normal (X, Y or Z) and offset, and is listed under Results in the Stage list with
+  a show/hide eye; selecting one shows its controls in the task pane, where it can also
+  be shown, hidden or removed by keyboard. Every visible slice is drawn with the one
+  loaded field on one colour bar, its range shared over the visible slices or taken
+  from the selected slice. A slice that misses the fluid says "Doesn't cut the fluid at
+  this offset" in its row and the task pane instead of over the view. Slices are saved
+  with the document; a document from before slices takes the one default slice it used
+  to show when its field loads.
 
 - STEP faces as boundary regions for internal flow: the STEP converter's face-tagged
   export keeps each B-rep face; the Geometry stage lists the faces (area, centre,

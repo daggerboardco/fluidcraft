@@ -1,10 +1,12 @@
-//! Results stage: a colour-mapped section plane through the saved mesh, with
-//! the boundary patches for context, read natively and off the UI thread.
+//! Results stage: colour-mapped slices through the saved mesh, with the
+//! boundary patches for context, read natively and off the UI thread.
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
 use fluidcraft::{
     fields::{self, Field, Limits, Mesh, PatchKind, Progress},
     section::{self, Axis, Plane, Section},
+    slices::{Range, Slices},
 };
+use std::collections::BTreeMap;
 use std::sync::{atomic::AtomicBool, mpsc, Arc};
 
 type Loaded = anyhow::Result<(Arc<Mesh>, Arc<Field>)>;
@@ -33,6 +35,36 @@ impl Drop for Cutting {
     }
 }
 
+/// One slice's cut through the loaded mesh, and what it says.
+#[derive(Default)]
+struct Cut {
+    section: Option<Arc<Section>>,
+    cutting: Option<Cutting>,
+    summary: String,
+}
+
+/// What a slice row in the Stage list shows and says.
+pub(super) struct SliceRow {
+    pub id: u32,
+    pub name: String,
+    pub visible: bool,
+    pub selected: bool,
+    /// Its plane misses the fluid at its offset.
+    pub misses: bool,
+    /// Shown or hidden, then the slice's summary.
+    pub description: String,
+}
+
+/// What the row says when a slice's plane misses the fluid.
+pub(super) const MISSES: &str = "Doesn't cut the fluid at this offset";
+
+/// How far past the mesh extent, as a fraction of it, a slice's offset
+/// slider reaches on each side.
+const OFFSET_MARGIN: f64 = 0.05;
+/// The colour bar's label when no drawn slice has values to scale by.
+const FIELD_RANGE: &str = "field range";
+/// Slices cut on worker threads at once; the others wait their turn.
+const MAX_WORKER_CUTS: usize = 4;
 /// Faces below this count are cut on the UI thread (a few milliseconds).
 const INLINE_CUT_FACES: usize = 200_000;
 /// Least time a status stands before the live region shows the next one.
@@ -42,7 +74,7 @@ const STATUS_GAP: std::time::Duration = std::time::Duration::from_millis(300);
 /// Boundary triangles drawn for context; larger boundaries are thinned evenly.
 const MAX_BOUNDARY_TRIANGLES: usize = 400_000;
 
-/// How boundary patches are drawn around the section.
+/// How boundary patches are drawn around the slices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Boundary {
     Off,
@@ -52,15 +84,38 @@ enum Boundary {
     Field,
 }
 
+/// What a scene was built from: the drawn sections, the field, the boundary
+/// mode and the section the range comes from (none: every drawn one).
+#[derive(Clone, Debug, PartialEq)]
+struct SceneKey {
+    sections: Vec<usize>,
+    field: usize,
+    boundary: Boundary,
+    range: Option<usize>,
+}
+
 /// World-space triangles, centred on the mesh and scaled to unit extent.
 struct Scene {
-    key: (usize, usize, Boundary),
+    key: SceneKey,
     positions: Vec<[f32; 3]>,
     colors: Vec<Color32>,
     triangles: Vec<[u32; 3]>,
+    /// Polygons drawn per slice, in draw order.
+    slice_polygons: Vec<(u32, usize)>,
     boundary_thinned: bool,
     range: [f64; 2],
-    range_label: &'static str,
+    range_label: String,
+}
+
+/// Where the Results controls put keyboard focus next frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    /// The selected slice's normal (the Slice tool).
+    Normal,
+    /// The slice chooser, after a removal that left slices.
+    Chooser,
+    /// The first shared control, after the last slice was removed.
+    Shared,
 }
 
 #[derive(Default)]
@@ -73,16 +128,16 @@ pub struct View {
     mesh: Option<Arc<Mesh>>,
     pub(super) data: Option<Arc<Field>>,
     loading: Option<Loading>,
-    plane: Option<(Axis, f64)>,
-    section: Option<Arc<Section>>,
-    cutting: Option<Cutting>,
+    /// The document's slices; kept when the loaded results are dropped.
+    pub(super) slices: Slices,
+    cuts: BTreeMap<u32, Cut>,
     show_boundary: bool,
     // Colour the boundary by the field instead of by patch kind.
     pub(super) boundary_by_field: bool,
     // The offset slider is being dragged: announce when it is released.
     adjusting: bool,
+    // Announce the selected slice's summary once it settles.
     announce_section: bool,
-    summary: String,
     // Polite live-region announcement of the last outcome.
     status: String,
     // Outcomes said so far; a repeat of the same text counts as new.
@@ -92,8 +147,7 @@ pub struct View {
     shown_said: u64,
     shown_at: Option<std::time::Instant>,
     error: String,
-    // The Slice tool asked for the section's controls to take focus.
-    focus_section: bool,
+    focus: Option<Focus>,
     pub(super) yaw: f64,
     pub(super) pitch: f64,
     pub(super) zoom: f32,
@@ -115,6 +169,8 @@ fn orientation(axis: Axis) -> (f64, f64) {
 impl View {
     pub fn synchronize(&mut self, ctx: &egui::Context, case: &str, busy: bool) {
         if self.case != case {
+            // The slices belong to the document, not the results source.
+            let slices = std::mem::take(&mut self.slices);
             *self = Self {
                 case: case.into(),
                 field: "U".into(),
@@ -122,17 +178,27 @@ impl View {
                 yaw: 0.25,
                 pitch: 0.2,
                 zoom: 1.0,
+                slices,
                 ..Default::default()
             };
         }
         if busy {
             // An operation may change the saved case: drop the in-memory copy.
             self.drop_results();
-            if self.status.starts_with("Loaded") || self.status.starts_with("Section") {
+            if self.status.starts_with("Loaded") || self.status.starts_with("Slice") {
                 self.status.clear();
             }
         }
         self.poll(ctx);
+    }
+    /// Forgets the loaded results and the results source, keeping the
+    /// document's slices.
+    pub(super) fn discard(&mut self) {
+        let slices = std::mem::take(&mut self.slices);
+        *self = Self {
+            slices,
+            ..Default::default()
+        };
     }
     /// Announces `text` in the live region, even if it repeats the last one.
     fn say(&mut self, text: impl Into<String>) {
@@ -145,14 +211,11 @@ impl View {
     }
     fn drop_results(&mut self) {
         self.loading = None;
-        self.cutting = None;
+        self.cuts.clear();
         self.data = None;
         self.mesh = None;
-        self.section = None;
         self.scene = None;
         self.projected = None;
-        self.plane = None;
-        self.summary.clear();
     }
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(loading) = &self.loading {
@@ -171,40 +234,50 @@ impl View {
                 }
             }
         }
-        if let Some(cutting) = &self.cutting {
+        let mut finished = Vec::new();
+        let mut waiting = false;
+        for (id, cut) in &mut self.cuts {
+            let Some(cutting) = &cut.cutting else {
+                continue;
+            };
             match cutting.receiver.try_recv() {
-                Ok(Ok(section)) => {
-                    self.cutting = None;
-                    // A cut for a plane that has since moved is dropped; the
-                    // current plane is cut next.
-                    if section.plane == self.current_plane() {
-                        self.set_section(section);
-                    }
+                Ok(result) => {
+                    cut.cutting = None;
+                    finished.push((*id, result));
                 }
-                Ok(Err(e)) => {
-                    self.cutting = None;
-                    if !e.is::<fields::Cancelled>() {
-                        self.error = format!("{e:#}");
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
-                }
-                Err(mpsc::TryRecvError::Disconnected) => self.cutting = None,
+                Err(mpsc::TryRecvError::Empty) => waiting = true,
+                Err(mpsc::TryRecvError::Disconnected) => cut.cutting = None,
             }
         }
-        self.update_section(ctx);
+        if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        for (id, result) in finished {
+            match result {
+                // A cut for a plane that has since moved is dropped; the
+                // current plane is cut next.
+                Ok(section) if section.plane.is_some() && section.plane == self.plane_of(id) => {
+                    self.set_section(id, section)
+                }
+                Ok(_) => {}
+                Err(e) if e.is::<fields::Cancelled>() => {}
+                Err(e) => self.error = format!("{e:#}"),
+            }
+        }
+        self.update_sections(ctx);
     }
     fn loaded(&mut self, result: Loaded) {
         match result {
             Ok((mesh, field)) => {
                 if self.mesh.as_ref().is_none_or(|m| !Arc::ptr_eq(m, &mesh)) {
-                    let (axis, offset) = section::default_plane(&mesh.bounds);
-                    self.plane = Some((axis, offset));
+                    // A document from before slices showed one default
+                    // section: it becomes Slice 1.
+                    self.slices.ensure_default(&mesh.bounds);
+                    let axis = self.slices.selected_slice().map_or(Axis::Y, |s| s.axis);
                     (self.yaw, self.pitch) = orientation(axis);
                     self.zoom = 1.0;
                     self.pan = egui::Vec2::ZERO;
-                    self.section = None;
+                    self.cuts.clear();
                 }
                 // A section always follows (inline or on a worker) and its
                 // summary is the announced outcome; an interim "Loaded …" a
@@ -223,8 +296,15 @@ impl View {
                 self.error.clear();
                 self.scene = None;
                 self.announce_section = true;
-                if let Some(section) = &self.section {
-                    self.summary = self.summary_for(section);
+                self.refresh_summaries();
+                if let Some(id) = self.slices.selected() {
+                    if self.cuts.get(&id).is_some_and(|c| c.section.is_some()) {
+                        self.announce_section = false;
+                        let summary = self.summary(id);
+                        if !summary.is_empty() {
+                            self.say(summary);
+                        }
+                    }
                 }
             }
             Err(e) if e.is::<fields::Cancelled>() => {
@@ -236,72 +316,114 @@ impl View {
             }
         }
     }
-    fn current_plane(&self) -> Option<Plane> {
-        self.plane.map(|(axis, offset)| Plane::axis(axis, offset))
+    fn plane_of(&self, id: u32) -> Option<Plane> {
+        self.slices.get(id).map(|s| Plane::axis(s.axis, s.offset))
     }
-    /// Starts a cut when the plane differs from the shown section.
-    fn update_section(&mut self, ctx: &egui::Context) {
-        let (Some(mesh), Some(plane)) = (self.mesh.clone(), self.current_plane()) else {
+    /// The selected slice's summary, or empty.
+    fn summary(&self, id: u32) -> String {
+        self.cuts
+            .get(&id)
+            .map(|c| c.summary.clone())
+            .unwrap_or_default()
+    }
+    fn refresh_summaries(&mut self) {
+        let ids: Vec<u32> = self.cuts.keys().copied().collect();
+        for id in ids {
+            if let Some(section) = self.cuts[&id].section.clone() {
+                let summary = self.summary_for(id, &section);
+                self.cuts.get_mut(&id).unwrap().summary = summary;
+            }
+        }
+    }
+    /// Starts a cut for every slice whose plane differs from its section.
+    fn update_sections(&mut self, ctx: &egui::Context) {
+        self.cuts.retain(|id, _| self.slices.get(*id).is_some());
+        let Some(mesh) = self.mesh.clone() else {
             return;
         };
-        if self
-            .section
-            .as_ref()
-            .is_some_and(|s| s.plane == Some(plane))
-            || self.cutting.as_ref().is_some_and(|c| c.plane == plane)
-        {
-            return;
-        }
-        if mesh.faces.len() < INLINE_CUT_FACES {
-            self.cutting = None;
-            match section::cut(&mesh, plane, &AtomicBool::new(false)) {
-                Ok(s) => self.set_section(s),
-                Err(e) => self.error = format!("{e:#}"),
+        let planes: Vec<(u32, Plane)> = self
+            .slices
+            .items()
+            .iter()
+            .map(|s| (s.id, Plane::axis(s.axis, s.offset)))
+            .collect();
+        let mut running = self.cuts.values().filter(|c| c.cutting.is_some()).count();
+        for (id, plane) in planes {
+            let cut = self.cuts.entry(id).or_default();
+            if cut.section.as_ref().is_some_and(|s| s.plane == Some(plane))
+                || cut.cutting.as_ref().is_some_and(|c| c.plane == plane)
+            {
+                continue;
             }
-            return;
+            if mesh.faces.len() < INLINE_CUT_FACES {
+                cut.cutting = None;
+                match section::cut(&mesh, plane, &AtomicBool::new(false)) {
+                    Ok(s) => self.set_section(id, s),
+                    Err(e) => self.error = format!("{e:#}"),
+                }
+                continue;
+            }
+            // A slice whose older cut is running replaces it (cancelling
+            // it); a new cut waits while the others fill the workers.
+            if cut.cutting.is_none() {
+                if running >= MAX_WORKER_CUTS {
+                    continue;
+                }
+                running += 1;
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (sender, receiver) = mpsc::channel();
+            let flag = cancel.clone();
+            let ctx = ctx.clone();
+            let mesh = mesh.clone();
+            std::thread::spawn(move || {
+                let _ = sender.send(section::cut(&mesh, plane, &flag));
+                ctx.request_repaint();
+            });
+            // Replacing an older cut cancels it.
+            cut.cutting = Some(Cutting {
+                cancel,
+                receiver,
+                plane,
+            });
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (sender, receiver) = mpsc::channel();
-        let flag = cancel.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(section::cut(&mesh, plane, &flag));
-            ctx.request_repaint();
-        });
-        // Replacing an older cut cancels it.
-        self.cutting = Some(Cutting {
-            cancel,
-            receiver,
-            plane,
-        });
     }
-    fn set_section(&mut self, section: Section) {
+    fn set_section(&mut self, id: u32, section: Section) {
         let section = Arc::new(section);
-        self.summary = self.summary_for(&section);
-        self.section = Some(section);
+        let summary = self.summary_for(id, &section);
+        let cut = self.cuts.entry(id).or_default();
+        cut.summary = summary.clone();
+        cut.section = Some(section);
         self.scene = None;
-        if !self.adjusting && (self.announce_section || self.data.is_some()) {
+        if self.slices.selected() == Some(id)
+            && !self.adjusting
+            && (self.announce_section || self.data.is_some())
+        {
             self.announce_section = false;
-            if self.data.is_some() {
-                self.say(self.summary.clone());
+            if self.data.is_some() && !summary.is_empty() {
+                self.say(summary);
             }
         }
     }
-    /// The summary of `section`, naming the plane it was cut at.
-    fn summary_for(&self, section: &Section) -> String {
-        let plane = section.plane.and_then(|p| {
-            Axis::ALL
-                .into_iter()
-                .find(|a| a.normal() == p.normal)
-                .map(|a| (a, p.offset))
-        });
-        let (Some(field), Some((axis, offset))) = (&self.data, plane.or(self.plane)) else {
+    /// The summary of slice `id`'s `section`, naming the plane it was cut at.
+    fn summary_for(&self, id: u32, section: &Section) -> String {
+        let (Some(field), Some(slice)) = (&self.data, self.slices.get(id)) else {
             return String::new();
         };
+        let (axis, offset) = section
+            .plane
+            .and_then(|p| {
+                Axis::ALL
+                    .into_iter()
+                    .find(|a| a.normal() == p.normal)
+                    .map(|a| (a, p.offset))
+            })
+            .unwrap_or((slice.axis, slice.offset));
         let units = field.units();
         match section.stats(field) {
             Some(s) => format!(
-                "Section {} = {} m, {} at time {}: min {} {units}, max {} {units}, area-weighted mean {} {units}, over {} cells",
+                "{}: {} = {} m, {} at time {}: min {} {units}, max {} {units}, area-weighted mean {} {units}, over {} cells",
+                slice.name,
                 axis.name(),
                 number(offset),
                 field.label(),
@@ -312,10 +434,104 @@ impl View {
                 s.cells
             ),
             None => format!(
-                "Section {} = {} m does not cut the fluid region",
+                "{}: {} = {} m. {MISSES}",
+                slice.name,
                 axis.name(),
                 number(offset)
             ),
+        }
+    }
+    /// Whether slice `id`'s current plane misses the fluid.
+    fn misses(&self, id: u32) -> bool {
+        self.cuts.get(&id).is_some_and(|c| {
+            c.section
+                .as_ref()
+                .is_some_and(|s| s.is_empty() && s.plane == self.plane_of(id))
+        })
+    }
+
+    /// The slice rows the Stage list nests under Results.
+    pub(super) fn slice_rows(&self) -> Vec<SliceRow> {
+        self.slices
+            .items()
+            .iter()
+            .map(|s| {
+                let summary = self.summary(s.id);
+                let state = if s.visible { "Shown" } else { "Hidden" };
+                let description = if summary.is_empty() {
+                    format!(
+                        "{state}. {} = {} m; load a saved field to see it.",
+                        s.axis.name(),
+                        number(s.offset)
+                    )
+                } else {
+                    format!("{state}. {summary}")
+                };
+                SliceRow {
+                    id: s.id,
+                    name: s.name.clone(),
+                    visible: s.visible,
+                    selected: self.slices.selected() == Some(s.id),
+                    misses: self.misses(s.id),
+                    description,
+                }
+            })
+            .collect()
+    }
+    /// Selects slice `id` (its row in the Stage list) and says its summary.
+    pub(super) fn select_slice(&mut self, id: u32) {
+        if !self.slices.select(id) {
+            return;
+        }
+        let summary = self.summary(id);
+        let name = self
+            .slices
+            .get(id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        self.say(if summary.is_empty() {
+            format!("{name} selected")
+        } else {
+            format!("{name} selected. {summary}")
+        });
+        self.scene = None;
+    }
+    /// Shows or hides slice `id` and says so.
+    pub(super) fn set_slice_visible(&mut self, id: u32, visible: bool) {
+        if self.slices.set_visible(id, visible) {
+            let name = self
+                .slices
+                .get(id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            self.say(format!(
+                "{name} {}",
+                if visible { "shown" } else { "hidden" }
+            ));
+            self.scene = None;
+        }
+    }
+    /// Removes slice `id`, says what is selected now and moves focus to
+    /// the control that takes its place.
+    pub(super) fn remove_slice(&mut self, id: u32) {
+        let Some(removed) = self.slices.remove(id) else {
+            return;
+        };
+        self.cuts.remove(&id);
+        self.scene = None;
+        match self.slices.selected_slice() {
+            Some(next) => {
+                let text = format!("Removed {}. {} selected", removed.name, next.name);
+                self.focus = Some(Focus::Chooser);
+                self.say(text);
+            }
+            None => {
+                self.focus = Some(Focus::Shared);
+                self.say(format!(
+                    "Removed {}. No slices left; Slice on the toolbar adds one",
+                    removed.name
+                ));
+            }
         }
     }
 
@@ -461,73 +677,27 @@ impl View {
                 self.cancel_loading();
             }
         }
-        if let (Some(mesh), Some((mut axis, mut offset))) = (self.mesh.clone(), self.plane) {
+        if let Some(mesh) = self.mesh.clone() {
             ui.separator();
             ui.add_enabled_ui(!locked, |ui| {
-                let mut name = axis.name().to_owned();
-                let axes = Axis::ALL.map(|a| a.name().to_owned());
-                let (changed, normal) =
-                    super::accessibility::combo_with_id(ui, "Section normal", &mut name, &axes);
-                if std::mem::take(&mut self.focus_section) {
-                    ui.memory_mut(|m| m.request_focus(normal));
-                }
-                if changed {
-                    axis = Axis::ALL[axes.iter().position(|a| *a == name).unwrap_or(1)];
-                    offset = section::centre(&mesh.bounds, axis);
-                    (self.yaw, self.pitch) = orientation(axis);
-                    self.announce_section = true;
-                }
-                let i = axis.index();
-                let (lo, hi) = (mesh.bounds[0][i], mesh.bounds[1][i]);
-                ui.horizontal(|ui| {
-                    let label = ui.label("Section offset [m]");
-                    let slider = ui
-                        .add(
-                            egui::Slider::new(&mut offset, lo..=hi)
-                                .custom_formatter(|v, _| number(v))
-                                .clamping(egui::SliderClamping::Always),
-                        )
-                        .labelled_by(label.id);
-                    self.adjusting = slider.dragged();
-                    if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
-                        self.announce_section = true;
-                    }
-                });
-                if ui.button("Default section").clicked() {
-                    (axis, offset) = section::default_plane(&mesh.bounds);
-                    (self.yaw, self.pitch) = orientation(axis);
-                    self.announce_section = true;
-                }
-                if ui
-                    .checkbox(&mut self.show_boundary, "Show boundary surfaces")
-                    .changed()
-                {
-                    self.scene = None;
-                }
-                ui.add_enabled_ui(self.show_boundary, |ui| {
-                    if ui
-                        .checkbox(&mut self.boundary_by_field, "Colour boundary by field")
-                        .changed()
-                    {
-                        self.scene = None;
-                    }
-                });
+                self.slice_controls(ui, &mesh);
+                self.shared_controls(ui);
             });
-            self.plane = Some((axis, offset));
             if self.announce_section && !self.adjusting {
                 // Announce once the section for the settled plane is shown.
-                if let Some(s) = self.section.clone() {
-                    if s.plane == self.current_plane() {
-                        self.announce_section = false;
-                        self.summary = self.summary_for(&s);
-                        if !self.summary.is_empty() {
-                            self.say(self.summary.clone());
+                if let Some(id) = self.slices.selected() {
+                    let current = self.plane_of(id);
+                    if let Some(s) = self.cuts.get(&id).and_then(|c| c.section.clone()) {
+                        if s.plane == current {
+                            self.announce_section = false;
+                            let summary = self.summary_for(id, &s);
+                            self.cuts.get_mut(&id).unwrap().summary = summary.clone();
+                            if !summary.is_empty() {
+                                self.say(summary);
+                            }
                         }
                     }
                 }
-            }
-            if !self.summary.is_empty() {
-                ui.label(&self.summary);
             }
         }
         // An explicit scope keeps the live region the same node while the
@@ -566,6 +736,142 @@ impl View {
         ui.colored_label(Color32::LIGHT_RED, &self.error);
     }
 
+    /// The slice chooser and the selected slice's own controls.
+    fn slice_controls(&mut self, ui: &mut egui::Ui, mesh: &Mesh) {
+        ui.strong("Slices");
+        if self.slices.items().is_empty() {
+            ui.label("No slices. Slice on the toolbar adds one.");
+            return;
+        }
+        let names: Vec<String> = self.slices.items().iter().map(|s| s.name.clone()).collect();
+        let selected = self.slices.selected_slice().map(|s| s.id);
+        let mut name = selected
+            .and_then(|id| self.slices.get(id))
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let (changed, chooser) =
+            super::accessibility::combo_with_id(ui, "Selected slice", &mut name, &names);
+        if self.focus == Some(Focus::Chooser) {
+            self.focus = None;
+            ui.memory_mut(|m| m.request_focus(chooser));
+        }
+        if changed {
+            if let Some(i) = names.iter().position(|n| *n == name) {
+                let id = self.slices.items()[i].id;
+                self.select_slice(id);
+            }
+        }
+        let Some(id) = self.slices.selected() else {
+            return;
+        };
+        let slice = self.slices.get(id).cloned().unwrap();
+        let mut visible = slice.visible;
+        if ui
+            .checkbox(&mut visible, format!("Show {}", slice.name))
+            .changed()
+        {
+            self.set_slice_visible(id, visible);
+        }
+        let (mut axis, mut offset) = (slice.axis, slice.offset);
+        let mut axis_name = axis.name().to_owned();
+        let axes = Axis::ALL.map(|a| a.name().to_owned());
+        let (changed, normal) =
+            super::accessibility::combo_with_id(ui, "Slice normal", &mut axis_name, &axes);
+        if self.focus == Some(Focus::Normal) {
+            self.focus = None;
+            ui.memory_mut(|m| m.request_focus(normal));
+        }
+        if changed {
+            axis = Axis::ALL[axes.iter().position(|a| *a == axis_name).unwrap_or(1)];
+            offset = section::centre(&mesh.bounds, axis);
+            (self.yaw, self.pitch) = orientation(axis);
+            self.announce_section = true;
+        }
+        let i = axis.index();
+        let (lo, hi) = (mesh.bounds[0][i], mesh.bounds[1][i]);
+        // A plane inside the extent of a connected fluid always cuts it: the
+        // slider reaches a little past each side so a slice can be moved off
+        // the fluid. A saved offset outside that is shown where it is.
+        let margin = OFFSET_MARGIN * (hi - lo);
+        let (lo, hi) = ((lo - margin).min(offset), (hi + margin).max(offset));
+        let exact = offset;
+        ui.horizontal(|ui| {
+            let label = ui.label("Slice offset [m]");
+            let slider = ui
+                .add(
+                    egui::Slider::new(&mut offset, lo..=hi)
+                        .custom_formatter(|v, _| number(v))
+                        // The box shows four significant figures; its own
+                        // text, unedited, reads back as the exact offset, so
+                        // Tab passing through it does not move the plane.
+                        .custom_parser(move |text| {
+                            if text.trim() == number(exact) {
+                                Some(exact)
+                            } else {
+                                text.trim().parse().ok()
+                            }
+                        })
+                        .clamping(egui::SliderClamping::Always),
+                )
+                .labelled_by(label.id);
+            self.adjusting = slider.dragged();
+            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+                self.announce_section = true;
+            }
+        });
+        if ui.button("Default slice plane").clicked() {
+            (axis, offset) = section::default_plane(&mesh.bounds);
+            (self.yaw, self.pitch) = orientation(axis);
+            self.announce_section = true;
+        }
+        if let Some(s) = self.slices.get_mut(id) {
+            (s.axis, s.offset) = (axis, offset);
+        }
+        if self.misses(id) {
+            ui.label(MISSES);
+        }
+        let summary = self.summary(id);
+        if !summary.is_empty() {
+            ui.label(summary);
+        }
+        if ui.button(format!("Remove {}", slice.name)).clicked() {
+            self.remove_slice(id);
+        }
+    }
+
+    /// The colour range and boundary settings, shared by every slice.
+    fn shared_controls(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        let labels = Range::ALL.map(|r| r.label().to_owned());
+        let mut range = self.slices.range.label().to_owned();
+        let (changed, first) =
+            super::accessibility::combo_with_id(ui, "Colour range", &mut range, &labels);
+        if self.focus == Some(Focus::Shared) {
+            self.focus = None;
+            ui.memory_mut(|m| m.request_focus(first));
+        }
+        if changed {
+            if let Some(i) = labels.iter().position(|l| *l == range) {
+                self.slices.range = Range::ALL[i];
+                self.scene = None;
+            }
+        }
+        if ui
+            .checkbox(&mut self.show_boundary, "Show boundary surfaces")
+            .changed()
+        {
+            self.scene = None;
+        }
+        ui.add_enabled_ui(self.show_boundary, |ui| {
+            if ui
+                .checkbox(&mut self.boundary_by_field, "Colour boundary by field")
+                .changed()
+            {
+                self.scene = None;
+            }
+        });
+    }
+
     /// The toolbar's view tools, on the field view's camera.
     pub(super) fn view_tool(&mut self, tool: super::toolbar::ViewTool) {
         use super::toolbar::ViewTool;
@@ -577,9 +883,9 @@ impl View {
             ViewTool::ZoomIn => self.zoom = (self.zoom * 1.25).min(50.0),
             ViewTool::ZoomOut => self.zoom = (self.zoom / 1.25).max(0.1),
             // As Fit view on Geometry: orientation, zoom and pan, here
-            // facing the section plane.
+            // facing the selected slice.
             ViewTool::Fit => {
-                let axis = self.plane.map_or(Axis::Y, |(axis, _)| axis);
+                let axis = self.slices.selected_slice().map_or(Axis::Y, |s| s.axis);
                 (self.yaw, self.pitch) = orientation(axis);
                 self.zoom = 1.0;
                 self.pan = egui::Vec2::ZERO;
@@ -587,23 +893,52 @@ impl View {
         }
     }
 
-    /// The Slice tool: the one section plane, created at its default if
-    /// there is none, and its controls focused. The hook for #106, which
-    /// adds a slice to a list here instead.
+    /// The Slice tool: a new slice (the default plane first, then the axes
+    /// not used yet), selected, its controls focused and its summary
+    /// announced when it is cut.
     pub(super) fn slice(&mut self) -> super::toolbar::Slice {
         use super::toolbar::Slice;
         let Some(mesh) = self.mesh.clone() else {
             return Slice::NothingLoaded;
         };
-        self.focus_section = true;
-        self.announce_section = true;
-        if self.plane.is_some() {
-            return Slice::Focused;
-        }
-        let (axis, offset) = section::default_plane(&mesh.bounds);
-        self.plane = Some((axis, offset));
+        let Some(id) = self.slices.add_default(&mesh.bounds) else {
+            return Slice::Full;
+        };
+        let axis = self.slices.get(id).map_or(Axis::Y, |s| s.axis);
         (self.yaw, self.pitch) = orientation(axis);
+        self.focus = Some(Focus::Normal);
+        self.announce_section = true;
+        self.scene = None;
         Slice::Created
+    }
+
+    /// The sections drawn: every visible slice cut at its current plane.
+    fn drawn(&self) -> Vec<(u32, Arc<Section>)> {
+        self.slices
+            .visible()
+            .filter_map(|s| {
+                // The latest cut, even while a newer one runs.
+                Some((s.id, self.cuts.get(&s.id)?.section.clone()?))
+            })
+            .collect()
+    }
+    /// What the canvas says: every visible slice's summary.
+    fn canvas_description(&self) -> String {
+        let visible: Vec<String> = self
+            .slices
+            .visible()
+            .map(|s| self.summary(s.id))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if visible.is_empty() {
+            if self.slices.items().is_empty() {
+                "No slices".into()
+            } else {
+                "No visible slices".into()
+            }
+        } else {
+            visible.join("; ")
+        }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, case: &str) {
@@ -642,17 +977,15 @@ impl View {
             });
         ui.label("Drag to orbit · scroll to zoom · middle-drag to pan.");
         // Pointer only: the toolbar's view tools orbit, zoom and fit by
-        // keyboard, so the canvas is not a Tab stop. It is a named image described by the
-        // section summary.
+        // keyboard, so the canvas is not a Tab stop. It is a named image
+        // described by every visible slice's summary.
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size().max(vec2(0.0, 0.0)), Sense::DRAG);
-        let summary = self.summary.clone();
+        let description = self.canvas_description();
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Image);
             node.set_label("Field section view");
-            if !summary.is_empty() {
-                node.set_description(summary);
-            }
+            node.set_description(description);
         });
         #[cfg(test)]
         {
@@ -673,30 +1006,7 @@ impl View {
         }
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, Color32::from_gray(24));
-        let Some(section) = self.section.clone() else {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Computing section…",
-                egui::FontId::proportional(16.0),
-                Color32::LIGHT_GRAY,
-            );
-            return;
-        };
-        let boundary = match (self.show_boundary, self.boundary_by_field) {
-            (false, _) => Boundary::Off,
-            (true, false) => Boundary::Kind,
-            (true, true) => Boundary::Field,
-        };
-        let key = (
-            Arc::as_ptr(&section) as usize,
-            Arc::as_ptr(&d) as usize,
-            boundary,
-        );
-        if self.scene.as_ref().is_none_or(|s| s.key != key) {
-            self.scene = Some(build_scene(&mesh, &section, &d, boundary, key));
-            self.projected = None;
-        }
+        self.ensure_scene(&mesh, &d);
         let scene = self.scene.as_ref().unwrap();
         let view = [
             rect.min.x,
@@ -716,16 +1026,18 @@ impl View {
         painter.add(egui::Shape::mesh(
             self.projected.as_ref().unwrap().1.clone(),
         ));
-        if section.is_empty() {
+        // A slice that misses the fluid says so in its row and the task
+        // pane, not over the view.
+        if self.cuts.values().any(|c| c.cutting.is_some()) {
             painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "The section does not cut the fluid region",
-                egui::FontId::proportional(16.0),
+                rect.left_top() + vec2(10.0, 10.0),
+                egui::Align2::LEFT_TOP,
+                "Computing slices…",
+                egui::FontId::proportional(12.0),
                 Color32::LIGHT_GRAY,
             );
         }
-        color_bar(&painter, rect, scene.range, scene.range_label, &d);
+        color_bar(&painter, rect, scene.range, &scene.range_label, &d);
         if scene.boundary_thinned {
             painter.text(
                 rect.left_bottom() + vec2(10.0, -10.0),
@@ -735,6 +1047,74 @@ impl View {
                 Color32::LIGHT_GRAY,
             );
         }
+    }
+    /// Builds the scene when what it shows changed.
+    fn ensure_scene(&mut self, mesh: &Mesh, field: &Arc<Field>) {
+        let drawn = self.drawn();
+        let boundary = match (self.show_boundary, self.boundary_by_field) {
+            (false, _) => Boundary::Off,
+            (true, false) => Boundary::Kind,
+            (true, true) => Boundary::Field,
+        };
+        let range_from = match self.slices.range {
+            Range::Visible => None,
+            Range::Selected => self
+                .slices
+                .selected_slice()
+                .and_then(|s| self.cuts.get(&s.id)?.section.clone())
+                .map(|s| (self.slices.selected_slice().unwrap().name.clone(), s)),
+        };
+        let key = SceneKey {
+            sections: drawn.iter().map(|(_, s)| Arc::as_ptr(s) as usize).collect(),
+            field: Arc::as_ptr(field) as usize,
+            boundary,
+            range: range_from.as_ref().map(|(_, s)| Arc::as_ptr(s) as usize),
+        };
+        if self.scene.as_ref().is_none_or(|s| s.key != key) {
+            let sections: Vec<(u32, &Section)> =
+                drawn.iter().map(|(id, s)| (*id, s.as_ref())).collect();
+            let range = range_from.as_ref().map(|(n, s)| (n.as_str(), s.as_ref()));
+            self.scene = Some(build_scene(mesh, &sections, range, field, boundary, key));
+            self.projected = None;
+        }
+    }
+}
+
+/// The selected slice, as tests read and move it.
+#[cfg(test)]
+impl View {
+    pub(super) fn plane(&self) -> Option<(Axis, f64)> {
+        self.slices.selected_slice().map(|s| (s.axis, s.offset))
+    }
+    pub(super) fn set_plane(&mut self, axis: Axis, offset: f64) {
+        let id = self.slices.selected().expect("a selected slice");
+        let s = self.slices.get_mut(id).unwrap();
+        (s.axis, s.offset) = (axis, offset);
+    }
+    #[cfg(feature = "gui-tests")]
+    pub(super) fn current_plane(&self) -> Option<Plane> {
+        self.plane().map(|(a, o)| Plane::axis(a, o))
+    }
+    pub(super) fn section(&self) -> Option<Arc<Section>> {
+        self.cuts.get(&self.slices.selected()?)?.section.clone()
+    }
+    pub(super) fn summary_text(&self) -> String {
+        self.slices
+            .selected()
+            .map(|id| self.summary(id))
+            .unwrap_or_default()
+    }
+    #[cfg(feature = "gui-tests")]
+    pub(super) fn cutting(&self) -> bool {
+        self.cuts.values().any(|c| c.cutting.is_some())
+    }
+    #[cfg(feature = "gui-tests")]
+    pub(super) fn selected_summary_for(&self, section: &Section) -> String {
+        self.summary_for(self.slices.selected().unwrap(), section)
+    }
+    #[cfg(feature = "gui-tests")]
+    pub(super) fn scene_polygons(&self) -> Option<Vec<(u32, usize)>> {
+        self.scene.as_ref().map(|s| s.slice_polygons.clone())
     }
 }
 
@@ -791,12 +1171,44 @@ fn boundary_faces(mesh: &Mesh) -> impl Iterator<Item = (usize, PatchKind)> + '_ 
         .flat_map(|p| (p.start..p.start + p.len).map(move |f| (f, p.kind)))
 }
 
+/// The colour range: from `range_from` (the selected slice), or over every
+/// drawn section; the field's own range when none has values.
+fn slice_range(
+    sections: &[(u32, &Section)],
+    range_from: Option<(&str, &Section)>,
+    field: &Field,
+) -> ([f64; 2], Option<String>) {
+    let stats: Vec<_> = match range_from {
+        Some((name, s)) => {
+            return match s.stats(field) {
+                Some(s) => ([s.min, s.max], Some(format!("{name} range"))),
+                None => (field.range, Some(FIELD_RANGE.into())),
+            };
+        }
+        None => sections
+            .iter()
+            .filter_map(|(_, s)| s.stats(field))
+            .collect(),
+    };
+    if stats.is_empty() {
+        // Nothing drawn to scale by: the whole field's range.
+        return (field.range, Some(FIELD_RANGE.into()));
+    }
+    let range = stats
+        .iter()
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |r, s| {
+            [r[0].min(s.min), r[1].max(s.max)]
+        });
+    (range, None)
+}
+
 fn build_scene(
     mesh: &Mesh,
-    section: &Section,
+    sections: &[(u32, &Section)],
+    range_from: Option<(&str, &Section)>,
     field: &Field,
     boundary: Boundary,
-    key: (usize, usize, Boundary),
+    key: SceneKey,
 ) -> Scene {
     let [lo, hi] = mesh.bounds;
     let centre: [f64; 3] = std::array::from_fn(|i| 0.5 * (lo[i] + hi[i]));
@@ -804,18 +1216,25 @@ fn build_scene(
     let local = |p: &[f64; 3]| -> [f32; 3] {
         std::array::from_fn(|i| ((p[i] - centre[i]) / extent) as f32)
     };
-    let mut range = section.stats(field).map_or(field.range, |s| [s.min, s.max]);
-    let mut range_label = "section range";
+    let (mut range, named) = slice_range(sections, range_from, field);
+    let has_values = named.as_deref() != Some(FIELD_RANGE);
+    let mut range_label = named.unwrap_or_else(|| "visible slices range".into());
     if boundary == Boundary::Field {
-        // One scale for the section and the boundary faces' owner cells.
-        if section.is_empty() {
+        // One scale for the slices and the boundary faces' owner cells.
+        if !has_values {
             range = [f64::INFINITY, f64::NEG_INFINITY];
         }
         for (f, _) in boundary_faces(mesh) {
             let v = field.values[mesh.owner[f] as usize];
             range = [range[0].min(v), range[1].max(v)];
         }
-        range_label = "section and boundary range";
+        range_label = if !has_values {
+            "boundary range".into()
+        } else if range_from.is_some() {
+            format!("{range_label} and boundary")
+        } else {
+            "slices and boundary range".into()
+        };
     }
     let t_of = |value: f64| {
         if range[1] > range[0] {
@@ -829,31 +1248,35 @@ fn build_scene(
         positions: Vec::new(),
         colors: Vec::new(),
         triangles: Vec::new(),
+        slice_polygons: Vec::new(),
         boundary_thinned: false,
         range,
         range_label,
     };
-    for k in 0..section.len() {
-        let poly = section.polygon(k);
-        let c = color(t_of(field.values[section.cells[k] as usize]));
-        let mut centroid = [0.0; 3];
-        for p in poly {
-            for i in 0..3 {
-                centroid[i] += p[i] / poly.len() as f64;
+    for (id, section) in sections {
+        scene.slice_polygons.push((*id, section.len()));
+        for k in 0..section.len() {
+            let poly = section.polygon(k);
+            let c = color(t_of(field.values[section.cells[k] as usize]));
+            let mut centroid = [0.0; 3];
+            for p in poly {
+                for i in 0..3 {
+                    centroid[i] += p[i] / poly.len() as f64;
+                }
             }
-        }
-        let base = scene.positions.len() as u32;
-        scene.positions.push(local(&centroid));
-        scene.colors.push(c);
-        for p in poly {
-            scene.positions.push(local(p));
+            let base = scene.positions.len() as u32;
+            scene.positions.push(local(&centroid));
             scene.colors.push(c);
-        }
-        let n = poly.len() as u32;
-        for j in 0..n {
-            scene
-                .triangles
-                .push([base, base + 1 + j, base + 1 + (j + 1) % n]);
+            for p in poly {
+                scene.positions.push(local(p));
+                scene.colors.push(c);
+            }
+            let n = poly.len() as u32;
+            for j in 0..n {
+                scene
+                    .triangles
+                    .push([base, base + 1 + j, base + 1 + (j + 1) % n]);
+            }
         }
     }
     if boundary != Boundary::Off {

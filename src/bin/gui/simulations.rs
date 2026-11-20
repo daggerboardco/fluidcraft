@@ -485,7 +485,7 @@ impl Workspace {
     pub(super) fn finish_history_work(&mut self, completion: HistoryCompletion) {
         match completion {
             HistoryCompletion::Results { id, root, source } => {
-                self.fields = Default::default();
+                self.fields.discard();
                 self.simulations.source = source;
                 self.simulations.result_id = Some(id);
                 self.status = format!("Viewing retained results — {}", self.simulations.source);
@@ -521,7 +521,7 @@ impl Workspace {
                 self.geometry = geometry;
                 self.preview_source = None;
                 self.preview_mesh = None;
-                self.fields = Default::default();
+                self.fields.discard();
                 self.case = case;
                 self.mesh = None;
                 self.simulations.variation = None;
@@ -626,7 +626,7 @@ impl Workspace {
     }
     fn request_simulation_results(&mut self, id: u64) -> anyhow::Result<()> {
         self.ensure_history_idle()?;
-        self.fields = Default::default();
+        self.fields.discard();
         self.simulations.clear_results();
         self.simulations.retained_requested = true;
         self.simulations.source =
@@ -768,7 +768,7 @@ impl Workspace {
             return;
         }
         self.simulations.clear_results();
-        self.fields = Default::default();
+        self.fields.discard();
         // On the Results page the pane's polite source status already
         // announces the change; a second status would be read twice.
         if !self.results_pane_visible() {

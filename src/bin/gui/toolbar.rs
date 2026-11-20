@@ -1,6 +1,6 @@
 //! The top toolbar over the viewport (#105), the same on every setup stage:
 //! Solve with its readiness list, the view's orbit, zoom and fit icons, and on
-//! Results the Slice tool (one section for now; several slices are #106).
+//! Results the Slice tool, which adds a slice (#106).
 //! Every button is a kit icon with an accessible name and a tooltip.
 use super::*;
 
@@ -79,10 +79,10 @@ impl ViewTool {
 pub(super) enum Slice {
     /// No saved field is loaded, so there is nothing to slice yet.
     NothingLoaded,
-    /// The section was created (the default plane) and focused.
+    /// A new slice was added, selected and its controls focused.
     Created,
-    /// The existing section was focused.
-    Focused,
+    /// The list is full (`MAX_SLICES`); nothing was added.
+    Full,
 }
 
 #[derive(Default)]
@@ -189,16 +189,21 @@ impl Workspace {
         needs
     }
 
-    /// Results → Slice: create the section if there is none, then focus its
-    /// controls. #106 makes this add one more slice to a list instead.
+    /// Results → Slice: add a slice, select it and focus its controls.
     pub(super) fn toolbar_slice(&mut self) -> Slice {
         let slice = self.fields.slice();
         match slice {
             Slice::NothingLoaded => {
                 self.status = "Load a saved field first, then slice it.".into();
             }
-            Slice::Created | Slice::Focused => {
-                // The section's controls are in the task pane.
+            Slice::Full => {
+                self.status = format!(
+                    "{} slices at most; remove one first.",
+                    fluidcraft::slices::MAX_SLICES
+                );
+            }
+            Slice::Created => {
+                // The slice's controls are in the task pane.
                 self.menu_bar.task_pane = true;
             }
         }
