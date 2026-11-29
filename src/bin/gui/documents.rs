@@ -320,7 +320,8 @@ impl Workspace {
             &self.documents.view_baseline,
             serde_json::json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,"pan":[self.pan.x,self.pan.y],"visible":self.visible,
                 "stage": legacy_stage(self.stage), "study_stage": self.stage, "stage_marks": self.marks.value(),
-                "slices": self.fields.slices.value()}),
+                "slices": self.fields.slices.value(),
+                "geometry": self.geometry_tree.hidden.value()}),
         )
     }
     /// `new_case`: an empty setup for a new or closed document starts from the
@@ -889,6 +890,11 @@ impl Workspace {
         // one default slice it used to show.
         self.fields = Default::default();
         self.fields.slices = fluidcraft::slices::Slices::from_value(&view["slices"]);
+        // A document from before the geometry tree hides nothing.
+        self.geometry_tree = super::geometry_tree::GeometryTree {
+            hidden: fluidcraft::geometry_tree::Hidden::from_value(&view["geometry"]),
+            ..Default::default()
+        };
         self.documents.view_baseline = serde_json::Value::Null;
         self.documents.view_baseline = self.view_value();
         self.case = case;
@@ -968,6 +974,7 @@ impl Workspace {
             Action::Selection => {
                 self.documents = Documents::default();
                 self.fields = Default::default();
+                self.geometry_tree = Default::default();
                 self.simulations = Default::default();
                 self.accept_selection();
             }
@@ -989,6 +996,7 @@ impl Workspace {
             }
             Action::New | Action::CloseDocument => {
                 self.fields = Default::default();
+                self.geometry_tree = Default::default();
                 self.simulations = Default::default();
                 self.documents = Documents::default();
                 self.case.clear();
@@ -3316,6 +3324,82 @@ mod tests {
         app.apply_setup_value(&serde_json::Value::Null, true);
         assert!(!app.domain.enabled);
         assert_eq!(app.domain.setup, fluidcraft::domain::Setup::default());
+        Ok(())
+    }
+    /// The hidden geometry pieces (#107) are saved with the document's view
+    /// and reopen as they were; a document from before the tree hides
+    /// nothing and opening it alone changes nothing; damaged saved entries
+    /// are skipped.
+    #[test]
+    fn hidden_geometry_pieces_are_saved_and_older_documents_migrate() -> anyhow::Result<()> {
+        use fluidcraft::geometry_tree::Key;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("geometry.flc");
+        let mut app = Workspace::default();
+        let wall = Key::Region("wall".into());
+        assert!(app.geometry_tree.hidden.set_visible(&wall, false));
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        let saved = serde_json::to_value(Document::open(&path, Default::default())?.manifest())?;
+        assert_eq!(
+            saved["view"]["geometry"]["hidden"],
+            serde_json::json!(["region:wall"])
+        );
+        let mut reopened = Workspace::default();
+        reopened.open_document(path.clone(), false)?;
+        assert!(reopened.geometry_tree.hidden.is_hidden(&wall));
+        assert!(!reopened.geometry_tree.hidden.is_hidden(&Key::Body));
+        reopened.sync_document(false)?;
+        assert!(!reopened.documents.document.as_ref().unwrap().dirty());
+        let rewrite = |change: &dyn Fn(&mut serde_json::Value)| -> anyhow::Result<()> {
+            let db = rusqlite::Connection::open(&path)?;
+            let bytes: Vec<u8> = db.query_row("SELECT data FROM manifest", [], |r| r.get(0))?;
+            let mut metadata: serde_json::Value = serde_json::from_slice(&bytes)?;
+            change(&mut metadata);
+            db.execute(
+                "UPDATE manifest SET data=?1",
+                [serde_json::to_vec(&metadata)?],
+            )?;
+            Ok(())
+        };
+        // Hostile saved state: unknown ids, wrong types, a huge list.
+        let many: Vec<String> = (0..50_000).map(|i| format!("region:r{i}")).collect();
+        rewrite(&|m| {
+            let mut list = vec![serde_json::json!("nonsense"), serde_json::json!(7)];
+            list.extend(many.iter().map(|k| serde_json::json!(k)));
+            m["view"]["geometry"] = serde_json::json!({ "version": 1, "hidden": list });
+        })?;
+        let mut hostile = Workspace::default();
+        hostile.open_document(path.clone(), false)?;
+        assert_eq!(
+            hostile.geometry_tree.hidden.len(),
+            fluidcraft::geometry_tree::MAX_HIDDEN
+        );
+        // A newer saved version is ignored: nothing hidden.
+        rewrite(&|m| {
+            m["view"]["geometry"] = serde_json::json!({ "version": 2, "hidden": ["body"] });
+        })?;
+        let mut newer = Workspace::default();
+        newer.open_document(path.clone(), false)?;
+        assert!(newer.geometry_tree.hidden.is_empty());
+        // A document from before the tree: no `geometry` entry.
+        rewrite(&|m| {
+            m["view"].as_object_mut().unwrap().remove("geometry");
+        })?;
+        let mut legacy = Workspace::default();
+        legacy.geometry_tree.hidden.set_visible(&Key::Body, false);
+        legacy.open_document(path.clone(), false)?;
+        assert!(legacy.geometry_tree.hidden.is_empty());
+        legacy.sync_document(false)?;
+        let doc = legacy.documents.document.as_ref().unwrap();
+        assert!(!doc.dirty(), "opening alone changes nothing");
+        assert!(doc.manifest().view.get("geometry").is_none());
+        // Hiding a piece is then saved.
+        legacy.geometry_tree.hidden.set_visible(&Key::Body, false);
+        legacy.sync_document(false)?;
+        let doc = legacy.documents.document.as_ref().unwrap();
+        assert!(doc.dirty());
+        assert_eq!(doc.manifest().view["geometry"]["hidden"][0], "body");
         Ok(())
     }
     /// Slices are saved with the document's view and reopen as they were;

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Geometry tree (#107): the Stage list nests the geometry pieces under Geometry: the
+  fluid region (internal flow) with its boundary regions under it, or the solid body
+  (external flow), each with a show/hide eye. A hidden piece's faces leave the Geometry stage's 3D
+  view (a Geometry-stage view; other stages still draw the model) and its picking (faces behind it are drawn and picked instead) and the selection;
+  the hidden set is saved with the document view, and a document from before the tree
+  shows everything. Right-click a body → Material: the fluid region takes one of the
+  Physics fluids and assigning it sets the Physics fluid; a solid body says its
+  materials come with the material library (#114). By keyboard, Tab to a row and Enter
+  selects it, and the task pane offers Show and Material; Shift+F10 or the Menu key on
+  a row selects it and focuses that control.
+
 - Pick boundary regions by clicking faces in the 3D view (#98). A STEP model's faces are
   drawn in their region's colour (inlet blue, outlet orange, wall grey, other names from
   a palette) with a legend, so the guess is corrected visually. Hover highlights a face,

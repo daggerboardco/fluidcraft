@@ -10,6 +10,7 @@ pub mod face_raster;
 pub mod fields;
 mod foam;
 pub mod geometry;
+pub mod geometry_tree;
 pub mod hardware;
 pub mod history;
 pub mod internal_flow;

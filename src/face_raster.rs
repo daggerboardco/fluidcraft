@@ -90,6 +90,21 @@ pub fn rasterize(
     height: usize,
     limit: usize,
 ) -> FaceRaster {
+    rasterize_shown(faces, &[], camera, width, height, limit)
+}
+
+/// As [`rasterize`], leaving out each face whose `shown` entry is false (a
+/// hidden piece, #107): faces behind it are drawn and picked instead. A face
+/// past the end of `shown` is drawn; hidden triangles do not count toward
+/// `limit`.
+pub fn rasterize_shown(
+    faces: &[FaceGroup],
+    shown: &[bool],
+    camera: &Camera,
+    width: usize,
+    height: usize,
+    limit: usize,
+) -> FaceRaster {
     let mut raster = FaceRaster {
         width,
         height,
@@ -100,6 +115,7 @@ pub fn rasterize(
     let triangles = faces
         .iter()
         .enumerate()
+        .filter(|(index, _)| shown.get(*index).copied().unwrap_or(true))
         .flat_map(|(index, face)| face.triangles.iter().map(move |t| (index, t)))
         .take(limit);
     for (index, t) in triangles {
@@ -251,5 +267,55 @@ mod tests {
         // The limit leaves triangles out.
         let none = rasterize(&faces, &camera, 120, 120, 0);
         assert!(none.face.iter().all(|&f| f == NONE));
+    }
+
+    #[test]
+    fn a_hidden_face_is_left_out_and_the_face_behind_it_is_drawn() {
+        let faces = crate::step_faces::tests::cylinder_faces();
+        let camera = top_camera();
+        let all = rasterize(&faces, &camera, 100, 100, usize::MAX);
+        let centre = [50.5, 50.5];
+        let top = all.face_at(centre).expect("a face at the centre");
+        let mut shown = vec![true; faces.len()];
+        shown[top] = false;
+        let hidden = rasterize_shown(&faces, &shown, &camera, 100, 100, usize::MAX);
+        assert!(hidden.face.iter().all(|&f| f as usize != top));
+        let behind = hidden.face_at(centre).expect("the face behind");
+        assert_ne!(behind, top);
+        // Nothing shown: nothing drawn.
+        let none = rasterize_shown(
+            &faces,
+            &vec![false; faces.len()],
+            &camera,
+            100,
+            100,
+            usize::MAX,
+        );
+        assert!(none.face.iter().all(|&f| f == NONE));
+        // Hidden triangles do not use up the limit: the last face alone,
+        // capped at its own triangle count, is drawn whole. From the side,
+        // where the wall half shows.
+        let camera = Camera {
+            right: [1., 0., 0.],
+            up: [0., 0., 1.],
+            back: [0., -1., 0.],
+            centre: [0., 0., 15.],
+            origin: [50., 50.],
+            scale: 2.,
+        };
+        let last = faces.len() - 1;
+        let mut only_last = vec![false; faces.len()];
+        only_last[last] = true;
+        let whole = rasterize_shown(&faces, &only_last, &camera, 100, 100, usize::MAX);
+        let capped = rasterize_shown(
+            &faces,
+            &only_last,
+            &camera,
+            100,
+            100,
+            faces[last].triangles.len(),
+        );
+        assert!(whole.face.iter().any(|&f| f as usize == last));
+        assert_eq!(capped, whole);
     }
 }

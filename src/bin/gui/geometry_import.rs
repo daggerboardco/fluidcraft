@@ -346,6 +346,9 @@ impl Workspace {
         }
         self.geometry = path;
         self.regions = None;
+        // Another model: every piece shown, none selected.
+        self.geometry_tree.hidden = Default::default();
+        self.geometry_tree.selected = None;
         // Another model's faces: name them afresh.
         self.face_names.clear();
         self.face_fingerprints.clear();
@@ -417,6 +420,7 @@ impl Workspace {
         if ui.button("Preview geometry and dimensions").clicked() {
             self.preview_geometry();
         }
+        self.geometry_piece_controls(ui);
         if self.preview_ready() {
             self.faces_ui(ui);
         }
@@ -478,7 +482,7 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "gui-tests"))]
-mod gui_tests {
+pub(super) mod gui_tests {
     use super::super::home::tests::drain;
     use super::super::stage_layout_tests::{
         context, focus_label, frame, frame_at, key, labels, tab_to, SIZES,
@@ -663,7 +667,7 @@ mod gui_tests {
         fluidcraft::step_faces::tagged_surface(&faces).to_ascii()
     }
 
-    fn step_pipe(name: &str) -> (Workspace, std::path::PathBuf) {
+    pub(in super::super) fn step_pipe(name: &str) -> (Workspace, std::path::PathBuf) {
         let (mut app, root) =
             super::super::home::tests::fixture_with(name, &step_faces_text(), DEFAULT_SCALE);
         app.case = root.join("case").to_string_lossy().into_owned();
@@ -674,7 +678,7 @@ mod gui_tests {
     }
 
     /// One pointer press and release at `at` with `modifiers` held.
-    fn click_at(
+    pub(in super::super) fn click_at(
         app: &mut Workspace,
         ctx: &egui::Context,
         size: egui::Vec2,
@@ -715,7 +719,7 @@ mod gui_tests {
 
     /// A screen point inside face `face` as drawn: a pixel whose
     /// neighbours all show the same face, nearest the middle of those.
-    fn face_point(app: &Workspace, face: usize) -> egui::Pos2 {
+    pub(in super::super) fn face_point(app: &Workspace, face: usize) -> egui::Pos2 {
         let cache = app.face_cache.as_ref().expect("faces drawn");
         let r = &cache.raster;
         let inner = cache.rect.shrink(40.);
@@ -747,7 +751,7 @@ mod gui_tests {
     }
 
     /// The screen centre of the node named `label`.
-    fn node_centre(output: egui::FullOutput, label: &str) -> egui::Pos2 {
+    pub(in super::super) fn node_centre(output: egui::FullOutput, label: &str) -> egui::Pos2 {
         let tree = output.platform_output.accesskit_update.unwrap();
         let bounds = tree
             .nodes

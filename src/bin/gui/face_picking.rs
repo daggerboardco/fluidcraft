@@ -30,6 +30,8 @@ const SELECTED: Color32 = Color32::from_rgb(255, 214, 0);
 #[derive(Clone, PartialEq)]
 struct RasterKey {
     faces: usize,
+    /// The faces drawn (#107: hidden pieces are left out).
+    shown: Vec<bool>,
     max_texture_side: usize,
     rect: Rect,
     pixels_per_point: f32,
@@ -105,6 +107,7 @@ impl FaceCache {
             return;
         }
         let rect = key.rect;
+        let key = &key;
         // Physical pixels, unless that exceeds the pixel limit or the
         // texture side: then fewer, scaled up when painted.
         let mut ppp = key.pixels_per_point;
@@ -127,8 +130,9 @@ impl FaceCache {
             origin: [f64::from(origin.x), f64::from(origin.y)],
             scale: f64::from(rect.width().min(rect.height()) * 0.65 * key.zoom * ppp) / self.extent,
         };
-        self.raster = face_raster::rasterize(
+        self.raster = face_raster::rasterize_shown(
             &self.faces,
+            &key.shown,
             &self.camera,
             width,
             height,
@@ -136,7 +140,7 @@ impl FaceCache {
         );
         self.rect = rect;
         self.pixels_per_point = ppp;
-        self.key = Some(key);
+        self.key = Some(key.clone());
         self.rasterized += 1;
         // A new raster needs a new image.
         self.colours.clear();
@@ -395,6 +399,7 @@ impl Workspace {
         }
         let key = RasterKey {
             faces: Arc::as_ptr(&faces) as usize,
+            shown: self.shown_faces(),
             max_texture_side: ui.input(|i| i.max_texture_side),
             rect,
             pixels_per_point: ui.ctx().pixels_per_point(),

@@ -20,7 +20,7 @@ The **Menu bar** menu for the current case's workflow: the setup stages (Geometr
 _Avoid_: Workspace commands, Simulation menu
 
 **Stage list**:
-The list of setup stages (Geometry, Domain, Mesh, Materials, Boundaries, Solve, Results) on the left of a setup page, and the one on-screen way to change stage; **Case menu** → stage is the menu route. Rows show the stage name only, with no icon. View → Stage list hides or shows it. A stage's own items are nested under its row with a show/hide eye: the **Slices** under Results (and later the geometry pieces under Geometry, #107).
+The list of setup stages (Geometry, Domain, Mesh, Materials, Boundaries, Solve, Results) on the left of a setup page, and the one on-screen way to change stage; **Case menu** → stage is the menu route. Rows show the stage name only, with no icon. View → Stage list hides or shows it. A stage's own items are nested under its row with a show/hide eye: the **Slices** under Results and the **Geometry pieces** under Geometry.
 _Avoid_: Browser, stage tabs, ribbon, Previous/Next
 
 **Task pane**:
@@ -81,6 +81,10 @@ Flow around a part, inside a generated box whose faces are the inlet, outlet and
 
 **Boundary region**:
 A named group of faces on the **Fluid region** (for example `inlet`, `outlet`, `wall`). It becomes one mesh patch, and the user assigns its boundary type.
+
+**Geometry piece**:
+One row of the geometry tree nested under Geometry in the **Stage list**: the **Fluid region** with its **Boundary regions** under it (internal flow), or the solid body the flow goes around (external flow); later the flow box (#101). Each has a show/hide eye; a hidden piece's faces are left out of the Geometry stage's 3D view and its picking (hiding is a Geometry-stage view: other stages still draw the model), and the hidden set is saved with the document. The fluid region's material is the Physics fluid; a solid body's comes with the material library (#114).
+_Avoid_: Part list, browser node
 
 **Example pack**:
 The downloadable archive for one **Example case**: its geometry (STEP and the named-region STL), meshes and the base run's solved results. It is attached to a GitHub Release and downloaded and checksum-verified only when the user asks (docs/adr/0003). Example packs are offered on the start page, never in the Help menu.

@@ -10,6 +10,8 @@ mod face_picking;
 mod fields;
 #[path = "gui/geometry_import.rs"]
 mod geometry_import;
+#[path = "gui/geometry_tree.rs"]
+mod geometry_tree;
 #[path = "gui/home.rs"]
 mod home;
 #[path = "gui/menu_bar.rs"]
@@ -283,6 +285,8 @@ struct Workspace {
     stage_rows: Vec<(Rect, String)>,
     // The slice rows nested under Results: rect, slice id and name.
     slice_rows: Vec<(Rect, u32, String)>,
+    // The geometry pieces under Geometry: hidden set, selection, rows.
+    geometry_tree: geometry_tree::GeometryTree,
     reading_preview: bool,
     preview_file: Option<std::path::PathBuf>,
     preview_read: Option<std::sync::mpsc::Receiver<Result<home::ReadSurface, String>>>,
@@ -401,6 +405,7 @@ impl Default for Workspace {
             pending_internal: false,
             stage_rows: Vec::new(),
             slice_rows: Vec::new(),
+            geometry_tree: Default::default(),
             reading_preview: true,
             preview_file: None,
             preview_read: None,
@@ -532,6 +537,7 @@ impl Workspace {
     /// A Stage list row's click or eye: a stage row changes stage; a slice
     /// row opens Results with that slice selected; its eye shows or hides it.
     fn stage_list_event(&mut self, event: kit::browser::Event) {
+        use geometry_tree::GeometryEvent;
         use kit::browser::Event;
         use stage_tree::Target;
         match event {
@@ -542,11 +548,30 @@ impl Workspace {
                     if stage == RESULTS && self.stage == RESULTS {
                         self.fields.select_slice(id);
                     }
+                    if stage == GEOMETRY && self.stage == GEOMETRY {
+                        self.geometry_row_event(id, GeometryEvent::Select);
+                    }
                 }
             },
-            Event::Eye { id: row, visible } => {
-                if let Target::Child { stage: RESULTS, id } = stage_tree::target(row) {
-                    self.fields.set_slice_visible(id, visible);
+            Event::Eye { id: row, visible } => match stage_tree::target(row) {
+                Target::Child { stage: RESULTS, id } => self.fields.set_slice_visible(id, visible),
+                Target::Child {
+                    stage: GEOMETRY,
+                    id,
+                } => self.geometry_row_event(id, GeometryEvent::Visible(visible)),
+                _ => {}
+            },
+            Event::Action {
+                id: row,
+                action,
+                params,
+            } => {
+                if let Target::Child {
+                    stage: GEOMETRY,
+                    id,
+                } = stage_tree::target(row)
+                {
+                    self.geometry_row_event(id, GeometryEvent::Menu { action, params });
                 }
             }
             _ => {}
@@ -1209,7 +1234,10 @@ impl Workspace {
             self.face_cache = None;
             self.face_hover = None;
         }
-        if self.visible && !picking {
+        // A hidden body (#107) leaves the wireframe out too.
+        let body_shown =
+            self.stage != GEOMETRY || self.piece_visible(&fluidcraft::geometry_tree::Key::Body);
+        if self.visible && !picking && body_shown {
             if let Some(mesh) = self.display_mesh() {
                 let mut lo = [f32::INFINITY; 3];
                 let mut hi = [f32::NEG_INFINITY; 3];
@@ -1532,6 +1560,30 @@ impl Workspace {
             let slices = self.fields.slice_rows();
             let slice_keys: Vec<String> =
                 slices.iter().map(|s| format!("slice-{}", s.id)).collect();
+            let pieces = self.geometry_pieces();
+            let piece_keys: Vec<String> = pieces
+                .iter()
+                .map(|p| format!("geometry-{}", p.key.text()))
+                .collect();
+            let piece_menus: Vec<Vec<kit::menu::Item>> = pieces
+                .iter()
+                .map(|p| {
+                    geometry_tree::menu_items(
+                        p,
+                        self.piece_visible(&p.key),
+                        self.piece_material(p).as_deref(),
+                    )
+                })
+                .collect();
+            let piece_menu_fns: Vec<Box<dyn Fn() -> Vec<kit::menu::Item>>> = piece_menus
+                .into_iter()
+                .map(|items| Box::new(move || items.clone()) as Box<dyn Fn() -> _>)
+                .collect();
+            let piece_descriptions: Vec<String> =
+                pieces.iter().map(|p| self.piece_description(p)).collect();
+            let piece_visible: Vec<bool> =
+                pieces.iter().map(|p| self.piece_visible(&p.key)).collect();
+            let piece_selected = self.geometry_tree.selected.clone();
             egui::Panel::left("browser")
                 .default_size(210.0_f32.max(min_width))
                 .min_size(min_width)
@@ -1560,16 +1612,38 @@ impl Workspace {
                                 },
                                 ..Default::default()
                             });
+                            if i == GEOMETRY {
+                                for (index, piece) in pieces.iter().enumerate() {
+                                    rows.row(stage_tree::node(
+                                        &stage_tree::Child {
+                                            stage: GEOMETRY,
+                                            id: index as u32,
+                                            depth: usize::from(piece.depth),
+                                            label: &piece.label,
+                                            visible: piece_visible[index],
+                                            selected: self.stage == GEOMETRY
+                                                && piece_selected.as_ref() == Some(&piece.key),
+                                            warning: None,
+                                            menu: kit::browser::NodeMenu::Items(
+                                                &*piece_menu_fns[index],
+                                            ),
+                                        },
+                                        &piece_keys[index],
+                                    ));
+                                }
+                            }
                             if i == RESULTS {
                                 for (slice, key) in slices.iter().zip(&slice_keys) {
                                     rows.row(stage_tree::node(
                                         &stage_tree::Child {
                                             stage: RESULTS,
                                             id: slice.id,
+                                            depth: 1,
                                             label: &slice.name,
                                             visible: slice.visible,
                                             selected: self.stage == RESULTS && slice.selected,
                                             warning: slice.misses.then_some(fields::MISSES),
+                                            menu: kit::browser::NodeMenu::None,
                                         },
                                         key,
                                     ));
@@ -1579,13 +1653,49 @@ impl Workspace {
                     });
                     self.stage_rows.clear();
                     self.slice_rows.clear();
+                    self.geometry_tree.rows.clear();
                     for d in &output.drawn {
                         match stage_tree::target(d.id) {
                             stage_tree::Target::Stage(_) => {
                                 self.stage_rows.push((d.rect, d.label.clone()))
                             }
+                            stage_tree::Target::Child {
+                                stage: GEOMETRY,
+                                id,
+                            } => self.geometry_tree.rows.push((d.rect, id, d.label.clone())),
                             stage_tree::Target::Child { id, .. } => {
                                 self.slice_rows.push((d.rect, id, d.label.clone()))
+                            }
+                        }
+                    }
+                    // Shift+F10 or the Menu key on a focused geometry row:
+                    // select it and go to its controls in the task pane.
+                    let focused = ui
+                        .ctx()
+                        .memory(|m| m.focused())
+                        .and_then(|id| ui.ctx().read_response(id))
+                        .map(|r| r.rect);
+                    let on_row = focused.and_then(|f| {
+                        self.geometry_tree
+                            .rows
+                            .iter()
+                            .find(|(row, _, _)| {
+                                row.contains(f.center()) && f.height() <= row.height() + 1.0
+                            })
+                            .map(|(_, id, _)| *id)
+                    });
+                    if let Some(index) = on_row {
+                        let menu = ui.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+                                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+                        });
+                        if menu {
+                            self.navigate(Route::Setup(GEOMETRY));
+                            if self.stage == GEOMETRY {
+                                self.geometry_row_event(
+                                    index,
+                                    geometry_tree::GeometryEvent::Keyboard,
+                                );
                             }
                         }
                     }
@@ -1632,6 +1742,23 @@ impl Workspace {
                             .iter()
                             .find(|s| s.id == ids[index])
                             .map(|s| s.description.clone())
+                    });
+                    // A geometry row says whether it is shown, its kind
+                    // and its material.
+                    let piece_rows: Vec<(Rect, String)> = self
+                        .geometry_tree
+                        .rows
+                        .iter()
+                        .map(|(rect, _, label)| (*rect, label.clone()))
+                        .collect();
+                    let piece_ids: Vec<u32> = self
+                        .geometry_tree
+                        .rows
+                        .iter()
+                        .map(|(_, id, _)| *id)
+                        .collect();
+                    accessibility::describe_named_rows(ui, &piece_rows, |index| {
+                        piece_descriptions.get(piece_ids[index] as usize).cloned()
                     });
                     for event in output.events {
                         self.stage_list_event(event);

@@ -1,7 +1,7 @@
 //! Rows nested under a Stage list entry, each with a show/hide eye: the
-//! Results stage's slices (#106), and the shape the Geometry stage's pieces
-//! (#107) take. A child row's id carries its stage and its own id, so the
-//! Stage list's events say which stage's child they are for.
+//! Results stage's slices (#106) and the Geometry stage's pieces (#107). A
+//! child row's id carries its stage and its own id, so the Stage list's
+//! events say which stage's child they are for.
 use solidcraft_ui_kit as kit;
 
 /// Child row ids start here; stage rows are their index below it.
@@ -12,12 +12,17 @@ pub(super) struct Child<'a> {
     pub stage: usize,
     /// The child's own id within its stage.
     pub id: u32,
+    /// 1 under the stage; 2 under another child (a boundary region under
+    /// the fluid region).
+    pub depth: usize,
     pub label: &'a str,
     pub visible: bool,
     pub selected: bool,
     /// A short state the row's tooltip says, with a warning mark (for
     /// example a slice that misses the fluid).
     pub warning: Option<&'a str>,
+    /// The row's right-click menu.
+    pub menu: kit::browser::NodeMenu<'a>,
 }
 
 /// What a Stage list row id stands for.
@@ -49,7 +54,7 @@ pub(super) fn node<'a>(child: &Child<'a>, key: &'a str) -> kit::browser::Node<'a
         id: child_id(child.stage, child.id),
         key,
         row: kit::Row {
-            depth: 1,
+            depth: child.depth,
             label: child.label,
             name: true,
             icon: "",
@@ -60,6 +65,7 @@ pub(super) fn node<'a>(child: &Child<'a>, key: &'a str) -> kit::browser::Node<'a
             status: child.warning.map(|_| kit::Status::Warning),
             ..Default::default()
         },
+        menu: child.menu,
         ..Default::default()
     }
 }
