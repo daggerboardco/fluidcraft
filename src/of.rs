@@ -643,34 +643,110 @@ fn resolve_case(case: &Path) -> PathBuf {
     }
 }
 
+/// Time directories `foamListTimes` would list: finite numeric names in the case root.
+fn has_time_dirs(case: &Path) -> bool {
+    std::fs::read_dir(case).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            e.path().is_dir()
+                && e.file_name()
+                    .to_str()
+                    .and_then(|n| n.parse::<f64>().ok())
+                    .is_some_and(f64::is_finite)
+        })
+    })
+}
+
+/// A finite number filling a whole trimmed line of OpenFOAM tool output.
+fn number_line(line: &str) -> Option<f64> {
+    line.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Times printed by `foamListTimes`, as (directory name, value).
+///
+/// OpenFOAM prints `--> FOAM Warning` blocks (for example "Increasing the
+/// timePrecision") and banners on stdout, so only lines that are one finite
+/// number are times; everything else is ignored. No time line at all while
+/// the case has time directories means the output was not understood.
+pub fn parse_list_times(stdout: &str, has_time_dirs: bool) -> Result<Vec<(String, f64)>> {
+    let times: Vec<(String, f64)> = stdout
+        .lines()
+        .filter_map(|l| number_line(l).map(|v| (l.trim().to_owned(), v)))
+        .collect();
+    anyhow::ensure!(
+        !times.is_empty() || !has_time_dirs,
+        "foamListTimes listed no time although the case has time directories; saved results preserved"
+    );
+    Ok(times)
+}
+
+/// The scalar printed by `foamDictionary -entry <name> -value`, ignoring any
+/// warning or banner lines before it.
+pub fn parse_scalar_output(stdout: &str, name: &str) -> Result<f64> {
+    stdout
+        .lines()
+        .rev()
+        .find_map(number_line)
+        .with_context(|| format!("foamDictionary printed no finite value for {name}"))
+}
+
+/// The single word printed by `foamDictionary -entry <name> -value` (the last
+/// non-blank line), ignoring any warning lines before it.
+pub fn parse_word_output(stdout: &str, name: &str) -> Result<String> {
+    let line = stdout
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .with_context(|| format!("foamDictionary printed no value for {name}"))?;
+    anyhow::ensure!(
+        !line.contains(char::is_whitespace),
+        "foamDictionary printed an unexpected value for {name}: {line}"
+    );
+    Ok(line.to_owned())
+}
+
+/// Keywords printed by `foamDictionary -keywords`, one per line; multi-word
+/// warning lines are not keywords.
+pub fn parse_keywords_output(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains(char::is_whitespace))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Reject an empty end-time run before replacing a completed report.
 /// Use OpenFOAM to resolve dictionary includes/macros and time selection.
 pub async fn ensure_time_remaining(case: &Path) -> Result<()> {
     let case = resolve_case(case);
     let dict = case.join("system/controlDict");
     let dict = dict.to_string_lossy();
-    let entry = async |name: &str| -> Result<String> {
+    let raw_entry = async |name: &str| -> Result<String> {
         let out = run_tool(
             "foamDictionary",
             &[&dict, "-entry", name, "-value"],
             Some(&case),
         )
         .await?;
-        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+        Ok(String::from_utf8(out.stdout)?)
     };
+    let word =
+        async |name: &str| -> Result<String> { parse_word_output(&raw_entry(name).await?, name) };
+    let scalar =
+        async |name: &str| -> Result<f64> { parse_scalar_output(&raw_entry(name).await?, name) };
     // Time::running applies the configured endTime even for stopAt writeNow.
     // Fail closed if controls cannot be resolved; never erase completed evidence.
     let keys = run_tool("foamDictionary", &[&dict, "-keywords"], Some(&case)).await?;
-    let keys = String::from_utf8(keys.stdout)?;
-    let end: f64 = entry("endTime").await?.parse()?;
-    let mode = if keys.split_whitespace().any(|k| k == "startFrom") {
-        entry("startFrom").await?
+    let keys = parse_keywords_output(&String::from_utf8(keys.stdout)?);
+    let end: f64 = scalar("endTime").await?;
+    let mode = if keys.iter().any(|k| k == "startFrom") {
+        word("startFrom").await?
     } else {
         "latestTime".to_owned()
     };
     let mut selected_name = None;
     let start = match mode.as_str() {
-        "startTime" => entry("startTime").await?.parse::<f64>()?,
+        "startTime" => scalar("startTime").await?,
         mode @ ("latestTime" | "firstTime") => {
             let out = run_tool(
                 "foamListTimes",
@@ -678,25 +754,18 @@ pub async fn ensure_time_remaining(case: &Path) -> Result<()> {
                 Some(&case),
             )
             .await?;
-            let values = String::from_utf8(out.stdout)?;
-            let mut times = values
-                .split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            anyhow::ensure!(times.iter().all(|t| t.is_finite()), "nonfinite case time");
-            times.sort_by(f64::total_cmp);
+            let mut times =
+                parse_list_times(&String::from_utf8(out.stdout)?, has_time_dirs(&case))?;
+            times.sort_by(|a, b| a.1.total_cmp(&b.1));
             let selected = if mode == "latestTime" {
-                times.last()
+                times.pop()
             } else {
-                times.first()
+                times.into_iter().next()
             };
             match selected {
-                Some(time) => {
-                    selected_name = values
-                        .split_whitespace()
-                        .find(|s| s.parse::<f64>().ok() == Some(*time))
-                        .map(str::to_owned);
-                    *time
+                Some((name, time)) => {
+                    selected_name = Some(name);
+                    time
                 }
                 None => 0.0,
             }
@@ -707,9 +776,9 @@ pub async fn ensure_time_remaining(case: &Path) -> Result<()> {
         start.is_finite() && end.is_finite(),
         "nonfinite control time"
     );
-    let mut delta: f64 = entry("deltaT").await?.parse()?;
-    if keys.split_whitespace().any(|k| k == "adjustTimeStep") {
-        let adjust = entry("adjustTimeStep").await?;
+    let mut delta: f64 = scalar("deltaT").await?;
+    if keys.iter().any(|k| k == "adjustTimeStep") {
+        let adjust = word("adjustTimeStep").await?;
         match adjust.as_str() {
             "true" | "yes" | "on" | "1" => {
                 // Foundation 14 restores saved deltaT only with adjustTimeStep.
@@ -736,8 +805,8 @@ pub async fn ensure_time_remaining(case: &Path) -> Result<()> {
                     let saved = saved.to_string_lossy();
                     let out =
                         run_tool("foamDictionary", &[&saved, "-keywords"], Some(&case)).await?;
-                    if String::from_utf8(out.stdout)?
-                        .split_whitespace()
+                    if parse_keywords_output(&String::from_utf8(out.stdout)?)
+                        .iter()
                         .any(|k| k == "deltaT")
                     {
                         let out = run_tool(
@@ -746,7 +815,7 @@ pub async fn ensure_time_remaining(case: &Path) -> Result<()> {
                             Some(&case),
                         )
                         .await?;
-                        delta = String::from_utf8(out.stdout)?.trim().parse()?;
+                        delta = parse_scalar_output(&String::from_utf8(out.stdout)?, "deltaT")?;
                     }
                 }
             }
@@ -2018,6 +2087,62 @@ fn with_surface_bc(base: &str, entry: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exact stdout of OpenFOAM 14 `foamListTimes -withZero` on a case whose
+    /// controlDict timePrecision (6) cannot name its latest time directory.
+    const PRECISION_WARNING: &str = "--> FOAM Warning : \n    From function void Foam::Time::setControls()\n    in file db/Time/Time.C at line 193\n    Increasing the timePrecision from 6 to 7 to support the formatting of the current time directory 7.862826\n\n0\n7.862826\n";
+
+    #[test]
+    fn list_times_ignores_precision_warning() {
+        let times = parse_list_times(PRECISION_WARNING, true).unwrap();
+        assert_eq!(
+            times,
+            vec![("0".to_owned(), 0.0), ("7.862826".to_owned(), 7.862826)]
+        );
+    }
+
+    #[test]
+    fn list_times_ignores_banner_blank_and_nonfinite_lines() {
+        let out = "/*---------------------------------------------------------------------------*\\\n  =========                 |\nBuild  : 14-1234\nExec   : foamListTimes -withZero\n\n   0.5  \nnan\ninf\n1e-3\n12 13\nEnd\n";
+        let times = parse_list_times(out, true).unwrap();
+        assert_eq!(
+            times,
+            vec![("0.5".to_owned(), 0.5), ("1e-3".to_owned(), 1e-3)]
+        );
+    }
+
+    #[test]
+    fn list_times_without_time_lines() {
+        // No time directories (a fresh case): nothing to list is not an error.
+        assert!(
+            parse_list_times(PRECISION_WARNING.split("\n\n").next().unwrap(), false)
+                .unwrap()
+                .is_empty()
+        );
+        // Time directories exist but none was listed: fail with a clear message.
+        let err = parse_list_times("--> FOAM Warning : \nnan\n", true).unwrap_err();
+        assert!(
+            err.to_string().contains("foamListTimes listed no time"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn foam_dictionary_outputs_ignore_warnings() {
+        let warn = "--> FOAM Warning : \n    Increasing the timePrecision from 6 to 7 to support the formatting of the current time directory 7.862826\n\n";
+        assert_eq!(
+            parse_scalar_output(&format!("{warn}7.86283\n"), "endTime").unwrap(),
+            7.86283
+        );
+        assert!(parse_scalar_output(&format!("{warn}nan\n"), "endTime").is_err());
+        assert_eq!(
+            parse_word_output(&format!("{warn}latestTime\n"), "startFrom").unwrap(),
+            "latestTime"
+        );
+        assert!(parse_word_output(warn, "startFrom").is_err());
+        let keys = parse_keywords_output(&format!("{warn}FoamFile\nstartFrom\nendTime\n"));
+        assert_eq!(keys, ["FoamFile", "startFrom", "endTime"]);
+    }
     use std::path::Path;
 
     #[test]

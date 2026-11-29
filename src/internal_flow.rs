@@ -1004,6 +1004,11 @@ snGradSchemes
 fn control_dict(flow_through: f64) -> String {
     let end = FLOW_THROUGHS * flow_through;
     let write = flow_through / 2.;
+    let precision = time_precision(
+        &format!("{end:.6e}"),
+        &format!("{write:.6e}"),
+        CONTROL_DELTA_T,
+    );
     format!(
         "/* Fluidcraft internal-flow controlDict: endTime = {FLOW_THROUGHS} flow-through times V/Q */
 FoamFile
@@ -1028,12 +1033,49 @@ writeFormat     ascii;
 writePrecision  6;
 writeCompression off;
 timeFormat      general;
-timePrecision   6;
+timePrecision   {precision};
 runTimeModifiable yes;
 adjustTimeStep  yes;
 maxCo           1.0;
 "
     )
+}
+
+/// Initial deltaT of generated internal-flow runs, s.
+const CONTROL_DELTA_T: f64 = 1e-5;
+
+/// Smallest `timePrecision` (significant digits, `timeFormat general`) that
+/// names every write time of a run exactly and keeps one deltaT apart at
+/// endTime distinguishable.
+///
+/// With `adjustableRunTime` the solver lands on multiples of the written
+/// writeInterval and on endTime; a precision too small for those names makes
+/// OpenFOAM raise it at run time and warn on every later start (including in
+/// `foamListTimes` output). `end` and `write` are the values as written.
+pub fn time_precision(end: &str, write: &str, delta_t: f64) -> usize {
+    const DEFAULT: usize = 6;
+    const MAX: usize = 15;
+    let (Ok(end), Ok(write)) = (end.parse::<f64>(), write.parse::<f64>()) else {
+        return DEFAULT;
+    };
+    let named = |t: f64, p: usize| {
+        let name: f64 = format!("{t:.*e}", p - 1).parse().unwrap_or(f64::NAN);
+        (name - t).abs() <= 1e-12 * t.abs().max(f64::MIN_POSITIVE)
+    };
+    let mut times = vec![end];
+    if write > 0. && write.is_finite() && end.is_finite() {
+        let writes = ((end / write).floor() as usize).min(10_000);
+        times.extend((1..=writes).map(|k| k as f64 * write));
+    }
+    // Digits between endTime's leading digit and deltaT's.
+    let steps = if delta_t > 0. && end > 0. {
+        (end.log10().floor() - delta_t.log10().floor() + 1.).max(0.) as usize
+    } else {
+        0
+    };
+    (DEFAULT.max(steps)..=MAX)
+        .find(|&p| times.iter().all(|&t| named(t, p)))
+        .unwrap_or(MAX)
 }
 
 fn header(object: &str) -> String {
@@ -1301,6 +1343,38 @@ pub mod fixtures {
 
 #[cfg(test)]
 mod tests {
+
+    /// The pipe example's run: 3 flow-throughs = 7.862826 s, writes every
+    /// 1.310471 s. timePrecision 6 cannot name 7.862826, so OpenFOAM printed a
+    /// precision warning in every later tool's output (foamListTimes).
+    #[test]
+    fn time_precision_names_every_write_time() {
+        assert_eq!(time_precision("7.862826e0", "1.310471e0", 1e-5), 7);
+        assert_eq!(time_precision("1.0", "0.001", 1e-4), 6);
+        assert_eq!(time_precision("2e-1", "5e-2", 1e-5), 6);
+        // deltaT far below endTime's leading digit needs more digits.
+        assert_eq!(time_precision("1000", "100", 1e-5), 9);
+        let dict = control_dict(7.862826 / FLOW_THROUGHS);
+        let entry = |key: &str| {
+            dict.lines()
+                .find_map(|l| l.strip_prefix(key))
+                .unwrap()
+                .trim()
+                .trim_end_matches(';')
+                .to_owned()
+        };
+        assert_eq!(entry("endTime"), "7.862826e0");
+        let p: usize = entry("timePrecision").parse().unwrap();
+        assert_eq!(p, 7, "{dict}");
+        let write: f64 = entry("writeInterval").parse().unwrap();
+        for t in (1..=6).map(|k| k as f64 * write) {
+            let name: f64 = format!("{t:.*e}", p - 1).parse().unwrap();
+            assert!(
+                (name - t).abs() < 1e-12 * t,
+                "write time {t} at precision {p}"
+            );
+        }
+    }
     use super::fixtures::*;
     use super::*;
 
