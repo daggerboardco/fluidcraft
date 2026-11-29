@@ -31,6 +31,8 @@ transport properties come from that fluid, never the historical air defaults.
   It must be at most a quarter of every velocity inlet's hydraulic diameter 4A/P;
   a coarser cell cannot resolve the passage and is refused.
 - `wall_layers`: prism layers on every wall region, 0–10. Default 3.
+- `momentum`: the momentum transport model ([Turbulence](#turbulence)). Absent means
+  `{"model": "laminar"}`, and laminar settings are saved without it.
 - `boundaries`: one boundary type per region. Every region needs one, and every
   assignment must name a region of the STL; the error names the missing or unknown
   region and lists the STL's regions. A region named twice in the JSON is refused.
@@ -43,15 +45,68 @@ transport properties come from that fluid, never the historical air defaults.
 | `pressure_outlet` (`pressure` m²/s², kinematic, not Pa) | inletOutlet: zeroGradient for outflow, zero where flow would enter | fixedValue |
 | `wall` | noSlip | zeroGradient |
 
-A velocity inlet must be flat, because one fixed vector is applied over it. The
-momentum model is laminar, solved by Foundation 14 `foamRun` with
-`incompressibleFluid`, as for External flow. `--layers` does not apply: use
-`wall_layers`.
+A velocity inlet must be flat, because one fixed vector is applied over it. Cases
+are solved by Foundation 14 `foamRun` with `incompressibleFluid`, as for External
+flow. `--layers` does not apply: use `wall_layers`.
+
+## Turbulence
+
+`momentum` chooses the model (in the app: Momentum model on the Physics stage, for
+internal flow):
+
+- `{"model": "laminar"}` (default): `simulationType laminar`.
+- `{"model": "k_omega_sst", "turbulence_intensity": I, "mixing_length": L}`:
+  RAS k-omega SST. `I` is the inlet turbulence intensity as a fraction of the inlet
+  speed, in (0, 1]; `L` the inlet mixing length in metres. Without `mixing_length`,
+  L is 0.07 of the fastest velocity inlet's hydraulic diameter 4A/P, computed when
+  the case is created. In the app, choosing k-omega SST starts with 5 % intensity
+  and that automatic length ("Mixing length from the inlet (0.07 × hydraulic
+  diameter)"); unticking it shows "Inlet mixing length [m]". k-omega SST needs a
+  velocity inlet: its speed sets the inflow turbulence.
+
+k-omega SST adds `0/k`, `0/omega` and `0/nut`. Initial and inflow values come from
+the fastest velocity inlet U: k = 1.5 (I U)², omega = √k / (Cμ^¼ L), Cμ = 0.09.
+
+| Region | k | omega | nut |
+|---|---|---|---|
+| velocity inlet | `turbulentKineticEnergy` (intensity I) | `turbulentOmega` (mixing length L) | calculated |
+| pressure outlet | inletOutlet (k inflow value) | inletOutlet (omega inflow value) | calculated |
+| wall | `kqRWallFunction` | `omegaWallFunction`, `blended true` | `nutUSpaldingWallFunction` |
+
+k and omega are convected with `Gauss limitedLinear 1`, use the velocity's
+linear solver (`"(U|k|omega)"`), and the wall distance uses `meshWave`. The
+controlDict runs OpenFOAM's `yPlus` function object (`#includeFunc yPlus`) with
+every write; each wall patch's min, max and average y+ are in
+`postProcessing/yPlus/<start time>/yPlus.dat`.
+
+### Wall treatment
+
+Fluidcraft uses y+-insensitive wall functions rather than resolving the viscous
+sublayer. For the pipe example's turbulent variant (water, U = 1.0 m/s, D = 10 mm,
+Re = 10,000), Blasius gives f = 0.316 Re^-¼ = 0.0316, so the friction velocity is
+u_τ = U √(f/8) ≈ 0.063 m/s and one wall unit is ν / u_τ ≈ 16 μm.
+
+- Resolving to y+ ≈ 1 at the first cell centre needs a first layer about 32 μm
+  thick. With 0.5 mm cells, the final layer at half a cell (250 μm) and expansion
+  1.2, that is about 13 layers, above the 10-layer limit, and such thin layers on
+  the bends are where snappyHexMesh most often fails to add layers.
+- Standard log-law wall functions need y+ ≥ 30 at the first cell centre, a first
+  cell about 1 mm thick: thicker than the 0.5 mm cells and a fifth of the radius.
+- With the turbulent variant's 5 layers the first layer is nominally 0.5 × 0.5 mm /
+  1.2⁴ ≈ 121 μm, its centre at y+ ≈ 4, in the viscous and buffer region. The
+  straight-pipe check below measures the actual y+ with the yPlus function object.
+
+Spalding's law covers the whole profile from the wall through the log layer, so
+`nutUSpaldingWallFunction` with the blended `omegaWallFunction` is valid at that y+
+and stays valid where the bends raise or lower the wall shear. Finer or coarser
+layers then change accuracy, not validity. The straight-pipe check below measures
+the friction factor this treatment gives.
 
 ## Numerics and run length
 
-Internal flow writes its own `fvSchemes`: Euler time, second-order bounded linear-upwind
-convection (`bounded Gauss linearUpwind grad(U)`) with a cell-limited velocity
+Internal flow writes its own `fvSchemes`: Euler time, second-order linear-upwind
+convection (`Gauss linearUpwind grad(U)`; no `bounded` variants, which are for
+steady-state runs, while these are transient PIMPLE) with a cell-limited velocity
 gradient, and limited non-orthogonal correction (0.5) for the snapped and layered
 cells. `fvSolution` is the shared PIMPLE setup.
 
@@ -134,8 +189,34 @@ checks the region patches, a completed run report with the rank count, and that
 Results opens the solved case.
 
 These are implementation and tool-contract checks. A solve that runs and a pressure
-drop that is recorded are not numerical verification; reference values and the
-comparison with laminar theory belong to the pipe example case (#84).
+drop that is recorded are not numerical verification.
+
+### Straight pipes against theory
+
+`tests/pipe_verification_openfoam.rs` (opt-in, OpenFOAM 14) meshes a capped straight
+10 mm pipe (64 facets around) through the same engine, with 0.5 mm cells, water at
+20 °C, solves three flow-through times and measures sections in the developed part:
+
+~~~sh
+FLUIDCRAFT_VERIFY_RANKS=4 cargo test --release --test pipe_verification_openfoam \
+  -- --ignored --nocapture --test-threads 1
+~~~
+
+- Laminar Poiseuille, Re = 100, 150 mm (15 D), 3 wall layers: the pressure gradient
+  between the sections at 80 and 130 mm against 32 ν U / D², and the largest speed on
+  the 130 mm section against 2 U. U is the outlet's Q / A and D the section's
+  area-equivalent diameter. Tolerance 3 % each.
+- Turbulent, Re = 10,000, k-omega SST with 5 wall layers and the automatic mixing
+  length, 600 mm (60 D). The profile counts as developed when the section maximum
+  of |U| changes by less than 1 % between 35 and 50 D. The friction factor
+  f = 2 D (dp/dx) / U² between 35 and 50 D is compared with Blasius (0.316 Re^-¼),
+  tolerance 10 % (the usual spread of RANS with wall functions for developed pipe
+  flow), with the smooth-pipe Haaland value printed alongside. The wall y+ from the
+  yPlus function object must average 1–10 with a maximum below 30.
+
+The errors measured are recorded in the pipe example's README
+(`examples/pipe/README.md`). The pipe example's own reference values and their check
+are in [examples](examples.md).
 
 ## Native app
 

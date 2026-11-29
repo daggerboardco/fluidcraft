@@ -3,7 +3,7 @@
 use eframe::egui;
 use fluidcraft::{
     domain::Setup,
-    internal_flow::{Boundary, InternalFlow},
+    internal_flow::{Boundary, InternalFlow, Momentum},
     meshing::BoundingBox,
 };
 const VELOCITY_INLET: &str = "Velocity inlet";
@@ -203,6 +203,13 @@ impl Editor {
     }
     /// Choose Internal or External flow. Internal flow starts from the
     /// imported geometry's regions, if it has named ones.
+    /// Physics stage, internal flow: the momentum model and, for k-omega
+    /// SST, its inlet turbulence inputs.
+    pub fn momentum_settings(&mut self, ui: &mut egui::Ui) {
+        if let Some(flow) = &mut self.setup.internal {
+            momentum(ui, flow);
+        }
+    }
     pub fn set_internal(&mut self, internal: bool) {
         if internal {
             // Internal flow is always an explicit setup.
@@ -219,6 +226,65 @@ impl Editor {
         }
     }
 }
+/// Momentum model choice and, for k-omega SST, its inlet turbulence inputs.
+fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow) {
+    let laminar = Momentum::default().label();
+    let sst = Momentum::SST_DEFAULT.label();
+    let mut current = flow.momentum.label().to_string();
+    if super::accessibility::combo(
+        ui,
+        "Momentum model",
+        &mut current,
+        &[laminar, sst].map(String::from),
+    ) && current != flow.momentum.label()
+    {
+        flow.momentum = if current == sst {
+            Momentum::SST_DEFAULT
+        } else {
+            Momentum::default()
+        };
+    }
+    if let Momentum::KOmegaSst {
+        turbulence_intensity,
+        mixing_length,
+    } = &mut flow.momentum
+    {
+        number(
+            ui,
+            "Inlet turbulence intensity [fraction]",
+            egui::DragValue::new(turbulence_intensity)
+                .range(0.001..=1.)
+                .clamp_existing_to_range(false)
+                .speed(0.001)
+                .max_decimals(4),
+        );
+        let mut automatic = mixing_length.is_none();
+        if ui
+            .checkbox(
+                &mut automatic,
+                "Mixing length from the inlet (0.07 × hydraulic diameter)",
+            )
+            .changed()
+        {
+            // A typed length starts at a neutral 1 mm to edit; the automatic
+            // length comes from the inlet's 4A/P when the case is created.
+            *mixing_length = (!automatic).then_some(0.001);
+        }
+        if let Some(length) = mixing_length {
+            number(
+                ui,
+                "Inlet mixing length [m]",
+                egui::DragValue::new(length)
+                    .range(1e-6..=1.)
+                    .clamp_existing_to_range(false)
+                    .speed(0.0001)
+                    .max_decimals(6),
+            );
+        }
+        ui.label("Walls use y+-insensitive wall functions (Spalding nut with blended omega), valid from the viscous sublayer to the log layer; more wall layers make the first cell finer.");
+    }
+}
+
 /// Labelled numeric field: the label is drawn and is the field's accessible name.
 fn number(ui: &mut egui::Ui, label: &str, value: egui::DragValue<'_>) {
     ui.horizontal_wrapped(|ui| {
@@ -429,6 +495,91 @@ mod tests {
         );
         out.textures_delta.clear();
         out.platform_output.accesskit_update.unwrap()
+    }
+    #[cfg(feature = "gui-tests")]
+    fn physics(
+        ctx: &egui::Context,
+        editor: &mut Editor,
+        events: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| editor.momentum_settings(ui),
+        );
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.unwrap()
+    }
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn momentum_model_choice_publishes_turbulence_inputs() {
+        use fluidcraft::internal_flow::Momentum;
+        let (ctx, mut editor) = harness();
+        let act = |ctx: &egui::Context, editor: &mut Editor, label: &str| {
+            let tree = physics(ctx, editor, vec![]);
+            let target = node_id(&tree, label);
+            physics(
+                ctx,
+                editor,
+                vec![egui::Event::AccessKitActionRequest(
+                    egui::accesskit::ActionRequest {
+                        action: egui::accesskit::Action::Click,
+                        target_tree: egui::accesskit::TreeId::ROOT,
+                        target_node: target,
+                        data: None,
+                    },
+                )],
+            );
+            physics(ctx, editor, vec![]);
+            physics(ctx, editor, vec![])
+        };
+        physics(&ctx, &mut editor, vec![]);
+        let tree = physics(&ctx, &mut editor, vec![]);
+        node_id(&tree, "Momentum model: Laminar");
+        let has = |tree: &egui::accesskit::TreeUpdate, label: &str| {
+            tree.nodes.iter().any(|(_, n)| n.label() == Some(label))
+        };
+        assert!(!has(&tree, "Inlet turbulence intensity [fraction]"));
+        act(&ctx, &mut editor, "Momentum model: Laminar");
+        let tree = act(&ctx, &mut editor, "k-omega SST (RAS)");
+        assert_eq!(
+            editor.setup.internal.as_ref().unwrap().momentum,
+            Momentum::KOmegaSst {
+                turbulence_intensity: 0.05,
+                mixing_length: None
+            }
+        );
+        node_id(&tree, "Momentum model: k-omega SST (RAS)");
+        let auto = "Mixing length from the inlet (0.07 × hydraulic diameter)";
+        let id = node_id(&tree, auto);
+        let node = &tree.nodes.iter().find(|(i, _)| *i == id).unwrap().1;
+        assert_eq!(node.toggled(), Some(egui::accesskit::Toggled::True));
+        assert!(!has(&tree, "Inlet mixing length [m]"));
+        let tree = act(&ctx, &mut editor, auto);
+        assert!(matches!(
+            editor.setup.internal.as_ref().unwrap().momentum,
+            Momentum::KOmegaSst { mixing_length: Some(l), .. } if l > 0.
+        ));
+        for (label, min, max) in [
+            ("Inlet turbulence intensity [fraction]", 0.001, 1.),
+            ("Inlet mixing length [m]", 1e-6, 1.),
+        ] {
+            let id = node_id(&tree, label);
+            let node = &tree.nodes.iter().find(|(i, _)| *i == id).unwrap().1;
+            assert_eq!(node.min_numeric_value(), Some(min), "{label}");
+            assert_eq!(node.max_numeric_value(), Some(max), "{label}");
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == egui::accesskit::Role::Label
+                        && (n.value() == Some(label) || n.label() == Some(label))),
+                "no visible text {label}"
+            );
+        }
+        let tree = act(&ctx, &mut editor, auto);
+        assert!(!has(&tree, "Inlet mixing length [m]"));
     }
     #[cfg(feature = "gui-tests")]
     fn node_id(tree: &egui::accesskit::TreeUpdate, label: &str) -> egui::accesskit::NodeId {

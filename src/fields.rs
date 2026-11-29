@@ -459,6 +459,27 @@ pub fn load_field(
     })
 }
 
+/// Loads a volVectorField's internal values at `time` with their components,
+/// for flux and profile measurements ([`crate::flow_metrics`]).
+pub fn load_vectors(
+    mesh: &Mesh,
+    time: &str,
+    name: &str,
+    limits: &Limits,
+    progress: &Progress,
+) -> Result<Vec<[f64; 3]>> {
+    component(time)?;
+    component(name)?;
+    let root = case_root(&mesh.source)?;
+    ensure!(root == mesh.source, "mesh belongs to another case");
+    let (mut lx, _) = open(&root, &root.join(time).join(name), limits, progress)?;
+    lx.header(&["volVectorField"], Some(name))?;
+    let (_, values) = lx.internal_vectors(mesh.cells)?;
+    progress.check()?;
+    unlocked(&root)?;
+    Ok(values)
+}
+
 #[cfg(test)]
 #[path = "fields_tests.rs"]
 mod tests;

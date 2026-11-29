@@ -1083,12 +1083,23 @@ async fn create_internal_case(
         ("system/controlDict".into(), &prepared.control_dict),
         ("system/decomposeParDict".into(), DECOMPOSE_DICT),
         ("system/fvSchemes".into(), &prepared.fv_schemes),
-        ("system/fvSolution".into(), FV_SOLUTION),
+        ("system/fvSolution".into(), &prepared.fv_solution),
         ("0/U".into(), &prepared.u),
         ("0/p".into(), &prepared.p),
         ("constant/transportProperties".into(), TRANSPORT_PROPERTIES),
-        ("constant/momentumTransport".into(), MOMENTUM_TRANSPORT),
+        (
+            "constant/momentumTransport".into(),
+            &prepared.momentum_transport,
+        ),
     ];
+    let turbulence = prepared.turbulence.as_ref().map(|t| {
+        [
+            ("0/k".to_string(), t.k.as_str()),
+            ("0/omega".into(), t.omega.as_str()),
+            ("0/nut".into(), t.nut.as_str()),
+        ]
+    });
+    let files = files.into_iter().chain(turbulence.into_iter().flatten());
     for (path, text) in files {
         crate::cancellation::check()?;
         tokio::fs::write(case.join(&path), text)
@@ -1348,6 +1359,20 @@ pub async fn snappy_hex_mesh(case: &Path) -> Result<()> {
     )
     .await
     .context("snappyHexMesh failed")?;
+    Ok(())
+}
+
+/// Reconstruct one saved time of a decomposed case (a parallel solve
+/// reconstructs only the latest).
+pub async fn reconstruct_time(case: &Path, time: &str) -> Result<()> {
+    let case = resolve_case(case);
+    run_tool(
+        "reconstructPar",
+        &["-case", &case.to_string_lossy(), "-time", time],
+        Some(&case),
+    )
+    .await
+    .context("reconstructPar failed")?;
     Ok(())
 }
 
@@ -1830,7 +1855,7 @@ fluxRequired
 "#;
 
 // Transient laminar channel: fvSolution (PIMPLE + linear solvers).
-const FV_SOLUTION: &str = r#"/* Fluidcraft default fvSolution (PIMPLE) */
+pub(crate) const FV_SOLUTION: &str = r#"/* Fluidcraft default fvSolution (PIMPLE) */
 FoamFile {
     version     2.0;
     format      ascii;

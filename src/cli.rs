@@ -134,6 +134,39 @@ pub enum Command {
         #[command(subcommand)]
         command: GeometryCommand,
     },
+
+    /// Example cases (docs/examples.md).
+    Example {
+        #[command(subcommand)]
+        command: ExampleCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ExampleCommand {
+    /// Build an example from its definition: import the Fluid region's STEP
+    /// faces, create, mesh and solve the base run, set up the variants and
+    /// write a document that opens at Results, with its reference check.
+    Build {
+        /// Example directory holding example.json and its STEP files.
+        dir: std::path::PathBuf,
+        /// New or empty output directory.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Ranks for the base run (default: the definition's).
+        #[arg(long)]
+        ranks: Option<usize>,
+        /// STEP converter (default: $FLUIDCRAFT_SOLIDCRAFT or solidcraft-cli on PATH).
+        #[arg(long)]
+        solidcraft: Option<std::path::PathBuf>,
+        /// Record the reference check without failing on it (to establish new
+        /// reference values).
+        #[arg(long)]
+        no_check: bool,
+        /// Keep the working cases under OUT/work.
+        #[arg(long)]
+        keep_work: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -319,6 +352,50 @@ pub async fn run(args: Args) -> Result<()> {
             threshold,
         } => parallel(path, &solver, ranks, threshold).await,
         Command::Geometry { command } => geometry(command).await,
+        Command::Example {
+            command:
+                ExampleCommand::Build {
+                    dir,
+                    out,
+                    ranks,
+                    solidcraft,
+                    no_check,
+                    keep_work,
+                },
+        } => {
+            let report = crate::example::build(
+                &dir,
+                &out,
+                &crate::example::BuildOptions {
+                    ranks,
+                    solidcraft,
+                    no_check,
+                    keep_work,
+                },
+            )
+            .await?;
+            let m = report.measured;
+            println!(
+                "Example `{}`: {} cells, {} rank(s), t = {} s\n  pressure drop {:.5e} m²/s²\n  outlet mean velocity {:.5e} m/s\n  midplane max |U| {:.5e} m/s\n  change over the last half flow-through {:.3} %",
+                report.id,
+                report.cells,
+                report.ranks,
+                report.end_time,
+                m.pressure_drop,
+                m.outlet_mean_velocity,
+                m.midplane_max_speed,
+                100. * report.steady_change
+            );
+            if report.failures.is_empty() {
+                println!("REFERENCE CHECK PASSED");
+            } else {
+                println!(
+                    "REFERENCE CHECK NOT MET (--no-check):\n  {}",
+                    report.failures.join("\n  ")
+                );
+            }
+            Ok(())
+        }
     }
 }
 

@@ -641,7 +641,8 @@ impl<R: BufRead> Lexer<R> {
 
     /// Reads a volume field's dimensions and internal field, then stops:
     /// boundary entries are never read.
-    pub fn internal_field(&mut self, cells: usize, vector: bool) -> Result<([f64; 7], Vec<f64>)> {
+    /// The `dimensions` entry, read up to the `internalField` keyword.
+    fn dimensions_to_internal_field(&mut self) -> Result<[f64; 7]> {
         let mut dimensions = None;
         loop {
             let key = self.word()?.to_owned();
@@ -662,7 +663,28 @@ impl<R: BufRead> Lexer<R> {
                 _ => self.skip_entry()?,
             }
         }
-        let dimensions = dimensions.context("dimensions missing")?;
+        dimensions.context("dimensions missing")
+    }
+
+    /// A volVectorField's internal values with their components kept.
+    pub fn internal_vectors(&mut self, cells: usize) -> Result<([f64; 7], Vec<[f64; 3]>)> {
+        let dimensions = self.dimensions_to_internal_field()?;
+        let values = match self.word()? {
+            "uniform" => vec![self.vector_ascii()?; cells],
+            "nonuniform" => {
+                ensure!(self.word()? == "List<vector>", "expected List<vector>");
+                let v = self.vectors(cells as u64, "field value", |v| v)?;
+                ensure!(v.len() == cells, "field/cell count mismatch");
+                v
+            }
+            _ => bail!("unsupported internal field encoding"),
+        };
+        self.expect(b';')?;
+        Ok((dimensions, values))
+    }
+
+    pub fn internal_field(&mut self, cells: usize, vector: bool) -> Result<([f64; 7], Vec<f64>)> {
+        let dimensions = self.dimensions_to_internal_field()?;
         let values = match self.word()? {
             "uniform" => {
                 let v = if vector {

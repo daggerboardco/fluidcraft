@@ -11,7 +11,7 @@
 //! unit-testable without OpenFOAM.
 
 use crate::meshing::BoundingBox;
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -69,6 +69,58 @@ impl Boundary {
     }
 }
 
+/// Momentum transport model of an internal-flow case.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "model", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Momentum {
+    /// Laminar flow: no turbulence model. A struct variant, so unknown
+    /// fields are rejected like the others'.
+    Laminar {},
+    /// k-omega SST (RAS) with y+-insensitive wall functions on every wall:
+    /// `nutUSpaldingWallFunction`, blended `omegaWallFunction` and
+    /// `kqRWallFunction` (docs/internal-flow.md#turbulence).
+    KOmegaSst {
+        /// Inlet turbulence intensity as a fraction of the inlet speed, (0, 1].
+        turbulence_intensity: f64,
+        /// Inlet turbulent mixing length in metres. Absent means
+        /// [`MIXING_LENGTH_FRACTION`] of the fastest inlet's hydraulic diameter.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mixing_length: Option<f64>,
+    },
+}
+
+impl Default for Momentum {
+    fn default() -> Self {
+        Self::Laminar {}
+    }
+}
+
+impl Momentum {
+    /// k-omega SST as first chosen in the app: 5 % inlet intensity and the
+    /// mixing length from the inlet's hydraulic diameter.
+    pub const SST_DEFAULT: Self = Self::KOmegaSst {
+        turbulence_intensity: 0.05,
+        mixing_length: None,
+    };
+    pub fn is_laminar(&self) -> bool {
+        matches!(self, Self::Laminar {})
+    }
+    /// User-facing name of the model.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Laminar {} => "Laminar",
+            Self::KOmegaSst { .. } => "k-omega SST (RAS)",
+        }
+    }
+}
+
+/// Inlet mixing length over the inlet's hydraulic diameter 4A/P when none
+/// is given: the usual estimate for developed pipe flow.
+pub const MIXING_LENGTH_FRACTION: f64 = 0.07;
+
+/// k-omega SST model coefficient Cμ, used for the initial specific dissipation.
+const C_MU: f64 = 0.09;
+
 /// Internal-flow settings: the mesh size and a boundary type per region.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +129,10 @@ pub struct InternalFlow {
     pub cell_size: f64,
     /// Prism layers on every wall region; 0 skips layer addition.
     pub wall_layers: u32,
+    /// Momentum transport model. Absent means laminar, so laminar settings
+    /// keep the shape they were saved with before turbulence existed.
+    #[serde(default, skip_serializing_if = "Momentum::is_laminar")]
+    pub momentum: Momentum,
     /// Boundary type of each named region of the Fluid region STL. A region
     /// named twice is rejected rather than silently keeping the last one.
     #[serde(deserialize_with = "unique_regions")]
@@ -120,6 +176,7 @@ impl Default for InternalFlow {
         Self {
             cell_size: 0.0005,
             wall_layers: 3,
+            momentum: Momentum::Laminar {},
             boundaries: BTreeMap::from([
                 ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
                 ("outlet".into(), Boundary::PressureOutlet { pressure: 0. }),
@@ -140,6 +197,22 @@ impl InternalFlow {
             self.wall_layers <= 10,
             "Internal flow supports at most 10 wall layers"
         );
+        if let Momentum::KOmegaSst {
+            turbulence_intensity,
+            mixing_length,
+        } = self.momentum
+        {
+            ensure!(
+                turbulence_intensity.is_finite()
+                    && turbulence_intensity > 0.
+                    && turbulence_intensity <= 1.,
+                "Inlet turbulence intensity must be a fraction above 0 and at most 1"
+            );
+            ensure!(
+                mixing_length.is_none_or(|l| l.is_finite() && l > 0.),
+                "Inlet mixing length must be positive, in metres"
+            );
+        }
         ensure!(
             !self.boundaries.is_empty(),
             "Assign a boundary type to every region of the fluid region"
@@ -755,6 +828,14 @@ pub fn flow_through_time(surface: &FluidRegion, flow: &InternalFlow) -> f64 {
     surface.signed_volume().abs() / rate
 }
 
+/// The 0-files of a RAS model.
+#[derive(Clone, Debug)]
+pub struct TurbulenceFields {
+    pub k: String,
+    pub omega: String,
+    pub nut: String,
+}
+
 /// Everything an internal-flow case writes, generated before any file is touched.
 #[derive(Clone, Debug)]
 pub struct Prepared {
@@ -764,7 +845,12 @@ pub struct Prepared {
     pub snappy_hex_mesh_dict: String,
     pub u: String,
     pub p: String,
+    /// `constant/momentumTransport` for the chosen [`Momentum`] model.
+    pub momentum_transport: String,
+    /// `0/k`, `0/omega` and `0/nut`; `None` for laminar flow.
+    pub turbulence: Option<TurbulenceFields>,
     pub fv_schemes: String,
+    pub fv_solution: String,
     pub control_dict: String,
     /// One flow-through time V / Q in seconds; the run covers [`FLOW_THROUGHS`].
     pub flow_through: f64,
@@ -784,6 +870,7 @@ pub fn prepare(surface: &FluidRegion, unit_scale: f64, flow: &InternalFlow) -> R
     check_resolution(&surface, flow)?;
     let inside = inside_point(&surface, flow, &grid)?;
     let (u, p) = fields(&surface, flow, outward)?;
+    let turbulence = turbulence_fields(&surface, flow)?;
     let through = flow_through_time(&surface, flow);
     Ok(Prepared {
         surface: surface.to_ascii(),
@@ -791,8 +878,11 @@ pub fn prepare(surface: &FluidRegion, unit_scale: f64, flow: &InternalFlow) -> R
         snappy_hex_mesh_dict: snappy_hex_mesh_dict(flow, inside),
         u,
         p,
-        fv_schemes: FV_SCHEMES.into(),
-        control_dict: control_dict(through),
+        momentum_transport: momentum_transport(&flow.momentum),
+        turbulence,
+        fv_schemes: fv_schemes(&flow.momentum),
+        fv_solution: fv_solution(&flow.momentum),
+        control_dict: control_dict(through, &flow.momentum),
         flow_through: through,
         inside_point: inside,
         grid,
@@ -945,6 +1035,117 @@ fn fields(surface: &FluidRegion, flow: &InternalFlow, outward: f64) -> Result<(S
     Ok((u, p))
 }
 
+/// `0/k`, `0/omega` and `0/nut` for k-omega SST, or `None` for laminar flow.
+/// The initial and inflow values come from the fastest velocity inlet:
+/// k = 1.5 (I U)², omega = √k / (Cμ^¼ L). Inlets use the intensity and
+/// mixing-length conditions, outlets inletOutlet, walls y+-insensitive wall
+/// functions (continuous Spalding nut with blended omega).
+fn turbulence_fields(
+    surface: &FluidRegion,
+    flow: &InternalFlow,
+) -> Result<Option<TurbulenceFields>> {
+    let Momentum::KOmegaSst {
+        turbulence_intensity: intensity,
+        mixing_length,
+    } = flow.momentum
+    else {
+        return Ok(None);
+    };
+    // The fastest velocity inlet sets the inflow turbulence.
+    let inlet = surface
+        .regions
+        .iter()
+        .filter_map(|r| match flow.boundaries.get(&r.name) {
+            Some(Boundary::VelocityInlet { speed }) => Some((r, *speed)),
+            _ => None,
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    let Some((inlet, speed)) = inlet.filter(|(_, speed)| *speed > 0.) else {
+        bail!("k-omega SST needs a velocity inlet with a positive speed for its inflow turbulence");
+    };
+    let length =
+        mixing_length.unwrap_or_else(|| MIXING_LENGTH_FRACTION * hydraulic_diameter(inlet));
+    let k0 = 1.5 * (intensity * speed).powi(2);
+    let omega0 = k0.sqrt() / (C_MU.powf(0.25) * length);
+    let start = |object: &str, dimensions: &str, value: f64| {
+        format!("FoamFile {{ version 2.0; format ascii; class volScalarField; object {object}; }}\ndimensions {dimensions};\ninternalField uniform {value:e};\nboundaryField\n{{\n")
+    };
+    let mut k = start("k", "[0 2 -2 0 0 0 0]", k0);
+    let mut omega = start("omega", "[0 0 -1 0 0 0 0]", omega0);
+    let mut nut = start("nut", "[0 2 -1 0 0 0 0]", 0.);
+    for region in &surface.regions {
+        let name = &region.name;
+        match &flow.boundaries[name] {
+            Boundary::VelocityInlet { .. } => {
+                k.push_str(&format!("{name} {{ type turbulentKineticEnergy; intensity {intensity}; value uniform {k0:e}; }}\n"));
+                omega.push_str(&format!("{name} {{ type turbulentOmega; mixingLength {length}; value uniform {omega0:e}; }}\n"));
+                nut.push_str(&format!("{name} {{ type calculated; value uniform 0; }}\n"));
+            }
+            Boundary::PressureOutlet { .. } => {
+                k.push_str(&format!("{name} {{ type inletOutlet; inletValue uniform {k0:e}; value uniform {k0:e}; }}\n"));
+                omega.push_str(&format!("{name} {{ type inletOutlet; inletValue uniform {omega0:e}; value uniform {omega0:e}; }}\n"));
+                nut.push_str(&format!("{name} {{ type calculated; value uniform 0; }}\n"));
+            }
+            Boundary::Wall {} => {
+                k.push_str(&format!(
+                    "{name} {{ type kqRWallFunction; value uniform {k0:e}; }}\n"
+                ));
+                omega.push_str(&format!("{name} {{ type omegaWallFunction; blended true; value uniform {omega0:e}; }}\n"));
+                nut.push_str(&format!(
+                    "{name} {{ type nutUSpaldingWallFunction; value uniform 0; }}\n"
+                ));
+            }
+        }
+    }
+    for field in [&mut k, &mut omega] {
+        field.push_str(&format!(
+            "{BACKGROUND_PATCH} {{ type zeroGradient; }}\n}}\n"
+        ));
+    }
+    nut.push_str(&format!(
+        "{BACKGROUND_PATCH} {{ type calculated; value uniform 0; }}\n}}\n"
+    ));
+    Ok(Some(TurbulenceFields { k, omega, nut }))
+}
+
+/// `constant/momentumTransport` for `momentum`.
+fn momentum_transport(momentum: &Momentum) -> String {
+    let model = match momentum {
+        Momentum::Laminar {} => "simulationType laminar;\n".to_string(),
+        Momentum::KOmegaSst { .. } => "simulationType RAS;\n\nRAS\n{\n    model           kOmegaSST;\n    turbulence      on;\n}\n".to_string(),
+    };
+    format!(
+        "/* Fluidcraft internal-flow momentumTransport */\nFoamFile\n{{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    location    \"constant\";\n    object      momentumTransport;\n}}\n\n{model}"
+    )
+}
+
+/// [`FV_SCHEMES`], with limited-linear convection of k and omega and
+/// the wall distance the SST blending needs when the model is k-omega SST.
+fn fv_schemes(momentum: &Momentum) -> String {
+    let mut s = FV_SCHEMES.to_string();
+    if !momentum.is_laminar() {
+        let div = "    div((nuEff*dev2(T(grad(U))))) Gauss linear;\n";
+        assert!(s.contains(div));
+        s = s.replace(
+            div,
+            &format!("    div(phi,k)      Gauss limitedLinear 1;\n    div(phi,omega)  Gauss limitedLinear 1;\n{div}"),
+        );
+        s.push_str("\nwallDist\n{\n    method          meshWave;\n}\n");
+    }
+    s
+}
+
+/// The shared PIMPLE fvSolution; k and omega share the velocity solver.
+fn fv_solution(momentum: &Momentum) -> String {
+    let s = crate::of::FV_SOLUTION.to_string();
+    if momentum.is_laminar() {
+        return s;
+    }
+    assert!(s.contains("\"(U)\"") && s.contains("\"(U)Final\""));
+    s.replace("\"(U)\"", "\"(U|k|omega)\"")
+        .replace("\"(U)Final\"", "\"(U|k|omega)Final\"")
+}
+
 /// Drop floating-point noise below 1e-12 so axis-aligned inlets read cleanly.
 fn tidy(v: f64) -> f64 {
     if v.abs() < 1e-12 {
@@ -954,7 +1155,9 @@ fn tidy(v: f64) -> f64 {
     }
 }
 
-/// Second-order bounded linear-upwind convection with a limited gradient.
+/// Second-order linear-upwind convection with a limited gradient. No
+/// `bounded` variants: they are for steady-state (SIMPLE) runs, and these
+/// runs are transient PIMPLE.
 const FV_SCHEMES: &str = "/* Fluidcraft internal-flow fvSchemes */
 FoamFile
 {
@@ -979,7 +1182,7 @@ gradSchemes
 divSchemes
 {
     default         none;
-    div(phi,U)      bounded Gauss linearUpwind grad(U);
+    div(phi,U)      Gauss linearUpwind grad(U);
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }
 
@@ -1001,15 +1204,22 @@ snGradSchemes
 
 /// Transient run of [`FLOW_THROUGHS`] flow-through times, written twice per
 /// flow-through in ASCII (the saved-field reader's format).
-fn control_dict(flow_through: f64) -> String {
+fn control_dict(flow_through: f64, momentum: &Momentum) -> String {
     let end = FLOW_THROUGHS * flow_through;
     let write = flow_through / 2.;
+    // Wall y+ of a RAS run, written with every field write
+    // (postProcessing/yPlus/<start>/yPlus.dat), to check the wall treatment.
+    let functions = if momentum.is_laminar() {
+        ""
+    } else {
+        "functions\n{\n    #includeFunc yPlus\n}\n"
+    };
     let precision = time_precision(
         &format!("{end:.6e}"),
         &format!("{write:.6e}"),
         CONTROL_DELTA_T,
     );
-    format!(
+    let dict = format!(
         "/* Fluidcraft internal-flow controlDict: endTime = {FLOW_THROUGHS} flow-through times V/Q */
 FoamFile
 {{
@@ -1038,7 +1248,8 @@ runTimeModifiable yes;
 adjustTimeStep  yes;
 maxCo           1.0;
 "
-    )
+    );
+    dict + functions
 }
 
 /// Initial deltaT of generated internal-flow runs, s.
@@ -1354,7 +1565,7 @@ mod tests {
         assert_eq!(time_precision("2e-1", "5e-2", 1e-5), 6);
         // deltaT far below endTime's leading digit needs more digits.
         assert_eq!(time_precision("1000", "100", 1e-5), 9);
-        let dict = control_dict(7.862826 / FLOW_THROUGHS);
+        let dict = control_dict(7.862826 / FLOW_THROUGHS, &Momentum::default());
         let entry = |key: &str| {
             dict.lines()
                 .find_map(|l| l.strip_prefix(key))
@@ -1890,8 +2101,8 @@ mod review_tests {
             .await
             .unwrap();
         let read = |p: &str| std::fs::read_to_string(case.join(p)).unwrap();
-        assert!(read("system/fvSchemes")
-            .contains("div(phi,U)      bounded Gauss linearUpwind grad(U);"));
+        assert!(read("system/fvSchemes").contains("div(phi,U)      Gauss linearUpwind grad(U);"));
+        assert!(!read("system/fvSchemes").contains("bounded"));
         assert!(!read("system/fvSchemes").contains("Gauss upwind"));
         // endTime = 3 flow-through times V / Q, Q = speed x inlet area.
         let area: f64 = surface.regions[0]
@@ -2014,5 +2225,202 @@ mod review_tests {
             "edge ray miscounts an outside point"
         );
         assert!(!unit.contains_along(outside, &rays));
+    }
+
+    #[test]
+    fn laminar_settings_keep_their_saved_shape() {
+        let flow = InternalFlow::default();
+        assert_eq!(flow.momentum, Momentum::Laminar {});
+        let json = serde_json::to_value(&flow).unwrap();
+        assert!(json.get("momentum").is_none(), "{json}");
+        let old = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":1},"outlet":{"type":"pressure_outlet","pressure":0},"wall":{"type":"wall"}}}"#;
+        assert_eq!(
+            serde_json::from_str::<InternalFlow>(old).unwrap().momentum,
+            Momentum::Laminar {}
+        );
+    }
+
+    #[test]
+    fn k_omega_sst_settings_parse_and_validate() {
+        let text = r#"{"cell_size":0.0005,"wall_layers":5,"momentum":{"model":"k_omega_sst","turbulence_intensity":0.05,"mixing_length":0.0007},"boundaries":{"inlet":{"type":"velocity_inlet","speed":1},"outlet":{"type":"pressure_outlet","pressure":0},"wall":{"type":"wall"}}}"#;
+        let flow: InternalFlow = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            flow.momentum,
+            Momentum::KOmegaSst {
+                turbulence_intensity: 0.05,
+                mixing_length: Some(0.0007)
+            }
+        );
+        flow.validate().unwrap();
+        let round = serde_json::to_value(&flow).unwrap();
+        assert_eq!(round["momentum"]["model"], "k_omega_sst");
+        for bad in [
+            r#"{"model":"k_epsilon"}"#,
+            r#"{"model":"k_omega_sst","mixing_length":0.001}"#,
+            r#"{"model":"laminar","extra":1}"#,
+        ] {
+            assert!(serde_json::from_str::<Momentum>(bad).is_err(), "{bad}");
+        }
+        for (intensity, length) in [(0., 0.001), (1.5, 0.001), (0.05, 0.), (f64::NAN, 0.001)] {
+            let flow = InternalFlow {
+                momentum: Momentum::KOmegaSst {
+                    turbulence_intensity: intensity,
+                    mixing_length: Some(length),
+                },
+                ..Default::default()
+            };
+            assert!(flow.validate().is_err(), "{intensity} {length}");
+        }
+    }
+
+    #[test]
+    fn laminar_case_writes_no_turbulence_fields() {
+        let flow = InternalFlow {
+            cell_size: 1.,
+            ..Default::default()
+        };
+        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow).unwrap();
+        assert!(prepared
+            .momentum_transport
+            .contains("simulationType laminar;"));
+        assert!(prepared.turbulence.is_none());
+        assert!(prepared.fv_solution.contains("\"(U)\""));
+        assert!(!prepared.fv_schemes.contains("div(phi,k)"));
+    }
+
+    #[test]
+    fn k_omega_sst_case_writes_turbulence_fields_and_wall_functions() {
+        let (intensity, length, speed) = (0.05, 0.7, 2.);
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            momentum: Momentum::KOmegaSst {
+                turbulence_intensity: intensity,
+                mixing_length: Some(length),
+            },
+            ..Default::default()
+        };
+        flow.boundaries
+            .insert("inlet".into(), Boundary::VelocityInlet { speed });
+        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow).unwrap();
+        let transport = &prepared.momentum_transport;
+        assert!(transport.contains("simulationType RAS;"), "{transport}");
+        assert!(
+            transport.contains("model           kOmegaSST;"),
+            "{transport}"
+        );
+        let t = prepared.turbulence.as_ref().expect("turbulence fields");
+        let entry = |field: &str, patch: &str| -> String {
+            field
+                .lines()
+                .find(|l| l.starts_with(&format!("{patch} {{")))
+                .unwrap_or_else(|| panic!("no {patch} in {field}"))
+                .to_string()
+        };
+        let k0 = 1.5 * (intensity * speed).powi(2);
+        let omega0 = k0.sqrt() / (0.09_f64.powf(0.25) * length);
+        assert!(
+            t.k.contains(&format!("internalField uniform {k0:e};")),
+            "{}",
+            t.k
+        );
+        assert!(
+            t.omega
+                .contains(&format!("internalField uniform {omega0:e};")),
+            "{}",
+            t.omega
+        );
+        assert!(entry(&t.k, "inlet").contains("type turbulentKineticEnergy; intensity 0.05;"));
+        assert!(entry(&t.omega, "inlet").contains("type turbulentOmega; mixingLength 0.7;"));
+        assert!(entry(&t.k, "outlet").contains("type inletOutlet;"));
+        assert!(entry(&t.omega, "outlet").contains("type inletOutlet;"));
+        assert!(entry(&t.k, "wall").contains("type kqRWallFunction;"));
+        assert!(entry(&t.omega, "wall").contains("type omegaWallFunction; blended true;"));
+        assert!(entry(&t.nut, "wall").contains("type nutUSpaldingWallFunction;"));
+        assert!(entry(&t.nut, "inlet").contains("type calculated;"));
+        for field in [&t.k, &t.omega, &t.nut] {
+            assert!(field.contains(&format!("{BACKGROUND_PATCH} {{")), "{field}");
+        }
+        assert!(prepared.fv_solution.contains("\"(U|k|omega)\""));
+        assert!(prepared.fv_solution.contains("\"(U|k|omega)Final\""));
+        for line in [
+            "    div(phi,U)      Gauss linearUpwind grad(U);\n",
+            "    div(phi,k)      Gauss limitedLinear 1;\n",
+            "    div(phi,omega)  Gauss limitedLinear 1;\n",
+            "\nwallDist\n{\n    method          meshWave;\n}\n",
+        ] {
+            assert!(prepared.fv_schemes.contains(line), "{line}");
+        }
+        // Transient PIMPLE: `bounded` is for steady-state (SIMPLE) convection.
+        assert!(!prepared.fv_schemes.contains("bounded"));
+        // y+ is written with every field write for k-omega SST only.
+        assert!(prepared
+            .control_dict
+            .contains("functions\n{\n    #includeFunc yPlus\n}\n"));
+    }
+
+    #[test]
+    fn laminar_control_dict_has_no_y_plus() {
+        let flow = InternalFlow {
+            cell_size: 1.,
+            ..Default::default()
+        };
+        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow).unwrap();
+        assert!(!prepared.control_dict.contains("yPlus"));
+        assert!(!prepared.fv_schemes.contains("wallDist"));
+    }
+
+    #[test]
+    fn automatic_mixing_length_is_7_percent_of_the_inlet_hydraulic_diameter() {
+        let surface = cylinder(5., 20., 16);
+        let flow = InternalFlow {
+            cell_size: 1.,
+            momentum: Momentum::KOmegaSst {
+                turbulence_intensity: 0.05,
+                mixing_length: None,
+            },
+            ..Default::default()
+        };
+        flow.validate().unwrap();
+        let prepared = prepare(&surface, 1., &flow).unwrap();
+        let inlet = surface.regions.iter().find(|r| r.name == "inlet").unwrap();
+        let length = 0.07 * hydraulic_diameter(inlet);
+        // A 16-sided inlet's 4A/P is 2 r cos(π/16).
+        let polygon = 0.07 * 10. * (std::f64::consts::PI / 16.).cos();
+        assert!((length - polygon).abs() < 1e-9, "{length}");
+        let k0 = 1.5 * (0.05_f64 * 0.1).powi(2);
+        let omega0 = k0.sqrt() / (0.09_f64.powf(0.25) * length);
+        let t = prepared.turbulence.unwrap();
+        let after = |key: &str| -> f64 {
+            let rest = &t.omega[t.omega.find(key).unwrap() + key.len()..];
+            rest[..rest.find(';').unwrap()].trim().parse().unwrap()
+        };
+        assert!(
+            (after("internalField uniform") / omega0 - 1.).abs() < 1e-9,
+            "{}",
+            t.omega
+        );
+        assert!(
+            (after("mixingLength") / length - 1.).abs() < 1e-9,
+            "{}",
+            t.omega
+        );
+    }
+
+    #[test]
+    fn k_omega_sst_needs_a_velocity_inlet_for_its_inflow_turbulence() {
+        // Reached only if validation is bypassed: k = 0 would make omega 0 and
+        // the SST model singular, so the fields are refused instead.
+        let surface = cylinder(5., 20., 16);
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            momentum: Momentum::KOmegaSst {
+                turbulence_intensity: 0.05,
+                mixing_length: Some(0.7),
+            },
+            ..Default::default()
+        };
+        flow.boundaries.insert("inlet".into(), Boundary::Wall {});
+        let err = turbulence_fields(&surface, &flow).unwrap_err();
+        assert!(err.to_string().contains("velocity inlet"), "{err}");
     }
 }

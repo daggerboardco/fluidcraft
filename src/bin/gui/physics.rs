@@ -168,7 +168,13 @@ impl Workspace {
         }
         ui.label("Isothermal properties: heat transfer is not solved.");
         ui.separator();
-        ui.label("Momentum: laminar. Turbulence models are not available yet.");
+        if self.domain.internal() {
+            self.domain.momentum_settings(ui);
+        } else {
+            ui.label(
+                "Momentum: laminar. Turbulence models for external flow are not available yet.",
+            );
+        }
     }
 
     /// Operating temperature in the preferred unit, with the unit selector.

@@ -1,0 +1,75 @@
+{
+  "format": 1,
+  "id": "pipe",
+  "title": "Pipe flow",
+  "description": "Water at 20 °C flows up a bent 10 mm pipe: laminar base run at 0.1 m/s (Re ≈ 1000), with transitional and turbulent flow-rate variants to solve and compare.",
+  "license": "Apache-2.0",
+  "fluid_region": "fluid.step",
+  "walls": "pipe.step",
+  "unit_scale": 0.001,
+  "fluid": "water",
+  "temperature_k": 293.15,
+  "ranks": 4,
+  "faces": [
+    { "name": "outlet", "area": 78.0331, "centre": [67.6777, 0.0, 212.6777] },
+    { "name": "wall", "area": 2195.5623, "centre": [67.6777, 0.0, 177.6777] },
+    { "name": "wall", "area": 694.8452, "centre": [60.6606, 0.0, 124.6947] },
+    { "name": "wall", "area": 537.1559, "centre": [56.6301, 0.0, 128.7252] },
+    { "name": "wall", "area": 784.1294, "centre": [30.1777, 0.0, 117.6777] },
+    { "name": "wall", "area": 435.3971, "centre": [5.9809, 3.1725, 111.6968] },
+    { "name": "wall", "area": 435.3971, "centre": [5.9809, -3.1725, 111.6968] },
+    { "name": "wall", "area": 3136.5176, "centre": [0.0, 0.0, 50.0] },
+    { "name": "inlet", "area": 78.0331, "centre": [0.0, 0.0, 0.0] }
+  ],
+  "base": {
+    "name": "Base: laminar, 0.1 m/s",
+    "description": "Laminar water at 20 °C entering the bottom end at 0.1 m/s (Re ≈ 1000); 0.5 mm cells with 3 wall layers.",
+    "internal": {
+      "cell_size": 0.0005,
+      "wall_layers": 3,
+      "boundaries": {
+        "inlet": { "type": "velocity_inlet", "speed": 0.1 },
+        "outlet": { "type": "pressure_outlet", "pressure": 0.0 },
+        "wall": { "type": "wall" }
+      }
+    }
+  },
+  "variants": [
+    {
+      "name": "Transitional: laminar model, 0.25 m/s",
+      "description": "Re ≈ 2500, in the laminar-to-turbulent transition range. Solved with the laminar model, so the flow after the bends may be unsteady; set up, not solved.",
+      "internal": {
+        "cell_size": 0.0005,
+        "wall_layers": 3,
+        "boundaries": {
+          "inlet": { "type": "velocity_inlet", "speed": 0.25 },
+          "outlet": { "type": "pressure_outlet", "pressure": 0.0 },
+          "wall": { "type": "wall" }
+        }
+      }
+    },
+    {
+      "name": "Turbulent: k-omega SST, 1.0 m/s",
+      "description": "Re ≈ 10,000 with the k-omega SST model, 5 % inlet intensity, 0.7 mm mixing length and 5 finer wall layers for wall functions; set up, not solved.",
+      "internal": {
+        "cell_size": 0.0005,
+        "wall_layers": 5,
+        "momentum": {
+          "model": "k_omega_sst",
+          "turbulence_intensity": 0.05,
+          "mixing_length": 0.0007
+        },
+        "boundaries": {
+          "inlet": { "type": "velocity_inlet", "speed": 1.0 },
+          "outlet": { "type": "pressure_outlet", "pressure": 0.0 },
+          "wall": { "type": "wall" }
+        }
+      }
+    }
+  ],
+  "reference": {
+    "pressure_drop": { "value": 0.01957, "relative_tolerance": 0.03 },
+    "outlet_mean_velocity": { "value": 0.1003, "relative_tolerance": 0.01 },
+    "midplane_max_speed": { "value": 0.1850, "relative_tolerance": 0.03 }
+  }
+}

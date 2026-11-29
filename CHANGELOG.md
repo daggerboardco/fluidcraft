@@ -62,6 +62,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the document; a document from before slices takes the one default slice it used
   to show when its field loads.
 
+- Pipe flow example (#84): `examples/pipe` holds the owner's Apache-2.0 pipe model
+  (`fluid.step`, `pipe.step`) and `example.json` (face names with fingerprints, the
+  laminar base run, transitional and turbulent variants, reference values).
+  `fluidcraft example build examples/pipe --out DIR` imports the STEP faces, creates,
+  meshes and solves the base run, checks it against the reference values and writes
+  `pipe.flc`, which opens at Results with the variants set up in the simulation
+  history (docs/examples.md).
+- k-omega SST for internal flow: `momentum` in the internal-flow settings and a
+  Momentum model choice on the Physics stage (internal flow), with inlet turbulence intensity and
+  mixing length; y+-insensitive wall functions (docs/internal-flow.md#turbulence).
+- Opt-in straight-pipe verification against laminar Poiseuille flow and the Blasius
+  friction factor (`tests/pipe_verification_openfoam.rs`).
 - STEP faces as boundary regions for internal flow: the STEP converter's face-tagged
   export keeps each B-rep face; the Geometry stage lists the faces (area, centre,
   planar normal) and names each one (inlet, outlet, wall or a custom name), guessing
