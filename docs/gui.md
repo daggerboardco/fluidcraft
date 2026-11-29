@@ -95,6 +95,10 @@ and previews it at once (see [internal flow](internal-flow.md#native-app) and
 [accessibility](accessibility.md#geometry-import)). A document saved with geometry
 keeps it.
 
+The start page's Examples (rail entry and cards) offer the Example packs: download on
+request with progress and Cancel, checked against the pinned SHA-256, then open at
+Results with the base run's field loaded on Slice 1 and every stage Complete ([examples](examples.md#in-the-app)).
+
 A setup page is the stage list on the left, the viewport, the task pane on the right
 (the current stage's controls under its heading) and a status area below. Stages are
 chosen from the stage list or Case → stage; there are no stage tabs, app bar, tools

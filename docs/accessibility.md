@@ -172,6 +172,12 @@ Review follow-up rerun of the new-case journey on debug `0660e41` (SHA256 `a80cd
 
 The harness cannot read an egui text field's contents through AT-SPI, so the typed directory was confirmed from the status-area text and the created case directory, not from the field. After Start new case focus lands on File, as after the former confirmation. The native runs did not exercise Browse… (the native folder chooser) or the dialog during a lock; offscreen tests cover both.
 
+## Examples
+
+The start page's rail has **Examples**, and each example is a card there and on the start page (title, then "description — size — Downloaded / Not downloaded / Downloading N %"). Enter on a card opens its dialog (role dialog, named "Example: <title>"), which owns Tab and Escape: in Tab order **Download (size)** or **Open example** (focused when the dialog opens), **Remove download** (when downloaded) and **Close**. While a download runs, the progress bar is named "Download progress" (value "4.9 MB of 16.3 MB") and **Cancel download** takes focus. The dialog's polite status announces the start, each further 10 % ("Downloading Pipe flow: 30 % of 16.3 MB"), completion ("Downloaded Pipe flow (16.3 MB); checksum verified. Open is ready"; focus moves to Open example), cancellation, removal and every failure (including the private-repository message and a checksum mismatch); focus returns to Download after a failure, cancellation or removal. With the dialog closed, outcomes are announced in the page status. Close or Escape returns focus to the card. Open example goes to Results: the geometry preview is announced ("Geometry imported with …"), then the summary of Slice 1 as after Load saved field. Every stage in the Stage list reads Complete. On the Mesh stage the existing mesh ("Existing mesh: 250346 cells, …") and on the Solve stage the solved state ("Solved: saved results at time …") are polite status text.
+
+Regression tests (`gui-tests`, `src/bin/gui/examples_tests.rs`): cards at 1280×800 and 900×600, the keyboard journey (download, completion, Escape focus return, Open with the field and section loaded and the summary announced, Remove), a private-repository 404, a checksum mismatch, and progress named and spoken with Cancel.
+
 ## Preferences
 
 Edit → Preferences… opens a modal dialog (Dialog role, named "Preferences"). App-wide settings only; nothing is written into a case document. They are stored in `fluidcraft/preferences.json` under `$XDG_CONFIG_HOME` (else `~/.config`), written atomically.

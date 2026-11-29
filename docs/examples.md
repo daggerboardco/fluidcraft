@@ -113,8 +113,113 @@ Sizes of the pipe example built with OpenFOAM 14 (250,346 cells): `pipe.flc`
 it 16,299,088 bytes. The document stores its assets as content-addressed chunks, so
 the Fluid region STEP shared by the base run and both variants is stored once.
 
+## Example packs
+
+An **Example pack** is the built example (the layout above) as one archive, attached to
+a GitHub Release and downloaded only when the user asks (docs/adr/0003):
+
+~~~sh
+fluidcraft example pack <OUT> --out <DIST> [--version X] [--catalogue examples/catalogue.json]
+~~~
+
+writes `<DIST>/<id>-<X>.tar.gz` and its manifest `<DIST>/<id>-<X>.json` (a one-entry
+catalogue with the size and SHA-256). `--version` defaults to the app's version;
+`--catalogue` also pins the pack in that catalogue. A `work/` directory
+(`--keep-work`), links and special files are refused.
+
+The archive is reproducible: the same files always give the same bytes. It is a POSIX
+ustar archive of `<OUT>`'s contents (the archive's root is `<OUT>`), entries sorted by
+path, every mtime 0, owner 0:0, mode 0644 (directories 0755), compressed with gzip at
+the best level with an empty gzip header (no name, mtime 0). Only the built example's
+own bytes matter, not when or where it was built. Rebuilding the example with
+OpenFOAM gives new results and so a new pack and a new pin. The compressed bytes also
+depend on the gzip encoder: `flate2` and its `miniz_oxide` backend, pinned by
+`Cargo.lock`. Updating either can change every pack's bytes and SHA-256 (the
+synthetic pack test pins one hash and catches this); re-pack and re-pin before a
+release. Packing applies the unpacker's rules (plain relative names, depth, entry and
+size limits, names of at most 100 bytes), so every pack written can be installed; a
+failed pack leaves no partial file.
+
+### Catalogue
+
+`examples/catalogue.json` (format 1) lists each example the app offers: `id`, `title`,
+`description`, `version`, `url`, `size` (bytes) and `sha256`. It is committed and
+compiled into the app (`include_str!`), so the checksum is pinned by the build that
+users run and changes only through a reviewed commit; a catalogue fetched at run time
+could not pin anything. Each `url` is
+`https://github.com/daggerboardco/fluidcraft/releases/download/v<version>/<id>-<version>.tar.gz`.
+
+### Releasing (owner)
+
+Publishing is outward-facing and is done by the owner. With the release build and the
+built examples:
+
+1. `fluidcraft example pack <OUT> --out <DIST> --catalogue examples/catalogue.json`
+   for each example; commit the catalogue and rebuild the app.
+2. `python3 scripts/release_example_packs.py <OUT>... --version X --out <DIST>`: a dry
+   run that packs again, checks each pack against its pin and prints the upload command.
+3. Create the release `vX` (for example `gh release create vX --draft`).
+4. Run step 2 again with `--publish`. It uploads to the existing release only; it
+   never creates releases or tags and never replaces an uploaded asset
+   (no `--clobber`), because a replaced asset would no longer match the pins.
+
+While the repository is private, only collaborators can download release assets, and
+the app has no GitHub credential: a download then fails with HTTP 404 and the app
+announces that the example will be available when the repository is public
+(`PRIVATE_REPO_NOTICE`; revisit when the repository is public, #97).
+
+### In the app
+
+The start page offers each catalogue example as a card (Examples in the rail and on
+the start page; never in the Help menu) with its description, size and whether it is
+downloaded. Its dialog downloads it (with progress and Cancel), opens it, or removes
+the download.
+
+- Downloads use `curl` into `$XDG_DATA_HOME/fluidcraft/examples` (else
+  `~/.local/share/fluidcraft/examples`). curl runs with `-q` first, so `~/.curlrc` is
+  ignored, and with `--proto` and `--proto-redir` set to the URL's protocol: https, or
+  http only when the URL's authority is exactly `127.0.0.1`, `localhost` or `[::1]`
+  with an optional numeric port (no `@`), for a local test server. A redirect to any
+  other protocol (http from https, `file:`, `ftp:`) is refused.
+- The archive's size and SHA-256 must equal the pinned values before any entry is
+  read; a mismatch is refused and announced, and nothing is installed. The file is
+  opened once, hashed, rewound and unpacked from the same handle, so the verified
+  bytes are the unpacked bytes.
+- Unpacking accepts only regular files and directories with plain relative names
+  (no absolute or `..` paths, links, devices or extended headers, no duplicates), at
+  most 256 entries, 1 GiB and 8 levels, and only zero padding after the end marker. It
+  unpacks into a fresh hidden directory and renames it to `<id>-<version>` only when
+  complete; a failure or Cancel (also during unpacking) leaves nothing behind. An
+  older copy is set aside and discarded only after the new one is in place, and moved
+  back if that fails. Remove renames the directory aside, then deletes it. At start
+  the app removes hidden `.download`, `.partial`, `.stale` and `.removing` entries
+  left by a process that no longer runs.
+- Open example opens `<id>.flc` as an unsaved copy (Save chooses a new destination,
+  so the download stays pristine), at Results, with every stage populated from the
+  document: Physics (flow type, fluid, temperature, momentum model), Boundary
+  conditions and the Mesh settings from its setup. The app first previews the source
+  geometry, as Preview geometry and dimensions would: the Geometry stage shows it in
+  3D with each face coloured by its saved region, and the geometry tree (the fluid
+  region with its boundary regions) in the Stage list (a STEP model's faces need the
+  STEP converter). It then loads the base run's latest saved field (U) on Slice 1,
+  the slice saved with the document, as Discover then Load would; the slice summary
+  is announced. The Mesh stage shows the existing mesh (cells, points, faces,
+  patches) and the Solve stage the solved state ("Solved: saved results at time …").
+  Opening changes nothing in the case, so every stage in the Stage list is Complete
+  and the toolbar's Solve (F8) is ready. The variants are in the simulation history.
+
+`FLUIDCRAFT_EXAMPLES_URL` (test only) replaces everything before each pack's file name
+in its URL, so a local server can stand in for GitHub; the pinned size and SHA-256
+still apply.
+
 ## Verification
 
+- `cargo test example_pack` checks the pack's bytes against a pinned hash, the
+  unpacker's refusals, and download, cancel, mismatch and HTTP 404 handling against a
+  local server; `--features gui-tests` adds the start page journey
+  (`src/bin/gui/examples_tests.rs`). The opt-in
+  `FLUIDCRAFT_PIPE_BUILT=<OUT> cargo test --lib pinned_pipe_pack_regenerates -- --ignored`
+  regenerates the pipe pack and checks it against the catalogue.
 - `cargo test example` checks the pipe definition (faces, base run, variants), its
   errors, the setup metadata it writes and the reference comparison.
 - `tests/example_openfoam.rs` (opt-in) builds the pipe example with OpenFOAM and checks

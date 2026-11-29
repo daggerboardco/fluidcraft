@@ -16,6 +16,8 @@ pub(super) enum Action {
     CloseDocument,
     Selection,
     Recover(PathBuf),
+    /// A downloaded example's document, opened as an unsaved copy.
+    OpenExample(PathBuf),
 }
 struct PersistenceWorker {
     handle: Option<std::thread::JoinHandle<(Document, Result<(), String>)>>,
@@ -520,7 +522,10 @@ impl Workspace {
                 self.install_opened(opened, worker.path.clone(), worker.recovery);
                 self.documents.error.clear();
             }
-            Ok(Err(error)) => self.documents.error = error,
+            Ok(Err(error)) => {
+                self.opening_example = None;
+                self.documents.error = error;
+            }
             Err(_) => self.documents.error = "Document open worker terminated unexpectedly".into(),
         }
     }
@@ -867,6 +872,8 @@ impl Workspace {
             view.as_object_mut().unwrap().remove("fluidcraft_template");
             doc.set_view(view);
         }
+        // A downloaded example stays pristine: it opens as an unsaved copy.
+        let example = self.opening_example.take().is_some_and(|p| p == path);
         let setup = doc.manifest().setup.clone();
         let view = doc.manifest().view.clone();
         self.documents.view_metadata = view.clone();
@@ -915,7 +922,7 @@ impl Workspace {
         self.documents.source_directory = Some(source_directory);
         self.simulations = simulations;
         self.documents.observed_inputs = Some((self.case.clone(), self.geometry.clone()));
-        self.documents.path = if recovery || template {
+        self.documents.path = if recovery || template || example {
             None
         } else {
             Some(path)
@@ -924,7 +931,11 @@ impl Workspace {
             self.documents.document.as_mut().unwrap().set_setup(setup);
         }
         self.home_page = false;
-        self.status = if template {
+        self.auto_results = example && self.stage == super::RESULTS;
+        self.auto_preview = example;
+        self.status = if example {
+            "Opened the example as an unsaved copy at Results; loading the base run's saved field. Save chooses a new destination"
+        } else if template {
             "Created unsaved template copy; Save chooses a new destination"
         } else {
             "Opened inert native document; no tools executed"
@@ -934,7 +945,7 @@ impl Workspace {
     pub(super) fn request_document_open(&mut self, ctx: &egui::Context) {
         self.request_document_action(Action::Open, ctx);
     }
-    fn request_document_action(&mut self, action: Action, ctx: &egui::Context) {
+    pub(super) fn request_document_action(&mut self, action: Action, ctx: &egui::Context) {
         if self.documents.recovering() && self.job.is_none() && self.documents.picker.is_none() {
             self.after_recovery(AfterRecovery::Action(action));
             return;
@@ -984,6 +995,13 @@ impl Workspace {
                 }
             }
             Action::Open => self.document_picker(false, ctx),
+            Action::OpenExample(path) => {
+                self.opening_example = Some(path.clone());
+                if let Err(e) = self.start_open(path, false) {
+                    self.opening_example = None;
+                    self.documents.error = e.to_string();
+                }
+            }
             Action::Close => {
                 if self.job.is_some() || self.documents.persisting() || self.preview_read.is_some()
                 {

@@ -62,6 +62,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the document; a document from before slices takes the one default slice it used
   to show when its field loads.
 
+- Example packs (#85, #86): `fluidcraft example pack` writes a reproducible tar.gz of a
+  built example and its manifest (size, SHA-256); `examples/catalogue.json` pins each
+  pack and is compiled into the app; `scripts/release_example_packs.py` checks packs
+  against their pins and uploads them to an existing release only with `--publish`.
+  The start page's Examples download a pack on request (progress, Cancel, announced
+  failures, including a private repository), verify it, unpack it safely, open it at
+  Results with the base run's field and section loaded, and remove it
+  (docs/examples.md#example-packs).
 - Pipe flow example (#84): `examples/pipe` holds the owner's Apache-2.0 pipe model
   (`fluid.step`, `pipe.step`) and `example.json` (face names with fingerprints, the
   laminar base run, transitional and turbulent variants, reference values).

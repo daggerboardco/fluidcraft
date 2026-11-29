@@ -587,7 +587,13 @@ mod tests {
         }
         let tree = output.platform_output.accesskit_update.unwrap();
         let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
-        assert_eq!(node.1.label(), Some("Box baseline walkthrough"));
+        // Reverse Tab from the top reaches the last card: the pinned example.
+        let card = if reverse {
+            "Pipe flow"
+        } else {
+            "Box baseline walkthrough"
+        };
+        assert_eq!(node.1.label(), Some(card));
         let focused = ctx.memory(|m| m.focused()).unwrap();
         let response = ctx.read_response(focused).unwrap();
         assert!(

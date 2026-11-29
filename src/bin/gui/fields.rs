@@ -139,7 +139,7 @@ pub struct View {
     // Announce the selected slice's summary once it settles.
     announce_section: bool,
     // Polite live-region announcement of the last outcome.
-    status: String,
+    pub(super) status: String,
     // Outcomes said so far; a repeat of the same text counts as new.
     said: u64,
     // What the live region shows, which outcome, and since when (STATUS_GAP).
@@ -572,6 +572,23 @@ impl View {
                 .map(String::from)
                 .or_else(|| self.fields.first().cloned())
                 .unwrap_or_else(|| self.field.clone());
+        }
+    }
+    /// The loaded mesh, when it is `case`'s.
+    pub(super) fn mesh_for(&self, case: &str) -> Option<&Mesh> {
+        let source = std::path::Path::new(case).canonicalize().ok()?;
+        self.mesh.as_deref().filter(|m| m.source == source)
+    }
+    /// Finds the saved times, selects the latest, and loads the default field
+    /// (U, else p) with the default section, as Discover then Load would.
+    pub(super) fn auto_load(&mut self, ctx: &egui::Context, case: &str) {
+        self.synchronize(ctx, case, false);
+        if self.loading.is_some() {
+            return;
+        }
+        self.discover(case);
+        if !self.time.is_empty() && self.fields.contains(&self.field) {
+            self.load(ctx, case);
         }
     }
     pub(super) fn load(&mut self, ctx: &egui::Context, case: &str) {

@@ -167,6 +167,25 @@ pub enum ExampleCommand {
         #[arg(long)]
         keep_work: bool,
     },
+    /// Pack a built example into its reproducible Example pack
+    /// `<OUT>/<id>-<version>.tar.gz` and write its manifest `<id>-<version>.json`
+    /// with the size and SHA-256 the app pins (docs/examples.md#example-packs).
+    Pack {
+        /// The built example (the `--out` of `example build`).
+        built: std::path::PathBuf,
+        /// Directory for the pack and its manifest.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Pack version: the app version it is released with.
+        #[arg(long, default_value = env!("CARGO_PKG_VERSION"))]
+        version: String,
+        /// Release download URL the manifest records, before `/v<version>/<file>`.
+        #[arg(long, default_value = crate::example_pack::RELEASE_URL)]
+        base_url: String,
+        /// Also pin the pack in this catalogue (normally examples/catalogue.json).
+        #[arg(long)]
+        catalogue: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -352,6 +371,36 @@ pub async fn run(args: Args) -> Result<()> {
             threshold,
         } => parallel(path, &solver, ranks, threshold).await,
         Command::Geometry { command } => geometry(command).await,
+        Command::Example {
+            command:
+                ExampleCommand::Pack {
+                    built,
+                    out,
+                    version,
+                    base_url,
+                    catalogue,
+                },
+        } => {
+            let written = crate::example_pack::write_pack(&built, &out, &version, &base_url)?;
+            if let Some(path) = catalogue {
+                let mut pinned = crate::example_pack::Catalogue::parse(
+                    &std::fs::read_to_string(&path)
+                        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?,
+                )?;
+                pinned.upsert(written.entry.clone());
+                std::fs::write(&path, pinned.to_json())?;
+            }
+            let e = &written.entry;
+            println!(
+                "{}\n  {} bytes\n  sha256 {}\n  url {}\n  manifest {}",
+                written.archive.display(),
+                e.size,
+                e.sha256,
+                e.url,
+                written.manifest.display()
+            );
+            Ok(())
+        }
         Command::Example {
             command:
                 ExampleCommand::Build {

@@ -518,6 +518,8 @@ impl Workspace {
             HomeAction::Start => self.navigate(Route::Home),
             HomeAction::New => self.navigate(Route::New),
             HomeAction::Templates => self.navigate(Route::Templates),
+            HomeAction::Examples => self.navigate(Route::Examples),
+            HomeAction::Example(index) => self.open_example_dialog(index, ctx),
         }
     }
     pub(super) fn open_recent(&mut self, path: String) {
@@ -748,6 +750,17 @@ impl Workspace {
         };
         let new = self.home_section == HomeAction::New;
         let templates = self.home_section == HomeAction::Templates;
+        let examples = self.home_section == HomeAction::Examples;
+        let example_tiles: Vec<_> = (0..self.examples.catalogue.len())
+            .map(|i| h::Tile {
+                id: h::Label::from(format!("home:example:{}", self.examples.catalogue[i].id)),
+                icon: h::Icon::Kit("open"),
+                title: h::Label::from(self.examples.catalogue[i].title.clone()),
+                hint: h::Label::from(self.examples.card_hint(i)),
+                primary: false,
+                chosen: HomeAction::Example(i),
+            })
+            .collect();
         // A case starts from a template (the primary path) or as a new case.
         let template = tile(
             "home:templates",
@@ -765,7 +778,9 @@ impl Workspace {
             false,
             HomeAction::Blank,
         );
-        let tiles = if templates {
+        let tiles = if examples {
+            example_tiles
+        } else if templates {
             vec![tile(
                 "home:box",
                 "box",
@@ -782,9 +797,9 @@ impl Workspace {
                     "home:examples",
                     "help",
                     "Explore examples",
-                    "Review available learning scenarios",
+                    "Finished example cases to download and open at Results",
                     false,
-                    HomeAction::Start,
+                    HomeAction::Examples,
                 ),
             ]
         } else {
@@ -805,6 +820,7 @@ impl Workspace {
             ("home:start-nav", "Start page", HomeAction::Start),
             ("home:new-nav", "New", HomeAction::New),
             ("home:open-nav", "Open document…", HomeAction::Open),
+            ("home:examples-nav", "Examples", HomeAction::Examples),
             (
                 "home:templates-nav",
                 "New from template",
@@ -823,18 +839,57 @@ impl Workspace {
             })
         })
         .collect();
-        let body = h::Body::Start(Box::new(h::Start {
-            banner:None, actions_title:if templates { "Templates" } else { "Start here" }.into(), actions:h::Tiles { grid:"fluidcraft-home-actions", tiles },
-            recent_title:"Recent case directories — this session".into(), recent_empty:"No recent case directories.".into(),
-            recent:self.recent.iter().enumerate().map(|(index, path)| h::Recent { title:std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy(), path:path.as_str().into(), when:"This session".into(), kind:"OpenFOAM directory".into(), security:None, thumbnail:None, thumbnail_failed:true, chosen:HomeAction::Recent(index), menu:vec![] }).collect(),
-            samples_title:"Examples — learning, not validation certificates".into(),
-            samples:vec![h::Sample { title:"Box baseline walkthrough".into(), description:"The built-in box setup. Meshing and solving need OpenFOAM Foundation 14; no results are bundled.".into(), icon:h::Icon::Kit("box"), thumbnail:None, chosen:HomeAction::Box }],
+        let mut samples = vec![h::Sample { title:"Box baseline walkthrough".into(), description:"The built-in box setup. Meshing and solving need OpenFOAM Foundation 14; no results are bundled.".into(), icon:h::Icon::Kit("box"), thumbnail:None, chosen:HomeAction::Box }];
+        samples.extend((0..self.examples.catalogue.len()).map(|i| h::Sample {
+            title: self.examples.catalogue[i].title.clone().into(),
+            description: self.examples.card_hint(i).into(),
+            icon: h::Icon::Kit("open"),
+            thumbnail: None,
+            chosen: HomeAction::Example(i),
         }));
+        let body = if examples {
+            h::Body::Tiles(h::Tiles {
+                grid: "fluidcraft-home-examples",
+                tiles,
+            })
+        } else {
+            h::Body::Start(Box::new(h::Start {
+                banner: None,
+                actions_title: if templates { "Templates" } else { "Start here" }.into(),
+                actions: h::Tiles {
+                    grid: "fluidcraft-home-actions",
+                    tiles,
+                },
+                recent_title: "Recent case directories — this session".into(),
+                recent_empty: "No recent case directories.".into(),
+                recent: self
+                    .recent
+                    .iter()
+                    .enumerate()
+                    .map(|(index, path)| h::Recent {
+                        title: std::path::Path::new(path)
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                        path: path.as_str().into(),
+                        when: "This session".into(),
+                        kind: "OpenFOAM directory".into(),
+                        security: None,
+                        thumbnail: None,
+                        thumbnail_failed: true,
+                        chosen: HomeAction::Recent(index),
+                        menu: vec![],
+                    })
+                    .collect(),
+                samples_title: "Examples — learning, not validation certificates".into(),
+                samples,
+            }))
+        };
         let action = h::show(ui, h::Page {
             id:"fluidcraft-home", name:"Fluidcraft".into(), interactive:self.navigation_enabled(),
             back:Some(h::Back { template:"Resume {name}".into(), document:"current setup".into(), shortcut:"".into(), chosen:HomeAction::Resume, escape:false }),
-            rail, title:if templates { "Templates" } else if new { "New case" } else { "Welcome to Fluidcraft" }.into(),
-            hint:"Start from a template or a new case, then set up, mesh, solve and inspect results. Nothing meshes or solves automatically.".into(),
+            rail, title:if examples { "Examples" } else if templates { "Templates" } else if new { "New case" } else { "Welcome to Fluidcraft" }.into(),
+            hint:if examples { "Finished example cases, downloaded only when you ask and checked against a pinned SHA-256. Each opens at Results with its base run solved; nothing meshes or solves automatically." } else { "Start from a template or a new case, then set up, mesh, solve and inspect results. Nothing meshes or solves automatically." }.into(),
             error:None, body,
         });
         if let Some(action) = action {

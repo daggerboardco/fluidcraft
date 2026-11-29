@@ -4,6 +4,8 @@ mod accessibility;
 mod documents;
 #[path = "gui/domain_editor.rs"]
 mod domain_editor;
+#[path = "gui/examples.rs"]
+mod examples;
 #[path = "gui/face_picking.rs"]
 mod face_picking;
 #[path = "gui/fields.rs"]
@@ -155,6 +157,10 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     preferences::native_options(&prefs, &mut options);
+    // Leftovers of example downloads interrupted by a crash or power loss.
+    if let Some(dir) = fluidcraft::example_pack::examples_dir() {
+        fluidcraft::example_pack::sweep(&dir);
+    }
     eframe::run_native(
         "Fluidcraft",
         options,
@@ -237,6 +243,10 @@ enum HomeAction {
     Recent(usize),
     Resume,
     Blank,
+    /// The start page's Examples section.
+    Examples,
+    /// One example's dialog.
+    Example(usize),
 }
 
 // Store views only, never commands, native pickers or setup snapshots.
@@ -245,10 +255,18 @@ enum Route {
     Home,
     New,
     Templates,
+    Examples,
     Setup(usize),
 }
 struct Workspace {
     fields: fields::View,
+    examples: examples::Examples,
+    // An example document is opening: open it as an unsaved copy.
+    opening_example: Option<std::path::PathBuf>,
+    // Load the saved field and default section once Results shows (examples).
+    auto_results: bool,
+    // Preview the opened example's geometry once its results are loaded.
+    auto_preview: bool,
     domain: domain_editor::Editor,
     home_page: bool,
     home_section: HomeAction,
@@ -380,6 +398,10 @@ impl Default for Workspace {
     fn default() -> Self {
         Self {
             fields: Default::default(),
+            examples: Default::default(),
+            opening_example: None,
+            auto_results: false,
+            auto_preview: false,
             documents: Default::default(),
             simulations: Default::default(),
             domain: Default::default(),
@@ -499,6 +521,7 @@ impl Workspace {
         match self.home_section {
             HomeAction::New => Route::New,
             HomeAction::Templates => Route::Templates,
+            HomeAction::Examples => Route::Examples,
             _ => Route::Home,
         }
     }
@@ -524,6 +547,7 @@ impl Workspace {
             Route::Home => self.home_section = HomeAction::Start,
             Route::New => self.home_section = HomeAction::New,
             Route::Templates => self.home_section = HomeAction::Templates,
+            Route::Examples => self.home_section = HomeAction::Examples,
             Route::Setup(stage) => self.stage = stage,
         }
     }
@@ -576,6 +600,71 @@ impl Workspace {
             }
             _ => {}
         }
+    }
+    /// An opened example shows its base run at once: once Results is the
+    /// page and nothing holds the case, load the saved field and section.
+    fn auto_load_results(&mut self, ctx: &egui::Context) {
+        // First the Geometry stage: preview the source with its named regions.
+        // A preview locks the case, which drops loaded results, so the saved
+        // field loads once it is done.
+        if self.auto_preview && self.case_editable() && !self.documents.persisting() {
+            self.auto_preview = false;
+            if !self.geometry.is_empty() {
+                self.preview_geometry();
+            }
+            return;
+        }
+        if !self.auto_results {
+            return;
+        }
+        if self.home_page || self.stage != RESULTS {
+            self.auto_results = false;
+            return;
+        }
+        if !self.case_editable() {
+            return;
+        }
+        self.auto_results = false;
+        let case = self.result_case().to_owned();
+        if !case.is_empty() {
+            self.fields.auto_load(ctx, &case);
+        }
+    }
+    /// The case's existing volume mesh, with its size once Results has read it.
+    fn existing_mesh_summary(&self) -> Option<String> {
+        let case = std::path::Path::new(&self.case);
+        if !case.join("constant/polyMesh/owner").exists()
+            && !case.join("constant/polyMesh/owner.gz").exists()
+        {
+            return None;
+        }
+        Some(match self.fields.mesh_for(&self.case) {
+            Some(mesh) => format!(
+                "Existing mesh: {} cells, {} points, {} faces; patches {}",
+                mesh.cells,
+                mesh.points.len(),
+                mesh.owner.len(),
+                mesh.patches
+                    .iter()
+                    .map(|p| format!("{} ({} faces)", p.name, p.len))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None => {
+                "Existing mesh in this case; Results shows its size once it loads the saved field"
+                    .into()
+            }
+        })
+    }
+    /// The case's latest saved results, when it has been solved.
+    fn solved_summary(&self) -> Option<String> {
+        let times = fluidcraft::fields::times(std::path::Path::new(&self.case)).ok()?;
+        let last = times
+            .last()
+            .filter(|t| t.parse::<f64>().is_ok_and(|t| t > 0.))?;
+        Some(format!(
+            "Solved: saved results at time {last}; Start simulation runs it again"
+        ))
     }
     fn navigation_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| self.menu_bar(ui));
@@ -1083,6 +1172,9 @@ impl Workspace {
                 } else {
                     toolbar::MESH_FIRST
                 });
+                if let Some(summary) = self.existing_mesh_summary() {
+                    accessibility::status(ui, &summary);
+                }
                 if ui
                     .add_enabled(ready, egui::Button::new("Generate mesh"))
                     .clicked()
@@ -1109,6 +1201,9 @@ impl Workspace {
                     self.ranks
                 ));
                 ui.label(format!("OpenFOAM: {}", self.openfoam_install().describe()));
+                if let Some(solved) = self.solved_summary() {
+                    accessibility::status(ui, &solved);
+                }
                 let summary_available = self.start_summary_ui(ui);
                 // The toolbar's needs: both ways to start agree.
                 let needs = self.solve_needs();
@@ -1477,7 +1572,10 @@ impl Workspace {
             ctx.request_repaint_after(due.saturating_duration_since(std::time::Instant::now()));
         }
         self.accessibility_shortcuts(ctx);
+        self.poll_examples(ctx);
+        self.auto_load_results(ctx);
         self.confirm_selection(ctx);
+        self.example_dialog(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {

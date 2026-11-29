@@ -7,6 +7,7 @@ pub mod document_case;
 pub mod domain;
 pub mod error;
 pub mod example;
+pub mod example_pack;
 pub mod face_raster;
 pub mod fields;
 pub mod flow_metrics;
