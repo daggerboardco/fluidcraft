@@ -21,6 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Undo and Redo of setup changes (#145, docs/adr/0015). Every material assignment (the
+  fluid region's material from the tree, the Geometry task pane or the Physics stage)
+  and every change to the settings on the Solve stage is a named command. Edit → Undo
+  and Redo (Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z) are named after the command, for example
+  "Undo Edit material", and are disabled when there is nothing to undo or redo. Undo
+  restores the exact previous setup, including what Save writes. The history survives
+  Save; Open, recovery, New, Close and switching scenario from Simulation history clear
+  it. A drag or a typed value is one command, recorded when the edit ends or before Save,
+  a run, navigation, Undo or Redo acts on it; each arrow-key step is one command.
+  Solving, meshing and saving are not commands.
+
 - Design study document (#144): File → New's New case dialog asks for an optional
   model (STEP or STL), a name and a location, and creates the Study folder there with
   one Design holding one Scenario and its Case folder `Design 1/Scenario 1/`; a folder

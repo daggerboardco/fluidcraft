@@ -219,7 +219,7 @@ impl Workspace {
                     return false;
                 };
                 // The fluid region's fluid is the Physics fluid.
-                self.fluid = id;
+                self.execute(commands::EDIT_MATERIAL, commands::Change::Material(id));
                 self.status = format!(
                     "{} material: {name}. The Physics fluid is {name}.",
                     piece.label

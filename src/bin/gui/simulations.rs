@@ -660,6 +660,7 @@ impl Workspace {
     }
     pub(super) fn activate_scenario(&mut self, id: u64) -> anyhow::Result<()> {
         self.ensure_history_idle()?;
+        self.commit_drafts();
         let history = self.history_for_activation()?;
         anyhow::ensure!(history.scenarios().contains_key(&id), "unknown scenario");
         let case = self
@@ -693,6 +694,7 @@ impl Workspace {
     }
     pub(super) fn create_variation(&mut self, id: u64, name: &str) -> anyhow::Result<()> {
         self.ensure_history_idle()?;
+        self.commit_drafts();
         let mut history = self.history_for_activation()?;
         let new = history.create_variation(id, name)?;
         super::domain_editor::Editor::from_metadata(&history.scenarios()[&new].setup)?;

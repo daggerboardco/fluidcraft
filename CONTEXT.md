@@ -29,7 +29,11 @@ The **Menu bar** menu for document lifecycle: New, New from template…, Open, O
 _Avoid_: File screen, Backstage
 
 **Edit menu**:
-The **Menu bar** menu for Cut, Copy and Paste in text fields, and Preferences. Undo and Redo join it when case-setup undo exists (#67, docs/adr/0015).
+The **Menu bar** menu for Undo and Redo of setup changes, Cut, Copy and Paste in text fields, and Preferences. Undo and Redo are named after the **Setup command** they act on ("Undo Edit material") and are disabled when there is nothing to undo or redo.
+
+**Setup command**:
+A named, undoable change to a **Scenario**'s setup (docs/adr/0015), such as Edit material or Edit solve settings; the **Ribbon**, the **Design study tree** and dialogs all make changes through them. The history survives Save and is cleared by Open, recovery, New, Close and switching **Scenario** from Simulation history (**Case menu**). Solving, meshing and saving are actions, not commands; deleting results, when it exists, is a named command that asks for confirmation and cannot be undone.
+_Avoid_: action (for an undoable change)
 
 **Case menu**:
 The **Menu bar** menu for case-wide commands: Resume current setup, Check OpenFOAM tools, Load generated surface, Cancel operation, Simulation history and Use current case results. It holds no setup steps: the keyboard route into setup is the **Design study tree** (it takes focus and is walked with the arrow keys) and the **Ribbon**'s key shortcuts.

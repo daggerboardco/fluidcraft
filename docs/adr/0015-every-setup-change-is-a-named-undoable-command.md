@@ -12,4 +12,6 @@ Every change a user can make to a study's setup goes through a **named command**
 ## Consequences
 
 - New setup features need a command, with a name and an undo, before their dialog.
-- How undo interacts with saves, recovery and simulation history is still open (#67).
+- Save is an action, not a command, and keeps the history: Undo after Save restores the previous setup, which the next Save writes.
+- Open, recovery, New and Close replace the setup and clear the history, as does switching scenario from Simulation history (activating a scenario or creating a variation); commands recorded against the old setup no longer apply.
+- An edit in progress (a value being typed or dragged) is committed as its command before Save, Save As, a run, solve or mesh start, navigation, Undo, Redo, and before a document or scenario is opened, closed or created, so none of them acts on the old value.

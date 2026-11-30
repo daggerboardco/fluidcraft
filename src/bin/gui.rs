@@ -1,5 +1,7 @@
 #[path = "gui/accessibility.rs"]
 mod accessibility;
+#[path = "gui/commands.rs"]
+mod commands;
 #[path = "gui/documents.rs"]
 mod documents;
 #[path = "gui/domain_editor.rs"]
@@ -420,6 +422,8 @@ struct Workspace {
     slice_rows: Vec<(Rect, u32, String)>,
     // The geometry pieces under Geometry: hidden set, selection, rows.
     geometry_tree: geometry_tree::GeometryTree,
+    /// Undo and Redo of setup commands (docs/adr/0015).
+    history: commands::History,
     reading_preview: bool,
     preview_file: Option<std::path::PathBuf>,
     preview_read: Option<std::sync::mpsc::Receiver<Result<home::ReadSurface, String>>>,
@@ -550,6 +554,7 @@ impl Default for Workspace {
             stage_rows: Vec::new(),
             slice_rows: Vec::new(),
             geometry_tree: Default::default(),
+            history: Default::default(),
             reading_preview: true,
             preview_file: None,
             preview_read: None,
@@ -656,6 +661,8 @@ impl Workspace {
         self.case_editable() && !self.selection_pending()
     }
     fn apply_route(&mut self, route: Route) {
+        // A value being typed is applied before its field goes away.
+        self.commit_drafts();
         // Leaving a stage marked for review means it has been seen.
         if let Route::Setup(stage) = self.route() {
             if route != Route::Setup(stage) {
@@ -997,6 +1004,9 @@ impl Workspace {
         if !self.case_editable() {
             return;
         }
+        // Callers that read a draft setting commit it before building the
+        // command; any other draft is committed before the run starts.
+        self.commit_drafts();
         // An operation captures the document first; a recovery snapshot
         // holds it for a moment, so the operation starts right after.
         if self.documents.recovering() {
@@ -1342,13 +1352,7 @@ impl Workspace {
                 }
             }
             SOLVE => {
-                let ranks = ui.add(
-                    egui::DragValue::new(&mut self.ranks)
-                        .range(1..=256)
-                        .prefix("Ranks: "),
-                );
-                ui.ctx()
-                    .accesskit_node_builder(ranks.id, |node| node.set_label("Ranks"));
+                self.ranks_field(ui);
                 let ready = std::path::Path::new(&self.case)
                     .join("constant/polyMesh/boundary")
                     .is_file()
@@ -1381,6 +1385,7 @@ impl Workspace {
                     )
                     .clicked()
                 {
+                    self.commit_drafts();
                     self.start(self.solve_command());
                 }
             }

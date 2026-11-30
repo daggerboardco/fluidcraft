@@ -423,6 +423,10 @@ impl Workspace {
     pub(super) fn apply_setup_value(&mut self, setup: &serde_json::Value, new_case: bool) {
         self.documents.setup_baseline = serde_json::Value::Null;
         self.documents.setup_metadata = setup.clone();
+        // Open, recovery, New, Close and a scenario switch replace the
+        // setup: the commands recorded against the old one no longer apply.
+        // Save keeps them.
+        self.history.clear();
         self.domain = super::domain_editor::Editor::from_metadata(setup)
             .expect("setup admitted before workspace replacement");
         self.scale = setup["scale"].as_f64().unwrap_or(1.0) as f32;
@@ -1194,6 +1198,8 @@ impl Workspace {
         self.request_document_action(Action::Open, ctx);
     }
     pub(super) fn request_document_action(&mut self, action: Action, ctx: &egui::Context) {
+        // A value being typed counts as a change before the document goes.
+        self.commit_drafts();
         if self.documents.recovering() && self.job.is_none() && self.documents.picker.is_none() {
             self.after_recovery(AfterRecovery::Action(action));
             return;
@@ -1321,6 +1327,8 @@ impl Workspace {
         if !self.file_save_enabled() {
             return;
         }
+        // A value being typed is saved, as its command.
+        self.commit_drafts();
         if self.documents.recovering() {
             self.after_recovery(AfterRecovery::Save);
             return;
@@ -1353,6 +1361,7 @@ impl Workspace {
         }
     }
     pub(super) fn file_save_as(&mut self, ctx: &egui::Context) {
+        self.commit_drafts();
         if self.documents.recovering() && self.documents.picker.is_none() {
             self.after_recovery(AfterRecovery::SaveAs);
         } else if self.file_save_as_enabled() {
@@ -1385,6 +1394,10 @@ impl Workspace {
         }
     }
     pub(super) fn document_frame(&mut self, ctx: &egui::Context) {
+        // Closing the window: a value being typed counts as a change.
+        if ctx.input(|i| i.viewport().close_requested()) || self.closing {
+            self.commit_drafts();
+        }
         // Observe close before polling: a ready capture must not dispatch in the
         // same frame that the user asks to leave.
         if self.documents.persisting()

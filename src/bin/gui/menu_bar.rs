@@ -20,6 +20,8 @@ pub(super) enum MenuCommand {
     Recover,
     Close,
     Quit,
+    Undo,
+    Redo,
     Cut,
     Copy,
     Paste,
@@ -100,13 +102,17 @@ impl Default for State {
 }
 
 /// Shortcut text shown in the menus and in Help → Keyboard shortcuts.
-pub(super) const SHORTCUTS: [(&str, &str); 18] = [
+pub(super) const SHORTCUTS: [(&str, &str); 19] = [
     ("New", "Ctrl+N"),
     ("Open document", "Ctrl+O"),
     ("Save", "Ctrl+S"),
     ("Save As", "Ctrl+Shift+S"),
     ("Close document", "Ctrl+W"),
     ("Quit", "Ctrl+Q"),
+    (
+        "Undo, Redo a setup change",
+        "Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z",
+    ),
     ("Cut, Copy, Paste in a text field", "Ctrl+X, Ctrl+C, Ctrl+V"),
     ("Zoom in, out, reset", "Ctrl+Plus, Ctrl+Minus, Ctrl+0"),
     ("Full screen", "F11"),
@@ -141,6 +147,8 @@ fn shortcut(command: MenuCommand) -> &'static str {
         MenuCommand::SaveAs => "Ctrl+Shift+S",
         MenuCommand::Close => "Ctrl+W",
         MenuCommand::Quit => "Ctrl+Q",
+        MenuCommand::Undo => "Ctrl+Z",
+        MenuCommand::Redo => "Ctrl+Y",
         MenuCommand::Cut => "Ctrl+X",
         MenuCommand::Copy => "Ctrl+C",
         MenuCommand::Paste => "Ctrl+V",
@@ -245,6 +253,10 @@ impl Workspace {
             (S::new(M::COMMAND, Key::O), MenuCommand::Open),
             (S::new(M::COMMAND, Key::W), MenuCommand::Close),
             (S::new(M::COMMAND, Key::Q), MenuCommand::Quit),
+            // Shift+Z first: Ctrl+Z would also match Ctrl+Shift+Z.
+            (S::new(M::COMMAND | M::SHIFT, Key::Z), MenuCommand::Redo),
+            (S::new(M::COMMAND, Key::Z), MenuCommand::Undo),
+            (S::new(M::COMMAND, Key::Y), MenuCommand::Redo),
             (S::new(M::NONE, Key::F11), MenuCommand::FullScreen),
             (S::new(M::NONE, Key::F1), MenuCommand::Shortcuts),
             (S::new(M::ALT, Key::Home), MenuCommand::Home),
@@ -253,7 +265,12 @@ impl Workspace {
         ];
         let editing = ctx.text_edit_focused();
         for (keys, command) in table {
-            if matches!(command, MenuCommand::Solve | MenuCommand::Build) && editing {
+            // A text field keeps its own Undo and Redo of the typing.
+            let held = matches!(
+                command,
+                MenuCommand::Solve | MenuCommand::Build | MenuCommand::Undo | MenuCommand::Redo
+            );
+            if held && editing {
                 continue;
             }
             if ctx.input_mut(|i| i.consume_shortcut(&keys)) {
@@ -287,6 +304,8 @@ impl Workspace {
             // The window's close request runs the unsaved-changes and
             // operation-cleanup checks, as the title-bar close does.
             MenuCommand::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            MenuCommand::Undo => self.undo(),
+            MenuCommand::Redo => self.redo(),
             MenuCommand::Cut | MenuCommand::Copy | MenuCommand::Paste => {
                 if let Some(id) = self.menu_bar.last_text {
                     let request = match command {
@@ -507,6 +526,14 @@ impl Workspace {
             trigger(ui, &file);
             open = open.or(file.inner.is_some().then_some(file.response.id));
             let edit = ui.menu_button("Edit", |ui| {
+                // Named after the command they act on (docs/adr/0015).
+                let undo = super::commands::undo_label(&self.history);
+                let undo_enabled = self.undo_enabled();
+                item(ui, &undo, MenuCommand::Undo, undo_enabled, &mut chosen);
+                let redo = super::commands::redo_label(&self.history);
+                let redo_enabled = self.redo_enabled();
+                item(ui, &redo, MenuCommand::Redo, redo_enabled, &mut chosen);
+                ui.separator();
                 let text = text_target.is_some();
                 item(ui, "Cut", MenuCommand::Cut, text, &mut chosen);
                 item(ui, "Copy", MenuCommand::Copy, text, &mut chosen);

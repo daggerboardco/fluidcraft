@@ -164,6 +164,8 @@ impl Workspace {
         if self.job.is_some() {
             return;
         }
+        // A value being typed (Ranks) is the one the run uses.
+        self.commit_drafts();
         if !self.case_editable() {
             // Nothing in a list could be acted on: say so only.
             self.toolbar.readiness_open = false;

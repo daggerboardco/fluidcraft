@@ -123,7 +123,10 @@ impl Workspace {
         let names = FLUIDS.map(|(_, name)| name.to_string());
         if accessibility::combo(ui, "Fluid", &mut fluid, &names) {
             if let Some((id, _)) = FLUIDS.iter().find(|(_, name)| *name == fluid) {
-                self.fluid = (*id).into();
+                self.execute(
+                    super::commands::EDIT_MATERIAL,
+                    super::commands::Change::Material((*id).into()),
+                );
             }
         }
         self.temperature_ui(ui);
