@@ -40,7 +40,6 @@ Last updated: 2026-11-29.
 | Item | State |
 |---|---|
 | Storage format of case data and share files (ADR 0008) | To choose by benchmark |
-| The shipped Therminol 66 data file conflicts with ADR 0009 | To remove or replace in the code |
 | Undo: interaction with saves, recovery and simulation history (#67) | To decide |
 | Quick start (later feature): how it handles a model with no fluid body (offer **Void fill**), and the questions for flow around something | To decide when Quick start is built |
 | Writing the user glossary text | To do: one plain-English entry per term and field |

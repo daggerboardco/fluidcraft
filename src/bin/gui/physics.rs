@@ -10,10 +10,9 @@ fn show(unit: TemperatureUnit, kelvin: f64) -> String {
 }
 
 /// The built-in fluids: id and the name shown.
-pub(super) const FLUIDS: [(&str, &str); 4] = [
+pub(super) const FLUIDS: [(&str, &str); 3] = [
     ("water", "Water"),
     ("dry_air", "Dry air"),
-    ("therminol_66", "Therminol 66"),
     ("liquid_sodium", "Liquid sodium"),
 ];
 

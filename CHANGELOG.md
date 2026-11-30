@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- The built-in Therminol 66 fluid. Its property data traces back to the manufacturer's
+  datasheet, which the default library does not use (docs/adr/0009). Documents and
+  commands that name it now report an unknown fluid.
+
 ### Added
 
 - Geometry tree (#107): the Stage list nests the geometry pieces under Geometry: the

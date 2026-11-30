@@ -45,7 +45,7 @@ pub enum Command {
         internal_flow: Option<Box<crate::internal_flow::InternalFlow>>,
         /// Output path for the new OpenFOAM case.
         path: std::path::PathBuf,
-        /// Built-in fluid: water, dry_air, therminol_66 or liquid_sodium.
+        /// Built-in fluid: water, dry_air or liquid_sodium.
         #[arg(long, requires = "temperature_k", conflicts_with = "fluid_file")]
         fluid: Option<String>,
         /// Sourced JSON fluid definition (temperature required).

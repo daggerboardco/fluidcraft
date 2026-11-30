@@ -185,9 +185,8 @@ pub fn builtin(name: &str) -> Result<Definition> {
     let data = match name {
         "water" => include_str!("../data/fluids/water.json"),
         "dry_air" => include_str!("../data/fluids/dry_air.json"),
-        "therminol_66" => include_str!("../data/fluids/therminol_66.json"),
         "liquid_sodium" => include_str!("../data/fluids/liquid_sodium.json"),
-        _ => anyhow::bail!("unknown fluid; available: water, dry_air, therminol_66, liquid_sodium"),
+        _ => anyhow::bail!("unknown fluid; available: water, dry_air, liquid_sodium"),
     };
     Ok(serde_json::from_str(data)?)
 }

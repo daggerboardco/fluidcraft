@@ -8,7 +8,7 @@ class Materials(unittest.TestCase):
         def run(*args): return subprocess.run([binary,*map(str,args)],capture_output=True,text=True)
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
-            for name,t in [('water',293.15),('dry_air',300),('therminol_66',350),('liquid_sodium',600)]:
+            for name,t in [('water',293.15),('dry_air',300),('liquid_sodium',600)]:
                 r=run('fluid','--name',name,'--temperature-k',t)
                 self.assertEqual(r.returncode,0,r.stderr);s=json.loads(r.stdout)
                 self.assertEqual(s['kinematic_viscosity_m2_s'],s['dynamic_viscosity_pa_s']/s['density_kg_m3'])

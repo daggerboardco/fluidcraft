@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "water",
   "composition": "H2O",
-  "source": "CoolProp 7.2.0 (98b3523d5daa98454618d381d2ae53f7471d216b); HEOS::Water; https://github.com/CoolProp/CoolProp/tree/v7.2.0; conservative single-phase envelope; Therminol source: https://github.com/CoolProp/CoolProp/blob/v7.2.0/dev/incompressible_liquids/json/T66.json; sodium phase bounds: https://webbook.nist.gov/cgi/cbook.cgi?ID=C7440235&Units=SI&Mask=4",
+  "source": "CoolProp 7.2.0 (98b3523d5daa98454618d381d2ae53f7471d216b); HEOS::Water; https://github.com/CoolProp/CoolProp/tree/v7.2.0; conservative single-phase envelope; sodium phase bounds: https://webbook.nist.gov/cgi/cbook.cgi?ID=C7440235&Units=SI&Mask=4",
   "redistribution": "Generated using MIT-licensed CoolProp; see LICENSES/CoolProp.txt",
   "phase": "liquid",
   "pressure_pa": 101325.0,
