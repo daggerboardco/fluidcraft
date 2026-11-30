@@ -552,6 +552,8 @@ fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<
         case: "saved-case".into(),
         ..Default::default()
     };
+    // A study's save leaves the case where it is.
+    crate::documents::give_study(&mut app, root.path())?;
     app.sync_document(false)?;
     let draw = |app: &mut crate::Workspace, events| {
         let mut output = ctx.run_ui(

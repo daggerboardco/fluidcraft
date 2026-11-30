@@ -1,6 +1,6 @@
 //! Stage layout: the stage list and the task pane are the only stage
 //! navigation on setup pages (plus Case → stage), a case starts from a
-//! template or as a new case, and the case directory is chosen once.
+//! template or as a new case, and its Study folder is chosen once.
 use super::*;
 
 pub(super) const SIZES: [egui::Vec2; 2] = [vec2(1280.0, 800.0), vec2(900.0, 600.0)];
@@ -377,10 +377,16 @@ fn type_text(app: &mut Workspace, ctx: &egui::Context, text: &str) {
     frame(app, ctx, vec![]);
 }
 
-fn new_case_asks_for_directory_once(template: bool) {
+fn asks_for_the_study_once(template: bool) {
     let ctx = context();
     let root = tempfile::tempdir().unwrap();
-    let case = root.path().join("new-case").to_string_lossy().into_owned();
+    let location = root.path().to_string_lossy().into_owned();
+    let study = root.path().join(home::DEFAULT_STUDY_NAME);
+    let case = study
+        .join("Design 1")
+        .join("Scenario 1")
+        .to_string_lossy()
+        .into_owned();
     let mut app = Workspace::default();
     if template {
         app.run_menu_command(menu_bar::MenuCommand::Templates, &ctx);
@@ -403,19 +409,27 @@ fn new_case_asks_for_directory_once(template: bool) {
         .nodes
         .iter()
         .any(|(_, n)| n.role() == egui::accesskit::Role::Dialog && n.label() == Some(title)));
-    // Safe initial focus; Start is disabled until a directory is given.
+    // Safe initial focus; Start is disabled until a location is given.
     assert_eq!(
         settled_focus(&mut app, &ctx).as_deref(),
         Some("Cancel — keep current setup")
     );
     let names = labels(frame(&mut app, &ctx, vec![]));
-    assert!(names.iter().any(|n| n == "Case directory"), "{names:?}");
+    for field in [home::MODEL_FIELD, home::NAME_FIELD, home::LOCATION_FIELD] {
+        assert!(names.iter().any(|n| n == field), "{names:?}");
+    }
+    assert!(!names.iter().any(|n| n == "Case directory"), "{names:?}");
     app.request_setup_selection(&ctx);
     assert!(app.case.is_empty() && app.selection_pending());
-    // Start is disabled without a directory, so Tab from Cancel wraps to
+    // Start is disabled without a location, so Tab from Cancel wraps to
     // the first question: the flow type (a template sets it), then the
-    // case directory.
-    let mut stops = vec!["Case directory"];
+    // model, its chooser, the name and the location.
+    let mut stops = vec![
+        home::MODEL_FIELD,
+        home::CHOOSE_MODEL,
+        home::NAME_FIELD,
+        home::LOCATION_FIELD,
+    ];
     if !template {
         stops.splice(0..0, [physics::INTERNAL_FLOW, physics::EXTERNAL_FLOW]);
     }
@@ -427,7 +441,7 @@ fn new_case_asks_for_directory_once(template: bool) {
         );
         assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some(*stop));
     }
-    type_text(&mut app, &ctx, &case);
+    type_text(&mut app, &ctx, &location);
     // Back past the start of the dialog wraps to Start new case.
     for _ in 0..stops.len() {
         frame(
@@ -448,33 +462,37 @@ fn new_case_asks_for_directory_once(template: bool) {
     frame(&mut app, &ctx, vec![]);
     assert!(!app.selection_pending());
     assert_eq!(app.case, case);
+    // The Study folder and the first Design's first Case folder exist.
+    assert!(std::path::Path::new(&case).is_dir());
     assert_eq!(app.route(), Route::Setup(0));
     // Shown once, in the status area, on every stage; never asked again.
     for stage in 0..STAGES.len() {
         app.navigate(Route::Setup(stage));
         frame(&mut app, &ctx, vec![]);
         let names = labels(frame(&mut app, &ctx, vec![]));
-        let shown = format!("Case directory: {case}");
+        let shown = format!("Study folder: {}", study.display());
         assert_eq!(
             names.iter().filter(|n| **n == shown).count(),
             1,
             "stage {stage}: {names:?}"
         );
         assert!(
-            !names.iter().any(|n| n == "Case directory"),
+            !names.iter().any(|n| n == home::LOCATION_FIELD
+                || n == "Case directory"
+                || n.starts_with("Case directory:")),
             "stage {stage} asks again: {names:?}"
         );
     }
 }
 
 #[test]
-fn new_from_template_asks_for_the_case_directory_once() {
-    new_case_asks_for_directory_once(true);
+fn new_from_template_asks_for_the_study_once() {
+    asks_for_the_study_once(true);
 }
 
 #[test]
-fn new_case_asks_for_the_case_directory_once() {
-    new_case_asks_for_directory_once(false);
+fn new_case_asks_for_the_study_once() {
+    asks_for_the_study_once(false);
 }
 
 /// The New case dialog asks for the flow type, defaulting to the last one
@@ -508,7 +526,7 @@ fn new_case_asks_for_the_flow_type_and_remembers_it() {
         );
         frame(&mut app, &ctx, vec![]);
         assert_eq!(app.pending_internal, choose_internal);
-        app.pending_case = root
+        app.pending_location = root
             .path()
             .join(format!("case-{round}"))
             .to_string_lossy()
@@ -533,7 +551,7 @@ fn new_case_asks_for_the_flow_type_and_remembers_it() {
     assert!(!app.pending_internal);
     // Starting from the template does not change the remembered choice: only
     // a flow type chosen in the New case dialog is remembered.
-    app.pending_case = root
+    app.pending_location = root
         .path()
         .join("case-template")
         .to_string_lossy()
@@ -565,7 +583,7 @@ fn picked_folder_fills_the_dialog_and_focus_returns_to_browse() {
     sender.send(Ok(Some("picked-case".into()))).unwrap();
     frame(&mut app, &ctx, vec![]);
     assert!(app.folder_pick.is_none());
-    assert_eq!(app.pending_case, "picked-case");
+    assert_eq!(app.pending_location, "picked-case");
     assert!(app.case.is_empty(), "nothing changes until Start");
     assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Browse…"));
 }
@@ -619,7 +637,7 @@ fn folder_chosen_after_the_dialog_is_cancelled_is_ignored() {
     frame(&mut app, &ctx, vec![]);
     frame(&mut app, &ctx, vec![]);
     assert!(app.folder_pick.is_none());
-    assert!(app.pending_case.is_empty());
+    assert!(app.pending_location.is_empty());
     assert_case_untouched(&app);
 }
 
@@ -636,10 +654,11 @@ fn template_start_loads_the_template_setup() {
     app.domain.enabled = true;
     app.run_menu_command(menu_bar::MenuCommand::Templates, &ctx);
     app.choose_home(HomeAction::Box, &ctx);
-    app.pending_case = "box-case".into();
+    let root = tempfile::tempdir().unwrap();
+    app.pending_location = root.path().to_string_lossy().into_owned();
     app.request_setup_selection(&ctx);
     assert!(!app.selection_pending());
-    assert_eq!(app.case, "box-case");
+    assert!(app.case.ends_with("Scenario 1"), "{}", app.case);
     let template = Workspace::default();
     assert_eq!(app.fluid, template.fluid);
     assert_eq!(app.temperature, template.temperature);
@@ -648,11 +667,12 @@ fn template_start_loads_the_template_setup() {
     assert!(!app.domain.enabled);
 }
 
-fn dialog_with_directory(path: &std::path::Path) -> (Workspace, Vec<String>, bool) {
+fn dialog_with_study(location: &std::path::Path, name: &str) -> (Workspace, Vec<String>, bool) {
     let ctx = context();
     let mut app = Workspace {
         pending_box: true,
-        pending_case: path.to_string_lossy().into_owned(),
+        pending_name: name.into(),
+        pending_location: location.to_string_lossy().into_owned(),
         ..Default::default()
     };
     frame(&mut app, &ctx, vec![]);
@@ -679,27 +699,38 @@ fn dialog_with_directory(path: &std::path::Path) -> (Workspace, Vec<String>, boo
 
 #[test]
 fn non_empty_folder_is_refused_with_an_announced_message() {
-    const NOT_EMPTY: &str = "This folder is not empty. Choose an empty or new folder.";
+    const NOT_EMPTY: &str =
+        "A folder with this name already has files. Choose another name or location.";
     let root = tempfile::tempdir().unwrap();
     let full = root.path().join("full");
     std::fs::create_dir(&full).unwrap();
     std::fs::write(full.join("system"), b"x").unwrap();
-    let (app, statuses, start) = dialog_with_directory(&full);
+    let (app, statuses, start) = dialog_with_study(root.path(), "full");
     assert!(!start, "Start disabled for a non-empty folder");
     assert!(statuses.iter().any(|s| s == NOT_EMPTY), "{statuses:?}");
     assert!(app.selection_pending() && app.case.is_empty());
-    let file = root.path().join("file");
-    std::fs::write(&file, b"x").unwrap();
-    let (app, _, start) = dialog_with_directory(&file);
+    assert_eq!(
+        std::fs::read_dir(&full).unwrap().count(),
+        1,
+        "nothing written"
+    );
+    std::fs::write(root.path().join("file"), b"x").unwrap();
+    let (app, statuses, start) = dialog_with_study(root.path(), "file");
     assert!(!start && app.case.is_empty());
-    // An empty existing folder and a new path are both fine.
-    let empty = root.path().join("empty");
-    std::fs::create_dir(&empty).unwrap();
-    for path in [empty, root.path().join("new")] {
-        let (app, statuses, start) = dialog_with_directory(&path);
-        assert!(start, "{path:?}");
+    assert!(statuses.iter().any(|s| s.contains("file")), "{statuses:?}");
+    // A name that cannot be a folder is refused too.
+    let (app, statuses, start) = dialog_with_study(root.path(), "a/b");
+    assert!(!start && app.case.is_empty());
+    assert!(!statuses.is_empty());
+    // An empty existing folder and a new name are both fine.
+    std::fs::create_dir(root.path().join("empty")).unwrap();
+    for name in ["empty", "new"] {
+        let (app, statuses, start) = dialog_with_study(root.path(), name);
+        assert!(start, "{name}");
         assert!(!statuses.iter().any(|s| s == NOT_EMPTY));
-        assert_eq!(app.case, path.to_string_lossy());
+        let case = root.path().join(name).join("Design 1").join("Scenario 1");
+        assert_eq!(app.case, case.to_string_lossy());
+        assert!(case.is_dir());
     }
 }
 
@@ -900,4 +931,154 @@ fn stage_state_words_meet_text_contrast_on_the_selected_row_too() {
         let ratio = contrast(selected_stage_state_color(&visuals, accent), background);
         assert!(ratio >= 4.5, "{theme:?}: {ratio:.2}:1 on the selected row");
     }
+}
+
+/// The keyboard route through the New case dialog at both window sizes:
+/// a model, the default name and a typed location; Start creates the Study
+/// folder and Design 1/Scenario 1, imports the model into Design 1 and the
+/// status area names the Study folder. Without a model the study is empty.
+#[test]
+fn new_case_dialog_keyboard_route_creates_the_study_at_both_sizes() {
+    for size in SIZES {
+        for with_model in [true, false] {
+            let ctx = context();
+            let place = tempfile::tempdir().unwrap();
+            let model = place.path().join("part.stl");
+            std::fs::write(
+                &model,
+                "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n",
+            )
+            .unwrap();
+            let mut app = Workspace::default();
+            app.run_menu_command(menu_bar::MenuCommand::New, &ctx);
+            app.choose_home(HomeAction::Blank, &ctx);
+            let step = |app: &mut Workspace, events| {
+                frame_at(app, &ctx, size, events);
+                frame_at(app, &ctx, size, vec![])
+            };
+            let tab = |app: &mut Workspace| {
+                focus_label(step(app, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]))
+            };
+            step(&mut app, vec![]);
+            // Every control is inside the window.
+            let tree = step(&mut app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            for name in [
+                home::MODEL_FIELD,
+                home::CHOOSE_MODEL,
+                home::NAME_FIELD,
+                home::LOCATION_FIELD,
+                "Browse…",
+                "Start new case",
+            ] {
+                let node = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(name))
+                    .unwrap_or_else(|| panic!("{size:?}: {name} missing"))
+                    .1
+                    .clone();
+                let bounds = node
+                    .bounds()
+                    .unwrap_or_else(|| panic!("{name} has no bounds"));
+                assert!(
+                    bounds.x0 >= 0.0
+                        && bounds.y0 >= 0.0
+                        && bounds.x1 <= f64::from(size.x)
+                        && bounds.y1 <= f64::from(size.y),
+                    "{size:?}: {name} outside the window: {bounds:?}"
+                );
+            }
+            // Flow type (two radios), then the model field.
+            let mut focus = None;
+            for _ in 0..3 {
+                focus = tab(&mut app);
+            }
+            assert_eq!(focus.as_deref(), Some(home::MODEL_FIELD), "{size:?}");
+            if with_model {
+                step(
+                    &mut app,
+                    vec![egui::Event::Text(model.to_string_lossy().into())],
+                );
+            }
+            assert_eq!(tab(&mut app).as_deref(), Some(home::CHOOSE_MODEL));
+            assert_eq!(tab(&mut app).as_deref(), Some(home::NAME_FIELD));
+            assert_eq!(tab(&mut app).as_deref(), Some(home::LOCATION_FIELD));
+            step(
+                &mut app,
+                vec![egui::Event::Text(place.path().to_string_lossy().into())],
+            );
+            assert_eq!(tab(&mut app).as_deref(), Some("Browse…"));
+            assert_eq!(
+                tab(&mut app).as_deref(),
+                Some("Cancel — keep current setup")
+            );
+            assert_eq!(tab(&mut app).as_deref(), Some("Start new case"));
+            step(&mut app, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+            step(&mut app, vec![]);
+            assert!(!app.selection_pending(), "{size:?}");
+            let root = place.path().join(home::DEFAULT_STUDY_NAME);
+            let case = root.join("Design 1").join("Scenario 1");
+            assert!(case.is_dir());
+            assert_eq!(app.case, case.to_string_lossy());
+            let names = labels(step(&mut app, vec![]));
+            let shown = format!("Study folder: {}", root.display());
+            assert_eq!(
+                names.iter().filter(|n| **n == shown).count(),
+                1,
+                "{names:?}"
+            );
+            if with_model {
+                assert_eq!(
+                    app.geometry,
+                    model.to_string_lossy(),
+                    "imported into Design 1"
+                );
+            } else {
+                assert!(app.geometry.is_empty(), "the study opens empty");
+            }
+            super::home::tests::drain(&mut app);
+        }
+    }
+}
+
+/// A model that is not a STEP or STL file, or is missing, keeps Start
+/// disabled and says why.
+#[test]
+fn new_case_model_must_be_a_step_or_stl_file() {
+    let place = tempfile::tempdir().unwrap();
+    let text = place.path().join("notes.txt");
+    std::fs::write(&text, "x").unwrap();
+    for (model, said) in [
+        (text, "STEP or STL"),
+        (place.path().join("missing.step"), "not found"),
+    ] {
+        let mut app = Workspace {
+            pending_blank: true,
+            pending_model: model.to_string_lossy().into_owned(),
+            pending_location: place.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert!(!app.selection_ready());
+        assert!(app.pending_study_problem().unwrap().contains(said));
+        app.accept_selection();
+        assert!(app.selection_pending() && app.case.is_empty());
+    }
+}
+
+/// Choose model… only fills the dialog's model; nothing is imported until
+/// Start, and a result after the dialog closed imports as Import geometry.
+#[test]
+fn chosen_model_fills_the_dialog_until_start() {
+    let mut app = Workspace {
+        pending_blank: true,
+        ..Default::default()
+    };
+    app.finish_geometry_pick(Ok(Some("part.step".into())));
+    assert_eq!(app.pending_model, "part.step");
+    assert!(app.geometry.is_empty(), "imported before Start");
+    app.cancel_selection();
+    assert!(app.pending_model.is_empty());
 }

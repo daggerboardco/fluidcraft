@@ -1021,12 +1021,12 @@ mod tests {
     fn f7_on_geometry_previews_then_creates_or_says_what_blocks_it() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = context();
-        // No case directory: the stage's own blocker is announced.
+        // No study: the stage's own blocker is announced.
         let mut app = Workspace::default();
         app.documents.last_recovery = Some(std::time::Instant::now());
         app.navigate(Route::Setup(GEOMETRY));
         f7(&mut app, &ctx);
-        assert_eq!(app.status, "Choose a case directory with File → New.");
+        assert_eq!(app.status, "Start a study with File → New.");
         assert!(app.job.is_none());
         // Geometry chosen, not previewed: F7 previews it.
         let stl = dir.path().join("part.stl");

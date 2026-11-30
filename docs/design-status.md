@@ -19,7 +19,7 @@ Last updated: 2026-11-29.
 | Solve: Solve dialog (Physics and Control), steady or transient, k-omega SST, inlet turbulence | CONTEXT.md (Solve dialog, Steady state / Transient, Inlet turbulence); ADR 0011, ADR 0013 |
 | Results: planes, global result, summary, results probing, convergence plot | CONTEXT.md (Plane, Global result, Summary, Results probing, Output bar) |
 | Output bar: Messages and Convergence plot contents | CONTEXT.md (Output bar) |
-| New case: optional model, name and location | CONTEXT.md (New case, Study folder); ADR 0006 |
+| New case: optional model, name and location | CONTEXT.md (New case, Study folder); ADR 0006. Implemented (#144): one Design and Scenario, the Study folder and `Design 1/Scenario 1/` Case folder, paths relative to the document |
 | Solve meshes when needed; Solve and Generate mesh autosize when no sizes are set | CONTEXT.md (Solve, Autosize, Mesh Sizes dialog) |
 | Tree: inline settings, Geometry under Design, Note | CONTEXT.md (Design study tree); ADR 0004 |
 | Setup changes are named, undoable commands; assistant direction | ADR 0015; CONTEXT.md, "Later features" |

@@ -294,10 +294,16 @@ struct Workspace {
     // Keyboard-activated Cancel operation disappears with its job.
     cancel_return: Option<egui::Id>,
     // A start proposal awaiting the New case dialog: a template or a new case,
-    // and the case directory typed or picked there.
+    // and the optional model, the study's name and the location typed or
+    // picked there. The Study folder is `location/name`.
     pending_box: bool,
     pending_blank: bool,
-    pending_case: String,
+    pending_model: String,
+    pending_name: String,
+    pending_location: String,
+    // The last check of the New case dialog's model, name and location
+    // (they touch the disk), redone when one changes or Start is pressed.
+    pending_problem: std::cell::RefCell<Option<(home::PendingKey, Option<&'static str>)>>,
     // The New case dialog's flow type: Internal (true) or External flow.
     pending_internal: bool,
     stage_rows: Vec<(Rect, String)>,
@@ -423,7 +429,10 @@ impl Default for Workspace {
             cancel_return: None,
             pending_box: false,
             pending_blank: false,
-            pending_case: String::new(),
+            pending_model: String::new(),
+            pending_name: home::DEFAULT_STUDY_NAME.into(),
+            pending_location: String::new(),
+            pending_problem: Default::default(),
             pending_internal: false,
             stage_rows: Vec::new(),
             slice_rows: Vec::new(),
@@ -736,15 +745,32 @@ impl Workspace {
             }
         }
     }
-    fn set_case(&mut self, case: String) {
+    /// Switch to `case` and its study together (none for a case outside a
+    /// study), keeping the open document: used for a new study and the
+    /// first save of a self-contained copy, whose document becomes the
+    /// study's. Open Recent never uses it with another study's document: it
+    /// opens that study's own document, or a fresh one (`open_recent`).
+    fn set_case(
+        &mut self,
+        case: String,
+        study: Option<(fluidcraft::study::Study, std::path::PathBuf)>,
+    ) {
         // A recovery snapshot holds the document, and archiving needs it
         // back: the switch waits in the queue, and the UI does not.
         if self.documents.recovering() {
             if self.queued_case() != case {
-                self.after_recovery(documents::AfterRecovery::SetCase(case));
+                self.after_recovery(documents::AfterRecovery::SetCase(case, study));
             }
             return;
         }
+        let root = |s: &Option<(fluidcraft::study::Study, std::path::PathBuf)>| {
+            s.as_ref()
+                .map(|(_, root)| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()))
+        };
+        if root(&self.documents.study) != root(&study) {
+            self.documents.path = None;
+        }
+        self.documents.study = study;
         if self.case != case {
             if let Some(doc) = self.documents.document.as_mut() {
                 doc.archive_case_attachment();
@@ -781,7 +807,7 @@ impl Workspace {
         match result {
             // Nothing changes until the dialog's Start.
             Ok(Some(path)) => match path.into_os_string().into_string() {
-                Ok(path) => self.pending_case = path,
+                Ok(path) => self.pending_location = path,
                 Err(_) => {
                     self.status = "This path is not valid UTF-8; the case was not changed.".into()
                 }
@@ -806,7 +832,7 @@ impl Workspace {
         let mut dialog = self
             .folder_dialog
             .clone()
-            .set_title("Choose a directory for the new OpenFOAM case");
+            .set_title("Choose where to create the Study folder");
         if let Some(start) = self.browse_start() {
             dialog = dialog.set_directory(start);
         }
@@ -933,9 +959,11 @@ impl Workspace {
         }
         if matches!(command, Command::Solve { .. } | Command::Parallel { .. }) {
             let snapshot = self.history_snapshot();
+            // The run's Scenario is recorded by its Case folder, not copied.
+            let case_folders = self.case_folder_references();
             match snapshot.and_then(|(history, selection)| {
                 self.start_history_work(move |doc| {
-                    simulations::persist(doc, &history, selection)?;
+                    simulations::persist(doc, &history, selection, &case_folders)?;
                     Ok(simulations::HistoryCompletion::Dispatch(command))
                 })
             }) {
@@ -1101,7 +1129,7 @@ impl Workspace {
             .then(|| self.internal_flow_blocker())
             .flatten();
         if self.case.trim().is_empty() {
-            Some("Choose a case directory with File → New.".into())
+            Some("Start a study with File → New.".into())
         } else if let Some(blocker) = internal {
             Some(blocker.into())
         } else if !self.geometry.is_empty() && !self.preview_ready() {
@@ -1260,12 +1288,14 @@ impl Workspace {
             && !self.closing;
         case.is_empty() || (!self.case_editable() && !document_write_only)
     }
-    // The case directory, shown once on setup pages; File → New chooses it.
-    fn case_directory_label(&self) -> String {
-        if self.case.is_empty() {
-            "Case directory: none — choose one with File → New".into()
-        } else {
-            format!("Case directory: {}", self.case)
+    // The Study folder, shown once on setup pages; File → New creates it.
+    // A self-contained document (an example or template copy) gets one
+    // when it is first saved.
+    fn study_folder_label(&self) -> String {
+        match &self.documents.study {
+            Some((_, root)) => format!("Study folder: {}", root.display()),
+            None if self.case.is_empty() => "Study folder: none — start one with File → New".into(),
+            None => "Study folder: none yet — Save creates one beside the document".into(),
         }
     }
     fn viewport(&mut self, ui: &mut egui::Ui) {
@@ -1608,7 +1638,7 @@ impl Workspace {
                 if let Some(recovery) = &self.recovery {
                     ui.colored_label(Color32::LIGHT_RED, recovery);
                 }
-                ui.label(self.case_directory_label());
+                ui.label(self.study_folder_label());
                 ui.horizontal_wrapped(|ui| {
                     let (shown, again) = self
                         .status_pacer
@@ -1933,14 +1963,14 @@ mod tests {
         );
         assert!(!app.status.contains("Cleared"), "{}", app.status);
         let mut app = Workspace::default();
-        app.set_case(b.to_string_lossy().into_owned());
+        app.set_case(b.to_string_lossy().into_owned(), None);
         assert!(!b.join(".fluidcraft-run.lock").exists());
         assert!(app.status.contains("Cleared a case lock"), "{}", app.status);
         // An empty (older) lock names no owner and stays.
         let c = root.path().join("c");
         std::fs::create_dir_all(&c).unwrap();
         std::fs::write(c.join(".fluidcraft-run.lock"), "").unwrap();
-        app.set_case(c.to_string_lossy().into_owned());
+        app.set_case(c.to_string_lossy().into_owned(), None);
         assert!(c.join(".fluidcraft-run.lock").exists());
         assert!(!app.status.contains("Cleared"), "{}", app.status);
     }
@@ -1956,7 +1986,7 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         let mut app = Workspace::default();
         let started = std::time::Instant::now();
-        app.set_case(root.path().to_string_lossy().into_owned());
+        app.set_case(root.path().to_string_lossy().into_owned(), None);
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(app.case, root.path().to_string_lossy());
         // Opening it again while that check still hangs starts no second one.
@@ -1983,15 +2013,18 @@ mod tests {
     }
     #[test]
     fn picked_and_typed_directories_share_invalidation() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let mut picked = case_with_evidence();
         picked.pending_blank = true;
-        picked.finish_folder_pick(Ok(Some("new-case".into())));
+        picked.finish_folder_pick(Ok(Some(a.path().into())));
         picked.accept_selection();
         let mut typed = case_with_evidence();
         typed.pending_blank = true;
-        typed.pending_case = "new-case".into();
+        typed.pending_location = b.path().to_string_lossy().into_owned();
         typed.accept_selection();
-        assert_eq!(picked.case, typed.case);
+        let first = std::path::Path::new("Study 1/Design 1/Scenario 1");
+        assert_eq!(picked.case, a.path().join(first).to_string_lossy());
+        assert_eq!(typed.case, b.path().join(first).to_string_lossy());
         assert_eq!(picked.status, typed.status);
         assert!(picked.detail.is_empty() && typed.detail.is_empty());
         assert!(picked.mesh.is_none() && typed.mesh.is_none());
@@ -2023,7 +2056,7 @@ mod tests {
         assert!(app.job.is_none());
         sender.send(Ok(Some("picked-case".into()))).unwrap();
         app.poll_folder_pick();
-        assert_eq!(app.pending_case, "picked-case");
+        assert_eq!(app.pending_location, "picked-case");
         assert_eq!(app.case, "old-case", "nothing changes until Start");
         assert!(app.case_editable());
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -2058,7 +2091,7 @@ mod tests {
         app.pending_blank = true;
         app.finish_folder_pick(Ok(Some(std::ffi::OsString::from_vec(vec![0xff]).into())));
         assert_eq!(app.case, "old-case");
-        assert!(app.pending_case.is_empty());
+        assert!(app.pending_location.is_empty());
         assert_eq!(app.detail, "saved diagnostics");
         assert!(app.status.contains("UTF-8"));
     }
@@ -2258,7 +2291,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.choose_home(HomeAction::New, &ctx);
         app.choose_home(HomeAction::Box, &ctx);
-        app.pending_case = "next-case".into();
+        app.pending_location = "next-case".into();
         assert_eq!(app.case, "old-case");
         assert_eq!(app.geometry, "part.step");
         assert_eq!(app.zoom, 4.0);
@@ -2303,7 +2336,7 @@ mod tests {
             assert_eq!(app.status, "saved status");
             assert_eq!(app.route(), route);
             assert_eq!(app.case, "old-case");
-            assert!(app.pending_case.is_empty());
+            assert!(app.pending_location.is_empty());
         }
     }
 
@@ -2312,14 +2345,14 @@ mod tests {
         let mut app = case_with_evidence();
         app.pending_blank = true;
         app.finish_folder_pick(Ok(None));
-        assert!(app.pending_case.is_empty());
+        assert!(app.pending_location.is_empty());
         app.finish_folder_pick(Ok(Some("new-case".into())));
-        assert_eq!(app.pending_case, "new-case");
+        assert_eq!(app.pending_location, "new-case");
         assert_eq!(app.case, "old-case");
         assert!(app.mesh.is_some());
         app.cancel_selection();
         assert_eq!(app.case, "old-case");
-        assert!(app.pending_case.is_empty());
+        assert!(app.pending_location.is_empty());
     }
     #[test]
     fn missing_recent_is_non_destructive() {

@@ -139,7 +139,7 @@ One complete setup of a **Design** (materials, boundary conditions, initial cond
 _Avoid_: variant, case, run
 
 **Study folder**:
-The folder created once, from the study's name in the chosen location, when a **New case** starts; it holds the OpenFOAM work of the whole **Design study**, and is shown in the status bar at the bottom of the window ("Study folder: …").
+The folder created once, from the study's name in the chosen location, when a **New case** starts; it holds the OpenFOAM work of the whole **Design study**, and is shown in the status bar at the bottom of the window ("Study folder: …"). It records the study's one document (inside it or beside it); Open Recent opens the study through that document, or as a fresh document when it has none yet.
 _Avoid_: Case directory, destination, case path field
 
 **Case folder**:

@@ -15,6 +15,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Design study document (#144): File → New's New case dialog asks for an optional
+  model (STEP or STL), a name and a location, and creates the Study folder there with
+  one Design holding one Scenario and its Case folder `Design 1/Scenario 1/`; a folder
+  that already has files is refused with a message, and a chosen model is imported into
+  Design 1. The status area shows "Study folder: …" instead of "Case directory: …".
+  The document stores the Study folder relative to itself, so a study moved as a whole
+  still opens, and Save writes the document without copying the case into it. An
+  example or template copy gets its Study folder beside the document on its first Save.
+  Documents saved before design studies are refused with a message (no conversion).
+  A Study folder carries a `.fluidcraft-study` marker, and a document is only used
+  with a marked folder reached without links. Save As of a saved study to another
+  file is refused until Save As copies the whole study; Open Recent changes the study
+  together with the case and does not open folders that are not a study's Case folder.
+  A study has exactly one document, recorded in its Study folder's marker relative to
+  the folder: Save of a recovered study or one reached through Open Recent writes that
+  document (or `<Study folder>/<study name>.flc`) without asking where, saving to any
+  other document is refused, and a copy of the document is not opened.
+  Open Recent on a study opens its own document through Open (unsaved changes are asked
+  about first), or a fresh document for a study without one, so the previous study's
+  document is never saved over another study's. The marker names the document only as
+  `<name>.flc` inside the Study folder or `../<name>.flc` beside it; any other form is a
+  damaged marker and Save and Open refuse it. A new Study folder records its default
+  document from the start, a renamed document keeps opening while the recorded one is
+  gone, and a retried first save of an example or template copy saves where it was
+  asked. CONIN$, CONOUT$, COM¹–³ and LPT¹–³ are also reserved names.
+  In a study the active Scenario's working case is always its Case folder: a run
+  records it by reference, Save no longer copies it into the document (each run keeps
+  its own retained evidence), and Open works on the Case folder again. An example or
+  template copy is not first saved inside another study or over another study's
+  document; a link anywhere in a Case folder refuses open, recovery and Open Recent; a
+  marker without a document is damaged; `..flc` and text-direction control characters
+  in names are refused; Open Recent follows a document beside the Study folder only when
+  its record points back; and a refused Save says what to do.
+  A new study is refused inside another study's folders (New case and its Start); a
+  relative location is judged, and used, from the current folder, and a refused
+  Start or first save removes only the folders it created. A Case folder record that
+  maps more than one Scenario, another folder than the study's Case folder, or a
+  Scenario that still has its stored case, is ignored as damaged and never drops a
+  Scenario's stored case. Checking where a neighbouring document points reads its
+  study record in place, without copying or writing anything beside it (a document
+  that needs a journal or WAL file is refused). Save during a run of a study no longer keeps the
+  `case/` copy made when the run started.
+
 - Geometry tree (#107): the Stage list nests the geometry pieces under Geometry: the
   fluid region (internal flow) with its boundary regions under it, or the solid body
   (external flow), each with a show/hide eye. A hidden piece's faces leave the Geometry stage's 3D

@@ -26,6 +26,7 @@ pub mod reports;
 pub mod section;
 pub mod slices;
 pub mod step_faces;
+pub mod study;
 #[cfg(any(test, feature = "gui-tests"))]
 #[doc(hidden)]
 pub mod test_mesh;

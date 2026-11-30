@@ -180,7 +180,7 @@ impl Workspace {
         match stage {
             GEOMETRY => {
                 if self.case.trim().is_empty() {
-                    Some("Choose a case directory with File → New.".into())
+                    Some("Start a study with File → New.".into())
                 } else if let Some(blocker) = self
                     .domain
                     .internal()

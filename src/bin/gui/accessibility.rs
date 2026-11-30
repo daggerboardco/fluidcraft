@@ -522,7 +522,7 @@ mod tests {
         sender.send(Ok(None)).unwrap();
         frame(&mut app, &ctx, vec![]);
         assert!(app.folder_pick.is_none());
-        assert!(app.pending_case.is_empty() && app.selection_pending());
+        assert!(app.pending_location.is_empty() && app.selection_pending());
         assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Browse…"));
     }
     #[test]
@@ -759,7 +759,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Workspace {
             pending_box: true,
-            pending_case: "new-case".into(),
+            pending_location: "new-case".into(),
             ..Default::default()
         };
         frame(&mut app, &ctx, vec![]);
@@ -770,29 +770,37 @@ mod tests {
             .iter()
             .any(|(id, node)| *id == tree.focus
                 && node.label() == Some("Cancel — keep current setup")));
-        // Reading order: Case directory, Browse…, Cancel, Start new case.
+        // Reading order: Model, Choose model…, Name, Location, Browse…,
+        // Cancel, Start new case.
         let forward = [
             "Start new case",
-            "Case directory",
+            super::home::MODEL_FIELD,
+            super::home::CHOOSE_MODEL,
+            super::home::NAME_FIELD,
+            super::home::LOCATION_FIELD,
             "Browse…",
             "Cancel — keep current setup",
         ];
         let backward = [
             "Browse…",
-            "Case directory",
+            super::home::LOCATION_FIELD,
+            super::home::NAME_FIELD,
+            super::home::CHOOSE_MODEL,
+            super::home::MODEL_FIELD,
             "Start new case",
             "Cancel — keep current setup",
         ];
-        for index in 0..8 {
-            let modifiers = if index < 4 {
+        let taps = forward.len();
+        for index in 0..2 * taps {
+            let modifiers = if index < taps {
                 egui::Modifiers::NONE
             } else {
                 egui::Modifiers::SHIFT
             };
-            let expected = if index < 4 {
+            let expected = if index < taps {
                 forward[index]
             } else {
-                backward[index - 4]
+                backward[index - taps]
             };
             let press = key(egui::Key::Tab, modifiers);
             let mut release = press.clone();
@@ -1248,7 +1256,7 @@ mod tests {
     fn edit_menu_copy_refocuses_the_last_text_field() {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        // The New case dialog's Case directory is a text field.
+        // The New case dialog's Location is a text field.
         let mut app = Workspace {
             case: "case-fixture".into(),
             pending_blank: true,

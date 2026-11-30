@@ -332,6 +332,17 @@ impl Workspace {
                 return;
             }
         };
+        // Chosen from the New case dialog: it only fills the dialog's model,
+        // which is imported when the study starts.
+        if self.selection_pending() {
+            match path.into_os_string().into_string() {
+                Ok(path) => self.pending_model = path,
+                Err(_) => {
+                    self.status = "This path is not valid UTF-8; the model was not changed.".into()
+                }
+            }
+            return;
+        }
         if let Err(error) = SourceKind::of(&path) {
             self.status = format!("Cannot import: {error}");
             return;

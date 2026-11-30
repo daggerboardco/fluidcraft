@@ -18,6 +18,9 @@ pub(super) enum Action {
     Recover(PathBuf),
     /// A downloaded example's document, opened as an unsaved copy.
     OpenExample(PathBuf),
+    /// Open Recent on a study's Case folder: its document, or a fresh
+    /// document for a study without one.
+    Recent(String),
 }
 struct PersistenceWorker {
     handle: Option<std::thread::JoinHandle<(Document, Result<(), String>)>>,
@@ -26,6 +29,8 @@ struct PersistenceWorker {
     // An automatic recovery snapshot: it writes in the background and locks
     // nothing but the document itself.
     background: bool,
+    // The Study folder a first save created, with its study.
+    adopted: Option<std::sync::mpsc::Receiver<(fluidcraft::study::Study, PathBuf)>>,
 }
 impl PersistenceWorker {
     fn spawn(
@@ -46,6 +51,7 @@ impl PersistenceWorker {
             path,
             snapshot,
             background: false,
+            adopted: None,
         }
     }
 }
@@ -69,12 +75,13 @@ pub(super) enum AfterRecovery {
     SaveAs,
     /// Open Recent, by the path chosen (the list may change meanwhile).
     Recent(String),
-    /// Switch to this case once the snapshot's document is back, so the
-    /// captured case is archived.
-    SetCase(String),
-    /// Start the new case accepted in the New case dialog: its setup,
-    /// route and status change together with the case.
-    Accept(String),
+    /// Switch to this case, and to its study, once the snapshot's document
+    /// is back, so the captured case is archived.
+    SetCase(String, Option<(fluidcraft::study::Study, PathBuf)>),
+    /// Start the new study accepted in the New case dialog, whose first
+    /// Case folder is the case named: its setup, route and status change
+    /// together with the case.
+    Accept(String, super::home::NewStudy),
 }
 impl AfterRecovery {
     /// Kept across a case switch: a Save writes the document, not a case.
@@ -84,7 +91,7 @@ impl AfterRecovery {
     /// The case a switch request (case switch or new case) changes to.
     fn switch(&self) -> Option<&str> {
         match self {
-            Self::SetCase(case) | Self::Accept(case) => Some(case),
+            Self::SetCase(case, _) | Self::Accept(case, _) => Some(case),
             _ => None,
         }
     }
@@ -141,15 +148,24 @@ pub(super) fn stored_source<V>(
     })
 }
 
+/// Why a saved document from before design studies is not opened.
+pub(super) const OLDER_DOCUMENT: &str = "This document was saved by an earlier version of Fluidcraft, before design studies, and cannot be opened. Start a new case with File → New.";
+
 struct OpenedDocument {
     simulations: simulations::Simulations,
     case: String,
     document: Document,
     working: tempfile::TempDir,
     source_directory: tempfile::TempDir,
+    study: Option<(fluidcraft::study::Study, PathBuf)>,
+    /// Said in the status once opened: a recovery without its Study folder.
+    notice: Option<String>,
 }
 impl OpenedDocument {
-    fn load(path: &std::path::Path) -> anyhow::Result<Self> {
+    /// `self_contained`: a downloaded example, opened as an unsaved copy
+    /// with its case inside the document. Templates and recovery snapshots
+    /// may be self-contained too; other documents need their Study folder.
+    fn load(path: &std::path::Path, recovery: bool, self_contained: bool) -> anyhow::Result<Self> {
         let document = Document::open(path, Default::default())?;
         for metadata in [&document.manifest().setup, &document.manifest().view] {
             anyhow::ensure!(
@@ -158,9 +174,80 @@ impl OpenedDocument {
             );
         }
         super::domain_editor::Editor::from_metadata(&document.manifest().setup)?;
-        let working = document_case::materialize(&document)?;
-        let mut case = working.path().to_string_lossy().into_owned();
-        let simulations = Workspace::prepare_history(&document, &mut case)?;
+        let template =
+            document.manifest().view.get("fluidcraft_template") == Some(&serde_json::json!(1));
+        // The Case folder lives in the Study folder beside the document; it
+        // is used in place, never copied out of the document.
+        // Only a folder Fluidcraft marked as a Study folder, reached without
+        // links, is used (Study::open_root).
+        let mut notice = None;
+        use fluidcraft::study::StudyFolder;
+        let study = match &document.manifest().study {
+            Some(study) => match study.open_root(path)? {
+                StudyFolder::Found(root) => {
+                    let root = std::fs::canonicalize(&root).unwrap_or(root);
+                    // A study has one document, recorded in its Study
+                    // folder; a copy of it is not opened (docs/adr/0008).
+                    // A renamed document is, while the recorded one is gone.
+                    // A recovery snapshot restores to the recorded one.
+                    if !recovery {
+                        fluidcraft::study::check_opened(&root, path, &study.name).map_err(|e| {
+                            match e.downcast_ref::<fluidcraft::study::OtherDocument>() {
+                                Some(other) => anyhow::anyhow!(
+                                    "{} was not opened: the study in {} has one document, {}. Open that document instead.",
+                                    other.document.display(),
+                                    root.display(),
+                                    other.recorded.display()
+                                ),
+                                None => e,
+                            }
+                        })?;
+                    }
+                    Some((study.clone(), root))
+                }
+                StudyFolder::Missing(root) if recovery => {
+                    // The snapshot's own copy, if it has one, and say so.
+                    notice = Some(format!(
+                        "The Study folder of this snapshot was not found at {}. It was recovered with only the case files the snapshot holds, which may be older; Save creates a new Study folder beside the document.",
+                        root.display()
+                    ));
+                    None
+                }
+                StudyFolder::CaseMissing { case, .. } if recovery => {
+                    notice = Some(format!(
+                        "The Case folder {} of this snapshot's study is missing. It was recovered with only the case files the snapshot holds, which may be older; Save creates a new Study folder beside the document.",
+                        case.display()
+                    ));
+                    None
+                }
+                StudyFolder::Missing(root) => anyhow::bail!(
+                    "The Study folder of this document was not found at {}. Keep the document and its Study folder together when moving them.",
+                    root.display()
+                ),
+                StudyFolder::CaseMissing { root, case } => anyhow::bail!(
+                    "The Case folder {} is missing from the Study folder {}, so the document was not opened. Put the Case folder back, or open another study.",
+                    case.display(),
+                    root.display()
+                ),
+            },
+            None => {
+                anyhow::ensure!(recovery || template || self_contained, OLDER_DOCUMENT);
+                None
+            }
+        };
+        let working = match &study {
+            Some(_) => tempfile::tempdir()?,
+            None => document_case::materialize(&document)?,
+        };
+        let mut case = match &study {
+            Some((study, root)) => study.case_folder(root).to_string_lossy().into_owned(),
+            None => working.path().to_string_lossy().into_owned(),
+        };
+        let simulations = Workspace::prepare_history(
+            &document,
+            &mut case,
+            study.as_ref().map(|(study, root)| (study, root.as_path())),
+        )?;
         let source_directory = tempfile::tempdir()?;
         if let Some((name, extension)) = stored_source(&document.manifest().assets, "source/") {
             document.read_asset(
@@ -174,6 +261,8 @@ impl OpenedDocument {
             document,
             working,
             source_directory,
+            study,
+            notice,
         })
     }
 }
@@ -198,6 +287,9 @@ pub(super) struct Documents {
     history_completion: Option<std::sync::mpsc::Receiver<simulations::HistoryCompletion>>,
     opening: Option<OpenWorker>,
     pub(super) path: Option<PathBuf>,
+    /// The Design study and its Study folder; none for a self-contained
+    /// document (an example or template copy) until it is first saved.
+    pub(super) study: Option<(fluidcraft::study::Study, PathBuf)>,
     pub(super) working: Option<tempfile::TempDir>,
     source_directory: Option<tempfile::TempDir>,
     observed_inputs: Option<(String, String)>,
@@ -206,7 +298,7 @@ pub(super) struct Documents {
     domain_baseline: serde_json::Value,
     view_baseline: serde_json::Value,
     view_metadata: serde_json::Value,
-    pending: Option<Action>,
+    pub(super) pending: Option<Action>,
     // Requests made during a recovery snapshot, in the order they were made.
     pub(super) after_recovery: std::collections::VecDeque<Queued>,
     prompt_focused: bool,
@@ -221,7 +313,7 @@ pub(super) struct Documents {
     recovery_candidates: Vec<PathBuf>,
     // Keyboard focus moves into the recovery list once when it opens.
     recovery_list_focused: bool,
-    error: String,
+    pub(super) error: String,
     allow_close: bool,
     pub(super) capture_failed: bool,
 }
@@ -495,8 +587,9 @@ impl Workspace {
             "Workspace is not quiescent"
         );
         let input = path.clone();
+        let example = self.opening_example.as_ref() == Some(&path);
         let handle = std::thread::spawn(move || {
-            std::panic::catch_unwind(|| OpenedDocument::load(&input))
+            std::panic::catch_unwind(|| OpenedDocument::load(&input, recovery, example))
                 .map_err(|_| "Document open worker panicked".to_owned())
                 .and_then(|r| r.map_err(|e| format!("{e:#}")))
         });
@@ -539,7 +632,9 @@ impl Workspace {
             .folder_dialog
             .clone()
             .add_filter("Fluidcraft document", &["flc"]);
+        // A study never asks where to save: it has one document (save_target).
         self.documents.picker_start = self.browse_start().map(str::to_owned);
+        let file_name = "Untitled.flc".to_owned();
         let dialog = match &self.documents.picker_start {
             Some(start) => dialog.set_directory(start),
             None => dialog,
@@ -548,7 +643,7 @@ impl Workspace {
         // Tests never open a native picker; the dropped sender reads as cancel.
         #[cfg(test)]
         {
-            let _ = (tx, dialog, ctx, save);
+            let _ = (tx, dialog, ctx, save, file_name);
         }
         #[cfg(not(test))]
         std::thread::spawn(move || {
@@ -559,7 +654,7 @@ impl Workspace {
                 .and_then(|rt| {
                     rt.block_on(async {
                         if save {
-                            dialog.set_file_name("Untitled.flc").save_file().await
+                            dialog.set_file_name(&file_name).save_file().await
                         } else {
                             dialog.pick_file().await
                         }
@@ -596,25 +691,128 @@ impl Workspace {
             !self.documents.capture_failed || self.job.is_none(),
             "Last capture failed; cannot save a running snapshot"
         );
+        // Two documents never share a Study folder (docs/adr/0008): until
+        // Save As copies the whole study, a saved study is only saved again
+        // to its own document.
+        // A study has exactly one document, recorded in its Study folder's
+        // marker: saving to any other is refused, even without a path.
+        // A refusal says what to do instead.
+        if let (false, Some((study, root))) = (snapshot, &self.documents.study) {
+            if let Some(current) = &self.documents.path {
+                anyhow::ensure!(same_file(current, &path), SAVE_AS_STUDY);
+            }
+            fluidcraft::study::check_document(root, &path).map_err(|e| {
+                let own = self
+                    .documents
+                    .path
+                    .clone()
+                    .or_else(|| study.document(root).ok());
+                match (e.downcast_ref::<fluidcraft::study::OtherDocument>(), own) {
+                    (Some(other), _) => anyhow::anyhow!(
+                        "{SAVE_AS_STUDY} {other} To work on that document, close this study and open {}.",
+                        other.recorded.display()
+                    ),
+                    (None, Some(own)) => anyhow::anyhow!(
+                        "{e:#} Use Save, which writes this study's document {}, or close this study and open {}.",
+                        own.display(),
+                        own.display()
+                    ),
+                    (None, None) => e,
+                }
+            })?;
+        }
+        // The Study folder whose marker records the document once written.
+        let record = match &self.documents.study {
+            Some((_, root)) if !snapshot => Some(root.clone()),
+            _ => None,
+        };
+        // A document without a Study folder (an example or template copy)
+        // gets one beside it when first saved: its case is copied there.
+        let adopt = self.documents.study.is_none() && !snapshot;
+        anyhow::ensure!(
+            !adopt || self.job.is_none(),
+            "Wait for the operation to finish before saving: the first save creates the Study folder."
+        );
+        // The Study folder relative to the file written.
+        let located = match &self.documents.study {
+            Some((study, root)) if snapshot => study.located(&path, root).ok(),
+            Some((study, root)) => Some(study.located(&path, root)?),
+            None => None,
+        };
+        let in_study = located.is_some();
         self.sync_document(false)?;
         let (history, selection) = self.history_snapshot()?;
+        // Scenarios whose working case is the study's Case folder: kept by
+        // reference, never copied into the document.
+        let mut case_folders = self.case_folder_references();
         let capture = self.job.is_none();
         let case = self.case.clone();
         let geometry = self.geometry.clone();
         let scenario_paths = self.simulations.case_paths.clone();
         let geometry_paths = self.simulations.geometry_paths.clone();
         let destination = path.clone();
+        let (adopted_tx, adopted_rx) = std::sync::mpsc::channel();
         let document = self.documents.document.take().unwrap();
         self.documents.worker = Some(PersistenceWorker::spawn(
             document,
             path,
             snapshot,
             move |doc| {
+                let mut located = located;
+                let mut record = record;
+                if adopt {
+                    let name = destination
+                        .file_stem()
+                        .and_then(|n| n.to_str())
+                        .filter(|n| fluidcraft::study::name_problem(n).is_none())
+                        .unwrap_or("Study")
+                        .to_owned();
+                    // The marker records the chosen document from the start,
+                    // so a retry after a failed write saves there too.
+                    let file = destination
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let folder = destination
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(std::path::Path::new("."));
+                    anyhow::ensure!(
+                        folder.is_dir(),
+                        "The folder for the document does not exist: {}",
+                        folder.display()
+                    );
+                    let (study, root) = fluidcraft::study::Study::adopt(
+                        std::path::Path::new(&case),
+                        folder,
+                        &name,
+                        &file,
+                    )
+                    .map_err(|e| anyhow::anyhow!("The Study folder was not created: {e:#}"))?;
+                    located = Some(study.located(&destination, &root)?);
+                    record = Some(root.clone());
+                    // The copied case is now the Case folder of its Scenario.
+                    if let Some(reference) = study.case_reference() {
+                        for (id, path) in &scenario_paths {
+                            if *path == case {
+                                case_folders.insert(*id, reference.clone());
+                            }
+                        }
+                    }
+                    let _ = adopted_tx.send((study, root));
+                }
                 if capture {
                     doc.update_assets(|doc| {
-                        simulations::capture_scenarios(doc, &scenario_paths)?;
+                        simulations::capture_scenarios(doc, &scenario_paths, &case_folders)?;
                         simulations::capture_geometry(doc, &geometry_paths)?;
-                        if std::path::Path::new(&case).is_dir() {
+                        if in_study || adopt {
+                            // The case lives in its Case folder: a save writes
+                            // the document only, without copies of the case.
+                            if !snapshot {
+                                drop_case_copies(doc);
+                            }
+                        } else if std::path::Path::new(&case).is_dir() {
                             let case = std::path::Path::new(&case);
                             if recovery {
                                 document_case::capture_for_recovery(doc, case)?;
@@ -625,15 +823,38 @@ impl Workspace {
                         replace_source(doc, "source/", &geometry)?;
                         Ok(())
                     })?;
+                } else if in_study && !snapshot {
+                    // During a run the document still holds the case copied
+                    // when the run started. A study's case lives in its Case
+                    // folder, and the run's evidence is captured by its
+                    // history record when the run ends: drop the copy.
+                    doc.update_assets(|doc| {
+                        drop_case_copies(doc);
+                        Ok(())
+                    })?;
                 }
-                simulations::persist(doc, &history, selection)?;
+                simulations::persist(doc, &history, selection, &case_folders)?;
                 if snapshot {
-                    doc.save_snapshot(&destination)
+                    doc.save_snapshot_with_study(&destination, located)
                 } else {
-                    doc.save(&destination)
+                    if located.is_some() {
+                        doc.set_study(located);
+                    }
+                    doc.save(&destination)?;
+                    match record {
+                        Some(root) => {
+                            fluidcraft::study::Study::record_document(&root, &destination)
+                        }
+                        None => Ok(()),
+                    }
                 }
             },
         ));
+        if adopt {
+            if let Some(worker) = &mut self.documents.worker {
+                worker.adopted = Some(adopted_rx);
+            }
+        }
         if let Some(worker) = &mut self.documents.worker {
             worker.background = recovery;
         }
@@ -672,7 +893,7 @@ impl Workspace {
                     return;
                 }
             }
-            AfterRecovery::SetCase(_) | AfterRecovery::Accept(_) => {}
+            AfterRecovery::SetCase(..) | AfterRecovery::Accept(..) => {}
             _ => {
                 if queue.iter().filter(|q| !q.next.document_wide()).count() >= AFTER_RECOVERY_LIMIT
                 {
@@ -716,8 +937,11 @@ impl Workspace {
     pub(super) fn run_after_recovery(&mut self, ctx: &egui::Context) {
         while let Some(next) = self.documents.after_recovery.front() {
             let saving = matches!(next.next, AfterRecovery::Save | AfterRecovery::SaveAs);
+            // An unsaved-changes prompt (from a queued Open Recent or
+            // action) is answered before anything after it runs.
             if self.documents.persisting()
                 || self.documents.picker.is_some()
+                || self.documents.pending.is_some()
                 || (self.job.is_some() && !saving)
             {
                 return;
@@ -739,8 +963,8 @@ impl Workspace {
                 AfterRecovery::Save => self.file_save(ctx),
                 AfterRecovery::SaveAs => self.file_save_as(ctx),
                 AfterRecovery::Recent(path) => self.open_recent(path),
-                AfterRecovery::SetCase(case) => self.set_case(case),
-                AfterRecovery::Accept(case) => self.start_accepted_case(case),
+                AfterRecovery::SetCase(case, study) => self.set_case(case, study),
+                AfterRecovery::Accept(_, new) => self.start_new_study(new),
             }
             if let Some(notice) = notice {
                 self.status = format!("{} {notice}", self.status);
@@ -762,6 +986,23 @@ impl Workspace {
         match worker.handle.take().unwrap().join() {
             Ok((document, result)) => {
                 self.documents.document = Some(document);
+                // A first save created the Study folder and copied the case
+                // there (even if writing the document then failed): work goes
+                // on in its Case folder.
+                if let Some((study, root)) = worker.adopted.take().and_then(|rx| rx.try_recv().ok())
+                {
+                    let case = study.case_folder(&root).to_string_lossy().into_owned();
+                    if let Some(id) = self.simulations.scenario {
+                        if self.simulations.case_paths.get(&id) == Some(&self.case) {
+                            self.simulations.case_paths.insert(id, case.clone());
+                        }
+                    }
+                    self.case = case;
+                    self.documents.observed_inputs =
+                        Some((self.case.clone(), self.geometry.clone()));
+                    self.documents.study = Some((study, root));
+                    self.settle_case_files();
+                }
                 // The view stays interactive while the worker owns its snapshot.
                 // Reconcile current metadata before a successful save can consume
                 // a pending destructive action; newer edits need another decision.
@@ -852,7 +1093,8 @@ impl Workspace {
     #[cfg(test)]
     pub(super) fn open_document(&mut self, path: PathBuf, recovery: bool) -> anyhow::Result<()> {
         anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
-        let opened = OpenedDocument::load(&path)?;
+        let example = self.opening_example.as_ref() == Some(&path);
+        let opened = OpenedDocument::load(&path, recovery, example)?;
         self.install_opened(opened, path, recovery);
         Ok(())
     }
@@ -863,6 +1105,8 @@ impl Workspace {
             document: mut doc,
             working,
             source_directory,
+            study,
+            notice,
         } = opened;
         // Consume the template marker in private staging, never in the original.
         let template =
@@ -919,6 +1163,7 @@ impl Workspace {
         self.documents.capture_failed = false;
         self.documents.document = Some(doc);
         self.documents.working = Some(working);
+        self.documents.study = study;
         self.documents.source_directory = Some(source_directory);
         self.simulations = simulations;
         self.documents.observed_inputs = Some((self.case.clone(), self.geometry.clone()));
@@ -941,6 +1186,9 @@ impl Workspace {
             "Opened inert native document; no tools executed"
         }
         .into();
+        if let Some(notice) = notice {
+            self.status = format!("{} {notice}", self.status);
+        }
     }
     pub(super) fn request_document_open(&mut self, ctx: &egui::Context) {
         self.request_document_action(Action::Open, ctx);
@@ -995,6 +1243,7 @@ impl Workspace {
                 }
             }
             Action::Open => self.document_picker(false, ctx),
+            Action::Recent(case) => self.open_recent_study(case),
             Action::OpenExample(path) => {
                 self.opening_example = Some(path.clone());
                 if let Err(e) = self.start_open(path, false) {
@@ -1076,19 +1325,45 @@ impl Workspace {
             self.after_recovery(AfterRecovery::Save);
             return;
         }
-        if let Some(path) = self.documents.path.clone() {
-            if let Err(e) = self.save_document(path) {
-                self.documents.error = e.to_string();
+        self.save_or_ask(ctx);
+    }
+    /// Save to the document's path; a study without one saves to its
+    /// recorded (or default) document. Only a document outside any study
+    /// asks where.
+    fn save_or_ask(&mut self, ctx: &egui::Context) {
+        match self.save_target() {
+            Ok(Some(path)) => {
+                if let Err(e) = self.save_document(path) {
+                    self.documents.error = format!("{e:#}");
+                }
             }
-        } else {
-            self.document_picker(true, ctx);
+            Ok(None) => self.document_picker(true, ctx),
+            Err(e) => self.documents.error = format!("{e:#}"),
+        }
+    }
+    /// Where Save writes without asking: the document's path, else the
+    /// study's one document (docs/adr/0008). None outside a study.
+    fn save_target(&self) -> anyhow::Result<Option<PathBuf>> {
+        if let Some(path) = &self.documents.path {
+            return Ok(Some(path.clone()));
+        }
+        match &self.documents.study {
+            Some((study, root)) => Ok(Some(study.document(root)?)),
+            None => Ok(None),
         }
     }
     pub(super) fn file_save_as(&mut self, ctx: &egui::Context) {
         if self.documents.recovering() && self.documents.picker.is_none() {
             self.after_recovery(AfterRecovery::SaveAs);
         } else if self.file_save_as_enabled() {
-            self.document_picker(true, ctx);
+            // A study has one document: the save dialog never picks another
+            // place for it. Until Save As copies the whole study (#158), a
+            // saved study is refused and an unsaved one saves to its own.
+            match (&self.documents.study, &self.documents.path) {
+                (Some(_), Some(_)) => self.documents.error = SAVE_AS_STUDY.into(),
+                (Some(_), None) => self.save_or_ask(ctx),
+                (None, _) => self.document_picker(true, ctx),
+            }
         }
     }
     pub(super) fn file_recover(&mut self) {
@@ -1209,14 +1484,7 @@ impl Workspace {
                 ui.horizontal(|ui| {
                     let save = ui.button("Save");
                     if save.clicked() {
-                        if let Some(path) = self.documents.path.clone() {
-                            match self.save_document(path) {
-                                Ok(()) => {}
-                                Err(e) => self.documents.error = e.to_string(),
-                            }
-                        } else {
-                            self.document_picker(true, ctx);
-                        }
+                        self.save_or_ask(ctx);
                     }
                     let discard = ui.button("Discard");
                     if discard.clicked() {
@@ -1401,6 +1669,11 @@ impl Workspace {
         }
     }
 }
+/// Save As of a saved study to another document, refused until Save As
+/// copies the whole study (#158).
+pub(super) const SAVE_AS_STUDY: &str =
+    "Save As for a study comes later: it will copy the whole study. Use Save.";
+use fluidcraft::study::same_document as same_file;
 fn recovery_directory() -> anyhow::Result<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -1411,6 +1684,31 @@ fn recovery_directory() -> anyhow::Result<PathBuf> {
     Ok(dir)
 }
 
+/// Remove the `case/...` copies from `doc`.
+fn drop_case_copies(doc: &mut Document) {
+    let copies: Vec<_> = doc
+        .manifest()
+        .assets
+        .keys()
+        .filter(|n| n.starts_with("case/"))
+        .cloned()
+        .collect();
+    for name in copies {
+        doc.delete_asset(&name);
+    }
+}
+/// Give `app` a Design study in `location`, leaving its case where it is:
+/// a Save then writes the document only, as for any study.
+#[cfg(test)]
+pub(super) fn give_study(
+    app: &mut Workspace,
+    location: &std::path::Path,
+) -> anyhow::Result<String> {
+    let (study, root) = fluidcraft::study::Study::create(location, "Study")?;
+    let case = study.case_folder(&root).to_string_lossy().into_owned();
+    app.documents.study = Some((study, root));
+    Ok(case)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1786,6 +2084,8 @@ mod tests {
         ctx.enable_accesskit();
         let root = tempfile::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        // A study's Save writes the document and leaves the case where it is.
+        app.documents.study = Some(fluidcraft::study::Study::create(root.path(), "Study")?);
         let saved = root.path().join("saved.flc");
         app.documents.path = Some(saved.clone());
         app.temperature = 301.0;
@@ -1823,13 +2123,26 @@ mod tests {
     fn settle(app: &mut Workspace, ctx: &egui::Context) -> bool {
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut job = false;
-        while !app.documents.after_recovery.is_empty() || app.documents.persisting() {
+        while (!app.documents.after_recovery.is_empty() && !app.documents.action_pending())
+            || app.documents.persisting()
+        {
             gui_frame(app, ctx, vec![]);
             job |= app.job.is_some();
             assert!(Instant::now() < deadline, "queue never drained");
             std::thread::sleep(Duration::from_millis(2));
         }
         job
+    }
+    /// Answer an unsaved-changes prompt with Discard, then settle.
+    #[cfg(feature = "gui-tests")]
+    fn discard(app: &mut Workspace, ctx: &egui::Context) -> bool {
+        let action = app
+            .documents
+            .pending
+            .take()
+            .expect("an unsaved-changes prompt");
+        app.perform_document_action(action, ctx);
+        settle(app, ctx)
     }
     /// Past the limit, operations and actions are refused out loud; Save and
     /// Save As are always accepted, and a repeat merges into the waiting one.
@@ -1875,12 +2188,12 @@ mod tests {
         // the case it leaves are dropped.
         let other = root.path().join("other");
         std::fs::create_dir_all(&other)?;
-        app.set_case(other.to_string_lossy().into_owned());
+        app.set_case(other.to_string_lossy().into_owned(), None);
         assert!(
             app.documents
                 .after_recovery
                 .iter()
-                .any(|q| matches!(q.next, AfterRecovery::SetCase(_))),
+                .any(|q| matches!(q.next, AfterRecovery::SetCase(..))),
             "{}",
             app.status
         );
@@ -1904,7 +2217,7 @@ mod tests {
         app.file_save(&ctx);
         let other = root.path().join("other");
         std::fs::create_dir_all(&other)?;
-        app.set_case(other.to_string_lossy().into_owned());
+        app.set_case(other.to_string_lossy().into_owned(), None);
         assert!(app.status.contains("not run"), "{}", app.status);
         let ran = settle(&mut app, &ctx);
         assert_eq!(app.case, other.to_string_lossy());
@@ -1938,7 +2251,7 @@ mod tests {
         let old = app.case.clone();
         let other = root.path().join("other");
         std::fs::create_dir_all(&other)?;
-        app.set_case(other.to_string_lossy().into_owned());
+        app.set_case(other.to_string_lossy().into_owned(), None);
         assert!(app.documents.recovering(), "set_case waited for the write");
         assert_eq!(app.case, old, "switched before the archive");
         gui_frame(&mut app, &ctx, vec![]);
@@ -1976,16 +2289,21 @@ mod tests {
         ctx.enable_accesskit();
         let root = tempfile::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
-        let b = root.path().join("b");
-        std::fs::create_dir_all(&b)?;
-        let b = b.to_string_lossy().into_owned();
-        app.set_case(b.clone());
-        app.set_case(b.clone());
+        // A study's Case folder, so Open Recent opens it below.
+        let place = tempfile::tempdir()?;
+        let (study, study_root) = fluidcraft::study::Study::create(place.path(), "B")?;
+        let b = study
+            .case_folder(&study_root)
+            .to_string_lossy()
+            .into_owned();
+        let with_study = Some((study, study_root));
+        app.set_case(b.clone(), with_study.clone());
+        app.set_case(b.clone(), with_study);
         let switches = |app: &Workspace| {
             app.documents
                 .after_recovery
                 .iter()
-                .filter(|q| matches!(q.next, AfterRecovery::SetCase(_)))
+                .filter(|q| matches!(q.next, AfterRecovery::SetCase(..)))
                 .count()
         };
         assert_eq!(switches(&app), 1);
@@ -2008,7 +2326,12 @@ mod tests {
         app.choose_home(HomeAction::Recent(0), &ctx);
         assert_eq!(app.queued_case(), b);
         app.start(Command::Check);
+        // The open document has unsaved changes: Open Recent asks first,
+        // and the Check waits for the answer.
         let ran = settle(&mut app, &ctx);
+        assert!(!ran, "the Check ran before Open Recent");
+        assert!(matches!(app.documents.pending, Some(Action::Recent(_))));
+        let ran = discard(&mut app, &ctx);
         assert_eq!(app.case, b);
         assert!(ran, "the Check after Open Recent never ran: {}", app.status);
         if let Some(job) = &app.job {
@@ -2031,7 +2354,7 @@ mod tests {
         app.start(Command::Check);
         let route = app.route();
         app.choose_home(HomeAction::Blank, &ctx);
-        app.pending_case = root.path().join("new").to_string_lossy().into_owned();
+        app.pending_location = root.path().join("new").to_string_lossy().into_owned();
         assert!(app.selection_pending() && app.documents.recovering());
         // selection_ready needs an editable case; a snapshot leaves it so.
         app.accept_selection();
@@ -2041,7 +2364,11 @@ mod tests {
         assert!(app.status.contains("will not run"), "{}", app.status);
         let ran = settle(&mut app, &ctx);
         assert!(!ran);
-        assert!(app.case.ends_with("new"), "{}", app.case);
+        assert!(
+            app.case.ends_with("Scenario 1") && app.case.contains("new"),
+            "{}",
+            app.case
+        );
         assert_ne!(app.temperature, 333.0);
         assert_eq!(app.route(), Route::Setup(0));
         assert!(app.status.contains("Set up each stage"), "{}", app.status);
@@ -2057,13 +2384,17 @@ mod tests {
         ctx.enable_accesskit();
         let root = tempfile::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
-        let (a, b) = (root.path().join("a"), root.path().join("b"));
-        std::fs::create_dir_all(&a)?;
-        std::fs::create_dir_all(&b)?;
+        let place = tempfile::tempdir()?;
+        let case_of = |name: &str| -> anyhow::Result<PathBuf> {
+            let (study, root) = fluidcraft::study::Study::create(place.path(), name)?;
+            Ok(study.case_folder(&root))
+        };
+        let (a, b) = (case_of("a")?, case_of("b")?);
         app.recent = vec![a.to_string_lossy().into_owned()];
         app.choose_home(HomeAction::Recent(0), &ctx);
         app.recent.insert(0, b.to_string_lossy().into_owned());
         settle(&mut app, &ctx);
+        discard(&mut app, &ctx);
         assert_eq!(app.case, a.to_string_lossy());
         Ok(())
     }
@@ -2440,16 +2771,24 @@ mod tests {
             for escape in [false, true] {
                 let ctx = kit::test_support::context();
                 ctx.enable_accesskit();
+                let home = tempfile::tempdir()?;
+                let (study, study_root) =
+                    fluidcraft::study::Study::create(home.path(), "Original")?;
+                let original = study
+                    .case_folder(&study_root)
+                    .to_string_lossy()
+                    .into_owned();
                 let mut app = Workspace {
-                    case: "original-destination".into(),
+                    case: original.clone(),
                     temperature: 310.0,
                     ..Default::default()
                 };
+                app.documents.study = Some((study, study_root));
                 app.sync_document(false)?;
                 app.documents.last_recovery = Some(Instant::now());
                 app.pending_box = !blank;
                 app.pending_blank = blank;
-                app.pending_case = "new-destination".into();
+                app.pending_location = home.path().to_string_lossy().into_owned();
                 gui_frame(&mut app, &ctx, vec![]);
                 gui_frame(&mut app, &ctx, vec![]);
                 assert_eq!(
@@ -2488,13 +2827,13 @@ mod tests {
                 assert_eq!(focused(&tree), Some("Cancel — keep current setup"));
                 tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
 
-                assert_eq!(app.case, "original-destination");
+                assert_eq!(app.case, original);
+                assert!(!home.path().join("Study 1").exists());
                 assert_eq!(app.temperature, 310.0);
-                let root = tempfile::tempdir()?;
-                app.save_document(root.path().join("later.flc"))?;
+                app.save_document(home.path().join("Original/later.flc"))?;
                 finish(&mut app);
                 assert_eq!(
-                    app.case, "original-destination",
+                    app.case, original,
                     "a later save cannot replay the cancelled selection"
                 );
             }
@@ -2522,7 +2861,8 @@ mod tests {
                 app.documents.last_recovery = Some(Instant::now());
                 app.pending_box = !blank;
                 app.pending_blank = blank;
-                app.pending_case = "new-destination".into();
+                let location = root.path().to_string_lossy().into_owned();
+                app.pending_location = location.clone();
                 gui_frame(&mut app, &ctx, vec![]);
                 gui_frame(&mut app, &ctx, vec![]);
                 tap(&mut app, &ctx, egui::Key::Tab, egui::Modifiers::NONE);
@@ -2539,7 +2879,7 @@ mod tests {
                         assert!(matches!(app.documents.pending, Some(Action::Selection)));
                         assert_eq!(app.pending_blank, blank);
                         assert_eq!(app.pending_box, !blank);
-                        assert_eq!(app.pending_case, "new-destination");
+                        assert_eq!(app.pending_location, location);
                     }
                 }
                 tap(
@@ -2567,7 +2907,12 @@ mod tests {
                 tap(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
 
                 assert!(app.geometry.is_empty());
-                assert_eq!(app.case, "new-destination");
+                assert_eq!(
+                    app.case,
+                    root.path()
+                        .join("Study 1/Design 1/Scenario 1")
+                        .to_string_lossy()
+                );
                 assert_eq!(app.route(), Route::Setup(0));
                 assert_eq!(path.exists(), save);
                 if save {
@@ -2810,13 +3155,10 @@ mod tests {
     #[test]
     fn running_save_close_waits_for_terminal_capture_and_new_decision() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let case = root.path().join("case");
-        std::fs::create_dir(&case)?;
+        let mut app = Workspace::default();
+        let case = std::path::PathBuf::from(give_study(&mut app, root.path())?);
         std::fs::write(case.join("p"), "frozen")?;
-        let mut app = Workspace {
-            case: case.to_string_lossy().into(),
-            ..Default::default()
-        };
+        app.case = case.to_string_lossy().into();
         app.sync_document(true)?;
         // Finished workers remain owned until the UI polls and joins them.
         app.job = Some(Job::start(Command::Check)?);
@@ -2829,9 +3171,9 @@ mod tests {
         assert!(matches!(app.documents.pending, Some(Action::Close)));
         let saved = Document::open(&path, Default::default())?;
         assert!(saved.manifest().interrupted);
-        let mut bytes = Vec::new();
-        saved.read_asset("case/p", &mut bytes)?;
-        assert_eq!(bytes, b"frozen");
+        // A study's running save keeps no copy of the case either.
+        assert!(!saved.manifest().assets.contains_key("case/p"));
+        assert_eq!(std::fs::read(case.join("p"))?, b"frozen");
         app.job.as_mut().unwrap().shutdown_and_join().ok();
         std::fs::write(case.join("p"), "terminal")?;
         app.lifecycle(&egui::Context::default(), Some(Ok(())));
@@ -2855,9 +3197,9 @@ mod tests {
         finish(&mut app);
         assert!(app.documents.allow_close);
         let saved = Document::open(&path, Default::default())?;
-        bytes.clear();
-        saved.read_asset("case/p", &mut bytes)?;
-        assert_eq!(bytes, b"terminal");
+        // The terminal case is in its Case folder; the save holds no copy.
+        assert!(!saved.manifest().assets.contains_key("case/p"));
+        assert_eq!(std::fs::read(case.join("p"))?, b"terminal");
         assert!(!saved.manifest().interrupted);
         Ok(())
     }
@@ -3058,9 +3400,12 @@ mod tests {
     fn asynchronous_open_replaces_only_complete_valid_state() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("valid.flc");
+        let (study, study_root) = fluidcraft::study::Study::create(root.path(), "Study")?;
         let mut doc = Document::new("opened", Default::default())?;
+        doc.set_study(Some(study.located(&path, &study_root)?));
         doc.set_setup(serde_json::json!({"temperature":310.0}));
         doc.save(&path)?;
+        fluidcraft::study::Study::record_document(&study_root, &path)?;
         let mut app = Workspace {
             case: "old-case".into(),
             temperature: 290.0,
@@ -3293,11 +3638,14 @@ mod tests {
     #[test]
     fn incomplete_metadata_opens_clean_and_patches_only_edits() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
+        let (study, study_root) = fluidcraft::study::Study::create(root.path(), "Study")?;
         for setup in [serde_json::Value::Null, serde_json::json!({"future":42})] {
             let path = root.path().join("partial.flc");
             let mut doc = Document::new("partial", Default::default())?;
+            doc.set_study(Some(study.located(&path, &study_root)?));
             doc.set_setup(setup.clone());
             doc.save(&path)?;
+            fluidcraft::study::Study::record_document(&study_root, &path)?;
             let mut app = Workspace::default();
             app.open_document(path, false)?;
             app.sync_document(false)?;
@@ -3559,7 +3907,7 @@ mod tests {
         app.navigate(Route::Setup(MESH));
         app.marks.mesh_stale = true;
         app.sync_document(false)?;
-        let copy = root.path().join("new.flc");
+        let copy = path.clone();
         app.save_document(copy.clone())?;
         finish(&mut app);
         let saved = serde_json::to_value(Document::open(&copy, Default::default())?.manifest())?;
@@ -3576,7 +3924,9 @@ mod tests {
     fn unknown_metadata_survives_inert_open_edit_and_save_as() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("original.flc");
-        let copy = root.path().join("copy.flc");
+        // Save As of a study to another document is refused until it copies
+        // the whole study (#158): the edit is saved over the same document.
+        let copy = path.clone();
         let mut app = Workspace::default();
         app.save_document(path.clone())?;
         finish(&mut app);
@@ -3707,24 +4057,29 @@ mod tests {
         let mut bytes = Vec::new();
         saved.read_asset("source/geometry.step", &mut bytes)?;
         assert_eq!(bytes, b"selected source");
-        let a = root.path().join("a");
-        let b = root.path().join("b");
-        std::fs::create_dir(&a)?;
-        std::fs::create_dir(&b)?;
+        // Cases are switched with their studies (as Open Recent does).
+        let (study_a, root_a) = fluidcraft::study::Study::create(root.path(), "A")?;
+        let (study_b, root_b) = fluidcraft::study::Study::create(root.path(), "B")?;
+        let a = study_a.case_folder(&root_a);
+        let b = study_b.case_folder(&root_b);
         std::fs::write(a.join("p"), "old result")?;
         std::fs::write(b.join("p"), "new result")?;
-        app.set_case(a.to_string_lossy().into_owned());
+        app.set_case(a.to_string_lossy().into_owned(), Some((study_a, root_a)));
+        assert!(
+            app.documents.path.is_none(),
+            "the document stays with its study"
+        );
         app.sync_document(true)?;
-        app.set_case(b.to_string_lossy().into_owned());
+        app.set_case(b.to_string_lossy().into_owned(), Some((study_b, root_b)));
         app.save_document(path.clone())?;
         finish(&mut app);
         let saved = Document::open(&path, Default::default())?;
         bytes.clear();
         saved.read_asset("attachments/0/case/p", &mut bytes)?;
         assert_eq!(bytes, b"old result");
-        bytes.clear();
-        saved.read_asset("case/p", &mut bytes)?;
-        assert_eq!(bytes, b"new result");
+        // A study's save holds no copy of the case.
+        assert!(app.documents.study.is_some());
+        assert!(!saved.manifest().assets.contains_key("case/p"));
         app.geometry = root
             .path()
             .join("other.step")
@@ -3732,6 +4087,1287 @@ mod tests {
             .into_owned();
         app.sync_document(false)?;
         assert!(app.documents.document.as_ref().unwrap().dirty());
+        Ok(())
+    }
+    fn new_study(app: &mut Workspace, location: &std::path::Path, name: &str) {
+        app.start_new_study(super::super::home::NewStudy {
+            model: String::new(),
+            name: name.into(),
+            location: location.to_string_lossy().into_owned(),
+        });
+    }
+    /// Save, close and reopen restores the Design and Scenario; the save
+    /// holds no copy of the case, and moving the whole Study folder (with
+    /// the document inside it) still opens.
+    #[test]
+    fn a_study_reopens_from_its_case_folder_after_the_folder_moves() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Bend");
+        let root = place.path().join("Bend");
+        let case = root.join("Design 1/Scenario 1");
+        assert_eq!(app.case, case.to_string_lossy());
+        assert_eq!(
+            app.study_folder_label(),
+            format!("Study folder: {}", root.display())
+        );
+        std::fs::create_dir_all(case.join("system"))?;
+        std::fs::write(case.join("system/controlDict"), "dictionary")?;
+        app.temperature = 315.0;
+        let path = root.join("Bend.flc");
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        let saved = Document::open(&path, Default::default())?;
+        let study = saved.manifest().study.clone().unwrap();
+        assert_eq!(study.name, "Bend");
+        assert_eq!(study.folder, ".");
+        assert_eq!(study.designs[0].name, "Design 1");
+        assert_eq!(study.designs[0].scenarios[0].name, "Scenario 1");
+        assert!(
+            !saved
+                .manifest()
+                .assets
+                .keys()
+                .any(|n| n.starts_with("case/")),
+            "the save copied the case"
+        );
+        drop(app);
+        let other = tempfile::tempdir()?;
+        let moved = other.path().join("Renamed");
+        std::fs::rename(&root, &moved)?;
+        let mut app = Workspace::default();
+        app.open_document(moved.join("Bend.flc"), false)?;
+        let moved = std::fs::canonicalize(&moved)?;
+        assert_eq!(
+            app.case,
+            moved.join("Design 1/Scenario 1").to_string_lossy()
+        );
+        assert_eq!(
+            std::fs::read_to_string(moved.join("Design 1/Scenario 1/system/controlDict"))?,
+            "dictionary"
+        );
+        assert_eq!(app.temperature, 315.0);
+        assert_eq!(app.documents.study.as_ref().unwrap().0.name, "Bend");
+        assert_eq!(
+            app.study_folder_label(),
+            format!("Study folder: {}", moved.display())
+        );
+        // The document without its Study folder: a message, nothing changes.
+        let alone = other.path().join("Alone.flc");
+        std::fs::copy(moved.join("Bend.flc"), &alone)?;
+        let before = app.case.clone();
+        let error = app.open_document(alone, false).unwrap_err().to_string();
+        assert!(
+            error.contains("Study folder of this document was not found"),
+            "{error}"
+        );
+        assert_eq!(app.case, before);
+        Ok(())
+    }
+    /// A document from before design studies is refused with a message,
+    /// on the open worker too, and the open document stays.
+    #[test]
+    fn documents_from_before_design_studies_are_refused_with_a_message() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("older.flc");
+        let mut doc = Document::new("older", Default::default())?;
+        doc.add_reader("case/system/controlDict", AssetKind::Setup, &b"dict"[..])?;
+        doc.save(&path)?;
+        let mut app = Workspace {
+            case: "current".into(),
+            temperature: 290.0,
+            ..Default::default()
+        };
+        let error = app
+            .open_document(path.clone(), false)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, OLDER_DOCUMENT);
+        app.start_open(path, false)?;
+        while app.documents.persisting() {
+            app.poll_open();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(app.documents.error, OLDER_DOCUMENT);
+        assert_eq!(app.case, "current");
+        assert_eq!(app.temperature, 290.0);
+        Ok(())
+    }
+    /// An example opens as a self-contained unsaved copy; its first Save
+    /// creates the Study folder beside the document and moves work there.
+    /// A folder of that name with files is refused.
+    #[test]
+    fn an_example_copy_gets_its_study_folder_on_first_save() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let example = root.path().join("example.flc");
+        let mut doc = Document::new("example", Default::default())?;
+        doc.add_reader("case/system/controlDict", AssetKind::Setup, &b"dict"[..])?;
+        doc.save(&example)?;
+        let open_copy = |app: &mut Workspace| -> anyhow::Result<()> {
+            app.opening_example = Some(example.clone());
+            app.open_document(example.clone(), false)
+        };
+        let mut app = Workspace::default();
+        open_copy(&mut app)?;
+        assert!(app.documents.study.is_none() && app.documents.path.is_none());
+        assert!(app.study_folder_label().contains("none yet"));
+        let saves = tempfile::tempdir()?;
+        let path = saves.path().join("Copy.flc");
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        let case = saves.path().join("Copy/Design 1/Scenario 1");
+        assert_eq!(std::fs::read(case.join("system/controlDict"))?, b"dict");
+        assert_eq!(
+            app.case,
+            std::fs::canonicalize(saves.path())?
+                .join("Copy/Design 1/Scenario 1")
+                .to_string_lossy()
+        );
+        assert!(!app.documents.document.as_ref().unwrap().dirty());
+        let saved = Document::open(&path, Default::default())?;
+        assert_eq!(saved.manifest().study.as_ref().unwrap().folder, "Copy");
+        assert!(!saved
+            .manifest()
+            .assets
+            .keys()
+            .any(|n| n.starts_with("case/")));
+        let mut reopened = Workspace::default();
+        reopened.open_document(path.clone(), false)?;
+        assert_eq!(reopened.case, app.case);
+        // The same name again: the folder has files, so it is refused.
+        let mut again = Workspace::default();
+        open_copy(&mut again)?;
+        again.save_document(path.clone())?;
+        finish(&mut again);
+        assert!(
+            again.documents.error.contains("already has files"),
+            "{}",
+            again.documents.error
+        );
+        assert!(again.documents.study.is_none());
+        Ok(())
+    }
+    /// A recovery snapshot of a study records its Study folder relative to
+    /// the snapshot, copies no case and leaves the unsaved state; recovering
+    /// it works on the Case folder again.
+    #[test]
+    fn a_study_recovery_snapshot_points_at_its_case_folder() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Recover");
+        std::fs::write(std::path::Path::new(&app.case).join("p"), "field")?;
+        app.temperature = 305.0;
+        app.sync_document(false)?;
+        let snapshots = tempfile::tempdir()?;
+        let snapshot = snapshots.path().join("recovery.flc");
+        app.start_persistence(snapshot.clone(), true)?;
+        finish(&mut app);
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        assert!(app.documents.path.is_none());
+        let saved = Document::open(&snapshot, Default::default())?;
+        assert!(saved
+            .manifest()
+            .study
+            .as_ref()
+            .unwrap()
+            .folder
+            .starts_with(".."));
+        assert!(!saved
+            .manifest()
+            .assets
+            .keys()
+            .any(|n| n.starts_with("case/")));
+        let snapshot_again = snapshot.clone();
+        let mut recovered = Workspace::default();
+        recovered.open_document(snapshot, true)?;
+        assert_eq!(
+            recovered.case,
+            std::fs::canonicalize(place.path())?
+                .join("Recover/Design 1/Scenario 1")
+                .to_string_lossy()
+        );
+        assert_eq!(recovered.temperature, 305.0);
+        assert!(recovered.documents.path.is_none());
+        assert!(recovered.documents.document.as_ref().unwrap().dirty());
+        // Without its Study folder it recovers, and the status says so.
+        let study_root = place.path().join("Recover");
+        std::fs::remove_dir_all(&study_root)?;
+        let mut alone = Workspace::default();
+        alone.open_document(snapshot_again, true)?;
+        assert!(alone.documents.study.is_none());
+        assert!(
+            alone
+                .status
+                .contains("The Study folder of this snapshot was not found at"),
+            "{}",
+            alone.status
+        );
+        assert!(alone.status.contains("Recover"), "{}", alone.status);
+        Ok(())
+    }
+    /// Open Recent on a study's Case folder brings its Study folder back:
+    /// the status names it and Save does not make another one.
+    #[test]
+    fn open_recent_on_a_case_folder_finds_its_study() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut first = Workspace::default();
+        new_study(&mut first, place.path(), "Again");
+        let case = first.case.clone();
+        let mut app = Workspace::default();
+        app.open_recent(case.clone());
+        assert_eq!(app.case, case);
+        let root = place.path().join("Again");
+        assert_eq!(
+            app.study_folder_label(),
+            format!("Study folder: {}", root.display())
+        );
+        app.save_document(root.join("Again.flc"))?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert_eq!(app.case, case, "no second Study folder");
+        assert_eq!(std::fs::read_dir(place.path())?.count(), 1);
+        // Any other folder is not opened: the study and case stay, and the
+        // next Save makes no new Study folder.
+        let other = tempfile::tempdir()?;
+        app.temperature = 301.0;
+        app.open_recent(other.path().to_string_lossy().into_owned());
+        assert_eq!(app.status, super::super::home::NOT_A_STUDY);
+        assert_eq!(app.case, case);
+        assert_eq!(app.documents.study.as_ref().unwrap().0.name, "Again");
+        assert_eq!(app.documents.path, Some(root.join("Again.flc")));
+        app.save_document(root.join("Again.flc"))?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert_eq!(std::fs::read_dir(place.path())?.count(), 1);
+        assert_eq!(std::fs::read_dir(other.path())?.count(), 0);
+        Ok(())
+    }
+    /// Save As never makes two documents share a Study folder (ADR 0008):
+    /// a saved study is refused to another document until Save As copies
+    /// the whole study, and saving to its own document still works.
+    #[test]
+    fn save_as_of_a_saved_study_to_another_document_is_refused() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Kept");
+        let root = place.path().join("Kept");
+        let path = root.join("Kept.flc");
+        // The first save of a new study goes where it is asked.
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        app.temperature = 320.0;
+        let elsewhere = place.path().join("Other.flc");
+        let error = app.save_document(elsewhere.clone()).unwrap_err();
+        assert_eq!(error.to_string(), SAVE_AS_STUDY);
+        assert!(!elsewhere.exists());
+        assert!(!app.documents.persisting());
+        assert_eq!(app.documents.path, Some(path.clone()));
+        // The same document, however it is spelled, is saved.
+        app.save_document(root.join(".").join("Kept.flc"))?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        let mut reopened = Workspace::default();
+        reopened.open_document(path, false)?;
+        assert_eq!(reopened.temperature, 320.0);
+        Ok(())
+    }
+    /// A received document cannot aim the app at a folder Fluidcraft did
+    /// not make as a Study folder: the folder is named and nothing changes.
+    #[test]
+    fn a_document_naming_an_unmarked_folder_is_refused() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let victim = place.path().join("victim");
+        std::fs::create_dir_all(victim.join("Design 1/Scenario 1"))?;
+        std::fs::write(victim.join("Design 1/Scenario 1/keep"), "keep")?;
+        std::fs::create_dir(place.path().join("docs"))?;
+        let path = place.path().join("docs/received.flc");
+        let mut doc = Document::new("received", Default::default())?;
+        doc.set_study(Some(fluidcraft::study::Study {
+            folder: "../victim".into(),
+            ..fluidcraft::study::Study::new("victim")
+        }));
+        doc.save(&path)?;
+        for recovery in [false, true] {
+            let mut app = Workspace {
+                case: "current".into(),
+                ..Default::default()
+            };
+            let error = app
+                .open_document(path.clone(), recovery)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("not a Fluidcraft Study folder"), "{error}");
+            assert!(error.contains("victim"), "{error}");
+            assert_eq!(app.case, "current");
+            assert!(app.documents.study.is_none());
+        }
+        assert_eq!(
+            std::fs::read_to_string(victim.join("Design 1/Scenario 1/keep"))?,
+            "keep"
+        );
+        Ok(())
+    }
+    /// A snapshot whose Study folder cannot be stored relative to it copies
+    /// the case instead, so it can still be recovered.
+    #[cfg(unix)]
+    #[test]
+    fn a_snapshot_copies_the_case_when_its_study_cannot_be_recorded() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, &place.path().join("..."), "Odd");
+        assert!(app.documents.study.is_some());
+        std::fs::write(std::path::Path::new(&app.case).join("p"), "field")?;
+        app.temperature = 307.0;
+        app.sync_document(false)?;
+        let snapshot = place.path().join("snapshots/recovery.flc");
+        std::fs::create_dir(place.path().join("snapshots"))?;
+        app.start_persistence(snapshot.clone(), true)?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        let saved = Document::open(&snapshot, Default::default())?;
+        assert!(saved.manifest().study.is_none());
+        assert!(saved.manifest().assets.contains_key("case/p"));
+        let mut recovered = Workspace::default();
+        recovered.open_document(snapshot, true)?;
+        assert_eq!(recovered.temperature, 307.0);
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(&recovered.case).join("p"))?,
+            "field"
+        );
+        Ok(())
+    }
+    /// Open Recent asked for during a snapshot changes the study together
+    /// with the case, when it runs; the old study's document is not reused.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn a_queued_open_recent_changes_the_study_with_the_case() -> anyhow::Result<()> {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        let place = tempfile::tempdir()?;
+        let (old, old_root) = fluidcraft::study::Study::create(place.path(), "Old")?;
+        app.documents.study = Some((old, old_root.clone()));
+        app.documents.path = Some(old_root.join("Old.flc"));
+        let (new, new_root) = fluidcraft::study::Study::create(place.path(), "New")?;
+        let case = new.case_folder(&new_root).to_string_lossy().into_owned();
+        app.recent = vec![case.clone()];
+        app.choose_home(HomeAction::Recent(0), &ctx);
+        assert_eq!(app.documents.study.as_ref().unwrap().0.name, "Old");
+        settle(&mut app, &ctx);
+        assert_eq!(app.documents.study.as_ref().unwrap().0.name, "Old");
+        discard(&mut app, &ctx);
+        assert_eq!(app.case, case);
+        assert_eq!(app.documents.study.as_ref().unwrap().0.name, "New");
+        assert_eq!(app.documents.study.as_ref().unwrap().1, new_root);
+        assert!(app.documents.path.is_none(), "a fresh document for New");
+        // A queued switch carries its study too.
+        let root = tempfile::tempdir()?;
+        let mut app = writing_recovery_snapshot(&ctx, root.path())?;
+        let (third, third_root) = fluidcraft::study::Study::create(place.path(), "Third")?;
+        let case = third
+            .case_folder(&third_root)
+            .to_string_lossy()
+            .into_owned();
+        app.set_case(case.clone(), Some((third, third_root)));
+        assert!(
+            app.documents.study.is_none(),
+            "changed before the switch ran"
+        );
+        settle(&mut app, &ctx);
+        assert_eq!(app.case, case);
+        assert_eq!(app.documents.study.as_ref().unwrap().0.name, "Third");
+        Ok(())
+    }
+
+    /// The document recorded in a Study folder's marker, as stored there.
+    fn marker_document(root: &std::path::Path) -> anyhow::Result<Option<String>> {
+        let marker: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
+            root.join(fluidcraft::study::MARKER),
+        )?)?;
+        Ok(marker["document"].as_str().map(str::to_owned))
+    }
+    /// The `.flc` files in `folder`.
+    fn documents_in(folder: &std::path::Path) -> anyhow::Result<Vec<String>> {
+        let mut names: Vec<_> = std::fs::read_dir(folder)?
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".flc"))
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+    /// A new study's first save records its document in the Study folder's
+    /// marker, relative to the folder, so moving the whole folder keeps
+    /// working; a document beside the folder is recorded as `../`.
+    #[test]
+    fn a_new_study_records_its_document_on_first_save() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Inside");
+        let root = place.path().join("Inside");
+        app.save_document(root.join("Inside.flc"))?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert_eq!(marker_document(&root)?.as_deref(), Some("Inside.flc"));
+        let other = tempfile::tempdir()?;
+        let moved = other.path().join("Moved");
+        std::fs::rename(&root, &moved)?;
+        Workspace::default().open_document(moved.join("Inside.flc"), false)?;
+        // Beside the Study folder.
+        let mut beside = Workspace::default();
+        new_study(&mut beside, place.path(), "Beside");
+        beside.save_document(place.path().join("Beside.flc"))?;
+        finish(&mut beside);
+        assert!(
+            beside.documents.error.is_empty(),
+            "{}",
+            beside.documents.error
+        );
+        assert_eq!(
+            marker_document(&place.path().join("Beside"))?.as_deref(),
+            Some("../Beside.flc")
+        );
+        Ok(())
+    }
+    /// Save of a new study writes `<Study folder>/<name>.flc` without asking
+    /// where, and records it.
+    #[test]
+    fn a_new_study_saves_to_its_default_document() -> anyhow::Result<()> {
+        let ctx = egui::Context::default();
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Plain");
+        let root = place.path().join("Plain");
+        app.file_save(&ctx);
+        assert!(app.documents.picker.is_none(), "the save dialog was used");
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert_eq!(documents_in(&root)?, ["Plain.flc"]);
+        assert_eq!(app.documents.path, Some(root.join("Plain.flc")));
+        assert_eq!(marker_document(&root)?.as_deref(), Some("Plain.flc"));
+        Ok(())
+    }
+    /// Open Recent, then wait for a document it opens.
+    fn recent(app: &mut Workspace, case: &str) {
+        app.open_recent(case.to_owned());
+        while app.documents.persisting() {
+            app.poll_open();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    /// A saved study `name` in `place` with `temperature` and a source
+    /// model; returns its case and document.
+    fn saved_study(
+        place: &std::path::Path,
+        name: &str,
+        temperature: f64,
+    ) -> anyhow::Result<(String, PathBuf)> {
+        let mut app = Workspace::default();
+        new_study(&mut app, place, name);
+        let model = place.join(format!("{name}.step"));
+        std::fs::write(&model, format!("{name} model"))?;
+        app.geometry = model.to_string_lossy().into_owned();
+        app.temperature = temperature;
+        let document = place.join(name).join(format!("{name}.flc"));
+        app.save_document(document.clone())?;
+        finish(&mut app);
+        anyhow::ensure!(app.documents.error.is_empty(), "{}", app.documents.error);
+        Ok((app.case.clone(), document))
+    }
+    /// Open Recent on another study opens that study's own document through
+    /// Open: a Save then never writes the previous study's state over it,
+    /// and the previous study's document is not touched.
+    #[test]
+    fn open_recent_then_save_never_writes_another_studys_document() -> anyhow::Result<()> {
+        let ctx = egui::Context::default();
+        let place = tempfile::tempdir()?;
+        let (_, a) = saved_study(place.path(), "A", 301.0)?;
+        let (b_case, b) = saved_study(place.path(), "B", 302.0)?;
+        let a_bytes = std::fs::read(&a)?;
+        let mut app = Workspace::default();
+        app.open_document(a.clone(), false)?;
+        recent(&mut app, &b_case);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert_eq!(app.documents.path, Some(b.clone()), "B's document is open");
+        assert_eq!(app.temperature, 302.0);
+        app.file_save(&ctx);
+        assert!(app.documents.picker.is_none(), "the save dialog was used");
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert_eq!(std::fs::read(&a)?, a_bytes, "A's document changed");
+        let saved = Document::open(&b, Default::default())?;
+        assert_eq!(saved.manifest().setup["temperature"], 302.0);
+        let mut model = Vec::new();
+        saved.read_asset("source/geometry.step", &mut model)?;
+        assert_eq!(model, b"B model");
+        // Without a Save, B's document is byte for byte as it was.
+        let b_bytes = std::fs::read(&b)?;
+        let mut app = Workspace::default();
+        app.open_document(a.clone(), false)?;
+        recent(&mut app, &b_case);
+        drop(app);
+        assert_eq!(std::fs::read(&b)?, b_bytes);
+        assert_eq!(std::fs::read(&a)?, a_bytes);
+        // Unsaved changes are asked about first, as for Open: nothing
+        // changes until the answer.
+        let mut app = Workspace::default();
+        app.open_document(a.clone(), false)?;
+        let case = app.case.clone();
+        app.temperature = 299.0;
+        app.sync_document(false)?;
+        recent(&mut app, &b_case);
+        assert!(app.documents.action_pending(), "no unsaved-changes prompt");
+        assert_eq!(app.case, case);
+        assert_eq!(app.documents.path, Some(a.clone()));
+        assert_eq!(std::fs::read(&a)?, a_bytes);
+        assert_eq!(std::fs::read(&b)?, b_bytes);
+        Ok(())
+    }
+    /// Open Recent on a study without a saved document starts a fresh
+    /// document for it: no setup, model, case or history crosses over from
+    /// the previous study, and Save records `<Study folder>/<name>.flc`.
+    #[test]
+    fn open_recent_carries_no_setup_or_history_between_studies() -> anyhow::Result<()> {
+        let ctx = egui::Context::default();
+        let place = tempfile::tempdir()?;
+        let (_, a) = saved_study(place.path(), "A", 301.0)?;
+        let a_bytes = std::fs::read(&a)?;
+        let (fresh, fresh_root) = fluidcraft::study::Study::create(place.path(), "Fresh")?;
+        let fresh_case = fresh.case_folder(&fresh_root);
+        // A saved study whose document is gone opens fresh too.
+        let (_, gone) = saved_study(place.path(), "Gone", 303.0)?;
+        std::fs::remove_file(&gone)?;
+        let gone_case = place.path().join("Gone/Design 1/Scenario 1");
+        for (case, root, name) in [
+            (&fresh_case, fresh_root.clone(), "Fresh"),
+            (&gone_case, place.path().join("Gone"), "Gone"),
+        ] {
+            let mut app = Workspace::default();
+            app.open_document(a.clone(), false)?;
+            recent(&mut app, &case.to_string_lossy());
+            assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+            assert_eq!(app.case, case.to_string_lossy());
+            assert_eq!(app.documents.study.as_ref().unwrap().0.name, name);
+            assert!(app.documents.path.is_none());
+            assert!(app.geometry.is_empty(), "the model crossed over");
+            assert_ne!(app.temperature, 301.0, "the setup crossed over");
+            assert!(
+                app.simulations.case_paths.is_empty(),
+                "history crossed over"
+            );
+            app.file_save(&ctx);
+            assert!(app.documents.picker.is_none(), "the save dialog was used");
+            finish(&mut app);
+            assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+            let document = root.join(format!("{name}.flc"));
+            assert_eq!(app.documents.path, Some(document.clone()));
+            assert_eq!(
+                marker_document(&root)?.as_deref(),
+                Some(format!("{name}.flc").as_str())
+            );
+            let saved = Document::open(&document, Default::default())?;
+            assert_ne!(saved.manifest().setup["temperature"], 301.0);
+            let foreign: Vec<_> = saved
+                .manifest()
+                .assets
+                .keys()
+                .filter(|n| {
+                    n.starts_with("source/")
+                        || n.starts_with("attachments/")
+                        || n.starts_with("scenarios/")
+                        || n.starts_with("case/")
+                })
+                .cloned()
+                .collect();
+            assert!(foreign.is_empty(), "{foreign:?}");
+            assert_eq!(std::fs::read(&a)?, a_bytes, "A's document changed");
+        }
+        Ok(())
+    }
+    /// A marker naming its document in any form Fluidcraft does not write
+    /// is damaged: Save and Open are refused with a plain message.
+    #[test]
+    fn a_damaged_marker_refuses_save_and_open() -> anyhow::Result<()> {
+        let ctx = egui::Context::default();
+        let place = tempfile::tempdir()?;
+        let (_, own) = saved_study(place.path(), "Mark", 300.0)?;
+        let root = place.path().join("Mark");
+        let bytes = std::fs::read(&own)?;
+        let elsewhere = place.path().join("elsewhere.flc");
+        for bad in [
+            "../../../x".to_owned(),
+            elsewhere.to_string_lossy().into_owned(),
+            "Mark.txt".to_owned(),
+        ] {
+            let mut app = Workspace::default();
+            app.open_document(own.clone(), false)?;
+            let marker = serde_json::json!({"format": 1, "name": "Mark", "document": bad});
+            std::fs::write(root.join(fluidcraft::study::MARKER), marker.to_string())?;
+            app.temperature = 310.0;
+            app.file_save(&ctx);
+            finish(&mut app);
+            assert!(
+                app.documents.error.contains("damaged"),
+                "{bad:?}: {}",
+                app.documents.error
+            );
+            assert_eq!(std::fs::read(&own)?, bytes, "{bad:?}");
+            let error = Workspace::default()
+                .open_document(own.clone(), false)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("damaged"), "{bad:?}: {error}");
+            assert!(!elsewhere.exists());
+            let marker = serde_json::json!({"format": 1, "name": "Mark", "document": "Mark.flc"});
+            std::fs::write(root.join(fluidcraft::study::MARKER), marker.to_string())?;
+        }
+        Ok(())
+    }
+    /// A document renamed inside its Study folder still opens while the
+    /// recorded one is gone, and its next Save records it; a copy is still
+    /// refused while the recorded document exists.
+    #[test]
+    fn a_renamed_document_opens_and_is_recorded_on_save() -> anyhow::Result<()> {
+        let ctx = egui::Context::default();
+        let place = tempfile::tempdir()?;
+        let (_, own) = saved_study(place.path(), "Name", 300.0)?;
+        let root = place.path().join("Name");
+        let renamed = root.join("Renamed.flc");
+        std::fs::rename(&own, &renamed)?;
+        let mut app = Workspace::default();
+        app.open_document(renamed.clone(), false)?;
+        assert_eq!(app.temperature, 300.0);
+        app.temperature = 304.0;
+        app.file_save(&ctx);
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert_eq!(marker_document(&root)?.as_deref(), Some("Renamed.flc"));
+        assert_eq!(documents_in(&root)?, ["Renamed.flc"]);
+        let copy = root.join("Copy.flc");
+        std::fs::copy(&renamed, &copy)?;
+        let error = Workspace::default()
+            .open_document(copy, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Renamed.flc"), "{error}");
+        Workspace::default().open_document(renamed, false)?;
+        Ok(())
+    }
+    /// A study never saved records its default document from the start,
+    /// so another document cannot claim it.
+    #[test]
+    fn a_foreign_document_cannot_claim_an_unsaved_study() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Open");
+        let root = place.path().join("Open");
+        let foreign = root.join("Foreign.flc");
+        let mut doc = Document::new("foreign", Default::default())?;
+        doc.set_study(Some(fluidcraft::study::Study {
+            folder: ".".into(),
+            ..fluidcraft::study::Study::new("Open")
+        }));
+        doc.save(&foreign)?;
+        let error = Workspace::default()
+            .open_document(foreign, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Open.flc"), "{error}");
+        Ok(())
+    }
+    /// A Study folder without its Case folder says the Case folder is
+    /// missing, naming it.
+    #[test]
+    fn a_study_folder_without_its_case_folder_says_so() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let (_, own) = saved_study(place.path(), "Hollow", 300.0)?;
+        let root = place.path().join("Hollow");
+        std::fs::remove_dir_all(root.join("Design 1"))?;
+        let error = Workspace::default()
+            .open_document(own, false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Case folder"), "{error}");
+        assert!(error.contains("Design 1/Scenario 1"), "{error}");
+        assert!(
+            !error.contains("Study folder of this document was not found"),
+            "{error}"
+        );
+        Ok(())
+    }
+    /// A first save whose Study folder was made but whose document could
+    /// not be written saves, when retried, where the user chose.
+    #[test]
+    fn a_failed_first_save_retries_to_the_chosen_document() -> anyhow::Result<()> {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir()?;
+        let example = root.path().join("example.flc");
+        let mut doc = Document::new("example", Default::default())?;
+        doc.add_reader("case/system/controlDict", AssetKind::Setup, &b"dict"[..])?;
+        doc.save(&example)?;
+        let mut app = Workspace {
+            opening_example: Some(example.clone()),
+            ..Default::default()
+        };
+        app.open_document(example, false)?;
+        let saves = tempfile::tempdir()?;
+        let chosen = saves.path().join("Copy.flc");
+        // Something in the way: the document cannot be written there.
+        std::fs::create_dir(&chosen)?;
+        std::fs::write(chosen.join("keep"), "keep")?;
+        app.save_document(chosen.clone())?;
+        finish(&mut app);
+        assert!(!app.documents.error.is_empty(), "the save did not fail");
+        assert!(app.documents.study.is_some(), "the Study folder was made");
+        std::fs::remove_dir_all(&chosen)?;
+        app.file_save(&ctx);
+        assert!(app.documents.picker.is_none(), "the save dialog was used");
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert!(chosen.is_file(), "not saved where chosen");
+        assert_eq!(app.documents.path, Some(chosen));
+        assert_eq!(
+            documents_in(&saves.path().join("Copy"))?,
+            Vec::<String>::new()
+        );
+        Ok(())
+    }
+    /// Saving a study to any document but the one in its marker is refused
+    /// with a plain message naming it, even without a document path.
+    #[test]
+    fn saving_a_study_to_another_document_than_its_recorded_one_is_refused() -> anyhow::Result<()> {
+        let ctx = egui::Context::default();
+        let place = tempfile::tempdir()?;
+        let mut first = Workspace::default();
+        new_study(&mut first, place.path(), "Only");
+        let root = place.path().join("Only");
+        first.save_document(root.join("Only.flc"))?;
+        finish(&mut first);
+        // Without a document path: a recovered study.
+        first.temperature = 306.0;
+        first.sync_document(false)?;
+        let snapshots = tempfile::tempdir()?;
+        let snapshot = snapshots.path().join("recovery.flc");
+        first.start_persistence(snapshot.clone(), true)?;
+        finish(&mut first);
+        let mut app = Workspace::default();
+        app.open_document(snapshot, true)?;
+        assert!(app.documents.path.is_none());
+        for elsewhere in [place.path().join("Second.flc"), root.join("Second.flc")] {
+            let error = app
+                .save_document(elsewhere.clone())
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with(SAVE_AS_STUDY), "{error}");
+            assert!(error.contains("Only.flc"), "{error}");
+            assert!(!elsewhere.exists());
+            assert!(!app.documents.persisting());
+        }
+        // Save As of a saved study does not open the save dialog either.
+        first.file_save_as(&ctx);
+        assert!(first.documents.picker.is_none(), "the save dialog was used");
+        assert!(
+            first.documents.error.starts_with(SAVE_AS_STUDY),
+            "{}",
+            first.documents.error
+        );
+        Ok(())
+    }
+    /// A document whose Study folder's marker names another document is
+    /// not opened; the message names both, and the study's own one opens.
+    #[test]
+    fn a_document_whose_marker_names_another_is_refused_on_open() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Own");
+        let root = place.path().join("Own");
+        let own = root.join("Own.flc");
+        app.save_document(own.clone())?;
+        finish(&mut app);
+        for copy in [root.join("Copy.flc"), place.path().join("Own.flc")] {
+            std::fs::copy(&own, &copy)?;
+            if copy.parent() == Some(place.path()) {
+                // Beside the folder, its record must still reach the study.
+                let mut doc = Document::open(&copy, Default::default())?;
+                let study = doc.manifest().study.clone().unwrap();
+                doc.set_study(Some(fluidcraft::study::Study {
+                    folder: "Own".into(),
+                    ..study
+                }));
+                doc.save(&copy)?;
+            }
+            let mut other = Workspace {
+                case: "current".into(),
+                ..Default::default()
+            };
+            let error = other
+                .open_document(copy.clone(), false)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("Own.flc"), "{error}");
+            assert!(error.contains(&copy.display().to_string()), "{error}");
+            assert_eq!(other.case, "current");
+        }
+        Workspace::default().open_document(own, false)?;
+        Ok(())
+    }
+    /// A recovered study restores to its recorded document: Save writes it
+    /// without asking where.
+    #[test]
+    fn a_recovered_study_saves_to_its_recorded_document() -> anyhow::Result<()> {
+        let ctx = egui::Context::default();
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Lost");
+        let root = place.path().join("Lost");
+        let own = root.join("Kept name.flc");
+        app.save_document(own.clone())?;
+        finish(&mut app);
+        app.temperature = 333.0;
+        app.sync_document(false)?;
+        let snapshots = tempfile::tempdir()?;
+        let snapshot = snapshots.path().join("recovery.flc");
+        app.start_persistence(snapshot.clone(), true)?;
+        finish(&mut app);
+        let mut recovered = Workspace::default();
+        recovered.open_document(snapshot, true)?;
+        recovered.file_save(&ctx);
+        assert!(
+            recovered.documents.picker.is_none(),
+            "the save dialog was used"
+        );
+        finish(&mut recovered);
+        assert!(
+            recovered.documents.error.is_empty(),
+            "{}",
+            recovered.documents.error
+        );
+        assert_eq!(recovered.documents.path, Some(own.clone()));
+        assert_eq!(documents_in(&root)?, ["Kept name.flc"]);
+        let mut reopened = Workspace::default();
+        reopened.open_document(own, false)?;
+        assert_eq!(reopened.temperature, 333.0);
+        Ok(())
+    }
+
+    /// The names of `document`'s assets that copy a case.
+    fn case_copies(document: &std::path::Path) -> anyhow::Result<Vec<String>> {
+        Ok(Document::open(document, Default::default())?
+            .manifest()
+            .assets
+            .keys()
+            .filter(|n| n.starts_with("case/") || n.starts_with("scenarios/"))
+            .cloned()
+            .collect())
+    }
+    /// A study's working case is always its Case folder: after a run, Save
+    /// copies no case into the document, and reopening works on the Case
+    /// folder (an edit on disk is seen). The run keeps its evidence.
+    #[test]
+    fn a_run_leaves_the_case_in_its_case_folder() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Run");
+        let root = place.path().join("Run");
+        let case = root.join("Design 1/Scenario 1");
+        std::fs::create_dir_all(case.join("system"))?;
+        std::fs::write(case.join("system/controlDict"), "first")?;
+        // Dispatch captures the case as run evidence, then the run ends.
+        app.sync_document(true)?;
+        app.history_start()?;
+        app.history_finish(fluidcraft::history::Status::Completed)?;
+        finish(&mut app);
+        let document = root.join("Run.flc");
+        app.save_document(document.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert_eq!(case_copies(&document)?, Vec::<String>::new());
+        let case = std::fs::canonicalize(&case)?;
+        for round in 0..2 {
+            let mut reopened = Workspace::default();
+            reopened.open_document(document.clone(), false)?;
+            assert_eq!(reopened.case, case.to_string_lossy(), "round {round}");
+            std::fs::write(case.join("system/controlDict"), format!("edit {round}"))?;
+            assert_eq!(
+                std::fs::read_to_string(
+                    std::path::Path::new(&reopened.case).join("system/controlDict")
+                )?,
+                format!("edit {round}")
+            );
+            // The run is still listed, with its evidence.
+            let saved = reopened.documents.document.as_ref().unwrap();
+            let history = fluidcraft::history::History::load_from(saved)?;
+            assert_eq!(history.simulations().len(), 1);
+            let run = history.simulations().values().next().unwrap();
+            let mut evidence = Vec::new();
+            saved.read_retained_asset(&run.assets()["case/system/controlDict"], &mut evidence)?;
+            assert_eq!(evidence, b"first");
+            reopened.temperature = 300.0 + f64::from(round);
+            reopened.save_document(document.clone())?;
+            finish(&mut reopened);
+            assert!(
+                reopened.documents.error.is_empty(),
+                "{}",
+                reopened.documents.error
+            );
+            assert_eq!(case_copies(&document)?, Vec::<String>::new());
+        }
+        Ok(())
+    }
+    /// A Case folder record that maps more than one scenario to the Case
+    /// folder (here: a run's scenario and a variation) is damaged: it is
+    /// ignored, and the variation's stored case is never dropped for it.
+    #[test]
+    fn a_damaged_case_folder_record_never_drops_a_stored_case() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Run");
+        let root = place.path().join("Run");
+        let case = root.join("Design 1/Scenario 1");
+        std::fs::create_dir_all(case.join("system"))?;
+        std::fs::write(case.join("system/controlDict"), "run")?;
+        app.sync_document(true)?;
+        app.history_start()?;
+        app.history_finish(fluidcraft::history::Status::Completed)?;
+        finish(&mut app);
+        let history =
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?;
+        let simulation = *history.simulations().keys().next().unwrap();
+        let base = *history.scenarios().keys().next().unwrap();
+        app.create_variation(simulation, "Variation")?;
+        finish(&mut app);
+        let history =
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?;
+        let variation = *history.scenarios().keys().last().unwrap();
+        assert_ne!(variation, base);
+        let document = root.join("Run.flc");
+        app.save_document(document.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        let stored = format!("scenarios/{variation}/system/controlDict");
+        assert!(case_copies(&document)?.contains(&stored));
+        // The record is edited to map both scenarios to the Case folder.
+        let mut edited = Document::open(&document, Default::default())?;
+        let record = serde_json::json!({
+            base.to_string(): "Design 1/Scenario 1",
+            variation.to_string(): "Design 1/Scenario 1",
+        });
+        edited.add_reader(
+            "analysis/case-folders.json",
+            AssetKind::Analysis,
+            &serde_json::to_vec(&record)?[..],
+        )?;
+        edited.save(&document)?;
+        drop(edited);
+        let mut reopened = Workspace::default();
+        reopened.open_document(document.clone(), false)?;
+        reopened.temperature += 1.0;
+        reopened.save_document(document.clone())?;
+        finish(&mut reopened);
+        assert!(
+            reopened.documents.error.is_empty(),
+            "{}",
+            reopened.documents.error
+        );
+        assert!(
+            case_copies(&document)?.contains(&stored),
+            "{:?}",
+            case_copies(&document)?
+        );
+        // The variation still opens, on its own stored case.
+        let mut again = Workspace::default();
+        again.open_document(document.clone(), false)?;
+        again.activate_scenario(variation)?;
+        finish(&mut again);
+        assert!(
+            again.documents.error.is_empty(),
+            "{}",
+            again.documents.error
+        );
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(&again.case).join("system/controlDict"))?,
+            "run"
+        );
+        assert_ne!(
+            std::fs::canonicalize(&again.case)?,
+            std::fs::canonicalize(&case)?
+        );
+        Ok(())
+    }
+    /// A one-entry Case folder record that maps a variation, which still
+    /// has its stored `scenarios/<id>/` case, to the Case folder is damaged
+    /// (a genuine record never has both): it is ignored, and Save keeps
+    /// the variation's stored case.
+    #[test]
+    fn a_case_folder_record_for_a_scenario_with_a_stored_case_is_ignored() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Run");
+        let root = place.path().join("Run");
+        let case = root.join("Design 1/Scenario 1");
+        std::fs::create_dir_all(case.join("system"))?;
+        std::fs::write(case.join("system/controlDict"), "run")?;
+        app.sync_document(true)?;
+        app.history_start()?;
+        app.history_finish(fluidcraft::history::Status::Completed)?;
+        finish(&mut app);
+        let history =
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?;
+        let simulation = *history.simulations().keys().next().unwrap();
+        app.create_variation(simulation, "Variation")?;
+        finish(&mut app);
+        let history =
+            fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?;
+        let variation = *history.scenarios().keys().last().unwrap();
+        let document = root.join("Run.flc");
+        app.save_document(document.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        let stored = format!("scenarios/{variation}/system/controlDict");
+        assert!(case_copies(&document)?.contains(&stored));
+        // The record is edited to map only the variation, which is active.
+        let mut edited = Document::open(&document, Default::default())?;
+        let record = serde_json::json!({ variation.to_string(): "Design 1/Scenario 1" });
+        edited.add_reader(
+            "analysis/case-folders.json",
+            AssetKind::Analysis,
+            &serde_json::to_vec(&record)?[..],
+        )?;
+        edited.add_reader(
+            "analysis/active-scenario.json",
+            AssetKind::Analysis,
+            &serde_json::to_vec(&Some(variation))?[..],
+        )?;
+        edited.save(&document)?;
+        drop(edited);
+        let mut reopened = Workspace::default();
+        reopened.open_document(document.clone(), false)?;
+        reopened.save_document(document.clone())?;
+        finish(&mut reopened);
+        assert!(
+            reopened.documents.error.is_empty(),
+            "{}",
+            reopened.documents.error
+        );
+        assert!(
+            case_copies(&document)?.contains(&stored),
+            "{:?}",
+            case_copies(&document)?
+        );
+        let mut again = Workspace::default();
+        again.open_document(document.clone(), false)?;
+        again.activate_scenario(variation)?;
+        finish(&mut again);
+        assert!(
+            again.documents.error.is_empty(),
+            "{}",
+            again.documents.error
+        );
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(&again.case).join("system/controlDict"))?,
+            "run"
+        );
+        assert_ne!(
+            std::fs::canonicalize(&again.case)?,
+            std::fs::canonicalize(&case)?
+        );
+        Ok(())
+    }
+    /// Save during a run of a study keeps no `case/` copy: the run's
+    /// evidence is captured by its history record when it ends.
+    #[test]
+    fn a_save_during_a_run_of_a_study_keeps_no_case_copy() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Running");
+        let root = place.path().join("Running");
+        let case = root.join("Design 1/Scenario 1");
+        std::fs::create_dir_all(case.join("system"))?;
+        std::fs::write(case.join("system/controlDict"), "dispatched")?;
+        // Dispatch captures the case, then the run is going.
+        app.sync_document(true)?;
+        assert!(app
+            .documents
+            .document
+            .as_ref()
+            .unwrap()
+            .manifest()
+            .assets
+            .contains_key("case/system/controlDict"));
+        app.job = Some(Job::start(Command::Check)?);
+        let document = root.join("Running.flc");
+        app.save_document(document.clone())?;
+        finish(&mut app);
+        app.job.as_mut().unwrap().shutdown_and_join().ok();
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert_eq!(case_copies(&document)?, Vec::<String>::new());
+        assert_eq!(
+            std::fs::read_to_string(case.join("system/controlDict"))?,
+            "dispatched"
+        );
+        Ok(())
+    }
+    /// An example copy (`example.flc` in `place`), opened unsaved.
+    fn example_copy(place: &std::path::Path) -> anyhow::Result<Workspace> {
+        let example = place.join("example.flc");
+        if !example.exists() {
+            let mut doc = Document::new("example", Default::default())?;
+            doc.add_reader("case/system/controlDict", AssetKind::Setup, &b"dict"[..])?;
+            doc.save(&example)?;
+        }
+        let mut app = Workspace {
+            opening_example: Some(example.clone()),
+            ..Default::default()
+        };
+        app.open_document(example, false)?;
+        Ok(app)
+    }
+    /// The first save of a copy is refused inside another study's folders.
+    #[test]
+    fn a_copy_is_not_first_saved_inside_another_study() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let (case, _) = saved_study(place.path(), "Host", 300.0)?;
+        let root = place.path().join("Host");
+        for folder in [std::path::PathBuf::from(&case), root.clone()] {
+            let mut app = example_copy(place.path())?;
+            let before: Vec<_> = std::fs::read_dir(&folder)?.collect();
+            app.save_document(folder.join("Copy.flc"))?;
+            finish(&mut app);
+            assert!(
+                app.documents.error.contains("inside the study"),
+                "{}",
+                app.documents.error
+            );
+            assert!(app.documents.study.is_none());
+            assert_eq!(std::fs::read_dir(&folder)?.count(), before.len());
+        }
+        Ok(())
+    }
+    /// The first save of a copy never replaces another study's document.
+    #[test]
+    fn a_copy_is_not_first_saved_over_another_studys_document() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut other = Workspace::default();
+        new_study(&mut other, place.path(), "Other");
+        let document = place.path().join("Report.flc");
+        other.save_document(document.clone())?;
+        finish(&mut other);
+        assert!(
+            other.documents.error.is_empty(),
+            "{}",
+            other.documents.error
+        );
+        let bytes = std::fs::read(&document)?;
+        let mut app = example_copy(place.path())?;
+        app.save_document(document.clone())?;
+        finish(&mut app);
+        assert!(
+            app.documents.error.contains("is the document of the study"),
+            "{}",
+            app.documents.error
+        );
+        assert_eq!(std::fs::read(&document)?, bytes);
+        assert!(!place.path().join("Report").exists());
+        Ok(())
+    }
+    /// A link anywhere inside the Case folder refuses open and recovery,
+    /// naming the link.
+    #[cfg(unix)]
+    #[test]
+    fn links_inside_the_case_folder_refuse_open_and_recovery() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let elsewhere = tempfile::tempdir()?;
+        let (case, document) = saved_study(place.path(), "Linked", 300.0)?;
+        let mut app = Workspace::default();
+        app.open_document(document.clone(), false)?;
+        app.temperature = 301.0;
+        app.sync_document(false)?;
+        let snapshots = tempfile::tempdir()?;
+        let snapshot = snapshots.path().join("recovery.flc");
+        app.start_persistence(snapshot.clone(), true)?;
+        finish(&mut app);
+        let link = std::path::Path::new(&case).join("constant/deep/outside");
+        std::fs::create_dir_all(link.parent().unwrap())?;
+        std::os::unix::fs::symlink(elsewhere.path(), &link)?;
+        for (path, recovery) in [(document, false), (snapshot, true)] {
+            let error = Workspace::default()
+                .open_document(path, recovery)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("link"), "{error}");
+            assert!(error.contains("constant/deep/outside"), "{error}");
+        }
+        Ok(())
+    }
+    /// A refused Save of an open study says what to do instead.
+    #[test]
+    fn a_refused_save_says_what_to_do() -> anyhow::Result<()> {
+        let place = tempfile::tempdir()?;
+        let mut first = Workspace::default();
+        new_study(&mut first, place.path(), "Guide");
+        let root = place.path().join("Guide");
+        first.save_document(root.join("Guide.flc"))?;
+        finish(&mut first);
+        first.temperature = 306.0;
+        first.sync_document(false)?;
+        let snapshots = tempfile::tempdir()?;
+        let snapshot = snapshots.path().join("recovery.flc");
+        first.start_persistence(snapshot.clone(), true)?;
+        finish(&mut first);
+        let mut app = Workspace::default();
+        app.open_document(snapshot, true)?;
+        std::fs::create_dir(place.path().join("Away"))?;
+        for elsewhere in [root.join("Second.flc"), place.path().join("Away/Guide.flc")] {
+            let error = app.save_document(elsewhere).unwrap_err().to_string();
+            assert!(error.contains("Use Save"), "{error}");
+            assert!(error.contains("close this study and open"), "{error}");
+        }
+        Ok(())
+    }
+    /// Open Recent follows a document beside the Study folder only when
+    /// that document's own record points back to the folder; otherwise the
+    /// study opens as a fresh document and Save never writes the other one.
+    #[test]
+    fn open_recent_follows_a_beside_document_only_back_to_its_study() -> anyhow::Result<()> {
+        let ctx = egui::Context::default();
+        let place = tempfile::tempdir()?;
+        let mut owner = Workspace::default();
+        new_study(&mut owner, place.path(), "Owner");
+        let shared = place.path().join("Shared.flc");
+        owner.temperature = 307.0;
+        owner.save_document(shared.clone())?;
+        finish(&mut owner);
+        assert!(
+            owner.documents.error.is_empty(),
+            "{}",
+            owner.documents.error
+        );
+        let bytes = std::fs::read(&shared)?;
+        let (stray, stray_root) = fluidcraft::study::Study::create(place.path(), "Stray")?;
+        std::fs::write(
+            stray_root.join(fluidcraft::study::MARKER),
+            serde_json::json!({"format": 1, "name": "Stray", "document": "../Shared.flc", "saved": true})
+                .to_string(),
+        )?;
+        let mut app = Workspace::default();
+        recent(&mut app, &stray.case_folder(&stray_root).to_string_lossy());
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert!(app.documents.path.is_none(), "Shared.flc was opened");
+        assert_eq!(app.documents.study.as_ref().unwrap().0.name, "Stray");
+        app.file_save(&ctx);
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert_eq!(std::fs::read(&shared)?, bytes, "Shared.flc changed");
+        assert_eq!(app.documents.path, Some(stray_root.join("Stray.flc")));
+        // The owner's own Open Recent still opens it.
+        let mut app = Workspace::default();
+        recent(&mut app, &owner.case);
+        assert_eq!(app.documents.path, Some(shared));
+        assert_eq!(app.temperature, 307.0);
         Ok(())
     }
 }

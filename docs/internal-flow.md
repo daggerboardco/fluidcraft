@@ -222,7 +222,8 @@ are in [examples](examples.md).
 
 The whole workflow runs in the app:
 
-1. Start a case (File → New or New from template…) and choose its case directory.
+1. Start a case (File → New or New from template…): give the study a name and a
+   location; its Study folder and Case folder are created.
 2. Geometry → **Import geometry…** the fluid region, a STEP model or a named-region
    STL. It is previewed at once in the viewport with its dimensions and its boundary
    regions. Model units default to millimetres; another unit previews it again at

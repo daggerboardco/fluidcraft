@@ -1,5 +1,41 @@
 use super::*;
 
+/// The New case dialog's fields, by accessible name.
+pub(super) const MODEL_FIELD: &str = "Model (optional)";
+pub(super) const CHOOSE_MODEL: &str = "Choose model…";
+pub(super) const NAME_FIELD: &str = "Name";
+pub(super) const LOCATION_FIELD: &str = "Location";
+/// The name a new study starts with.
+pub(super) const DEFAULT_STUDY_NAME: &str = "Study 1";
+/// The New case dialog's model, name and location, as last checked.
+pub(super) type PendingKey = (String, String, String);
+/// Open Recent on a folder that is not a study's Case folder.
+pub(super) const NOT_A_STUDY: &str = "This folder is not the Case folder of a design study, so it was not opened. Open the study's document, or start a new case with File → New.";
+
+/// A study accepted in the New case dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NewStudy {
+    /// A STEP or STL file to import into Design 1; empty for none.
+    pub(super) model: String,
+    pub(super) name: String,
+    pub(super) location: String,
+}
+/// The New case dialog's location as an absolute path: a relative one
+/// is taken from the current folder, as it was checked, so the study is
+/// made where the check looked even if the current folder changes.
+fn absolute_location(location: &str) -> String {
+    std::path::absolute(location)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_else(|| location.to_owned())
+}
+impl NewStudy {
+    /// The Case folder of its first Scenario.
+    pub(super) fn case_folder(&self) -> std::path::PathBuf {
+        fluidcraft::study::first_case_folder(std::path::Path::new(&self.location), &self.name)
+    }
+}
+
 // Exact retained bytes are a collision-free content fingerprint. Both converter
 // invocations consume the private read-only snapshot, never reopen the original.
 pub(super) struct PreviewSource {
@@ -522,26 +558,110 @@ impl Workspace {
             HomeAction::Example(index) => self.open_example_dialog(index, ctx),
         }
     }
+    /// Open Recent on a study's Case folder opens that study as Open does:
+    /// unsaved changes are asked about first, and the study's own document
+    /// (recorded in its Study folder) is opened. A study without a saved
+    /// document opens as a fresh document for its Study folder. The open
+    /// document is never carried over to another study. Any other folder
+    /// is not opened: without a study, Save would make a new one.
     pub(super) fn open_recent(&mut self, path: String) {
-        if std::path::Path::new(&path).is_dir() {
-            self.set_case(path);
-            self.navigate(Route::Setup(self.stage));
-        } else {
+        if !std::path::Path::new(&path).is_dir() {
             self.status = "Directory is missing; nothing changed.".into();
+            return;
+        }
+        if fluidcraft::study::Study::of_first_case_folder(std::path::Path::new(&path)).is_none() {
+            self.status = NOT_A_STUDY.into();
+            return;
+        }
+        if self.documents.recovering() && self.job.is_none() {
+            self.after_recovery(documents::AfterRecovery::Recent(path));
+            return;
+        }
+        if self.job.is_some() || self.documents.busy() {
+            self.announce_unavailable("Open Recent");
+            return;
+        }
+        if self
+            .documents
+            .document
+            .as_ref()
+            .is_some_and(fluidcraft::document::Document::dirty)
+        {
+            self.documents.pending = Some(documents::Action::Recent(path));
+        } else {
+            self.open_recent_study(path);
         }
     }
-    // Opens the New case dialog, which asks for the case directory.
+    /// Open Recent once unsaved changes are settled: the study's recorded
+    /// document through Open, else a fresh document for the study.
+    pub(super) fn open_recent_study(&mut self, path: String) {
+        let Some((study, root)) =
+            fluidcraft::study::Study::of_first_case_folder(std::path::Path::new(&path))
+        else {
+            self.status = NOT_A_STUDY.into();
+            return;
+        };
+        // A document beside the Study folder is followed only when its own
+        // record points back to this folder (study_document).
+        match fluidcraft::study::study_document(&root) {
+            Err(error) => self.documents.error = format!("{error:#}"),
+            Ok(Some(document)) => {
+                if let Err(error) = self.start_open(document, false) {
+                    self.documents.error = format!("{error:#}");
+                }
+            }
+            // No saved document, or it is gone or another study's: nothing
+            // of the open document, its setup, model or history goes with
+            // the study. Its Case folder is checked as on open.
+            Ok(None) => {
+                if let Err(error) = fluidcraft::study::check_case_folder(&study.case_folder(&root))
+                {
+                    self.documents.error = format!("{error:#}");
+                    return;
+                }
+                self.fields = Default::default();
+                self.geometry_tree = Default::default();
+                self.simulations = Default::default();
+                // Requests asked for the study being opened still run.
+                let queued = std::mem::take(&mut self.documents.after_recovery);
+                self.documents = Default::default();
+                self.documents.after_recovery = queued;
+                self.case.clear();
+                self.geometry.clear();
+                self.mesh = None;
+                self.preview_source = None;
+                self.preview_mesh = None;
+                self.apply_setup_value(&serde_json::Value::Null, true);
+                let name = study.name.clone();
+                self.set_case(path, Some((study, root)));
+                self.marks = Default::default();
+                self.settle_case_files();
+                self.detail.clear();
+                self.home_page = false;
+                self.navigate(Route::Setup(0));
+                self.status = format!(
+                    "Opened the study {name} as a new document; it has no saved document yet. Save writes it in its Study folder."
+                );
+            }
+        }
+    }
+    // Opens the New case dialog, which asks for an optional model, a name
+    // and a location.
     fn propose_start(&mut self, blank: bool) {
         self.pending_box = !blank;
         self.pending_blank = blank;
-        self.pending_case.clear();
+        self.pending_model.clear();
+        self.pending_name = DEFAULT_STUDY_NAME.into();
+        self.pending_location.clear();
         // The last flow type used; the Box baseline template is External flow.
         self.pending_internal = blank && self.prefs.internal_flow;
     }
     pub(super) fn cancel_selection(&mut self) {
         self.pending_box = false;
         self.pending_blank = false;
-        self.pending_case.clear();
+        self.pending_model.clear();
+        self.pending_name = DEFAULT_STUDY_NAME.into();
+        self.pending_location.clear();
         self.finish_selection_prompt();
     }
     fn finish_selection_prompt(&mut self) {
@@ -550,31 +670,68 @@ impl Workspace {
         self.documents.selection_prompt_focused = false;
         self.restore_commands_focus = 2;
     }
-    // Why the typed case directory cannot be used: a new case never goes into
-    // a folder that already has files. A new path or an empty folder is fine.
-    pub(super) fn pending_case_problem(&self) -> Option<&'static str> {
-        let path = std::path::Path::new(self.pending_case.trim());
-        if self.pending_case.trim().is_empty() || !path.exists() {
-            None
-        } else if !path.is_dir() {
-            Some("This path is a file. Choose an empty or new folder.")
-        } else if std::fs::read_dir(path).map_or(true, |mut entries| entries.next().is_some()) {
-            Some("This folder is not empty. Choose an empty or new folder.")
-        } else {
-            None
+    // Why the dialog's study cannot be created: a model that is not a STEP
+    // or STL file, a name that cannot be a folder, or a Study folder that
+    // already has files. An empty location only keeps Start disabled.
+    // The answer is kept until the model, name or location changes, so the
+    // dialog does not read the disk every frame; Start checks again.
+    pub(super) fn pending_study_problem(&self) -> Option<&'static str> {
+        let key: PendingKey = (
+            self.pending_model.clone(),
+            self.pending_name.clone(),
+            self.pending_location.clone(),
+        );
+        if let Some((cached, problem)) = &*self.pending_problem.borrow() {
+            if *cached == key {
+                return *problem;
+            }
         }
+        let problem = self.check_pending_study();
+        *self.pending_problem.borrow_mut() = Some((key, problem));
+        problem
+    }
+    /// Forget the kept answer: the next check reads the disk again.
+    pub(super) fn recheck_pending_study(&self) {
+        self.pending_problem.borrow_mut().take();
+    }
+    fn check_pending_study(&self) -> Option<&'static str> {
+        let model = self.pending_model.trim();
+        if !model.is_empty() {
+            let path = std::path::Path::new(model);
+            if !path.is_file() {
+                return Some(
+                    "The model file was not found. Choose a STEP or STL file, or leave it empty.",
+                );
+            }
+            if fluidcraft::geometry::SourceKind::of(path).is_err() {
+                return Some("The model must be a STEP or STL file.");
+            }
+        }
+        if self.pending_location.trim().is_empty() {
+            return fluidcraft::study::name_problem(&self.pending_name);
+        }
+        fluidcraft::study::new_study_problem(
+            std::path::Path::new(self.pending_location.trim()),
+            &self.pending_name,
+        )
     }
     pub(super) fn selection_ready(&self) -> bool {
         self.case_editable()
             && self.selection_pending()
-            && !self.pending_case.trim().is_empty()
-            && self.pending_case_problem().is_none()
+            && !self.pending_location.trim().is_empty()
+            && self.pending_study_problem().is_none()
     }
     pub(super) fn accept_selection(&mut self) {
+        // The folder may have changed since the dialog last looked.
+        self.recheck_pending_study();
         if !self.selection_ready() {
             return;
         }
-        let case = std::mem::take(&mut self.pending_case).trim().to_owned();
+        let new = NewStudy {
+            model: std::mem::take(&mut self.pending_model).trim().to_owned(),
+            name: std::mem::take(&mut self.pending_name).trim().to_owned(),
+            location: absolute_location(std::mem::take(&mut self.pending_location).trim()),
+        };
         // Remember only a flow type chosen in the dialog; a template sets its own.
         if !self.pending_box && self.prefs.internal_flow != self.pending_internal {
             self.prefs.internal_flow = self.pending_internal;
@@ -586,19 +743,33 @@ impl Workspace {
         // A recovery snapshot holds the document: the new case starts as one
         // queued step, so its setup and route never show beside the old case.
         if self.documents.recovering() {
-            self.after_recovery(documents::AfterRecovery::Accept(case));
+            let case = new.case_folder().to_string_lossy().into_owned();
+            self.after_recovery(documents::AfterRecovery::Accept(case, new));
             return;
         }
-        self.start_accepted_case(case);
+        self.start_new_study(new);
     }
-    /// The New case dialog's Start: the new case with the default setup.
-    pub(super) fn start_accepted_case(&mut self, case: String) {
+    /// The New case dialog's Start: the Study folder and its first Case
+    /// folder are created, the default setup is loaded, and a chosen model
+    /// is imported into Design 1.
+    pub(super) fn start_new_study(&mut self, new: NewStudy) {
+        let (study, root) = match fluidcraft::study::Study::create(
+            std::path::Path::new(&new.location),
+            &new.name,
+        ) {
+            Ok(created) => created,
+            Err(error) => {
+                self.status = format!("The study was not created: {error:#}");
+                return;
+            }
+        };
+        let case = study.case_folder(&root).to_string_lossy().into_owned();
         self.geometry.clear();
         // Both starts load their setup: the Box baseline template's setup is
         // the default setup (the engine's box baseline), as is a new case's.
         self.apply_setup_value(&serde_json::Value::Null, true);
         self.domain.set_internal(self.pending_internal);
-        self.set_case(case);
+        self.set_case(case, Some((study, root)));
         self.marks = Default::default();
         self.settle_case_files();
         self.preview_source = None;
@@ -607,6 +778,9 @@ impl Workspace {
         self.detail.clear();
         self.navigate(Route::Setup(0));
         self.status = "Set up each stage, then create the case on the Geometry stage".into();
+        if !new.model.is_empty() {
+            self.finish_geometry_pick(Ok(Some(new.model.into())));
+        }
     }
     pub(super) fn confirm_selection(&mut self, ctx: &egui::Context) {
         // Keep the proposal intact while the document decision owns the modal.
@@ -636,6 +810,7 @@ impl Workspace {
         let ready = self.selection_ready();
         let editable = self.case_editable();
         let mut browse_clicked = false;
+        let mut model_clicked = false;
         let mut start_clicked = false;
         let mut cancel_clicked = false;
         let mut cancel_id = egui::Id::NULL;
@@ -667,22 +842,45 @@ impl Workspace {
                     controls.push(option);
                 }
             }
-            ui.label("Choose a new directory for the OpenFOAM case. Existing files are never overwritten; the current setup is replaced.");
-            let label = ui.label("Case directory");
+            ui.label("Fluidcraft creates a Study folder with this name in the location; each Scenario gets its own Case folder inside it. A folder that already has files is never used; the current setup is replaced.");
+            let model_label = ui.label("Model (optional, STEP or STL)");
             ui.horizontal(|ui| {
                 let field = ui.add_enabled(
                     editable,
-                    egui::TextEdit::singleline(&mut self.pending_case).desired_width(300.0),
+                    egui::TextEdit::singleline(&mut self.pending_model).desired_width(300.0),
+                );
+                let field = field.labelled_by(model_label.id);
+                ui.ctx()
+                    .accesskit_node_builder(field.id, |node| node.set_label(MODEL_FIELD));
+                let choose = ui.add_enabled(editable, egui::Button::new(CHOOSE_MODEL));
+                model_clicked = choose.clicked();
+                controls.push(field);
+                controls.push(choose);
+            });
+            let name_label = ui.label(NAME_FIELD);
+            let field = ui.add_enabled(
+                editable,
+                egui::TextEdit::singleline(&mut self.pending_name).desired_width(300.0),
+            );
+            let field = field.labelled_by(name_label.id);
+            ui.ctx()
+                .accesskit_node_builder(field.id, |node| node.set_label(NAME_FIELD));
+            controls.push(field);
+            let label = ui.label(LOCATION_FIELD);
+            ui.horizontal(|ui| {
+                let field = ui.add_enabled(
+                    editable,
+                    egui::TextEdit::singleline(&mut self.pending_location).desired_width(300.0),
                 );
                 let field = field.labelled_by(label.id);
                 ui.ctx()
-                    .accesskit_node_builder(field.id, |node| node.set_label("Case directory"));
+                    .accesskit_node_builder(field.id, |node| node.set_label(LOCATION_FIELD));
                 let browse = ui.add_enabled(editable, egui::Button::new("Browse…"));
                 browse_clicked = browse.clicked();
                 controls.push(field);
                 controls.push(browse);
             });
-            if let Some(problem) = self.pending_case_problem() {
+            if let Some(problem) = self.pending_study_problem() {
                 accessibility::status(ui, problem);
             }
             ui.horizontal(|ui| {
@@ -724,6 +922,9 @@ impl Workspace {
         });
         if browse_clicked {
             self.browse_case(ctx);
+        }
+        if model_clicked {
+            self.import_geometry(ctx);
         }
         if cancel_clicked {
             self.cancel_selection();
@@ -968,6 +1169,20 @@ endsolid test
             root,
         )
     }
+    /// The New case dialog makes a relative location absolute, from the
+    /// current folder it was checked against.
+    #[test]
+    fn a_relative_location_is_made_absolute() {
+        let current = std::env::current_dir().unwrap();
+        assert_eq!(
+            super::absolute_location("not yet/made"),
+            current.join("not yet/made").to_str().unwrap()
+        );
+        assert_eq!(
+            super::absolute_location("/already/absolute"),
+            "/already/absolute"
+        );
+    }
     #[test]
     fn failed_generated_surface_read_replaces_reading_status() {
         let root = tempfile::tempdir().unwrap();
@@ -1000,17 +1215,20 @@ endsolid test
                 app.choose_home(HomeAction::New, &egui::Context::default());
             }
             app.choose_home(HomeAction::Blank, &egui::Context::default());
-            app.finish_folder_pick(Ok(Some("new-case".into())));
+            let location = tempfile::tempdir().unwrap();
+            let case = location.path().join("Study 1/Design 1/Scenario 1");
+            let case = case.to_string_lossy();
+            app.finish_folder_pick(Ok(Some(location.path().into())));
             let before = app.route();
             // A confirmation must be resolved, not navigated behind.
             app.navigate(Route::Home);
             assert_eq!(app.route(), before);
             app.accept_selection();
             assert_eq!(app.route(), Route::Setup(0));
-            assert_eq!(app.case, "new-case");
+            assert_eq!(app.case, case);
             app.navigate(Route::Home);
             assert_eq!(app.route(), Route::Home);
-            assert_eq!(app.case, "new-case");
+            assert_eq!(app.case, case);
             assert!(app.folder_pick.is_none() && !app.selection_pending());
         }
     }
@@ -1071,6 +1289,32 @@ endsolid test
         assert_eq!(app.zoom, 4.0);
     }
     #[test]
+    fn the_new_case_check_is_kept_until_an_input_changes_or_start() {
+        let location = tempfile::tempdir().unwrap();
+        let mut app = Workspace::default();
+        app.choose_home(HomeAction::Blank, &egui::Context::default());
+        app.pending_location = location.path().to_string_lossy().into_owned();
+        assert_eq!(app.pending_study_problem(), None);
+        // The folder fills up behind the dialog: frames keep the answer
+        // rather than reading the disk each time...
+        let taken = location.path().join(DEFAULT_STUDY_NAME);
+        std::fs::create_dir(&taken).unwrap();
+        std::fs::write(taken.join("notes.txt"), "keep").unwrap();
+        assert_eq!(app.pending_study_problem(), None);
+        // ...and Start checks again and refuses.
+        app.accept_selection();
+        assert!(app.selection_pending());
+        assert!(app
+            .pending_study_problem()
+            .is_some_and(|p| p.contains("already has files")));
+        assert!(!taken.join(fluidcraft::study::FIRST_DESIGN).exists());
+        // A changed input is checked at once.
+        app.pending_name = "Study 2".into();
+        assert_eq!(app.pending_study_problem(), None);
+        app.pending_name = DEFAULT_STUDY_NAME.into();
+        assert!(app.pending_study_problem().is_some());
+    }
+    #[test]
     fn templates_examples_open_recents_and_resume_record_views_only() {
         let ctx = egui::Context::default();
         let mut app = Workspace::default();
@@ -1078,24 +1322,43 @@ endsolid test
         app.choose_home(HomeAction::Templates, &ctx);
         assert_eq!(app.route(), Route::Templates);
         app.choose_home(HomeAction::Box, &ctx);
-        // Start needs the case directory the dialog asks for.
+        // Start needs the location the dialog asks for.
         app.accept_selection();
         assert_eq!(app.route(), Route::Templates);
-        app.pending_case = "box-case".into();
+        let location = tempfile::tempdir().unwrap();
+        app.pending_location = location
+            .path()
+            .join("box-case")
+            .to_string_lossy()
+            .into_owned();
         app.accept_selection();
         assert_eq!(app.route(), Route::Setup(0));
         app.choose_home(HomeAction::Start, &ctx); // Examples link.
         assert_eq!(app.route(), Route::Home);
         app.choose_home(HomeAction::Box, &ctx);
-        app.pending_case = "box-case-2".into();
+        app.pending_location = location
+            .path()
+            .join("box-case-2")
+            .to_string_lossy()
+            .into_owned();
         app.accept_selection();
+        let second = location
+            .path()
+            .join("box-case-2/Study 1/Design 1/Scenario 1");
         assert_eq!(app.route(), Route::Setup(0));
         // A chooser result outside the New case dialog changes nothing.
         app.navigate(Route::New);
         app.finish_folder_pick(Ok(Some(std::env::temp_dir())));
         assert_eq!(app.route(), Route::New);
-        assert_eq!(app.case, "box-case-2");
-        app.remember_case(std::env::temp_dir().to_string_lossy().into_owned());
+        assert_eq!(app.case, second.to_string_lossy());
+        let (recent, recent_root) =
+            fluidcraft::study::Study::create(location.path(), "Recent").unwrap();
+        app.remember_case(
+            recent
+                .case_folder(&recent_root)
+                .to_string_lossy()
+                .into_owned(),
+        );
         app.choose_home(HomeAction::Recent(0), &ctx);
         assert!(matches!(app.route(), Route::Setup(_)));
         app.navigate(Route::New);
@@ -1248,7 +1511,10 @@ endsolid test
         app.finish_preview(true);
         drain(&mut app);
         let bounds = app.display_mesh().unwrap().bounding_box();
-        app.set_case(root.join("missing-case").to_string_lossy().into_owned());
+        app.set_case(
+            root.join("missing-case").to_string_lossy().into_owned(),
+            None,
+        );
         app.load_surface();
         drain(&mut app);
         assert!(app.mesh.is_none());

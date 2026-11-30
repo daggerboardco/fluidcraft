@@ -84,12 +84,17 @@ save the nearest older `stage` index for earlier versions.
 Home uses the pinned upstream start_page component. A case starts from a template
 (the first choice on the start page and the New page, and File → New from template…)
 or as a new case with the default setup (the Box baseline template's setup is that
-default setup too). Either opens the New case dialog, which asks once for the case
-directory (typed, or chosen with the native folder chooser): a new path or an existing
-empty folder; a folder with files is refused with a message. Start new case replaces
-the in-memory setup with the start's setup; existing files remain untouched.
-The setup pages show the case directory once, in the status area. There is no start
-from STEP. Geometry is imported into a case on the Geometry stage: Import geometry…
+default setup too). Either opens the New case dialog, which asks once for an optional
+model (a STEP or STL file), a name and a location (typed, or chosen with the native
+choosers). Start new case creates the **Study folder** from the name in the location,
+with the first Scenario's **Case folder** `Design 1/Scenario 1/` inside it; a Study
+folder that already has files is refused with a message. It replaces the in-memory
+setup with the start's setup, and a chosen model is imported into Design 1; without
+one the study opens empty. The setup pages show "Study folder: …" once, in the status
+area. Save writes the `.flc` document for its Study folder (the save chooser starts in the
+Study folder, named after the study) and keeps the case in its Case folder; see
+[native documents](native-documents.md#design-study-and-study-folder). There is no
+separate start from STEP: the dialog's model uses Import geometry. Geometry is imported into a case on the Geometry stage: Import geometry…
 takes a STEP model or an STL surface, in millimetres unless another unit is chosen,
 and previews it at once (see [internal flow](internal-flow.md#native-app) and
 [accessibility](accessibility.md#geometry-import)). A document saved with geometry

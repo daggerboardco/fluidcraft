@@ -20,6 +20,12 @@ pub struct Limits {
     pub entries: usize,
     pub metadata_bytes: usize,
 }
+#[cfg(test)]
+thread_local! {
+    /// Staging copies made by this thread, so tests can tell a read in
+    /// place from a copy.
+    static STAGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -59,6 +65,11 @@ pub struct Manifest {
     pub assets: BTreeMap<String, Asset>,
     #[serde(default)]
     pub retained: BTreeMap<String, Asset>,
+    /// The Design study: its Designs and Scenarios and, relative to the
+    /// document, its Study folder. Absent in self-contained documents
+    /// (templates, example packs, recovery snapshots of those).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub study: Option<crate::study::Study>,
     /// Same-schema extensions remain inert and count toward the metadata quota.
     #[serde(flatten)]
     pub extensions: BTreeMap<String, serde_json::Value>,
@@ -254,6 +265,26 @@ impl Document {
     pub fn set_view(&mut self, view: serde_json::Value) {
         self.manifest.view = view;
         self.dirty = true;
+    }
+    pub fn set_study(&mut self, study: Option<crate::study::Study>) {
+        if self.manifest.study != study {
+            self.manifest.study = study;
+            self.dirty = true;
+        }
+    }
+    /// [`save_snapshot`](Self::save_snapshot) with `study` in place of the
+    /// document's own record, which is left as it was: a snapshot elsewhere
+    /// stores the Study folder relative to itself, and a snapshot never
+    /// changes the unsaved state.
+    pub fn save_snapshot_with_study(
+        &mut self,
+        path: &Path,
+        study: Option<crate::study::Study>,
+    ) -> Result<()> {
+        let own = std::mem::replace(&mut self.manifest.study, study);
+        let result = self.save_snapshot(path);
+        self.manifest.study = own;
+        result
     }
     pub fn set_interrupted(&mut self, interrupted: bool) {
         self.manifest.interrupted = interrupted;
@@ -579,6 +610,31 @@ impl Document {
     /// Read-only admission before copying into private staging. Unknown versions fail
     /// closed; the first released schema has no legacy native schema to migrate.
     pub fn open(path: &Path, limits: Limits) -> Result<Self> {
+        let (staging, frozen, source, manifest) = Self::admit(path, limits)?;
+        Self::open_admitted(staging, frozen, source, manifest, limits)
+    }
+    /// The study record of the document at `path`, read with the same
+    /// admission checks as [`open`](Self::open) but without reading its
+    /// assets.
+    ///
+    /// The file is read in place, read-only (no staging copy), so this is
+    /// cheap for a large document: only its header, layout and manifest are
+    /// read.
+    pub fn read_study(path: &Path, limits: Limits) -> Result<Option<crate::study::Study>> {
+        Self::check_file(path, limits)?;
+        // `immutable=1`: no locks, no journal or WAL files, no hot-journal
+        // recovery; the file in place is never written.
+        let source = Connection::open_with_flags(
+            immutable_uri(&std::path::absolute(path)?),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        Ok(Self::check_database(&source, limits)?.study)
+    }
+    /// A regular file within the size limit with the SQLite signature.
+    fn check_file(path: &Path, limits: Limits) -> Result<()> {
         ensure!(
             fs::symlink_metadata(path)?.file_type().is_file(),
             "document must be a regular file"
@@ -593,7 +649,28 @@ impl Document {
             &signature == b"SQLite format 3\0",
             "not a native Fluidcraft document (legacy FLIC is unsupported)"
         );
+        // Header bytes 18 and 19 (file format write and read versions) are
+        // 1 for rollback journal mode and 2 for WAL mode.
+        let mut versions = [0u8; 2];
+        let mut file = File::open(path)?;
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(18))?;
+        file.read_exact(&mut versions)?;
+        ensure!(
+            versions == [1, 1],
+            "native documents must not require journal sidecars"
+        );
+        Ok(())
+    }
+    /// Copy the document into private staging and check its signature,
+    /// layout and manifest.
+    fn admit(
+        path: &Path,
+        limits: Limits,
+    ) -> Result<(tempfile::TempDir, std::path::PathBuf, Connection, Manifest)> {
+        Self::check_file(path, limits)?;
         let staging = tempfile::tempdir()?;
+        #[cfg(test)]
+        STAGED.with(|n| n.set(n.get() + 1));
         let frozen = staging.path().join("document");
         let input = File::open(path)?;
         let mut output = File::create(&frozen)?;
@@ -607,7 +684,12 @@ impl Document {
             &frozen,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        configure(&source)?;
+        let manifest = Self::check_database(&source, limits)?;
+        Ok((staging, frozen, source, manifest))
+    }
+    /// Check an open document's layout and read its manifest.
+    fn check_database(source: &Connection, limits: Limits) -> Result<Manifest> {
+        configure(source)?;
         let journal: String = source.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
         ensure!(
             journal == "delete",
@@ -647,6 +729,18 @@ impl Document {
         let bytes: Vec<u8> =
             source.query_row("SELECT data FROM manifest WHERE id=1", [], |r| r.get(0))?;
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
+        if let Some(study) = &manifest.study {
+            study.validate().context("invalid design study record")?;
+        }
+        Ok(manifest)
+    }
+    fn open_admitted(
+        staging: tempfile::TempDir,
+        frozen: std::path::PathBuf,
+        source: Connection,
+        manifest: Manifest,
+        limits: Limits,
+    ) -> Result<Self> {
         ensure!(manifest.assets.len() <= limits.entries, "asset count limit");
         let mut total = 0u64;
         ensure!(
@@ -707,6 +801,26 @@ impl Document {
     }
 }
 
+/// A SQLite URI that opens the file at the absolute `path` immutable.
+fn immutable_uri(path: &Path) -> String {
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    let bytes = path.to_string_lossy().replace('\\', "/").into_bytes();
+    let mut uri = String::from("file://");
+    if bytes.first() != Some(&b'/') {
+        uri.push('/');
+    }
+    for &b in &bytes {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri.push_str("?immutable=1");
+    uri
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,6 +1054,165 @@ mod tests {
         z.write_all(&vec![0; CHUNK + 1])?;
         db.execute("UPDATE chunks SET data=?1", [z.finish()?])?;
         assert!(Document::open(&path, Limits::default()).is_err());
+        Ok(())
+    }
+    #[test]
+    fn the_study_record_is_read_in_place_without_a_copy() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("study.flc");
+        let mut doc = Document::new("Study", Limits::default())?;
+        let study = crate::study::Study {
+            folder: ".".into(),
+            ..crate::study::Study::new("Study")
+        };
+        doc.set_study(Some(study.clone()));
+        doc.add_reader("case/big", AssetKind::Setup, &vec![7u8; 1 << 20][..])?;
+        doc.save(&path)?;
+        let before = STAGED.with(|n| n.get());
+        assert_eq!(
+            Document::read_study(&path, Limits::default())?,
+            Some(study.clone())
+        );
+        assert_eq!(
+            STAGED.with(|n| n.get()),
+            before,
+            "read_study copied the document"
+        );
+        // Any file name, read where it is.
+        let odd = root.path().join("odd ?#%&=name.flc");
+        fs::copy(&path, &odd)?;
+        assert_eq!(
+            Document::read_study(&odd, Limits::default())?,
+            Some(study.clone())
+        );
+        fs::remove_file(&odd)?;
+        // The same limits and checks as open still apply.
+        let small = Limits {
+            file_bytes: 1024,
+            ..Limits::default()
+        };
+        assert!(Document::read_study(&path, small).is_err());
+        let not_a_document = root.path().join("text.flc");
+        fs::write(&not_a_document, "hello, this is not sqlite at all")?;
+        assert!(Document::read_study(&not_a_document, Limits::default()).is_err());
+        // Open still works on its own copy.
+        Document::open(&path, Limits::default())?;
+        assert_eq!(STAGED.with(|n| n.get()), before + 1);
+        Ok(())
+    }
+    /// Every name in `dir` with its bytes.
+    fn listing(dir: &Path) -> Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
+        let mut entries = fs::read_dir(dir)?
+            .map(|e| {
+                let e = e?;
+                Ok((e.file_name(), fs::read(e.path())?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        entries.sort();
+        Ok(entries)
+    }
+    /// Reading the study record of a WAL-mode file writes nothing: no
+    /// `-wal`/`-shm` files appear and the file is unchanged.
+    #[test]
+    fn reading_the_study_of_a_wal_file_writes_nothing() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("study.flc");
+        let mut doc = Document::new("Study", Limits::default())?;
+        doc.set_study(Some(crate::study::Study::new("Study")));
+        doc.save(&path)?;
+        let db = Connection::open(&path)?;
+        let mode: String = db.pragma_update_and_check(None, "journal_mode", "wal", |r| r.get(0))?;
+        assert_eq!(mode, "wal");
+        drop(db);
+        let before = listing(root.path())?;
+        assert_eq!(before.len(), 1, "{before:?}");
+        let _ = Document::read_study(&path, Limits::default());
+        let after = listing(root.path())?;
+        let names =
+            |l: &[(std::ffi::OsString, Vec<u8>)]| l.iter().map(|e| e.0.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&after), names(&before));
+        assert!(after == before, "the file changed");
+        Ok(())
+    }
+    /// A file with a hot journal beside it is refused or read as it is:
+    /// never rolled back, and the journal is left in place.
+    #[test]
+    fn reading_the_study_of_a_file_with_a_hot_journal_writes_nothing() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("study.flc");
+        let mut doc = Document::new("Study", Limits::default())?;
+        doc.set_study(Some(crate::study::Study::new("Study")));
+        doc.add_reader("case/big", AssetKind::Setup, &vec![7u8; 1 << 20][..])?;
+        doc.save(&path)?;
+        // A transaction that has spilled to the file, copied while open:
+        // the copies are a database and its hot journal.
+        let db = Connection::open(&path)?;
+        db.pragma_update(None, "cache_size", 1)?;
+        db.execute_batch("BEGIN; UPDATE chunks SET data=zeroblob(length(data));")?;
+        let copy = tempfile::tempdir()?;
+        let copied = copy.path().join("study.flc");
+        fs::copy(&path, &copied)?;
+        fs::copy(
+            root.path().join("study.flc-journal"),
+            copy.path().join("study.flc-journal"),
+        )?;
+        db.execute_batch("ROLLBACK")?;
+        drop(db);
+        let before = listing(copy.path())?;
+        assert_eq!(before.len(), 2, "{before:?}");
+        let _ = Document::read_study(&copied, Limits::default());
+        let after = listing(copy.path())?;
+        let names =
+            |l: &[(std::ffi::OsString, Vec<u8>)]| l.iter().map(|e| e.0.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&after), names(&before));
+        assert!(after == before, "a file changed");
+        Ok(())
+    }
+    #[test]
+    fn a_study_record_round_trips_and_a_malformed_one_is_refused() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("study.flc");
+        let mut doc = Document::new("Study", Limits::default())?;
+        assert!(doc.manifest().study.is_none());
+        let study = crate::study::Study {
+            folder: ".".into(),
+            ..crate::study::Study::new("Study")
+        };
+        doc.set_study(Some(study.clone()));
+        doc.save(&path)?;
+        assert_eq!(
+            Document::open(&path, Limits::default())?.manifest().study,
+            Some(study.clone())
+        );
+        // A snapshot elsewhere stores its own record and changes nothing here.
+        let other = crate::study::Study {
+            folder: "../Study".into(),
+            ..study.clone()
+        };
+        let snapshot = root.path().join("snapshot.flc");
+        doc.save_snapshot_with_study(&snapshot, Some(other.clone()))?;
+        assert!(!doc.dirty());
+        assert_eq!(doc.manifest().study, Some(study));
+        assert_eq!(
+            Document::open(&snapshot, Limits::default())?
+                .manifest()
+                .study,
+            Some(other)
+        );
+        // An absolute or escaping record is refused on open.
+        let mut manifest = doc.manifest().clone();
+        manifest.study.as_mut().unwrap().designs[0].folder = "../../escape".into();
+        let db = Connection::open(&path)?;
+        db.execute(
+            "UPDATE manifest SET data=?1",
+            [serde_json::to_vec(&manifest)?],
+        )?;
+        drop(db);
+        let error = Document::open(&path, Limits::default()).err().unwrap();
+        assert!(
+            format!("{error:#}").contains("invalid design study record"),
+            "{error:#}"
+        );
         Ok(())
     }
 }

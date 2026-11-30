@@ -20,10 +20,16 @@ pub(super) enum HistoryCompletion {
     Persisted,
     Dispatch(Command),
 }
+/// Scenarios whose working case is a Case folder of the study, by the
+/// folder's path inside the Study folder (`Design 1/Scenario 1`).
+pub(super) type CaseFolders = std::collections::BTreeMap<u64, String>;
+/// Where the document keeps `CaseFolders`.
+const CASE_FOLDERS: &str = "analysis/case-folders.json";
 pub(super) fn persist(
     doc: &mut fluidcraft::document::Document,
     history: &History,
     selection: Option<u64>,
+    case_folders: &CaseFolders,
 ) -> anyhow::Result<()> {
     doc.update_assets(|doc| {
         history.save_to(doc)?;
@@ -33,8 +39,46 @@ pub(super) fn persist(
             fluidcraft::document::AssetKind::Analysis,
             &selection[..],
         )?;
+        let case_folders = serde_json::to_vec(case_folders)?;
+        doc.add_reader(
+            CASE_FOLDERS,
+            fluidcraft::document::AssetKind::Analysis,
+            &case_folders[..],
+        )?;
         Ok(())
     })
+}
+/// The scenarios a document refers to by Case folder; none when it has
+/// no readable record. A study has one Case folder, worked on by one
+/// scenario: a record that maps more than one scenario, or any scenario
+/// to another folder than `study`'s Case folder, or a scenario that still
+/// has a stored `scenarios/<id>/` case (the Save that writes a mapping
+/// drops that copy, so a genuine record never has both), is damaged and
+/// ignored as a whole (each scenario then uses its stored case, as without
+/// a record), so it can never cost a scenario its stored case.
+fn read_case_folders(
+    doc: &fluidcraft::document::Document,
+    study: Option<&fluidcraft::study::Study>,
+) -> CaseFolders {
+    let mut bytes = Vec::new();
+    let record: CaseFolders = doc
+        .read_asset(CASE_FOLDERS, &mut bytes)
+        .ok()
+        .and_then(|()| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let reference = study.and_then(fluidcraft::study::Study::case_reference);
+    let assets = &doc.manifest().assets;
+    let sound = record.len() <= 1
+        && reference.is_some_and(|reference| record.values().all(|r| *r == reference))
+        && record.keys().all(|id| {
+            let prefix = format!("scenarios/{id}/");
+            !assets.keys().any(|name| name.starts_with(&prefix))
+        });
+    if sound {
+        record
+    } else {
+        CaseFolders::new()
+    }
 }
 fn capture_inputs(
     doc: &mut fluidcraft::document::Document,
@@ -81,7 +125,7 @@ fn retained_case(
 #[derive(Default)]
 pub(super) struct Simulations {
     history: History,
-    scenario: Option<u64>,
+    pub(super) scenario: Option<u64>,
     cases: std::collections::BTreeMap<u64, tempfile::TempDir>,
     sources: std::collections::BTreeMap<u64, tempfile::TempDir>,
     pub(super) geometry_paths: std::collections::BTreeMap<u64, String>,
@@ -137,13 +181,30 @@ impl Simulations {
         self.template_picker.is_some()
     }
 }
+/// Copy each scenario's working case into the document as
+/// `scenarios/<id>/`, except the scenarios in `case_folders`: their case is
+/// a Case folder of the study, never copied, and older copies are dropped.
 pub(super) fn capture_scenarios(
     doc: &mut fluidcraft::document::Document,
     paths: &std::collections::BTreeMap<u64, String>,
+    case_folders: &CaseFolders,
 ) -> anyhow::Result<()> {
+    for id in case_folders.keys() {
+        let prefix = format!("scenarios/{id}/");
+        let copies: Vec<_> = doc
+            .manifest()
+            .assets
+            .keys()
+            .filter(|name| name.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for name in copies {
+            doc.delete_asset(&name);
+        }
+    }
     for (id, path) in paths {
         let path = std::path::Path::new(path);
-        if !path.is_dir() {
+        if !path.is_dir() || case_folders.contains_key(id) {
             continue;
         }
         let mut frozen = fluidcraft::document::Document::new("Scenario", Default::default())?;
@@ -311,6 +372,10 @@ impl Workspace {
         });
     }
 
+    /// Capture the active Scenario before a run. In a study its working
+    /// case is its Case folder: recorded by reference (see
+    /// `case_folder_references`), never copied into the document; the run
+    /// keeps its own evidence when it finishes.
     pub(super) fn history_start(&mut self) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.geometry_review_pending(),
@@ -383,27 +448,66 @@ impl Workspace {
         }
         Ok(())
     }
+    /// The scenarios whose working case is the study's Case folder, by
+    /// its path inside the Study folder. None outside a study.
+    pub(super) fn case_folder_references(&self) -> CaseFolders {
+        let Some((study, root)) = &self.documents.study else {
+            return CaseFolders::new();
+        };
+        let (Some(reference), folder) = (study.case_reference(), study.case_folder(root)) else {
+            return CaseFolders::new();
+        };
+        let canonical = std::fs::canonicalize(&folder).ok();
+        let references: CaseFolders = self
+            .simulations
+            .case_paths
+            .iter()
+            .filter(|(_, path)| {
+                let path = std::path::Path::new(path);
+                path == folder
+                    || canonical.is_some() && std::fs::canonicalize(path).ok() == canonical
+            })
+            .map(|(id, _)| (*id, reference.clone()))
+            .collect();
+        // One scenario works in the Case folder. More is a damaged state:
+        // refer to none, so no scenario's stored case is dropped for it.
+        if references.len() > 1 {
+            CaseFolders::new()
+        } else {
+            references
+        }
+    }
     pub(super) fn history_snapshot(&mut self) -> anyhow::Result<(History, Option<u64>)> {
         self.refresh_history()?;
         Ok((self.simulations.history.clone(), self.simulations.scenario))
     }
     pub(super) fn persist_history(&mut self) -> anyhow::Result<()> {
         let (history, selection) = self.history_snapshot()?;
+        let case_folders = self.case_folder_references();
         self.start_history_work(move |doc| {
-            persist(doc, &history, selection)?;
+            persist(doc, &history, selection, &case_folders)?;
             Ok(HistoryCompletion::Persisted)
         })
     }
     #[cfg(test)]
     pub(super) fn restore_history(&mut self) -> anyhow::Result<()> {
-        self.simulations =
-            Self::prepare_history(self.documents.document.as_ref().unwrap(), &mut self.case)?;
+        let study = self.documents.study.clone();
+        self.simulations = Self::prepare_history(
+            self.documents.document.as_ref().unwrap(),
+            &mut self.case,
+            study.as_ref().map(|(study, root)| (study, root.as_path())),
+        )?;
         Ok(())
     }
+    /// The history of `doc` ready to use. A scenario the document refers
+    /// to by Case folder works in that folder of `study` (the study and its
+    /// Study folder); the others work in private copies of their case.
     pub(super) fn prepare_history(
         doc: &fluidcraft::document::Document,
         case: &mut String,
+        study: Option<(&fluidcraft::study::Study, &std::path::Path)>,
     ) -> anyhow::Result<Simulations> {
+        let case_folders = read_case_folders(doc, study.map(|(study, _)| study));
         let history = History::load_from(doc)?;
         for scenario in history.scenarios().values() {
             super::domain_editor::Editor::from_metadata(&scenario.setup)?;
@@ -446,6 +550,13 @@ impl Workspace {
                 sources.insert(*id, source);
             }
 
+            if let Some(folder) = study
+                .zip(case_folders.get(id))
+                .and_then(|((study, root), reference)| study.referenced_case(root, reference))
+            {
+                paths.insert(*id, folder.to_string_lossy().into_owned());
+                continue;
+            }
             let root = tempfile::tempdir()?;
             let prefix = format!("scenarios/{id}/");
             let mut found = false;
@@ -1077,7 +1188,8 @@ mod tests {
         let case = app.case.clone();
         assert!(Workspace::prepare_history(
             app.documents.document.as_ref().unwrap(),
-            &mut app.case
+            &mut app.case,
+            None
         )
         .is_err());
         assert_eq!(app.case, case);
@@ -1858,7 +1970,8 @@ mod tests {
         wait_history(&mut app)?;
         assert!(capture_scenarios(
             app.documents.document.as_mut().unwrap(),
-            &app.simulations.case_paths
+            &app.simulations.case_paths,
+            &CaseFolders::new()
         )
         .is_err());
         Ok(())
@@ -2008,6 +2121,7 @@ mod tests {
         capture_scenarios(
             app.documents.document.as_mut().unwrap(),
             &app.simulations.case_paths,
+            &CaseFolders::new(),
         )?;
         app.documents
             .document
