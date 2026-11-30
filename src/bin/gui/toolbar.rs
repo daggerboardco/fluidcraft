@@ -1,7 +1,7 @@
 //! The top toolbar over the viewport (#105), the same on every setup stage:
-//! Solve with its readiness list, the view's orbit, zoom and fit icons, and on
-//! Results the Slice tool, which adds a slice (#106).
-//! Every button is a kit icon with an accessible name and a tooltip.
+//! Solve with its readiness list and, on Results, the Slice tool, which adds a
+//! slice (#106). The view is navigated on the view itself (mouse, compass and
+//! keys) and from View → Camera and surface, not from the toolbar (#131).
 use super::*;
 
 /// The Solve shortcut (F8). F7 builds the current
@@ -24,56 +24,6 @@ pub(super) struct Need {
     pub(super) stage: Option<usize>,
     /// "Physics: Choose a fluid …", as listed and spoken.
     pub(super) text: String,
-}
-
-/// The view's tools: the same on Geometry and on Results.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ViewTool {
-    OrbitLeft,
-    OrbitRight,
-    OrbitUp,
-    OrbitDown,
-    ZoomIn,
-    ZoomOut,
-    Fit,
-}
-
-impl ViewTool {
-    pub(super) const ALL: [ViewTool; 7] = [
-        ViewTool::OrbitLeft,
-        ViewTool::OrbitRight,
-        ViewTool::OrbitUp,
-        ViewTool::OrbitDown,
-        ViewTool::ZoomIn,
-        ViewTool::ZoomOut,
-        ViewTool::Fit,
-    ];
-
-    /// The accessible name and tooltip. Apart from the menus' "Orbit left"
-    /// (View → Camera and surface) and "Zoom in" (the interface zoom).
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            ViewTool::OrbitLeft => "Orbit view left",
-            ViewTool::OrbitRight => "Orbit view right",
-            ViewTool::OrbitUp => "Orbit view up",
-            ViewTool::OrbitDown => "Orbit view down",
-            ViewTool::ZoomIn => "Zoom view in",
-            ViewTool::ZoomOut => "Zoom view out",
-            ViewTool::Fit => "Fit view",
-        }
-    }
-
-    /// The kit icon master it draws.
-    pub(super) fn icon(self) -> &'static str {
-        match self {
-            ViewTool::OrbitLeft
-            | ViewTool::OrbitRight
-            | ViewTool::OrbitUp
-            | ViewTool::OrbitDown => "orbit",
-            ViewTool::ZoomIn | ViewTool::ZoomOut => "zoom",
-            ViewTool::Fit => "fit",
-        }
-    }
 }
 
 /// What the Slice tool did.
@@ -269,67 +219,19 @@ impl Workspace {
         slice
     }
 
-    pub(super) fn apply_view_tool(&mut self, tool: ViewTool) {
-        if self.stage == RESULTS {
-            self.fields.view_tool(tool);
-            return;
-        }
-        match tool {
-            ViewTool::OrbitLeft => self.yaw -= 0.1,
-            ViewTool::OrbitRight => self.yaw += 0.1,
-            ViewTool::OrbitUp => self.pitch = (self.pitch + 0.1).clamp(-1.55, 1.55),
-            ViewTool::OrbitDown => self.pitch = (self.pitch - 0.1).clamp(-1.55, 1.55),
-            ViewTool::ZoomIn => self.zoom = (self.zoom * 1.1).min(30.0),
-            ViewTool::ZoomOut => self.zoom = (self.zoom / 1.1).max(0.05),
-            ViewTool::Fit => self.fit(),
-        }
-    }
-
-    /// The toolbar: Solve, then the view's tools, then the stage's own tool
-    /// (Show surface, or Slice on Results). It wraps at narrow widths.
+    /// The toolbar: Solve, and on Results the Slice tool. It wraps at
+    /// narrow widths.
     pub(super) fn viewport_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(GAP, GAP);
             self.solve_tool(ui);
-            ui.separator();
-            for tool in ViewTool::ALL {
-                if view_tool_button(ui, tool).clicked() {
-                    self.apply_view_tool(tool);
-                }
-            }
-            ui.separator();
             if self.stage == RESULTS {
+                ui.separator();
                 let (rect, _) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::hover());
                 if kit::icon_button_at(ui, rect, "section", "Slice").clicked() {
                     self.toolbar_slice();
                 }
-            } else {
-                self.surface_toggle(ui);
             }
-        });
-    }
-
-    /// Show surface: "eye" when shown, "suppress" when hidden.
-    fn surface_toggle(&mut self, ui: &mut egui::Ui) {
-        let (rect, _) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::hover());
-        let icon = |visible: bool| if visible { "eye" } else { "suppress" };
-        let toggle = kit::icon_button_at(ui, rect, icon(self.visible), "Show surface");
-        if toggle.clicked() {
-            self.visible = !self.visible;
-            // The kit keys the button by its icon; keep focus on the toggle.
-            if toggle.has_focus() {
-                let next =
-                    ui.make_persistent_id(("icon_button", icon(self.visible), "Show surface"));
-                ui.memory_mut(|m| m.request_focus(next));
-            }
-        }
-        let visible = self.visible;
-        ui.ctx().accesskit_node_builder(toggle.id, |node| {
-            node.set_toggled(if visible {
-                egui::accesskit::Toggled::True
-            } else {
-                egui::accesskit::Toggled::False
-            });
         });
     }
 
@@ -470,51 +372,6 @@ fn readiness_list(ui: &mut egui::Ui, needs: &[Need], focus_first: bool) -> Optio
         }
     }
     chosen
-}
-
-/// One view tool: the kit's icon, with a small painted direction or sign so
-/// the four orbit buttons and the two zoom buttons tell apart at a glance.
-fn view_tool_button(ui: &mut egui::Ui, tool: ViewTool) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::hover());
-    let response = if tool == ViewTool::OrbitLeft {
-        kit::mirrored_icon_button_at(ui, rect, tool.icon(), tool.name())
-    } else {
-        kit::icon_button_at(ui, rect, tool.icon(), tool.name())
-    };
-    let t = Tokens::get();
-    let ink = if response.hovered() || response.has_focus() {
-        t.form_ink
-    } else {
-        t.form_dim
-    };
-    let painter = ui.painter();
-    let stroke = egui::Stroke::new(1.6, ink);
-    // A small mark in the corner: an arrowhead for orbit, + or − for zoom.
-    let mark = rect.right_bottom() - vec2(7.0, 7.0);
-    let arrow = |dir: egui::Vec2| {
-        let side = vec2(-dir.y, dir.x) * 3.0;
-        let tip = mark + dir * 3.5;
-        let back = mark - dir * 2.0;
-        painter.add(egui::Shape::convex_polygon(
-            vec![tip, back + side, back - side],
-            ink,
-            egui::Stroke::NONE,
-        ));
-    };
-    match tool {
-        ViewTool::OrbitLeft => arrow(vec2(-1.0, 0.0)),
-        ViewTool::OrbitRight => arrow(vec2(1.0, 0.0)),
-        ViewTool::OrbitUp => arrow(vec2(0.0, -1.0)),
-        ViewTool::OrbitDown => arrow(vec2(0.0, 1.0)),
-        ViewTool::ZoomIn | ViewTool::ZoomOut => {
-            painter.line_segment([mark - vec2(3.5, 0.0), mark + vec2(3.5, 0.0)], stroke);
-            if tool == ViewTool::ZoomIn {
-                painter.line_segment([mark - vec2(0.0, 3.5), mark + vec2(0.0, 3.5)], stroke);
-            }
-        }
-        ViewTool::Fit => {}
-    }
-    response
 }
 
 #[cfg(all(test, feature = "gui-tests"))]
@@ -948,7 +805,8 @@ mod tests {
     }
 
     #[test]
-    fn every_stage_shows_the_same_toolbar_with_named_icon_tools() {
+    fn every_stage_shows_solve_and_no_view_buttons_and_results_adds_slice() {
+        use super::super::stage_layout_tests::REMOVED_VIEW_BUTTONS;
         for size in SIZES {
             for stage in [GEOMETRY, PHYSICS, MESH, SOLVE, RESULTS] {
                 let ctx = context();
@@ -960,33 +818,16 @@ mod tests {
                     solve_node(&bar).is_some_and(|n| n.role() == Role::Button),
                     "{size:?} {stage}"
                 );
-                for tool in ViewTool::ALL {
-                    assert!(has_button(&bar, tool.name()), "{size:?} {stage}: {tool:?}");
+                for removed in REMOVED_VIEW_BUTTONS {
+                    assert!(!has_button(&bar, removed), "{size:?} {stage}: {removed}");
                 }
-                let own = if stage == RESULTS {
-                    "Slice"
-                } else {
-                    "Show surface"
-                };
-                assert!(has_button(&bar, own), "{size:?} {stage}");
+                assert_eq!(
+                    has_button(&bar, "Slice"),
+                    stage == RESULTS,
+                    "{size:?} {stage}"
+                );
             }
         }
-    }
-
-    #[test]
-    fn geometry_view_tools_move_the_surface_camera() {
-        let ctx = context();
-        let mut app = blocked();
-        frame_at(&mut app, &ctx, SIZES[0], vec![]);
-        let (yaw, pitch, zoom) = (app.yaw, app.pitch, app.zoom);
-        app.apply_view_tool(ViewTool::OrbitLeft);
-        assert!((app.yaw - (yaw - 0.1)).abs() < 1e-12);
-        app.apply_view_tool(ViewTool::OrbitUp);
-        assert!((app.pitch - (pitch + 0.1).clamp(-1.55, 1.55)).abs() < 1e-12);
-        app.apply_view_tool(ViewTool::ZoomIn);
-        assert!(app.zoom > zoom);
-        app.apply_view_tool(ViewTool::Fit);
-        assert_eq!((app.yaw, app.zoom), (0.65, 1.0));
     }
 
     fn f7(app: &mut Workspace, ctx: &egui::Context) {

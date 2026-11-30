@@ -479,6 +479,15 @@ fn full_workspace_results_rotation_and_canvas_remain_visible() {
                 app.stage,
                 app.case_editable()
             );
+            // The field view takes focus by Tab (#131: no view buttons); its
+            // arrows orbit it, and it stays visible and focused.
+            let arrow = |key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
             let mut seen = std::collections::BTreeSet::new();
             for _ in 0..140 {
                 draw(&mut app, vec![key(egui::Key::Tab, true)]);
@@ -490,7 +499,7 @@ fn full_workspace_results_rotation_and_canvas_remain_visible() {
                     .find(|(id, _)| *id == tree.focus)
                     .and_then(|(_, node)| node.label())
                     .unwrap_or_default();
-                if !name.starts_with("Orbit view ") {
+                if name != "Field section view" {
                     continue;
                 }
                 for _ in 0..30 {
@@ -509,38 +518,36 @@ fn full_workspace_results_rotation_and_canvas_remain_visible() {
                     clip.contains_rect(canvas) && canvas.height() >= 100.0,
                     "{size:?}: canvas clipped or collapsed: {canvas:?} vs {clip:?}"
                 );
-                let before = (app.fields.yaw, app.fields.pitch);
-                draw(&mut app, vec![key(egui::Key::Enter, true)]);
-                draw(&mut app, vec![key(egui::Key::Enter, false)]);
-                let delta = match name {
-                    "Orbit view left" => (-0.1, 0.0),
-                    "Orbit view right" => (0.1, 0.0),
-                    "Orbit view up" => (0.0, 0.1),
-                    "Orbit view down" => (0.0, -0.1),
-                    _ => unreachable!(),
-                };
-                assert!((app.fields.yaw - before.0 - delta.0).abs() < 1e-10);
-                assert!((app.fields.pitch - before.1 - delta.1).abs() < 1e-10);
-                // Activation keeps keyboard focus on the same rotation button.
-                let tree = draw(&mut app, vec![])
-                    .platform_output
-                    .accesskit_update
-                    .unwrap();
-                let after = tree
-                    .nodes
-                    .iter()
-                    .find(|(id, _)| *id == tree.focus)
-                    .and_then(|(_, node)| node.label());
-                assert_eq!(after, Some(name), "{size:?}, reverse={reverse}");
-                seen.insert(name.to_owned());
-                if seen.len() == 4 {
-                    break;
+                for (arrow_key, delta) in [
+                    (egui::Key::ArrowLeft, (-0.1, 0.0)),
+                    (egui::Key::ArrowRight, (0.1, 0.0)),
+                    (egui::Key::ArrowUp, (0.0, 0.1)),
+                    (egui::Key::ArrowDown, (0.0, -0.1)),
+                ] {
+                    let before = (app.fields.yaw, app.fields.pitch);
+                    draw(&mut app, vec![arrow(arrow_key)]);
+                    draw(&mut app, vec![]);
+                    assert!((app.fields.yaw - before.0 - delta.0).abs() < 1e-10);
+                    assert!((app.fields.pitch - before.1 - delta.1).abs() < 1e-10);
+                    // The arrows keep keyboard focus on the view.
+                    let tree = draw(&mut app, vec![])
+                        .platform_output
+                        .accesskit_update
+                        .unwrap();
+                    let after = tree
+                        .nodes
+                        .iter()
+                        .find(|(id, _)| *id == tree.focus)
+                        .and_then(|(_, node)| node.label());
+                    assert_eq!(after, Some(name), "{size:?}, reverse={reverse}");
+                    seen.insert(format!("{arrow_key:?}"));
                 }
+                break;
             }
             assert_eq!(
                 seen.len(),
                 4,
-                "all rotation buttons reachable at {size:?}, reverse={reverse}"
+                "the field view orbits by its four arrows at {size:?}, reverse={reverse}"
             );
         }
     }
@@ -595,7 +602,7 @@ fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<
     let mut found = false;
     for _ in 0..140 {
         draw(&mut app, vec![tab(true)]);
-        if focus(&draw(&mut app, vec![tab(false)])).as_deref() == Some("Orbit view up") {
+        if focus(&draw(&mut app, vec![tab(false)])).as_deref() == Some("Field section view") {
             found = true;
             break;
         }
@@ -609,14 +616,14 @@ fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<
         app.fields.data.is_some(),
         "document write keeps the loaded field"
     );
-    assert_eq!(focus(&tree).as_deref(), Some("Orbit view up"));
+    assert_eq!(focus(&tree).as_deref(), Some("Field section view"));
     while app.documents.persisting() {
         std::thread::sleep(std::time::Duration::from_millis(1));
         draw(&mut app, vec![]);
     }
     let tree = draw(&mut app, vec![]);
     assert!(app.fields.data.is_some());
-    assert_eq!(focus(&tree).as_deref(), Some("Orbit view up"));
+    assert_eq!(focus(&tree).as_deref(), Some("Field section view"));
     // Opening a document replaces the case, so the loaded field goes.
     app.start_open(root.path().join("missing.flc"), false)?;
     assert!(app.documents.persisting() && !app.documents.writing());
@@ -859,12 +866,12 @@ fn keyboard_load_returns_focus_to_load_saved_field() {
     assert_eq!(focus(&tree).as_deref(), Some("Load saved field"));
 }
 
-/// The section canvas has no keyboard behaviour (Rotate, Zoom and Fit are
-/// buttons), so it is not a Tab stop; it is a named image that describes
-/// what it shows, and every Tab stop in the Results view has a name.
+/// The section canvas is a named image that describes what it shows and
+/// its keys; it is a Tab stop, since its keys move the camera (#131), and
+/// every Tab stop in the Results view has a name.
 #[cfg(feature = "gui-tests")]
 #[test]
-fn section_canvas_is_a_named_image_and_not_a_silent_tab_stop() {
+fn section_canvas_is_a_named_image_and_a_named_tab_stop() {
     use egui::accesskit::Role;
     let ctx = solidcraft_ui_kit::test_support::context();
     ctx.enable_accesskit();
@@ -896,7 +903,10 @@ fn section_canvas_is_a_named_image_and_not_a_silent_tab_stop() {
         .filter(|(_, n)| n.role() == Role::Image && n.label() == Some("Field section view"))
         .collect();
     assert_eq!(canvas.len(), 1, "one named section image");
-    assert_eq!(canvas[0].1.description(), Some(summary.as_str()));
+    assert_eq!(
+        canvas[0].1.description(),
+        Some(format!("{summary} {}", super::FIELD_VIEW_KEYS).as_str())
+    );
     let tab = |pressed| egui::Event::Key {
         key: egui::Key::Tab,
         physical_key: None,
@@ -932,8 +942,8 @@ fn section_canvas_is_a_named_image_and_not_a_silent_tab_stop() {
         "{stops:?}"
     );
     assert!(
-        !stops.iter().any(|n| n == "Field section view"),
-        "the image is never a Tab stop: {stops:?}"
+        stops.iter().any(|n| n == "Field section view"),
+        "the view takes focus for its keys: {stops:?}"
     );
     // Boundary colouring by field is offered, off by default.
     let tree = frame(&mut view, vec![]);
@@ -1153,16 +1163,21 @@ fn results_app(
     (app, draw)
 }
 
+/// Results has no view buttons (#131): the field view's own keys and
+/// View → Camera and surface orbit, zoom, pan and fit its camera.
 #[cfg(feature = "gui-tests")]
 #[test]
-fn results_view_tools_are_toolbar_icons_and_the_text_row_is_gone() {
-    use super::super::toolbar::ViewTool;
+fn results_view_is_navigated_by_its_keys_and_the_view_menu_not_buttons() {
+    use crate::stage_layout_tests::{
+        camera_menu_click, focus_label, frame_at, press, tab_to_at, REMOVED_VIEW_BUTTONS,
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
     for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
         let ctx = solidcraft_ui_kit::test_support::context();
         ctx.enable_accesskit();
         let (mut app, draw) = results_app(&ctx, size);
         let tree = draw(&mut app, vec![]);
-        for old in [
+        for old in REMOVED_VIEW_BUTTONS.iter().chain(&[
             "Rotate field left",
             "Rotate field right",
             "Rotate field up",
@@ -1170,43 +1185,73 @@ fn results_view_tools_are_toolbar_icons_and_the_text_row_is_gone() {
             "Zoom field in",
             "Zoom field out",
             "Fit field view",
-        ] {
+        ]) {
             assert!(
                 !tree.nodes.iter().any(|(_, n)| named(&tree, n, old)),
-                "{size:?}: the text button {old} is still there"
+                "{size:?}: the button {old} is still there"
             );
         }
-        for tool in ViewTool::ALL {
-            let button = tree.nodes.iter().find(|(_, n)| {
-                n.role() == egui::accesskit::Role::Button && n.label() == Some(tool.name())
-            });
-            let (_, node) = button.unwrap_or_else(|| panic!("{size:?}: no {tool:?}"));
-            assert!(node.supports_action(egui::accesskit::Action::Focus));
-            // An icon only: the name is not drawn as text.
-            assert!(
-                !tree
-                    .nodes
-                    .iter()
-                    .any(|(_, n)| n.role() == egui::accesskit::Role::Label
-                        && n.value() == Some(tool.name())),
-                "{tool:?}"
-            );
-        }
-        // Each acts on the field view's camera.
+        // Keys, on the focused view; they say so in its description.
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Field section view"),
+            "{size:?}"
+        );
+        let description = node_description(&draw(&mut app, vec![]), "Field section view");
+        assert!(
+            description.is_some_and(|d| d.ends_with(super::FIELD_VIEW_KEYS)),
+            "{size:?}"
+        );
+        let none = egui::Modifiers::NONE;
+        let geometry = (app.yaw, app.pitch, app.zoom);
         let (yaw, pitch, zoom) = (app.fields.yaw, app.fields.pitch, app.fields.zoom);
-        app.apply_view_tool(ViewTool::OrbitRight);
-        app.apply_view_tool(ViewTool::OrbitDown);
-        app.apply_view_tool(ViewTool::ZoomIn);
-        assert!((app.fields.yaw - yaw - 0.1).abs() < 1e-10);
-        assert!((app.fields.pitch - (pitch - 0.1).clamp(-1.55, 1.55)).abs() < 1e-10);
+        press(&mut app, &ctx, size, egui::Key::ArrowRight, none);
+        assert!(near(app.fields.yaw, yaw + 0.1), "{size:?}");
+        press(&mut app, &ctx, size, egui::Key::ArrowDown, none);
+        assert!(near(app.fields.pitch, (pitch - 0.1).clamp(-1.55, 1.55)));
+        press(&mut app, &ctx, size, egui::Key::Plus, none);
         assert!((app.fields.zoom - zoom * 1.25).abs() < 1e-5);
-        app.fields.pan = vec2(5.0, 5.0);
-        app.apply_view_tool(ViewTool::Fit);
+        press(&mut app, &ctx, size, egui::Key::Minus, none);
+        assert!((app.fields.zoom - zoom).abs() < 1e-5);
+        press(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::ArrowLeft,
+            egui::Modifiers::SHIFT,
+        );
+        assert_eq!(app.fields.pan.x, -10.0, "{size:?}: Shift+arrow pans");
+        assert_eq!(
+            focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
+            Some("Field section view"),
+            "the arrows stay on the view"
+        );
+        press(&mut app, &ctx, size, egui::Key::Home, none);
         // As on Geometry: orientation, zoom and pan all reset (facing the section).
         assert_eq!(app.fields.zoom, 1.0);
         assert_eq!(app.fields.pan, egui::Vec2::ZERO);
         let facing = orientation(app.fields.plane().unwrap().0);
         assert_eq!((app.fields.yaw, app.fields.pitch), facing);
+        // The View menu, on the field view's camera.
+        let click = |app: &mut crate::Workspace, name| {
+            assert!(camera_menu_click(app, &ctx, size, name), "{size:?}: {name}")
+        };
+        click(&mut app, "Orbit left");
+        assert!(near(app.fields.yaw, facing.0 - 0.1), "{size:?}");
+        click(&mut app, "Orbit up");
+        assert!(near(app.fields.pitch, (facing.1 + 0.1).clamp(-1.55, 1.55)));
+        click(&mut app, "Zoom in");
+        assert!((app.fields.zoom - 1.25).abs() < 1e-5);
+        click(&mut app, "Zoom out");
+        assert!((app.fields.zoom - 1.0).abs() < 1e-5);
+        click(&mut app, "Pan up");
+        assert_eq!(app.fields.pan.y, -10.0);
+        click(&mut app, "View +Z");
+        assert!(near(app.fields.pitch, std::f64::consts::FRAC_PI_2));
+        click(&mut app, "Fit view");
+        assert_eq!((app.fields.yaw, app.fields.pitch), facing);
+        assert_eq!(app.fields.pan, egui::Vec2::ZERO);
+        // The surface camera is left alone on Results.
+        assert_eq!((app.yaw, app.pitch, app.zoom), geometry, "{size:?}");
     }
 }
 
@@ -1970,5 +2015,203 @@ fn the_slice_offset_shows_and_takes_the_model_unit() {
         // Unedited, the offset keeps its exact value in metres.
         run(&mut view, vec![]);
         assert_eq!(view.slices.get(id).unwrap().offset, offset);
+    }
+}
+
+/// The field view's rect and its compass's centre, as drawn at `size`.
+#[cfg(feature = "gui-tests")]
+fn field_compass(
+    app: &mut crate::Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+) -> (Rect, egui::Pos2) {
+    crate::stage_layout_tests::frame_at(app, ctx, size, vec![]);
+    let (rect, _) = app.fields.layout.expect("the field view");
+    (rect, crate::compass_centre(rect))
+}
+
+/// A click (press and release) at `at`.
+#[cfg(feature = "gui-tests")]
+fn click_at(app: &mut crate::Workspace, ctx: &egui::Context, size: egui::Vec2, at: egui::Pos2) {
+    for pressed in [true, false] {
+        crate::stage_layout_tests::frame_at(
+            app,
+            ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    crate::stage_layout_tests::frame_at(app, ctx, size, vec![]);
+}
+
+/// The compass is on Results too (#131), top right as on Geometry, named,
+/// and the colour legend stays clear of it, inside the view.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn results_has_the_named_compass_top_right_clear_of_the_legend() {
+    use crate::stage_layout_tests::{context, frame_at, labels, SIZES};
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        assert!(app.fields.slices.selected().is_some(), "a slice");
+        let (rect, _) = field_compass(&mut app, &ctx, size);
+        let compass = crate::compass_rect(rect);
+        assert_eq!(
+            (rect.right() - compass.right(), compass.top() - rect.top()),
+            (8.0, 8.0),
+            "{size:?}: top right, as on Geometry"
+        );
+        assert!(rect.contains_rect(compass), "{size:?}");
+        let shown = labels(frame_at(&mut app, &ctx, size, vec![]));
+        assert!(
+            shown.iter().any(|l| l == "Fit view (compass)")
+                && shown.iter().any(|l| l == "Field section view"),
+            "{size:?}: {shown:?}"
+        );
+        let legend = app.fields.legend.expect("the legend is drawn");
+        assert!(
+            rect.contains_rect(legend),
+            "{size:?}: {legend:?} in {rect:?}"
+        );
+        assert!(
+            !legend.intersects(compass),
+            "{size:?}: legend {legend:?} under the compass {compass:?}"
+        );
+    }
+}
+
+/// A click on a tip looks along it on the field view's camera; the Home
+/// chip fits it, facing the selected slice. The surface camera stays.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn results_compass_tip_snaps_and_home_fits_the_field_view() {
+    use crate::stage_layout_tests::{context, SIZES};
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        let geometry = (app.yaw, app.pitch, app.zoom);
+        let (_, centre) = field_compass(&mut app, &ctx, size);
+        let axes = crate::view_axes(app.fields.yaw, app.fields.pitch);
+        let (_, direction, at, _) = *solidcraft_ui_kit::view_compass::tips(&axes, centre)
+            .last()
+            .unwrap();
+        click_at(&mut app, &ctx, size, at);
+        assert!(
+            near(app.fields.yaw, (-direction[0]).atan2(-direction[1]))
+                && near(app.fields.pitch, direction[2].asin()),
+            "{size:?}: ({}, {}) for {direction:?}",
+            app.fields.yaw,
+            app.fields.pitch
+        );
+        app.fields.zoom = 3.0;
+        app.fields.pan = vec2(20.0, 0.0);
+        click_at(&mut app, &ctx, size, centre + vec2(-37.0, -37.0));
+        let facing = orientation(app.fields.plane().unwrap().0);
+        assert_eq!((app.fields.yaw, app.fields.pitch), facing, "{size:?}");
+        assert_eq!(
+            (app.fields.zoom, app.fields.pan),
+            (1.0, egui::Vec2::ZERO),
+            "{size:?}"
+        );
+        assert_eq!((app.yaw, app.pitch, app.zoom), geometry, "{size:?}");
+    }
+}
+
+/// A drag on the compass orbits the field view as on Geometry (Shift snaps
+/// to the nearest axis view) and nothing else; a drag elsewhere is as before.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn results_compass_drag_orbits_and_a_drag_elsewhere_is_unchanged() {
+    use crate::stage_layout_tests::{context, drag, SIZES};
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        let (_, centre) = field_compass(&mut app, &ctx, size);
+        let (yaw, pitch) = (app.fields.yaw, app.fields.pitch);
+        let (zoom, pan) = (app.fields.zoom, app.fields.pan);
+        let from = centre + vec2(-6.0, 22.0);
+        let steps = [vec2(10.0, 0.0), vec2(30.0, 4.0), vec2(50.0, 8.0)].map(|d| from + d);
+        let primary = egui::PointerButton::Primary;
+        drag(
+            &mut app,
+            &ctx,
+            size,
+            primary,
+            from,
+            &steps,
+            egui::Modifiers::NONE,
+        );
+        assert!(
+            near(app.fields.yaw, yaw + 0.5),
+            "{size:?}: yaw {} from {yaw}",
+            app.fields.yaw
+        );
+        assert!(
+            near(app.fields.pitch, (pitch + 0.08).clamp(-1.55, 1.55)),
+            "{size:?}: pitch {} from {pitch}",
+            app.fields.pitch
+        );
+        assert_eq!((app.fields.zoom, app.fields.pan), (zoom, pan), "{size:?}");
+        // With Shift it snaps to the nearest axis view.
+        let steps = [vec2(10.0, 0.0), vec2(20.0, 0.0)].map(|d| from + d);
+        drag(
+            &mut app,
+            &ctx,
+            size,
+            primary,
+            from,
+            &steps,
+            egui::Modifiers::SHIFT,
+        );
+        let snapped = solidcraft_ui_kit::view_compass::AXES.iter().any(|(_, d)| {
+            near(app.fields.yaw, (-d[0]).atan2(-d[1])) && near(app.fields.pitch, d[2].asin())
+        });
+        assert!(
+            snapped,
+            "{size:?}: ({}, {})",
+            app.fields.yaw, app.fields.pitch
+        );
+        // Elsewhere the left button orbits and the middle one pans, as before.
+        let (rect, _) = field_compass(&mut app, &ctx, size);
+        let from = rect.center();
+        let steps = [vec2(10.0, 0.0), vec2(30.0, 4.0), vec2(50.0, 8.0)].map(|d| from + d);
+        let (yaw, pitch) = (app.fields.yaw, app.fields.pitch);
+        drag(
+            &mut app,
+            &ctx,
+            size,
+            primary,
+            from,
+            &steps,
+            egui::Modifiers::NONE,
+        );
+        assert!(
+            app.fields.yaw > yaw && app.fields.pitch != pitch,
+            "{size:?}: ({}, {}) from ({yaw}, {pitch})",
+            app.fields.yaw,
+            app.fields.pitch
+        );
+        let (yaw, pitch, pan) = (app.fields.yaw, app.fields.pitch, app.fields.pan);
+        drag(
+            &mut app,
+            &ctx,
+            size,
+            egui::PointerButton::Middle,
+            from,
+            &steps,
+            egui::Modifiers::NONE,
+        );
+        assert!(app.fields.pan.x > pan.x, "{size:?}: middle pans");
+        assert_eq!((app.fields.yaw, app.fields.pitch), (yaw, pitch), "{size:?}");
     }
 }

@@ -58,6 +58,115 @@ const MESH: usize = 3;
 const SOLVE: usize = 4;
 const RESULTS: usize = 5;
 /// Size of the state word at the end of each Stage list row.
+/// The compass circle's radius, as the kit draws it: a press inside drags.
+const COMPASS_RADIUS: f32 = 49.5;
+
+/// Where the compass sits in a 3D view: top right, the same on every view
+/// (Geometry and Results, #131). A press in it never picks or orbits the view.
+fn compass_rect(view: Rect) -> Rect {
+    Rect::from_min_size(
+        pos2(view.right() - 120.0, view.top() + 8.0),
+        vec2(112.0, 130.0),
+    )
+}
+
+/// The compass's centre in a 3D view.
+fn compass_centre(view: Rect) -> egui::Pos2 {
+    compass_rect(view).center_top() + vec2(0.0, 55.0)
+}
+
+/// The compass's axes for a camera's yaw and pitch.
+fn view_axes(yaw: f64, pitch: f64) -> kit::view_compass::ViewAxes {
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    kit::view_compass::ViewAxes {
+        right: [cy, -sy, 0.0],
+        up: [sy * sp, cy * sp, cp],
+        back: [-sy * cp, -cy * cp, sp],
+    }
+}
+
+/// A drag on the compass orbits a camera (#131), as the right-drag does;
+/// with Shift it snaps to the nearest axis view. A press that does not
+/// move stays a click: the compass snaps to a tip or fits on Home.
+/// `free` keeps the unsnapped orientation while Shift is held.
+/// Returns whether the drag is turning the view this frame.
+fn compass_orbit(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    centre: egui::Pos2,
+    drag: &mut kit::view_compass::Drag,
+    free: &mut Option<(f64, f64)>,
+    (yaw, pitch): (&mut f64, &mut f64),
+) -> bool {
+    let may_start = ui.is_enabled() && response.hovered();
+    let orbit = kit::view_compass::orbit(ui, drag, may_start, |p| {
+        p.distance(centre) <= COMPASS_RADIUS
+    });
+    if orbit.grabbed || orbit.released {
+        *free = None;
+    }
+    if let Some(step) = orbit.step {
+        let (y, p) = free.unwrap_or((*yaw, *pitch));
+        let turned = (y + step.dx * 0.01, (p + step.dy * 0.01).clamp(-1.55, 1.55));
+        (*yaw, *pitch) = if step.snap {
+            *free = Some(turned);
+            snapped_orientation(turned)
+        } else {
+            *free = None;
+            turned
+        };
+    }
+    orbit.orbiting
+}
+
+/// Draws the compass in `view` and names its fit chip; returns a tip or
+/// Home clicked this frame.
+fn compass_show(
+    ui: &mut egui::Ui,
+    view: Rect,
+    axes: kit::view_compass::ViewAxes,
+    orbiting: bool,
+) -> Option<kit::view_compass::ViewAction> {
+    let action = kit::view_compass::show(
+        ui,
+        &kit::view_compass::Compass {
+            clip: view,
+            centre: compass_centre(view),
+            axes,
+            hover: ui.input(|i| i.pointer.hover_pos()),
+            orbiting,
+            snap_hint: true,
+            home_label: "Fit".into(),
+        },
+    );
+    ui.ctx()
+        .accesskit_node_builder(ui.scope_id().with("axis_view_home"), |node| {
+            node.set_role(egui::accesskit::Role::Button);
+            // The kit's compass draws its own fit chip; name it apart
+            // from View → Camera and surface → Fit view.
+            node.set_label("Fit view (compass)");
+        });
+    action
+}
+
+/// The axis view nearest to an orientation, as the compass's tips snap.
+fn snapped_orientation((yaw, pitch): (f64, f64)) -> (f64, f64) {
+    let back = [
+        -yaw.sin() * pitch.cos(),
+        -yaw.cos() * pitch.cos(),
+        pitch.sin(),
+    ];
+    let (_, direction) = kit::view_compass::AXES
+        .into_iter()
+        .max_by(|a, b| {
+            let dot = |d: [f64; 3]| d[0] * back[0] + d[1] * back[1] + d[2] * back[2];
+            dot(a.1).total_cmp(&dot(b.1))
+        })
+        .expect("six axes");
+    ((-direction[0]).atan2(-direction[1]), direction[2].asin())
+}
+
 const STATE_FONT: f32 = 11.0;
 /// Room in a Stage list row besides its name and state word: the row's
 /// indent before the name, a gap, and the margin after the word.
@@ -384,6 +493,10 @@ struct Workspace {
     pitch: f64,
     zoom: f32,
     pan: egui::Vec2,
+    /// A drag on the compass, between frames (#131).
+    compass_drag: kit::view_compass::Drag,
+    /// The unsnapped orientation while a compass drag holds Shift.
+    compass_free: Option<(f64, f64)>,
     closing: bool,
     recovery: Option<String>,
     folder_dialog: rfd::AsyncFileDialog,
@@ -486,6 +599,8 @@ impl Default for Workspace {
             pitch: 0.45,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
+            compass_drag: Default::default(),
+            compass_free: None,
             closing: false,
             recovery: None,
             folder_dialog: rfd::AsyncFileDialog::new(),
@@ -1070,6 +1185,22 @@ impl Workspace {
             parallel: self.ranks,
         }
     }
+    /// A drag on the compass orbits the view (#131); see [`compass_orbit`].
+    fn compass_orbit(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        centre: egui::Pos2,
+    ) -> bool {
+        compass_orbit(
+            ui,
+            response,
+            centre,
+            &mut self.compass_drag,
+            &mut self.compass_free,
+            (&mut self.yaw, &mut self.pitch),
+        )
+    }
     fn fit(&mut self) {
         self.yaw = 0.65;
         self.pitch = 0.45;
@@ -1315,13 +1446,12 @@ impl Workspace {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let t = Tokens::get();
         ui.painter().rect_filled(rect, 0, t.viewport_bottom);
-        let compass_rect = Rect::from_min_size(
-            pos2(rect.right() - 120.0, rect.top() + 8.0),
-            vec2(112.0, 130.0),
-        );
+        let compass_rect = compass_rect(rect);
+        let compass_centre = compass_centre(rect);
         let over_compass = response
             .hover_pos()
             .is_some_and(|p| compass_rect.contains(p));
+        let compass_orbiting = self.compass_orbit(ui, &response, compass_centre);
         if !over_compass {
             if response.dragged_by(egui::PointerButton::Secondary) {
                 let delta = ui.input(|i| i.pointer.delta());
@@ -1336,13 +1466,7 @@ impl Workspace {
                     .clamp(0.05, 30.0);
             }
         }
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
-        let axes = kit::view_compass::ViewAxes {
-            right: [cy, -sy, 0.0],
-            up: [sy * sp, cy * sp, cp],
-            back: [-sy * cp, -cy * cp, sp],
-        };
+        let axes = view_axes(self.yaw, self.pitch);
         if let Some(reason) = self.preview_left_out() {
             ui.painter().text(
                 rect.center(),
@@ -1407,18 +1531,7 @@ impl Workspace {
                 );
             }
         }
-        if let Some(action) = kit::view_compass::show(
-            ui,
-            &kit::view_compass::Compass {
-                clip: rect,
-                centre: compass_rect.center_top() + vec2(0.0, 55.0),
-                axes,
-                hover: ui.input(|i| i.pointer.hover_pos()),
-                orbiting: false,
-                snap_hint: false,
-                home_label: "Fit".into(),
-            },
-        ) {
+        if let Some(action) = compass_show(ui, rect, axes, compass_orbiting) {
             match action {
                 kit::view_compass::ViewAction::Home => self.fit(),
                 kit::view_compass::ViewAction::Snap { direction, .. } => {
@@ -1427,13 +1540,6 @@ impl Workspace {
                 }
             }
         }
-        ui.ctx()
-            .accesskit_node_builder(ui.scope_id().with("axis_view_home"), |node| {
-                node.set_role(egui::accesskit::Role::Button);
-                // The kit's compass draws its own fit chip; name it apart
-                // from the toolbar's Fit view.
-                node.set_label("Fit view (compass)");
-            });
         self.viewport_accessibility(ui, &response);
         let hint = face_picking::viewport_hint(ui, rect, picking);
         ui.painter().with_clip_rect(rect).galley(

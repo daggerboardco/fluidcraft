@@ -11,10 +11,13 @@ pub(super) fn status(ui: &mut egui::Ui, text: &str) {
 }
 
 impl Workspace {
+    /// View → Camera and surface: every camera action by name, on the view
+    /// shown (the field view on Results, the surface elsewhere). With the
+    /// view's own keys these replace the toolbar's old view buttons (#131).
     pub(super) fn camera_controls(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.visible, "Show surface");
         if ui.button("Fit view").clicked() {
-            self.fit();
+            self.camera_key(egui::Key::Home, false);
         }
         for (label, direction) in [
             ("View +X", [1.0_f64, 0.0, 0.0]),
@@ -25,8 +28,7 @@ impl Workspace {
             ("View −Z", [0.0, 0.0, -1.0]),
         ] {
             if ui.button(label).clicked() {
-                self.yaw = (-direction[0]).atan2(-direction[1]);
-                self.pitch = direction[2].asin();
+                self.look_from(direction);
             }
         }
         for (label, key) in [
@@ -92,7 +94,22 @@ impl Workspace {
         }
     }
 
-    fn camera_key(&mut self, key: egui::Key, shift: bool) {
+    /// Look from a world direction, on the view shown.
+    pub(super) fn look_from(&mut self, direction: [f64; 3]) {
+        if self.stage == RESULTS {
+            self.fields.look_from(direction);
+            return;
+        }
+        self.yaw = (-direction[0]).atan2(-direction[1]);
+        self.pitch = direction[2].asin();
+    }
+
+    /// A camera key (or its View menu item), on the view shown.
+    pub(super) fn camera_key(&mut self, key: egui::Key, shift: bool) {
+        if self.stage == RESULTS {
+            self.fields.camera_key(key, shift);
+            return;
+        }
         use egui::Key::*;
         match (key, shift) {
             (ArrowLeft, true) => self.pan.x -= 10.0,
@@ -141,20 +158,11 @@ impl Workspace {
                 if i.modifiers.alt || i.modifiers.ctrl || i.modifiers.command {
                     return Vec::new();
                 }
-                [
-                    egui::Key::ArrowLeft,
-                    egui::Key::ArrowRight,
-                    egui::Key::ArrowUp,
-                    egui::Key::ArrowDown,
-                    egui::Key::Plus,
-                    egui::Key::Equals,
-                    egui::Key::Minus,
-                    egui::Key::Home,
-                ]
-                .into_iter()
-                .filter(|key| i.key_pressed(*key))
-                .map(|key| (key, i.modifiers.shift))
-                .collect::<Vec<_>>()
+                fields::CAMERA_KEYS
+                    .into_iter()
+                    .filter(|key| i.key_pressed(*key))
+                    .map(|key| (key, i.modifiers.shift))
+                    .collect::<Vec<_>>()
             });
             for (key, shift) in keys {
                 self.camera_key(key, shift);

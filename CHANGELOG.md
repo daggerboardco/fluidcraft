@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The view buttons on the toolbar over the viewport (#131): the four orbit buttons, Zoom
+  view in and out, Fit view and the Show surface eye. The toolbar keeps Solve and, on
+  Results, Slice. Every action stays reachable: View → Camera and surface (Show surface,
+  Fit view, the axis views, orbit, zoom and pan, now acting on the Results field view too)
+  and the focused view's keys (arrows orbit, Shift+arrows pan, plus/minus zoom, Home fits).
+  The Results field view is now a Tab stop for those keys.
 - The built-in Therminol 66 fluid. Its property data traces back to the manufacturer's
   datasheet, which the default library does not use (docs/adr/0009). Documents and
   commands that name it now report an unknown fluid.
@@ -57,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   study record in place, without copying or writing anything beside it (a document
   that needs a journal or WAL file is refused). Save during a run of a study no longer keeps the
   `case/` copy made when the run started.
+- Drag the view compass to orbit the Geometry view (#131); Shift while dragging snaps to
+  the nearest axis view. A click on a tip still looks along it and the fit chip still fits;
+  a drag on the compass never picks a face or opens a menu.
+- The view compass on the Results field view too (#131), top right as on Geometry, with
+  the same behaviour: a click on a tip looks along it, the fit chip fits (facing the
+  selected slice), a drag orbits (Shift snaps); a press on it never orbits, pans or zooms
+  the view otherwise. The colour legend moves to the top left so the two never overlap.
 
 - Geometry tree (#107): the Stage list nests the geometry pieces under Geometry: the
   fluid region (internal flow) with its boundary regions under it, or the solid body

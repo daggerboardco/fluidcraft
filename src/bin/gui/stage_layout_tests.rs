@@ -157,37 +157,597 @@ fn stage_tabs_previous_next_and_app_bar_buttons_are_gone() {
     }
 }
 
+/// The toolbar's view buttons before #131, by accessible name.
+pub(super) const REMOVED_VIEW_BUTTONS: [&str; 8] = [
+    "Orbit view left",
+    "Orbit view right",
+    "Orbit view up",
+    "Orbit view down",
+    "Zoom view in",
+    "Zoom view out",
+    "Fit view",
+    "Show surface",
+];
+
+/// View → Camera and surface's buttons: every removed button's action and
+/// more (Show surface is its checkbox).
+pub(super) const CAMERA_ITEMS: [&str; 17] = [
+    "Fit view",
+    "View +X",
+    "View −X",
+    "View +Y",
+    "View −Y",
+    "View +Z",
+    "View −Z",
+    "Orbit left",
+    "Orbit right",
+    "Orbit up",
+    "Orbit down",
+    "Zoom in",
+    "Zoom out",
+    "Pan left",
+    "Pan right",
+    "Pan up",
+    "Pan down",
+];
+
+fn tree_of(output: egui::FullOutput) -> egui::accesskit::TreeUpdate {
+    output.platform_output.accesskit_update.unwrap()
+}
+
+/// The centre of the node named `name`, in points; the right-most when the
+/// name repeats (a submenu's "Zoom in" over the View menu's own).
+fn named_centre(output: egui::FullOutput, name: &str) -> Option<egui::Pos2> {
+    let p = output.pixels_per_point as f64;
+    let tree = tree_of(output);
+    tree.nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some(name))
+        .filter_map(|(_, n)| n.bounds())
+        .max_by(|a, b| a.x0.total_cmp(&b.x0))
+        .map(|b| {
+            pos2(
+                ((b.x0 + b.x1) / 2. / p) as f32,
+                ((b.y0 + b.y1) / 2. / p) as f32,
+            )
+        })
+}
+
+/// Click the node named `name` with the pointer (see [`named_centre`]).
+pub(super) fn click_named(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    name: &str,
+) -> bool {
+    let Some(at) = named_centre(frame_at(app, ctx, size, vec![]), name) else {
+        return false;
+    };
+    frame_at(app, ctx, size, vec![egui::Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        frame_at(
+            app,
+            ctx,
+            size,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    frame_at(app, ctx, size, vec![]);
+    true
+}
+
+/// Choose `name` in View → Camera and surface (a choice closes the menu);
+/// the right-most of that name (the submenu's "Zoom in", not the View
+/// menu's own).
+pub(super) fn camera_menu_click(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    name: &str,
+) -> bool {
+    let tree = open_camera_menu(app, ctx, size);
+    // By its Click action, as assistive technology does: the submenu
+    // scrolls, so an item may be outside its visible part.
+    let Some(target) = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| {
+            n.label() == Some(name) && n.supports_action(egui::accesskit::Action::Click)
+        })
+        .filter_map(|(id, n)| n.bounds().map(|b| (*id, b.x0)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
+    else {
+        return false;
+    };
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: target,
+                data: None,
+            },
+        )],
+    );
+    // Closed, whatever the item does.
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+    );
+    frame_at(app, ctx, size, vec![]);
+    true
+}
+
+/// Open View → Camera and surface; returns its tree.
+pub(super) fn open_camera_menu(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+) -> egui::accesskit::TreeUpdate {
+    assert!(click_named(app, ctx, size, "View"), "{size:?}: View menu");
+    assert!(
+        click_named(app, ctx, size, "Camera and surface"),
+        "{size:?}: Camera and surface"
+    );
+    tree_of(frame_at(app, ctx, size, vec![]))
+}
+
+/// One key press with `modifiers` held, then the modifiers let go.
+pub(super) fn press(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    pressed: egui::Key,
+    modifiers: egui::Modifiers,
+) {
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![
+            egui::Event::ModifiersChanged(modifiers),
+            key(pressed, modifiers),
+        ],
+    );
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+    );
+}
+
+/// Tab until `target` has focus, at `size`.
+pub(super) fn tab_to_at(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    target: &str,
+) -> bool {
+    for _ in 0..150 {
+        frame_at(
+            app,
+            ctx,
+            size,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        if focus_label(frame_at(app, ctx, size, vec![])).as_deref() == Some(target) {
+            return true;
+        }
+    }
+    false
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
 #[test]
-fn viewport_actions_are_named_icon_buttons() {
-    let ctx = context();
-    let mut app = Workspace::default();
-    app.navigate(Route::Setup(1));
-    let stops = tab_stops(&mut app, &ctx, SIZES[0]);
-    assert!(stops.iter().any(|s| s == "Fit view"), "{stops:?}");
-    assert!(stops.iter().any(|s| s == "Show surface"), "{stops:?}");
-    assert!(tab_to(&mut app, &ctx, "Show surface"));
-    let output = frame(&mut app, &ctx, vec![]);
-    let tree = output.platform_output.accesskit_update.unwrap();
-    let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
-    assert_eq!(node.toggled(), Some(egui::accesskit::Toggled::True));
-    frame(
-        &mut app,
-        &ctx,
-        vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+fn the_toolbar_has_no_view_buttons_and_tab_goes_from_solve_to_the_next_region() {
+    for size in SIZES {
+        for stage in [GEOMETRY, MESH, RESULTS] {
+            let ctx = context();
+            let mut app = Workspace::default();
+            app.navigate(Route::Setup(stage));
+            let stops = tab_stops(&mut app, &ctx, size);
+            for removed in REMOVED_VIEW_BUTTONS {
+                assert!(
+                    !stops.iter().any(|s| s == removed),
+                    "{size:?} stage {stage}: {removed} in {stops:?}"
+                );
+            }
+            let solve = stops
+                .iter()
+                .position(|s| s == toolbar::SOLVE_NAME)
+                .unwrap_or_else(|| panic!("{size:?} stage {stage}: no Solve in {stops:?}"));
+            // The lap may start anywhere: the stop after the last is the first.
+            let after = |i: usize| &stops[(solve + i) % stops.len()];
+            let next = after(1);
+            if stage == RESULTS {
+                assert_eq!(next, "Slice", "{size:?}: {stops:?}");
+                assert_ne!(after(2), "Slice", "{size:?}: {stops:?}");
+            } else {
+                assert_ne!(next, "Slice", "{size:?} stage {stage}: {stops:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_removed_view_action_is_in_the_view_menu_by_name() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(GEOMETRY));
+        frame_at(&mut app, &ctx, size, vec![]);
+        let tree = open_camera_menu(&mut app, &ctx, size);
+        for name in CAMERA_ITEMS {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == egui::accesskit::Role::Button
+                        && n.label() == Some(name)
+                        && n.supports_action(egui::accesskit::Action::Click)),
+                "{size:?}: {name}"
+            );
+        }
+        let show = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Show surface"))
+            .map(|(_, n)| (n.role(), n.toggled()));
+        assert_eq!(
+            show,
+            Some((
+                egui::accesskit::Role::CheckBox,
+                Some(egui::accesskit::Toggled::True)
+            )),
+            "{size:?}"
+        );
+        // Each acts on the surface camera.
+        let (yaw, pitch, zoom) = (app.yaw, app.pitch, app.zoom);
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        let click =
+            |app: &mut Workspace, name| assert!(camera_menu_click(app, &ctx, size, name), "{name}");
+        click(&mut app, "Orbit left");
+        assert!(close(app.yaw, yaw - 0.1), "{size:?}");
+        click(&mut app, "Orbit right");
+        assert!(close(app.yaw, yaw), "{size:?}");
+        click(&mut app, "Orbit up");
+        assert!(close(app.pitch, (pitch + 0.1).clamp(-1.55, 1.55)));
+        click(&mut app, "Orbit down");
+        assert!(close(app.pitch, pitch));
+        click(&mut app, "Zoom in");
+        assert!((app.zoom - zoom * 1.1).abs() < 1e-5, "{}", app.zoom);
+        click(&mut app, "Zoom out");
+        assert!((app.zoom - zoom).abs() < 1e-5);
+        click(&mut app, "Pan left");
+        assert_eq!(app.pan.x, -10.0);
+        click(&mut app, "View +X");
+        assert!(close(app.yaw, (-1.0_f64).atan2(-0.0)) && close(app.pitch, 0.0));
+        click(&mut app, "Fit view");
+        assert_eq!((app.yaw, app.pitch, app.zoom), (0.65, 0.45, 1.0));
+        assert_eq!(app.pan, egui::Vec2::ZERO);
+        click(&mut app, "Show surface");
+        assert!(!app.visible, "{size:?}: Show surface unticked");
+    }
+}
+
+#[test]
+fn every_removed_view_action_has_a_key_on_the_focused_view() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(GEOMETRY));
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Surface camera"),
+            "{size:?}"
+        );
+        let tree = tree_of(frame_at(&mut app, &ctx, size, vec![]));
+        let description = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Surface camera"))
+            .and_then(|(_, n)| n.description().map(str::to_owned))
+            .unwrap_or_default();
+        assert!(
+            description.contains("arrows orbit, Shift+arrows pan, plus/minus zoom, Home fits")
+                && description.contains("View → Camera and surface"),
+            "{description}"
+        );
+        let none = egui::Modifiers::NONE;
+        let (yaw, pitch, zoom) = (app.yaw, app.pitch, app.zoom);
+        press(&mut app, &ctx, size, egui::Key::ArrowLeft, none);
+        assert!(close(app.yaw, yaw - 0.1), "{size:?}");
+        press(&mut app, &ctx, size, egui::Key::ArrowRight, none);
+        press(&mut app, &ctx, size, egui::Key::ArrowUp, none);
+        assert!(close(app.pitch, (pitch + 0.1).clamp(-1.55, 1.55)));
+        press(&mut app, &ctx, size, egui::Key::ArrowDown, none);
+        assert!(close(app.yaw, yaw) && close(app.pitch, pitch));
+        press(&mut app, &ctx, size, egui::Key::Plus, none);
+        assert!(app.zoom > zoom);
+        press(&mut app, &ctx, size, egui::Key::Minus, none);
+        assert!((app.zoom - zoom).abs() < 1e-5);
+        press(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::ArrowRight,
+            egui::Modifiers::SHIFT,
+        );
+        assert_eq!(app.pan.x, 10.0, "{size:?}: Shift+arrow pans");
+        press(&mut app, &ctx, size, egui::Key::Home, none);
+        assert_eq!((app.yaw, app.pitch, app.zoom), (0.65, 0.45, 1.0));
+        assert_eq!(app.pan, egui::Vec2::ZERO);
+        // The arrows stayed on the view.
+        assert_eq!(
+            focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
+            Some("Surface camera")
+        );
+    }
+}
+
+/// The view's rect and the compass centre, as drawn at `size`.
+fn compass_at(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> (Rect, egui::Pos2) {
+    let output = frame_at(app, ctx, size, vec![]);
+    let p = output.pixels_per_point as f64;
+    let tree = tree_of(output);
+    let b = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Surface camera"))
+        .and_then(|(_, n)| n.bounds())
+        .expect("the view");
+    let rect = Rect::from_min_max(
+        pos2((b.x0 / p) as f32, (b.y0 / p) as f32),
+        pos2((b.x1 / p) as f32, (b.y1 / p) as f32),
     );
-    assert!(!app.visible);
-    assert_eq!(
-        settled_focus(&mut app, &ctx).as_deref(),
-        Some("Show surface")
+    (rect, pos2(rect.right() - 64.0, rect.top() + 63.0))
+}
+
+/// A press at `from`, moves through `to`, and a release, with `modifiers`.
+pub(super) fn drag(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    button: egui::PointerButton,
+    from: egui::Pos2,
+    to: &[egui::Pos2],
+    modifiers: egui::Modifiers,
+) {
+    let held = egui::Event::ModifiersChanged(modifiers);
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![held.clone(), egui::Event::PointerMoved(from)],
     );
-    app.zoom = 4.0;
-    assert!(tab_to(&mut app, &ctx, "Fit view"));
-    frame(
-        &mut app,
-        &ctx,
-        vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![
+            held.clone(),
+            egui::Event::PointerButton {
+                pos: from,
+                button,
+                pressed: true,
+                modifiers,
+            },
+        ],
     );
-    assert_eq!(app.zoom, 1.0);
+    let mut last = from;
+    for at in to {
+        frame_at(
+            app,
+            ctx,
+            size,
+            vec![held.clone(), egui::Event::PointerMoved(*at)],
+        );
+        last = *at;
+    }
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![
+            held,
+            egui::Event::PointerButton {
+                pos: last,
+                button,
+                pressed: false,
+                modifiers,
+            },
+        ],
+    );
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+    );
+}
+
+#[test]
+fn dragging_the_compass_orbits_without_picking_faces_or_opening_menus() {
+    for size in SIZES {
+        let (mut app, root) =
+            super::geometry_import::gui_tests::step_pipe(&format!("compass-drag-{}", size.x));
+        app.navigate(Route::Setup(GEOMETRY));
+        let ctx = context();
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        assert!(app.pickable_faces().is_some(), "faces to pick");
+        let (_, centre) = compass_at(&mut app, &ctx, size);
+        let (yaw, pitch) = (app.yaw, app.pitch);
+        let from = centre + vec2(-6.0, 22.0);
+        let steps = [vec2(10.0, 0.0), vec2(30.0, 4.0), vec2(50.0, 8.0)].map(|d| from + d);
+        drag(
+            &mut app,
+            &ctx,
+            size,
+            egui::PointerButton::Primary,
+            from,
+            &steps,
+            egui::Modifiers::NONE,
+        );
+        assert!(
+            close(app.yaw, yaw + 0.5),
+            "{size:?}: yaw {} from {yaw}",
+            app.yaw
+        );
+        assert!(
+            close(app.pitch, (pitch + 0.08).clamp(-1.55, 1.55)),
+            "{size:?}: pitch {} from {pitch}",
+            app.pitch
+        );
+        assert!(
+            app.face_selection.faces().is_empty(),
+            "{size:?}: no face picked"
+        );
+        assert!(app.face_menu_at.is_none(), "{size:?}: no menu");
+        let shown = labels(frame_at(&mut app, &ctx, size, vec![]));
+        assert!(
+            !shown.iter().any(|l| l == "No faces selected"),
+            "{size:?}: the assignment menu stayed shut: {shown:?}"
+        );
+        // With Shift it snaps to the nearest axis view.
+        let (_, centre) = compass_at(&mut app, &ctx, size);
+        let from = centre + vec2(-6.0, 22.0);
+        let steps = [vec2(10.0, 0.0), vec2(20.0, 0.0)].map(|d| from + d);
+        drag(
+            &mut app,
+            &ctx,
+            size,
+            egui::PointerButton::Primary,
+            from,
+            &steps,
+            egui::Modifiers::SHIFT,
+        );
+        let snapped = kit::view_compass::AXES
+            .iter()
+            .any(|(_, d)| close(app.yaw, (-d[0]).atan2(-d[1])) && close(app.pitch, d[2].asin()));
+        assert!(snapped, "{size:?}: ({}, {})", app.yaw, app.pitch);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn a_click_on_the_compass_still_snaps_and_home_still_fits() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(GEOMETRY));
+        let (_, centre) = compass_at(&mut app, &ctx, size);
+        let (sy, cy) = app.yaw.sin_cos();
+        let (sp, cp) = app.pitch.sin_cos();
+        let axes = kit::view_compass::ViewAxes {
+            right: [cy, -sy, 0.0],
+            up: [sy * sp, cy * sp, cp],
+            back: [-sy * cp, -cy * cp, sp],
+        };
+        // The front-most tip.
+        let (_, direction, at, _) = *kit::view_compass::tips(&axes, centre).last().unwrap();
+        for pressed in [true, false] {
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(
+            close(app.yaw, (-direction[0]).atan2(-direction[1]))
+                && close(app.pitch, direction[2].asin()),
+            "{size:?}: ({}, {}) for {direction:?}",
+            app.yaw,
+            app.pitch
+        );
+        app.zoom = 3.0;
+        let home = centre + vec2(-37.0, -37.0);
+        for pressed in [true, false] {
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![
+                    egui::Event::PointerMoved(home),
+                    egui::Event::PointerButton {
+                        pos: home,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(
+            (app.yaw, app.pitch, app.zoom),
+            (0.65, 0.45, 1.0),
+            "{size:?}"
+        );
+    }
+}
+
+#[test]
+fn dragging_elsewhere_in_the_view_is_unchanged() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(GEOMETRY));
+        let (rect, _) = compass_at(&mut app, &ctx, size);
+        let from = rect.center();
+        let steps = [vec2(10.0, 0.0), vec2(30.0, 4.0), vec2(50.0, 8.0)].map(|d| from + d);
+        let (yaw, pitch) = (app.yaw, app.pitch);
+        // The left button does not orbit away from the compass.
+        drag(
+            &mut app,
+            &ctx,
+            size,
+            egui::PointerButton::Primary,
+            from,
+            &steps,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!((app.yaw, app.pitch), (yaw, pitch), "{size:?}");
+        // The right button still does.
+        drag(
+            &mut app,
+            &ctx,
+            size,
+            egui::PointerButton::Secondary,
+            from,
+            &steps,
+            egui::Modifiers::NONE,
+        );
+        assert!(app.yaw > yaw, "{size:?}: {} from {yaw}", app.yaw);
+    }
 }
 
 #[test]

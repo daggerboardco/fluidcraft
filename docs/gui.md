@@ -111,7 +111,15 @@ Results with the base run's field loaded on Slice 1 and every stage Complete ([e
 A setup page is the stage list on the left, the viewport, the task pane on the right
 (the current stage's controls under its heading) and a status area below. Stages are
 chosen from the stage list or Case → stage; there are no stage tabs, app bar, tools
-ribbon or Previous/Next buttons. The viewport toolbar holds Fit view and Show surface.
+ribbon or Previous/Next buttons. The toolbar over the viewport holds Solve and, on
+Results, Slice; it has no view buttons (#131). The view is navigated on the view itself:
+drag the compass (top right of the Geometry and Results views) to orbit, Shift while dragging snaps to
+the nearest axis view, click an axis tip to look along it or its fit chip to fit; right-drag
+orbits, middle-drag pans and the wheel zooms; with the view focused, arrows orbit,
+Shift+arrows pan, plus/minus zoom and Home fits (the Results field view too; its colour
+legend sits top left, clear of the compass). View →
+Camera and surface names every camera action (Show surface, Fit view, the six axis
+views, orbit, zoom, pan) and acts on the view shown.
 Home preserves the active setup and camera; Fit only resets the camera. There is no
 route history: Home, the menu bar, the New and Templates pages' Back to Home link and
 the stage list each name their destination. Navigation is blocked while a picker,

@@ -155,11 +155,33 @@ pub struct View {
     pan: egui::Vec2,
     /// The unit slice offsets are shown and typed in (the model units).
     length: LengthUnit,
+    /// A drag on the compass, between frames (#131).
+    compass_drag: solidcraft_ui_kit::view_compass::Drag,
+    /// The unsnapped orientation while a compass drag holds Shift.
+    compass_free: Option<(f64, f64)>,
     scene: Option<Scene>,
     projected: Option<([u32; 8], Arc<egui::Mesh>)>,
     #[cfg(test)]
     pub(super) layout: Option<(Rect, Rect)>,
+    /// The colour legend's bounds as last drawn (bar and labels).
+    #[cfg(test)]
+    pub(super) legend: Option<Rect>,
 }
+
+/// What the field view's keys do, as its description says.
+pub(super) const FIELD_VIEW_KEYS: &str = "Focus the view: arrows orbit, Shift+arrows pan, plus/minus zoom, Home fits. Named controls also in View → Camera and surface.";
+
+/// The keys a focused 3D view takes for its camera.
+pub(super) const CAMERA_KEYS: [egui::Key; 8] = [
+    egui::Key::ArrowLeft,
+    egui::Key::ArrowRight,
+    egui::Key::ArrowUp,
+    egui::Key::ArrowDown,
+    egui::Key::Plus,
+    egui::Key::Equals,
+    egui::Key::Minus,
+    egui::Key::Home,
+];
 
 fn orientation(axis: Axis) -> (f64, f64) {
     match axis {
@@ -916,25 +938,39 @@ impl View {
         });
     }
 
-    /// The toolbar's view tools, on the field view's camera.
-    pub(super) fn view_tool(&mut self, tool: super::toolbar::ViewTool) {
-        use super::toolbar::ViewTool;
-        match tool {
-            ViewTool::OrbitLeft => self.yaw -= 0.1,
-            ViewTool::OrbitRight => self.yaw += 0.1,
-            ViewTool::OrbitUp => self.pitch = (self.pitch + 0.1).clamp(-1.55, 1.55),
-            ViewTool::OrbitDown => self.pitch = (self.pitch - 0.1).clamp(-1.55, 1.55),
-            ViewTool::ZoomIn => self.zoom = (self.zoom * 1.25).min(50.0),
-            ViewTool::ZoomOut => self.zoom = (self.zoom / 1.25).max(0.1),
+    /// The view's keys on the field view's camera: arrows orbit,
+    /// Shift+arrows pan, plus/minus zoom, Home fits (facing the selected
+    /// slice). The same keys as the Geometry view; View → Camera and surface
+    /// uses them too.
+    pub(super) fn camera_key(&mut self, key: egui::Key, shift: bool) {
+        use egui::Key::*;
+        match (key, shift) {
+            (ArrowLeft, true) => self.pan.x -= 10.0,
+            (ArrowRight, true) => self.pan.x += 10.0,
+            (ArrowUp, true) => self.pan.y -= 10.0,
+            (ArrowDown, true) => self.pan.y += 10.0,
+            (ArrowLeft, false) => self.yaw -= 0.1,
+            (ArrowRight, false) => self.yaw += 0.1,
+            (ArrowUp, false) => self.pitch = (self.pitch + 0.1).clamp(-1.55, 1.55),
+            (ArrowDown, false) => self.pitch = (self.pitch - 0.1).clamp(-1.55, 1.55),
+            (Plus | Equals, _) => self.zoom = (self.zoom * 1.25).min(50.0),
+            (Minus, _) => self.zoom = (self.zoom / 1.25).max(0.1),
             // As Fit view on Geometry: orientation, zoom and pan, here
             // facing the selected slice.
-            ViewTool::Fit => {
+            (Home, _) => {
                 let axis = self.slices.selected_slice().map_or(Axis::Y, |s| s.axis);
                 (self.yaw, self.pitch) = orientation(axis);
                 self.zoom = 1.0;
                 self.pan = egui::Vec2::ZERO;
             }
+            _ => {}
         }
+    }
+
+    /// Look from a world direction (View → Camera and surface's axis views).
+    pub(super) fn look_from(&mut self, direction: [f64; 3]) {
+        self.yaw = (-direction[0]).atan2(-direction[1]);
+        self.pitch = direction[2].asin();
     }
 
     /// The Slice tool: a new slice (the default plane first, then the axes
@@ -1020,29 +1056,54 @@ impl View {
                 });
             });
         ui.label("Drag to orbit · scroll to zoom · middle-drag to pan.");
-        // Pointer only: the toolbar's view tools orbit, zoom and fit by
-        // keyboard, so the canvas is not a Tab stop. It is a named image
-        // described by every visible slice's summary.
-        let (rect, response) =
-            ui.allocate_exact_size(ui.available_size().max(vec2(0.0, 0.0)), Sense::DRAG);
-        let description = self.canvas_description();
+        // A named image described by every visible slice's summary. It is a
+        // Tab stop: with focus, its keys orbit, pan, zoom and fit (#131).
+        let (rect, response) = ui.allocate_exact_size(
+            ui.available_size().max(vec2(0.0, 0.0)),
+            Sense::click_and_drag(),
+        );
+        let description = format!("{} {FIELD_VIEW_KEYS}", self.canvas_description());
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Image);
             node.set_label("Field section view");
             node.set_description(description);
         });
+        if response.clicked() {
+            response.request_focus();
+        }
+        if response.has_focus() {
+            self.keyboard(ui, &response);
+        }
         #[cfg(test)]
         {
             self.layout = Some((rect, ui.clip_rect()));
         }
-        if response.dragged_by(egui::PointerButton::Middle) {
+        // The compass, top right as on Geometry (#131): a drag on it orbits
+        // (Shift snaps); a press on it never orbits, pans or zooms the view.
+        let compass = super::compass_rect(rect);
+        let orbiting = super::compass_orbit(
+            ui,
+            &response,
+            super::compass_centre(rect),
+            &mut self.compass_drag,
+            &mut self.compass_free,
+            (&mut self.yaw, &mut self.pitch),
+        );
+        let on_compass = self.compass_drag.at.is_some()
+            || ui
+                .input(|i| i.pointer.press_origin())
+                .is_some_and(|p| compass.contains(p) && response.rect.contains(p));
+        let over_compass = response.hover_pos().is_some_and(|p| compass.contains(p));
+        if on_compass {
+            // The compass's drag, or a click on its tips and fit chip.
+        } else if response.dragged_by(egui::PointerButton::Middle) {
             self.pan += ui.input(|i| i.pointer.delta());
         } else if response.dragged() {
             let delta = ui.input(|i| i.pointer.delta());
             self.yaw += delta.x as f64 * 0.01;
             self.pitch = (self.pitch + delta.y as f64 * 0.01).clamp(-1.55, 1.55);
         }
-        if response.hovered() {
+        if response.hovered() && !over_compass {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 self.zoom = (self.zoom * (scroll * 0.002).exp()).clamp(0.1, 50.0);
@@ -1081,7 +1142,13 @@ impl View {
                 Color32::LIGHT_GRAY,
             );
         }
-        color_bar(&painter, rect, scene.range, &scene.range_label, &d);
+        let legend = color_bar(&painter, rect, scene.range, &scene.range_label, &d);
+        #[cfg(test)]
+        {
+            self.legend = legend;
+        }
+        #[cfg(not(test))]
+        let _ = legend;
         if scene.boundary_thinned {
             painter.text(
                 rect.left_bottom() + vec2(10.0, -10.0),
@@ -1090,6 +1157,54 @@ impl View {
                 egui::FontId::proportional(12.0),
                 Color32::LIGHT_GRAY,
             );
+        }
+        let axes = super::view_axes(self.yaw, self.pitch);
+        if let Some(action) = super::compass_show(ui, rect, axes, orbiting) {
+            match action {
+                // As Home on the focused view: facing the selected slice.
+                solidcraft_ui_kit::view_compass::ViewAction::Home => {
+                    self.camera_key(egui::Key::Home, false)
+                }
+                solidcraft_ui_kit::view_compass::ViewAction::Snap { direction, .. } => {
+                    self.look_from(direction)
+                }
+            }
+        }
+        if response.has_focus() {
+            painter.rect_stroke(
+                rect.shrink(2.0),
+                0,
+                egui::Stroke::new(2.0, Color32::WHITE),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    /// The canvas has focus: its keys move the camera; the arrows stay on
+    /// it rather than moving focus.
+    fn keyboard(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            )
+        });
+        let keys = ui.input(|i| {
+            if i.modifiers.alt || i.modifiers.ctrl || i.modifiers.command {
+                return Vec::new();
+            }
+            CAMERA_KEYS
+                .into_iter()
+                .filter(|key| i.key_pressed(*key))
+                .map(|key| (key, i.modifiers.shift))
+                .collect::<Vec<_>>()
+        });
+        for (key, shift) in keys {
+            self.camera_key(key, shift);
         }
     }
     /// Builds the scene when what it shows changed.
@@ -1393,20 +1508,25 @@ fn project(
     out
 }
 
+/// The colour legend, top left of the view: the compass holds the top right
+/// (#131). Returns its bounds (bar and labels), if it fits.
 fn color_bar(
     painter: &egui::Painter,
     rect: Rect,
     range: [f64; 2],
     range_label: &str,
     field: &Field,
-) {
-    let height = (rect.height() * 0.5).clamp(40.0, 260.0);
+) -> Option<Rect> {
+    // Below the "Computing slices…" note; clear of the bottom-left note.
+    let height = (rect.height() * 0.5)
+        .min(rect.height() - 120.0)
+        .clamp(40.0, 260.0);
     let bar = Rect::from_min_size(
-        pos2(rect.right() - 90.0, rect.top() + 36.0),
+        pos2(rect.left() + 16.0, rect.top() + 48.0),
         vec2(16.0, height),
     );
     if !rect.contains_rect(bar) {
-        return;
+        return None;
     }
     let mut mesh = egui::Mesh::default();
     const STEPS: usize = 32;
@@ -1425,34 +1545,36 @@ fn color_bar(
     painter.add(egui::Shape::mesh(mesh));
     let font = egui::FontId::proportional(12.0);
     let units = field.units();
-    painter.text(
-        bar.center_top() - vec2(0.0, 6.0),
-        egui::Align2::CENTER_BOTTOM,
+    let mut bounds = bar;
+    bounds = bounds.union(painter.text(
+        bar.left_top() - vec2(0.0, 6.0),
+        egui::Align2::LEFT_BOTTOM,
         format!("{} [{units}]", field.label()),
         font.clone(),
         Color32::WHITE,
-    );
-    painter.text(
+    ));
+    bounds = bounds.union(painter.text(
         bar.right_top() + vec2(4.0, 0.0),
         egui::Align2::LEFT_TOP,
         number(range[1]),
         font.clone(),
         Color32::WHITE,
-    );
-    painter.text(
+    ));
+    bounds = bounds.union(painter.text(
         bar.right_bottom() + vec2(4.0, 0.0),
         egui::Align2::LEFT_BOTTOM,
         number(range[0]),
         font.clone(),
         Color32::WHITE,
-    );
-    painter.text(
-        bar.center_bottom() + vec2(0.0, 6.0),
-        egui::Align2::CENTER_TOP,
+    ));
+    bounds = bounds.union(painter.text(
+        bar.left_bottom() + vec2(0.0, 6.0),
+        egui::Align2::LEFT_TOP,
         range_label,
         font,
         Color32::LIGHT_GRAY,
-    );
+    ));
+    Some(bounds)
 }
 
 #[cfg(test)]
