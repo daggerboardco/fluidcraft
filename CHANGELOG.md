@@ -79,6 +79,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Every length the app shows or takes is in the model units chosen on the Geometry
+  stage (mm, cm, m or in; mm with no geometry), with no metre duplicate (part of #148):
+  the Geometry stage dimensions ("Dimensions: 10.00 × 10.00 × 30.00 mm"), the Flow box
+  envelope and retained fluid point, the background and internal-flow cell sizes, the
+  inlet mixing length, the slice offset and slice summaries, and the 3D view's
+  accessible description. Labels and accessible names carry the unit ("Slice offset
+  [mm]"); ranges, steps and precision follow it. Values are still stored in metres
+  (docs/adr/0007).
+
 - Shortcuts (owner decision): F8 solves (guarded, as the toolbar's Solve) and F7
   builds the current stage (Geometry: preview or create the case; Mesh: generate the mesh;
   Solve: solve). F5 no longer solves. Neither key fires while a value is being edited.

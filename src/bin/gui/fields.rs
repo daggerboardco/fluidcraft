@@ -5,6 +5,7 @@ use fluidcraft::{
     fields::{self, Field, Limits, Mesh, PatchKind, Progress},
     section::{self, Axis, Plane, Section},
     slices::{Range, Slices},
+    units::LengthUnit,
 };
 use std::collections::BTreeMap;
 use std::sync::{atomic::AtomicBool, mpsc, Arc};
@@ -152,6 +153,8 @@ pub struct View {
     pub(super) pitch: f64,
     pub(super) zoom: f32,
     pan: egui::Vec2,
+    /// The unit slice offsets are shown and typed in (the model units).
+    length: LengthUnit,
     scene: Option<Scene>,
     projected: Option<([u32; 8], Arc<egui::Mesh>)>,
     #[cfg(test)]
@@ -179,6 +182,7 @@ impl View {
                 pitch: 0.2,
                 zoom: 1.0,
                 slices,
+                length: self.length,
                 ..Default::default()
             };
         }
@@ -197,6 +201,7 @@ impl View {
         let slices = std::mem::take(&mut self.slices);
         *self = Self {
             slices,
+            length: self.length,
             ..Default::default()
         };
     }
@@ -326,6 +331,23 @@ impl View {
             .map(|c| c.summary.clone())
             .unwrap_or_default()
     }
+    /// Shows and takes slice offsets in `unit`; the summaries follow, and so
+    /// does a summary already in the status.
+    pub(super) fn set_length(&mut self, unit: LengthUnit) {
+        if self.length != unit {
+            self.length = unit;
+            let said: Vec<u32> = self
+                .cuts
+                .iter()
+                .filter(|(_, c)| !c.summary.is_empty() && c.summary == self.status)
+                .map(|(id, _)| *id)
+                .collect();
+            self.refresh_summaries();
+            if let Some(id) = said.first() {
+                self.status = self.summary(*id);
+            }
+        }
+    }
     fn refresh_summaries(&mut self) {
         let ids: Vec<u32> = self.cuts.keys().copied().collect();
         for id in ids {
@@ -420,12 +442,13 @@ impl View {
             })
             .unwrap_or((slice.axis, slice.offset));
         let units = field.units();
+        let length = self.length;
+        let offset = format!("{} {}", number(length.from_metres(offset)), length.symbol());
         match section.stats(field) {
             Some(s) => format!(
-                "{}: {} = {} m, {} at time {}: min {} {units}, max {} {units}, area-weighted mean {} {units}, over {} cells",
+                "{}: {} = {offset}, {} at time {}: min {} {units}, max {} {units}, area-weighted mean {} {units}, over {} cells",
                 slice.name,
                 axis.name(),
-                number(offset),
                 field.label(),
                 field.time,
                 number(s.min),
@@ -433,12 +456,7 @@ impl View {
                 number(s.mean),
                 s.cells
             ),
-            None => format!(
-                "{}: {} = {} m. {MISSES}",
-                slice.name,
-                axis.name(),
-                number(offset)
-            ),
+            None => format!("{}: {} = {offset}. {MISSES}", slice.name, axis.name()),
         }
     }
     /// Whether slice `id`'s current plane misses the fluid.
@@ -811,12 +829,17 @@ impl View {
         // the fluid. A saved offset outside that is shown where it is.
         let margin = OFFSET_MARGIN * (hi - lo);
         let (lo, hi) = ((lo - margin).min(offset), (hi + margin).max(offset));
-        let exact = offset;
+        // The slider shows and takes the model's length unit; the offset
+        // stays in metres.
+        let length = self.length;
+        let (lo, hi) = (length.from_metres(lo), length.from_metres(hi));
+        let exact = length.from_metres(offset);
+        let mut shown = exact;
         ui.horizontal(|ui| {
-            let label = ui.label("Slice offset [m]");
+            let label = ui.label(length.label("Slice offset"));
             let slider = ui
                 .add(
-                    egui::Slider::new(&mut offset, lo..=hi)
+                    egui::Slider::new(&mut shown, lo..=hi)
                         .custom_formatter(|v, _| number(v))
                         // The box shows four significant figures; its own
                         // text, unedited, reads back as the exact offset, so
@@ -836,6 +859,10 @@ impl View {
                 self.announce_section = true;
             }
         });
+        // Unchanged, the offset keeps its exact value in metres.
+        if shown.to_bits() != exact.to_bits() {
+            offset = length.to_metres(shown);
+        }
         if ui.button("Default slice plane").clicked() {
             (axis, offset) = section::default_plane(&mesh.bounds);
             (self.yaw, self.pitch) = orientation(axis);

@@ -1575,6 +1575,10 @@ impl Workspace {
         let ctx = &context;
         self.apply_preferences(ctx);
         solidcraft_theme::apply(ctx);
+        // Every length is shown and typed in the model's unit (#148).
+        let length = self.length_unit();
+        self.domain.length = length;
+        self.fields.set_length(length);
         // Defer completion capture until the persistence owner returns the document.
         let outcome = if self.documents.persisting() {
             None

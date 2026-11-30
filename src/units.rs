@@ -1,7 +1,8 @@
 //! Display units chosen in Preferences → General → Units. Fluidcraft stores and
 //! computes in SI (temperatures in kelvin); these only change what is shown
 //! and typed. This module is the one units API: the choices, conversion
-//! (`from_kelvin`, `to_kelvin`) and formatting (`format`).
+//! (`from_kelvin`, `to_kelvin`, `from_metres`, `to_metres`) and formatting
+//! (`format`).
 use serde::{Deserialize, Serialize};
 
 /// The unit temperatures are shown and typed in.
@@ -79,6 +80,103 @@ impl TemperatureUnit {
     /// offer (0 K, -273.15 °C, -459.67 °F).
     pub fn absolute_zero(self) -> f64 {
         self.from_kelvin(0.0)
+    }
+}
+
+/// The unit lengths are shown and typed in: the model units chosen on the
+/// Geometry stage. Lengths are stored in metres; millimetres is the default
+/// (ADR 0016).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LengthUnit {
+    #[default]
+    Millimetre,
+    Centimetre,
+    Metre,
+    Inch,
+}
+
+impl LengthUnit {
+    /// Every unit, in the order the Geometry stage lists them.
+    pub const ALL: [LengthUnit; 4] = [Self::Millimetre, Self::Centimetre, Self::Metre, Self::Inch];
+
+    /// The symbol shown after a value and in a label: "mm", "cm", "m", "in".
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Millimetre => "mm",
+            Self::Centimetre => "cm",
+            Self::Metre => "m",
+            Self::Inch => "in",
+        }
+    }
+
+    /// The length of one of this unit, in metres.
+    pub fn metres(self) -> f64 {
+        match self {
+            Self::Millimetre => 0.001,
+            Self::Centimetre => 0.01,
+            Self::Metre => 1.0,
+            Self::Inch => 0.0254,
+        }
+    }
+
+    /// The unit whose length in metres is `scale` (a model-units scale, often
+    /// held as `f32`), if any.
+    pub fn from_scale(scale: f64) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|unit| (unit.metres() - scale).abs() <= 1e-6 * unit.metres())
+    }
+
+    /// A length in metres, in this unit.
+    pub fn from_metres(self, metres: f64) -> f64 {
+        metres / self.metres()
+    }
+
+    /// A length in this unit, in metres.
+    pub fn to_metres(self, value: f64) -> f64 {
+        value * self.metres()
+    }
+
+    /// Decimal places that suit a model-sized value in this unit: 2 for mm,
+    /// 3 for cm and in, 4 for m.
+    pub fn decimals(self) -> usize {
+        match self {
+            Self::Millimetre => 2,
+            Self::Centimetre | Self::Inch => 3,
+            Self::Metre => 4,
+        }
+    }
+
+    /// `decimals` places for a value in metres, kept for this unit: 6 places
+    /// in metres are 3 in millimetres and 5 in inches. Never below 0.
+    pub fn decimals_for(self, metre_decimals: usize) -> usize {
+        let shift = (-self.metres().log10()).round() as i64;
+        (metre_decimals as i64 - shift).max(0) as usize
+    }
+
+    /// A step of `metres` in this unit, rounded to a power of ten so arrow
+    /// keys and dragging move by round values (0.01 m is 10 mm, 1 cm, 0.01 m
+    /// and 0.1 in).
+    pub fn step(self, metres: f64) -> f64 {
+        10f64.powf(self.from_metres(metres).log10().floor())
+    }
+
+    /// A length in metres, written in this unit with `decimals` places:
+    /// "10.00 mm", "0.0100 m".
+    pub fn format(self, metres: f64, decimals: usize) -> String {
+        let value = self.from_metres(metres);
+        let value = if value.abs() < 0.5 * 10f64.powi(-(decimals as i32)) {
+            0.0
+        } else {
+            value
+        };
+        format!("{value:.decimals$} {}", self.symbol())
+    }
+
+    /// A label for a length field: `name [mm]`.
+    pub fn label(self, name: &str) -> String {
+        format!("{name} [{}]", self.symbol())
     }
 }
 
@@ -188,5 +286,40 @@ mod tests {
         assert_eq!(UnitSystem::Us.temperature(), TemperatureUnit::Fahrenheit);
         assert_eq!(Units::default().temperature, TemperatureUnit::Celsius);
         assert_eq!(serde_json::to_string(&UnitSystem::Si).unwrap(), "\"si\"");
+    }
+    #[test]
+    fn lengths_convert_both_ways_and_default_to_millimetres() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        assert_eq!(LengthUnit::default(), LengthUnit::Millimetre);
+        assert!(close(LengthUnit::Millimetre.from_metres(0.01), 10.0));
+        assert!(close(LengthUnit::Inch.to_metres(1.0), 0.0254));
+        for unit in LengthUnit::ALL {
+            assert!(close(unit.to_metres(unit.from_metres(0.0375)), 0.0375));
+            assert_eq!(LengthUnit::from_scale(unit.metres()), Some(unit));
+        }
+        assert_eq!(
+            LengthUnit::from_scale(f64::from(0.001f32)),
+            Some(LengthUnit::Millimetre)
+        );
+        assert_eq!(LengthUnit::from_scale(0.5), None);
+    }
+
+    #[test]
+    fn lengths_are_written_with_their_symbol_and_suitable_steps() {
+        assert_eq!(LengthUnit::Millimetre.format(0.01, 2), "10.00 mm");
+        assert_eq!(LengthUnit::Metre.format(0.01, 4), "0.0100 m");
+        assert_eq!(LengthUnit::Inch.format(-1e-9, 3), "0.000 in");
+        assert_eq!(
+            LengthUnit::Millimetre.label("Slice offset"),
+            "Slice offset [mm]"
+        );
+        assert_eq!(LengthUnit::Millimetre.decimals_for(6), 3);
+        assert_eq!(LengthUnit::Metre.decimals_for(6), 6);
+        assert_eq!(LengthUnit::Inch.decimals_for(6), 4);
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        assert!(close(LengthUnit::Millimetre.step(0.01), 10.0));
+        assert!(close(LengthUnit::Centimetre.step(0.01), 1.0));
+        assert!(close(LengthUnit::Metre.step(0.01), 0.01));
+        assert!(close(LengthUnit::Inch.step(0.01), 0.1));
     }
 }

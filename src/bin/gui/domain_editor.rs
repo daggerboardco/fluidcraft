@@ -5,6 +5,7 @@ use fluidcraft::{
     domain::Setup,
     internal_flow::{Boundary, InternalFlow, Momentum},
     meshing::BoundingBox,
+    units::LengthUnit,
 };
 const VELOCITY_INLET: &str = "Velocity inlet";
 const PRESSURE_OUTLET: &str = "Pressure outlet";
@@ -17,6 +18,9 @@ pub struct Editor {
     internal_draft: Option<InternalFlow>,
     /// Named regions of the imported geometry; they fill the region table.
     regions: Vec<String>,
+    /// The unit lengths are shown and typed in (the model units); the setup
+    /// stays in metres.
+    pub length: LengthUnit,
 }
 impl Editor {
     /// Restore known controls without executing or discarding unknown metadata.
@@ -96,11 +100,13 @@ impl Editor {
             return;
         }
         ui.label("Fluid region: the entire box, or the exterior of the case's one solid if it has geometry.");
-        vector(ui, "Envelope minimum [m]", &mut self.setup.envelope_min);
-        vector(ui, "Envelope maximum [m]", &mut self.setup.envelope_max);
-        vector(
+        let length = self.length;
+        length_vector(ui, length, "Envelope minimum", &mut self.setup.envelope_min);
+        length_vector(ui, length, "Envelope maximum", &mut self.setup.envelope_max);
+        length_vector(
             ui,
-            "Retained exterior fluid point [m]",
+            length,
+            "Retained exterior fluid point",
             &mut self.setup.fluid_point,
         );
         if let Some(s) = solid {
@@ -153,17 +159,14 @@ impl Editor {
 
     /// Mesh stage: cell size and wall layers.
     pub fn mesh_settings(&mut self, ui: &mut egui::Ui, layers: &mut bool, part: bool) {
+        let length = self.length;
         if let Some(flow) = &mut self.setup.internal {
             ui.label("The mesh fills the fluid region from a point found inside the fluid near the inlet.");
             // Visible text and accessible name are the same words.
             number(
                 ui,
-                "Internal-flow cell size [m]",
-                egui::DragValue::new(&mut flow.cell_size)
-                    .range(1e-5..=0.1)
-                    .clamp_existing_to_range(false)
-                    .speed(0.0001)
-                    .max_decimals(6),
+                &length.label("Internal-flow cell size"),
+                length_value(&mut flow.cell_size, length, Some(1e-5..=0.1), 0.0001, 6),
             );
             number(
                 ui,
@@ -175,15 +178,14 @@ impl Editor {
             return;
         }
         if self.enabled {
-            ui.label("Background cell size [m]");
+            let name = length.label("Background cell size");
+            ui.label(&name);
             let response = ui.add(
-                egui::DragValue::new(&mut self.setup.cell_size)
-                    .prefix("Cell size [m]: ")
-                    .speed(0.001),
+                length_value(&mut self.setup.cell_size, length, None, 0.001, 6)
+                    .prefix(format!("{}: ", length.label("Cell size"))),
             );
-            ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_label("Background cell size [m]")
-            });
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label(name));
         } else {
             ui.label("Cell size: the baseline box's. Choose Set the flow box on the Geometry stage to set it.");
         }
@@ -206,8 +208,9 @@ impl Editor {
     /// Physics stage, internal flow: the momentum model and, for k-omega
     /// SST, its inlet turbulence inputs.
     pub fn momentum_settings(&mut self, ui: &mut egui::Ui) {
+        let length = self.length;
         if let Some(flow) = &mut self.setup.internal {
-            momentum(ui, flow);
+            momentum(ui, flow, length);
         }
     }
     pub fn set_internal(&mut self, internal: bool) {
@@ -227,7 +230,7 @@ impl Editor {
     }
 }
 /// Momentum model choice and, for k-omega SST, its inlet turbulence inputs.
-fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow) {
+fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, unit: LengthUnit) {
     let laminar = Momentum::default().label();
     let sst = Momentum::SST_DEFAULT.label();
     let mut current = flow.momentum.label().to_string();
@@ -270,15 +273,11 @@ fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow) {
             // length comes from the inlet's 4A/P when the case is created.
             *mixing_length = (!automatic).then_some(0.001);
         }
-        if let Some(length) = mixing_length {
+        if let Some(value) = mixing_length {
             number(
                 ui,
-                "Inlet mixing length [m]",
-                egui::DragValue::new(length)
-                    .range(1e-6..=1.)
-                    .clamp_existing_to_range(false)
-                    .speed(0.0001)
-                    .max_decimals(6),
+                &unit.label("Inlet mixing length"),
+                length_value(value, unit, Some(1e-6..=1.), 0.0001, 6),
             );
         }
         ui.label("Walls use y+-insensitive wall functions (Spalding nut with blended omega), valid from the viscous sublayer to the log layer; more wall layers make the first cell finer.");
@@ -331,6 +330,44 @@ fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow) {
         }
     }
 }
+/// A length field: `metres` is shown and typed in `unit` and stays in
+/// metres. `range`, `speed` and `decimals` are in metres; the range and
+/// precision follow the unit, and the step is a round value in it.
+fn length_value(
+    metres: &mut f64,
+    unit: LengthUnit,
+    range: Option<std::ops::RangeInclusive<f64>>,
+    speed: f64,
+    decimals: usize,
+) -> egui::DragValue<'_> {
+    let value = egui::DragValue::from_get_set(move |typed| {
+        if let Some(typed) = typed {
+            *metres = unit.to_metres(typed);
+        }
+        unit.from_metres(*metres)
+    })
+    .speed(unit.step(speed))
+    .max_decimals(unit.decimals_for(decimals));
+    match range {
+        Some(range) => value
+            .range(unit.from_metres(*range.start())..=unit.from_metres(*range.end()))
+            .clamp_existing_to_range(false),
+        None => value,
+    }
+}
+/// Three length fields (x, y, z) under `name [unit]`.
+fn length_vector(ui: &mut egui::Ui, unit: LengthUnit, name: &str, values: &mut [f64; 3]) {
+    let label = unit.label(name);
+    ui.label(&label);
+    ui.horizontal(|ui| {
+        for (axis, value) in ["x: ", "y: ", "z: "].into_iter().zip(values) {
+            let response = ui.add(length_value(value, unit, None, 0.01, 6).prefix(axis));
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_label(format!("{label} {axis}"));
+            });
+        }
+    });
+}
 fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f64; 3]) {
     ui.label(label);
     ui.horizontal(|ui| {
@@ -362,8 +399,8 @@ mod tests {
     fn scalar_names_survive_keyboard_edit_mode() {
         for (internal, boundaries, label) in [
             (false, true, "Outlet kinematic pressure [m²/s²]"),
-            (false, false, "Background cell size [m]"),
-            (true, false, "Internal-flow cell size [m]"),
+            (false, false, "Background cell size [mm]"),
+            (true, false, "Internal-flow cell size [mm]"),
             (true, false, "Wall layers"),
             (true, true, "Inlet speed for inlet [m/s]"),
             (true, true, "Outlet kinematic pressure for outlet [m²/s²]"),
@@ -421,7 +458,10 @@ mod tests {
         for (boundaries, expected) in [
             (
                 false,
-                vec![("Internal-flow cell size [m]", None), ("Wall layers", None)],
+                vec![
+                    ("Internal-flow cell size [mm]", None),
+                    ("Wall layers", None),
+                ],
             ),
             (
                 true,
@@ -556,7 +596,7 @@ mod tests {
         let id = node_id(&tree, auto);
         let node = &tree.nodes.iter().find(|(i, _)| *i == id).unwrap().1;
         assert_eq!(node.toggled(), Some(egui::accesskit::Toggled::True));
-        assert!(!has(&tree, "Inlet mixing length [m]"));
+        assert!(!has(&tree, "Inlet mixing length [mm]"));
         let tree = act(&ctx, &mut editor, auto);
         assert!(matches!(
             editor.setup.internal.as_ref().unwrap().momentum,
@@ -564,7 +604,7 @@ mod tests {
         ));
         for (label, min, max) in [
             ("Inlet turbulence intensity [fraction]", 0.001, 1.),
-            ("Inlet mixing length [m]", 1e-6, 1.),
+            ("Inlet mixing length [mm]", 1e-3, 1e3),
         ] {
             let id = node_id(&tree, label);
             let node = &tree.nodes.iter().find(|(i, _)| *i == id).unwrap().1;
@@ -579,7 +619,139 @@ mod tests {
             );
         }
         let tree = act(&ctx, &mut editor, auto);
-        assert!(!has(&tree, "Inlet mixing length [m]"));
+        assert!(!has(&tree, "Inlet mixing length [mm]"));
+    }
+    /// Every length field shows and takes the model's unit, with the unit in
+    /// its name, and stores metres; no label names a second unit (#148).
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn length_fields_show_and_take_the_model_unit_and_store_metres() {
+        use egui::accesskit::{Action, ActionData, ActionRequest, TreeId, TreeUpdate};
+        type Field = fn(&Editor) -> f64;
+        // Stage (0 Flow box, 1 Mesh, 2 Physics), name, internal flow, stored value.
+        let fields: [(u8, &str, bool, Field); 6] = [
+            (0, "Envelope minimum", false, |e| e.setup.envelope_min[0]),
+            (0, "Envelope maximum", false, |e| e.setup.envelope_max[1]),
+            (0, "Retained exterior fluid point", false, |e| {
+                e.setup.fluid_point[2]
+            }),
+            (1, "Background cell size", false, |e| e.setup.cell_size),
+            (1, "Internal-flow cell size", true, |e| {
+                e.setup.internal.as_ref().unwrap().cell_size
+            }),
+            (2, "Inlet mixing length", true, |e| {
+                match e.setup.internal.as_ref().unwrap().momentum {
+                    Momentum::KOmegaSst { mixing_length, .. } => mixing_length.unwrap(),
+                    _ => unreachable!(),
+                }
+            }),
+        ];
+        for unit in [LengthUnit::Millimetre, LengthUnit::Metre, LengthUnit::Inch] {
+            for (stage, name, internal, stored) in fields {
+                let ctx = solidcraft_ui_kit::test_support::context();
+                ctx.enable_accesskit();
+                let mut editor = Editor {
+                    enabled: true,
+                    length: unit,
+                    ..Default::default()
+                };
+                if internal {
+                    editor.setup.internal = Some(InternalFlow {
+                        momentum: Momentum::KOmegaSst {
+                            turbulence_intensity: 0.05,
+                            mixing_length: Some(0.002),
+                        },
+                        ..Default::default()
+                    });
+                }
+                let run = |editor: &mut Editor, events| -> TreeUpdate {
+                    let mut out = ctx.run_ui(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| match stage {
+                            0 => editor.flow_box(ui, None),
+                            1 => editor.mesh_settings(ui, &mut false, false),
+                            _ => editor.momentum_settings(ui),
+                        },
+                    );
+                    out.textures_delta.clear();
+                    out.platform_output.accesskit_update.unwrap()
+                };
+                run(&mut editor, vec![]);
+                let tree = run(&mut editor, vec![]);
+                let label = format!("{name} [{}]", unit.symbol());
+                let control = if stage == 0 {
+                    format!("{label} x: ")
+                } else {
+                    label.clone()
+                };
+                let control = match stage {
+                    0 if name == "Envelope maximum" => format!("{label} y: "),
+                    0 if name == "Retained exterior fluid point" => format!("{label} z: "),
+                    _ => control,
+                };
+                // Labels name only the selected unit.
+                for (_, n) in &tree.nodes {
+                    for text in [n.label(), n.value()].into_iter().flatten() {
+                        if unit != LengthUnit::Metre {
+                            assert!(!text.contains("[m]"), "{unit:?}: {text}");
+                        }
+                        assert!(!text.contains(" m)"), "{unit:?}: {text}");
+                    }
+                }
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, n)| n.role() == egui::accesskit::Role::Label
+                            && (n.value() == Some(label.as_str())
+                                || n.label() == Some(label.as_str()))),
+                    "{unit:?}: no visible {label}"
+                );
+                let id = node_id(&tree, &control);
+                let node = &tree.nodes.iter().find(|(i, _)| *i == id).unwrap().1;
+                let shown = node.numeric_value().unwrap();
+                let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs().max(1e-9);
+                assert!(
+                    close(shown, unit.from_metres(stored(&editor))),
+                    "{unit:?} {control}: shows {shown}"
+                );
+                // A typed value is in the unit and is stored in metres. It is
+                // a multiple of every field's step, so a step adds exactly one.
+                let typed = 3. * unit.step(0.01);
+                run(
+                    &mut editor,
+                    vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                        action: Action::SetValue,
+                        target_tree: TreeId::ROOT,
+                        target_node: id,
+                        data: Some(ActionData::NumericValue(typed)),
+                    })],
+                );
+                assert!(
+                    close(stored(&editor), unit.to_metres(typed)),
+                    "{unit:?} {control}: stored {}",
+                    stored(&editor)
+                );
+                // A step is a round value in the unit.
+                run(
+                    &mut editor,
+                    vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                        action: Action::Increment,
+                        target_tree: TreeId::ROOT,
+                        target_node: id,
+                        data: None,
+                    })],
+                );
+                let step = unit.from_metres(stored(&editor)) - typed;
+                let decade = step.log10();
+                assert!(
+                    step > 0. && (decade - decade.round()).abs() < 1e-6,
+                    "{unit:?} {control}: step {step}"
+                );
+            }
+        }
     }
     #[cfg(feature = "gui-tests")]
     fn node_id(tree: &egui::accesskit::TreeUpdate, label: &str) -> egui::accesskit::NodeId {
@@ -632,7 +804,7 @@ mod tests {
             (
                 false,
                 vec![
-                    ("Internal-flow cell size [m]", Some(1e-5), Some(0.1)),
+                    ("Internal-flow cell size [mm]", Some(1e-2), Some(1e2)),
                     ("Wall layers", Some(0.), Some(10.)),
                 ],
             ),

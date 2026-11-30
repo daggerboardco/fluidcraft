@@ -2,6 +2,7 @@
 //! model units, its dimensions and its boundary regions (#87).
 use super::*;
 use fluidcraft::geometry::SourceKind;
+use fluidcraft::units::LengthUnit;
 
 /// Model units offered on import, with the scale to metres. Millimetres
 /// first: most CAD files are in millimetres.
@@ -20,20 +21,23 @@ pub(super) fn units_for(scale: f32) -> Option<(&'static str, &'static str, f32)>
         .find(|(_, _, s)| s.to_bits() == scale.to_bits())
 }
 
-/// Dimensions of a preview in metres, as shown: in the model units, then metres.
-pub(super) fn dimensions_text(size_m: [f32; 3], scale: f32) -> String {
-    let (unit, factor) = units_for(scale).map_or(("m", 1.0), |(_, unit, s)| (unit, s));
-    let model = size_m.map(|v| v / factor);
-    let text = |v: [f32; 3], digits: usize| v.map(|x| format!("{x:.digits$}")).join(" × ");
-    if unit == "m" {
-        format!("Dimensions: {} m", text(model, 4))
-    } else {
-        format!(
-            "Dimensions: {} {unit} ({} m)",
-            text(model, 2),
-            text(size_m, 4)
-        )
+/// The unit every length in the GUI is shown and typed in: the model units
+/// for a listed scale, millimetres otherwise (no geometry, or a custom scale;
+/// ADR 0016).
+pub(super) fn length_unit_for(geometry: &str, scale: f32) -> LengthUnit {
+    if geometry.is_empty() {
+        return LengthUnit::default();
     }
+    LengthUnit::from_scale(f64::from(scale)).unwrap_or_default()
+}
+
+/// Dimensions of a preview in metres, as shown: in `unit` only.
+pub(super) fn dimensions_text(size_m: [f32; 3], unit: LengthUnit) -> String {
+    let digits = unit.decimals();
+    let text = size_m
+        .map(|v| format!("{:.digits$}", unit.from_metres(f64::from(v))))
+        .join(" × ");
+    format!("Dimensions: {text} {}", unit.symbol())
 }
 
 /// The names every face can take, besides those added on the stage.
@@ -366,6 +370,11 @@ impl Workspace {
         self.preview_geometry();
     }
 
+    /// The unit every length in the GUI is shown and typed in (#148).
+    pub(super) fn length_unit(&self) -> LengthUnit {
+        length_unit_for(&self.geometry, self.scale)
+    }
+
     /// Model units: changing them previews the geometry again at the new scale.
     fn units_ui(&mut self, ui: &mut egui::Ui) {
         let mut items: Vec<String> = UNITS.iter().map(|(l, _, _)| l.to_string()).collect();
@@ -408,7 +417,7 @@ impl Workspace {
             let (lo, hi) = mesh.bounding_box();
             ui.label(dimensions_text(
                 std::array::from_fn(|i| hi[i] - lo[i]),
-                self.scale,
+                self.length_unit(),
             ));
         } else if self.preview_read.is_some() || self.job.is_some() {
             ui.label("Reading the geometry…");
@@ -471,23 +480,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn units_default_to_millimetres_and_show_both_scales() {
+    fn units_default_to_millimetres_and_show_only_the_model_unit() {
         assert_eq!(UNITS[0].1, "mm");
         assert_eq!(units_for(DEFAULT_SCALE).unwrap().1, "mm");
         assert_eq!(units_for(0.0254).unwrap().1, "in");
         assert_eq!(units_for(0.5), None);
+        let unit = |scale| length_unit_for("part.stl", scale);
         assert_eq!(
-            dimensions_text([0.0777, 0.01, 0.2127], 0.001),
-            "Dimensions: 77.70 × 10.00 × 212.70 mm (0.0777 × 0.0100 × 0.2127 m)"
+            dimensions_text([0.0777, 0.01, 0.2127], unit(0.001)),
+            "Dimensions: 77.70 × 10.00 × 212.70 mm"
         );
         assert_eq!(
-            dimensions_text([1.0, 2.0, 0.5], 1.0),
+            dimensions_text([1.0, 2.0, 0.5], unit(1.0)),
             "Dimensions: 1.0000 × 2.0000 × 0.5000 m"
         );
-        // An unlisted scale shows metres only.
         assert_eq!(
-            dimensions_text([1.0, 2.0, 0.5], 0.5),
-            "Dimensions: 1.0000 × 2.0000 × 0.5000 m"
+            dimensions_text([0.0254, 0.0508, 0.01], unit(0.0254)),
+            "Dimensions: 1.000 × 2.000 × 0.394 in"
+        );
+        // Every listed unit maps to its own length unit.
+        for (_, symbol, scale) in UNITS {
+            assert_eq!(unit(scale).symbol(), symbol);
+        }
+        // An unlisted scale, or no geometry, shows millimetres (ADR 0016).
+        assert_eq!(unit(0.5), LengthUnit::Millimetre);
+        assert_eq!(length_unit_for("", 1.0), LengthUnit::Millimetre);
+        assert_eq!(
+            dimensions_text([1.0, 2.0, 0.5], unit(0.5)),
+            "Dimensions: 1000.00 × 2000.00 × 500.00 mm"
         );
     }
 }
@@ -1801,12 +1821,37 @@ pub(super) mod gui_tests {
         let ctx = context();
         for size in SIZES {
             frame_at(&mut app, &ctx, size, vec![]);
+            // The 3D view's accessible description gives the dimensions in
+            // the model unit too, never in metres.
+            let tree = frame_at(&mut app, &ctx, size, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap();
+            let descriptions: Vec<&str> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| n.description())
+                .collect();
+            assert!(
+                descriptions
+                    .iter()
+                    .any(|d| d.contains("dimensions in mm: 10.000 × 10.000 × 30.000.")),
+                "{size:?}: {descriptions:?}"
+            );
+            assert!(
+                !descriptions.iter().any(|d| d.contains("metres")),
+                "{descriptions:?}"
+            );
             let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+            assert!(
+                !names.iter().any(|n| n.contains("[m]") || n.contains(" m)")),
+                "{size:?}: a metre label with a mm model: {names:?}"
+            );
             for expected in [
                 "Import geometry…",
                 "Geometry: fluid.stl",
                 "Model units: Millimetres (mm)",
-                "Dimensions: 10.00 × 10.00 × 30.00 mm (0.0100 × 0.0100 × 0.0300 m)",
+                "Dimensions: 10.00 × 10.00 × 30.00 mm",
             ] {
                 assert!(
                     names.iter().any(|n| n == expected),
@@ -1853,11 +1898,22 @@ pub(super) mod gui_tests {
         let (_, unit, scale) = units_for(app.scale).unwrap();
         assert!((size(&app)[2] - 30. * scale).abs() < 1e-5, "{unit}");
         let names = labels(frame(&mut app, &ctx, vec![]));
+        // The dimensions follow the new unit, with no metre duplicate.
+        let unit = app.length_unit();
+        assert_eq!(unit.symbol(), units_for(app.scale).unwrap().1);
+        let digits = unit.decimals();
+        let expected = format!(
+            "Dimensions: {:.digits$} × {:.digits$} × {:.digits$} {}",
+            10.,
+            10.,
+            30.,
+            unit.symbol()
+        );
+        assert!(names.contains(&expected), "{expected} in {names:?}");
         assert!(
-            names
+            !names
                 .iter()
-                .any(|n| n.starts_with("Dimensions: 10.00 × 10.00 × 30.00 ")
-                    || n == "Dimensions: 10.0000 × 10.0000 × 30.0000 m"),
+                .any(|n| n.starts_with("Dimensions:") && n.contains('(')),
             "{names:?}"
         );
     }

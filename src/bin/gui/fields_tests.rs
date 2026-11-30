@@ -3,8 +3,14 @@ use super::*;
 use fluidcraft::test_mesh::{self, Style};
 
 /// A loaded 4×1×2 grid with |U| = cell index, for views that skip the files.
+/// The grid is metre-sized, so the view shows a model in metres.
 fn loaded(case: &str) -> View {
+    loaded_in(case, LengthUnit::Metre)
+}
+/// [`loaded`], showing lengths in `unit`.
+fn loaded_in(case: &str, unit: LengthUnit) -> View {
     let mut view = View::default();
+    view.set_length(unit);
     view.synchronize(&egui::Context::default(), case, false);
     let mesh = Arc::new(grid());
     let cells = mesh.cells;
@@ -260,7 +266,7 @@ fn files_load_off_the_ui_thread_with_progress_and_announcement() {
     assert_eq!(view.plane(), Some((Axis::Y, 0.25)));
     assert!(view
         .summary_text()
-        .starts_with("Slice 1: Y = 0.2500 m, |U| at time 2: min 0 m/s, max 29.00 m/s"));
+        .starts_with("Slice 1: Y = 250.0 mm, |U| at time 2: min 0 m/s, max 29.00 m/s"));
     assert_eq!(view.status, view.summary_text());
     // A second field reuses the loaded mesh.
     let mesh = view.mesh.clone().unwrap();
@@ -769,7 +775,7 @@ fn a_worker_cut_announces_only_the_summary_after_loading() {
     wait(&mut view, &ctx, "big-case");
     assert!(
         view.summary_text()
-            .starts_with("Slice 1: Z = 1.000 m, |U| at time 1:"),
+            .starts_with("Slice 1: Z = 1000 mm, |U| at time 1:"),
         "{}",
         view.summary_text()
     );
@@ -1053,7 +1059,7 @@ fn a_stale_cut_is_discarded_and_summaries_name_their_own_plane() {
     );
     wait(&mut view, &ctx, "big-case");
     assert!(
-        view.summary_text().starts_with("Slice 1: Z = 0.5500 m"),
+        view.summary_text().starts_with("Slice 1: Z = 550.0 mm"),
         "{}",
         view.summary_text()
     );
@@ -1066,7 +1072,7 @@ fn a_stale_cut_is_discarded_and_summaries_name_their_own_plane() {
     .unwrap();
     assert!(
         view.selected_summary_for(&old)
-            .starts_with("Slice 1: Z = 1.000 m"),
+            .starts_with("Slice 1: Z = 1000 mm"),
         "{}",
         view.selected_summary_for(&old)
     );
@@ -1249,7 +1255,7 @@ fn slice_adds_a_selected_slice_and_says_so_when_nothing_is_loaded() {
         "{focus:?}"
     );
     assert!(
-        app.fields.status.starts_with("Slice 2: X = 2.000 m"),
+        app.fields.status.starts_with("Slice 2: X = 2000 mm"),
         "{}",
         app.fields.status
     );
@@ -1360,7 +1366,7 @@ fn stage_list_nests_slices_under_results_with_eye_toggles() {
         let tree = out.platform_output.accesskit_update.unwrap();
         let one = node_description(&tree, "Slice 1").unwrap_or_default();
         assert!(
-            one.starts_with("Shown. Slice 1: Y = 0.5000 m, |U| at time 1:"),
+            one.starts_with("Shown. Slice 1: Y = 500.0 mm, |U| at time 1:"),
             "{size:?}: {one}"
         );
         // The eye: the one icon drawn in the slice's row.
@@ -1494,13 +1500,23 @@ fn the_offset_slider_reaches_past_the_fluid() {
         .platform_output
         .accesskit_update
         .unwrap();
-    // Slice 1 is y-normal; the grid spans y 0 to 1.
-    let slider = tree
+    // Slice 1 is y-normal; the grid spans y 0 to 1 m. With no geometry
+    // the offset is in millimetres (the default unit).
+    let (lo, hi) = tree
         .nodes
         .iter()
-        .find(|(_, n)| named(&tree, n, "Slice offset [m]"))
-        .map(|(_, n)| (n.min_numeric_value(), n.max_numeric_value()));
-    assert_eq!(slider, Some((Some(-0.05), Some(1.05))));
+        .find(|(_, n)| named(&tree, n, "Slice offset [mm]"))
+        .map(|(_, n)| {
+            (
+                n.min_numeric_value().unwrap(),
+                n.max_numeric_value().unwrap(),
+            )
+        })
+        .unwrap();
+    assert!(
+        (lo + 50.).abs() < 1e-9 && (hi - 1050.).abs() < 1e-9,
+        "{lo}..{hi}"
+    );
 }
 
 /// A slice that misses the fluid no longer puts a message over the view:
@@ -1843,4 +1859,116 @@ fn slice_refuses_past_the_limit() {
     }
     assert_eq!(app.toolbar_slice(), Slice::Full);
     assert_eq!(app.status, "64 slices at most; remove one first.");
+}
+
+/// The slice offset is shown and typed in the model's unit and stored in
+/// metres; the summary names only that unit (#148).
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_slice_offset_shows_and_takes_the_model_unit() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+    for (unit, label, summary) in [
+        (
+            LengthUnit::Millimetre,
+            "Slice offset [mm]",
+            "Slice 1: Y = 500.0 mm, |U|",
+        ),
+        (
+            LengthUnit::Metre,
+            "Slice offset [m]",
+            "Slice 1: Y = 0.5000 m, |U|",
+        ),
+        (
+            LengthUnit::Inch,
+            "Slice offset [in]",
+            "Slice 1: Y = 19.69 in, |U|",
+        ),
+    ] {
+        let ctx = solidcraft_ui_kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut view = loaded_in("saved-case", unit);
+        let run = |view: &mut View, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1280.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    view.controls(ui, "saved-case", false, false);
+                    view.show(ui, "saved-case");
+                },
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        run(&mut view, vec![]);
+        let tree = run(&mut view, vec![]);
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| named(&tree, n, label) && n.role() == Role::Slider)
+            .unwrap_or_else(|| panic!("{unit:?}: no {label}"));
+        let shown = node.numeric_value().unwrap();
+        assert!(
+            (shown - unit.from_metres(0.5)).abs() < 1e-9,
+            "{unit:?}: {shown}"
+        );
+        // The grid spans y 0 to 1 m; the slider reaches 5 % past each side.
+        let (lo, hi) = (
+            node.min_numeric_value().unwrap(),
+            node.max_numeric_value().unwrap(),
+        );
+        assert!(
+            (lo - unit.from_metres(-0.05)).abs() < 1e-9,
+            "{unit:?}: {lo}"
+        );
+        assert!((hi - unit.from_metres(1.05)).abs() < 1e-9, "{unit:?}: {hi}");
+        assert!(
+            view.summary_text().starts_with(summary),
+            "{}",
+            view.summary_text()
+        );
+        // No text names a second unit.
+        for (_, n) in &tree.nodes {
+            for text in [n.label(), n.value()].into_iter().flatten() {
+                if unit != LengthUnit::Metre {
+                    assert!(!text.contains("[m]") && !text.contains(" m,"), "{text}");
+                }
+            }
+        }
+        // A summary already announced follows a change of unit.
+        let other = if unit == LengthUnit::Metre {
+            LengthUnit::Millimetre
+        } else {
+            LengthUnit::Metre
+        };
+        let before = view.status.clone();
+        assert_eq!(before, view.summary_text());
+        view.set_length(other);
+        assert_eq!(view.status, view.summary_text());
+        assert_ne!(view.status, before);
+        view.set_length(unit);
+        assert_eq!(view.status, before);
+        // A typed offset is in the unit and is stored in metres.
+        let id = *id;
+        run(
+            &mut view,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: Some(ActionData::NumericValue(unit.from_metres(0.25))),
+            })],
+        );
+        let id = view.slices.selected().unwrap();
+        let offset = view.slices.get(id).unwrap().offset;
+        assert!((offset - 0.25).abs() < 1e-12, "{unit:?}: stored {offset}");
+        // Unedited, the offset keeps its exact value in metres.
+        run(&mut view, vec![]);
+        assert_eq!(view.slices.get(id).unwrap().offset, offset);
+    }
 }

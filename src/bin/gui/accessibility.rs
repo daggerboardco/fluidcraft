@@ -72,7 +72,18 @@ impl Workspace {
         match self.display_mesh() {
             Some(mesh) => {
                 let (lo, hi) = mesh.bounding_box();
-                format!("{}Surface {}: {} triangles; dimensions in metres: {:.6} × {:.6} × {:.6}. Visibility: {}. Surface preview is not volume-mesh or accuracy qualification.", legend.as_deref().unwrap_or(""), if legend.is_some() { "faces" } else { "wireframe" }, mesh.triangles.len(),hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2],self.visible)
+                let unit = self.length_unit();
+                let size = (0..3)
+                    .map(|i| {
+                        format!(
+                            "{:.digits$}",
+                            unit.from_metres(f64::from(hi[i] - lo[i])),
+                            digits = unit.decimals_for(6)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" × ");
+                format!("{}Surface {}: {} triangles; dimensions in {}: {size}. Visibility: {}. Surface preview is not volume-mesh or accuracy qualification.", legend.as_deref().unwrap_or(""), if legend.is_some() { "faces" } else { "wireframe" }, mesh.triangles.len(), unit.symbol(), self.visible)
             }
             None => {
                 "No current surface loaded. Create or open a case, then load its generated surface."
@@ -614,7 +625,7 @@ mod tests {
         };
         app.domain.enabled = true;
         for (stage, label) in [
-            (MESH, "Background cell size [m]"),
+            (MESH, "Background cell size [mm]"),
             (PHYSICS, "Operating temperature [°C]"),
             (PHYSICS, "Flow type"),
             (PHYSICS, "Fluid"),

@@ -96,7 +96,11 @@ Study folder, named after the study) and keeps the case in its Case folder; see
 [native documents](native-documents.md#design-study-and-study-folder). There is no
 separate start from STEP: the dialog's model uses Import geometry. Geometry is imported into a case on the Geometry stage: Import geometry…
 takes a STEP model or an STL surface, in millimetres unless another unit is chosen,
-and previews it at once (see [internal flow](internal-flow.md#native-app) and
+and previews it at once. Every length the app shows or takes (dimensions, Flow box
+envelope and fluid point, cell sizes, inlet mixing length, slice offsets and
+summaries) is in those model units, labelled with the unit ("Background cell size
+[mm]"), never with a metre duplicate; with no geometry lengths are in millimetres.
+Values are stored in metres (docs/adr/0007) (see [internal flow](internal-flow.md#native-app) and
 [accessibility](accessibility.md#geometry-import)). A document saved with geometry
 keeps it.
 
@@ -137,7 +141,7 @@ changes. Simulation history and variations remain separate work.
 An imported STL is read directly from its snapshot (named regions kept, coordinates
 multiplied by the model units' scale) without the converter. For a STEP model, geometry preview dispatches the existing shared Geometry Convert command through the
 cancellable Job host into fresh private temporary storage. Conversion and bounded STL
-parsing run off the UI thread. It shows wireframe and dimensions in metres before
+parsing run off the UI thread. It shows wireframe and dimensions in the model units before
 case creation. A private read-only source snapshot is retained with its exact bytes
 as a collision-free content fingerprint. Preview and Create convert that same snapshot;
 Create never reopens the original path. Path, content or scale changes invalidate
