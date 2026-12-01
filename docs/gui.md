@@ -214,6 +214,13 @@ independent interaction testing. Offscreen frames are not substitutes.
 The optional FLUIDCRAFT_GUI_SCREENSHOT environment variable writes an offscreen render
 of the actual UI during frame tests. This is not evidence of desktop/GPU interaction.
 
+Screenshot scenes for reviews render named scenes at 1280×800 from a fresh workspace
+each (start page, New case dialog, Geometry with a model and the Design study tree,
+Materials, Mesh, Solve, Results with a slice, Edit menu and View menu open) as PNG
+files into the folder named by FLUIDCRAFT_SHOTS_DIR; the test is ignored otherwise:
+
+    FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests --bin fluidcraft-gui screenshot_scenes -- --ignored
+
 ## Third-party provenance
 
 SolidCraft components retain their original terms, including LICENSE-BRAND for the

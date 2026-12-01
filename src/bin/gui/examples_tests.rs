@@ -2,7 +2,7 @@
 //! refusals, Open at Results with the field loaded, Remove, and focus.
 use super::*;
 use crate::stage_layout_tests::{context, focus_label, frame, frame_at, key, labels, SIZES};
-use fluidcraft::example_pack::test_server::{serve, Reply};
+use fluidcraft::example_pack::test_server::{serve, Gate, Reply};
 use fluidcraft::test_mesh::{self, Style};
 
 const ENTER: egui::Key = egui::Key::Enter;
@@ -127,6 +127,7 @@ fn ok(bytes: &Arc<Vec<u8>>) -> Option<Reply> {
         body: bytes.clone(),
         pace: Default::default(),
         location: None,
+        gate: None,
     })
 }
 
@@ -141,11 +142,26 @@ fn polite(output: &egui::FullOutput, text: &str) -> bool {
 
 /// Frames until the download ends, collecting what the live regions said.
 fn finish_download(app: &mut Workspace, ctx: &egui::Context) -> Vec<String> {
+    finish_held_download(app, ctx, None)
+}
+
+/// As [`finish_download`], for a reply held at `gate`: the gate opens once
+/// "Downloading…" has been said, so it is seen however fast the machine is.
+fn finish_held_download(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    gate: Option<&Gate>,
+) -> Vec<String> {
     let mut said = Vec::new();
     for _ in 0..2000 {
         frame(app, ctx, vec![]);
         if said.last() != Some(&app.examples.status) {
             said.push(app.examples.status.clone());
+        }
+        if let Some(gate) = gate {
+            if said.iter().any(|s| s.starts_with("Downloading Tiny duct")) {
+                gate.open();
+            }
         }
         if app.examples.downloading().is_none() {
             frame(app, ctx, vec![]);
@@ -198,7 +214,13 @@ fn examples_section_shows_cards_with_size_and_state_at_both_sizes() {
 #[test]
 fn download_open_auto_loads_results_and_remove_by_keyboard() {
     let ctx = context();
-    let mut f = fixture(ok);
+    let gate = Gate::default();
+    let mut f = fixture(|bytes| {
+        Some(Reply {
+            gate: Some(gate.clone()),
+            ..ok(bytes).unwrap()
+        })
+    });
     let card = open_dialog_by_keyboard(&mut f.app, &ctx);
     let dialog = frame(&mut f.app, &ctx, vec![]);
     assert!(labels(dialog.clone())
@@ -206,7 +228,7 @@ fn download_open_auto_loads_results_and_remove_by_keyboard() {
         .any(|l| l == "Example: Tiny duct"));
     assert!(focus_label(dialog).unwrap().starts_with("Download ("));
     press(&mut f.app, &ctx, ENTER);
-    let said = finish_download(&mut f.app, &ctx);
+    let said = finish_held_download(&mut f.app, &ctx, Some(&gate));
     assert!(
         said.iter().any(|s| s.starts_with("Downloading Tiny duct")),
         "{said:?}"
@@ -329,6 +351,7 @@ fn progress_is_named_and_spoken_and_cancel_installs_nothing() {
             body: body.clone(),
             pace: std::time::Duration::from_millis(15),
             location: None,
+            gate: None,
         },
     )]);
     f.app.examples.url_base = Some(base);

@@ -699,8 +699,15 @@ pub(super) mod gui_tests {
     }
 
     pub(in super::super) fn step_pipe(name: &str) -> (Workspace, std::path::PathBuf) {
+        step_pipe_in(&std::env::temp_dir(), name)
+    }
+    /// As [`step_pipe`], with the fixture's folder made inside `parent`.
+    pub(in super::super) fn step_pipe_in(
+        parent: &std::path::Path,
+        name: &str,
+    ) -> (Workspace, std::path::PathBuf) {
         let (mut app, root) =
-            super::super::home::tests::fixture_with(name, &step_faces_text(), DEFAULT_SCALE);
+            super::super::home::tests::fixture_in(parent, name, &step_faces_text(), DEFAULT_SCALE);
         app.case = root.join("case").to_string_lossy().into_owned();
         app.finish_preview(true);
         drain(&mut app);
@@ -2053,12 +2060,16 @@ pub(super) mod gui_tests {
     }
 
     /// A bashrc that exports a multi-line variable holding a fake secret, as
-    /// bash functions and `module` exports are, then takes a moment.
+    /// bash functions and `module` exports are, then waits until the file
+    /// `go` in `root` exists, so loading lasts until the test has seen it.
+    /// The wait gives up after 600 s, so a test that never writes `go` ends.
     fn fake_openfoam_with_secret(root: &std::path::Path) -> std::path::PathBuf {
         let bashrc = fake_openfoam(root);
         let mut text = std::fs::read_to_string(&bashrc).unwrap();
         text.push_str(&format!(
-            "export FLUIDCRAFT_TEST_TOKEN='line one\n{SECRET}\nline three'\nsleep 0.3\n"
+            "export FLUIDCRAFT_TEST_TOKEN='line one\n{SECRET}\nline three'\n\
+             n=0; while [ ! -e '{}' ] && [ $n -lt 60000 ]; do sleep 0.01; n=$((n+1)); done\n",
+            root.join("go").display()
         ));
         std::fs::write(&bashrc, text).unwrap();
         bashrc
@@ -2076,14 +2087,29 @@ pub(super) mod gui_tests {
         let ctx = context();
         app.start(Command::Check);
         let mut seen = Vec::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        // Waits for the job, however long a busy machine takes to run it, but
+        // fails rather than hangs if it never ends.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let go = root.path().join("go");
         while app.job.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the check job was still running after 600 s; last status: {:?}",
+                app.status
+            );
             app.announce_progress();
             seen.push(app.status.clone());
             seen.extend(labels(frame(&mut app, &ctx, vec![])));
+            // Loading goes on until its status has been seen.
+            if !go.exists()
+                && seen
+                    .iter()
+                    .any(|s| s == "Loading the OpenFOAM environment…")
+            {
+                std::fs::write(&go, "").unwrap();
+            }
             let outcome = app.job.as_mut().and_then(Job::poll);
             app.lifecycle(&ctx, outcome);
-            assert!(std::time::Instant::now() < deadline);
         }
         seen.push(app.status.clone());
         seen.push(app.detail.clone());

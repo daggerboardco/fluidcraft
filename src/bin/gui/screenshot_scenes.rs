@@ -1,0 +1,204 @@
+//! Screenshot scenes for reviews of GUI changes: each named scene is drawn
+//! at 1280×800 from a fresh Workspace and context and written as a PNG into
+//! the folder named by `FLUIDCRAFT_SHOTS_DIR`. Ignored by default; run with
+//! `--ignored` and that variable set (see docs/gui.md).
+use super::*;
+use crate::geometry_import::gui_tests::step_pipe_in;
+use fluidcraft::{fields::Field, test_mesh};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+const SIZE: egui::Vec2 = vec2(1280.0, 800.0);
+/// Frames per scene: enough for every font and icon texture to be
+/// uploaded and every deferred layout to settle.
+const FRAMES: usize = 30;
+
+/// One scene's context and the textures it has uploaded so far. Every
+/// frame goes through [`Shot::frame`], so texture patches always have the
+/// base texture they apply to.
+struct Shot {
+    ctx: egui::Context,
+    textures: HashMap<egui::TextureId, egui::ColorImage>,
+}
+
+impl Shot {
+    fn new() -> Self {
+        Self {
+            ctx: crate::stage_layout_tests::context(),
+            textures: HashMap::new(),
+        }
+    }
+
+    fn frame(&mut self, app: &mut Workspace, events: Vec<egui::Event>) -> egui::FullOutput {
+        let mut output = self.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        kit::test_support::textures_update(&mut self.textures, &output.textures_delta);
+        output.textures_delta.clear();
+        output
+    }
+
+    /// Clicks the right-most node named `name`, as the pointer would.
+    fn click(&mut self, app: &mut Workspace, name: &str) {
+        let output = self.frame(app, vec![]);
+        let ppp = f64::from(output.pixels_per_point);
+        let tree = output.platform_output.accesskit_update.expect("accesskit");
+        let at = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some(name))
+            .filter_map(|(_, n)| n.bounds())
+            .max_by(|a, b| a.x0.total_cmp(&b.x0))
+            .map(|b| {
+                pos2(
+                    ((b.x0 + b.x1) / 2. / ppp) as f32,
+                    ((b.y0 + b.y1) / 2. / ppp) as f32,
+                )
+            })
+            .unwrap_or_else(|| panic!("no node named {name}"));
+        self.frame(app, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            self.frame(
+                app,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+    }
+
+    /// Draws `FRAMES` frames and writes the last one as `<dir>/<name>.png`.
+    fn save(mut self, app: &mut Workspace, dir: &std::path::Path, name: &str) {
+        let mut last = None;
+        for _ in 0..FRAMES {
+            last = Some(self.frame(app, vec![]));
+        }
+        let output = last.unwrap();
+        assert!(!output.shapes.is_empty(), "{name} drew nothing");
+        kit::test_support::raster(
+            &self.ctx,
+            output.shapes,
+            output.pixels_per_point,
+            Rect::from_min_size(egui::Pos2::ZERO, SIZE),
+            &self.textures,
+        )
+        .save(dir.join(format!("{name}.png")))
+        .unwrap_or_else(|e| panic!("writing {name}: {e}"));
+    }
+}
+
+/// A study with an imported STEP pipe as the Fluid region (internal flow),
+/// on `stage`, its fixture's files inside `fixtures`.
+fn pipe_on(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
+    let (mut app, _) = step_pipe_in(fixtures, &format!("shots-{name}"));
+    app.domain.enabled = true;
+    app.domain.set_internal(true);
+    app.navigate(Route::Setup(stage));
+    app
+}
+
+/// Results of a saved case in `fixtures`: a 3 × 1.5 × 2 m box of cells with
+/// |U| rising along it, and its default slice cut. The case has a solved
+/// time folder, and the user opens Results from the Design study tree, so
+/// the Ribbon has switched to its Results tab as it does for any solved case.
+fn results(shot: &mut Shot, fixtures: &std::path::Path) -> Workspace {
+    let case = fixtures.join("saved-case");
+    std::fs::create_dir_all(case.join("1")).unwrap();
+    let case = case.to_string_lossy().into_owned();
+    let mut app = Workspace {
+        stage: SOLVE,
+        home_page: false,
+        case: case.clone(),
+        ..Default::default()
+    };
+    shot.frame(&mut app, vec![]);
+    app.select_branch(crate::study_tree::Branch::Results);
+    assert_eq!(app.route(), Route::Setup(RESULTS), "{}", app.status);
+    shot.frame(&mut app, vec![]);
+    assert_eq!(app.ribbon.tab, ribbon::Tab::Results);
+    let mesh = Arc::new(test_mesh::grid([24, 12, 16], [0.0; 3], [3.0, 1.5, 2.0]));
+    let cells = mesh.cells;
+    let values: Vec<f64> = (0..cells).map(|c| (c % 24) as f64 * 0.05).collect();
+    let top = values.iter().copied().fold(0.0, f64::max);
+    let sender = app.fields.start_test_reading();
+    sender
+        .send(Ok((
+            mesh,
+            Arc::new(Field {
+                source: "saved-case".into(),
+                time: "1".into(),
+                name: "U".into(),
+                vector: true,
+                dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
+                values,
+                range: [0.0, top],
+            }),
+        )))
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while app.fields.section().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the slice was not cut"
+        );
+        shot.frame(&mut app, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app
+}
+
+/// Writes every scene. Run with
+/// `FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests screenshot_scenes -- --ignored`.
+#[test]
+#[ignore = "writes screenshots; needs FLUIDCRAFT_SHOTS_DIR"]
+fn screenshot_scenes() {
+    let dir = std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect(
+        "set FLUIDCRAFT_SHOTS_DIR to the folder for the screenshots, e.g. \
+         FLUIDCRAFT_SHOTS_DIR=shots cargo test --features gui-tests screenshot_scenes -- --ignored",
+    );
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Every fixture is made in here; it is removed when this test ends,
+    // whether a scene passed or panicked.
+    let tmp = tempfile::tempdir().unwrap();
+    let fixtures = tmp.path();
+
+    let mut app = Workspace::default();
+    app.navigate(Route::Home);
+    Shot::new().save(&mut app, &dir, "01-start-page");
+
+    let shot = Shot::new();
+    let mut app = Workspace::default();
+    app.run_menu_command(menu_bar::MenuCommand::New, &shot.ctx);
+    app.choose_home(HomeAction::Blank, &shot.ctx);
+    shot.save(&mut app, &dir, "02-new-case-dialog");
+
+    for (stage, name) in [
+        (GEOMETRY, "03-geometry"),
+        (PHYSICS, "04-materials"),
+        (MESH, "05-mesh"),
+        (SOLVE, "06-solve"),
+    ] {
+        let mut app = pipe_on(fixtures, stage, name);
+        Shot::new().save(&mut app, &dir, name);
+    }
+
+    let mut shot = Shot::new();
+    let mut app = results(&mut shot, fixtures);
+    shot.save(&mut app, &dir, "07-results-slice");
+
+    for (menu, name) in [("Edit", "08-edit-menu"), ("View", "09-view-menu")] {
+        let mut shot = Shot::new();
+        let mut app = pipe_on(fixtures, GEOMETRY, name);
+        shot.click(&mut app, menu);
+        shot.save(&mut app, &dir, name);
+    }
+}

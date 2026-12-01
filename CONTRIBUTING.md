@@ -44,12 +44,19 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/check_privacy.py --base <base-commit>
 ~~~
 
+GUI changes also run `cargo clippy --features gui-tests --all-targets -- -D warnings` and
+`cargo test --features gui-tests`. Attach screenshots for GUI changes: produce them with
+`FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests --bin fluidcraft-gui screenshot_scenes -- --ignored`
+([details](docs/gui.md)), check them for private content and attach the relevant ones.
+
 Read [validation](docs/validation.md) for numerical, geometry and real-tool changes.
 Report commands, versions, results and gaps: skipped, unavailable and failed checks are
 not passes. Explain omitted application checks on documentation changes; CI still runs.
 
 ## Independent review and merge
 
+Reviewers check changes against [CODING_STANDARDS.md](CODING_STANDARDS.md).
+Base pull requests on `master`; CI fails a pull request with any other base.
 Request review after acceptance evidence and privacy inspection. Titles and summaries
 must stand alone without chat context. Link the issue and dependency evidence.
 At least one independent qualified reviewer must approve, with code-owner review for owned

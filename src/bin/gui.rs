@@ -26,6 +26,9 @@ mod physics;
 mod preferences;
 #[path = "gui/ribbon.rs"]
 mod ribbon;
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "gui/screenshot_scenes.rs"]
+mod screenshot_scenes;
 #[path = "gui/simulations.rs"]
 mod simulations;
 #[cfg(all(test, feature = "gui-tests"))]
@@ -443,6 +446,9 @@ struct Workspace {
     announcer: fluidcraft::progress::Announcer,
     // The status as published, spaced so a screen reader drops none.
     status_pacer: fluidcraft::progress::StatusPacer,
+    // Tests: the time the status pacer sees, so they pace without sleeping.
+    #[cfg(test)]
+    status_clock: Option<std::time::Instant>,
     // The geometry and scale whose last preview failed: F7 does not preview
     // it again on its own.
     preview_failed: Option<(String, u32)>,
@@ -558,6 +564,8 @@ impl Default for Workspace {
             progress_step: None,
             announcer: Default::default(),
             status_pacer: Default::default(),
+            #[cfg(test)]
+            status_clock: None,
             preview_failed: None,
             solving: false,
             preview_source: None,
@@ -1709,14 +1717,12 @@ impl Workspace {
                 }
                 ui.label(self.study_folder_label());
                 ui.horizontal_wrapped(|ui| {
-                    let (shown, again) = self
-                        .status_pacer
-                        .publish(&self.status, std::time::Instant::now());
+                    let now = self.status_now();
+                    let (shown, again) = self.status_pacer.publish(&self.status, now);
                     accessibility::status(ui, shown);
                     if let Some(again) = again {
-                        ui.ctx().request_repaint_after(
-                            again.saturating_duration_since(std::time::Instant::now()),
-                        );
+                        ui.ctx()
+                            .request_repaint_after(again.saturating_duration_since(now));
                     }
                     if let Some(job) = &self.job {
                         let cancel = ui.button("Cancel operation");

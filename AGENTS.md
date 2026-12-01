@@ -15,6 +15,7 @@ publishable content, including commits and attachments. Use relative paths or pl
 
 - Numerical behavior, geometry or acceptance claims: [validation](docs/validation.md).
 - Claims, reviews, CI or releases: [CONTRIBUTING.md](CONTRIBUTING.md).
+- Code review: [CODING_STANDARDS.md](CODING_STANDARDS.md) (files the app writes; user-visible text).
 - Any external write or evidence attachment: [privacy](docs/privacy.md).
 - Materials/new physics: [material contract](roadmap.md#material-contract).
 - Dependencies, assets or packaging: [licensing](licensing.md); verify exact-version terms.

@@ -1143,8 +1143,16 @@ endsolid test
         preview: &str,
         scale: f32,
     ) -> (Workspace, std::path::PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("preview-regression-{}-{name}", std::process::id()));
+        fixture_in(&std::env::temp_dir(), name, preview, scale)
+    }
+    /// As [`fixture_with`], with the fixture's folder made inside `parent`.
+    pub(in super::super) fn fixture_in(
+        parent: &std::path::Path,
+        name: &str,
+        preview: &str,
+        scale: f32,
+    ) -> (Workspace, std::path::PathBuf) {
+        let root = parent.join(format!("preview-regression-{}-{name}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let original = root.join("original.step");
         let staged = root.join("source.step");

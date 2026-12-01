@@ -39,7 +39,14 @@ impl PersistenceWorker {
         snapshot: bool,
         work: impl FnOnce(&mut Document) -> anyhow::Result<()> + Send + 'static,
     ) -> Self {
+        #[cfg(test)]
+        let hold = HOLD_NEXT_WORKER.with(|h| h.borrow_mut().take());
         let handle = std::thread::spawn(move || {
+            #[cfg(test)]
+            if let Some(hold) = hold {
+                // Released when the test drops its `HeldWorker`.
+                let _ = hold.recv();
+            }
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut document)))
                     .map_err(|_| "Document worker panicked; document retained".to_owned())
@@ -54,6 +61,22 @@ impl PersistenceWorker {
             adopted: None,
         }
     }
+}
+#[cfg(test)]
+thread_local! {
+    static HOLD_NEXT_WORKER: std::cell::RefCell<Option<std::sync::mpsc::Receiver<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// Tests: the next document worker this thread starts waits before its work
+/// until this is dropped, so a test sees it running for as long as it needs
+/// to, however fast or slow the machine is.
+#[cfg(all(test, feature = "gui-tests"))]
+pub(super) struct HeldWorker(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+#[cfg(all(test, feature = "gui-tests"))]
+pub(super) fn hold_next_worker() -> HeldWorker {
+    let (tx, rx) = std::sync::mpsc::channel();
+    HOLD_NEXT_WORKER.with(|h| *h.borrow_mut() = Some(rx));
+    HeldWorker(tx)
 }
 impl Drop for PersistenceWorker {
     fn drop(&mut self) {
@@ -2510,6 +2533,8 @@ mod tests {
         let reading = app.fields.start_test_reading();
         gui_frame(&mut app, &ctx, vec![]);
         assert!(!app.documents.persisting(), "waits while reading");
+        // Held, so a fast write cannot finish and be collected unseen.
+        let held = hold_next_worker();
         reading.send(Err(anyhow::anyhow!("saved field unavailable")))?;
         for _ in 0..3 {
             gui_frame(&mut app, &ctx, vec![]);
@@ -2517,6 +2542,7 @@ mod tests {
         assert_eq!(app.route(), Route::Setup(0));
         assert!(!app.fields.reading(), "the finished read was collected");
         assert!(app.documents.persisting(), "recovery is no longer blocked");
+        drop(held);
         finish(&mut app);
         Ok(())
     }
@@ -2541,12 +2567,15 @@ mod tests {
         tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
         assert!(app.commands_open, "File opened from the keyboard");
         assert!(tab_to(&mut app, "Save"));
+        // Held, so a fast write is still running when it is checked.
+        let held = hold_next_worker();
         tap(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
         assert!(
             app.documents.persisting(),
             "File → Save started the in-place save"
         );
         gui_frame(&mut app, &ctx, vec![]);
+        drop(held);
         while app.documents.persisting() {
             std::thread::sleep(Duration::from_millis(1));
             gui_frame(&mut app, &ctx, vec![]);
@@ -2633,6 +2662,9 @@ mod tests {
                 }
             }
             assert!(found);
+            // Held until the release is checked: a fast write would end the
+            // lock before Escape or the press could release it.
+            let held = hold_next_worker();
             app.save_document(root.path().join("released.flc"))?;
             home_disabled(&mut app, &ctx);
             assert_eq!(focused(&gui_frame(&mut app, &ctx, vec![])), Some("Home"));
@@ -2661,6 +2693,7 @@ mod tests {
                     "pointer={pointer}"
                 );
             }
+            drop(held);
             while app.documents.persisting() {
                 std::thread::sleep(Duration::from_millis(1));
                 gui_frame(&mut app, &ctx, vec![]);

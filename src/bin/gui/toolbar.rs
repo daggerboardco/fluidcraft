@@ -142,10 +142,20 @@ impl Workspace {
         }
     }
 
+    /// The time the status pacer goes by: the clock, or a test's chosen time.
+    pub(super) fn status_now(&self) -> std::time::Instant {
+        #[cfg(test)]
+        if let Some(now) = self.status_clock {
+            return now;
+        }
+        std::time::Instant::now()
+    }
+
     /// Set the status from a key press: the same text again is said again.
     pub(super) fn announce(&mut self, text: &str) {
         if self.status == text {
-            self.status_pacer.repeat(std::time::Instant::now());
+            let now = self.status_now();
+            self.status_pacer.repeat(now);
         }
         self.status = text.to_owned();
     }
@@ -788,7 +798,9 @@ mod tests {
         let ctx = context();
         let mut app = blocked();
         frame_at(&mut app, &ctx, SIZES[1], vec![]);
-        app.job = Some(fluidcraft::workspace::Job::start(Command::Check).unwrap());
+        // Runs until cancelled: a real Check could end, and be collected,
+        // before a slow machine draws the frames below (#162).
+        app.job = Some(fluidcraft::workspace::Job::until_cancelled().unwrap());
         app.operation = Some(Operation::Solve);
         let mut running = tree(frame_at(&mut app, &ctx, SIZES[1], vec![]));
         for _ in 0..2 {

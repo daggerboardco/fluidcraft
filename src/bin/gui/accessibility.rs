@@ -629,8 +629,12 @@ mod tests {
     fn a_burst_of_status_changes_publishes_only_its_last_status_after_the_gap() {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
+        // The pacer goes by a fixed time, not the clock: a slow machine
+        // must not stretch the burst past the gap.
+        let t0 = std::time::Instant::now();
         let mut app = Workspace {
             home_page: false,
+            status_clock: Some(t0),
             ..Default::default()
         };
         let published = |app: &mut Workspace| -> Vec<String> {
@@ -650,7 +654,7 @@ mod tests {
             seen.extend(published(&mut app));
         }
         assert!(!seen.iter().any(|s| s == "Operation completed"), "{seen:?}");
-        std::thread::sleep(fluidcraft::progress::MIN_STATUS_GAP);
+        app.status_clock = Some(t0 + fluidcraft::progress::MIN_STATUS_GAP);
         assert!(published(&mut app).contains(&"Geometry imported".to_string()));
     }
     fn tab_to(app: &mut Workspace, ctx: &egui::Context, target: &str) -> bool {

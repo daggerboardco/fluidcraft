@@ -258,6 +258,7 @@ fn reply(body: &Arc<Vec<u8>>) -> Reply {
         body: body.clone(),
         pace: Default::default(),
         location: None,
+        gate: None,
     }
 }
 
@@ -382,6 +383,7 @@ fn cancel_stops_the_download_and_installs_nothing() {
             body,
             pace: std::time::Duration::from_millis(20),
             location: None,
+            gate: None,
         },
     )]);
     drop(bytes);
@@ -502,6 +504,7 @@ fn redirects_to_other_protocols_are_refused_and_install_nothing() {
     let redirect = |to: &str| Reply {
         status: 302,
         location: Some(to.into()),
+        gate: None,
         ..Default::default()
     };
     let base = serve(vec![

@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [main, master]
-  # Stacked feature PRs require the same unprivileged checks as default-base PRs.
+  # Every PR gets the same unprivileged checks; pr-base.yml checks the base branch.
   pull_request:
 
 permissions:
@@ -26,9 +26,9 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-build-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-build-
 
       - name: Build
         run: cargo build --release
@@ -50,6 +50,44 @@ jobs:
           test -x "$FLUIDCRAFT_TEST_BINARY"
           python3 -m unittest discover -s scripts -p 'test_materials.py'
 
+
+  gui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: clippy
+
+      # The display libraries (X11, Wayland, Vulkan) are loaded at run time, so
+      # building needs only eframe's documented headers; the tests draw offscreen
+      # on the CPU, with no display or GPU.
+      - name: Install GUI build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-gui-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-gui-
+
+      - name: clippy (GUI)
+        run: cargo clippy --features gui-tests --all-targets -- -D warnings
+
+      - name: Test (GUI)
+        run: cargo test --features gui-tests
 
   lint:
     runs-on: ubuntu-latest

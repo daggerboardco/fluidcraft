@@ -1,5 +1,6 @@
 """Synthetic sensitive fixtures are assembled at runtime, never published literally."""
 import contextlib
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -29,6 +30,40 @@ class Patterns(unittest.TestCase):
         for value in values:
             with self.subTest(kind=values.index(value)):
                 self.assertTrue(guard.findings(value.encode()))
+
+
+class ProductNames(unittest.TestCase):
+    """The shipped set holds hashes only; a made-up name stands in for its words."""
+    made_up = 'zz' + 'example' + 'product'
+
+    def hashes(self):
+        return guard.NAME_HASHES | {hashlib.sha256(self.made_up.encode()).hexdigest()}
+
+    def test_shipped_set_is_hashes_only(self):
+        self.assertEqual(len(guard.NAME_HASHES), 17)
+        for value in guard.NAME_HASHES:
+            self.assertRegex(value, '^[0-9a-f]{64}$')
+
+    def test_tokens_are_lowercase_words_and_adjacent_joins(self):
+        self.assertEqual(list(guard.tokens(b'Fluid-Craft v14')),
+                         [b'fluid', b'craft', b'v14', b'fluidcraft', b'craftv14'])
+
+    def test_matches_any_case_and_split(self):
+        word = self.made_up
+        for text in [word, word.upper(), f'(see {word}).', word[:6] + '-' + word[6:],
+                     word[:6] + ' ' + word[6:], word[:6] + '_' + word[6:]]:
+            with self.subTest(text=text):
+                self.assertTrue(guard.names_hashed(text.encode(), self.hashes()))
+
+    def test_no_match_inside_longer_words(self):
+        for text in ['x' + self.made_up, self.made_up + 's', 'zz example', 'product']:
+            with self.subTest(text=text):
+                self.assertFalse(guard.names_hashed(text.encode(), self.hashes()))
+
+    def test_reported_as_category(self):
+        with patch.object(guard, 'NAME_HASHES', self.hashes()):
+            self.assertEqual(guard.findings(self.made_up.encode()), ['proprietary-name'])
+        self.assertEqual(guard.findings(b'OpenFOAM and Fluidcraft'), [])
 
 
 class Repository(unittest.TestCase):
@@ -66,6 +101,16 @@ class Repository(unittest.TestCase):
         self.assertTrue(guard.scan(self.base))
         self.assertTrue(guard.scan())
         self.assertEqual(guard.scan('HEAD'), [])
+
+    def test_name_in_tracked_content_and_message(self):
+        word = ProductNames.made_up
+        with patch.object(guard, 'NAME_HASHES', ProductNames().hashes()):
+            Path('safe.txt').write_text(word[:6] + '-' + word[6:])
+            self.assertIn('proprietary-name', '\n'.join(guard.scan(self.base)))
+            Path('safe.txt').write_text('safe')
+            self.git('commit', '--allow-empty', '-qm', word)
+            reports = guard.scan(self.base)
+            self.assertEqual(reports, ['commit item 1: proprietary-name [redacted]'])
 
     def test_untracked_excluded(self):
         Path('untracked.txt').write_text(private_path())

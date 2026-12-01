@@ -96,6 +96,18 @@ impl Job {
             ))
         })
     }
+    /// GUI tests: an operation that runs, launching nothing, until it is
+    /// cancelled, so a test sees it running however long its frames take.
+    #[cfg(feature = "gui-tests")]
+    pub fn until_cancelled() -> std::io::Result<Self> {
+        Self::spawn_with(Default::default(), |mut receiver| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()?
+                .block_on(receiver.wait_for(|cancelled| *cancelled))
+                .ok();
+            Err(cancellation::Cancelled.into())
+        })
+    }
     /// What the operation is doing now (display only).
     pub fn progress(&self) -> crate::progress::Progress {
         self.progress.lock().map(|p| p.clone()).unwrap_or_default()

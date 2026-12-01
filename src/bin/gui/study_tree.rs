@@ -298,7 +298,7 @@ struct BranchView {
 
 impl Workspace {
     /// Where `branch`'s row was last drawn.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gui-tests"))]
     pub(super) fn branch_rect(&self, branch: Branch) -> Rect {
         self.study_tree
             .branch_rows
@@ -468,7 +468,7 @@ impl Workspace {
 
     /// What a screen reader says after a branch row's name: its settings,
     /// its completion and whether it is the Next step.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gui-tests"))]
     pub(super) fn branch_description(&self, branch: Branch) -> String {
         describe(&self.branch_settings(branch), &self.branch_marks(), branch)
     }
