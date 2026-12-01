@@ -572,7 +572,7 @@ mod table {
     #[test]
     fn graphics_settings_never_travel_in_a_profile() {
         let laptop = Preferences {
-            graphics_adapter: "NVIDIA RTX".into(),
+            graphics_adapter: "Example card B".into(),
             vsync: false,
             msaa: 4,
             ..Default::default()
@@ -652,13 +652,13 @@ mod graphics {
     #[test]
     fn a_saved_card_is_chosen_by_name_and_falls_back_to_the_system() {
         let cards = [
-            ("AMD Radeon".to_owned(), true),
-            ("NVIDIA RTX".to_owned(), true),
+            ("Example card A".to_owned(), true),
+            ("Example card B".to_owned(), true),
             ("llvmpipe".to_owned(), false),
         ];
         assert_eq!(choose_adapter(&cards, ""), None);
-        assert_eq!(choose_adapter(&cards, "NVIDIA RTX"), Some(1));
-        assert_eq!(choose_adapter(&cards, "nvidia rtx"), Some(1));
+        assert_eq!(choose_adapter(&cards, "Example card B"), Some(1));
+        assert_eq!(choose_adapter(&cards, "example card b"), Some(1));
         assert_eq!(
             choose_adapter(&cards, "llvmpipe"),
             None,
@@ -667,7 +667,7 @@ mod graphics {
         assert_eq!(choose_adapter(&cards, "Gone"), None);
         // Each fallback says why.
         assert_eq!(adapter_fallback(&cards, ""), None);
-        assert_eq!(adapter_fallback(&cards, "NVIDIA RTX"), None);
+        assert_eq!(adapter_fallback(&cards, "Example card B"), None);
         let unusable = adapter_fallback(&cards, "llvmpipe").unwrap();
         assert!(
             unusable.contains("llvmpipe") && unusable.contains("can't draw"),
@@ -685,17 +685,17 @@ mod graphics {
     fn a_card_that_failed_to_start_is_skipped_next_time() {
         // No attempt on record: the choice stands.
         assert_eq!(
-            startup_card(None, "NVIDIA RTX"),
-            ("NVIDIA RTX".into(), None)
+            startup_card(None, "Example card B"),
+            ("Example card B".into(), None)
         );
         // The last start with this card never reached its first frame.
-        let (card, note) = startup_card(Some("NVIDIA RTX"), "NVIDIA RTX");
+        let (card, note) = startup_card(Some("Example card B"), "Example card B");
         assert_eq!(card, "");
         assert!(note.unwrap().contains("did not start"));
         // An attempt with another card says nothing about this one.
         assert_eq!(
-            startup_card(Some("Old"), "NVIDIA RTX"),
-            ("NVIDIA RTX".into(), None)
+            startup_card(Some("Old"), "Example card B"),
+            ("Example card B".into(), None)
         );
         assert_eq!(startup_card(Some("x"), ""), (String::new(), None));
     }
@@ -705,8 +705,11 @@ mod graphics {
         let dir = tempfile::tempdir()?;
         let marker = dir.path().join(CARD_ATTEMPT);
         assert_eq!(read_card_attempt(&marker), None);
-        record_card_attempt(&marker, "NVIDIA RTX");
-        assert_eq!(read_card_attempt(&marker).as_deref(), Some("NVIDIA RTX"));
+        record_card_attempt(&marker, "Example card B");
+        assert_eq!(
+            read_card_attempt(&marker).as_deref(),
+            Some("Example card B")
+        );
         clear_card_attempt(&marker);
         assert_eq!(read_card_attempt(&marker), None);
         record_card_attempt(&marker, "");
@@ -730,7 +733,7 @@ mod graphics {
         native_options(&Preferences::default(), &mut options);
         assert!(!selector(&options), "Automatic leaves it to the system");
         let prefs = Preferences {
-            graphics_adapter: "NVIDIA RTX".into(),
+            graphics_adapter: "Example card B".into(),
             ..Default::default()
         };
         native_options(&prefs, &mut options);
