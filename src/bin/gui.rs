@@ -42,6 +42,8 @@ mod start_summary;
 mod study_tree;
 #[path = "gui/toolbar.rs"]
 mod toolbar;
+#[path = "gui/unit_fields.rs"]
+mod unit_fields;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
 use fluidcraft::{
     cli::Command,
@@ -469,7 +471,16 @@ struct Workspace {
     browser: kit::browser::BrowserState,
     case: String,
     geometry: String,
+    /// Counts imports of a model, so a command can tell a model imported
+    /// since, even the same file again, from the one it resized.
+    geometry_imports: u64,
     scale: f32,
+    /// The study's Unit system (#148): changed only by Change length units.
+    unit_system: fluidcraft::units::UnitSystem,
+    /// Each value field's own unit, by field key; changed only by Change unit.
+    field_units: std::collections::BTreeMap<String, fluidcraft::units::Unit>,
+    /// The Change length units dialog, while it is open.
+    length_units: Option<unit_fields::LengthUnitsDialog>,
     layers: bool,
     fluid: String,
     temperature: f64,
@@ -578,7 +589,11 @@ impl Default for Workspace {
             browser: Default::default(),
             case: String::new(),
             geometry: String::new(),
+            geometry_imports: 0,
             scale: 1.0,
+            unit_system: Default::default(),
+            field_units: Default::default(),
+            length_units: None,
             layers: false,
             fluid: "water".into(),
             temperature: 293.15,
@@ -1647,10 +1662,9 @@ impl Workspace {
         let ctx = &context;
         self.apply_preferences(ctx);
         solidcraft_theme::apply(ctx);
-        // Every length is shown and typed in the model's unit (#148).
-        let length = self.length_unit();
-        self.domain.length = length;
-        self.fields.set_length(length);
+        // Every value is shown and typed in the study's units (#148): the
+        // Unit system, the Default units and each field's own unit.
+        self.sync_field_units();
         // Defer completion capture until the persistence owner returns the document.
         let outcome = if self.documents.persisting() {
             None
@@ -1682,6 +1696,7 @@ impl Workspace {
         self.auto_load_results(ctx);
         self.confirm_selection(ctx);
         self.example_dialog(ctx);
+        self.length_units_dialog(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {

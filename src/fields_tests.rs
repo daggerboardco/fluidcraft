@@ -153,6 +153,52 @@ fn field_names_lists_volume_fields_only() {
 }
 
 #[test]
+fn each_result_knows_its_quantity() {
+    use crate::units::Quantity;
+    let field = |name: &str, dimensions: [f64; 7]| Field {
+        source: Default::default(),
+        time: "1".into(),
+        name: name.into(),
+        vector: false,
+        dimensions,
+        values: Vec::new(),
+        range: [0.0, 1.0],
+    };
+    let d = |kg: f64, m: f64, s: f64, k: f64| [kg, m, s, k, 0.0, 0.0, 0.0];
+    assert_eq!(
+        field("U", d(0., 1., -1., 0.)).quantity(),
+        Some(Quantity::Velocity)
+    );
+    assert_eq!(
+        field("p", d(1., -1., -2., 0.)).quantity(),
+        Some(Quantity::Pressure)
+    );
+    assert_eq!(
+        field("k", d(0., 2., -2., 0.)).quantity(),
+        Some(Quantity::TurbulentKineticEnergy)
+    );
+    assert_eq!(
+        field("omega", d(0., 0., -1., 0.)).quantity(),
+        Some(Quantity::SpecificDissipationRate)
+    );
+    assert_eq!(
+        field("nut", d(0., 2., -1., 0.)).quantity(),
+        Some(Quantity::KinematicViscosity)
+    );
+    assert_eq!(
+        field("T", d(0., 0., 0., 1.)).quantity(),
+        Some(Quantity::Temperature)
+    );
+    assert_eq!(
+        field("yPlus", d(0., 0., 0., 0.)).quantity(),
+        Some(Quantity::Dimensionless)
+    );
+    // Kinematic pressure (an incompressible solver's p, m²/s²) has no row
+    // in docs/units.md: it stays in m²/s².
+    assert_eq!(field("p", d(0., 2., -2., 0.)).quantity(), None);
+}
+
+#[test]
 fn units_from_dimensions() {
     assert_eq!(units(&[0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0]), "m/s");
     assert_eq!(units(&[0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]), "m²/s²");

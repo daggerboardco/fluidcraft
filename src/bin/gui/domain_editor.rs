@@ -1,11 +1,12 @@
 //! Native controls for the shared engine contract: the Flow box (Geometry
 //! stage), boundary conditions and mesh settings. Edits apply to the open case.
+use super::unit_fields::{self, FieldUnits, Spec};
 use eframe::egui;
 use fluidcraft::{
     domain::Setup,
     internal_flow::{Boundary, InternalFlow, Momentum},
     meshing::BoundingBox,
-    units::LengthUnit,
+    units::Quantity,
 };
 const VELOCITY_INLET: &str = "Velocity inlet";
 const PRESSURE_OUTLET: &str = "Pressure outlet";
@@ -18,9 +19,46 @@ pub struct Editor {
     internal_draft: Option<InternalFlow>,
     /// Named regions of the imported geometry; they fill the region table.
     regions: Vec<String>,
-    /// The unit lengths are shown and typed in (the model units); the setup
-    /// stays in metres.
-    pub length: LengthUnit,
+    /// The units values are shown and typed in, and the units chosen in
+    /// the field selectors this frame (#148); the setup stays in SI.
+    pub units: FieldUnits,
+}
+
+/// A length field: metres, stepping by `speed` and shown to `precision`.
+fn length<'a>(
+    name: &'a str,
+    key: &'a str,
+    range: Option<std::ops::RangeInclusive<f64>>,
+    speed: f64,
+    precision: f64,
+) -> Spec<'a> {
+    Spec {
+        name,
+        key,
+        quantity: Quantity::Length,
+        range,
+        speed,
+        precision,
+    }
+}
+
+impl FieldUnits {
+    /// Draw `spec` over `si` in its unit and note a unit chosen for it.
+    fn value(&mut self, ui: &mut egui::Ui, spec: &Spec<'_>, si: &mut f64) {
+        let unit = self.unit(spec.key, spec.quantity);
+        if let Some(chosen) = unit_fields::value(ui, spec, unit, si) {
+            self.chosen
+                .push((spec.key.to_owned(), spec.quantity, chosen));
+        }
+    }
+    /// Draw `spec` over three values and note a unit chosen for it.
+    fn vector(&mut self, ui: &mut egui::Ui, spec: &Spec<'_>, values: &mut [f64; 3]) {
+        let unit = self.unit(spec.key, spec.quantity);
+        if let Some(chosen) = unit_fields::vector(ui, spec, unit, values) {
+            self.chosen
+                .push((spec.key.to_owned(), spec.quantity, chosen));
+        }
+    }
 }
 impl Editor {
     /// Restore known controls without executing or discarding unknown metadata.
@@ -79,6 +117,15 @@ impl Editor {
             flow.assign_regions(regions);
         }
     }
+    /// The internal-flow settings kept while External flow is selected.
+    pub fn internal_draft(&self) -> Option<&InternalFlow> {
+        self.internal_draft.as_ref()
+    }
+    /// Change length units: put back the kept internal-flow settings a
+    /// resize set or replaced.
+    pub fn set_internal_draft(&mut self, draft: Option<InternalFlow>) {
+        self.internal_draft = draft;
+    }
     pub fn selected(&self) -> Option<Setup> {
         self.enabled.then(|| self.setup.clone())
     }
@@ -100,13 +147,26 @@ impl Editor {
             return;
         }
         ui.label("Fluid region: the entire box, or the exterior of the case's one solid if it has geometry.");
-        let length = self.length;
-        length_vector(ui, length, "Envelope minimum", &mut self.setup.envelope_min);
-        length_vector(ui, length, "Envelope maximum", &mut self.setup.envelope_max);
-        length_vector(
+        let units = &mut self.units;
+        units.vector(
             ui,
-            length,
-            "Retained exterior fluid point",
+            &length("Envelope minimum", "envelope_min", None, 0.01, 1e-6),
+            &mut self.setup.envelope_min,
+        );
+        units.vector(
+            ui,
+            &length("Envelope maximum", "envelope_max", None, 0.01, 1e-6),
+            &mut self.setup.envelope_max,
+        );
+        units.vector(
+            ui,
+            &length(
+                "Retained exterior fluid point",
+                "fluid_point",
+                None,
+                0.01,
+                1e-6,
+            ),
             &mut self.setup.fluid_point,
         );
         if let Some(s) = solid {
@@ -135,10 +195,21 @@ impl Editor {
                     self.regions.join(", ")
                 ));
             }
-            boundary_table(ui, flow);
+            boundary_table(ui, flow, &mut self.units);
         } else if self.enabled {
-            ui.label("inlet = x-min: fixed velocity [m/s], pressure zeroGradient");
-            vector(ui, "Inlet velocity", &mut self.setup.inlet_velocity);
+            ui.label("inlet = x-min: fixed velocity, pressure zeroGradient");
+            self.units.vector(
+                ui,
+                &Spec {
+                    name: "Inlet velocity",
+                    key: "inlet_velocity",
+                    quantity: Quantity::Velocity,
+                    range: None,
+                    speed: 0.01,
+                    precision: 1e-6,
+                },
+                &mut self.setup.inlet_velocity,
+            );
             ui.label(
                 "outlet = x-max: velocity zeroGradient, fixed kinematic pressure [m²/s²] (not Pa)",
             );
@@ -159,14 +230,18 @@ impl Editor {
 
     /// Mesh stage: cell size and wall layers.
     pub fn mesh_settings(&mut self, ui: &mut egui::Ui, layers: &mut bool, part: bool) {
-        let length = self.length;
         if let Some(flow) = &mut self.setup.internal {
             ui.label("The mesh fills the fluid region from a point found inside the fluid near the inlet.");
-            // Visible text and accessible name are the same words.
-            number(
+            self.units.value(
                 ui,
-                &length.label("Internal-flow cell size"),
-                length_value(&mut flow.cell_size, length, Some(1e-5..=0.1), 0.0001, 6),
+                &length(
+                    "Internal-flow cell size",
+                    "internal_cell_size",
+                    Some(1e-5..=0.1),
+                    0.0001,
+                    1e-6,
+                ),
+                &mut flow.cell_size,
             );
             number(
                 ui,
@@ -178,14 +253,11 @@ impl Editor {
             return;
         }
         if self.enabled {
-            let name = length.label("Background cell size");
-            ui.label(&name);
-            let response = ui.add(
-                length_value(&mut self.setup.cell_size, length, None, 0.001, 6)
-                    .prefix(format!("{}: ", length.label("Cell size"))),
+            self.units.value(
+                ui,
+                &length("Background cell size", "cell_size", None, 0.001, 1e-6),
+                &mut self.setup.cell_size,
             );
-            ui.ctx()
-                .accesskit_node_builder(response.id, |node| node.set_label(name));
         } else {
             ui.label(
                 "Cell size: the baseline box's. Choose Set the flow box in Geometry to set it.",
@@ -210,9 +282,8 @@ impl Editor {
     /// Physics stage, internal flow: the momentum model and, for k-omega
     /// SST, its inlet turbulence inputs.
     pub fn momentum_settings(&mut self, ui: &mut egui::Ui) {
-        let length = self.length;
         if let Some(flow) = &mut self.setup.internal {
-            momentum(ui, flow, length);
+            momentum(ui, flow, &mut self.units);
         }
     }
     pub fn set_internal(&mut self, internal: bool) {
@@ -232,7 +303,7 @@ impl Editor {
     }
 }
 /// Momentum model choice and, for k-omega SST, its inlet turbulence inputs.
-fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, unit: LengthUnit) {
+fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) {
     let laminar = Momentum::default().label();
     let sst = Momentum::SST_DEFAULT.label();
     let mut current = flow.momentum.label().to_string();
@@ -254,14 +325,17 @@ fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, unit: LengthUnit) {
         mixing_length,
     } = &mut flow.momentum
     {
-        number(
+        units.value(
             ui,
-            "Inlet turbulence intensity [fraction]",
-            egui::DragValue::new(turbulence_intensity)
-                .range(0.001..=1.)
-                .clamp_existing_to_range(false)
-                .speed(0.001)
-                .max_decimals(4),
+            &Spec {
+                name: "Inlet turbulence intensity",
+                key: "turbulence_intensity",
+                quantity: Quantity::TurbulenceIntensity,
+                range: Some(0.001..=1.),
+                speed: 0.001,
+                precision: 1e-4,
+            },
+            turbulence_intensity,
         );
         let mut automatic = mixing_length.is_none();
         if ui
@@ -276,10 +350,19 @@ fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, unit: LengthUnit) {
             *mixing_length = (!automatic).then_some(0.001);
         }
         if let Some(value) = mixing_length {
-            number(
+            units.value(
                 ui,
-                &unit.label("Inlet mixing length"),
-                length_value(value, unit, Some(1e-6..=1.), 0.0001, 6),
+                &Spec {
+                    quantity: Quantity::TurbulenceLengthScale,
+                    ..length(
+                        "Inlet mixing length",
+                        "mixing_length",
+                        Some(1e-6..=1.),
+                        0.0001,
+                        1e-6,
+                    )
+                },
+                value,
             );
         }
         ui.label("Walls use y+-insensitive wall functions (Spalding nut with blended omega), valid from the viscous sublayer to the log layer; more wall layers make the first cell finer.");
@@ -298,7 +381,7 @@ fn number(ui: &mut egui::Ui, label: &str, value: egui::DragValue<'_>) {
 }
 /// Region → boundary type table for internal flow: one row per region named
 /// on the Geometry stage, each with its type and value.
-fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow) {
+fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) {
     ui.label("Each named region becomes a patch. Velocity inlet: fixed velocity along the region's inward normal, pressure zeroGradient. Pressure outlet: velocity zeroGradient (zero where flow would enter), fixed kinematic pressure [m²/s²] (not Pa). No-slip wall: noSlip velocity, pressure zeroGradient.");
     let types = [VELOCITY_INLET, PRESSURE_OUTLET, WALL].map(String::from);
     // Each region stacks its type and value, so the table fits a narrow
@@ -315,14 +398,22 @@ fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow) {
             };
         }
         match boundary {
-            Boundary::VelocityInlet { speed } => number(
-                ui,
-                &format!("Inlet speed for {name} [m/s]"),
-                egui::DragValue::new(speed)
-                    .range(1e-4..=100.)
-                    .clamp_existing_to_range(false)
-                    .speed(0.01),
-            ),
+            Boundary::VelocityInlet { speed } => {
+                let label = format!("Inlet speed for {name}");
+                let key = format!("inlet_speed:{name}");
+                units.value(
+                    ui,
+                    &Spec {
+                        name: &label,
+                        key: &key,
+                        quantity: Quantity::Velocity,
+                        range: Some(1e-4..=100.),
+                        speed: 0.01,
+                        precision: 1e-6,
+                    },
+                    speed,
+                );
+            }
             Boundary::PressureOutlet { pressure } => number(
                 ui,
                 &format!("Outlet kinematic pressure for {name} [m²/s²]"),
@@ -332,56 +423,6 @@ fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow) {
         }
     }
 }
-/// A length field: `metres` is shown and typed in `unit` and stays in
-/// metres. `range`, `speed` and `decimals` are in metres; the range and
-/// precision follow the unit, and the step is a round value in it.
-fn length_value(
-    metres: &mut f64,
-    unit: LengthUnit,
-    range: Option<std::ops::RangeInclusive<f64>>,
-    speed: f64,
-    decimals: usize,
-) -> egui::DragValue<'_> {
-    let value = egui::DragValue::from_get_set(move |typed| {
-        if let Some(typed) = typed {
-            *metres = unit.to_metres(typed);
-        }
-        unit.from_metres(*metres)
-    })
-    .speed(unit.step(speed))
-    .max_decimals(unit.decimals_for(decimals));
-    match range {
-        Some(range) => value
-            .range(unit.from_metres(*range.start())..=unit.from_metres(*range.end()))
-            .clamp_existing_to_range(false),
-        None => value,
-    }
-}
-/// Three length fields (x, y, z) under `name [unit]`.
-fn length_vector(ui: &mut egui::Ui, unit: LengthUnit, name: &str, values: &mut [f64; 3]) {
-    let label = unit.label(name);
-    ui.label(&label);
-    ui.horizontal(|ui| {
-        for (axis, value) in ["x: ", "y: ", "z: "].into_iter().zip(values) {
-            let response = ui.add(length_value(value, unit, None, 0.01, 6).prefix(axis));
-            ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_label(format!("{label} {axis}"));
-            });
-        }
-    });
-}
-fn vector(ui: &mut egui::Ui, label: &str, values: &mut [f64; 3]) {
-    ui.label(label);
-    ui.horizontal(|ui| {
-        for (axis, value) in ["x: ", "y: ", "z: "].into_iter().zip(values) {
-            let response = ui.add(egui::DragValue::new(value).prefix(axis).speed(0.01));
-            ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_label(format!("{label} {axis}"));
-            });
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,7 +624,7 @@ mod tests {
         let has = |tree: &egui::accesskit::TreeUpdate, label: &str| {
             tree.nodes.iter().any(|(_, n)| n.label() == Some(label))
         };
-        assert!(!has(&tree, "Inlet turbulence intensity [fraction]"));
+        assert!(!has(&tree, "Inlet turbulence intensity [%]"));
         act(&ctx, &mut editor, "Momentum model: Laminar");
         let tree = act(&ctx, &mut editor, "k-omega SST (RAS)");
         assert_eq!(
@@ -605,19 +646,20 @@ mod tests {
             Momentum::KOmegaSst { mixing_length: Some(l), .. } if l > 0.
         ));
         for (label, min, max) in [
-            ("Inlet turbulence intensity [fraction]", 0.001, 1.),
+            ("Inlet turbulence intensity [%]", 0.1, 100.),
             ("Inlet mixing length [mm]", 1e-3, 1e3),
         ] {
             let id = node_id(&tree, label);
             let node = &tree.nodes.iter().find(|(i, _)| *i == id).unwrap().1;
             assert_eq!(node.min_numeric_value(), Some(min), "{label}");
             assert_eq!(node.max_numeric_value(), Some(max), "{label}");
+            let name = label.split(" [").next().unwrap();
             assert!(
                 tree.nodes
                     .iter()
                     .any(|(_, n)| n.role() == egui::accesskit::Role::Label
-                        && (n.value() == Some(label) || n.label() == Some(label))),
-                "no visible text {label}"
+                        && (n.value() == Some(name) || n.label() == Some(name))),
+                "no visible text {name}"
             );
         }
         let tree = act(&ctx, &mut editor, auto);
@@ -648,15 +690,16 @@ mod tests {
                 }
             }),
         ];
+        use fluidcraft::units::{LengthUnit, UnitSystem};
         for unit in [LengthUnit::Millimetre, LengthUnit::Metre, LengthUnit::Inch] {
             for (stage, name, internal, stored) in fields {
                 let ctx = solidcraft_ui_kit::test_support::context();
                 ctx.enable_accesskit();
                 let mut editor = Editor {
                     enabled: true,
-                    length: unit,
                     ..Default::default()
                 };
+                editor.units.units.system = UnitSystem::from_length(unit);
                 if internal {
                     editor.setup.internal = Some(InternalFlow {
                         momentum: Momentum::KOmegaSst {
@@ -703,13 +746,20 @@ mod tests {
                         assert!(!text.contains(" m)"), "{unit:?}: {text}");
                     }
                 }
+                // The visible name, then the value's own unit selector.
                 assert!(
                     tree.nodes
                         .iter()
                         .any(|(_, n)| n.role() == egui::accesskit::Role::Label
-                            && (n.value() == Some(label.as_str())
-                                || n.label() == Some(label.as_str()))),
-                    "{unit:?}: no visible {label}"
+                            && (n.value() == Some(name) || n.label() == Some(name))),
+                    "{unit:?}: no visible {name}"
+                );
+                let selector = format!("{name} unit: {}", unit.symbol());
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some(selector.as_str())),
+                    "{unit:?}: no {selector}"
                 );
                 let id = node_id(&tree, &control);
                 let node = &tree.nodes.iter().find(|(i, _)| *i == id).unwrap().1;
@@ -821,15 +871,16 @@ mod tests {
             frame(&ctx, &mut editor, boundaries, vec![]);
             let tree = frame(&ctx, &mut editor, boundaries, vec![]);
             for (label, min, max) in controls {
-                assert!(
-                    tree.nodes
-                        .iter()
-                        .any(|(_, n)| n.role() == egui::accesskit::Role::Label
-                            && n.value() == Some(label)
-                            || n.role() == egui::accesskit::Role::Label
-                                && n.label() == Some(label)),
-                    "no visible text {label}"
-                );
+                // A value with a unit selector shows its name, and the
+                // selector its unit; the control's name has both.
+                let visible = |text: &str| {
+                    tree.nodes.iter().any(|(_, n)| {
+                        n.role() == egui::accesskit::Role::Label
+                            && (n.value() == Some(text) || n.label() == Some(text))
+                    })
+                };
+                let name = label.split(" [").next().unwrap();
+                assert!(visible(label) || visible(name), "no visible text {label}");
                 let id = node_id(&tree, label);
                 let node = &tree.nodes.iter().find(|(i, _)| *i == id).unwrap().1;
                 if min.is_some() {

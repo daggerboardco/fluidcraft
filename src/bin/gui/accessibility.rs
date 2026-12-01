@@ -190,22 +190,43 @@ pub(super) fn combo_with_id(
     current: &mut String,
     items: &[String],
 ) -> (bool, egui::Id) {
+    combo_box(ui, egui::ComboBox::from_label(label), label, current, items)
+}
+
+/// A unit selector beside a value field: a combo showing only the unit's
+/// symbol, named "`name`: symbol" for a screen reader ("Inlet speed unit:
+/// m/s"), with the same keyboard behaviour as [`combo`].
+pub(super) fn unit_combo(
+    ui: &mut egui::Ui,
+    name: &str,
+    current: &mut String,
+    items: &[String],
+) -> (bool, egui::Id) {
+    let combo = egui::ComboBox::from_id_salt(("unit-selector", name)).width(0.0);
+    combo_box(ui, combo, name, current, items)
+}
+
+fn combo_box(
+    ui: &mut egui::Ui,
+    combo: egui::ComboBox,
+    label: &str,
+    current: &mut String,
+    items: &[String],
+) -> (bool, egui::Id) {
     let mut changed = false;
     let mut item_focus = None;
-    let inner = egui::ComboBox::from_label(label)
-        .selected_text(current.as_str())
-        .show_ui(ui, |ui| {
-            for item in items {
-                let response = ui.selectable_value(current, item.clone(), item);
-                if response.has_focus() {
-                    item_focus = Some(response.id);
-                }
-                if response.clicked() {
-                    changed = true;
-                    ui.close();
-                }
+    let inner = combo.selected_text(current.as_str()).show_ui(ui, |ui| {
+        for item in items {
+            let response = ui.selectable_value(current, item.clone(), item);
+            if response.has_focus() {
+                item_focus = Some(response.id);
             }
-        });
+            if response.clicked() {
+                changed = true;
+                ui.close();
+            }
+        }
+    });
     let id = inner.response.id;
     // Orca on the pinned AT-SPI bridge speaks a combo box's name but not its
     // value, so the name carries the selection too.
@@ -578,7 +599,7 @@ mod tests {
             (PHYSICS, "Operating temperature [°C]"),
             (PHYSICS, "Flow type"),
             (PHYSICS, "Fluid"),
-            (PHYSICS, "Temperature unit"),
+            (PHYSICS, "Operating temperature unit: °C"),
             (BOUNDARY_CONDITIONS, "Outlet kinematic pressure [m²/s²]"),
             (SOLVE, "Ranks"),
         ] {

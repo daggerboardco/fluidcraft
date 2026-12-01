@@ -23,6 +23,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Units (#148, docs/adr/0007, docs/adr/0016, docs/units.md). Each study has a **Unit
+  system**: mm (the default), cm, metre, foot, inch with °F or inch with °C, saved with
+  the study and shown beside Geometry in the Design study tree. Right-click Geometry →
+  Change length units to (or Shift+F10 on the row, or Change length units… in the Geometry
+  panel) opens a dialog that either keeps the model's size and converts the numbers (1 m
+  becomes 1000 mm) or keeps the numbers and resizes the model with every length of the
+  study (the setup, the internal-flow settings kept while External flow is selected and
+  the slice offsets). It is a named command (Undo Change length units: an edit made after
+  it is kept, resized back with the model; a model imported since keeps its size) and is
+  locked once any Scenario of the study has results. Each quantity starts in the unit
+  docs/units.md gives for the system: velocity in m/s, lengths in the system's unit, Pa
+  and L/min in the mm and cm systems, rpm for rotational speed; in the foot and inch
+  systems pressure and volume flow follow the fluid (in H₂O and cfm for gases, psi and gpm
+  for liquids). The value fields have their own unit selector after them (the units
+  docs/units.md lists, including those it also offers, such as kPa, bar, L/s, m³/h and
+  rad/s); a choice is the named command Change unit and never changes the stored value.
+  Two fields have no selector yet: the outlet kinematic pressure (m²/s², which has no row
+  in docs/units.md) and the slice offset (in the study's length unit). A result legend
+  shows one unit, changed with right-click → Units on the legend or, by keyboard,
+  Shift+F10 on the focused view and the Legend unit selector; the slice summaries follow
+  it, and the choice is saved with the document view. Preferences has a Units page:
+  Startup length units (the Unit system of a new study) and the default unit of each setup
+  and result quantity ("Default" follows the study's system). All conversion and
+  formatting goes through one units API (`fluidcraft::units`), with exact conversion
+  factors, a space before every unit and no automatic switching of units.
+
 - Undo and Redo of setup changes (#145, docs/adr/0015). Every material assignment (the
   fluid region's material from the tree, the Geometry panel or Materials) and every
   change to the Solve settings is a named command. Edit → Undo
@@ -114,6 +140,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   304 mm²"), details in the description, and a selection shared with the view.
 
 ### Changed
+
+- Units (#148): Preferences → General → Units (SI or US customary, and one temperature
+  unit) is replaced by the Units page; a version 2 preferences file still loads ("si" is
+  mm, "us" is inch, °F, and a temperature unit the system would not choose becomes the
+  default setup and result temperature unit); the Startup length units are saved under
+  their own key, and the old key keeps "si" or "us" so an older Fluidcraft still reads the
+  file. When both keys are present the Startup length units key wins, so a change an older
+  Fluidcraft makes to the unit system is not picked up. Studies saved before #148 open in
+  their model's length unit and are not changed by it; one whose model is in inches opens
+  as "inch, °F" (°F, psi and Btu): each field's unit selector shows another unit, and
+  Change length units turns the study to "inch, °C" while no Scenario has results.
+  Lengths, including face areas and centres in the face list, are shown in the study's
+  length unit rather than the file's; the inlet turbulence intensity is shown in % instead
+  of as a fraction; the Materials temperature unit is the field's own unit selector rather
+  than an app-wide setting.
 
 - Every length the app shows or takes is in the model units chosen on the Geometry
   stage (mm, cm, m or in; mm with no geometry), with no metre duplicate (part of #148):

@@ -33,6 +33,37 @@ impl Default for Setup {
     }
 }
 impl Setup {
+    /// This setup with every length multiplied by `factor`: Change length
+    /// units → resize keeps the numbers in the new unit, so the model and
+    /// every length set for it grow or shrink together. Velocities and
+    /// pressures are not lengths and are kept.
+    pub fn scaled(&self, factor: f64) -> Self {
+        let mut setup = self.clone();
+        for (_, value) in setup.box_lengths_mut() {
+            *value *= factor;
+        }
+        setup.internal = self.internal.as_ref().map(|flow| flow.scaled(factor));
+        setup
+    }
+    /// Every length of the box setup, by name; the internal flow's are
+    /// [`crate::internal_flow::InternalFlow::lengths_mut`].
+    pub fn box_lengths_mut(&mut self) -> Vec<(&'static str, &mut f64)> {
+        const NAMES: [[&str; 3]; 3] = [
+            ["envelope_min.x", "envelope_min.y", "envelope_min.z"],
+            ["envelope_max.x", "envelope_max.y", "envelope_max.z"],
+            ["fluid_point.x", "fluid_point.y", "fluid_point.z"],
+        ];
+        let points = [
+            &mut self.envelope_min,
+            &mut self.envelope_max,
+            &mut self.fluid_point,
+        ];
+        let mut lengths: Vec<_> = (NAMES.iter().zip(points))
+            .flat_map(|(names, point)| names.iter().copied().zip(point.iter_mut()))
+            .collect();
+        lengths.push(("cell_size", &mut self.cell_size));
+        lengths
+    }
     pub fn envelope(&self) -> BoundingBox {
         BoundingBox {
             min: self.envelope_min,
@@ -204,6 +235,37 @@ impl Drop for Staging {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resizing_scales_every_length_and_nothing_else() {
+        let mut setup = Setup {
+            internal: Some(crate::internal_flow::InternalFlow {
+                momentum: crate::internal_flow::Momentum::KOmegaSst {
+                    turbulence_intensity: 0.05,
+                    mixing_length: Some(0.002),
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        setup.internal.as_mut().unwrap().cell_size = 0.004;
+        let resized = setup.scaled(25.4);
+        assert_eq!(resized.envelope_max, [25.4; 3]);
+        assert_eq!(resized.fluid_point, [0.05 * 25.4; 3]);
+        assert_eq!(resized.cell_size, 0.1 * 25.4);
+        assert_eq!(resized.inlet_velocity, setup.inlet_velocity, "not a length");
+        assert_eq!(resized.outlet_pressure, setup.outlet_pressure);
+        let flow = resized.internal.unwrap();
+        assert_eq!(flow.cell_size, 0.004 * 25.4);
+        assert_eq!(
+            flow.momentum,
+            crate::internal_flow::Momentum::KOmegaSst {
+                turbulence_intensity: 0.05,
+                mixing_length: Some(0.002 * 25.4)
+            }
+        );
+        assert_eq!(setup.scaled(1.0), setup);
+    }
     #[test]
     fn staging_cleanup_respects_uncertain_owner() {
         let temp = Staging::new().unwrap();

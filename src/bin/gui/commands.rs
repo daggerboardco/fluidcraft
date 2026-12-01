@@ -5,7 +5,9 @@
 //! Undo and Redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z) walk the two stacks and are
 //! named after the command ("Undo Edit material"). Converted so far: the
 //! material of the fluid region (the Physics fluid, from the tree, the
-//! Geometry task pane or the Physics stage) and the Solve stage's settings.
+//! Geometry task pane or the Physics stage), the Solve stage's settings,
+//! the study's **Unit system** (Change length units, #148) and the unit
+//! each value field shows (Change unit).
 //!
 //! Solving, meshing and saving are actions, not commands. The history
 //! survives Save; Open, recovery, New, Close and switching scenario from
@@ -16,11 +18,19 @@
 use std::collections::VecDeque;
 
 use super::{physics, Workspace};
+use fluidcraft::units::{Quantity, Resize, Unit, UnitSystem};
 
 /// The name of a material change.
 pub(super) const EDIT_MATERIAL: &str = "Edit material";
 /// The name of a change to the settings on the Solve stage.
 pub(super) const EDIT_SOLVE_SETTINGS: &str = "Edit solve settings";
+/// The name of a change of the study's Unit system.
+pub(super) const CHANGE_LENGTH_UNITS: &str = "Change length units";
+/// The name of a change of one value field's unit.
+pub(super) const CHANGE_UNIT: &str = "Change unit";
+/// Why Change length units is not offered.
+pub(super) const LENGTH_UNITS_LOCKED: &str =
+    "Length units are locked: a Scenario of this study has results. Values can still be shown in other units from each field's unit selector.";
 /// Commands kept for Undo; the oldest is dropped beyond this.
 const DEPTH: usize = 100;
 
@@ -31,6 +41,92 @@ pub(super) enum Change {
     Material(String),
     /// Solve stage: the number of parallel ranks.
     Ranks(usize),
+    /// The study's Unit system and, for a resize, the factor every length
+    /// of the study is multiplied by to reach it.
+    LengthUnits(Box<LengthUnits>),
+    /// One value field's own unit, or `None` for its default.
+    FieldUnit { key: String, unit: Option<Unit> },
+}
+
+/// One end of Change length units. Undo and Redo apply the change to the
+/// study as it is then, so an edit made after it is kept: they set the
+/// system and, for a resize, multiply every length by `factor`. `lengths`
+/// are the exact values at this end, put back instead of the product only
+/// where nothing has changed them since.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LengthUnits {
+    pub(super) system: UnitSystem,
+    /// What every length is multiplied by to reach this end; 1 when the
+    /// model keeps its size.
+    pub(super) factor: f64,
+    pub(super) lengths: StudyLengths,
+}
+
+/// Every length of the study a resize changes (docs/adr/0016).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct StudyLengths {
+    /// The model's metres per file unit.
+    pub(super) scale: f32,
+    /// Which import of the model `scale` belongs to: a model imported
+    /// since, even the same file again, keeps its own unit.
+    pub(super) model: u64,
+    pub(super) setup: fluidcraft::domain::Setup,
+    /// The internal-flow settings kept while External flow is selected.
+    pub(super) draft: Option<fluidcraft::internal_flow::InternalFlow>,
+    /// Each slice's offset in metres, by slice id.
+    pub(super) offsets: Vec<(u32, f64)>,
+}
+
+impl StudyLengths {
+    /// These lengths multiplied by `factor`, the scale snapped to a file
+    /// unit's.
+    fn scaled(&self, factor: f64) -> Self {
+        Self {
+            scale: super::geometry_import::snap_scale(f64::from(self.scale) * factor),
+            model: self.model,
+            setup: self.setup.scaled(factor),
+            draft: self.draft.as_ref().map(|flow| flow.scaled(factor)),
+            offsets: self
+                .offsets
+                .iter()
+                .map(|(id, o)| (*id, o * factor))
+                .collect(),
+        }
+    }
+}
+
+/// Resize each length of `now` that `lengths` names: one still bit-equal to
+/// its value at `from` takes its exact value at `to`; any other, edited
+/// since or new, is multiplied by `factor`. Lengths are compared one by one,
+/// so an edit to one leaves every other exact.
+fn resize_each<T: Clone>(
+    now: &mut T,
+    from: Option<&T>,
+    to: Option<&T>,
+    factor: f64,
+    lengths: fn(&mut T) -> Vec<(&'static str, &mut f64)>,
+) {
+    let values = |end: Option<&T>| {
+        end.map(|end| {
+            let mut end = end.clone();
+            (lengths(&mut end).into_iter())
+                .map(|(name, value)| (name, *value))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+    };
+    let (from, to) = (values(from), values(to));
+    let stored = |end: &[(&str, f64)], name: &str| {
+        end.iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, value)| *value)
+    };
+    for (name, value) in lengths(now) {
+        *value = match (stored(&from, name), stored(&to, name)) {
+            (Some(was), Some(exact)) if was.to_bits() == value.to_bits() => exact,
+            _ => *value * factor,
+        };
+    }
 }
 
 /// A named change with the value it replaced.
@@ -94,15 +190,98 @@ impl Workspace {
         match like {
             Change::Material(_) => Change::Material(self.fluid.clone()),
             Change::Ranks(_) => Change::Ranks(self.ranks),
+            Change::LengthUnits(_) => Change::LengthUnits(Box::new(LengthUnits {
+                system: self.unit_system,
+                factor: 1.0,
+                lengths: self.study_lengths(),
+            })),
+            Change::FieldUnit { key, .. } => Change::FieldUnit {
+                key: key.clone(),
+                unit: self.field_units.get(key).copied(),
+            },
+        }
+    }
+
+    /// Every length of the study, as a resize changes them.
+    fn study_lengths(&self) -> StudyLengths {
+        StudyLengths {
+            scale: self.scale,
+            model: self.geometry_imports,
+            setup: self.domain.setup.clone(),
+            draft: self.domain.internal_draft().cloned(),
+            offsets: (self.fields.slices.items().iter())
+                .map(|s| (s.id, s.offset))
+                .collect(),
+        }
+    }
+
+    /// Resize the study from the lengths at `from` to those at `to` by
+    /// `factor`. Each length still as `from` left it takes its exact value
+    /// at `to`; one edited since is multiplied by `factor`, so the edit is
+    /// kept. The model's scale is the file's unit: one chosen since (Model
+    /// units) or a model imported since belongs to that model and is left
+    /// alone.
+    fn resize_lengths(&mut self, from: &StudyLengths, to: &StudyLengths, factor: f64) {
+        use fluidcraft::{domain::Setup, internal_flow::InternalFlow};
+        let now = self.study_lengths();
+        let rescaled = now.model == from.model
+            && now.scale.to_bits() == from.scale.to_bits()
+            && to.scale.to_bits() != now.scale.to_bits();
+        if rescaled {
+            self.scale = to.scale;
+        }
+        let mut setup = now.setup;
+        resize_each(
+            &mut setup,
+            Some(&from.setup),
+            Some(&to.setup),
+            factor,
+            Setup::box_lengths_mut,
+        );
+        if let Some(flow) = &mut setup.internal {
+            let (from, to) = (from.setup.internal.as_ref(), to.setup.internal.as_ref());
+            resize_each(flow, from, to, factor, InternalFlow::lengths_mut);
+        }
+        self.domain.setup = setup;
+        let mut draft = now.draft;
+        if let Some(flow) = &mut draft {
+            let (from, to) = (from.draft.as_ref(), to.draft.as_ref());
+            resize_each(flow, from, to, factor, InternalFlow::lengths_mut);
+        }
+        self.domain.set_internal_draft(draft);
+        for (id, offset) in now.offsets {
+            let exact = (from.offsets.contains(&(id, offset)))
+                .then(|| to.offsets.iter().find(|(i, _)| *i == id))
+                .flatten();
+            if let Some(slice) = self.fields.slices.get_mut(id) {
+                slice.offset = exact.map_or(offset * factor, |(_, o)| *o);
+            }
+        }
+        // A resized model is previewed again at its new size.
+        if rescaled && !self.geometry.is_empty() {
+            self.preview_geometry();
         }
     }
 
     /// The one place a converted setup value is written outside document
-    /// replacement (`apply_setup_value`).
-    fn write(&mut self, change: &Change) {
-        match change {
+    /// replacement (`apply_setup_value`): `to`, replacing `from`.
+    fn write(&mut self, from: &Change, to: &Change) {
+        match to {
             Change::Material(id) => self.fluid = id.clone(),
             Change::Ranks(ranks) => self.ranks = (*ranks).max(1),
+            Change::LengthUnits(units) => {
+                self.unit_system = units.system;
+                // Keeping the size changes no length.
+                if let (Change::LengthUnits(from), true) = (from, units.factor != 1.0) {
+                    self.resize_lengths(&from.lengths, &units.lengths, units.factor);
+                }
+            }
+            Change::FieldUnit { key, unit } => {
+                match unit {
+                    Some(unit) => self.field_units.insert(key.clone(), *unit),
+                    None => self.field_units.remove(key),
+                };
+            }
         }
     }
 
@@ -113,8 +292,14 @@ impl Workspace {
         if before == change {
             return false;
         }
-        self.write(&change);
+        self.write(&before, &change);
         let after = self.current(&change);
+        self.record(name, before, after);
+        true
+    }
+
+    /// Push a command that has been applied onto the undo stack.
+    fn record(&mut self, name: &'static str, before: Change, after: Change) {
         self.history.undo.push_back(Command {
             name,
             before,
@@ -124,7 +309,6 @@ impl Workspace {
             self.history.undo.pop_front();
         }
         self.history.redo.clear();
-        true
     }
 
     /// Record a pending edit (the Ranks value being typed or dragged) as its
@@ -156,7 +340,7 @@ impl Workspace {
             self.status = "Nothing to undo.".into();
             return;
         };
-        self.write(&command.before);
+        self.write(&command.after, &command.before);
         self.status = format!("Undo {}. {}", command.name, self.describe(&command.before));
         self.history.redo.push(command);
     }
@@ -172,7 +356,7 @@ impl Workspace {
             self.status = "Nothing to redo.".into();
             return;
         };
-        self.write(&command.after);
+        self.write(&command.before, &command.after);
         self.status = format!("Redo {}. {}", command.name, self.describe(&command.after));
         self.history.undo.push_back(command);
     }
@@ -181,7 +365,92 @@ impl Workspace {
         match change {
             Change::Material(id) => format!("The Physics fluid is {}.", physics::fluid_name(id)),
             Change::Ranks(ranks) => format!("Ranks: {ranks}."),
+            Change::LengthUnits(units) => format!("Length units: {}.", units.system.label()),
+            Change::FieldUnit { key, unit } => {
+                let unit = unit.or_else(|| self.field_units.get(key).copied());
+                match unit {
+                    Some(unit) => format!("Unit: {}.", unit.symbol()),
+                    None => "Unit: the default.".into(),
+                }
+            }
         }
+    }
+
+    /// Whether the study's length units are locked: once any Scenario has
+    /// results they stay as they are (CONTEXT.md, **Unit system**).
+    pub(super) fn length_units_locked(&self) -> bool {
+        self.disk.results || self.disk.study_results
+    }
+
+    /// Change length units to `to`: keep the model's size and convert the
+    /// numbers, or keep the numbers and resize the model with every length
+    /// of the study: the setup, the internal-flow settings kept while
+    /// External flow is selected, and the slice offsets. Returns false, recording nothing, when locked or when
+    /// `to` is already the system.
+    pub(super) fn change_length_units(&mut self, to: UnitSystem, resize: Resize) -> bool {
+        if self.length_units_locked() {
+            self.status = LENGTH_UNITS_LOCKED.into();
+            return false;
+        }
+        let from = self.unit_system;
+        if from == to {
+            return false;
+        }
+        let factor = from.resize_factor(to, resize);
+        let lengths = self.study_lengths();
+        let before = Change::LengthUnits(Box::new(LengthUnits {
+            system: from,
+            factor: 1.0 / factor,
+            lengths: lengths.clone(),
+        }));
+        let after = Change::LengthUnits(Box::new(LengthUnits {
+            system: to,
+            factor,
+            lengths: lengths.scaled(factor),
+        }));
+        self.write(&before, &after);
+        self.record(CHANGE_LENGTH_UNITS, before, after);
+        let unit = to.length();
+        self.status = match resize {
+            Resize::KeepSize => format!(
+                "Length units: {}. The model keeps its size: 1 m is shown as {}.",
+                to.label(),
+                unit.format(1.0, unit.decimals_for(0))
+            ),
+            Resize::KeepNumbers => format!(
+                "Length units: {}. The model is resized: its numbers stay, now in {}.",
+                to.label(),
+                unit.symbol()
+            ),
+        };
+        true
+    }
+
+    /// The unit a value field shows: its own, else the default for its
+    /// quantity in this study.
+    pub(super) fn field_unit(&self, key: &str, quantity: Quantity) -> Unit {
+        self.units()
+            .field(quantity, self.field_units.get(key).copied())
+    }
+
+    /// Change unit: show field `key` in `unit` from now on. The value is
+    /// unchanged; only how it is shown and typed. A unit that does not
+    /// measure `quantity` is refused.
+    pub(super) fn choose_field_unit(&mut self, key: &str, quantity: Quantity, unit: Unit) -> bool {
+        if !unit.measures(quantity) || self.field_unit(key, quantity) == unit {
+            return false;
+        }
+        let recorded = self.execute(
+            CHANGE_UNIT,
+            Change::FieldUnit {
+                key: key.into(),
+                unit: Some(unit),
+            },
+        );
+        if recorded {
+            self.status = format!("Unit: {}.", unit.symbol());
+        }
+        recorded
     }
 
     /// The Solve stage's Ranks field. The value is a draft while it is
@@ -251,6 +520,278 @@ mod tests {
     }
 
     #[test]
+    fn change_length_units_keeps_the_size_and_undoes() {
+        use fluidcraft::units::{Resize, UnitSystem};
+        let mut app = Workspace {
+            scale: 0.001,
+            ..Default::default()
+        };
+        let setup = app.domain.setup.clone();
+        assert_eq!(
+            app.unit_system,
+            UnitSystem::Millimetre,
+            "a new study is in mm"
+        );
+        assert!(app.change_length_units(UnitSystem::Metre, Resize::KeepSize));
+        assert_eq!(app.unit_system, UnitSystem::Metre);
+        assert_eq!(app.length_unit(), fluidcraft::units::LengthUnit::Metre);
+        assert_eq!((app.scale, &app.domain.setup), (0.001, &setup), "same size");
+        assert_eq!(undo_label(&app.history), "Undo Change length units");
+        assert_eq!(
+            app.status,
+            "Length units: metre. The model keeps its size: 1 m is shown as 1 m."
+        );
+        app.undo();
+        assert_eq!(app.unit_system, UnitSystem::Millimetre);
+        assert_eq!(app.status, "Undo Change length units. Length units: mm.");
+        app.redo();
+        assert_eq!(app.unit_system, UnitSystem::Metre);
+    }
+
+    #[test]
+    fn change_length_units_can_resize_the_model_instead() {
+        use fluidcraft::units::{Resize, UnitSystem};
+        let mut app = Workspace {
+            scale: 0.001,
+            ..Default::default()
+        };
+        let setup = app.domain.setup.clone();
+        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        // The numbers stay: 1 mm of the model becomes 1 in.
+        assert_eq!(app.scale, 0.0254);
+        assert_eq!(app.domain.setup, setup.scaled(25.4));
+        assert!(app.status.contains("resized"), "{}", app.status);
+        app.undo();
+        assert_eq!((app.scale, &app.domain.setup), (0.001, &setup));
+        assert_eq!(app.unit_system, UnitSystem::Millimetre);
+        // The same system changes nothing and records nothing.
+        assert!(!app.change_length_units(UnitSystem::Millimetre, Resize::KeepNumbers));
+        assert_eq!(app.history.undo_name(), None);
+    }
+
+    /// An app with a model in mm, a Flow box, an internal-flow setup kept
+    /// while External flow is selected, and a slice.
+    fn sized_app() -> Workspace {
+        let mut app = Workspace {
+            scale: 0.001,
+            ..Default::default()
+        };
+        app.domain.set_internal(true);
+        {
+            let flow = app.domain.setup.internal.as_mut().unwrap();
+            flow.cell_size = 0.004;
+            flow.momentum = fluidcraft::internal_flow::Momentum::KOmegaSst {
+                turbulence_intensity: 0.05,
+                mixing_length: Some(0.002),
+            };
+        }
+        app.domain.set_internal(false);
+        app.fields.slices.add_default(&[[0.0; 3], [1.0, 2.0, 4.0]]);
+        app
+    }
+
+    fn slice_offsets(app: &Workspace) -> Vec<f64> {
+        app.fields.slices.items().iter().map(|s| s.offset).collect()
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 1e-12 * b.abs().max(1.0)
+    }
+
+    #[test]
+    fn resizing_scales_every_length_of_the_study_and_undo_puts_them_back() {
+        let mut app = sized_app();
+        let (setup, offsets) = (app.domain.setup.clone(), slice_offsets(&app));
+        let draft = app.domain.internal_draft().cloned().unwrap();
+        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        assert_eq!(app.domain.setup, setup.scaled(25.4));
+        let resized = app.domain.internal_draft().unwrap();
+        assert_eq!(resized.cell_size, 0.004 * 25.4, "the kept internal flow");
+        assert_eq!(
+            resized.momentum,
+            fluidcraft::internal_flow::Momentum::KOmegaSst {
+                turbulence_intensity: 0.05,
+                mixing_length: Some(0.002 * 25.4),
+            }
+        );
+        assert_eq!(slice_offsets(&app), [offsets[0] * 25.4], "slice offsets");
+        app.undo();
+        assert_eq!(app.scale, 0.001);
+        assert_eq!(app.domain.setup, setup, "exactly as before");
+        assert_eq!(app.domain.internal_draft(), Some(&draft));
+        assert_eq!(slice_offsets(&app), offsets);
+        app.redo();
+        assert_eq!(app.scale, 0.0254);
+        assert_eq!(app.domain.setup, setup.scaled(25.4));
+        assert_eq!(slice_offsets(&app), [offsets[0] * 25.4]);
+    }
+
+    #[test]
+    fn undoing_a_resize_keeps_a_later_edit() {
+        let mut app = sized_app();
+        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        // Flow box, mesh and boundary edits are direct writes.
+        app.domain.setup.cell_size = 0.5;
+        app.domain.setup.envelope_max[0] = 40.0;
+        app.undo();
+        assert_eq!(app.unit_system, UnitSystem::Millimetre);
+        assert_eq!(app.scale, 0.001);
+        assert!(
+            close(app.domain.setup.cell_size, 0.5 / 25.4),
+            "edit kept, resized back"
+        );
+        assert!(close(app.domain.setup.envelope_max[0], 40.0 / 25.4));
+        app.redo();
+        assert!(close(app.domain.setup.cell_size, 0.5));
+        assert!(close(app.domain.setup.envelope_max[0], 40.0));
+    }
+
+    #[test]
+    fn an_edit_after_a_resize_leaves_every_other_length_exact() {
+        let mut app = sized_app();
+        let (setup, offsets) = (app.domain.setup.clone(), slice_offsets(&app));
+        let draft = app.domain.internal_draft().cloned().unwrap();
+        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        app.domain.setup.cell_size = 0.5;
+        app.undo();
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(app.domain.setup.envelope_max, [1.0; 3]);
+        assert_eq!(bits(&app.domain.setup.envelope_max), bits(&[1.0; 3]));
+        assert_eq!(
+            bits(&app.domain.setup.envelope_min),
+            bits(&setup.envelope_min)
+        );
+        assert_eq!(
+            bits(&app.domain.setup.fluid_point),
+            bits(&setup.fluid_point)
+        );
+        assert_eq!(app.domain.internal_draft(), Some(&draft));
+        assert_eq!(slice_offsets(&app), offsets);
+        assert!(close(app.domain.setup.cell_size, 0.5 / 25.4), "edit kept");
+        // Round trips leave the untouched lengths exact and the edit close.
+        for _ in 0..1000 {
+            app.redo();
+            app.undo();
+        }
+        assert_eq!(bits(&app.domain.setup.envelope_max), bits(&[1.0; 3]));
+        assert_eq!(app.domain.internal_draft(), Some(&draft));
+        assert_eq!(slice_offsets(&app), offsets);
+        assert!(close(app.domain.setup.cell_size, 0.5 / 25.4));
+    }
+
+    #[test]
+    fn a_thousand_undo_redo_round_trips_of_a_resize_stay_exact() {
+        let mut app = sized_app();
+        let (setup, offsets) = (app.domain.setup.clone(), slice_offsets(&app));
+        let draft = app.domain.internal_draft().cloned();
+        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        let resized = (app.domain.setup.clone(), slice_offsets(&app), app.scale);
+        for _ in 0..1000 {
+            app.undo();
+            app.redo();
+        }
+        assert_eq!(
+            (app.domain.setup.clone(), slice_offsets(&app), app.scale),
+            resized
+        );
+        app.undo();
+        assert_eq!(app.domain.setup, setup);
+        assert_eq!(app.domain.internal_draft().cloned(), draft);
+        assert_eq!((slice_offsets(&app), app.scale), (offsets, 0.001));
+    }
+
+    #[test]
+    fn undoing_a_keep_size_change_never_touches_the_lengths() {
+        let mut app = sized_app();
+        assert!(app.change_length_units(UnitSystem::Metre, Resize::KeepSize));
+        app.domain.setup.cell_size = 0.3;
+        app.scale = 0.0254;
+        let (setup, offsets) = (app.domain.setup.clone(), slice_offsets(&app));
+        app.undo();
+        assert_eq!(app.unit_system, UnitSystem::Millimetre);
+        assert_eq!((app.scale, &app.domain.setup), (0.0254, &setup));
+        assert_eq!(slice_offsets(&app), offsets);
+        app.redo();
+        assert_eq!(app.unit_system, UnitSystem::Metre);
+        assert_eq!((app.scale, &app.domain.setup), (0.0254, &setup));
+    }
+
+    #[test]
+    fn undoing_a_resize_after_choosing_another_file_unit_keeps_that_unit() {
+        let mut app = sized_app();
+        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        assert_eq!(app.scale, 0.0254);
+        // Model units: the file is in feet after all.
+        app.scale = 0.3048;
+        app.undo();
+        assert_eq!(app.unit_system, UnitSystem::Millimetre);
+        assert_eq!(app.scale, 0.3048, "the model chosen since is not resized");
+        app.redo();
+        assert_eq!(app.scale, 0.3048);
+    }
+
+    #[test]
+    fn length_units_are_locked_once_a_scenario_has_results() {
+        use fluidcraft::units::{Resize, UnitSystem};
+        let mut app = Workspace::default();
+        app.disk.results = true;
+        assert!(app.length_units_locked());
+        assert!(!app.change_length_units(UnitSystem::Foot, Resize::KeepSize));
+        assert_eq!(app.unit_system, UnitSystem::Millimetre);
+        assert_eq!(app.history.undo_name(), None);
+        assert_eq!(app.status, LENGTH_UNITS_LOCKED);
+    }
+
+    #[test]
+    fn a_field_unit_is_a_named_command() {
+        use fluidcraft::units::{Quantity, Unit};
+        let mut app = Workspace::default();
+        assert_eq!(
+            app.field_unit("temperature", Quantity::Temperature),
+            Unit::Celsius
+        );
+        assert!(app.choose_field_unit("temperature", Quantity::Temperature, Unit::Fahrenheit));
+        assert_eq!(
+            app.field_unit("temperature", Quantity::Temperature),
+            Unit::Fahrenheit
+        );
+        assert_eq!(undo_label(&app.history), "Undo Change unit");
+        assert_eq!(app.status, "Unit: °F.");
+        app.undo();
+        assert_eq!(
+            app.field_unit("temperature", Quantity::Temperature),
+            Unit::Celsius
+        );
+        // A unit that does not measure the quantity is refused.
+        assert!(!app.choose_field_unit("temperature", Quantity::Temperature, Unit::Pascal));
+    }
+
+    #[test]
+    fn a_new_study_starts_in_the_startup_length_units() {
+        use fluidcraft::units::UnitSystem;
+        let mut app = Workspace::default();
+        app.prefs.startup_length_units = UnitSystem::Foot;
+        app.apply_setup_value(&serde_json::Value::Null, true);
+        assert_eq!(app.unit_system, UnitSystem::Foot);
+        assert_eq!(
+            app.setup_value()["unit_system"],
+            "ft",
+            "saved with the study"
+        );
+        // A saved study keeps its own system, whatever the preference.
+        app.apply_setup_value(&serde_json::json!({"unit_system": "cm"}), false);
+        assert_eq!(app.unit_system, UnitSystem::Centimetre);
+        // A study saved before #148 is in its model's length unit.
+        app.geometry = "pipe.stl".into();
+        app.apply_setup_value(&serde_json::json!({"scale": 0.0254}), false);
+        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
+        assert!(
+            app.setup_value().get("unit_system").is_none(),
+            "an older document is not changed by opening it"
+        );
+    }
+
+    #[test]
     fn the_history_is_bounded() {
         let mut app = Workspace::default();
         for ranks in 2..(DEPTH + 10) {
@@ -260,9 +801,13 @@ mod tests {
     }
 
     /// Document replacement loads these; it is not a setup change.
-    const ALLOWED: [(&str, &str); 4] = [
+    const ALLOWED: [(&str, &str); 9] = [
         ("documents.rs", "self.fluid = setup[\"fluid\"]"),
         ("documents.rs", "self.ranks = setup[\"ranks\"]"),
+        ("documents.rs", "self.unit_system = stored_system"),
+        ("documents.rs", "self.field_units = stored_units"),
+        ("commands.rs", "self.unit_system = units.system"),
+        ("commands.rs", "None => self.field_units.remove(key)"),
         (
             "commands.rs",
             "Change::Material(id) => self.fluid = id.clone()",
@@ -271,9 +816,16 @@ mod tests {
             "commands.rs",
             "Change::Ranks(ranks) => self.ranks = (*ranks).max(1)",
         ),
+        ("commands.rs", "Some(unit) => self.field_units.insert"),
     ];
     /// The spellings of a direct write to a converted setting.
-    const WRITES: [&str; 8] = [
+    const WRITES: [&str; 14] = [
+        "self.unit_system =",
+        "&mut self.unit_system",
+        "self.field_units =",
+        "self.field_units.insert",
+        "self.field_units.remove",
+        "self.field_units.clear",
         ".fluid =",
         ".fluid=",
         "&mut self.fluid",

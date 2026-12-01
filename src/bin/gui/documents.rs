@@ -304,6 +304,9 @@ impl Drop for OpenWorker {
 #[derive(Default)]
 pub(super) struct Documents {
     pub(super) document: Option<Document>,
+    /// The loaded setup predates the Unit system (#148): it is settled from
+    /// the model once the model is known.
+    pub(super) legacy_units: bool,
     worker: Option<PersistenceWorker>,
     capture_next: Option<CaptureNext>,
     pub(super) validating_dispatch: bool,
@@ -421,6 +424,8 @@ impl Workspace {
             &self.documents.setup_metadata,
             &self.documents.setup_baseline,
             serde_json::json!({"scale":self.scale,"layers":self.layers,"fluid":self.fluid,"temperature":self.temperature,"ranks":self.ranks,
+                "unit_system": self.unit_system,
+                "field_units": self.field_units,
                 "domain_enabled": self.domain.enabled,
                 "face_names": self.face_names,
                 "face_name_choices": self.face_name_choices,
@@ -438,6 +443,7 @@ impl Workspace {
             serde_json::json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,"pan":[self.pan.x,self.pan.y],"visible":self.visible,
                 "stage": legacy_stage(self.stage), "study_stage": self.stage, "stage_marks": self.marks.value(),
                 "slices": self.fields.slices.value(),
+                "result_units": self.fields.legend_units,
                 "geometry": self.geometry_tree.hidden.value()}),
         )
     }
@@ -453,6 +459,21 @@ impl Workspace {
         self.domain = super::domain_editor::Editor::from_metadata(setup)
             .expect("setup admitted before workspace replacement");
         self.scale = setup["scale"].as_f64().unwrap_or(1.0) as f32;
+        // The study's Unit system (#148): a new study's is the Startup
+        // length units; one saved before #148 is in its model's unit, once
+        // the model is known (see `settle_legacy_units`).
+        let saved_system = serde_json::from_value(setup["unit_system"].clone()).ok();
+        let stored_system = match saved_system {
+            Some(system) => system,
+            None if new_case => self.prefs.startup_length_units,
+            None => fluidcraft::units::UnitSystem::from_length(
+                super::geometry_import::length_unit_for(&self.geometry, self.scale),
+            ),
+        };
+        self.unit_system = stored_system;
+        self.documents.legacy_units = saved_system.is_none() && !new_case;
+        let stored_units = serde_json::from_value(setup["field_units"].clone()).unwrap_or_default();
+        self.field_units = stored_units;
         self.layers = setup["layers"].as_bool().unwrap_or(false);
         self.fluid = setup["fluid"].as_str().unwrap_or("water").into();
         self.temperature = setup["temperature"].as_f64().unwrap_or(293.15);
@@ -503,8 +524,29 @@ impl Workspace {
             .unwrap_or_default();
         self.documents.domain_baseline = self.domain.metadata_value();
         self.documents.setup_baseline = self.setup_value();
+        if new_case && saved_system.is_none() {
+            // A new study writes its Unit system with its first save.
+            if let Some(baseline) = self.documents.setup_baseline.as_object_mut() {
+                baseline.remove("unit_system");
+            }
+        }
         // The loaded setup is what the case files were written with.
         self.settle_case_files();
+    }
+    /// A study saved before #148 has no Unit system: once its model is
+    /// known it is the model's length unit, as lengths were shown then. The
+    /// document is not changed by it.
+    pub(super) fn settle_legacy_units(&mut self) {
+        if !std::mem::take(&mut self.documents.legacy_units) {
+            return;
+        }
+        let stored_system = fluidcraft::units::UnitSystem::from_length(
+            super::geometry_import::length_unit_for(&self.geometry, self.scale),
+        );
+        self.unit_system = stored_system;
+        if let Some(baseline) = self.documents.setup_baseline.as_object_mut() {
+            baseline.insert("unit_system".into(), serde_json::json!(stored_system));
+        }
     }
     pub(super) fn sync_document(&mut self, capture: bool) -> anyhow::Result<()> {
         anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
@@ -1169,6 +1211,8 @@ impl Workspace {
         // one default slice it used to show.
         self.fields = Default::default();
         self.fields.slices = fluidcraft::slices::Slices::from_value(&view["slices"]);
+        self.fields.legend_units =
+            serde_json::from_value(view["result_units"].clone()).unwrap_or_default();
         // A document from before the geometry tree hides nothing.
         self.geometry_tree = super::geometry_tree::GeometryTree {
             hidden: fluidcraft::geometry_tree::Hidden::from_value(&view["geometry"]),
@@ -1195,6 +1239,7 @@ impl Workspace {
         self.documents.source_directory = Some(source_directory);
         self.simulations = simulations;
         self.documents.observed_inputs = Some((self.case.clone(), self.geometry.clone()));
+        self.settle_legacy_units();
         self.documents.path = if recovery || template || example {
             None
         } else {

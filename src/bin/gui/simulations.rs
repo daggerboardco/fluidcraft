@@ -313,6 +313,7 @@ impl Workspace {
             return;
         }
         self.geometry = geometry;
+        self.geometry_imports += 1;
         self.scale = scale;
         self.preview_source = None;
         self.preview_mesh = None;
@@ -630,6 +631,7 @@ impl Workspace {
                     self.simulations.sources.insert(id, root);
                 }
                 self.geometry = geometry;
+                self.settle_legacy_units();
                 self.preview_source = None;
                 self.preview_mesh = None;
                 self.fields.discard();

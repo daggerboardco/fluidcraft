@@ -197,6 +197,9 @@ fn describe(settings: &str, marks: &Marks, branch: Branch) -> String {
     if marks.next == Some(branch) {
         parts.push("Next step".into());
     }
+    if branch == Branch::Geometry {
+        parts.push("Shift+F10 to change length units".into());
+    }
     // A needs line ends in its own full stop: one between parts, not two.
     parts
         .iter()
@@ -353,15 +356,18 @@ impl Workspace {
             Branch::Note => String::new(),
             Branch::Design if internal => "Internal flow".into(),
             Branch::Design => "External flow".into(),
-            Branch::Geometry => match std::path::Path::new(&self.geometry).file_name() {
-                Some(file) => format!("{} · {}", length.symbol(), file.to_string_lossy()),
-                None => length.symbol().into(),
-            },
+            Branch::Geometry => {
+                let system = self.unit_system.label();
+                match std::path::Path::new(&self.geometry).file_name() {
+                    Some(file) => format!("{system} · {}", file.to_string_lossy()),
+                    None => system.into(),
+                }
+            }
             Branch::Scenario => "Active".into(),
             Branch::Materials => format!(
                 "{} · {}",
                 physics::fluid_name(&self.fluid),
-                self.prefs.units().temperature.format(self.temperature, 0)
+                self.temperature_unit().format(self.temperature, 0)
             ),
             Branch::BoundaryConditions => match &self.domain.setup.internal {
                 Some(flow) if internal => match flow.boundaries.len() {
@@ -641,15 +647,28 @@ impl Workspace {
                 id: row,
                 action,
                 params,
-            } => {
-                if let Some(Target::Child {
+            } => match target(row) {
+                Some(Target::Child {
                     stage: GEOMETRY,
                     id,
-                }) = target(row)
-                {
-                    self.geometry_row_event(id, GeometryEvent::Menu { action, params });
+                }) => self.geometry_row_event(id, GeometryEvent::Menu { action, params }),
+                Some(Target::Branch(Branch::Geometry)) if action == "length_units" => {
+                    let system = params
+                        .as_ref()
+                        .map(|p| serde_json::from_value(p["system"].clone()))
+                        .unwrap_or(Ok(self.unit_system));
+                    if let Ok(system) = system {
+                        let back = self
+                            .study_tree
+                            .rows
+                            .iter()
+                            .find(|r| r.id == Branch::Geometry.id())
+                            .map(|r| r.widget);
+                        self.open_length_units(system, back);
+                    }
                 }
-            }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -747,6 +766,9 @@ impl Workspace {
             .into_iter()
             .map(|items| Box::new(move || items.clone()) as Box<dyn Fn() -> _>)
             .collect();
+        // The Geometry branch's right-click menu: Change length units to.
+        let geometry_menu = self.geometry_menu_items();
+        let geometry_menu_fn = move || geometry_menu.clone();
         let piece_descriptions: Vec<String> =
             pieces.iter().map(|p| self.piece_description(p)).collect();
         let piece_visible: Vec<bool> = pieces.iter().map(|p| self.piece_visible(&p.key)).collect();
@@ -810,6 +832,11 @@ impl Workspace {
                                         subtitle: if needs.is_some() { "\u{a0}" } else { "" },
                                         tip: needs,
                                         ..Default::default()
+                                    },
+                                    menu: if branch == Branch::Geometry {
+                                        kit::browser::NodeMenu::Items(&geometry_menu_fn)
+                                    } else {
+                                        kit::browser::NodeMenu::None
                                     },
                                     ..Default::default()
                                 });
@@ -1021,6 +1048,24 @@ impl Workspace {
                         }) => Some(id),
                         _ => None,
                     });
+                // Shift+F10 or the Menu key on the Geometry branch: its
+                // menu's Change length units to, as a dialog.
+                let on_geometry_row = self
+                    .study_tree
+                    .rows
+                    .iter()
+                    .find(|r| Some(r.widget) == focused)
+                    .filter(|r| r.id == Branch::Geometry.id())
+                    .map(|r| r.widget);
+                if let Some(widget) = on_geometry_row {
+                    let menu = ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+                            || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+                    });
+                    if menu {
+                        self.open_length_units(self.unit_system, Some(widget));
+                    }
+                }
                 if let Some(index) = on_piece {
                     let menu = ui.input_mut(|i| {
                         i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)

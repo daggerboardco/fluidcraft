@@ -100,6 +100,9 @@ pub(super) struct Disk {
     pub(super) created: bool,
     pub(super) mesh: bool,
     pub(super) results: bool,
+    /// Another Scenario of the study has results: the study's length
+    /// units are locked (#148).
+    pub(super) study_results: bool,
 }
 
 /// The settings that decide the case files, as compared between frames.
@@ -173,6 +176,14 @@ impl Workspace {
         self.disk.created = some && case_update::is_created(case);
         self.disk.mesh = some && case.join("constant/polyMesh/boundary").is_file();
         self.disk.results = some && case_update::has_results(case);
+        self.disk.study_results = self.documents.study.as_ref().is_some_and(|(study, root)| {
+            study.designs.iter().any(|design| {
+                design.scenarios.iter().any(|scenario| {
+                    let folder = root.join(&design.folder).join(&scenario.folder);
+                    folder != case && case_update::has_results(&folder)
+                })
+            })
+        });
         self.disk.checked = Some((self.case.clone(), now));
     }
 

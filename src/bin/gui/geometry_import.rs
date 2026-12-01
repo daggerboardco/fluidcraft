@@ -1,17 +1,20 @@
-//! Geometry stage: Import geometry… (STEP or STL) into the current case, its
-//! model units, its dimensions and its boundary regions (#87).
+//! Geometry stage: Import geometry… (STEP or STL) into the current case, the
+//! length unit of its file, its dimensions in the study's length unit and
+//! its boundary regions (#87, #148).
 use super::*;
 use fluidcraft::geometry::SourceKind;
 use fluidcraft::units::LengthUnit;
 
 /// Model units offered on import, with the scale to metres. Millimetres
 /// first: most CAD files are in millimetres.
-pub(super) const UNITS: [(&str, &str, f32); 4] = [
+pub(super) const UNITS: [(&str, &str, f32); 5] = [
     ("Millimetres (mm)", "mm", 0.001),
     ("Centimetres (cm)", "cm", 0.01),
     ("Metres (m)", "m", 1.0),
+    ("Feet (ft)", "ft", 0.3048),
     ("Inches (in)", "in", 0.0254),
 ];
+#[cfg(test)]
 pub(super) const DEFAULT_SCALE: f32 = 0.001;
 
 /// The units entry for `scale`, if it is one of [`UNITS`].
@@ -21,9 +24,19 @@ pub(super) fn units_for(scale: f32) -> Option<(&'static str, &'static str, f32)>
         .find(|(_, _, s)| s.to_bits() == scale.to_bits())
 }
 
-/// The unit every length in the GUI is shown and typed in: the model units
-/// for a listed scale, millimetres otherwise (no geometry, or a custom scale;
-/// ADR 0016).
+/// `scale` as the listed scale it is meant to be, if it is within rounding
+/// of one (a resize multiplies scales in `f64`), else as it is.
+pub(super) fn snap_scale(scale: f64) -> f32 {
+    UNITS
+        .iter()
+        .map(|(_, _, s)| *s)
+        .find(|s| (f64::from(*s) - scale).abs() <= 1e-6 * scale.abs())
+        .unwrap_or(scale as f32)
+}
+
+/// The model's length unit for a study saved before #148, which had no
+/// Unit system: the file's unit for a listed scale, millimetres otherwise
+/// (no geometry, or a custom scale; ADR 0016).
 pub(super) fn length_unit_for(geometry: &str, scale: f32) -> LengthUnit {
     if geometry.is_empty() {
         return LengthUnit::default();
@@ -44,61 +57,57 @@ pub(super) fn dimensions_text(size_m: [f32; 3], unit: LengthUnit) -> String {
 pub(super) const FACE_NAMES: [&str; 3] = ["inlet", "outlet", "wall"];
 
 /// One face as the Geometry stage lists it: its number, whether it is planar,
-/// its area, centre and planar normal, in the model units.
+/// its area, centre and planar normal, in the study's length unit `unit`.
+/// The face's own numbers are in the file's unit, `scale` metres each.
 pub(super) fn face_text(
     index: usize,
     face: &fluidcraft::step_faces::FaceSummary,
     scale: f32,
+    unit: LengthUnit,
 ) -> String {
-    let unit = units_for(scale).map_or("model units", |(_, unit, _)| unit);
+    let symbol = unit.symbol();
+    let length = |v: f64| unit.from_metres(v * f64::from(scale));
     // Values that round to zero print as 0.00, never -0.00.
     let v = |v: [f64; 3]| {
         let v = v.map(|c| if c.abs() < 5e-3 { 0. } else { c });
         format!("({:.2}, {:.2}, {:.2})", v[0], v[1], v[2])
     };
-    let area = if unit == "model units" {
-        format!("{:.2} square model units", face.area)
-    } else {
-        format!("{:.2} {unit}²", face.area)
-    };
+    let area = format!("{:.2} {symbol}²", length(1.0).powi(2) * face.area);
+    let centre = v(face.centroid.map(length));
     match face.normal {
         Some(normal) => format!(
-            "Face {}: planar, area {area}, centre {} {unit}, normal {}",
+            "Face {}: planar, area {area}, centre {centre} {symbol}, normal {}",
             index + 1,
-            v(face.centroid),
             v(normal)
         ),
         None => format!(
-            "Face {}: curved, area {area}, centre {} {unit}",
+            "Face {}: curved, area {area}, centre {centre} {symbol}",
             index + 1,
-            v(face.centroid)
         ),
     }
 }
 
-/// A face's short name in the face list: number, kind and rounded area
-/// ("Face 3, planar, 304 mm²"); [`face_text`] gives the details.
+/// A face's short name in the face list: number, kind and rounded area in
+/// the study's length unit ("Face 3, planar, 304 mm²"); [`face_text`] gives
+/// the details.
 pub(super) fn face_short_text(
     index: usize,
     face: &fluidcraft::step_faces::FaceSummary,
     scale: f32,
+    unit: LengthUnit,
 ) -> String {
-    let unit = units_for(scale).map(|(_, unit, _)| unit);
-    let area = match face.area.abs() {
-        a if a >= 100. => format!("{:.0}", face.area),
-        a if a >= 10. => format!("{:.1}", face.area),
-        _ => format!("{:.2}", face.area),
-    };
-    let area = match unit {
-        Some(unit) => format!("{area} {unit}²"),
-        None => format!("{area} square model units"),
+    let area = unit.from_metres(f64::from(scale)).powi(2) * face.area;
+    let area = match area.abs() {
+        a if a >= 100. => format!("{area:.0}"),
+        a if a >= 10. => format!("{area:.1}"),
+        _ => format!("{area:.2}"),
     };
     let kind = if face.normal.is_some() {
         "planar"
     } else {
         "curved"
     };
-    format!("Face {}, {kind}, {area}", index + 1)
+    format!("Face {}, {kind}, {area} {}²", index + 1, unit.symbol())
 }
 
 impl Workspace {
@@ -162,8 +171,8 @@ impl Workspace {
         let mut toggled = None;
         let mut focused = None;
         for (index, summary) in faces.summaries.iter().enumerate() {
-            let details = face_text(index, summary, self.scale);
-            let short = face_short_text(index, summary, self.scale);
+            let details = face_text(index, summary, self.scale, self.length_unit());
+            let short = face_short_text(index, summary, self.scale, self.length_unit());
             let mut name = self.face_names.get(index).cloned().unwrap_or_default();
             ui.horizontal_wrapped(|ui| {
                 let colour = face_picking::region_colour_in(&name, &order);
@@ -356,10 +365,13 @@ impl Workspace {
             return;
         };
         if self.geometry.is_empty() {
-            // A first import starts in millimetres; a replacement keeps the units.
-            self.scale = DEFAULT_SCALE;
+            // A first import asks for the file's unit starting at the
+            // study's length unit (CONTEXT.md, Import geometry); a
+            // replacement keeps the file's unit.
+            self.scale = snap_scale(self.length_unit().metres());
         }
         self.geometry = path;
+        self.geometry_imports += 1;
         self.regions = None;
         // Another model: every piece shown, none selected.
         self.geometry_tree.hidden = Default::default();
@@ -370,9 +382,9 @@ impl Workspace {
         self.preview_geometry();
     }
 
-    /// The unit every length in the GUI is shown and typed in (#148).
+    /// The study's length unit: what lengths start in (#148).
     pub(super) fn length_unit(&self) -> LengthUnit {
-        length_unit_for(&self.geometry, self.scale)
+        self.unit_system.length()
     }
 
     /// Model units: changing them previews the geometry again at the new scale.
@@ -399,6 +411,15 @@ impl Workspace {
     }
 
     pub(super) fn geometry_stage(&mut self, ui: &mut egui::Ui) {
+        // The study's Unit system, and the keyboard route to the Geometry
+        // branch's right-click Change length units to (#148).
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Unit system: {}", self.unit_system.label()));
+            let button = ui.button("Change length units…");
+            if button.clicked() {
+                self.open_length_units(self.unit_system, Some(button.id));
+            }
+        });
         ui.label("Import a STEP model or an STL surface into this case. For internal flow, name the faces of a STEP model as boundary regions (for example inlet, outlet, wall), or import an STL with one named solid per region.");
         if ui.button("Import geometry…").clicked() {
             self.import_geometry(ui.ctx());
@@ -478,6 +499,25 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn faces_are_listed_in_the_study_length_unit_not_the_file_unit() {
+        let face = fluidcraft::step_faces::FaceSummary {
+            area: 2.0,
+            centroid: [10.0, 0.0, -0.0001],
+            normal: Some([0.0, 0.0, 1.0]),
+        };
+        // A file in centimetres in a study in millimetres.
+        assert_eq!(
+            face_short_text(0, &face, 0.01, LengthUnit::Millimetre),
+            "Face 1, planar, 200 mm²"
+        );
+        assert_eq!(
+            face_text(0, &face, 0.01, LengthUnit::Millimetre),
+            "Face 1: planar, area 200.00 mm², centre (100.00, 0.00, 0.00) mm, normal (0.00, 0.00, 1.00)"
+        );
+        assert!(!face_text(2, &face, 0.3048, LengthUnit::Foot).contains("model units"));
+    }
 
     #[test]
     fn units_default_to_millimetres_and_show_only_the_model_unit() {
@@ -583,6 +623,53 @@ pub(super) mod gui_tests {
         assert!(app.status.contains("not a STEP"), "{}", app.status);
         app.finish_geometry_pick(Err("portal gone".into()));
         assert!(app.status.contains("portal gone"));
+    }
+
+    #[test]
+    fn undoing_a_resize_leaves_a_model_imported_since_at_its_size() {
+        use fluidcraft::units::{Resize, UnitSystem};
+        let (_dir, stl, mut app) = pipe();
+        app.finish_geometry_pick(Ok(Some(stl.clone())));
+        drain(&mut app);
+        assert_eq!(app.scale, 0.001);
+        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        drain(&mut app);
+        assert_eq!(app.scale, 0.0254);
+        // The same file imported again keeps the file's unit, inch.
+        app.finish_geometry_pick(Ok(Some(stl)));
+        drain(&mut app);
+        assert_eq!(app.scale, 0.0254);
+        let size_now = size(&app);
+        app.undo();
+        drain(&mut app);
+        assert_eq!(app.unit_system, UnitSystem::Millimetre);
+        assert_eq!(app.scale, 0.0254, "the model imported since is not resized");
+        assert_eq!(size(&app), size_now);
+        app.redo();
+        drain(&mut app);
+        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
+        assert_eq!(app.scale, 0.0254);
+    }
+
+    #[test]
+    fn redoing_a_resize_leaves_a_model_imported_since_at_its_size() {
+        use fluidcraft::units::{Resize, UnitSystem};
+        let (_dir, stl, mut app) = pipe();
+        app.finish_geometry_pick(Ok(Some(stl.clone())));
+        drain(&mut app);
+        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        drain(&mut app);
+        app.undo();
+        drain(&mut app);
+        assert_eq!(app.scale, 0.001);
+        // Imported again in mm, the scale the undone resize started from.
+        app.finish_geometry_pick(Ok(Some(stl)));
+        drain(&mut app);
+        assert_eq!(app.scale, 0.001);
+        app.redo();
+        drain(&mut app);
+        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
+        assert_eq!(app.scale, 0.001, "the model imported since is not resized");
     }
 
     #[test]
@@ -1905,15 +1992,17 @@ pub(super) mod gui_tests {
         let (_, unit, scale) = units_for(app.scale).unwrap();
         assert!((size(&app)[2] - 30. * scale).abs() < 1e-5, "{unit}");
         let names = labels(frame(&mut app, &ctx, vec![]));
-        // The dimensions follow the new unit, with no metre duplicate.
+        // The dimensions are in the study's length unit, not the file's,
+        // with no metre duplicate (#148).
         let unit = app.length_unit();
-        assert_eq!(unit.symbol(), units_for(app.scale).unwrap().1);
+        assert_eq!(unit, fluidcraft::units::LengthUnit::Millimetre);
         let digits = unit.decimals();
+        let shown = |v: f64| unit.from_metres(v * f64::from(scale));
         let expected = format!(
             "Dimensions: {:.digits$} × {:.digits$} × {:.digits$} {}",
-            10.,
-            10.,
-            30.,
+            shown(10.),
+            shown(10.),
+            shown(30.),
             unit.symbol()
         );
         assert!(names.contains(&expected), "{expected} in {names:?}");

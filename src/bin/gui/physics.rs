@@ -1,8 +1,9 @@
 //! The Physics stage (#100, #103): flow type, fluid, operating temperature in
 //! a chosen unit, and a readable view of the fluid's properties.
+use super::unit_fields::Spec;
 use super::{accessibility, Workspace, BOUNDARY_CONDITIONS, GEOMETRY};
 use eframe::egui;
-use fluidcraft::units::TemperatureUnit;
+use fluidcraft::units::{Quantity, TemperatureUnit};
 
 /// A kelvin temperature as the material view shows it: two decimals and the unit.
 fn show(unit: TemperatureUnit, kelvin: f64) -> String {
@@ -15,6 +16,30 @@ pub(super) const FLUIDS: [(&str, &str); 3] = [
     ("dry_air", "Dry air"),
     ("liquid_sodium", "Liquid sodium"),
 ];
+
+/// Whether fluid `id` is a gas or a liquid, from its material data: in the
+/// foot and inch systems pressure and volume flow follow it (#148). An
+/// unknown fluid counts as a liquid, the default fluid's phase.
+pub(super) fn phase(id: &str) -> fluidcraft::units::Phase {
+    static PHASES: std::sync::OnceLock<Vec<(&'static str, bool)>> = std::sync::OnceLock::new();
+    let gas = PHASES
+        .get_or_init(|| {
+            FLUIDS
+                .iter()
+                .map(|(id, _)| {
+                    let gas = fluidcraft::materials::builtin(id).is_ok_and(|d| d.phase == "gas");
+                    (*id, gas)
+                })
+                .collect()
+        })
+        .iter()
+        .any(|(fluid, gas)| *fluid == id && *gas);
+    if gas {
+        fluidcraft::units::Phase::Gas
+    } else {
+        fluidcraft::units::Phase::Liquid
+    }
+}
 
 pub(super) fn fluid_name(id: &str) -> &str {
     FLUIDS
@@ -133,7 +158,7 @@ impl Workspace {
         let definition = fluidcraft::materials::builtin(&self.fluid);
         match definition {
             Ok(definition) => {
-                let unit = self.prefs.units().temperature;
+                let unit = self.temperature_unit();
                 let (about, at) = material_lines(&definition, self.temperature, unit);
                 for line in about {
                     ui.label(line);
@@ -179,49 +204,32 @@ impl Workspace {
         }
     }
 
-    /// Operating temperature in the preferred unit, with the unit selector.
-    /// Switching the unit converts what is shown; the temperature is unchanged.
+    /// The unit the operating temperature is shown in: its field's own
+    /// unit, else the study's default (#148).
+    pub(super) fn temperature_unit(&self) -> TemperatureUnit {
+        let unit = self.field_unit(TEMPERATURE.key, Quantity::Temperature);
+        TemperatureUnit::of(unit).unwrap_or_default()
+    }
+
+    /// Operating temperature with its own unit selector. Switching the unit
+    /// converts what is shown; the temperature is unchanged.
     fn temperature_ui(&mut self, ui: &mut egui::Ui) {
-        let unit = self.prefs.units().temperature;
-        let name = format!("Operating temperature [{}]", unit.symbol());
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label(&name);
-            let mut shown = unit.from_kelvin(self.temperature);
-            let response = ui
-                .add(
-                    egui::DragValue::new(&mut shown)
-                        .speed(0.1)
-                        .fixed_decimals(2)
-                        .range(unit.absolute_zero()..=f64::MAX),
-                )
-                .labelled_by(label.id);
-            ui.ctx()
-                .accesskit_node_builder(response.id, |node| node.set_label(name.clone()));
-            if response.changed() {
-                self.temperature = unit.to_kelvin(shown);
-            }
-            // The quick unit selector sits beside the field it converts.
-            let mut symbol = unit.symbol().to_string();
-            let symbols = TemperatureUnit::ALL.map(|u| u.symbol().to_string());
-            if accessibility::combo(ui, "Temperature unit", &mut symbol, &symbols) {
-                if let Some(chosen) = TemperatureUnit::ALL
-                    .into_iter()
-                    .find(|u| u.symbol() == symbol)
-                {
-                    if chosen != unit {
-                        // The one stored unit, shared live with Preferences →
-                        // General → Units; while that dialog is open, its
-                        // OK/Cancel decides what is saved.
-                        self.prefs.temperature_unit = chosen;
-                        if !self.prefs_dialog.is_open() {
-                            self.save_recent();
-                        }
-                    }
-                }
-            }
-        });
+        let mut kelvin = self.temperature;
+        self.unit_value(ui, &TEMPERATURE, &mut kelvin);
+        // Never below absolute zero, in whatever unit it was typed.
+        self.temperature = kelvin.max(0.0);
     }
 }
+
+/// The operating temperature field: kelvin, never below absolute zero.
+pub(super) const TEMPERATURE: Spec<'static> = Spec {
+    name: "Operating temperature",
+    key: "temperature",
+    quantity: Quantity::Temperature,
+    range: Some(0.0..=1e6),
+    speed: 0.1,
+    precision: 0.01,
+};
 
 #[cfg(test)]
 mod tests {
@@ -305,7 +313,7 @@ mod gui_tests {
         app.navigate(Route::Setup(PHYSICS));
         frame(&mut app, &ctx, vec![]);
         for unit in TemperatureUnit::ALL {
-            app.prefs.temperature_unit = unit;
+            app.choose_field_unit("temperature", Quantity::Temperature, unit.into());
             let tree = frame(&mut app, &ctx, vec![])
                 .platform_output
                 .accesskit_update
@@ -337,8 +345,8 @@ mod gui_tests {
         assert_eq!(name, "Operating temperature [°C]");
         assert!((value.unwrap() - 20.).abs() < 1e-9, "{value:?}");
         for target in [TemperatureUnit::Fahrenheit, TemperatureUnit::Kelvin] {
-            let before = app.prefs.temperature_unit;
-            let combo = format!("Temperature unit: {}", before.symbol());
+            let before = app.temperature_unit();
+            let combo = format!("Operating temperature unit: {}", before.symbol());
             assert!(tab_to(&mut app, &ctx, &combo), "{combo}");
             frame(
                 &mut app,
@@ -370,8 +378,13 @@ mod gui_tests {
                 vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
             );
             frame(&mut app, &ctx, vec![]);
-            assert_eq!(app.prefs.temperature_unit, target);
-            let unit = app.prefs.temperature_unit;
+            assert_eq!(app.temperature_unit(), target);
+            let unit = app.temperature_unit();
+            assert_eq!(
+                app.history.undo_name(),
+                Some(super::super::commands::CHANGE_UNIT),
+                "a named, undoable command"
+            );
             assert_ne!(unit, before, "a keyboard choice changed the unit");
             // The same physical temperature, shown in the new unit.
             assert_eq!(app.temperature, 293.15);

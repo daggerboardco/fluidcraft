@@ -6,11 +6,17 @@
 //! (crates/ui-egui/src/prefs.rs, MIT OR Apache-2.0, The SolidCraft Authors),
 //! adapted to Fluidcraft's settings.
 use super::*;
-use fluidcraft::units::{TemperatureUnit, UnitSystem};
+use fluidcraft::units::{Quantity, Unit, UnitSystem};
+use std::collections::BTreeMap;
 
 /// The preferences file format. 1: before the Preferences window (no
-/// `version` key). 2: `version`, units, graphics card, security.
-pub(in crate::preferences) const VERSION: u32 = 2;
+/// `version` key). 2: `version`, units, graphics card, security. 3: the
+/// Units page (#148): `startup_length_units`, and `setup_units` and
+/// `result_units` in place of `temperature_unit`. Version 2's
+/// `unit_system` ("si" or "us") is still written, for an older Fluidcraft
+/// reading the file: any other value there would make it reset every
+/// preference.
+pub(in crate::preferences) const VERSION: u32 = 3;
 
 /// An OpenFOAM environment file the user allowed to run, as it was then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,12 +107,16 @@ preference_settings! {
     /// The graphics card's name as the driver lists it; empty lets the
     /// system choose. Applies on the next start.
     graphics_adapter: String = String::new(), PAGE_GRAPHICS;
-    // General → Units
-    /// The family of units shown; choosing one sets each quantity's unit.
-    unit_system: UnitSystem = UnitSystem::Si, PAGE_GENERAL;
-    /// The unit temperatures are shown and typed in. One field: the Setup
-    /// stage edits it too, and both places show each change at once.
-    temperature_unit: TemperatureUnit = TemperatureUnit::Celsius, PAGE_GENERAL;
+    // Units
+    /// Startup length units: the **Unit system** a new study starts in.
+    /// A file without it takes version 2's `unit_system`: "si" is mm, "us"
+    /// is inch, °F.
+    startup_length_units: UnitSystem = UnitSystem::Millimetre, PAGE_UNITS;
+    /// Default setup units: the unit an input quantity starts in. A
+    /// quantity not listed is "Default": it follows the study's system.
+    setup_units: BTreeMap<Quantity, Unit> = BTreeMap::new(), PAGE_UNITS;
+    /// Scalar results default units: the unit a result is first shown in.
+    result_units: BTreeMap<Quantity, Unit> = BTreeMap::new(), PAGE_UNITS;
     // OpenFOAM
     /// OpenFOAM's `etc/bashrc`, sourced for meshing and solving; empty uses
     /// an already-loaded OpenFOAM or a common install location.
@@ -158,6 +168,12 @@ impl Preferences {
             }
         });
         self.profiles.truncate(super::profiles::MAX_PROFILES);
+        // A unit that does not measure its quantity (a hand-edited file)
+        // is dropped: the quantity follows the study's system.
+        self.setup_units
+            .retain(|quantity, unit| unit.measures(*quantity));
+        self.result_units
+            .retain(|quantity, unit| unit.measures(*quantity));
         self
     }
     pub(crate) fn recovery_interval(&self) -> std::time::Duration {
@@ -171,12 +187,19 @@ impl Preferences {
             n => n,
         }
     }
-    /// The display units (Preferences → General → Units). Values are stored
-    /// and computed in SI; convert only what is shown or typed.
-    pub(crate) fn units(&self) -> fluidcraft::units::Units {
+    /// The units of a study in `system` whose fluid is of `phase`, with the
+    /// defaults chosen in Preferences → Units. Values are stored and
+    /// computed in SI; convert only what is shown or typed.
+    pub(crate) fn units(
+        &self,
+        system: UnitSystem,
+        phase: fluidcraft::units::Phase,
+    ) -> fluidcraft::units::Units {
         fluidcraft::units::Units {
-            system: self.unit_system,
-            temperature: self.temperature_unit,
+            system,
+            phase,
+            setup_defaults: self.setup_units.clone(),
+            result_defaults: self.result_units.clone(),
         }
     }
 }
@@ -204,12 +227,58 @@ pub(in crate::preferences) fn cpu() -> &'static Cpu {
     })
 }
 
+/// The key of the Startup length units.
+pub(in crate::preferences) const STARTUP_LENGTH_UNITS: &str = "startup_length_units";
+/// Version 2's key for the unit family, "si" or "us".
+pub(in crate::preferences) const LEGACY_UNIT_SYSTEM: &str = "unit_system";
+
+/// What version 2 calls `system` in its `unit_system` key: "us" for the
+/// foot and inch systems, "si" for the others.
+pub(in crate::preferences) fn legacy_unit_system(system: UnitSystem) -> &'static str {
+    match system {
+        UnitSystem::Foot | UnitSystem::InchFahrenheit | UnitSystem::InchCelsius => "us",
+        UnitSystem::Millimetre | UnitSystem::Centimetre | UnitSystem::Metre => "si",
+    }
+}
+
 /// Read a preferences file of any version. Version 1 has the same keys with
 /// the same meaning; every value it holds is kept. Keys from a newer version
 /// are kept as they are.
 pub(in crate::preferences) fn migrate(bytes: &[u8]) -> serde_json::Result<Preferences> {
-    let mut prefs: Preferences = serde_json::from_slice(bytes)?;
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let has_startup = value.get(STARTUP_LENGTH_UNITS).is_some();
+    let mut prefs: Preferences = serde_json::from_value(value)?;
     // Only the file needs to say who wrote it; saving writes it afresh.
     prefs.written_by.clear();
+    // Version 2's unit family is written afresh from the startup units.
+    let legacy = prefs.other.remove(LEGACY_UNIT_SYSTEM);
+    if let (false, Some(legacy)) = (has_startup, legacy) {
+        if let Ok(system) = serde_json::from_value::<UnitSystem>(legacy) {
+            prefs.startup_length_units = system;
+        }
+    }
+    if prefs.version < 3 {
+        // Version 2 had one temperature unit for setup and results alike.
+        // A choice its system would not have made becomes both defaults;
+        // the key itself stays, for an older Fluidcraft reading the file.
+        let old = prefs.other.get("temperature_unit").and_then(|v| {
+            serde_json::from_value::<fluidcraft::units::TemperatureUnit>(v.clone()).ok()
+        });
+        if let Some(old) = old {
+            let unit = Unit::from(old);
+            let system =
+                fluidcraft::units::Units::of(prefs.startup_length_units, Default::default());
+            if system.setup(Quantity::Temperature) != unit {
+                prefs
+                    .setup_units
+                    .entry(Quantity::Temperature)
+                    .or_insert(unit);
+                prefs
+                    .result_units
+                    .entry(Quantity::Temperature)
+                    .or_insert(unit);
+            }
+        }
+    }
     Ok(prefs.sanitized())
 }

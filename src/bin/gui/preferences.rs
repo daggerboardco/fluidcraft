@@ -41,13 +41,17 @@ const PAGE_APPEARANCE: usize = 1;
 const PAGE_LAYOUT: usize = 2;
 const PAGE_GRAPHICS: usize = 3;
 const PAGE_SETUP: usize = 4;
-const PAGE_OPENFOAM: usize = 5;
-const PAGE_HARDWARE: usize = 6;
-const PAGE_SECURITY: usize = 7;
-const PAGE_TOOLS: usize = 8;
-const PAGE_NAVIGATION: usize = 9;
-const PAGE_MOUSE3D: usize = 10;
-const PAGE_SHORTCUTS: usize = 11;
+const PAGE_UNITS: usize = 5;
+/// The Units page, for the units tests outside this module.
+#[cfg(test)]
+pub(super) const PAGE_UNITS_FOR_TESTS: usize = PAGE_UNITS;
+const PAGE_OPENFOAM: usize = 6;
+const PAGE_HARDWARE: usize = 7;
+const PAGE_SECURITY: usize = 8;
+const PAGE_TOOLS: usize = 9;
+const PAGE_NAVIGATION: usize = 10;
+const PAGE_MOUSE3D: usize = 11;
+const PAGE_SHORTCUTS: usize = 12;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Theme {
@@ -124,6 +128,14 @@ const PAGES: &[kit::prefs_window::Page<Workspace>] = &[
         "prefs:page:setup",
         pages::setup,
         PAGE_SETUP
+    ),
+    page!(
+        "measure",
+        "Units",
+        None,
+        "prefs:page:units",
+        pages::units,
+        PAGE_UNITS
     ),
     page!(
         "folder",
@@ -343,11 +355,15 @@ pub(super) fn save(path: &Path, prefs: &Preferences) -> anyhow::Result<()> {
     // `version` is the format this build writes: a file read as a newer
     // format keeps the keys it does not know (in `other`), but is written in
     // this one. `written_by` names the release that wrote it.
-    let prefs = Preferences {
+    let mut prefs = Preferences {
         version: settings::VERSION,
         written_by: env!("CARGO_PKG_VERSION").to_owned(),
         ..prefs.clone()
     };
+    prefs.other.insert(
+        settings::LEGACY_UNIT_SYSTEM.to_owned(),
+        settings::legacy_unit_system(prefs.startup_length_units).into(),
+    );
     serde_json::to_writer_pretty(&mut file, &prefs)?;
     std::io::Write::write_all(&mut file, b"\n")?;
     file.as_file().sync_all()?;

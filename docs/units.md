@@ -1,6 +1,6 @@
 # Default units
 
-The unit each quantity starts in, for each **Unit system** (see CONTEXT.md and ADR 0007, 0016). Every value field has its own unit selector, so any of these can be changed per field; Preferences → Units changes the defaults. Values are always stored in SI. Setup and Results use the same defaults.
+The unit each quantity starts in, for each **Unit system** (see CONTEXT.md and ADR 0007, 0016). The value fields have their own unit selector, so any of these can be changed per field (not yet the outlet kinematic pressure, in m²/s², or the slice offset, in the study's length unit); Preferences → Units changes the defaults. Values are always stored in SI. Setup and Results use the same defaults.
 
 In the foot and inch systems, pressure and volume flow follow the fluid: gases start in in H₂O and cfm, liquids in psi and gpm.
 

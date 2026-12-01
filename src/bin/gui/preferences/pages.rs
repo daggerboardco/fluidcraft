@@ -1,7 +1,7 @@
 //! The smaller Preferences pages. A page without settings yet says what
 //! Fluidcraft does today rather than offering controls that would do nothing.
 use super::*;
-use fluidcraft::units::{TemperatureUnit, UnitSystem};
+use fluidcraft::units::{Quantity, Unit, UnitSystem};
 
 /// A labelled dropdown whose accessible name carries its value
 /// ("Theme: System"), as the app's other dropdowns do.
@@ -12,71 +12,124 @@ fn choice(
     selected: &mut usize,
     options: &[&str],
 ) -> egui::Response {
+    named_choice(ui, label, label, id, selected, options)
+}
+
+/// [`choice`] whose accessible name (`name`, then the value) differs from
+/// the row's visible `label`, for a label repeated in another section.
+fn named_choice(
+    ui: &mut egui::Ui,
+    label: &str,
+    name: &str,
+    id: &str,
+    selected: &mut usize,
+    options: &[&str],
+) -> egui::Response {
     kit::row(ui, label, |ui| {
         let response = kit::dropdown_with_keyboard_close(ui, id, selected, options);
         let value = options.get(*selected).copied().unwrap_or_default();
-        named(ui, &response, &format!("{label}: {value}"));
+        named(ui, &response, &format!("{name}: {value}"));
         response
     })
 }
 
 pub(super) fn general(ui: &mut egui::Ui, app: &mut Workspace) {
     kit::settings_page(ui, |ui| {
-        kit::settings_heading(ui, "General", "Saving, recent cases, units and profiles.");
+        kit::settings_heading(ui, "General", "Saving, recent cases and profiles.");
         kit::settings_section(ui, "saving", "Saving", |ui| {
             setting::recovery_interval_secs(app, ui);
         });
         kit::settings_section(ui, "recent", "Recent cases", |ui| {
             setting::recent_limit(app, ui);
         });
-        kit::settings_section(ui, "units", "Units", |ui| {
-            let labels: Vec<&str> = UnitSystem::ALL.iter().map(|u| u.label()).collect();
-            let mut selected = UnitSystem::ALL
-                .iter()
-                .position(|u| *u == app.prefs.unit_system)
-                .unwrap_or(0);
-            let before = selected;
-            choice(
-                ui,
-                "Unit system",
-                "prefs_unit_system",
-                &mut selected,
-                &labels,
-            );
-            if selected != before {
-                if let Some(system) = UnitSystem::ALL.get(selected) {
-                    app.prefs.unit_system = *system;
-                    app.prefs.temperature_unit = system.temperature();
-                }
-            }
-            temperature_unit(ui, app, "prefs_temperature_unit");
-            note(
-                ui,
-                "Fluidcraft keeps every value in SI units, so changing these never changes a case. Materials in the Design study tree shows the same temperature unit and can change it too.",
-            );
-        });
         super::profiles::section(ui, app);
     });
 }
 
-/// The temperature unit dropdown. Preferences and the Setup stage both draw
-/// it over the one stored field, so a change in either shows in both.
-pub(in crate::preferences) fn temperature_unit(
-    ui: &mut egui::Ui,
-    app: &mut Workspace,
-    id: &str,
-) -> egui::Response {
-    let labels: Vec<&str> = TemperatureUnit::ALL.iter().map(|u| u.label()).collect();
-    let mut selected = TemperatureUnit::ALL
-        .iter()
-        .position(|u| *u == app.prefs.temperature_unit)
-        .unwrap_or(0);
-    let response = choice(ui, "Temperature unit", id, &mut selected, &labels);
-    if let Some(unit) = TemperatureUnit::ALL.get(selected) {
-        app.prefs.temperature_unit = *unit;
-    }
-    response
+/// Preferences → Units: the Startup length units and the **Default units**
+/// each setup quantity and each result starts in. "Default" follows the
+/// study's **Unit system** (docs/units.md).
+pub(super) fn units(ui: &mut egui::Ui, app: &mut Workspace) {
+    kit::settings_page(ui, |ui| {
+        kit::settings_heading(
+            ui,
+            "Units",
+            "The units new studies, value fields and results start in.",
+        );
+        kit::settings_section(ui, "startup", "Startup length units", |ui| {
+            let labels: Vec<&str> = UnitSystem::ALL.iter().map(|u| u.label()).collect();
+            let mut selected = UnitSystem::ALL
+                .iter()
+                .position(|u| *u == app.prefs.startup_length_units)
+                .unwrap_or(0);
+            choice(
+                ui,
+                "Startup length units",
+                "prefs_unit_system",
+                &mut selected,
+                &labels,
+            );
+            if let Some(system) = UnitSystem::ALL.get(selected) {
+                app.prefs.startup_length_units = *system;
+            }
+            note(
+                ui,
+                "The unit system a new study starts in. A study's own unit system is changed from Geometry in the Design study tree: right-click → Change length units to.",
+            );
+        });
+        kit::settings_section(ui, "setup_units", "Default setup units", |ui| {
+            for quantity in Quantity::SETUP {
+                default_unit(ui, quantity, &mut app.prefs.setup_units, "Setup");
+            }
+        });
+        kit::settings_section(ui, "result_units", "Scalar results default units", |ui| {
+            for quantity in Quantity::RESULTS {
+                default_unit(ui, quantity, &mut app.prefs.result_units, "Result");
+            }
+        });
+        note(
+            ui,
+            "Default follows the study's unit system (in the foot and inch systems, pressure and volume flow follow the fluid). Fluidcraft keeps every value in SI units, so changing these never changes a case. Each value field has its own unit selector, and a result legend's unit is changed with right-click → Units.",
+        );
+    });
 }
+
+/// One quantity's default unit: "Default" (no entry) or a unit it offers.
+/// Its row shows the quantity; its accessible name also says which section
+/// (`kind`, "Setup" or "Result") it is in: "Setup velocity: Default".
+fn default_unit(
+    ui: &mut egui::Ui,
+    quantity: Quantity,
+    defaults: &mut std::collections::BTreeMap<Quantity, Unit>,
+    kind: &str,
+) {
+    let units = quantity.units();
+    let mut labels = vec![DEFAULT_UNIT];
+    labels.extend(units.iter().map(|u| u.symbol()));
+    let mut selected = defaults
+        .get(&quantity)
+        .and_then(|unit| units.iter().position(|u| u == unit))
+        .map_or(0, |i| i + 1);
+    let id = format!("prefs_{}_{quantity:?}", kind.to_lowercase());
+    let label = quantity.table_name();
+    let mut lower = label.chars();
+    let name = match lower.next() {
+        Some(first) => format!("{kind} {}{}", first.to_lowercase(), lower.as_str()),
+        None => kind.to_owned(),
+    };
+    named_choice(ui, label, &name, &id, &mut selected, &labels);
+    match selected.checked_sub(1).and_then(|i| units.get(i)) {
+        Some(unit) => {
+            defaults.insert(quantity, *unit);
+        }
+        None => {
+            defaults.remove(&quantity);
+        }
+    }
+}
+
+/// The choice that follows the study's unit system.
+pub(in crate::preferences) const DEFAULT_UNIT: &str = "Default";
 
 pub(super) fn appearance(ui: &mut egui::Ui, app: &mut Workspace) {
     kit::settings_page(ui, |ui| {

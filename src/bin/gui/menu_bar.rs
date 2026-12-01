@@ -227,6 +227,7 @@ impl Workspace {
         self.documents.prompting()
             || self.selection_pending()
             || self.menu_bar.dialog.is_some()
+            || self.length_units.is_some()
             || self.prefs_dialog.is_open()
     }
 

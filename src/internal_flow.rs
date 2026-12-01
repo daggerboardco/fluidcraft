@@ -187,6 +187,29 @@ impl Default for InternalFlow {
 }
 
 impl InternalFlow {
+    /// These settings with every length multiplied by `factor` (Change
+    /// length units → resize): the cell size and an explicit inlet mixing
+    /// length. Speeds and pressures are not lengths and are kept.
+    pub fn scaled(&self, factor: f64) -> Self {
+        let mut flow = self.clone();
+        for (_, length) in flow.lengths_mut() {
+            *length *= factor;
+        }
+        flow
+    }
+    /// Every length of these settings, by name: what [`Self::scaled`]
+    /// multiplies.
+    pub fn lengths_mut(&mut self) -> Vec<(&'static str, &mut f64)> {
+        let mut lengths = vec![("cell_size", &mut self.cell_size)];
+        if let Momentum::KOmegaSst {
+            mixing_length: Some(length),
+            ..
+        } = &mut self.momentum
+        {
+            lengths.push(("mixing_length", length));
+        }
+        lengths
+    }
     /// Check the settings on their own, before any surface is read.
     pub fn validate(&self) -> Result<()> {
         ensure!(

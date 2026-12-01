@@ -20,7 +20,12 @@ mod unit {
             recent_limit: 3,
             recent: vec!["a".into(), "b".into()],
             graphics_adapter: "Card".into(),
-            temperature_unit: fluidcraft::units::TemperatureUnit::Fahrenheit,
+            startup_length_units: fluidcraft::units::UnitSystem::Foot,
+            setup_units: [(
+                fluidcraft::units::Quantity::Velocity,
+                fluidcraft::units::Unit::MillimetrePerSecond,
+            )]
+            .into(),
             ..Default::default()
         };
         save(&path, &prefs)?;
@@ -325,7 +330,8 @@ mod migration {
     use super::*;
 
     #[test]
-    fn a_version_1_file_keeps_every_value_and_is_written_as_version_2() -> anyhow::Result<()> {
+    fn a_version_1_file_keeps_every_value_and_is_written_as_the_current_version(
+    ) -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join(FILE_NAME);
         std::fs::write(&path, VERSION_1)?;
@@ -333,7 +339,7 @@ mod migration {
         assert_eq!(notice, None);
         assert_eq!(store, Store::File(path.clone()));
         let want = Preferences {
-            version: 2,
+            version: settings::VERSION,
             theme: Theme::Light,
             ui_scale: 1.25,
             reduce_motion: true,
@@ -349,15 +355,16 @@ mod migration {
         };
         assert_eq!(prefs, want);
         // New settings take their defaults.
+        assert!(prefs.setup_units.is_empty() && prefs.result_units.is_empty());
         assert_eq!(
-            prefs.temperature_unit,
-            fluidcraft::units::TemperatureUnit::Celsius
+            prefs.startup_length_units,
+            fluidcraft::units::UnitSystem::Millimetre
         );
         assert!(prefs.confirm_openfoam_environment);
         assert_eq!(prefs.solver_cores(), 6, "a chosen number is kept");
         save(&path, &prefs)?;
         let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-        assert_eq!(written["version"], 2);
+        assert_eq!(written["version"], settings::VERSION);
         assert_eq!(written["default_ranks"], 6);
         assert_eq!(load(&path).0, want);
         Ok(())
@@ -369,17 +376,17 @@ mod migration {
         let path = root.path().join(FILE_NAME);
         std::fs::write(
             &path,
-            r#"{"version": 3, "theme": "Dark", "future": {"x": [1, 2]}}"#,
+            r#"{"version": 4, "theme": "Dark", "future": {"x": [1, 2]}}"#,
         )?;
         let (prefs, notice, _) = load(&path);
         assert_eq!(notice, None);
         assert_eq!(prefs.theme, Theme::Dark);
-        assert_eq!(prefs.version, 3, "the version read is reported as read");
+        assert_eq!(prefs.version, 4, "the version read is reported as read");
         save(&path, &prefs)?;
         let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         assert_eq!(written["future"], serde_json::json!({"x": [1, 2]}));
         // The file says which format and which Fluidcraft wrote it, separately.
-        assert_eq!(written["version"], 2, "the format this build writes");
+        assert_eq!(written["version"], 3, "the format this build writes");
         assert_eq!(written["written_by"], env!("CARGO_PKG_VERSION"));
         Ok(())
     }
@@ -419,7 +426,12 @@ mod table {
             reduce_motion: true,
             default_ranks: 4,
             openfoam_bashrc: "/x/etc/bashrc".into(),
-            temperature_unit: fluidcraft::units::TemperatureUnit::Kelvin,
+            startup_length_units: fluidcraft::units::UnitSystem::Metre,
+            result_units: [(
+                fluidcraft::units::Quantity::Pressure,
+                fluidcraft::units::Unit::Kilopascal,
+            )]
+            .into(),
             confirm_openfoam_environment: false,
             trusted_environments: vec![TrustedFile {
                 path: "/x/etc/bashrc".into(),
@@ -441,10 +453,16 @@ mod table {
         assert!(prefs.openfoam_bashrc.is_empty());
         settings::reset_page(&mut prefs, PAGE_GENERAL);
         assert_eq!(
-            prefs.temperature_unit,
-            fluidcraft::units::TemperatureUnit::Celsius,
-            "Units is a section of General"
+            prefs.startup_length_units,
+            fluidcraft::units::UnitSystem::Metre,
+            "Units is its own page"
         );
+        settings::reset_page(&mut prefs, PAGE_UNITS);
+        assert_eq!(
+            prefs.startup_length_units,
+            fluidcraft::units::UnitSystem::Millimetre
+        );
+        assert!(prefs.result_units.is_empty());
         settings::reset_page(&mut prefs, PAGE_SECURITY);
         assert!(prefs.confirm_openfoam_environment);
         assert_eq!(
@@ -468,30 +486,101 @@ mod table {
 
     #[test]
     fn units_are_read_through_one_api() {
+        use fluidcraft::units::{Phase, Quantity, Unit, UnitSystem};
         let prefs = Preferences {
-            temperature_unit: fluidcraft::units::TemperatureUnit::Fahrenheit,
+            setup_units: [(Quantity::Temperature, Unit::Fahrenheit)].into(),
             ..Default::default()
         };
+        let units = prefs.units(UnitSystem::Millimetre, Phase::Liquid);
+        assert_eq!(units.setup(Quantity::Temperature), Unit::Fahrenheit);
+        assert_eq!(units.result(Quantity::Temperature), Unit::Celsius);
+        let units = Preferences::default().units(UnitSystem::Foot, Phase::Gas);
+        assert_eq!(units.setup(Quantity::Pressure), Unit::InchOfWater);
         assert_eq!(
-            prefs.units().temperature,
-            fluidcraft::units::TemperatureUnit::Fahrenheit
+            Preferences::default().startup_length_units,
+            UnitSystem::Millimetre,
+            "mm is the startup length unit"
         );
-        assert_eq!(Preferences::default().units().temperature.symbol(), "°C");
-        assert_eq!(
-            Preferences::default().units().system,
-            fluidcraft::units::UnitSystem::Si,
-            "SI is the default system"
-        );
+    }
+
+    /// An older Fluidcraft reads `unit_system` as "si" or "us" only and
+    /// resets every preference on any other value, so the Startup length
+    /// units have their own key and `unit_system` keeps a value it reads.
+    #[test]
+    fn an_older_fluidcraft_can_still_read_the_units() -> anyhow::Result<()> {
+        use fluidcraft::units::UnitSystem;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        for (system, key, family) in [
+            (UnitSystem::Millimetre, "mm", "si"),
+            (UnitSystem::Centimetre, "cm", "si"),
+            (UnitSystem::Metre, "m", "si"),
+            (UnitSystem::Foot, "ft", "us"),
+            (UnitSystem::InchFahrenheit, "in_f", "us"),
+            (UnitSystem::InchCelsius, "in_c", "us"),
+        ] {
+            let prefs = Preferences {
+                startup_length_units: system,
+                ..Default::default()
+            };
+            save(&path, &prefs)?;
+            let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+            assert_eq!(written["startup_length_units"], key);
+            assert_eq!(written["unit_system"], family, "{system:?}");
+            assert_eq!(load(&path).0.startup_length_units, system, "read back");
+        }
+        // The new key wins over the old one.
+        std::fs::write(
+            &path,
+            r#"{"version": 3, "unit_system": "us", "startup_length_units": "cm"}"#,
+        )?;
+        assert_eq!(load(&path).0.startup_length_units, UnitSystem::Centimetre);
+        Ok(())
+    }
+
+    #[test]
+    fn version_2_units_still_load() -> anyhow::Result<()> {
+        use fluidcraft::units::{Quantity, Unit, UnitSystem};
+        let root = tempfile::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        // SI with kelvin: the startup system is mm, and kelvin, which mm
+        // would not choose, becomes the setup and result default.
+        std::fs::write(
+            &path,
+            r#"{"version": 2, "unit_system": "si", "temperature_unit": "kelvin"}"#,
+        )?;
+        let (prefs, notice, _) = load(&path);
+        assert_eq!(notice, None);
+        assert_eq!(prefs.startup_length_units, UnitSystem::Millimetre);
+        assert_eq!(prefs.setup_units[&Quantity::Temperature], Unit::Kelvin);
+        assert_eq!(prefs.result_units[&Quantity::Temperature], Unit::Kelvin);
+        // US customary with °F: inch, °F, whose temperatures are °F already.
+        std::fs::write(
+            &path,
+            r#"{"version": 2, "unit_system": "us", "temperature_unit": "fahrenheit"}"#,
+        )?;
+        let (prefs, _, _) = load(&path);
+        assert_eq!(prefs.startup_length_units, UnitSystem::InchFahrenheit);
+        assert!(prefs.setup_units.is_empty() && prefs.result_units.is_empty());
+        // A unit that does not measure its quantity is dropped.
+        std::fs::write(
+            &path,
+            r#"{"version": 3, "setup_units": {"velocity": "pascal", "pressure": "psi"}}"#,
+        )?;
+        let (prefs, notice, _) = load(&path);
+        assert_eq!(notice, None);
+        assert_eq!(prefs.setup_units, [(Quantity::Pressure, Unit::Psi)].into());
+        Ok(())
     }
 
     #[test]
     fn a_profile_keeps_look_and_units_and_switches_them_at_once() {
-        use fluidcraft::units::{TemperatureUnit, UnitSystem};
+        use fluidcraft::units::{Quantity, Unit, UnitSystem};
         let laptop = Preferences {
             theme: Theme::Dark,
             ui_scale: 1.25,
-            unit_system: UnitSystem::Us,
-            temperature_unit: TemperatureUnit::Fahrenheit,
+            startup_length_units: UnitSystem::InchFahrenheit,
+            setup_units: [(Quantity::Pressure, Unit::Psi)].into(),
             default_ranks: 6,
             ..Default::default()
         };
@@ -503,10 +592,11 @@ mod table {
             keys,
             [
                 "reduce_motion",
-                "temperature_unit",
+                "result_units",
+                "setup_units",
+                "startup_length_units",
                 "theme",
                 "ui_scale",
-                "unit_system"
             ]
         );
         let other = Preferences {
@@ -518,7 +608,8 @@ mod table {
         let applied = profiles::apply(&other, &profile);
         assert_eq!(applied.theme, Theme::Dark);
         assert_eq!(applied.ui_scale, 1.25);
-        assert_eq!(applied.temperature_unit, TemperatureUnit::Fahrenheit);
+        assert_eq!(applied.startup_length_units, UnitSystem::InchFahrenheit);
+        assert_eq!(applied.setup_units[&Quantity::Pressure], Unit::Psi);
         assert_eq!(applied.default_ranks, 2, "this computer's settings stay");
         assert_eq!(applied.recent, other.recent);
         assert!(profiles::is_active(&applied, &profile));
@@ -526,6 +617,16 @@ mod table {
             profiles::capture(&laptop, " \t ").is_none(),
             "a name is required"
         );
+        // A profile from before #148 held `unit_system` ("si" or "us").
+        let older = profiles::Profile {
+            name: "Older".into(),
+            settings: serde_json::json!({"unit_system": "us"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let applied = profiles::apply(&other, &older);
+        assert_eq!(applied.startup_length_units, UnitSystem::InchFahrenheit);
     }
 
     #[test]
@@ -544,10 +645,9 @@ mod table {
         let applied = profiles::apply(&Preferences::default(), &profile);
         assert_eq!(applied.theme, Theme::Light);
         assert_eq!(applied.ui_scale, *SCALE.end(), "sizes are clamped");
-        assert_eq!(
-            applied.temperature_unit,
-            fluidcraft::units::TemperatureUnit::Celsius,
-            "an unreadable value keeps the current one"
+        assert!(
+            applied.setup_units.is_empty(),
+            "an older profile's temperature unit is not a setting any more"
         );
         assert!(applied.confirm_openfoam_environment);
         assert!(applied.trusted_environments.is_empty());
@@ -1026,11 +1126,8 @@ mod gui_tests {
             ] {
                 assert!(names.iter().any(|n| n == page), "{page}");
             }
-            // Units is a section of General, not a page of its own.
-            assert!(!PAGES.iter().any(|p| matches!(
-                p,
-                kit::prefs_window::Page::Host(h) if h.label == "Units"
-            )));
+            // Units is a page of its own (#148), after Setup.
+            assert!(names.iter().any(|n| n == "Units"), "Units");
             for absent in ["Sketch", "Assistant", "Plugins"] {
                 assert!(!names.iter().any(|n| n == absent), "{absent}");
             }
@@ -1360,88 +1457,63 @@ mod gui_tests {
         }
         Ok(())
     }
-    /// The Setup stage and Preferences → General → Units edit one field, and
-    /// each change shows in both at once.
+    /// Preferences → Units: a default setup unit shows at once in a field
+    /// that has no unit of its own; Cancel puts it back (#148).
     #[test]
-    fn temperature_unit_is_one_field_live_in_setup_and_preferences() -> anyhow::Result<()> {
-        use fluidcraft::units::TemperatureUnit;
+    fn a_default_setup_unit_shows_in_the_fields_at_once() {
+        use fluidcraft::units::{Quantity, Unit};
         let ctx = context();
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("cfg").join(FILE_NAME);
-        let mut app = Workspace::with_preferences(
-            Preferences::default(),
-            Store::File(path.clone()),
-            None,
-            Default::default(),
-        );
-        app.home_page = false;
-        app.stage = crate::PHYSICS;
-        app.temperature = 293.15;
-        // SI with °C out of the box, in both places.
+        let mut app = Workspace {
+            home_page: false,
+            stage: crate::PHYSICS,
+            temperature: 293.15,
+            ..Default::default()
+        };
         until(&mut app, &ctx, "setup in °C", |names| {
-            names
-                .iter()
-                .any(|n| n.contains("Operating temperature [°C]"))
-                && names.iter().any(|n| n == "Temperature unit: °C")
+            names.iter().any(|n| n == "Operating temperature [°C]")
+                && names.iter().any(|n| n == "Operating temperature unit: °C")
         });
-        // Changed from the stage: the value is shown in °F, the case keeps
-        // kelvin, and the choice is saved.
-        tab_to(&mut app, &ctx, "Temperature unit: °C");
+        app.open_preferences_at(PAGE_UNITS);
+        until(&mut app, &ctx, "the Units page", |names| {
+            names.iter().any(|n| n == "Startup length units: mm")
+                && names.iter().any(|n| n == "Setup velocity: Default")
+                && names.iter().any(|n| n == "Result temperature: Default")
+        });
+        // By keyboard: the setup default.
+        tab_to(&mut app, &ctx, "Setup temperature: Default");
         press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
         tab_to(&mut app, &ctx, "°F");
         press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-        assert_eq!(app.prefs.temperature_unit, TemperatureUnit::Fahrenheit);
+        assert_eq!(
+            app.prefs.setup_units.get(&Quantity::Temperature),
+            Some(&Unit::Fahrenheit)
+        );
+        assert!(app.prefs.result_units.is_empty(), "results keep theirs");
+        until(&mut app, &ctx, "the field follows to °F", |names| {
+            names.iter().any(|n| n == "Operating temperature [°F]")
+        });
         assert_eq!(app.temperature, 293.15, "the case keeps kelvin");
-        until(&mut app, &ctx, "setup in °F", |names| {
-            names
-                .iter()
-                .any(|n| n.contains("Operating temperature [°F]"))
-                && names.iter().any(|n| n == "68.00")
-        });
-        assert_eq!(load(&path).0.temperature_unit, TemperatureUnit::Fahrenheit);
-        // Preferences → General shows the stage's choice…
-        app.open_preferences_at(PAGE_GENERAL);
-        until(&mut app, &ctx, "general shows °F", |names| {
-            names
-                .iter()
-                .any(|n| n == "Temperature unit: Fahrenheit (°F)")
-                && names.iter().any(|n| n == "Unit system: SI (metric)")
-        });
-        // …and a change there shows on the stage behind it at once.
-        app.prefs.temperature_unit = TemperatureUnit::Kelvin;
-        until(&mut app, &ctx, "stage follows to K", |names| {
-            names
-                .iter()
-                .any(|n| n.contains("Operating temperature [K]"))
-                && names.iter().any(|n| n == "Temperature unit: K")
-        });
-        // Cancel puts the stage's saved choice back in both.
         kit::prefs_window::press(&mut app, PAGES, B::Cancel).unwrap();
-        until(&mut app, &ctx, "back to °F", |names| {
-            names
-                .iter()
-                .any(|n| n.contains("Operating temperature [°F]"))
+        until(&mut app, &ctx, "back to °C", |names| {
+            names.iter().any(|n| n == "Operating temperature [°C]")
         });
-        assert_eq!(app.prefs.temperature_unit, TemperatureUnit::Fahrenheit);
-        Ok(())
+        assert!(app.prefs.setup_units.is_empty());
     }
 
     #[test]
-    fn choosing_a_unit_system_sets_its_temperature_unit() {
-        use fluidcraft::units::{TemperatureUnit, UnitSystem};
+    fn startup_length_units_are_chosen_by_keyboard_and_reset_to_mm() {
+        use fluidcraft::units::UnitSystem;
         let ctx = context();
         let mut app = Workspace::default();
-        app.open_preferences_at(PAGE_GENERAL);
+        app.open_preferences_at(PAGE_UNITS);
         settled(&mut app, &ctx);
-        tab_to(&mut app, &ctx, "Unit system: SI (metric)");
+        tab_to(&mut app, &ctx, "Startup length units: mm");
         press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-        tab_to(&mut app, &ctx, "US customary");
+        tab_to(&mut app, &ctx, "inch, °F");
         press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-        assert_eq!(app.prefs.unit_system, UnitSystem::Us);
-        assert_eq!(app.prefs.temperature_unit, TemperatureUnit::Fahrenheit);
+        assert_eq!(app.prefs.startup_length_units, UnitSystem::InchFahrenheit);
         kit::prefs_window::press(&mut app, PAGES, B::Defaults).unwrap();
-        assert_eq!(app.prefs.unit_system, UnitSystem::Si);
-        assert_eq!(app.prefs.temperature_unit, TemperatureUnit::Celsius);
+        assert_eq!(app.prefs.startup_length_units, UnitSystem::Millimetre);
     }
 
     #[test]

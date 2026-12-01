@@ -27,8 +27,9 @@ pub(in crate::preferences) const HELD: &[&str] = &[
     "theme",
     "ui_scale",
     "reduce_motion",
-    "unit_system",
-    "temperature_unit",
+    "startup_length_units",
+    "setup_units",
+    "result_units",
 ];
 
 /// A named set of the [`HELD`] settings.
@@ -65,13 +66,24 @@ pub(in crate::preferences) fn capture(prefs: &Preferences, name: &str) -> Option
 pub(in crate::preferences) fn apply(prefs: &Preferences, profile: &Profile) -> Preferences {
     let mut current = prefs.clone();
     for (key, value) in &profile.settings {
-        if !HELD.contains(&key.as_str()) {
+        // A profile from before #148 held the unit family as `unit_system`.
+        let key = match key.as_str() {
+            settings::LEGACY_UNIT_SYSTEM
+                if !profile
+                    .settings
+                    .contains_key(settings::STARTUP_LENGTH_UNITS) =>
+            {
+                settings::STARTUP_LENGTH_UNITS
+            }
+            key => key,
+        };
+        if !HELD.contains(&key) {
             continue;
         }
         let Ok(Value::Object(mut map)) = serde_json::to_value(&current) else {
             break;
         };
-        map.insert(key.clone(), value.clone());
+        map.insert(key.to_owned(), value.clone());
         if let Ok(next) = serde_json::from_value::<Preferences>(Value::Object(map)) {
             current = next;
         }

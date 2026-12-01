@@ -97,6 +97,31 @@ impl Field {
     pub fn units(&self) -> String {
         units(&self.dimensions)
     }
+    /// The quantity the field's values are, for the unit its legend shows
+    /// (docs/units.md); None when the table has no row for it, such as an
+    /// incompressible solver's kinematic pressure (m²/s²).
+    pub fn quantity(&self) -> Option<crate::units::Quantity> {
+        use crate::units::Quantity as Q;
+        let d = self.dimensions;
+        let only = |kg: f64, m: f64, s: f64, k: f64| d == [kg, m, s, k, 0.0, 0.0, 0.0];
+        if only(0., 1., -1., 0.) {
+            Some(Q::Velocity)
+        } else if only(1., -1., -2., 0.) {
+            Some(Q::Pressure)
+        } else if only(0., 2., -2., 0.) {
+            (self.name == "k").then_some(Q::TurbulentKineticEnergy)
+        } else if only(0., 0., -1., 0.) {
+            Some(Q::SpecificDissipationRate)
+        } else if only(0., 2., -1., 0.) {
+            Some(Q::KinematicViscosity)
+        } else if only(0., 0., 0., 1.) {
+            Some(Q::Temperature)
+        } else if only(0., 0., 0., 0.) {
+            Some(Q::Dimensionless)
+        } else {
+            None
+        }
+    }
     /// "|U|" for vectors, the name otherwise.
     pub fn label(&self) -> String {
         if self.vector {

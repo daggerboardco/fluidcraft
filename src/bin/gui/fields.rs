@@ -153,8 +153,17 @@ pub struct View {
     pub(super) pitch: f64,
     pub(super) zoom: f32,
     pan: egui::Vec2,
-    /// The unit slice offsets are shown and typed in (the model units).
+    /// The unit slice offsets are shown and typed in (the study's length
+    /// unit).
     length: LengthUnit,
+    /// The study's units: what a result is first shown in (#148).
+    units: fluidcraft::units::Units,
+    /// The unit each legend shows, chosen with right-click → Units, by
+    /// quantity: one unit per legend, and every result of a quantity (all
+    /// velocity components) follows it. Saved with the document view.
+    pub(super) legend_units: BTreeMap<fluidcraft::units::Quantity, fluidcraft::units::Unit>,
+    /// Shift+F10 on the view: focus the Legend unit selector next frame.
+    focus_legend_unit: bool,
     /// A drag on the compass, between frames (#131).
     compass_drag: solidcraft_ui_kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
@@ -205,6 +214,8 @@ impl View {
                 zoom: 1.0,
                 slices,
                 length: self.length,
+                units: std::mem::take(&mut self.units),
+                legend_units: std::mem::take(&mut self.legend_units),
                 ..Default::default()
             };
         }
@@ -224,6 +235,8 @@ impl View {
         *self = Self {
             slices,
             length: self.length,
+            units: std::mem::take(&mut self.units),
+            legend_units: std::mem::take(&mut self.legend_units),
             ..Default::default()
         };
     }
@@ -370,6 +383,61 @@ impl View {
             }
         }
     }
+    /// Shows results in `units` (the study's) where no legend has its own.
+    pub(super) fn set_units(&mut self, units: &fluidcraft::units::Units) {
+        if self.units != *units {
+            self.units = units.clone();
+            self.scene = None;
+            self.refresh_summaries();
+        }
+    }
+    /// The loaded result's quantity and the unit its legend shows; None
+    /// for a result docs/units.md has no unit for (kinematic pressure).
+    pub(super) fn legend_unit(
+        &self,
+    ) -> Option<(fluidcraft::units::Quantity, fluidcraft::units::Unit)> {
+        let quantity = self.data.as_ref()?.quantity()?;
+        let unit = self
+            .legend_units
+            .get(&quantity)
+            .copied()
+            .filter(|u| u.measures(quantity))
+            .unwrap_or_else(|| self.units.result(quantity));
+        Some((quantity, unit))
+    }
+    /// Right-click → Units on the legend (or its selector): show every
+    /// result of `quantity` in `unit`, and say so.
+    pub(super) fn set_legend_unit(
+        &mut self,
+        quantity: fluidcraft::units::Quantity,
+        unit: fluidcraft::units::Unit,
+    ) {
+        if !unit.measures(quantity) || self.legend_unit() == Some((quantity, unit)) {
+            return;
+        }
+        self.legend_units.insert(quantity, unit);
+        self.scene = None;
+        self.refresh_summaries();
+        let name = self.data.as_ref().map(|d| d.label()).unwrap_or_default();
+        self.say(format!("Legend unit: {name} in {}", unit.symbol()));
+    }
+    /// An SI value of the loaded result as its legend shows it, and the
+    /// symbol: the legend's unit, or SI for a result with no unit choice.
+    fn shown(&self, field: &Field, value: f64) -> f64 {
+        match self.legend_unit() {
+            Some((_, unit)) => unit.from_si(value),
+            None => {
+                let _ = field;
+                value
+            }
+        }
+    }
+    fn shown_symbol(&self, field: &Field) -> String {
+        match self.legend_unit() {
+            Some((_, unit)) => unit.symbol().to_owned(),
+            None => field.units(),
+        }
+    }
     fn refresh_summaries(&mut self) {
         let ids: Vec<u32> = self.cuts.keys().copied().collect();
         for id in ids {
@@ -463,7 +531,9 @@ impl View {
                     .map(|a| (a, p.offset))
             })
             .unwrap_or((slice.axis, slice.offset));
-        let units = field.units();
+        let units = self.shown_symbol(field);
+        let units = units.as_str();
+        let show = |v: f64| number(self.shown(field, v));
         let length = self.length;
         let offset = format!("{} {}", number(length.from_metres(offset)), length.symbol());
         match section.stats(field) {
@@ -473,9 +543,9 @@ impl View {
                 axis.name(),
                 field.label(),
                 field.time,
-                number(s.min),
-                number(s.max),
-                number(s.mean),
+                show(s.min),
+                show(s.max),
+                show(s.mean),
                 s.cells
             ),
             None => format!("{}: {} = {offset}. {MISSES}", slice.name, axis.name()),
@@ -908,6 +978,25 @@ impl View {
     /// The colour range and boundary settings, shared by every slice.
     fn shared_controls(&mut self, ui: &mut egui::Ui) {
         ui.separator();
+        // The legend's unit: the keyboard route to its right-click Units.
+        if let Some((quantity, unit)) = self.legend_unit() {
+            let units = quantity.units();
+            if units.len() > 1 {
+                let symbols: Vec<String> = units.iter().map(|u| u.symbol().to_owned()).collect();
+                let mut current = unit.symbol().to_owned();
+                let (changed, id) =
+                    super::accessibility::combo_with_id(ui, "Legend unit", &mut current, &symbols);
+                if std::mem::take(&mut self.focus_legend_unit) {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+                if changed {
+                    if let Some(chosen) = units.into_iter().find(|u| u.symbol() == current) {
+                        self.set_legend_unit(quantity, chosen);
+                    }
+                }
+            }
+        }
+        self.focus_legend_unit = false;
         let labels = Range::ALL.map(|r| r.label().to_owned());
         let mut range = self.slices.range.label().to_owned();
         let (changed, first) =
@@ -1062,7 +1151,12 @@ impl View {
             ui.available_size().max(vec2(0.0, 0.0)),
             Sense::click_and_drag(),
         );
-        let description = format!("{} {FIELD_VIEW_KEYS}", self.canvas_description());
+        // The legend's unit, and its keyboard route, before the keys.
+        let legend = match self.legend_unit() {
+            Some((_, unit)) => format!("Legend in {}; Shift+F10 for its Units. ", unit.symbol()),
+            None => String::new(),
+        };
+        let description = format!("{} {legend}{FIELD_VIEW_KEYS}", self.canvas_description());
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Image);
             node.set_label("Field section view");
@@ -1142,13 +1236,18 @@ impl View {
                 Color32::LIGHT_GRAY,
             );
         }
-        let legend = color_bar(&painter, rect, scene.range, &scene.range_label, &d);
+        let legend_text = format!("{} [{}]", d.label(), self.shown_symbol(&d));
+        let range = scene.range.map(|v| self.shown(&d, v));
+        let legend = color_bar(&painter, rect, range, &scene.range_label, &legend_text);
+        // Right-click on the legend → Units: one unit for the legend and
+        // every result of its quantity. Pointer only, not a Tab stop: the
+        // keyboard route is the Legend unit selector (Shift+F10 on the view).
+        let legend_response = legend
+            .map(|bounds| ui.interact(bounds, ui.scope_id().with("legend-units"), Sense::CLICK));
         #[cfg(test)]
         {
             self.legend = legend;
         }
-        #[cfg(not(test))]
-        let _ = legend;
         if scene.boundary_thinned {
             painter.text(
                 rect.left_bottom() + vec2(10.0, -10.0),
@@ -1178,11 +1277,38 @@ impl View {
                 egui::StrokeKind::Inside,
             );
         }
+        if let Some(legend) = legend_response {
+            legend.context_menu(|ui| self.legend_menu(ui));
+        }
+    }
+
+    /// The legend's Units menu: the units its quantity offers, the current
+    /// one checked.
+    pub(super) fn legend_menu(&mut self, ui: &mut egui::Ui) {
+        ui.label("Units");
+        let Some((quantity, current)) = self.legend_unit() else {
+            ui.label("This result has no other units.");
+            return;
+        };
+        for unit in quantity.units() {
+            if ui.radio(unit == current, unit.symbol()).clicked() {
+                self.set_legend_unit(quantity, unit);
+                ui.close();
+            }
+        }
     }
 
     /// The canvas has focus: its keys move the camera; the arrows stay on
     /// it rather than moving focus.
     fn keyboard(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        // Shift+F10 or the Menu key: the legend's Units, by keyboard, are
+        // its selector in the task pane.
+        if ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+        }) {
+            self.focus_legend_unit = true;
+        }
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
                 response.id,
@@ -1515,7 +1641,7 @@ fn color_bar(
     rect: Rect,
     range: [f64; 2],
     range_label: &str,
-    field: &Field,
+    title: &str,
 ) -> Option<Rect> {
     // Below the "Computing slices…" note; clear of the bottom-left note.
     let height = (rect.height() * 0.5)
@@ -1544,12 +1670,11 @@ fn color_bar(
     }
     painter.add(egui::Shape::mesh(mesh));
     let font = egui::FontId::proportional(12.0);
-    let units = field.units();
     let mut bounds = bar;
     bounds = bounds.union(painter.text(
         bar.left_top() - vec2(0.0, 6.0),
         egui::Align2::LEFT_BOTTOM,
-        format!("{} [{units}]", field.label()),
+        title,
         font.clone(),
         Color32::WHITE,
     ));

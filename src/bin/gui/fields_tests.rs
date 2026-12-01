@@ -905,7 +905,13 @@ fn section_canvas_is_a_named_image_and_a_named_tab_stop() {
     assert_eq!(canvas.len(), 1, "one named section image");
     assert_eq!(
         canvas[0].1.description(),
-        Some(format!("{summary} {}", super::FIELD_VIEW_KEYS).as_str())
+        Some(
+            format!(
+                "{summary} Legend in m/s; Shift+F10 for its Units. {}",
+                super::FIELD_VIEW_KEYS
+            )
+            .as_str()
+        )
     );
     let tab = |pressed| egui::Event::Key {
         key: egui::Key::Tab,
@@ -1132,6 +1138,137 @@ fn a_repeated_outcome_is_announced_again() {
 
 /// Results in the full workspace with a loaded field, at `size`.
 #[cfg(feature = "gui-tests")]
+/// A legend shows one unit, changed with right-click → Units on it, or by
+/// keyboard with Shift+F10 on the focused view, which goes to the Legend
+/// unit selector (#148); the summaries follow.
+#[test]
+fn a_legends_unit_changes_by_keyboard_or_right_click() {
+    use fluidcraft::units::{Quantity, Unit};
+    for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
+        let ctx = crate::stage_layout_tests::context();
+        let (mut app, draw) = results_app(&ctx, size);
+        draw(&mut app, vec![]);
+        assert_eq!(
+            app.fields.legend_unit(),
+            Some((Quantity::Velocity, Unit::MetrePerSecond)),
+            "results start in the study's units"
+        );
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Field section view"),
+            "{size:?}"
+        );
+        let description = node_description(&draw(&mut app, vec![]), "Field section view");
+        assert!(
+            description.is_some_and(|d| d.contains("Legend in m/s; Shift+F10 for its Units.")),
+            "{size:?}"
+        );
+        crate::stage_layout_tests::press(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::F10,
+            egui::Modifiers::SHIFT,
+        );
+        let focused = (0..4)
+            .map(|_| crate::stage_layout_tests::focus_label(frame_at_size(&mut app, &ctx, size)))
+            .last()
+            .flatten();
+        assert_eq!(focused.as_deref(), Some("Legend unit: m/s"), "{size:?}");
+        let press = |app: &mut crate::Workspace, key| {
+            crate::stage_layout_tests::press(app, &ctx, size, key, egui::Modifiers::NONE)
+        };
+        press(&mut app, egui::Key::Enter);
+        let found = (0..8).any(|_| {
+            let focused = (0..3)
+                .map(|_| {
+                    crate::stage_layout_tests::focus_label(frame_at_size(&mut app, &ctx, size))
+                })
+                .last()
+                .flatten();
+            focused.as_deref() == Some("mm/s") || {
+                press(&mut app, egui::Key::ArrowDown);
+                false
+            }
+        });
+        assert!(found, "{size:?}: mm/s in the list");
+        press(&mut app, egui::Key::Enter);
+        frame_at_size(&mut app, &ctx, size);
+        assert_eq!(
+            app.fields.legend_unit(),
+            Some((Quantity::Velocity, Unit::MillimetrePerSecond)),
+            "{size:?}"
+        );
+        assert!(
+            app.fields.status.ends_with("in mm/s"),
+            "{}",
+            app.fields.status
+        );
+        assert!(app.fields.summary_text().contains(" mm/s"), "{size:?}");
+        // Right-click on the legend: Units, the current one checked.
+        draw(&mut app, vec![]);
+        let legend = app.fields.legend.expect("a legend").center();
+        click_with(&mut app, &ctx, size, legend, egui::PointerButton::Secondary);
+        let tree = draw(&mut app, vec![]);
+        tree_node(&tree, "Units");
+        let radio = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == egui::accesskit::Role::RadioButton && named(&tree, n, "m/s"))
+            .expect("m/s in the Units menu");
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::accesskit::Role::RadioButton)
+                .count(),
+            2,
+            "{size:?}: m/s and mm/s"
+        );
+        let b = radio.bounds().expect("drawn");
+        let at = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        click_with(&mut app, &ctx, size, at, egui::PointerButton::Primary);
+        assert_eq!(
+            app.fields.legend_unit(),
+            Some((Quantity::Velocity, Unit::MetrePerSecond)),
+            "{size:?}"
+        );
+        // Saved with the document view.
+        app.fields
+            .set_legend_unit(Quantity::Velocity, Unit::MillimetrePerSecond);
+        assert_eq!(
+            app.fields.legend_units[&Quantity::Velocity],
+            Unit::MillimetrePerSecond
+        );
+    }
+}
+
+fn frame_at_size(
+    app: &mut crate::Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+) -> egui::FullOutput {
+    crate::stage_layout_tests::frame_at(app, ctx, size, vec![])
+}
+
+fn click_with(
+    app: &mut crate::Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    at: egui::Pos2,
+    button: egui::PointerButton,
+) {
+    crate::geometry_import::gui_tests::click_at(app, ctx, size, at, button, egui::Modifiers::NONE);
+    crate::stage_layout_tests::frame_at(app, ctx, size, vec![]);
+}
+
+fn tree_node<'a>(tree: &'a egui::accesskit::TreeUpdate, label: &str) -> &'a egui::accesskit::Node {
+    tree.nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label() == Some(label) || n.value() == Some(label))
+        .unwrap_or_else(|| panic!("no {label}"))
+}
+
 fn results_app(
     ctx: &egui::Context,
     size: egui::Vec2,
