@@ -20,6 +20,9 @@ mod geometry_tree;
 mod home;
 #[path = "gui/menu_bar.rs"]
 mod menu_bar;
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "gui/model_view_tests.rs"]
+mod model_view_tests;
 #[path = "gui/physics.rs"]
 mod physics;
 #[path = "gui/preferences.rs"]
@@ -67,6 +70,18 @@ const BOUNDARY_CONDITIONS: usize = 2;
 const MESH: usize = 3;
 const SOLVE: usize = 4;
 const RESULTS: usize = 5;
+/// What the 3D view shows (and says) while the study has no geometry and
+/// no flow box to draw (#132).
+const NO_GEOMETRY_HINT: &str =
+    "No geometry yet. Import geometry from the Ribbon or by right-clicking Geometry.";
+/// What the 3D view shows (and says) while the imported model is read.
+const MODEL_LOADING: &str = "Loading the model…";
+/// What the 3D view shows (and says) when the imported model has no
+/// current preview, for example after its scale changed.
+const MODEL_NOT_PREVIEWED: &str =
+    "The model is not previewed: select Geometry and choose Preview geometry and dimensions.";
+/// What the 3D view shows (and says) when the model's body is hidden.
+const MODEL_HIDDEN: &str = "The model is hidden: show it from Geometry in the Design study tree.";
 /// The compass circle's radius, as the kit draws it: a press inside drags.
 const COMPASS_RADIUS: f32 = 49.5;
 
@@ -488,6 +503,12 @@ struct Workspace {
     status: String,
     detail: String,
     mesh: Option<fluidcraft::geometry::StlMesh>,
+    /// The model and scale (in bits) current when the generated surface was
+    /// loaded, not what it was generated from: a case does not record its
+    /// creation inputs (its `fluidcraft-domain.json` holds the setup only),
+    /// so a surface generated from another model or scale and loaded now
+    /// counts as current.
+    mesh_for: Option<(String, u32)>,
     visible: bool,
     yaw: f64,
     pitch: f64,
@@ -602,6 +623,7 @@ impl Default for Workspace {
             status: "Choose geometry or a template to begin".into(),
             detail: String::new(),
             mesh: None,
+            mesh_for: None,
             visible: true,
             yaw: 0.65,
             pitch: 0.45,
@@ -1423,7 +1445,9 @@ impl Workspace {
             return;
         }
         self.viewport_toolbar(ui);
-        self.face_toolbar(ui);
+        // The view takes the whole area on every branch, so the model has
+        // the same size and place on each (#132); Geometry's face toolbar
+        // is drawn over its top left afterwards.
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let t = Tokens::get();
         ui.painter().rect_filled(rect, 0, t.viewport_bottom);
@@ -1448,70 +1472,15 @@ impl Workspace {
             }
         }
         let axes = view_axes(self.yaw, self.pitch);
-        if let Some(reason) = self.preview_left_out() {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                reason,
-                egui::FontId::proportional(14.0),
-                t.text_dim,
-            );
-        }
         let picking = self.visible && self.pickable_faces().is_some();
-        if picking {
+        let hint = if picking {
             self.faces_viewport(ui, rect, &response, axes, compass_rect);
+            self.say_if_body_hidden(ui, rect);
+            face_picking::Hint::Picking
         } else {
-            self.face_cache = None;
             self.face_hover = None;
-        }
-        // A hidden body (#107) leaves the wireframe out too.
-        let body_shown =
-            self.stage != GEOMETRY || self.piece_visible(&fluidcraft::geometry_tree::Key::Body);
-        if self.visible && !picking && body_shown {
-            if let Some(mesh) = self.display_mesh() {
-                let mut lo = [f32::INFINITY; 3];
-                let mut hi = [f32::NEG_INFINITY; 3];
-                for triangle in &mesh.triangles {
-                    for vertex in [triangle.v0, triangle.v1, triangle.v2] {
-                        for i in 0..3 {
-                            lo[i] = lo[i].min(vertex[i]);
-                            hi[i] = hi[i].max(vertex[i]);
-                        }
-                    }
-                }
-                let extent = (0..3)
-                    .map(|i| hi[i] - lo[i])
-                    .fold(0.0_f32, f32::max)
-                    .max(f32::EPSILON);
-                let factor = rect.width().min(rect.height()) * 0.65 * self.zoom / extent;
-                for triangle in mesh.triangles.iter().take(100_000) {
-                    let points: Vec<_> = [triangle.v0, triangle.v1, triangle.v2]
-                        .iter()
-                        .map(|v| {
-                            let d = std::array::from_fn(|i| (v[i] - (lo[i] + hi[i]) * 0.5) as f64);
-                            let (p, _) = axes.pose(d);
-                            rect.center()
-                                + self.pan
-                                + vec2(p[0] as f32 * factor, p[1] as f32 * factor)
-                        })
-                        .collect();
-                    for i in 0..3 {
-                        ui.painter().line_segment(
-                            [points[i], points[(i + 1) % 3]],
-                            egui::Stroke::new(0.6, t.accent),
-                        );
-                    }
-                }
-            } else {
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "Create or open a case, then load its generated surface",
-                    egui::FontId::proportional(16.0),
-                    t.text_dim,
-                );
-            }
-        }
+            self.draw_view_surface(ui, rect, axes)
+        };
         if let Some(action) = compass_show(ui, rect, axes, compass_orbiting) {
             match action {
                 kit::view_compass::ViewAction::Home => self.fit(),
@@ -1522,12 +1491,98 @@ impl Workspace {
             }
         }
         self.viewport_accessibility(ui, &response);
-        let hint = face_picking::viewport_hint(ui, rect, picking);
+        self.face_toolbar_over(ui, rect, compass_rect);
+        let hint = face_picking::viewport_hint(ui, rect, hint);
         ui.painter().with_clip_rect(rect).galley(
             rect.left_bottom() + vec2(12.0, -12.0 - hint.size().y),
             hint,
             t.text_dim,
         );
+    }
+}
+impl Workspace {
+    /// Draw what [`Workspace::view_surface`] says the 3D view shows, away
+    /// from face picking: the model's shaded faces from the face cache, a
+    /// wireframe, or the sentence saying why nothing is drawn. Returns the
+    /// hint line for it.
+    fn draw_view_surface(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        axes: kit::view_compass::ViewAxes,
+    ) -> face_picking::Hint {
+        match self.view_surface() {
+            home::ViewSurface::Said(text) => {
+                self.face_cache = None;
+                say_in_view(ui, rect, text);
+                face_picking::Hint::Camera
+            }
+            _ if !self.visible => {
+                self.face_cache = None;
+                face_picking::Hint::Camera
+            }
+            home::ViewSurface::Faces(faces) => {
+                self.model_viewport(ui, rect, axes, &faces);
+                self.say_if_body_hidden(ui, rect);
+                face_picking::Hint::Faces
+            }
+            home::ViewSurface::Wireframe { mesh, .. } => {
+                draw_wireframe(ui, rect, axes, mesh, self.zoom, self.pan);
+                self.face_cache = None;
+                face_picking::Hint::Wireframe
+            }
+        }
+    }
+    /// Over faces drawn with the body hidden (Geometry keeps them for
+    /// picking), say why the view is blank.
+    fn say_if_body_hidden(&self, ui: &egui::Ui, rect: Rect) {
+        if self.body_hidden() {
+            say_in_view(ui, rect, MODEL_HIDDEN.into());
+        }
+    }
+}
+/// A sentence centred in the 3D view, wrapped to its width.
+fn say_in_view(ui: &egui::Ui, rect: Rect, text: String) {
+    let t = Tokens::get();
+    let galley = ui.painter().layout(
+        text,
+        egui::FontId::proportional(15.0),
+        t.text_dim,
+        (rect.width() - 48.0).max(40.0),
+    );
+    ui.painter().with_clip_rect(rect).galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        t.text_dim,
+    );
+}
+/// A surface's wireframe, framed by its bounds, as the 3D view draws an STL
+/// model or the generated surface (at most 100 000 triangles).
+fn draw_wireframe(
+    ui: &egui::Ui,
+    rect: Rect,
+    axes: kit::view_compass::ViewAxes,
+    mesh: &fluidcraft::geometry::StlMesh,
+    zoom: f32,
+    pan: egui::Vec2,
+) {
+    let (lo, hi) = mesh.bounding_box();
+    let extent = (0..3)
+        .map(|i| hi[i] - lo[i])
+        .fold(0.0_f32, f32::max)
+        .max(f32::EPSILON);
+    let factor = rect.width().min(rect.height()) * 0.65 * zoom / extent;
+    let stroke = egui::Stroke::new(0.6, Tokens::get().accent);
+    let painter = ui.painter();
+    for triangle in mesh.triangles.iter().take(100_000) {
+        let points = [triangle.v0, triangle.v1, triangle.v2].map(|v| {
+            let d = std::array::from_fn(|i| f64::from(v[i] - (lo[i] + hi[i]) * 0.5));
+            let (p, _) = axes.pose(d);
+            rect.center() + pan + vec2(p[0] as f32 * factor, p[1] as f32 * factor)
+        });
+        for i in 0..3 {
+            painter.line_segment([points[i], points[(i + 1) % 3]], stroke);
+        }
     }
 }
 impl Workspace {

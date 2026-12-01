@@ -56,41 +56,90 @@ impl Workspace {
         ui.label(self.surface_description());
     }
 
+    /// What the 3D view shows, in the words of [`Workspace::view_surface`]:
+    /// the sentence it paints when nothing is drawn, else the surface, how
+    /// much of it is drawn and its size in the study's length unit.
     fn surface_description(&self) -> String {
-        let legend = self.pickable_faces().map(|_| {
-            let regions: Vec<String> = self
-                .face_regions()
+        let regions = || {
+            self.face_regions()
                 .iter()
                 .map(|name| {
                     let count = self.face_names.iter().filter(|n| *n == name).count();
                     format!("{name} ({})", face_picking::faces_count(count))
                 })
-                .collect();
-            format!(
-                "Faces coloured by boundary region: {}. Click a face to select it, Shift or Ctrl+click adds; right-click, Shift+F10 or the Menu key opens the assignment menu. By keyboard, tick faces in the face list on the task pane and assign them there, or with Shift+F10 here. ",
-                regions.join(", ")
-            )
-        });
-        match self.display_mesh() {
-            Some(mesh) => {
-                let (lo, hi) = mesh.bounding_box();
-                let unit = self.length_unit();
-                let size = (0..3)
-                    .map(|i| {
-                        format!(
-                            "{:.digits$}",
-                            unit.from_metres(f64::from(hi[i] - lo[i])),
-                            digits = unit.decimals_for(6)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" × ");
-                format!("{}Surface {}: {} triangles; dimensions in {}: {size}. Visibility: {}. Surface preview is not volume-mesh or accuracy qualification.", legend.as_deref().unwrap_or(""), if legend.is_some() { "faces" } else { "wireframe" }, mesh.triangles.len(), unit.symbol(), self.visible)
+                .collect::<Vec<String>>()
+                .join(", ")
+        };
+        let unit = self.length_unit();
+        let size = |mesh: &fluidcraft::geometry::StlMesh| {
+            let (lo, hi) = mesh.bounding_box();
+            (0..3)
+                .map(|i| {
+                    format!(
+                        "{:.digits$}",
+                        unit.from_metres(f64::from(hi[i] - lo[i])),
+                        digits = unit.decimals_for(6)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" × ")
+        };
+        let tail = format!(
+            "Visibility: {}. Surface preview is not volume-mesh or accuracy qualification.",
+            self.visible
+        );
+        match self.view_surface() {
+            home::ViewSurface::Said(text) => text,
+            home::ViewSurface::Faces(faces) => {
+                let legend = if self.pickable_faces().is_some() {
+                    format!(
+                        "Faces coloured by boundary region: {}. Click a face to select it, Shift or Ctrl+click adds; right-click, Shift+F10 or the Menu key opens the assignment menu. By keyboard, tick faces in the face list on the task pane and assign them there, or with Shift+F10 here. ",
+                        regions()
+                    )
+                } else {
+                    format!("Faces coloured by boundary region: {}. ", regions())
+                };
+                let shown = self.shown_faces();
+                let (mut drawn, mut hidden) = (0, 0);
+                for (face, shown) in faces
+                    .iter()
+                    .zip(shown.iter().chain(std::iter::repeat(&true)))
+                {
+                    if *shown {
+                        drawn += face.triangles.len();
+                    } else {
+                        hidden += face.triangles.len();
+                    }
+                }
+                let hidden = if hidden > 0 {
+                    format!(" ({hidden} hidden)")
+                } else {
+                    String::new()
+                };
+                let size = self.preview_mesh.as_ref().map(size).unwrap_or_default();
+                // Geometry keeps a hidden body's faces for picking: the
+                // description starts as the blank view does.
+                let legend = if self.body_hidden() {
+                    format!("{} {legend}", super::MODEL_HIDDEN)
+                } else {
+                    legend
+                };
+                format!(
+                    "{legend}Surface faces: {drawn} triangles{hidden}; dimensions in {}: {size}. {tail}",
+                    unit.symbol()
+                )
             }
-            None => {
-                "No current surface loaded. Create or open a case, then load its generated surface."
-                    .into()
-            }
+            home::ViewSurface::Wireframe { mesh, generated } => format!(
+                "{}: {} triangles; dimensions in {}: {}. {tail}",
+                if generated {
+                    "Generated surface wireframe"
+                } else {
+                    "Surface wireframe"
+                },
+                mesh.triangles.len(),
+                unit.symbol(),
+                size(mesh)
+            ),
         }
     }
 

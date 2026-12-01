@@ -930,8 +930,8 @@ pub(super) mod gui_tests {
             // A plain click replaces the selection.
             click_at(&mut app, &ctx, size, cap, primary, none);
             assert_eq!(app.face_selection.faces(), [0], "{size:?}");
-            // Empty space clears.
-            let empty = app.face_cache.as_ref().unwrap().rect.left_top() + vec2(8., 8.);
+            // Empty space clears (the left edge, below the toolbar).
+            let empty = app.face_cache.as_ref().unwrap().rect.left_center() + vec2(8., 0.);
             click_at(&mut app, &ctx, size, empty, primary, none);
             assert!(app.face_selection.is_empty(), "{size:?}");
             assert_eq!(app.status, "Face selection cleared");
@@ -1293,8 +1293,143 @@ pub(super) mod gui_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// The face toolbar drawn over the view (#132) is still reached by Tab,
+    /// named for screen readers, and works from the keyboard.
     #[test]
-    fn the_hint_fits_the_view_and_the_toolbar_is_one_row_at_900x600() {
+    fn the_toolbar_over_the_view_works_by_keyboard_and_is_named() {
+        let (mut app, root) = step_pipe("face-toolbar-keys");
+        app.navigate(Route::Setup(0));
+        let ctx = context();
+        let none = egui::Modifiers::NONE;
+        app.face_names = ["outlet", "inlet", "wall", "wall"].map(String::from).into();
+        frame(&mut app, &ctx, vec![]);
+        let output = frame(&mut app, &ctx, vec![]);
+        let names = labels(output);
+        for name in [
+            "Assign selection to outlet",
+            "Assign selection to inlet",
+            "Assign selection to wall",
+            "Custom region name",
+            "Assign custom",
+        ] {
+            assert!(
+                names.iter().any(|l| l == name),
+                "{name} not named: {names:?}"
+            );
+        }
+        let wall = face_point(&app, 3);
+        click_at(
+            &mut app,
+            &ctx,
+            SIZES[0],
+            wall,
+            egui::PointerButton::Primary,
+            none,
+        );
+        assert_eq!(app.face_selection.faces(), [3]);
+        assert!(tab_to(&mut app, &ctx, "Assign selection to inlet"));
+        frame(&mut app, &ctx, vec![key(egui::Key::Space, none)]);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.face_names, ["outlet", "inlet", "wall", "inlet"]);
+        assert!(tab_to(&mut app, &ctx, "Custom region name"));
+        frame(&mut app, &ctx, vec![egui::Event::Text("bend".into())]);
+        frame(&mut app, &ctx, vec![key(egui::Key::Enter, none)]);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.face_names[3], "bend", "{}", app.status);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Clicks on the face toolbar over the view (#132) do not reach the
+    /// view: a disabled button, the "N selected" label or a gap between
+    /// buttons leaves the selection as it was.
+    #[test]
+    fn clicks_on_the_toolbar_do_not_reach_the_view() {
+        let (mut app, root) = step_pipe("face-toolbar-clicks");
+        app.navigate(Route::Setup(0));
+        let ctx = context();
+        let none = egui::Modifiers::NONE;
+        for size in SIZES {
+            frame_at(&mut app, &ctx, size, vec![]);
+            frame_at(&mut app, &ctx, size, vec![]);
+            let face = face_point(&app, 2);
+            click_at(
+                &mut app,
+                &ctx,
+                size,
+                face,
+                egui::PointerButton::Primary,
+                none,
+            );
+            assert_eq!(app.face_selection.faces(), [2], "{size:?}");
+            let output = frame_at(&mut app, &ctx, size, vec![]);
+            let ppp = f64::from(output.pixels_per_point);
+            let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+            let bounds = |pick: &dyn Fn(&str) -> bool| -> Vec<Rect> {
+                let mut rects: Vec<Rect> = tree
+                    .nodes
+                    .iter()
+                    .filter(|(_, n)| n.label().is_some_and(pick))
+                    .filter_map(|(_, n)| n.bounds())
+                    .map(|b| {
+                        Rect::from_min_max(
+                            egui::pos2((b.x0 / ppp) as f32, (b.y0 / ppp) as f32),
+                            egui::pos2((b.x1 / ppp) as f32, (b.y1 / ppp) as f32),
+                        )
+                    })
+                    .collect();
+                rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+                rects
+            };
+            // "Assign" for a custom name is disabled while the name is empty.
+            let assign = bounds(&|l| l == "Assign custom")[0];
+            let label = output
+                .shapes
+                .iter()
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "1 selected" => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .expect("the selected count");
+            let regions = bounds(&|l| l.starts_with("Assign selection to "));
+            let (first, second) = (regions[0], regions[1]);
+            assert!(second.left() > first.right(), "{size:?}: one row");
+            let gap = egui::pos2((first.right() + second.left()) / 2.0, first.center().y);
+            for (what, at) in [
+                ("the disabled Assign", assign.center()),
+                ("the label", label.center()),
+                ("the gap", gap),
+            ] {
+                click_at(&mut app, &ctx, size, at, egui::PointerButton::Primary, none);
+                assert_eq!(
+                    app.face_selection.faces(),
+                    [2],
+                    "{size:?}: a click on {what} at {at:?} reached the view"
+                );
+            }
+            // A right-drag from the toolbar still orbits the view.
+            let yaw = app.yaw;
+            super::super::stage_layout_tests::drag(
+                &mut app,
+                &ctx,
+                size,
+                egui::PointerButton::Secondary,
+                gap,
+                &[gap + vec2(20.0, 0.0), gap + vec2(60.0, 0.0)],
+                none,
+            );
+            assert_ne!(
+                app.yaw, yaw,
+                "{size:?}: a drag from the toolbar did not orbit"
+            );
+            assert_eq!(app.face_selection.faces(), [2], "{size:?}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_hint_fits_the_view_and_the_toolbar_stays_left_of_the_compass() {
         let (mut app, root) = step_pipe("face-hint");
         app.navigate(Route::Setup(0));
         let ctx = context();
@@ -1316,9 +1451,13 @@ pub(super) mod gui_tests {
                 }
             }
             assert_eq!(hints, 1, "{size:?}");
-            // Toolbar controls on one row.
+            // The toolbar is drawn over the view (it takes no height from
+            // it, #132): every control inside the view's top part, left of
+            // the compass.
             let tree = output.platform_output.accesskit_update.unwrap();
-            let tops: Vec<f64> = tree
+            let ppp = f64::from(output.pixels_per_point);
+            let compass = super::super::compass_rect(rect);
+            let controls: Vec<Rect> = tree
                 .nodes
                 .iter()
                 .filter(|(_, n)| {
@@ -1328,21 +1467,23 @@ pub(super) mod gui_tests {
                             || l == "Assign custom"
                     })
                 })
-                .filter_map(|(_, n)| n.bounds().map(|b| b.y0))
+                .filter_map(|(_, n)| n.bounds())
+                .map(|b| {
+                    Rect::from_min_max(
+                        egui::pos2((b.x0 / ppp) as f32, (b.y0 / ppp) as f32),
+                        egui::pos2((b.x1 / ppp) as f32, (b.y1 / ppp) as f32),
+                    )
+                })
                 .collect();
-            assert_eq!(tops.len(), 5, "{size:?}");
-            assert!(
-                tops.iter().all(|t| (t - tops[0]).abs() < 2.),
-                "{size:?}: {tops:?} {:?}",
-                tree.nodes
-                    .iter()
-                    .filter(|(_, n)| n.bounds().is_some_and(|b| (b.y0 - tops[0]).abs() < 30.))
-                    .map(|(_, n)| (
-                        n.label().map(String::from),
-                        n.bounds().map(|b| (b.x0, b.x1))
-                    ))
-                    .collect::<Vec<_>>()
-            );
+            assert_eq!(controls.len(), 5, "{size:?}");
+            for control in controls {
+                assert!(
+                    rect.contains_rect(control)
+                        && control.right() < compass.left()
+                        && control.bottom() < rect.center().y,
+                    "{size:?}: control {control:?} in view {rect:?}, compass {compass:?}"
+                );
+            }
         }
         let _ = std::fs::remove_dir_all(root);
     }

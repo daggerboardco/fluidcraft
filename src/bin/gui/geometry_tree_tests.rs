@@ -399,30 +399,32 @@ fn another_model_or_new_or_close_leaves_nothing_hidden_or_selected() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-fn line_segments(output: &egui::FullOutput) -> usize {
-    output
-        .shapes
-        .iter()
-        .filter(|c| matches!(c.shape, egui::Shape::LineSegment { .. }))
-        .count()
-}
-
-/// A model drawn as a wireframe (not pickable) is hidden with the body on
-/// the Geometry stage only: hiding is a Geometry-stage view.
+/// A model whose names do not match its faces (not pickable) is hidden
+/// with the body on Geometry too.
 #[test]
-fn hiding_the_body_hides_its_wireframe_on_the_geometry_stage() {
+fn hiding_the_body_hides_it_on_geometry_with_unmatched_names() {
     let ctx = context();
     let size = SIZES[0];
     let (mut app, root) = internal_pipe("tree-wireframe");
-    // One name too many: the faces are not pickable, so the wireframe shows.
+    // One name too many: the faces are not pickable, but still drawn
+    // shaded from the face cache (#132).
     app.face_names.push("extra".into());
     assert!(app.pickable_faces().is_none());
     frame_at(&mut app, &ctx, size, vec![]);
-    let shown = line_segments(&frame_at(&mut app, &ctx, size, vec![]));
+    frame_at(&mut app, &ctx, size, vec![]);
+    let shown = drawn_faces(&app);
+    assert!(!shown.is_empty());
     app.set_piece_visible(&Key::Body, false);
     frame_at(&mut app, &ctx, size, vec![]);
-    let hidden = line_segments(&frame_at(&mut app, &ctx, size, vec![]));
-    assert!(shown >= hidden + 100, "{shown} -> {hidden}");
+    frame_at(&mut app, &ctx, size, vec![]);
+    let hidden = app.face_cache.as_ref().map(|c| {
+        c.raster
+            .face
+            .iter()
+            .filter(|&&f| f != fluidcraft::face_raster::NONE)
+            .count()
+    });
+    assert_eq!(hidden.unwrap_or(0), 0, "{shown:?} -> {hidden:?}");
     let _ = std::fs::remove_dir_all(root);
 }
 

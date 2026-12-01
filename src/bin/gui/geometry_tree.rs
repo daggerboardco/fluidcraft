@@ -183,11 +183,19 @@ impl Workspace {
         );
     }
 
-    /// Which STEP faces are drawn and picked.
+    /// Which STEP faces are drawn and picked, one per face of the model:
+    /// the one place the hidden set is applied to faces (#132). A face with
+    /// no name (names from another model) is shown unless the body is
+    /// hidden.
     pub(super) fn shown_faces(&self) -> Vec<bool> {
-        self.geometry_tree
+        let mut shown = self
+            .geometry_tree
             .hidden
-            .face_visibility(self.domain.internal(), &self.face_names)
+            .face_visibility(self.domain.internal(), &self.face_names);
+        if let Some(faces) = &self.step_faces {
+            shown.resize(faces.faces.len(), self.piece_visible(&Key::Body));
+        }
+        shown
     }
 
     /// Select a piece (a row click, Enter, or Shift+F10) and say so.

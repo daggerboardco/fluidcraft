@@ -219,7 +219,7 @@ _Avoid_: Box mode (that is external flow)
 Flow around a part, inside an **External volume** whose faces take the inlet, outlet and other conditions. This is the original Box baseline mode.
 
 **Geometry piece**:
-One body of the imported model, listed under Geometry in the **Design study tree** with a show/hide eye (for example the fluid region and the solid it flows through or around, and the **External volume** once it exists). A hidden piece is left out of the 3D view and of face picking while working on geometry (other branches still draw the whole model), and the hidden set is saved with the document. Its material is set with right-click → Edit material… (see **Body material**).
+One body of the imported model, listed under Geometry in the **Design study tree** with a show/hide eye (for example the fluid region and the solid it flows through or around, and the **External volume** once it exists). A hidden body or boundary region of the imported model is left out of the 3D view on every Setup branch and of face picking, and the hidden set is saved with the document. Its material is set with right-click → Edit material… (see **Body material**).
 _Avoid_: Part list, browser node
 
 **Example pack**:

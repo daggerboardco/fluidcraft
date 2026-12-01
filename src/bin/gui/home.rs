@@ -36,6 +36,22 @@ impl NewStudy {
     }
 }
 
+/// What the 3D view shows on a Setup branch (#132).
+pub(super) enum ViewSurface<'a> {
+    /// The STEP model's faces, shaded from the face cache as Geometry
+    /// draws them.
+    Faces(std::sync::Arc<Vec<fluidcraft::step_faces::FaceGroup>>),
+    /// A surface drawn as a wireframe: an STL model, or the generated
+    /// surface.
+    Wireframe {
+        mesh: &'a fluidcraft::geometry::StlMesh,
+        generated: bool,
+    },
+    /// Nothing is drawn: the sentence the view shows and its description
+    /// starts with.
+    Said(String),
+}
+
 // Exact retained bytes are a collision-free content fingerprint. Both converter
 // invocations consume the private read-only snapshot, never reopen the original.
 pub(super) struct PreviewSource {
@@ -261,7 +277,7 @@ impl Workspace {
     /// Why the previewed model is not drawn: too many triangles.
     pub(super) fn preview_left_out(&self) -> Option<String> {
         let mesh = self.preview_mesh.as_ref()?;
-        (self.stage == 0 && self.preview_ready() && !self.preview_drawn).then(|| {
+        (self.stage != super::RESULTS && self.preview_ready() && !self.preview_drawn).then(|| {
             format!(
                 "3D preview left out: the model has {} triangles, more than {}. Its faces are listed and can be named.",
                 mesh.triangles.len(),
@@ -269,15 +285,84 @@ impl Workspace {
             )
         })
     }
-    pub(super) fn display_mesh(&self) -> Option<&fluidcraft::geometry::StlMesh> {
-        if self.stage == 0 && !self.geometry.is_empty() {
-            if self.preview_ready() && self.preview_drawn {
-                self.preview_mesh.as_ref()
-            } else {
-                None
+    /// What the 3D view shows on a Setup branch (#132). With a model
+    /// imported, the model on every branch once its preview is current
+    /// (shaded faces for a STEP model, as Geometry draws them, else its
+    /// wireframe), so it keeps its size and place whichever branch is
+    /// selected; on Mesh, a generated surface loaded for the current model
+    /// and scale instead. Otherwise the sentence that says why nothing is
+    /// drawn. With no model, the generated surface (the flow box of
+    /// External flow) or the hint to import geometry.
+    pub(super) fn view_surface(&self) -> ViewSurface<'_> {
+        if self.geometry.trim().is_empty() {
+            return match &self.mesh {
+                Some(mesh) => ViewSurface::Wireframe {
+                    mesh,
+                    generated: true,
+                },
+                None => ViewSurface::Said(super::NO_GEOMETRY_HINT.into()),
+            };
+        }
+        if self.selected_branch() == super::study_tree::Branch::Mesh {
+            if let Some(mesh) = self.mesh.as_ref().filter(|_| self.generated_current()) {
+                return ViewSurface::Wireframe {
+                    mesh,
+                    generated: true,
+                };
             }
+        }
+        let Some(mesh) = self.preview_mesh.as_ref().filter(|_| self.preview_ready()) else {
+            return ViewSurface::Said(self.model_not_ready().into());
+        };
+        if let Some(reason) = self.preview_left_out() {
+            return ViewSurface::Said(reason);
+        }
+        // A hidden body (#107) is not drawn on any branch. On Geometry a
+        // STEP model keeps its faces, all hidden, so picking and the face
+        // toolbar keep working; the view says the model is hidden.
+        let geometry = self.selected_branch() == super::study_tree::Branch::Geometry;
+        match &self.step_faces {
+            Some(faces) if geometry || !self.body_hidden() => {
+                ViewSurface::Faces(faces.faces.clone())
+            }
+            _ if self.body_hidden() => ViewSurface::Said(super::MODEL_HIDDEN.into()),
+            _ => ViewSurface::Wireframe {
+                mesh,
+                generated: false,
+            },
+        }
+    }
+    /// Whether the imported model's body is hidden in the tree (#107).
+    pub(super) fn body_hidden(&self) -> bool {
+        !self.piece_visible(&fluidcraft::geometry_tree::Key::Body)
+    }
+    /// Why the imported model has no current preview: it is being read,
+    /// its last preview failed, or it is not previewed (for example since
+    /// its scale changed).
+    fn model_not_ready(&self) -> &'static str {
+        if self.preview_file.is_some() || (self.preview_read.is_some() && self.reading_preview) {
+            super::MODEL_LOADING
+        } else if self.preview_failed.as_ref()
+            == Some(&(self.geometry.clone(), self.scale.to_bits()))
+        {
+            super::toolbar::PREVIEW_FAILED
         } else {
-            self.mesh.as_ref()
+            super::MODEL_NOT_PREVIEWED
+        }
+    }
+    /// Whether the loaded generated surface was loaded while the current
+    /// model and scale were set. This is the load time tag (see
+    /// `mesh_for`): the case does not record what it was generated from.
+    fn generated_current(&self) -> bool {
+        self.mesh_for.as_ref() == Some(&(self.geometry.clone(), self.scale.to_bits()))
+    }
+    /// The surface the 3D view draws, if any (see [`Self::view_surface`]).
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn display_mesh(&self) -> Option<&fluidcraft::geometry::StlMesh> {
+        match self.view_surface() {
+            ViewSurface::Faces(_) => self.preview_mesh.as_ref(),
+            ViewSurface::Wireframe { mesh, .. } => Some(mesh),
+            ViewSurface::Said(_) => None,
         }
     }
     pub(super) fn preview_geometry(&mut self) {
@@ -447,8 +532,22 @@ impl Workspace {
         match result {
             Ok(read) if !self.reading_preview => {
                 self.mesh = Some(read.surface.mesh);
-                self.fit();
-                self.status = "Generated surface loaded (not a volume mesh)".into();
+                self.mesh_for = Some((self.geometry.clone(), self.scale.to_bits()));
+                // Framed and announced only when the view shows it; with a
+                // model imported, only Mesh does (#132).
+                if matches!(
+                    self.view_surface(),
+                    ViewSurface::Wireframe {
+                        generated: true,
+                        ..
+                    }
+                ) {
+                    self.fit();
+                    self.status = "Generated surface loaded (not a volume mesh)".into();
+                } else {
+                    self.status =
+                        "Generated surface read (not a volume mesh): select Mesh to see it.".into();
+                }
             }
             Ok(ReadSurface {
                 mut surface,

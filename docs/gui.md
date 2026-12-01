@@ -32,8 +32,18 @@ Creation refuses existing nonempty cases. Setup changes apply to the open case
 ([stages](#stages-in-study-order)).
 Tool output currently remains in the launching terminal; the GUI shows operation outcomes.
 
-On setup stages the viewport is a bounded surface wireframe preview. On the Results
-stage it is the section-plane field view ([saved results](saved-fields.md)).
+On every Setup branch the viewport draws the imported model (#132) as Geometry does, at
+the same camera: a STEP model's faces shaded in their regions' colours from one cached
+image (picked on Geometry only), an STL model as a bounded wireframe. Mesh draws a
+generated surface instead once one is loaded for the current model and scale (loaded
+while they were set; the case does not record what it was generated from). Geometry's
+face toolbar is drawn over the view's top left, left of the compass, so the model has
+the same size and place on every branch. While
+the model is read, after a failed preview, without a current preview or with its body
+hidden, the view paints the sentence that its description starts with. With no
+geometry it draws the generated flow box if there is one, otherwise a hint to import
+geometry. On the Results
+branch it is the section-plane field view ([saved results](saved-fields.md)).
 General domain extraction and boundary assignment are explicitly unsupported in this
 initial workspace. Native document save/restore is available; an immutable
 simulation-history workflow remains separate.

@@ -226,6 +226,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The imported model stays in the 3D view on every Setup branch (#132): Materials,
+  Boundary conditions, Initial conditions, Mesh and Solve draw it as Geometry does,
+  without moving the camera, instead of the text "Create or open a case, then load its
+  generated surface": a STEP model's shaded faces, from the same cached image as on
+  Geometry (without picking), so a repaint no longer redraws every triangle. A body or
+  boundary region hidden with its eye stays hidden on every branch, and the model keeps
+  its size and place. Mesh draws a loaded generated surface for the current model and
+  scale (the one loaded while that model and scale were set: a case does not record what
+  its surface was generated from); loaded on another branch, the status says "Generated
+  surface read (not a volume mesh): select Mesh to see it." Geometry's face toolbar is
+  drawn over the view's top left, so the view and the model keep their size there too.
+  While the model is read, after a failed preview, without a current preview or
+  with its body hidden (on Geometry as well), the view paints why, in the words of its
+  description. With no geometry the view shows the flow box when there is one, otherwise "No geometry
+  yet. Import geometry from the Ribbon or by right-clicking Geometry."; the view's
+  accessible description says the same.
 - Setup edits apply to the open case: its files are written again at once, and an
   existing mesh or results are marked to rerun or stale, never deleted (#104).
 - Recovery snapshots no longer block the UI (#93): they write in the background without

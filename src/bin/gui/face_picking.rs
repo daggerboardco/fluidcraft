@@ -13,6 +13,7 @@
 //! the coloured image per colouring. The selection and the assignment are
 //! [`fluidcraft::step_faces::FaceSelection`] and
 //! [`fluidcraft::step_faces::assign`], so other surface groups can reuse them.
+use super::home::ViewSurface;
 use super::*;
 use fluidcraft::face_raster::{self, Camera, FaceRaster};
 use fluidcraft::step_faces::{self, FaceGroup};
@@ -146,6 +147,12 @@ impl FaceCache {
         self.colours.clear();
     }
 
+    /// The face image's texture, once painted.
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn texture_id(&self) -> Option<egui::TextureId> {
+        self.texture.as_ref().map(egui::TextureHandle::id)
+    }
+
     /// The face drawn under a screen position.
     pub(super) fn face_at(&self, at: egui::Pos2) -> Option<usize> {
         let p = (at - self.rect.min) * self.pixels_per_point;
@@ -198,12 +205,28 @@ pub(super) fn region_colour_in(name: &str, custom: &[String]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// What the hint line at the bottom of the viewport says.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Hint {
+    /// Faces drawn for picking (Geometry).
+    Picking,
+    /// The model's shaded faces, without picking.
+    Faces,
+    /// A wireframe.
+    Wireframe,
+    /// Nothing drawn.
+    Camera,
+}
+
 /// The hint line at the bottom of the viewport, wrapped to its width.
-pub(super) fn viewport_hint(ui: &egui::Ui, rect: Rect, picking: bool) -> Arc<egui::Galley> {
-    let text = if picking {
-        "Click a face to select · Shift or Ctrl+click adds · right-click or Shift+F10 assigns · right-drag orbit · middle-drag pan · wheel zoom"
-    } else {
-        "Surface wireframe · right-drag orbit · middle-drag pan · wheel zoom"
+pub(super) fn viewport_hint(ui: &egui::Ui, rect: Rect, hint: Hint) -> Arc<egui::Galley> {
+    let text = match hint {
+        Hint::Picking => {
+            "Click a face to select · Shift or Ctrl+click adds · right-click or Shift+F10 assigns · right-drag orbit · middle-drag pan · wheel zoom"
+        }
+        Hint::Faces => "Model faces · right-drag orbit · middle-drag pan · wheel zoom",
+        Hint::Wireframe => "Surface wireframe · right-drag orbit · middle-drag pan · wheel zoom",
+        Hint::Camera => "Right-drag orbit · middle-drag pan · wheel zoom",
     };
     ui.painter().layout(
         text.into(),
@@ -228,14 +251,16 @@ pub(super) fn faces_count(n: usize) -> String {
 }
 
 impl Workspace {
-    /// The faces drawn for picking: a STEP model previewed on the Geometry
-    /// stage, small enough to draw, with one name per face.
-    pub(super) fn pickable_faces(&self) -> Option<std::sync::Arc<Vec<FaceGroup>>> {
-        let faces = self.step_faces.as_ref()?;
-        (self.stage == 0
-            && self.display_mesh().is_some()
-            && self.face_names.len() == faces.faces.len())
-        .then(|| faces.faces.clone())
+    /// The faces drawn for picking: a STEP model previewed small enough to
+    /// draw, on Geometry, with one name per face.
+    pub(super) fn pickable_faces(&self) -> Option<Arc<Vec<FaceGroup>>> {
+        if self.selected_branch() != super::study_tree::Branch::Geometry {
+            return None;
+        }
+        match self.view_surface() {
+            ViewSurface::Faces(faces) if self.face_names.len() == faces.len() => Some(faces),
+            _ => None,
+        }
     }
 
     /// Region names offered for faces: inlet, outlet, wall, then the names
@@ -315,7 +340,47 @@ impl Workspace {
 
     /// The assignment toolbar over the viewport: what is selected, a button
     /// per region name, and a custom name.
-    pub(super) fn face_toolbar(&mut self, ui: &mut egui::Ui) {
+    /// The face toolbar over the top left of the 3D view `view`, left of
+    /// the compass: added after the view, so its controls take clicks (#132).
+    /// The toolbar's frame takes clicks too, under its controls, so a click
+    /// on a disabled button, the label or a gap does not pick or clear
+    /// faces; drags still reach the view, so a drag from it orbits.
+    pub(super) fn face_toolbar_over(&mut self, ui: &mut egui::Ui, view: Rect, compass: Rect) {
+        if self.pickable_faces().is_none() {
+            return;
+        }
+        let area = Rect::from_min_max(
+            view.min + egui::vec2(8.0, 8.0),
+            egui::pos2(
+                (compass.left() - 12.0).max(view.left() + 80.0),
+                view.bottom() - 8.0,
+            ),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("face_toolbar")
+                .max_rect(area)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        // The frame's rect from the last frame: interaction is hit-tested
+        // against the last frame's rects anyway, and the frame must be
+        // added before its controls to lie under them.
+        let id = child.scope_id().with("frame");
+        if let Some(frame) = ui.ctx().data(|d| d.get_temp::<Rect>(id)) {
+            child.interact(frame, id, Sense::click());
+        }
+        let fill = Tokens::get().viewport_bottom.gamma_multiply(0.85);
+        let frame = egui::Frame::NONE
+            .fill(fill)
+            .corner_radius(4)
+            .inner_margin(4)
+            .show(&mut child, |ui| self.face_toolbar(ui))
+            .response
+            .rect;
+        ui.ctx().data_mut(|d| d.insert_temp(id, frame));
+    }
+
+    fn face_toolbar(&mut self, ui: &mut egui::Ui) {
         if self.pickable_faces().is_none() {
             return;
         }
@@ -390,32 +455,13 @@ impl Workspace {
             return;
         };
         self.face_selection.truncate(faces.len());
-        if self
-            .face_cache
-            .as_ref()
-            .is_none_or(|cache| !Arc::ptr_eq(&cache.faces, &faces))
-        {
-            self.face_cache = FaceCache::new(faces.clone());
-        }
-        let key = RasterKey {
-            faces: Arc::as_ptr(&faces) as usize,
-            shown: self.shown_faces(),
-            max_texture_side: ui.input(|i| i.max_texture_side),
-            rect,
-            pixels_per_point: ui.ctx().pixels_per_point(),
-            yaw: self.yaw,
-            pitch: self.pitch,
-            zoom: self.zoom,
-            pan: self.pan,
-        };
+        let redrawn = self.update_face_cache(ui, rect, axes, &faces);
         let Some(cache) = self.face_cache.as_mut() else {
             return;
         };
-        let before = cache.rasterized;
-        cache.update(key, axes);
         // Pick again only when the pointer moved or the drawing changed.
         let pointer = response.hover_pos().filter(|p| !compass.contains(*p));
-        if pointer != cache.hover_at || cache.rasterized != before {
+        if pointer != cache.hover_at || redrawn {
             cache.hover_at = pointer;
             self.face_hover = pointer.and_then(|p| cache.face_at(p));
         }
@@ -474,8 +520,77 @@ impl Workspace {
         if let Some(cache) = self.face_cache.as_mut() {
             cache.paint(ui, colours);
         }
-        self.face_legend(ui, rect);
+        self.face_legend(ui, rect, Hint::Picking);
         self.face_menu(ui, response, open);
+    }
+
+    /// Make the face cache for `faces` if it is for other faces, and draw
+    /// its depth buffer again if the camera, the viewport or the hidden set
+    /// changed; true when it was drawn again.
+    fn update_face_cache(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        axes: kit::view_compass::ViewAxes,
+        faces: &Arc<Vec<FaceGroup>>,
+    ) -> bool {
+        if self
+            .face_cache
+            .as_ref()
+            .is_none_or(|cache| !Arc::ptr_eq(&cache.faces, faces))
+        {
+            self.face_cache = FaceCache::new(faces.clone());
+        }
+        let key = RasterKey {
+            faces: Arc::as_ptr(faces) as usize,
+            shown: self.shown_faces(),
+            max_texture_side: ui.input(|i| i.max_texture_side),
+            rect,
+            pixels_per_point: ui.ctx().pixels_per_point(),
+            yaw: self.yaw,
+            pitch: self.pitch,
+            zoom: self.zoom,
+            pan: self.pan,
+        };
+        let Some(cache) = self.face_cache.as_mut() else {
+            return false;
+        };
+        let before = cache.rasterized;
+        cache.update(key, axes);
+        cache.rasterized != before
+    }
+
+    /// Draw the model's faces shaded in their regions' colours, as Geometry
+    /// does, from the same cache, without picking, hover or selection
+    /// (#132): the image is made again only when the faces, the hidden set,
+    /// the camera or the viewport change.
+    pub(super) fn model_viewport(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        axes: kit::view_compass::ViewAxes,
+        faces: &Arc<Vec<FaceGroup>>,
+    ) {
+        // No hover here; forget the pointer too, so Geometry picks again
+        // under a pointer that has not moved since.
+        self.face_hover = None;
+        self.update_face_cache(ui, rect, axes, faces);
+        if let Some(cache) = self.face_cache.as_mut() {
+            cache.hover_at = None;
+        }
+        let order = self.custom_region_order();
+        // A face with no name (names from another model) takes a plain
+        // grey.
+        let colours: Vec<Color32> = (0..faces.len())
+            .map(|index| match self.face_names.get(index) {
+                Some(name) => region_colour_in(name, &order),
+                None => Color32::from_gray(170),
+            })
+            .collect();
+        if let Some(cache) = self.face_cache.as_mut() {
+            cache.paint(ui, colours);
+        }
+        self.face_legend(ui, rect, Hint::Faces);
     }
 
     /// The assignment menu over the view.
@@ -562,11 +677,11 @@ impl Workspace {
 
     /// Region colours, bottom left above the hint: a swatch, the name and
     /// its face count.
-    fn face_legend(&self, ui: &egui::Ui, rect: Rect) {
+    fn face_legend(&self, ui: &egui::Ui, rect: Rect, hint: Hint) {
         let t = Tokens::get();
         let regions = self.face_regions();
         let row = 18.0;
-        let hint = viewport_hint(ui, rect, true).size().y;
+        let hint = viewport_hint(ui, rect, hint).size().y;
         let top = rect.bottom() - 20.0 - hint - row * regions.len() as f32;
         let painter = ui.painter().with_clip_rect(rect);
         let order = self.custom_region_order();

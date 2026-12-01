@@ -184,6 +184,7 @@ fn screenshot_scenes() {
     for (stage, name) in [
         (GEOMETRY, "03-geometry"),
         (PHYSICS, "04-materials"),
+        (BOUNDARY_CONDITIONS, "04b-boundary-conditions"),
         (MESH, "05-mesh"),
         (SOLVE, "06-solve"),
     ] {

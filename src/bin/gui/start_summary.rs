@@ -85,18 +85,24 @@ impl super::Workspace {
         ui.label("Shown as written: not parsed, evaluated or validated. Material precedence, includes and model defaults are not resolved; the tools report errors when they run.");
         ui.label("Material identity and operating temperature are unknown from the dictionaries and saved material snapshots may be stale; restart time and fields follow controlDict.");
         for entry in &entries {
-            let section =
-                ui.collapsing(
-                    format!("{} — {}", entry.title, entry.path),
-                    |ui| match &entry.source {
-                        Ok(source) => {
-                            ui.monospace(source);
-                        }
-                        Err(error) => {
-                            ui.colored_label(super::Color32::LIGHT_RED, error);
-                        }
-                    },
+            // A section header does not wrap on its own, and its long names
+            // would widen the task pane on Solve (and narrow the 3D view,
+            // #132): lay it out wrapped to the pane's width.
+            let header = super::egui::WidgetText::from(format!("{} — {}", entry.title, entry.path))
+                .into_galley(
+                    ui,
+                    Some(super::egui::TextWrapMode::Wrap),
+                    ui.available_width() - ui.spacing().indent,
+                    super::egui::TextStyle::Button,
                 );
+            let section = ui.collapsing(header, |ui| match &entry.source {
+                Ok(source) => {
+                    ui.monospace(source);
+                }
+                Err(error) => {
+                    ui.colored_label(super::Color32::LIGHT_RED, error);
+                }
+            });
             super::accessibility::disclosure_state(ui, &section);
         }
         let available = entries.iter().all(|entry| entry.source.is_ok());
