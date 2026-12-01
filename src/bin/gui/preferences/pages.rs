@@ -52,7 +52,7 @@ pub(super) fn general(ui: &mut egui::Ui, app: &mut Workspace) {
             temperature_unit(ui, app, "prefs_temperature_unit");
             note(
                 ui,
-                "Fluidcraft keeps every value in SI units, so changing these never changes a case. The Setup stage shows the same temperature unit and can change it too.",
+                "Fluidcraft keeps every value in SI units, so changing these never changes a case. Materials in the Design study tree shows the same temperature unit and can change it too.",
             );
         });
         super::profiles::section(ui, app);
@@ -132,7 +132,7 @@ pub(super) fn layout(ui: &mut egui::Ui, _app: &mut Workspace) {
         kit::settings_section(ui, "panels", "Panels", |ui| {
             note(
                 ui,
-                "Show or hide the stage list and the task pane from the View menu. Layout settings that are kept between sessions come later.",
+                "Show or hide the task pane from the View menu. Layout settings that are kept between sessions come later.",
             );
         });
     });

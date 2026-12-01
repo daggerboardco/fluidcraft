@@ -25,7 +25,6 @@ pub(super) enum MenuCommand {
     Cut,
     Copy,
     Paste,
-    StageList,
     TaskPane,
     ZoomIn,
     ZoomOut,
@@ -33,7 +32,6 @@ pub(super) enum MenuCommand {
     FullScreen,
     DarkTheme,
     Preferences,
-    Stage(usize),
     Resume,
     CheckTools,
     LoadSurface,
@@ -64,7 +62,6 @@ pub(super) enum Probe {
 }
 
 pub(super) struct State {
-    pub(super) stage_list: bool,
     pub(super) task_pane: bool,
     pub(super) dialog: Option<Dialog>,
     dialog_focused: bool,
@@ -84,7 +81,6 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            stage_list: true,
             task_pane: true,
             dialog: None,
             dialog_focused: false,
@@ -119,7 +115,7 @@ pub(super) const SHORTCUTS: [(&str, &str); 19] = [
     ("Keyboard shortcuts", "F1"),
     ("Home", "Alt+Home"),
     (
-        "Build the current stage: preview or create the case, generate the mesh, or solve",
+        "Build what the selected branch makes: preview or create the case, generate the mesh, or solve",
         super::toolbar::BUILD_SHORTCUT,
     ),
     (
@@ -316,7 +312,6 @@ impl Workspace {
                     self.menu_bar.clipboard = Some((request, id));
                 }
             }
-            MenuCommand::StageList => self.menu_bar.stage_list = !self.menu_bar.stage_list,
             MenuCommand::TaskPane => self.menu_bar.task_pane = !self.menu_bar.task_pane,
             MenuCommand::ZoomIn => egui::gui_zoom::zoom_in(ctx),
             MenuCommand::ZoomOut => egui::gui_zoom::zoom_out(ctx),
@@ -331,7 +326,6 @@ impl Workspace {
                 solidcraft_theme::set_dark(!solidcraft_theme::is_dark());
                 solidcraft_theme::apply(ctx);
             }
-            MenuCommand::Stage(stage) => self.navigate(Route::Setup(stage)),
             MenuCommand::Resume => self.choose_home(HomeAction::Resume, ctx),
             MenuCommand::CheckTools => self.start(Command::Check),
             MenuCommand::LoadSurface => self.load_surface(),
@@ -553,13 +547,6 @@ impl Workspace {
             let view = ui.menu_button("View", |ui| {
                 toggle(
                     ui,
-                    "Stage list",
-                    self.menu_bar.stage_list,
-                    MenuCommand::StageList,
-                    &mut chosen,
-                );
-                toggle(
-                    ui,
                     "Task pane",
                     self.menu_bar.task_pane,
                     MenuCommand::TaskPane,
@@ -594,16 +581,8 @@ impl Workspace {
             trigger(ui, &view);
             open = open.or(view.inner.is_some().then_some(view.response.id));
             let case = ui.menu_button("Case", |ui| {
-                for (index, stage) in STAGES.iter().enumerate() {
-                    let selected = !self.home_page && self.stage == index;
-                    if ui
-                        .add_enabled(navigation, egui::Button::selectable(selected, *stage))
-                        .clicked()
-                    {
-                        chosen = Some(MenuCommand::Stage(index));
-                        ui.close();
-                    }
-                }
+                // No setup steps here: the Design study tree is the keyboard
+                // route into setup (#146).
                 item(
                     ui,
                     "Resume current setup",

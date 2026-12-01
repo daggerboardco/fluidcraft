@@ -241,65 +241,6 @@ pub(super) fn combo_with_id(
     (changed, id)
 }
 
-/// Name every row widget of `ui`'s layer drawn at one of `rows` (its rect
-/// and text) by its text, and give it the description `describe` returns:
-/// each row says its name and state to a screen reader, focused or not.
-pub(super) fn describe_rows(
-    ui: &egui::Ui,
-    rows: &[(egui::Rect, String)],
-    describe: impl Fn(&str) -> Option<String>,
-) {
-    label_rows(ui, rows, |_, text| describe(text), false)
-}
-
-/// As [`describe_rows`], with `describe` given the row's index (rows that
-/// may share a text), and the row's text is its name even when the row
-/// published another (a tooltip such as a slice's state).
-pub(super) fn describe_named_rows(
-    ui: &egui::Ui,
-    rows: &[(egui::Rect, String)],
-    describe: impl Fn(usize) -> Option<String>,
-) {
-    label_rows(ui, rows, |index, _| describe(index), true)
-}
-
-fn label_rows(
-    ui: &egui::Ui,
-    rows: &[(egui::Rect, String)],
-    describe: impl Fn(usize, &str) -> Option<String>,
-    rename: bool,
-) {
-    let ctx = ui.ctx();
-    let layer = ui.layer_id();
-    let ids: Vec<(egui::Id, usize, String)> = ctx.viewport(|v| {
-        v.this_pass
-            .widgets
-            .get_layer(layer)
-            .filter(|w| w.sense.senses_click() || w.sense.is_focusable())
-            .filter_map(|w| {
-                rows.iter()
-                    .position(|(row, _)| {
-                        row.contains(w.rect.center()) && w.rect.height() <= row.height() + 1.0
-                    })
-                    .map(|i| (w.id, i, rows[i].1.clone()))
-            })
-            .collect()
-    });
-    for (id, index, text) in ids {
-        let description = describe(index, &text);
-        ctx.accesskit_node_builder(id, |n| {
-            // An unnamed row is named by its text, as a button, focused or not.
-            if n.role() == egui::accesskit::Role::Unknown && (rename || n.label().is_none()) {
-                n.set_role(egui::accesskit::Role::Button);
-                n.set_label(text);
-            }
-            if let Some(description) = description {
-                n.set_description(description);
-            }
-        });
-    }
-}
-
 // Some widgets (collapsing headers among them) do not scroll their enclosing
 // area when Tab focuses them, leaving keyboard focus below the visible pane.
 // Scroll a newly focused control of this scroll area into view once; later
@@ -1003,7 +944,7 @@ mod tests {
                     let target = match menu {
                         "File" => "New from template…",
                         "View" => "Reset zoom",
-                        "Case" => "Results",
+                        "Case" => "Simulation history",
                         _ => "Keyboard shortcuts",
                     };
                     assert!(tab_to(&mut app, &ctx, target), "{menu} → {target}");
@@ -1013,7 +954,7 @@ mod tests {
                         vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
                     );
                     if menu == "Case" {
-                        assert_eq!(app.stage, 5);
+                        assert!(app.simulations.show);
                     }
                     if menu == "Help" {
                         // The dialog takes focus; closing it returns to Help.
@@ -1044,11 +985,8 @@ mod tests {
         assert_eq!(app.route(), Route::Templates);
         app.run_menu_command(M::Home, &ctx);
         assert_eq!(app.route(), Route::Home);
-        app.run_menu_command(M::Stage(4), &ctx);
-        assert_eq!(app.route(), Route::Setup(4));
-        app.run_menu_command(M::StageList, &ctx);
         app.run_menu_command(M::TaskPane, &ctx);
-        assert!(!app.menu_bar.stage_list && !app.menu_bar.task_pane);
+        assert!(!app.menu_bar.task_pane);
         for (command, zoomed) in [(M::ZoomIn, true), (M::ZoomReset, false)] {
             app.run_menu_command(command, &ctx);
             let mut output = ctx.run_ui(Default::default(), |_| {});

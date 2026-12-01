@@ -44,7 +44,7 @@ struct Cut {
     summary: String,
 }
 
-/// What a slice row in the Stage list shows and says.
+/// What a slice row in the Design study tree shows and says.
 pub(super) struct SliceRow {
     pub id: u32,
     pub name: String,
@@ -490,7 +490,7 @@ impl View {
         })
     }
 
-    /// The slice rows the Stage list nests under Results.
+    /// The slice rows the Design study tree nests under Results.
     pub(super) fn slice_rows(&self) -> Vec<SliceRow> {
         self.slices
             .items()
@@ -518,7 +518,7 @@ impl View {
             })
             .collect()
     }
-    /// Selects slice `id` (its row in the Stage list) and says its summary.
+    /// Selects slice `id` (its row in the Design study tree) and says its summary.
     pub(super) fn select_slice(&mut self, id: u32) {
         if !self.slices.select(id) {
             return;

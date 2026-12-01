@@ -234,7 +234,7 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
                         .join(crate::internal_flow::SURFACE_FILE);
                     ensure!(
                         path.is_file(),
-                        "This case was created for External flow. Internal flow needs the fluid region with named boundary regions: name the faces on the Geometry stage."
+                        "This case was created for External flow. Internal flow needs the fluid region with named boundary regions: name the faces in Geometry."
                     );
                     (crate::internal_flow::FluidRegion::read(&path)?, 1.)
                 }

@@ -8,7 +8,7 @@ Last updated: 2026-11-29.
 
 | Area | Where it is recorded |
 |---|---|
-| Layout: design study tree, ribbon (Setup and Results tabs), output bar; no stage list or task pane | CONTEXT.md (Design study tree, Ribbon, Output bar); ADR 0004 |
+| Layout: design study tree, ribbon (Setup and Results tabs), output bar; no stage list or task pane | CONTEXT.md (Design study tree, Ribbon, Output bar); ADR 0004. Implemented (#146): the tree with Next step marks and the Ribbon replace the Stage list; each branch still opens its old panel in the task pane, and the output bar is not built yet |
 | Study model: design study, designs, scenarios, study folder, one case folder per scenario, clone scenario | CONTEXT.md (Design study, Design, Scenario, Study folder, Case folder); ADR 0006 |
 | Geometry: import geometry; geometry tools (void fill, external volume); void fill makes a real solid with the SolidCraft modelling core | CONTEXT.md (Import geometry, Geometry tools, Void fill, External volume); ADR 0005 |
 | Materials: material library (Default, My Materials, Local copy), material properties, environment (101 325 Pa, 20 °C) | CONTEXT.md (Material library, Material property, Environment, Body material); ADR 0009 |

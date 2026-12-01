@@ -1,6 +1,7 @@
-//! Stage layout: the stage list and the task pane are the only stage
-//! navigation on setup pages (plus Case → stage), a case starts from a
-//! template or as a new case, and its Study folder is chosen once.
+//! Setup layout: the Design study tree, the Ribbon and the task pane on
+//! setup pages (#146), a case starts from a template or as a new case, and
+//! its Study folder is chosen once.
+use super::study_tree::Branch;
 use super::*;
 
 pub(super) const SIZES: [egui::Vec2; 2] = [vec2(1280.0, 800.0), vec2(900.0, 600.0)];
@@ -41,10 +42,14 @@ pub(super) fn frame(
     frame_at(app, ctx, SIZES[0], events)
 }
 
+/// A context set up as the app's window is (`main`): the look and the
+/// theme installed before the first frame, so the first frame is drawn in
+/// the app's style and the second does not lay every text out again.
 pub(super) fn context() -> egui::Context {
     let ctx = kit::test_support::context();
     ctx.enable_accesskit();
     solidcraft_look::install(&ctx);
+    solidcraft_theme::apply(&ctx);
     ctx
 }
 
@@ -108,8 +113,9 @@ fn tab_stops(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> Vec<
     stops
 }
 
-/// Controls that duplicated the stage list or the menu bar.
-const REMOVED: [&str; 13] = [
+/// Controls that duplicated the stage list or the menu bar. ("Setup" was
+/// an app bar button; it is now the Ribbon's tab.)
+const REMOVED: [&str; 12] = [
     "Previous",
     "Next",
     "Start page",
@@ -118,7 +124,6 @@ const REMOVED: [&str; 13] = [
     "Diagnostics",
     "Material setup",
     "Simulation tools",
-    "Setup",
     "Surface",
     "Run",
     "OpenFOAM case directory (not a .flc document)",
@@ -126,9 +131,9 @@ const REMOVED: [&str; 13] = [
 ];
 
 #[test]
-fn stage_tabs_previous_next_and_app_bar_buttons_are_gone() {
+fn previous_next_and_app_bar_buttons_are_gone() {
     for size in SIZES {
-        for stage in 0..STAGES.len() {
+        for (stage, name) in STAGES.iter().enumerate() {
             let ctx = context();
             let mut app = Workspace::default();
             app.navigate(Route::Setup(stage));
@@ -139,20 +144,17 @@ fn stage_tabs_previous_next_and_app_bar_buttons_are_gone() {
                     "{size:?} stage {stage}: {removed} in {stops:?}"
                 );
             }
-            // The menu bar's Case is the only Case; the stage list holds the
-            // only stop for each stage.
+            // The menu bar's Case is the only Case; the Design study tree is
+            // one stop, at the shown panel's branch.
             assert_eq!(
                 stops.iter().filter(|s| *s == "Case").count(),
                 1,
                 "{size:?} stage {stage}: {stops:?}"
             );
-            for name in STAGES {
-                assert_eq!(
-                    stops.iter().filter(|s| *s == name).count(),
-                    1,
-                    "{size:?} stage {stage}: {name} in {stops:?}"
-                );
-            }
+            assert!(
+                stops.iter().any(|s| s == name),
+                "{size:?} stage {stage}: {name} in {stops:?}"
+            );
         }
     }
 }
@@ -750,8 +752,10 @@ fn dragging_elsewhere_in_the_view_is_unchanged() {
     }
 }
 
+/// The tree's rows: no icons on rows that do not open and close (their
+/// names are the rows; a fold arrow is the only drawing on the others).
 #[test]
-fn stage_list_rows_have_no_icons() {
+fn tree_branch_rows_have_no_icons() {
     let ctx = context();
     let mut app = Workspace::default();
     app.navigate(Route::Setup(0));
@@ -759,7 +763,14 @@ fn stage_list_rows_have_no_icons() {
     for _ in 0..2 {
         output = frame(&mut app, &ctx, vec![]);
     }
-    assert_eq!(app.stage_rows.len(), STAGES.len());
+    assert_eq!(app.study_tree.branch_rows.len(), Branch::ALL.len());
+    let leaves: Vec<Rect> = app
+        .study_tree
+        .rows
+        .iter()
+        .filter(|r| r.fold.is_none())
+        .map(|r| r.rect)
+        .collect();
     // Icons are drawn from their own textures; text uses the font atlas.
     let icons: Vec<_> = output
         .shapes
@@ -770,39 +781,285 @@ fn stage_list_rows_have_no_icons() {
             }
             _ => None,
         })
-        .filter(|bounds| {
-            app.stage_rows
-                .iter()
-                .any(|(row, _)| row.intersects(*bounds))
-        })
+        .filter(|bounds| leaves.iter().any(|row| row.intersects(*bounds)))
         .collect();
-    assert!(icons.is_empty(), "icons in stage rows: {icons:?}");
+    assert!(icons.is_empty(), "icons in branch rows: {icons:?}");
+}
+
+/// The focused node's label and the accessibility tree.
+fn focused_node(output: egui::FullOutput) -> (Option<String>, egui::accesskit::TreeUpdate) {
+    let tree = tree_of(output);
+    let label = tree
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == tree.focus)
+        .and_then(|(_, n)| n.label().map(str::to_owned));
+    (label, tree)
+}
+
+/// One key, then the focused node's label once it has settled.
+fn key_focus(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    pressed: egui::Key,
+) -> Option<String> {
+    frame_at(app, ctx, size, vec![key(pressed, egui::Modifiers::NONE)]);
+    frame_at(app, ctx, size, vec![]);
+    focused_node(frame_at(app, ctx, size, vec![])).0
+}
+
+/// The focused node's label and whether it is a tree item, once focus has
+/// settled.
+fn settled_tree_focus(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+) -> (Option<String>, bool) {
+    frame_at(app, ctx, size, vec![]);
+    let (label, tree) = focused_node(frame_at(app, ctx, size, vec![]));
+    let item = tree
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == tree.focus)
+        .is_some_and(|(_, n)| n.role() == egui::accesskit::Role::TreeItem);
+    (label, item)
+}
+
+/// Tab into the tree; the name of the row that takes focus.
+fn tab_into_tree(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> String {
+    for _ in 0..150 {
+        frame_at(
+            app,
+            ctx,
+            size,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        if let (Some(label), true) = settled_tree_focus(app, ctx, size) {
+            return label;
+        }
+    }
+    panic!("{size:?}: Tab never reached the tree");
+}
+
+/// Focus the tree row named `target`: Tab into the tree (one stop), then
+/// Home and Down until it has focus.
+pub(super) fn tree_row_to(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    target: &str,
+) -> bool {
+    if tab_into_tree(app, ctx, size) == target {
+        return true;
+    }
+    if key_focus(app, ctx, size, egui::Key::Home).as_deref() == Some(target) {
+        return true;
+    }
+    (0..80).any(|_| key_focus(app, ctx, size, egui::Key::ArrowDown).as_deref() == Some(target))
+}
+
+/// One Tab or Shift+Tab, then the focus once it has settled.
+fn tab_once(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    modifiers: egui::Modifiers,
+) -> (Option<String>, bool) {
+    frame_at(app, ctx, size, vec![key(egui::Key::Tab, modifiers)]);
+    settled_tree_focus(app, ctx, size)
+}
+
+/// The tree is one Tab stop (roving focus): Tab enters it at the selected
+/// row, the arrow keys move within it, and one Tab or Shift+Tab leaves it;
+/// coming back either way lands on the selected row again. With the
+/// selected row closed away, Tab enters at the first row.
+#[test]
+fn the_tree_is_one_tab_stop_entered_at_the_selected_row() {
+    use egui::Key::*;
+    let shift = egui::Modifiers::SHIFT;
+    let none = egui::Modifiers::NONE;
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(MESH));
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(tab_into_tree(&mut app, &ctx, size), "Mesh", "{size:?}");
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, ArrowUp).as_deref(),
+            Some("Initial conditions")
+        );
+        let (after, item) = tab_once(&mut app, &ctx, size, none);
+        assert!(!item, "{size:?}: one Tab leaves the tree, not {after:?}");
+        let (back, item) = tab_once(&mut app, &ctx, size, shift);
+        assert!(item, "{size:?}: Shift+Tab comes back, not {back:?}");
+        assert_eq!(back.as_deref(), Some("Mesh"), "{size:?}");
+        let (before, item) = tab_once(&mut app, &ctx, size, shift);
+        assert!(!item, "{size:?}: one Shift+Tab leaves, not {before:?}");
+        let (again, item) = tab_once(&mut app, &ctx, size, none);
+        assert!(item, "{size:?}: Tab comes back, not {again:?}");
+        assert_eq!(again.as_deref(), Some("Mesh"), "{size:?}");
+        // The selected row is not shown: Tab enters at the first row.
+        app.study_tree.closed.insert(Branch::Scenario);
+        tab_once(&mut app, &ctx, size, none);
+        assert_eq!(tab_into_tree(&mut app, &ctx, size), "Note", "{size:?}");
+    }
+}
+
+/// Space on a focused row opens it, as Enter does.
+#[test]
+fn space_opens_a_tree_row() {
+    use egui::Key::*;
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(GEOMETRY));
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(tab_into_tree(&mut app, &ctx, size), "Geometry");
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, ArrowDown).as_deref(),
+            Some("Scenario 1")
+        );
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, ArrowDown).as_deref(),
+            Some("Materials")
+        );
+        assert_eq!(app.route(), Route::Setup(GEOMETRY), "arrows only move");
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(Space, egui::Modifiers::NONE)],
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(app.route(), Route::Setup(PHYSICS), "{size:?}");
+        assert_eq!(app.selected_branch(), Branch::Materials);
+    }
+}
+
+/// The tree takes focus and is walked with the arrow keys at both sizes:
+/// Down and Up move a row, Left closes a branch (or goes to its parent),
+/// Right opens it (or goes to its first row), End and Home go to the last
+/// and first row, and Enter opens the focused branch's panel.
+#[test]
+fn the_tree_is_walked_with_the_arrow_keys_and_enter_opens_a_branch() {
+    use egui::Key::*;
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(GEOMETRY));
+        frame_at(&mut app, &ctx, size, vec![]);
+        // Tab enters at the selected row; Home goes to the first.
+        assert_eq!(tab_into_tree(&mut app, &ctx, size), "Geometry", "{size:?}");
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, Home).as_deref(),
+            Some("Note")
+        );
+        let walk = [
+            "Design 1",
+            "Geometry",
+            "Scenario 1",
+            "Materials",
+            "Boundary conditions",
+            "Initial conditions",
+            "Mesh",
+        ];
+        for name in walk {
+            assert_eq!(
+                key_focus(&mut app, &ctx, size, ArrowDown).as_deref(),
+                Some(name),
+                "{size:?}"
+            );
+        }
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, ArrowUp).as_deref(),
+            Some("Initial conditions")
+        );
+        // Left on a row that does not open goes to its parent; Left again
+        // closes the Scenario, whose rows go; Right opens it again.
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, ArrowLeft).as_deref(),
+            Some("Scenario 1")
+        );
+        key_focus(&mut app, &ctx, size, ArrowLeft);
+        assert!(app.study_tree.closed.contains(&Branch::Scenario));
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, End).as_deref(),
+            Some("Scenario 1"),
+            "{size:?}: the Scenario's rows are closed"
+        );
+        let (_, tree) = focused_node(frame_at(&mut app, &ctx, size, vec![]));
+        let scenario = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .unwrap()
+            .1
+            .clone();
+        assert_eq!(scenario.role(), egui::accesskit::Role::TreeItem);
+        assert_eq!(scenario.is_expanded(), Some(false));
+        key_focus(&mut app, &ctx, size, ArrowRight);
+        assert!(!app.study_tree.closed.contains(&Branch::Scenario));
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, ArrowRight).as_deref(),
+            Some("Materials"),
+            "{size:?}: Right on an open branch goes to its first row"
+        );
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, End).as_deref(),
+            Some("Results")
+        );
+        assert_eq!(
+            app.route(),
+            Route::Setup(GEOMETRY),
+            "arrows only move focus"
+        );
+        key_focus(&mut app, &ctx, size, ArrowUp);
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(Enter, egui::Modifiers::NONE)],
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(app.route(), Route::Setup(SOLVE), "{size:?}");
+        assert!(labels(frame_at(&mut app, &ctx, size, vec![]))
+            .iter()
+            .any(|l| l == "Start simulation"));
+        // Focus stays on the row, so the walk goes on from it.
+        assert_eq!(
+            focused_node(frame_at(&mut app, &ctx, size, vec![]))
+                .0
+                .as_deref(),
+            Some("Solve")
+        );
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, Home).as_deref(),
+            Some("Note")
+        );
+        // A branch without a panel of its own: the task pane says what it holds.
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(Enter, egui::Modifiers::NONE)],
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(app.selected_branch(), Branch::Note);
+        assert!(labels(frame_at(&mut app, &ctx, size, vec![]))
+            .iter()
+            .any(|l| l.starts_with("A note for the whole study")));
+    }
 }
 
 #[test]
-fn stage_list_navigates_by_keyboard_and_pointer() {
+fn a_click_on_a_tree_row_opens_its_panel() {
     let ctx = context();
     let mut app = Workspace::default();
     app.navigate(Route::Setup(0));
     frame(&mut app, &ctx, vec![]);
-    assert!(tab_to(&mut app, &ctx, "Solve"));
-    frame(
-        &mut app,
-        &ctx,
-        vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-    );
     frame(&mut app, &ctx, vec![]);
-    assert_eq!(app.route(), Route::Setup(4));
-    // The task pane shows the chosen stage under its heading.
-    assert!(labels(frame(&mut app, &ctx, vec![]))
-        .iter()
-        .any(|l| l == "Start simulation"));
-    let (rect, _) = app
-        .stage_rows
-        .iter()
-        .find(|(_, name)| name == "Mesh")
-        .cloned()
-        .unwrap();
+    let rect = app.branch_rect(Branch::Mesh);
     for pressed in [true, false] {
         frame(
             &mut app,
@@ -818,30 +1075,44 @@ fn stage_list_navigates_by_keyboard_and_pointer() {
             ],
         );
     }
-    assert_eq!(app.route(), Route::Setup(3));
+    assert_eq!(app.route(), Route::Setup(MESH));
+    assert_eq!(app.selected_branch(), Branch::Mesh);
 }
 
+/// The Case menu holds no setup steps (the tree is the route into setup)
+/// and the View menu no Stage list.
 #[test]
-fn case_menu_goes_to_stage_and_returns_focus_to_case() {
+fn the_case_menu_has_no_stage_items_and_the_view_menu_no_stage_list() {
     let ctx = context();
     let mut app = Workspace::default();
     app.navigate(Route::Setup(0));
     frame(&mut app, &ctx, vec![]);
-    assert!(tab_to(&mut app, &ctx, "Case"));
-    frame(
-        &mut app,
-        &ctx,
-        vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-    );
-    frame(&mut app, &ctx, vec![]);
-    assert!(tab_to(&mut app, &ctx, "Boundary conditions"));
-    frame(
-        &mut app,
-        &ctx,
-        vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-    );
-    assert_eq!(app.route(), Route::Setup(2));
-    assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Case"));
+    for (menu, gone) in [("Case", "Boundary conditions"), ("View", "Stage list")] {
+        assert!(tab_to(&mut app, &ctx, menu));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        let tree = tree_of(frame(&mut app, &ctx, vec![]));
+        let names: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() != egui::accesskit::Role::TreeItem)
+            .filter_map(|(_, n)| n.label())
+            .collect();
+        assert!(
+            names.contains(&"Resume current setup") || names.contains(&"Task pane"),
+            "{menu}: {names:?}"
+        );
+        assert!(!names.contains(&gone), "{menu}: {names:?}");
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        frame(&mut app, &ctx, vec![]);
+    }
 }
 
 /// Names that offered a STEP start or the old STEP converter controls.
@@ -1399,88 +1670,371 @@ fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
 }
 
 #[test]
-fn stage_names_never_run_into_their_state_words() {
-    // "Boundary conditions" met "Complete" in the default-width Stage list.
+fn branch_names_never_run_into_their_inline_settings() {
     let ctx = context();
     for size in SIZES {
         let mut app = Workspace::default();
         app.navigate(Route::Setup(PHYSICS));
         frame_at(&mut app, &ctx, size, vec![]);
         let texts = painted_texts(&frame_at(&mut app, &ctx, size, vec![]));
-        let words = ["Complete", "Incomplete", "Review", "Rerun", "Stale"];
         let mut rows = 0;
-        for (stage, name_rect) in texts.iter().filter(|(text, rect)| {
-            STAGES.iter().any(|s| {
-                text == s || (text.ends_with('…') && s.starts_with(text.trim_end_matches('…')))
-            }) && rect.left() < 400.0
-        }) {
-            let Some((word, word_rect)) = texts.iter().find(|(text, rect)| {
-                words.contains(&text.as_str())
-                    && (rect.center().y - name_rect.center().y).abs() < 4.0
+        for branch in Branch::ALL {
+            let rect = app.branch_rect(branch);
+            let name = app.branch_name(branch);
+            let settings = app.branch_settings(branch);
+            let in_row = |text: &Rect| rect.contains(text.center());
+            let Some((_, name_rect)) = texts.iter().find(|(text, r)| {
+                in_row(r)
+                    && (*text == name
+                        || (text.ends_with('…') && name.starts_with(text.trim_end_matches('…'))))
             }) else {
-                continue;
+                panic!("{size:?}: no name for {branch:?} in {texts:?}");
             };
-            rows += 1;
-            assert!(
-                name_rect.right() <= word_rect.left(),
-                "{size:?}: {stage:?} ends at {} past {word:?} at {}",
-                name_rect.right(),
-                word_rect.left()
-            );
+            if settings.is_empty() {
+                continue;
+            }
+            // The settings may be cut short with an ellipsis, never overlap.
+            if let Some((_, settings_rect)) = texts.iter().find(|(text, r)| {
+                in_row(r)
+                    && (r.center().y - name_rect.center().y).abs() < 4.0
+                    && (*text == settings
+                        || (text.ends_with('…')
+                            && settings.starts_with(text.trim_end_matches('…'))))
+            }) {
+                rows += 1;
+                assert!(
+                    name_rect.right() <= settings_rect.left(),
+                    "{size:?}: {name:?} ends at {} past {settings:?} at {}",
+                    name_rect.right(),
+                    settings_rect.left()
+                );
+            }
         }
-        assert_eq!(
-            rows,
-            STAGES.len(),
-            "{size:?}: a state word on each row: {texts:?}"
-        );
+        assert!(rows >= 5, "{size:?}: settings shown inline: {texts:?}");
     }
 }
 
+/// Every branch row is a tree item named by its branch, inside a tree
+/// named "Design study tree", with its settings, its state and whether it
+/// is the Next step as its description, focused or not; the Design and
+/// Scenario rows say whether they are open.
 #[test]
-fn every_stage_row_carries_its_state_as_description_without_focus() {
-    let ctx = context();
-    let mut app = Workspace::default();
-    app.navigate(Route::Setup(PHYSICS));
-    frame(&mut app, &ctx, vec![]);
-    ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
-    let tree = frame(&mut app, &ctx, vec![])
-        .platform_output
-        .accesskit_update
-        .unwrap();
-    for (index, stage) in STAGES.iter().enumerate() {
-        let expected = app.stage_state(index).description();
-        let row = tree
+fn every_branch_row_is_a_tree_item_with_its_state_as_description() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(PHYSICS));
+        frame_at(&mut app, &ctx, size, vec![]);
+        ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+        let tree = tree_of(frame_at(&mut app, &ctx, size, vec![]));
+        let container = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.label() == Some(stage) && n.role() == egui::accesskit::Role::Button);
-        let description = row.and_then(|(_, n)| n.description());
-        assert_eq!(
-            description,
-            Some(expected.as_str()),
-            "{stage}: {:?}",
-            tree.nodes
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Tree)
+            .expect("a tree");
+        assert_eq!(container.1.label(), Some(study_tree::TREE_NAME));
+        for branch in Branch::ALL {
+            let name = app.branch_name(branch);
+            let row = tree
+                .nodes
                 .iter()
-                .filter(|(_, n)| n.description().is_some()
-                    || n.label().is_some_and(|l| STAGES.contains(&l)))
-                .map(|(_, n)| (n.role(), n.label(), n.description()))
-                .collect::<Vec<_>>()
-        );
+                .find(|(_, n)| {
+                    n.label() == Some(name.as_str()) && n.role() == egui::accesskit::Role::TreeItem
+                })
+                .unwrap_or_else(|| panic!("{size:?}: no tree item {name}"))
+                .1
+                .clone();
+            assert_eq!(
+                row.description(),
+                Some(app.branch_description(branch).as_str()),
+                "{size:?}: {name}"
+            );
+            assert_eq!(row.level(), Some(branch.depth() + 1), "{name}");
+            assert_eq!(
+                row.is_selected(),
+                Some(branch == Branch::Materials),
+                "{name}"
+            );
+            let folds = matches!(branch, Branch::Design | Branch::Scenario);
+            assert_eq!(row.is_expanded(), folds.then_some(true), "{name}");
+        }
     }
 }
 
+/// Next step: each branch shows a tick or what it needs, and the first
+/// unfinished one is marked Next, by text and in its description.
 #[test]
-fn stage_state_words_meet_text_contrast_in_both_themes() {
+fn the_first_unfinished_branch_is_marked_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _case) = stages::tests::open_case(dir.path());
+    let ctx = context();
+    frame(&mut app, &ctx, vec![]);
+    // A created, meshed and solved internal-flow case without its model:
+    // Geometry needs the fluid region and is Next; every later step is done.
+    assert!(matches!(
+        app.branch_mark(Branch::Geometry),
+        study_tree::Mark::Needs(_)
+    ));
+    assert_eq!(app.next_branch(), Some(Branch::Geometry));
+    assert_eq!(app.branch_mark(Branch::Design), study_tree::Mark::Plain);
+    // As external flow (the flow box), Geometry is done too.
+    app.domain.set_internal(false);
+    frame(&mut app, &ctx, vec![]);
+    for branch in Branch::STEPS {
+        assert_eq!(
+            app.branch_mark(branch),
+            study_tree::Mark::Done,
+            "{branch:?}"
+        );
+    }
+    assert_eq!(app.next_branch(), None);
+    assert_eq!(app.branch_mark(Branch::Scenario), study_tree::Mark::Done);
+    // A fluid out of its valid range: Materials needs it and is Next.
+    app.temperature = 10.0;
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.next_branch(), Some(Branch::Materials));
+    assert!(matches!(
+        app.branch_mark(Branch::Materials),
+        study_tree::Mark::Needs(_)
+    ));
+    let description = app.branch_description(Branch::Materials);
+    assert!(
+        description.contains("Needs: Choose a fluid") && description.ends_with("Next step"),
+        "{description}"
+    );
+    assert_eq!(app.branch_mark(Branch::Scenario), study_tree::Mark::Plain);
+    let texts = painted_texts(&frame(&mut app, &ctx, vec![]));
+    let row = app.branch_rect(Branch::Materials);
+    for text in ["Next", "Choose a fluid"] {
+        assert!(
+            texts
+                .iter()
+                .any(|(t, r)| t.starts_with(text) && row.contains(r.center())),
+            "{text} in the Materials row: {texts:?}"
+        );
+    }
+    // Without a study, Geometry is Next and says how to start one.
+    let mut app = Workspace::default();
+    app.navigate(Route::Setup(GEOMETRY));
+    assert_eq!(app.next_branch(), Some(Branch::Geometry));
+    assert_eq!(
+        app.branch_mark(Branch::Geometry),
+        study_tree::Mark::Needs("Start a study with File → New.".into())
+    );
+}
+
+#[test]
+fn tree_text_meets_text_contrast_in_both_themes() {
     // Small text (11 px): WCAG AA asks for 4.5:1 against the panel.
     let ctx = context();
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let visuals = ctx.style_of(theme).visuals.clone();
-        let ratio = contrast(stage_state_color(&visuals), visuals.panel_fill);
+        let ratio = contrast(tree_text_color(&visuals), visuals.panel_fill);
         assert!(ratio >= 4.5, "{theme:?}: {ratio:.2}:1");
     }
 }
 
+/// The Next chip's text and outline (the accent's ink) on the panel and on
+/// the selected row.
 #[test]
-fn stage_state_words_meet_text_contrast_on_the_selected_row_too() {
+fn the_next_chip_meets_text_contrast_plain_and_selected() {
+    let ctx = context();
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let visuals = ctx.style_of(theme).visuals.clone();
+        let tokens = Tokens::themed(theme == egui::Theme::Dark, Default::default());
+        let accent =
+            solidcraft_theme::TabAccent::for_ramp(&tokens, solidcraft_theme::AccentRamp::Main);
+        let plain = contrast(accent.ink, visuals.panel_fill);
+        assert!(plain >= 4.5, "{theme:?}: {plain:.2}:1 on the panel");
+        let selected = contrast(accent.ink, over(accent.soft, visuals.panel_fill));
+        assert!(
+            selected >= 4.5,
+            "{theme:?}: {selected:.2}:1 on the selected row"
+        );
+    }
+}
+
+/// Every text a frame shows or publishes: each painted text, each node's
+/// label, value and description, and the status.
+fn shown_texts(app: &Workspace, output: egui::FullOutput) -> Vec<String> {
+    let mut seen: Vec<String> = painted_texts(&output)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    for (_, node) in &tree_of(output).nodes {
+        seen.extend(
+            [node.label(), node.value(), node.description()]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned),
+        );
+    }
+    seen.push(app.status.clone());
+    seen
+}
+
+/// Text that still names a stage: "stage" anywhere, or the old "Physics
+/// fluid" for the Materials branch's fluid.
+fn says_stage(text: &str) -> bool {
+    let text = text.to_lowercase();
+    text.contains("stage") || text.contains("physics fluid")
+}
+
+/// The tooltips of the controls on screen: each button, tree row, tab,
+/// combo and check box hovered in turn.
+fn hovered_texts(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> Vec<String> {
+    use egui::accesskit::Role;
+    let output = frame_at(app, ctx, size, vec![]);
+    let p = output.pixels_per_point as f64;
+    let spots: Vec<egui::Pos2> = tree_of(output)
+        .nodes
+        .iter()
+        .filter(|(_, n)| {
+            matches!(
+                n.role(),
+                Role::Button | Role::TreeItem | Role::Tab | Role::ComboBox | Role::CheckBox
+            )
+        })
+        .filter_map(|(_, n)| n.bounds())
+        .map(|b| {
+            pos2(
+                ((b.x0 + b.x1) / 2. / p) as f32,
+                ((b.y0 + b.y1) / 2. / p) as f32,
+            )
+        })
+        .filter(|at| at.x < size.x && at.y < size.y)
+        .collect();
+    let mut seen = Vec::new();
+    for at in spots {
+        // A tooltip shows once the pointer has come to rest on it.
+        for _ in 0..6 {
+            frame_at(app, ctx, size, vec![egui::Event::PointerMoved(at)]);
+        }
+        let output = frame_at(app, ctx, size, vec![egui::Event::PointerMoved(at)]);
+        seen.extend(shown_texts(app, output));
+    }
+    frame_at(app, ctx, size, vec![egui::Event::PointerGone]);
+    seen
+}
+
+/// The items of each menu-bar menu, each opened by a click and closed by
+/// Escape.
+fn menu_texts(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> Vec<String> {
+    let mut seen = Vec::new();
+    for menu in ["File", "Edit", "View", "Case", "Help"] {
+        assert!(click_named(app, ctx, size, menu), "{menu}");
+        let output = frame_at(app, ctx, size, vec![]);
+        seen.extend(shown_texts(app, output));
+        frame_at(
+            app,
+            ctx,
+            size,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        frame_at(app, ctx, size, vec![]);
+    }
+    seen
+}
+
+/// No visible or spoken text says "stage" (the stages are gone, CONTEXT.md),
+/// nor "Physics fluid": every label, value and description, every painted
+/// text and the status, on every branch at 1280×800; the tooltips of the
+/// controls on screen, the menu-bar menus and Solve's readiness list; for a
+/// new study, a blocked one, a solved case, a solved case under review and
+/// one with stale results.
+#[test]
+fn no_visible_text_says_stage() {
+    let ctx = context();
+    ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let size = SIZES[0];
+    let dir = tempfile::tempdir().unwrap();
+    let new = || {
+        let mut app = Workspace {
+            case: "case".into(),
+            ..Default::default()
+        };
+        app.navigate(Route::Setup(GEOMETRY));
+        app
+    };
+    let solved = |name: &str| {
+        let dir = dir.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        stages::tests::open_case(&dir).0
+    };
+    let none = |_: &mut Workspace| {};
+    // A fluid out of its range: Solve's list and the Materials row need it.
+    let blocked = |app: &mut Workspace| app.temperature = 400.;
+    let review = |app: &mut Workspace| {
+        app.marks.review.extend([GEOMETRY, BOUNDARY_CONDITIONS]);
+    };
+    let stale = |app: &mut Workspace| {
+        app.marks.results_stale = true;
+        app.marks.mesh_stale = true;
+    };
+    type Mark = fn(&mut Workspace);
+    let states: [(&str, Workspace, Mark); 5] = [
+        ("new", new(), none),
+        ("blocked", new(), blocked),
+        ("solved", solved("solved"), none),
+        ("review", solved("review"), review),
+        ("stale", solved("stale"), stale),
+    ];
+    let mut tooltips = 0;
+    for (state, mut app, mark) in states {
+        let mut seen = Vec::new();
+        for branch in Branch::ALL {
+            app.select_branch(branch);
+            // Leaving a panel clears its review mark: mark the state again.
+            mark(&mut app);
+            for _ in 0..3 {
+                frame_at(&mut app, &ctx, size, vec![]);
+            }
+            assert_eq!(app.selected_branch(), branch, "{state}");
+            let output = frame_at(&mut app, &ctx, size, vec![]);
+            let shown = shown_texts(&app, output);
+            let bad: Vec<&String> = shown.iter().filter(|t| says_stage(t)).collect();
+            assert!(bad.is_empty(), "{state} {branch:?}: {bad:?}");
+        }
+        app.select_branch(Branch::Geometry);
+        mark(&mut app);
+        let hovered = hovered_texts(&mut app, &ctx, size);
+        // A Ribbon button's tooltip ("Open Geometry") was seen: the
+        // hovering reached them.
+        assert!(
+            hovered.iter().any(|t| t.starts_with("Open ")),
+            "{state}: no tooltip seen"
+        );
+        tooltips += hovered.len();
+        seen.extend(hovered);
+        seen.extend(menu_texts(&mut app, &ctx, size));
+        // Solve's readiness list, when Solve has needs (a ready Solve
+        // would start the solver).
+        if !app.solve_needs().is_empty() {
+            app.toolbar_solve();
+            assert!(app.toolbar.readiness_open, "{state}");
+            for _ in 0..2 {
+                frame_at(&mut app, &ctx, size, vec![]);
+            }
+            let output = frame_at(&mut app, &ctx, size, vec![]);
+            seen.extend(shown_texts(&app, output));
+        }
+        let bad: Vec<&String> = seen.iter().filter(|t| says_stage(t)).collect();
+        assert!(bad.is_empty(), "{state}: {bad:?}");
+    }
+    assert!(tooltips > 0);
+    // A model that cannot be copied for its preview says so plainly.
+    let mut app = new();
+    app.geometry = dir.path().join("missing.stl").display().to_string();
+    app.preview_geometry();
+    assert!(app.status.starts_with("Cannot "), "{}", app.status);
+    assert!(!says_stage(&app.status), "{}", app.status);
+    if let Some((_, kept)) = app.status.split_once("; retained ") {
+        let _ = std::fs::remove_dir_all(kept);
+    }
+}
+
+#[test]
+fn tree_text_meets_text_contrast_on_the_selected_row_too() {
     let ctx = context();
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let visuals = ctx.style_of(theme).visuals.clone();
@@ -1488,9 +2042,86 @@ fn stage_state_words_meet_text_contrast_on_the_selected_row_too() {
         let accent =
             solidcraft_theme::TabAccent::for_ramp(&tokens, solidcraft_theme::AccentRamp::Main);
         let background = over(accent.soft, visuals.panel_fill);
-        let ratio = contrast(selected_stage_state_color(&visuals, accent), background);
+        let ratio = contrast(selected_tree_text_color(&visuals, accent), background);
         assert!(ratio >= 4.5, "{theme:?}: {ratio:.2}:1 on the selected row");
     }
+}
+
+/// The Ribbon under the menu bar: a tab list with Setup and Results; every
+/// button opens the same panel as the matching tree row, tools not built
+/// yet are greyed out, and the tab switches to Results once there are
+/// results.
+#[test]
+fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(GEOMETRY));
+        frame_at(&mut app, &ctx, size, vec![]);
+        let tree = tree_of(frame_at(&mut app, &ctx, size, vec![]));
+        let tabs = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::TabList)
+            .expect("the Ribbon's tab list");
+        assert_eq!(tabs.1.label(), Some(ribbon::NAME));
+        for tab in [ribbon::Tab::Setup, ribbon::Tab::Results] {
+            app.ribbon.tab = tab;
+            frame_at(&mut app, &ctx, size, vec![]);
+            let tree = tree_of(frame_at(&mut app, &ctx, size, vec![]));
+            let tab_node = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.role() == egui::accesskit::Role::Tab && n.label() == Some(tab.name())
+                })
+                .expect("tab");
+            assert_eq!(tab_node.1.is_selected(), Some(true), "{tab:?}");
+            for tool in ribbon::tools(tab) {
+                let tree = tree_of(frame_at(&mut app, &ctx, size, vec![]));
+                let button = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| {
+                        n.label() == Some(tool.label) && n.role() == egui::accesskit::Role::Button
+                    })
+                    .unwrap_or_else(|| panic!("{size:?}: no {} button", tool.label))
+                    .1
+                    .clone();
+                assert_eq!(button.is_disabled(), tool.opens.is_none(), "{}", tool.label);
+                // On screen, on the Ribbon's one row, at both sizes.
+                let bounds = button.bounds().expect("bounds");
+                assert!(
+                    bounds.x1 <= f64::from(size.x) && bounds.y1 <= 120.0,
+                    "{size:?}: {} at {bounds:?}",
+                    tool.label
+                );
+                let Some(branch) = tool.opens else {
+                    continue;
+                };
+                app.navigate(Route::Setup(GEOMETRY));
+                app.select_branch(Branch::Note);
+                assert!(
+                    click_named(&mut app, &ctx, size, tool.label),
+                    "{}",
+                    tool.label
+                );
+                assert_eq!(app.selected_branch(), branch, "{size:?}: {}", tool.label);
+                assert_eq!(app.route(), Route::Setup(branch.panel().unwrap()));
+            }
+        }
+        assert_eq!(app.ribbon.tab, ribbon::Tab::Results, "no results: stays");
+    }
+    // Results appear: the tab switches once, and may be switched back.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _case) = stages::tests::open_case(dir.path());
+    let ctx = context();
+    assert_eq!(app.ribbon.tab, ribbon::Tab::Setup);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.ribbon.tab, ribbon::Tab::Results);
+    app.ribbon.tab = ribbon::Tab::Setup;
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.ribbon.tab, ribbon::Tab::Setup);
 }
 
 /// The keyboard route through the New case dialog at both window sizes:

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The Stage list, its View → Stage list entry and the Case menu's stage items (#146):
+  the Design study tree and the Ribbon replace them.
 - The view buttons on the toolbar over the viewport (#131): the four orbit buttons, Zoom
   view in and out, Fit view and the Show surface eye. The toolbar keeps Solve and, on
   Results, Slice. Every action stays reachable: View → Camera and surface (Show surface,
@@ -22,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Undo and Redo of setup changes (#145, docs/adr/0015). Every material assignment (the
-  fluid region's material from the tree, the Geometry task pane or the Physics stage)
-  and every change to the settings on the Solve stage is a named command. Edit → Undo
+  fluid region's material from the tree, the Geometry panel or Materials) and every
+  change to the Solve settings is a named command. Edit → Undo
   and Redo (Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z) are named after the command, for example
   "Undo Edit material", and are disabled when there is nothing to undo or redo. Undo
   restores the exact previous setup, including what Save writes. The history survives
@@ -32,6 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a run, navigation, Undo or Redo acts on it; each arrow-key step is one command.
   Solving, meshing and saving are not commands.
 
+- Design study tree and Ribbon (#146, docs/adr/0004): the tree on the left shows the
+  Note, the Design with its Geometry and Geometry pieces, and the Scenario with
+  Materials, Boundary conditions, Initial conditions, Mesh, Solve and Results with its
+  slices. Each branch shows its main settings inline and a tick or a line saying what it
+  needs, and the first unfinished one is marked Next. Selecting a branch opens its
+  existing panel in the task pane. The tree is an accessible tree of tree items, walked
+  with the arrow keys (Left and Right close and open, Home and End), and Enter opens a
+  row. The Ribbon under the menu bar has Setup and Results tabs; each button opens the
+  same panel as its tree row, tools not built yet are greyed out, and the tab switches to
+  Results once results exist. The Physics panel is now opened from Materials.
 - Design study document (#144): File → New's New case dialog asks for an optional
   model (STEP or STL), a name and a location, and creates the Study folder there with
   one Design holding one Scenario and its Case folder `Design 1/Scenario 1/`; a folder

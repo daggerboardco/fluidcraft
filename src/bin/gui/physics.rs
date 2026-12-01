@@ -86,7 +86,7 @@ pub(super) fn material_lines(
 
 impl Workspace {
     /// Internal or External flow. A change updates the Geometry and Boundary
-    /// conditions stages, which the Stage list then marks for review.
+    /// conditions stages, which the Design study tree then marks for review.
     pub(super) fn set_flow_type(&mut self, internal: bool) {
         let before = self.domain.internal();
         if before == internal {

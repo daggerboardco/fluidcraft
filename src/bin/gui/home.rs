@@ -323,7 +323,10 @@ impl Workspace {
         let bytes = match result {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.status = format!("Cannot stage preview: {error}; retained {}", root.display());
+                self.status = format!(
+                    "Cannot copy the geometry for its preview: {error}; retained {}",
+                    root.display()
+                );
                 return;
             }
         };
@@ -776,8 +779,10 @@ impl Workspace {
         self.preview_mesh = None;
         self.mesh = None;
         self.detail.clear();
+        self.study_tree = Default::default();
         self.navigate(Route::Setup(0));
-        self.status = "Set up each stage, then create the case on the Geometry stage".into();
+        self.status =
+            "Set up each branch of the Design study tree, then create the case in Geometry".into();
         if !new.model.is_empty() {
             self.finish_geometry_pick(Ok(Some(new.model.into())));
         }

@@ -126,12 +126,12 @@ impl Editor {
     pub fn boundary_conditions(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) {
         if let Some(flow) = &mut self.setup.internal {
             if flow.boundaries.is_empty() {
-                ui.label("No boundary regions yet. Name the faces of the model on the Geometry stage (for example inlet, outlet, wall).");
+                ui.label("No boundary regions yet. Name the faces of the model in Geometry (for example inlet, outlet, wall).");
                 return;
             }
             if !self.regions.is_empty() {
                 ui.label(format!(
-                    "Regions named on the Geometry stage: {}. Types are guessed from the names; check each one.",
+                    "Regions named in Geometry: {}. Types are guessed from the names; check each one.",
                     self.regions.join(", ")
                 ));
             }
@@ -152,7 +152,7 @@ impl Editor {
             });
             ui.label("lowerWall = y-min; upperWall = y-max; sideWalls = both z faces; any solid surface = wall. All use noSlip velocity / zeroGradient pressure. Other patch roles are unsupported.");
         } else {
-            ui.label("The baseline box: velocity inlet at x-min, pressure outlet at x-max, no-slip walls elsewhere and on the part. To set the inlet velocity and outlet pressure, choose Set the flow box on the Geometry stage.");
+            ui.label("The baseline box: velocity inlet at x-min, pressure outlet at x-max, no-slip walls elsewhere and on the part. To set the inlet velocity and outlet pressure, choose Set the flow box in Geometry.");
         }
         self.problem(ui, solid);
     }
@@ -187,14 +187,16 @@ impl Editor {
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_label(name));
         } else {
-            ui.label("Cell size: the baseline box's. Choose Set the flow box on the Geometry stage to set it.");
+            ui.label(
+                "Cell size: the baseline box's. Choose Set the flow box in Geometry to set it.",
+            );
         }
         if part {
             ui.checkbox(layers, "Generate boundary layers");
         }
     }
 
-    // Only what blocks generation; the Stage list says when a stage is complete.
+    // Only what blocks generation; the Design study tree says when a branch is done.
     fn problem(&self, ui: &mut egui::Ui, solid: Option<BoundingBox>) {
         if !self.enabled {
             return;
@@ -786,7 +788,7 @@ mod tests {
         }
         assert!(labels
             .iter()
-            .any(|l| l.starts_with("Regions named on the Geometry stage: inlet, outlet, wall.")));
+            .any(|l| l.starts_with("Regions named in Geometry: inlet, outlet, wall.")));
         // No named regions: the stage says where they are named.
         editor.setup.internal.as_mut().unwrap().boundaries.clear();
         frame(&ctx, &mut editor, true, vec![]);

@@ -1,4 +1,4 @@
-//! The geometry pieces under the Geometry entry of the Stage list (#107):
+//! The geometry pieces under the Geometry branch of the Design study tree (#107):
 //! the imported body (the fluid region for internal flow) and its boundary
 //! regions, each with a show/hide eye, and a right-click Material menu.
 //!
@@ -221,7 +221,7 @@ impl Workspace {
                 // The fluid region's fluid is the Physics fluid.
                 self.execute(commands::EDIT_MATERIAL, commands::Change::Material(id));
                 self.status = format!(
-                    "{} material: {name}. The Physics fluid is {name}.",
+                    "{} material: {name}. The fluid in Materials is {name}.",
                     piece.label
                 );
                 true
@@ -233,7 +233,7 @@ impl Workspace {
         }
     }
 
-    /// A Stage list event on a geometry row (`index` in tree order).
+    /// A Design study tree event on a geometry row (`index` in tree order).
     pub(super) fn geometry_row_event(&mut self, index: u32, event: GeometryEvent) {
         let Some(piece) = self.geometry_pieces().into_iter().nth(index as usize) else {
             return;

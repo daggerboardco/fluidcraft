@@ -601,7 +601,7 @@ impl Workspace {
                 self.simulations.result_id = Some(id);
                 self.status = format!("Viewing retained results — {}", self.simulations.source);
                 self.simulations.results = Some(root);
-                self.stage = super::RESULTS;
+                self.set_stage(super::RESULTS);
                 self.home_page = false;
             }
             HistoryCompletion::Activate {
@@ -1167,6 +1167,28 @@ mod tests {
                 assert_eq!(focus_label(&tree), Some("File"));
             }
         }
+        Ok(())
+    }
+    /// Viewing retained results from Simulation history shows Results: a
+    /// branch with no panel selected in the Design study tree (the Note)
+    /// does not stay selected over it.
+    #[test]
+    fn viewing_retained_results_selects_the_results_branch() -> anyhow::Result<()> {
+        use crate::study_tree::Branch;
+        let mut app = Workspace {
+            case: "case".into(),
+            ..Default::default()
+        };
+        app.navigate(Route::Setup(super::super::GEOMETRY));
+        app.select_branch(Branch::Note);
+        assert_eq!(app.selected_branch(), Branch::Note);
+        app.finish_history_work(HistoryCompletion::Results {
+            id: 1,
+            root: tempfile::tempdir()?,
+            source: "run 1".into(),
+        });
+        assert_eq!(app.stage, super::super::RESULTS);
+        assert_eq!(app.selected_branch(), Branch::Results);
         Ok(())
     }
     #[test]

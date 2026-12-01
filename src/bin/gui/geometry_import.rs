@@ -428,7 +428,7 @@ impl Workspace {
         match &self.regions {
             Some(regions) if !regions.is_empty() => {
                 ui.label(format!(
-                    "Boundary regions: {}. For Internal flow (Physics stage), set each region's condition on the Boundary conditions stage.",
+                    "Boundary regions: {}. For Internal flow (set in Materials), set each region's condition in Boundary conditions.",
                     regions.join(", ")
                 ));
             }
@@ -457,7 +457,7 @@ impl Workspace {
     pub(super) fn internal_flow_blocker(&self) -> Option<String> {
         let flow = self.domain.setup.internal.as_ref()?;
         if self.geometry.is_empty() {
-            return Some("Internal flow needs a fluid region: Import geometry… a STEP model or a named-region STL on this stage.".into());
+            return Some("Internal flow needs a fluid region: Import geometry… a STEP model or a named-region STL in Geometry.".into());
         }
         if !self.preview_ready() {
             return None; // Preview first, said by the caller.
@@ -468,7 +468,7 @@ impl Workspace {
                 flow.validate()
                     .and_then(|()| flow.validate_region_names(&names))
                     .err()
-                    .map(|e| format!("{e} (Boundary conditions stage)"))
+                    .map(|e| format!("{e} (in Boundary conditions)"))
             }
             _ => Some("Internal flow needs named boundary regions, and this geometry has none. Import a STEP model and name its faces, or an ASCII STL with one solid per region.".into()),
         }
@@ -1962,8 +1962,7 @@ pub(super) mod gui_tests {
         assert!(
             names
                 .iter()
-                .any(|n| n
-                    .starts_with("Regions named on the Geometry stage: pipe_in, main_out, bore.")),
+                .any(|n| n.starts_with("Regions named in Geometry: pipe_in, main_out, bore.")),
             "{names:?}"
         );
         assert!(tab_to(

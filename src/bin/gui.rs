@@ -24,17 +24,19 @@ mod menu_bar;
 mod physics;
 #[path = "gui/preferences.rs"]
 mod preferences;
+#[path = "gui/ribbon.rs"]
+mod ribbon;
 #[path = "gui/simulations.rs"]
 mod simulations;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/stage_layout_tests.rs"]
 mod stage_layout_tests;
-#[path = "gui/stage_tree.rs"]
-mod stage_tree;
 #[path = "gui/stages.rs"]
 mod stages;
 #[path = "gui/start_summary.rs"]
 mod start_summary;
+#[path = "gui/study_tree.rs"]
+mod study_tree;
 #[path = "gui/toolbar.rs"]
 mod toolbar;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
@@ -44,10 +46,11 @@ use fluidcraft::{
 };
 use solidcraft_theme::Tokens;
 use solidcraft_ui_kit as kit;
-/// The setup stages in study order (#100).
+/// The task-pane panels in study order (#100), each opened from its branch
+/// of the Design study tree (#146).
 const STAGES: [&str; 6] = [
     "Geometry",
-    "Physics",
+    "Materials",
     "Boundary conditions",
     "Mesh",
     "Solve",
@@ -59,7 +62,6 @@ const BOUNDARY_CONDITIONS: usize = 2;
 const MESH: usize = 3;
 const SOLVE: usize = 4;
 const RESULTS: usize = 5;
-/// Size of the state word at the end of each Stage list row.
 /// The compass circle's radius, as the kit draws it: a press inside drags.
 const COMPASS_RADIUS: f32 = 49.5;
 
@@ -169,11 +171,6 @@ fn snapped_orientation((yaw, pitch): (f64, f64)) -> (f64, f64) {
     ((-direction[0]).atan2(-direction[1]), direction[2].asin())
 }
 
-const STATE_FONT: f32 = 11.0;
-/// Room in a Stage list row besides its name and state word: the row's
-/// indent before the name, a gap, and the margin after the word.
-const STAGE_ROW_ROOM: f32 = 52.0;
-
 /// WCAG relative luminance of an sRGB colour.
 fn luminance(c: Color32) -> f64 {
     let lin = |v: u8| {
@@ -202,9 +199,9 @@ fn readable(weak: Color32, strong: Color32, background: Color32) -> Color32 {
         .unwrap_or(strong)
 }
 
-/// The colour of the state word in each Stage list row: the theme's faint
-/// text, made readable on the panel.
-fn stage_state_color(visuals: &egui::Visuals) -> Color32 {
+/// The colour of the inline settings, tick and needs line in each Design
+/// study tree row: the theme's faint text, made readable on the panel.
+fn tree_text_color(visuals: &egui::Visuals) -> Color32 {
     readable(
         visuals.weak_text_color(),
         visuals.text_color(),
@@ -212,10 +209,10 @@ fn stage_state_color(visuals: &egui::Visuals) -> Color32 {
     )
 }
 
-/// The state word's colour on the selected row, which is drawn on the
-/// accent's tint: the faint text, moved toward the accent's ink (the
-/// selected name's colour) as far as that tint needs.
-fn selected_stage_state_color(
+/// That colour on the selected row, which is drawn on the accent's tint:
+/// the faint text, moved toward the accent's ink (the selected name's
+/// colour) as far as that tint needs.
+fn selected_tree_text_color(
     visuals: &egui::Visuals,
     accent: solidcraft_theme::TabAccent,
 ) -> Color32 {
@@ -237,27 +234,6 @@ fn over(top: Color32, bottom: Color32) -> Color32 {
     )
 }
 
-/// The narrowest Stage list in which every stage name (semibold, as the
-/// selected row draws it) and every state word fit side by side.
-fn stage_list_min_width(ctx: &egui::Context) -> f32 {
-    let label = Tokens::get().font_label;
-    let width = |text: &str, font: egui::FontId| {
-        ctx.fonts_mut(|f| {
-            f.layout_no_wrap(text.to_owned(), font, Color32::WHITE)
-                .size()
-                .x
-        })
-    };
-    let name = STAGES
-        .iter()
-        .map(|s| width(s, kit::type_face::semibold(label)))
-        .fold(0.0, f32::max);
-    let word = ["Complete", "Incomplete", "Review", "Rerun", "Stale"]
-        .iter()
-        .map(|w| width(w, egui::FontId::proportional(STATE_FONT)))
-        .fold(0.0, f32::max);
-    (name + word + STAGE_ROW_ROOM).ceil()
-}
 fn main() -> eframe::Result {
     let (mut prefs, notice, store) = preferences::startup();
     let notice = preferences::guard_card(&mut prefs, &store).or(notice);
@@ -417,7 +393,10 @@ struct Workspace {
     pending_problem: std::cell::RefCell<Option<(home::PendingKey, Option<&'static str>)>>,
     // The New case dialog's flow type: Internal (true) or External flow.
     pending_internal: bool,
-    stage_rows: Vec<(Rect, String)>,
+    // The Design study tree: folds, a panel-less selection, rows as drawn.
+    study_tree: study_tree::State,
+    // The Ribbon's tab.
+    ribbon: ribbon::State,
     // The slice rows nested under Results: rect, slice id and name.
     slice_rows: Vec<(Rect, u32, String)>,
     // The geometry pieces under Geometry: hidden set, selection, rows.
@@ -551,7 +530,8 @@ impl Default for Workspace {
             pending_location: String::new(),
             pending_problem: Default::default(),
             pending_internal: false,
-            stage_rows: Vec::new(),
+            study_tree: Default::default(),
+            ribbon: Default::default(),
             slice_rows: Vec::new(),
             geometry_tree: Default::default(),
             history: Default::default(),
@@ -679,57 +659,28 @@ impl Workspace {
             Route::New => self.home_section = HomeAction::New,
             Route::Templates => self.home_section = HomeAction::Templates,
             Route::Examples => self.home_section = HomeAction::Examples,
-            Route::Setup(stage) => self.stage = stage,
+            Route::Setup(stage) => self.set_stage(stage),
         }
+    }
+    /// Show `stage`'s panel. Every change of panel goes through here, so a
+    /// branch with no panel (the Note, Design, Scenario or Initial
+    /// conditions) never stays selected over another panel.
+    fn set_stage(&mut self, stage: usize) {
+        self.stage = stage;
+        self.study_tree.selected = None;
     }
     // Views only: there is no route history. Home, the menu bar, the page-local
     // Back to Home link and the stage controls each name their destination.
     fn navigate(&mut self, route: Route) {
-        if self.navigation_enabled() && self.route() != route {
+        if !self.navigation_enabled() {
+            return;
+        }
+        if self.route() != route {
             self.apply_route(route);
         }
-    }
-    /// A Stage list row's click or eye: a stage row changes stage; a slice
-    /// row opens Results with that slice selected; its eye shows or hides it.
-    fn stage_list_event(&mut self, event: kit::browser::Event) {
-        use geometry_tree::GeometryEvent;
-        use kit::browser::Event;
-        use stage_tree::Target;
-        match event {
-            Event::Click(row) => match stage_tree::target(row) {
-                Target::Stage(stage) => self.navigate(Route::Setup(stage)),
-                Target::Child { stage, id } => {
-                    self.navigate(Route::Setup(stage));
-                    if stage == RESULTS && self.stage == RESULTS {
-                        self.fields.select_slice(id);
-                    }
-                    if stage == GEOMETRY && self.stage == GEOMETRY {
-                        self.geometry_row_event(id, GeometryEvent::Select);
-                    }
-                }
-            },
-            Event::Eye { id: row, visible } => match stage_tree::target(row) {
-                Target::Child { stage: RESULTS, id } => self.fields.set_slice_visible(id, visible),
-                Target::Child {
-                    stage: GEOMETRY,
-                    id,
-                } => self.geometry_row_event(id, GeometryEvent::Visible(visible)),
-                _ => {}
-            },
-            Event::Action {
-                id: row,
-                action,
-                params,
-            } => {
-                if let Target::Child {
-                    stage: GEOMETRY,
-                    id,
-                } = stage_tree::target(row)
-                {
-                    self.geometry_row_event(id, GeometryEvent::Menu { action, params });
-                }
-            }
-            _ => {}
+        if matches!(route, Route::Setup(_)) {
+            // A panel's branch is selected in the Design study tree.
+            self.study_tree.selected = None;
         }
     }
     /// An opened example shows its base run at once: once Results is the
@@ -1276,23 +1227,25 @@ impl Workspace {
         } else if !self.geometry.is_empty() && !self.preview_ready() {
             Some("Preview the geometry before creating the case.".into())
         } else if !self.domain.valid(self.preview_bounds()) {
-            Some("Fix the flow box on the Geometry stage.".into())
+            Some("Fix the flow box in Geometry.".into())
         } else if !(self.scale.is_finite() && self.scale > 0.0) {
             Some("This document's geometry scale is invalid.".into())
-        } else if fluidcraft::materials::builtin(&self.fluid)
-            .and_then(|d| d.evaluate(self.temperature, None))
-            .is_err()
-        {
-            Some("Choose a fluid and a temperature in its valid range on the Physics stage.".into())
+        } else if !stages::fluid_in_range(&self.fluid, self.temperature) {
+            Some("Choose a fluid and a temperature in its valid range in Materials.".into())
         } else {
             None
         }
     }
-    // The current stage's controls under its heading. Stages are chosen in the
-    // stage list or Case → stage; the case directory is set by File → New.
+    // The selected branch's panel under its heading. Branches are chosen in
+    // the Design study tree or on the Ribbon; the study is set by File → New.
     fn editor(&mut self, ui: &mut egui::Ui) {
-        ui.heading(STAGES[self.stage]);
+        let branch = self.selected_branch();
+        ui.heading(self.branch_name(branch));
         ui.separator();
+        if branch.panel().is_none() {
+            self.branch_placeholder(ui, branch);
+            return;
+        }
         self.geometry_review_ui(ui);
         self.stage_notice(ui);
         match self.stage {
@@ -1307,7 +1260,7 @@ impl Workspace {
                 let blocker = self.creation_blocker();
                 let created = self.case_created();
                 ui.label(match (&blocker, created) {
-                    (_, true) => "The case files exist. Changes on any stage update them at once.",
+                    (_, true) => "The case files exist. Changes anywhere in the Design study tree update them at once.",
                     (Some(blocker), false) => blocker.as_str(),
                     (None, false) => {
                         "Ready to create the case. Existing directories are never overwritten."
@@ -1376,7 +1329,7 @@ impl Workspace {
                 ui.label(if ready {
                     "A completed run is not verified or validated; mesh quality is not certified."
                 } else {
-                    "Generate the mesh on the Mesh stage first."
+                    "Generate the mesh in Mesh first."
                 });
                 if ui
                     .add_enabled(
@@ -1643,7 +1596,7 @@ impl Workspace {
         // Steps too quick to have their own announcement are named here.
         let unannounced = self.announcer.finish();
         self.status = match result {
-            Ok(()) if solved => "Solve completed — choose Results in the stage list to inspect it (a completed run is not verified)".into(),
+            Ok(()) if solved => "Solve completed — choose Results in the Design study tree to inspect it (a completed run is not verified)".into(),
             Ok(()) => "Operation completed — inspect diagnostics separately".into(),
             Err(JobFailure::Cancelled) => "Operation cancelled; cleanup completed".into(),
             Err(e) => format!("Operation failed: {e}"),
@@ -1742,10 +1695,11 @@ impl Workspace {
             }
             return;
         }
-        // Setup pages: the stage list on the left, the current stage's task pane
-        // on the right, the viewport between and a status area below. Stages
-        // are chosen from the stage list or Case → stage; the menus hold every
-        // command, so there is no app bar, ribbon or stage tab row.
+        // Setup pages: the Ribbon under the menu bar, the Design study tree on
+        // the left, the selected branch's task pane on the right, the viewport
+        // between and a status area below. Branches are chosen in the tree or
+        // with the Ribbon's buttons (#146).
+        egui::Panel::top("ribbon").show(root, |ui| self.ribbon(ui));
         egui::Panel::bottom("run")
             .resizable(true)
             .default_size(150.0)
@@ -1795,219 +1749,7 @@ impl Workspace {
                         });
                     });
             });
-        if self.menu_bar.stage_list {
-            let states: Vec<stages::State> =
-                (0..STAGES.len()).map(|i| self.stage_state(i)).collect();
-            let descriptions: Vec<String> = states.iter().map(stages::State::description).collect();
-            let min_width = stage_list_min_width(root.ctx());
-            let slices = self.fields.slice_rows();
-            let slice_keys: Vec<String> =
-                slices.iter().map(|s| format!("slice-{}", s.id)).collect();
-            let pieces = self.geometry_pieces();
-            let piece_keys: Vec<String> = pieces
-                .iter()
-                .map(|p| format!("geometry-{}", p.key.text()))
-                .collect();
-            let piece_menus: Vec<Vec<kit::menu::Item>> = pieces
-                .iter()
-                .map(|p| {
-                    geometry_tree::menu_items(
-                        p,
-                        self.piece_visible(&p.key),
-                        self.piece_material(p).as_deref(),
-                    )
-                })
-                .collect();
-            let piece_menu_fns: Vec<Box<dyn Fn() -> Vec<kit::menu::Item>>> = piece_menus
-                .into_iter()
-                .map(|items| Box::new(move || items.clone()) as Box<dyn Fn() -> _>)
-                .collect();
-            let piece_descriptions: Vec<String> =
-                pieces.iter().map(|p| self.piece_description(p)).collect();
-            let piece_visible: Vec<bool> =
-                pieces.iter().map(|p| self.piece_visible(&p.key)).collect();
-            let piece_selected = self.geometry_tree.selected.clone();
-            egui::Panel::left("browser")
-                .default_size(210.0_f32.max(min_width))
-                .min_size(min_width)
-                .show(root, |ui| {
-                    let output = kit::browser::Browser::new(
-                        &mut self.browser,
-                        kit::browser::Style::default(),
-                        0,
-                    )
-                    .keyboard(true)
-                    .header(kit::browser::Header {
-                        title: "Stages",
-                        ..Default::default()
-                    })
-                    .show(ui, |rows| {
-                        for (i, label) in STAGES.iter().enumerate() {
-                            rows.row(kit::browser::Node {
-                                id: i as u64,
-                                key: label,
-                                // No icon: the stage names are the rows.
-                                row: kit::Row {
-                                    label,
-                                    icon: "",
-                                    selected: self.stage == i,
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            });
-                            if i == GEOMETRY {
-                                for (index, piece) in pieces.iter().enumerate() {
-                                    rows.row(stage_tree::node(
-                                        &stage_tree::Child {
-                                            stage: GEOMETRY,
-                                            id: index as u32,
-                                            depth: usize::from(piece.depth),
-                                            label: &piece.label,
-                                            visible: piece_visible[index],
-                                            selected: self.stage == GEOMETRY
-                                                && piece_selected.as_ref() == Some(&piece.key),
-                                            warning: None,
-                                            menu: kit::browser::NodeMenu::Items(
-                                                &*piece_menu_fns[index],
-                                            ),
-                                        },
-                                        &piece_keys[index],
-                                    ));
-                                }
-                            }
-                            if i == RESULTS {
-                                for (slice, key) in slices.iter().zip(&slice_keys) {
-                                    rows.row(stage_tree::node(
-                                        &stage_tree::Child {
-                                            stage: RESULTS,
-                                            id: slice.id,
-                                            depth: 1,
-                                            label: &slice.name,
-                                            visible: slice.visible,
-                                            selected: self.stage == RESULTS && slice.selected,
-                                            warning: slice.misses.then_some(fields::MISSES),
-                                            menu: kit::browser::NodeMenu::None,
-                                        },
-                                        key,
-                                    ));
-                                }
-                            }
-                        }
-                    });
-                    self.stage_rows.clear();
-                    self.slice_rows.clear();
-                    self.geometry_tree.rows.clear();
-                    for d in &output.drawn {
-                        match stage_tree::target(d.id) {
-                            stage_tree::Target::Stage(_) => {
-                                self.stage_rows.push((d.rect, d.label.clone()))
-                            }
-                            stage_tree::Target::Child {
-                                stage: GEOMETRY,
-                                id,
-                            } => self.geometry_tree.rows.push((d.rect, id, d.label.clone())),
-                            stage_tree::Target::Child { id, .. } => {
-                                self.slice_rows.push((d.rect, id, d.label.clone()))
-                            }
-                        }
-                    }
-                    // Shift+F10 or the Menu key on a focused geometry row:
-                    // select it and go to its controls in the task pane.
-                    let focused = ui
-                        .ctx()
-                        .memory(|m| m.focused())
-                        .and_then(|id| ui.ctx().read_response(id))
-                        .map(|r| r.rect);
-                    let on_row = focused.and_then(|f| {
-                        self.geometry_tree
-                            .rows
-                            .iter()
-                            .find(|(row, _, _)| {
-                                row.contains(f.center()) && f.height() <= row.height() + 1.0
-                            })
-                            .map(|(_, id, _)| *id)
-                    });
-                    if let Some(index) = on_row {
-                        let menu = ui.input_mut(|i| {
-                            i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
-                                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
-                        });
-                        if menu {
-                            self.navigate(Route::Setup(GEOMETRY));
-                            if self.stage == GEOMETRY {
-                                self.geometry_row_event(
-                                    index,
-                                    geometry_tree::GeometryEvent::Keyboard,
-                                );
-                            }
-                        }
-                    }
-                    // Each row's completion state, right-aligned in the row.
-                    let weak = stage_state_color(ui.visuals());
-                    let on_selected = selected_stage_state_color(
-                        ui.visuals(),
-                        solidcraft_theme::TabAccent::current(ui.ctx()),
-                    );
-                    for (rect, label) in &self.stage_rows {
-                        if let Some(index) = STAGES.iter().position(|s| s == label) {
-                            // The same test as the row's own `selected`.
-                            let color = if self.stage == index {
-                                on_selected
-                            } else {
-                                weak
-                            };
-                            ui.painter().text(
-                                pos2(rect.right() - 6.0, rect.center().y),
-                                egui::Align2::RIGHT_CENTER,
-                                states[index].word(),
-                                egui::FontId::proportional(STATE_FONT),
-                                color,
-                            );
-                        }
-                    }
-                    let rows = &self.stage_rows;
-                    // Every row says its state (not only the focused one).
-                    accessibility::describe_rows(ui, rows, |label| {
-                        let index = STAGES.iter().position(|s| *s == label)?;
-                        Some(descriptions[index].clone())
-                    });
-                    // A slice row says whether it is shown and its summary
-                    // (or that it misses the fluid).
-                    let slice_rows: Vec<(Rect, String)> = self
-                        .slice_rows
-                        .iter()
-                        .map(|(rect, _, label)| (*rect, label.clone()))
-                        .collect();
-                    // By id: two slices may share a name.
-                    let ids: Vec<u32> = self.slice_rows.iter().map(|(_, id, _)| *id).collect();
-                    accessibility::describe_named_rows(ui, &slice_rows, |index| {
-                        slices
-                            .iter()
-                            .find(|s| s.id == ids[index])
-                            .map(|s| s.description.clone())
-                    });
-                    // A geometry row says whether it is shown, its kind
-                    // and its material.
-                    let piece_rows: Vec<(Rect, String)> = self
-                        .geometry_tree
-                        .rows
-                        .iter()
-                        .map(|(rect, _, label)| (*rect, label.clone()))
-                        .collect();
-                    let piece_ids: Vec<u32> = self
-                        .geometry_tree
-                        .rows
-                        .iter()
-                        .map(|(_, id, _)| *id)
-                        .collect();
-                    accessibility::describe_named_rows(ui, &piece_rows, |index| {
-                        piece_descriptions.get(piece_ids[index] as usize).cloned()
-                    });
-                    for event in output.events {
-                        self.stage_list_event(event);
-                    }
-                });
-        }
+        self.study_tree_panel(root);
         if self.menu_bar.task_pane {
             egui::Panel::right("task")
                 .default_size(290.0)

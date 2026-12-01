@@ -10,7 +10,7 @@ pub(super) const SOLVE_SHORTCUT: &str = "F8";
 /// The build-the-current-stage shortcut.
 pub(super) const BUILD_SHORTCUT: &str = "F7";
 /// Solve's accessible name. The visible label is "Solve"; the name says
-/// more so it is not a second "Solve" next to the Stage list's row.
+/// more so it is not a second "Solve" next to the Design study tree's Solve row.
 pub(super) const SOLVE_NAME: &str = "Solve case";
 /// Icon button side, as the Home button and the Geometry viewport's tools.
 const SIZE: f32 = 28.0;
@@ -22,7 +22,7 @@ pub(super) struct Need {
     /// The stage that provides it; None when it is not a stage's (an
     /// operation is running).
     pub(super) stage: Option<usize>,
-    /// "Physics: Choose a fluid …", as listed and spoken.
+    /// "Materials: Choose a fluid …", as listed and spoken.
     pub(super) text: String,
 }
 
@@ -51,7 +51,7 @@ pub(super) struct State {
 
 impl Workspace {
     /// What Solve still needs, one item per missing thing, in stage order.
-    /// It uses each stage's own completion check (the Stage list's), so the
+    /// It uses each stage's own completion check (the Design study tree's), so the
     /// list says what the stages say. Geometry's checks gate creating the
     /// case: once the case files exist, a geometry change shows as a mesh to
     /// generate again (Mesh's Rerun, which blocks Solve), so only a Geometry
@@ -101,13 +101,18 @@ impl Workspace {
         None
     }
 
-    /// F7: build the current stage through the stage's own button path:
+    /// F7: build the selected branch through its panel's own button path:
     /// Geometry previews the geometry or creates the case, Mesh generates the
-    /// mesh, Solve is the guarded solve. Other stages build nothing.
+    /// mesh, Solve is the guarded solve. Other branches, and a branch with no
+    /// panel selected over one, build nothing.
     pub(super) fn build_stage(&mut self) {
-        match self.stage {
+        let Some(panel) = self.selected_branch().panel() else {
+            self.announce(NOTHING_TO_BUILD);
+            return;
+        };
+        match panel {
             SOLVE => self.toolbar_solve(),
-            _ if !matches!(self.stage, GEOMETRY | MESH) => self.announce(NOTHING_TO_BUILD),
+            _ if !matches!(panel, GEOMETRY | MESH) => self.announce(NOTHING_TO_BUILD),
             _ if !self.case_editable() => self.announce(BUILD_BUSY),
             GEOMETRY => {
                 let failed = self.preview_failed.as_ref()
@@ -338,9 +343,9 @@ pub(super) const BUILD_BUSY: &str = "Unavailable: wait for the current operation
 pub(super) const PREVIEW_FAILED: &str =
     "The last preview of this geometry failed; see Diagnostics.";
 /// Why Mesh cannot build yet.
-pub(super) const MESH_FIRST: &str = "Create the case on the Geometry stage first.";
+pub(super) const MESH_FIRST: &str = "Create the case in Geometry first.";
 /// What F7 says on a stage that builds nothing.
-pub(super) const NOTHING_TO_BUILD: &str = "Nothing to build on this stage";
+pub(super) const NOTHING_TO_BUILD: &str = "Nothing to build for this branch";
 
 /// What toolbar Solve says while another operation holds the case.
 pub(super) const BUSY: &str = "Solve is unavailable: wait for the current operation to finish.";
@@ -382,8 +387,8 @@ mod tests {
     use super::*;
     use egui::accesskit::Role;
 
-    const PHYSICS_NEED: &str = "Physics: Choose a fluid and a temperature in its valid range.";
-    const MESH_NEED: &str = "Mesh: Create the case on the Geometry stage.";
+    const PHYSICS_NEED: &str = "Materials: Choose a fluid and a temperature in its valid range.";
+    const MESH_NEED: &str = "Mesh: Create the case in Geometry.";
 
     /// A new case with an out-of-range temperature and no case files yet.
     fn blocked() -> Workspace {
@@ -740,8 +745,7 @@ mod tests {
         app.toolbar_solve();
         assert!(app.capture_dispatch().is_none());
         assert!(
-            app.status
-                .contains("Mesh: Create the case on the Geometry stage."),
+            app.status.contains("Mesh: Create the case in Geometry."),
             "{}",
             app.status
         );
@@ -918,7 +922,7 @@ mod tests {
         let mut app = blocked();
         app.navigate(Route::Setup(MESH));
         f7(&mut app, &ctx);
-        assert_eq!(app.status, "Create the case on the Geometry stage first.");
+        assert_eq!(app.status, "Create the case in Geometry first.");
         assert!(app.capture_dispatch().is_none());
         let dir = tempfile::tempdir().unwrap();
         let (mut app, case, ctx) = ready_case(dir.path());
@@ -937,6 +941,51 @@ mod tests {
         f7(&mut app, &ctx);
         assert_eq!(app.status, MESH_FIRST);
         assert!(app.capture_dispatch().is_none());
+    }
+
+    /// F7 builds the selected branch, not the panel hidden behind it: a
+    /// branch with no panel (the Note, Design, Scenario, Initial conditions)
+    /// selected over Mesh or Geometry has nothing to build.
+    #[test]
+    fn f7_on_a_branch_with_no_panel_builds_nothing_behind_it() {
+        use crate::study_tree::Branch;
+        for branch in [
+            Branch::Note,
+            Branch::Design,
+            Branch::Scenario,
+            Branch::InitialConditions,
+        ] {
+            for stage in [GEOMETRY, MESH] {
+                // A case with nothing to wait for: Mesh would generate it.
+                let dir = tempfile::tempdir().unwrap();
+                let (mut app, _case, ctx) = ready_case(dir.path());
+                app.navigate(Route::Setup(stage));
+                app.select_branch(branch);
+                assert_eq!(app.selected_branch(), branch);
+                f7(&mut app, &ctx);
+                assert_eq!(app.status, NOTHING_TO_BUILD, "{branch:?} over {stage}");
+                assert!(app.capture_dispatch().is_none(), "{branch:?} over {stage}");
+                // A study with no case: Mesh would say to create it first.
+                let ctx = context();
+                let mut app = blocked();
+                app.navigate(Route::Setup(stage));
+                app.select_branch(branch);
+                f7(&mut app, &ctx);
+                assert_eq!(app.status, NOTHING_TO_BUILD, "{branch:?} over {stage}");
+            }
+        }
+        // Selecting Mesh again builds the mesh.
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _case, ctx) = ready_case(dir.path());
+        app.navigate(Route::Setup(MESH));
+        app.select_branch(Branch::Note);
+        app.select_branch(Branch::Mesh);
+        f7(&mut app, &ctx);
+        assert!(
+            matches!(app.capture_dispatch(), Some(Command::Mesh { .. })),
+            "{}",
+            app.status
+        );
     }
 
     #[test]

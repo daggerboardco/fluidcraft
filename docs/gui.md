@@ -15,7 +15,7 @@ the companion CLI remains buildable without display support for headless use.
 
 ## Initial scope
 
-The workspace uses the actual SolidCraft start page, browser (as the stage list),
+The workspace uses the actual SolidCraft start page, browser (as the Design study tree),
 compass, icon buttons, theme, icon set and fonts, pinned to revision
 
 eb7932b7ff6b622c20181bdb9e089c1daa2e7373 from the [reviewed fork](https://github.com/PapaEcho13/solidcraft/commit/eb7932b7ff6b622c20181bdb9e089c1daa2e7373).
@@ -42,8 +42,9 @@ residual diagnostics and physical accuracy are distinct. No new physics is quali
 
 ## Stages in study order
 
-The setup stages are Geometry, Physics, Boundary conditions, Mesh, Solve and Results
-(#100). Physics holds the flow type (Internal or External flow, first chosen in the
+The setup panels are Geometry, Materials, Boundary conditions, Mesh, Solve and Results
+(#100), each opened from its branch of the Design study tree or from the Ribbon (#146).
+Materials (the Physics stage before #146) holds the flow type (Internal or External flow, first chosen in the
 New case dialog, which defaults to the last one used; the Box baseline template sets
 External flow), the fluid and its operating temperature, and the momentum model
 (laminar; turbulence models are not available yet). Geometry imports the model, names
@@ -51,10 +52,11 @@ its boundary regions and, for External flow, holds the Flow box. Boundary condit
 sets the condition on each region named on Geometry. Mesh holds the cell size and wall
 layers. The old Domain and Materials stages are retired.
 
-The Stage list shows each stage's state: Complete, Incomplete, Review (a flow-type
-change affects Geometry and Boundary conditions; cleared once the stage has been
-visited), Rerun (Mesh or Solve is out of date) or Stale (Results come from an earlier
-setup). A later stage names what an earlier one is missing.
+The Design study tree shows each branch's state: a tick when done, or a line saying
+what it needs, including Review (a flow-type change affects Geometry and Boundary
+conditions; cleared once the panel has been visited), Rerun (Mesh or Solve is out of
+date) and Stale (Results come from an earlier setup). The first unfinished branch is
+marked Next. A later panel names what an earlier one is missing.
 
 Every setting edit applies to the open case (#104). Before the case exists, the
 settings are used when it is created. Once it exists, the case files are written
@@ -106,12 +108,23 @@ keeps it.
 
 The start page's Examples (rail entry and cards) offer the Example packs: download on
 request with progress and Cancel, checked against the pinned SHA-256, then open at
-Results with the base run's field loaded on Slice 1 and every stage Complete ([examples](examples.md#in-the-app)).
+Results with the base run's field loaded on Slice 1 and every branch of the Design study tree ticked ([examples](examples.md#in-the-app)).
 
-A setup page is the stage list on the left, the viewport, the task pane on the right
-(the current stage's controls under its heading) and a status area below. Stages are
-chosen from the stage list or Case → stage; there are no stage tabs, app bar, tools
-ribbon or Previous/Next buttons. The toolbar over the viewport holds Solve and, on
+A setup page is the Ribbon under the menu bar, the Design study tree on the left, the
+viewport, the task pane on the right (the selected branch's panel under its heading) and
+a status area below (#146, docs/adr/0004). The tree holds a Note, Design 1 with its
+Geometry (and Geometry pieces) and Scenario 1 with Materials, Boundary conditions,
+Initial conditions, Mesh, Solve and Results (and its slices); each branch shows its main
+settings inline (the unit and model beside Geometry, the fluid and temperature beside
+Materials, …) and a tick or what it needs, and the first unfinished branch is marked
+Next. Selecting a branch opens its panel; the Note, Design, Scenario and Initial
+conditions have no panel yet and say what they hold. The tree takes focus and is walked
+with the arrow keys; Enter opens a row. The Ribbon has a Setup tab (Geometry, Materials,
+Boundary Conditions, Initial Conditions, Mesh, Solve) and a Results tab (Global, Planes,
+Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its tree row,
+tools not built yet are greyed out, and the tab switches to Results once results exist.
+There is no Stage list, Case → stage, stage tab row, app bar or Previous/Next button.
+The toolbar over the viewport holds Solve and, on
 Results, Slice; it has no view buttons (#131). The view is navigated on the view itself:
 drag the compass (top right of the Geometry and Results views) to orbit, Shift while dragging snaps to
 the nearest axis view, click an axis tip to look along it or its fit chip to fit; right-drag
@@ -121,8 +134,8 @@ legend sits top left, clear of the compass). View →
 Camera and surface names every camera action (Show surface, Fit view, the six axis
 views, orbit, zoom, pan) and acts on the view shown.
 Home preserves the active setup and camera; Fit only resets the camera. There is no
-route history: Home, the menu bar, the New and Templates pages' Back to Home link and
-the stage list each name their destination. Navigation is blocked while a picker,
+route history: Home, the menu bar, the New and Templates pages' Back to Home link,
+the Design study tree and the Ribbon each name their destination. Navigation is blocked while a picker,
 the New case dialog, a worker, preview reader, closing or cleanup recovery is pending.
 Resume current setup returns to the current stage and never replaces the setup.
 

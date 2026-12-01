@@ -1,7 +1,7 @@
 //! Stage completion (#100) and applying setup edits to the open case (#104).
 //!
-//! Each stage has a completion state shown in the Stage list. A later stage
-//! names what an earlier one is missing. Setting edits are written to the
+//! Each panel has a completion state, shown on its branch of the Design
+//! study tree (#146). A later stage names what an earlier one is missing. Setting edits are written to the
 //! open case's files shortly after they stop changing, on a worker thread;
 //! the mesh and results are kept and marked stale, never deleted.
 use super::{
@@ -27,6 +27,13 @@ fn next_retry_wait(last: Option<Duration>) -> Duration {
     last.map_or(RETRY_FIRST, |wait| (wait * 2).min(RETRY_MAX))
 }
 
+/// What Geometry needs once its model and settings are ready.
+pub(super) const CREATE_CASE: &str = "Create the case.";
+/// What Solve needs once everything before it, the mesh too, is ready.
+pub(super) const START_SOLVE: &str = "Start the simulation.";
+/// What Results needs before there are any.
+pub(super) const SOLVE_FIRST: &str = "Solve the case first.";
+
 /// How often the case directory is looked at for its mesh and results.
 const DISK_CHECK: Duration = Duration::from_secs(1);
 
@@ -40,28 +47,6 @@ pub(super) enum State {
     Rerun(String),
     /// Results from an earlier setup, kept.
     Stale(String),
-}
-
-impl State {
-    /// The word shown in the Stage list row.
-    pub(super) fn word(&self) -> &'static str {
-        match self {
-            State::Complete => "Complete",
-            State::Missing(_) => "Incomplete",
-            State::Review(_) => "Review",
-            State::Rerun(_) => "Rerun",
-            State::Stale(_) => "Stale",
-        }
-    }
-    /// The row's description: its state and why.
-    pub(super) fn description(&self) -> String {
-        match self {
-            State::Complete => "Complete".into(),
-            State::Missing(why) | State::Review(why) | State::Rerun(why) | State::Stale(why) => {
-                format!("{}: {why}", self.word())
-            }
-        }
-    }
 }
 
 /// Stage marks that outlive a frame, saved with the document's view.
@@ -146,6 +131,27 @@ pub(super) struct CaseSync {
     retry: Option<(Instant, Duration)>,
 }
 
+/// The fluid's properties can be evaluated at the temperature. The Design
+/// study tree, Solve's readiness list and case creation ask this several
+/// times a frame; parsing the fluid's data each time made every frame
+/// slower, so the last answer is kept for its fluid and temperature.
+pub(super) fn fluid_in_range(fluid: &str, temperature: f64) -> bool {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(String, u64, bool)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| match last {
+        Some((f, t, ok)) if f == fluid && *t == temperature.to_bits() => *ok,
+        _ => {
+            let ok = fluidcraft::materials::builtin(fluid)
+                .and_then(|d| d.evaluate(temperature, None))
+                .is_ok();
+            *last = Some((fluid.to_owned(), temperature.to_bits(), ok));
+            ok
+        }
+    })
+}
+
 impl Workspace {
     /// The case directory has the files Fluidcraft creates.
     pub(super) fn case_created(&self) -> bool {
@@ -196,25 +202,23 @@ impl Workspace {
                     None
                 }
             }
-            PHYSICS => fluidcraft::materials::builtin(&self.fluid)
-                .and_then(|d| d.evaluate(self.temperature, None))
-                .err()
-                .map(|_| "Choose a fluid and a temperature in its valid range.".into()),
+            PHYSICS => (!fluid_in_range(&self.fluid, self.temperature))
+                .then(|| "Choose a fluid and a temperature in its valid range.".into()),
             BOUNDARY_CONDITIONS => match &self.domain.setup.internal {
                 Some(_) if !self.domain.internal() => None,
                 Some(flow) if flow.boundaries.is_empty() => {
-                    Some("Name the boundary regions on the Geometry stage.".into())
+                    Some("Name the boundary regions in Geometry.".into())
                 }
                 Some(flow) => flow.validate().err().map(|e| e.to_string()),
                 None => None,
             },
-            MESH if !self.disk.created => Some("Create the case on the Geometry stage.".into()),
+            MESH if !self.disk.created => Some("Create the case in Geometry.".into()),
             MESH if !self.disk.mesh => Some("Generate the mesh.".into()),
             SOLVE | RESULTS if !self.disk.mesh && !self.disk.results => {
                 Some("Generate the mesh first.".into())
             }
-            SOLVE if !self.disk.results => Some("Start the simulation.".into()),
-            RESULTS if !self.disk.results => Some("Solve the case first.".into()),
+            SOLVE if !self.disk.results => Some(START_SOLVE.into()),
+            RESULTS if !self.disk.results => Some(SOLVE_FIRST.into()),
             _ => None,
         }
     }
@@ -449,7 +453,7 @@ impl Workspace {
         let surface = if internal && applied.regions != current.regions {
             anyhow::ensure!(
                 self.preview_ready(),
-                "preview the geometry on the Geometry stage so its named regions reach the case files"
+                "preview the geometry in Geometry so its named regions reach the case files"
             );
             let staged = self
                 .preview_source
@@ -566,7 +570,7 @@ pub(super) fn update_text(update: &CaseUpdate) -> Option<String> {
     }
     let mut text = format!("Case files updated: {}.", update.changed.join(", "));
     if update.mesh_stale() {
-        text.push_str(" The mesh is out of date: generate it again on the Mesh stage.");
+        text.push_str(" The mesh is out of date: generate it again in Mesh.");
     }
     if update.results_stale() {
         text.push_str(" The results come from an earlier setup: they are kept and marked stale; solve again to update them.");
@@ -576,10 +580,37 @@ pub(super) fn update_text(update: &CaseUpdate) -> Option<String> {
 
 #[cfg(all(test, feature = "gui-tests"))]
 pub(super) mod tests {
-    use super::super::stage_layout_tests::{context, frame, tab_to};
+    use super::super::stage_layout_tests::{context, frame};
     use super::super::{Operation, Route};
     use super::*;
     use fluidcraft::internal_flow::InternalFlow;
+
+    /// The kept answer follows the fluid and the temperature it was asked
+    /// for, as evaluating the fluid's data each time does.
+    #[test]
+    fn the_fluid_check_follows_its_fluid_and_temperature() {
+        let direct = |fluid: &str, temperature: f64| {
+            fluidcraft::materials::builtin(fluid)
+                .and_then(|d| d.evaluate(temperature, None))
+                .is_ok()
+        };
+        for (fluid, temperature) in [
+            ("water", 293.15),
+            ("water", 293.15),
+            ("water", 400.0),
+            ("dry_air", 400.0),
+            ("water", 293.15),
+            ("no_such_fluid", 293.15),
+        ] {
+            assert_eq!(
+                fluid_in_range(fluid, temperature),
+                direct(fluid, temperature),
+                "{fluid} at {temperature} K"
+            );
+        }
+        assert!(fluid_in_range("water", 293.15));
+        assert!(!fluid_in_range("water", 400.0));
+    }
 
     fn duct() -> InternalFlow {
         InternalFlow {
@@ -802,9 +833,14 @@ pub(super) mod tests {
                 "{stage}"
             );
         }
-        // The Stage list row keeps the stage's name; its state is the description.
+        // The tree row keeps the branch's name; its state is in the description.
         frame(&mut app, &ctx, vec![]);
-        assert!(tab_to(&mut app, &ctx, "Boundary conditions"));
+        assert!(super::super::stage_layout_tests::tree_row_to(
+            &mut app,
+            &ctx,
+            super::super::stage_layout_tests::SIZES[0],
+            "Boundary conditions"
+        ));
         let tree = frame(&mut app, &ctx, vec![])
             .platform_output
             .accesskit_update
@@ -812,7 +848,7 @@ pub(super) mod tests {
         let (_, row) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
         assert!(
             row.description()
-                .is_some_and(|d| d.starts_with("Review: The flow type changed")),
+                .is_some_and(|d| d.contains("Needs: The flow type changed")),
             "{:?}",
             row.description()
         );
@@ -841,10 +877,8 @@ pub(super) mod tests {
             ),
             "{missing:?}"
         );
-        assert!(missing
-            .iter()
-            .any(|l| l
-                == "Physics is incomplete: Choose a fluid and a temperature in its valid range."));
+        assert!(missing.iter().any(|l| l
+            == "Materials is incomplete: Choose a fluid and a temperature in its valid range."));
         assert!(app.earlier_missing(GEOMETRY).is_empty());
         assert!(matches!(app.stage_state(MESH), State::Missing(_)));
     }

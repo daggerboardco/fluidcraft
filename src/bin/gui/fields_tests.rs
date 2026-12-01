@@ -1311,7 +1311,7 @@ fn slice_adds_a_selected_slice_and_says_so_when_nothing_is_loaded() {
 }
 
 /// A Results page with the grid loaded (Slice 1 on the default plane),
-/// drawn with the Stage list and task pane at `size`.
+/// drawn with the Design study tree and task pane at `size`.
 #[cfg(feature = "gui-tests")]
 fn slices_app(ctx: &egui::Context, size: egui::Vec2) -> crate::Workspace {
     use crate::stage_layout_tests::frame_at;
@@ -1378,13 +1378,13 @@ fn node_description(tree: &egui::accesskit::TreeUpdate, label: &str) -> Option<S
         .and_then(|(_, n)| n.description().map(str::to_owned))
 }
 
-/// Slices are rows nested under Results in the Stage list, after it, each
+/// Slices are rows nested under Results in the Design study tree, after it, each
 /// with an eye; the eye shows and hides the slice, a click (or Tab and
 /// Enter) selects it, and every row says whether it is shown and its
 /// summary.
 #[cfg(feature = "gui-tests")]
 #[test]
-fn stage_list_nests_slices_under_results_with_eye_toggles() {
+fn the_tree_nests_slices_under_results_with_eye_toggles() {
     use crate::stage_layout_tests::{context, frame_at, key, SIZES};
     for size in SIZES {
         let ctx = context();
@@ -1396,12 +1396,7 @@ fn stage_list_nests_slices_under_results_with_eye_toggles() {
             .unwrap();
         let names: Vec<&str> = app.slice_rows.iter().map(|(_, _, n)| n.as_str()).collect();
         assert_eq!(names, ["Slice 1", "Slice 2"], "{size:?}");
-        let results = app
-            .stage_rows
-            .iter()
-            .find(|(_, n)| n == "Results")
-            .unwrap()
-            .0;
+        let results = app.branch_rect(crate::study_tree::Branch::Results);
         for (rect, _, _) in &app.slice_rows {
             assert!(
                 rect.top() >= results.bottom() - 0.5,
@@ -1455,7 +1450,10 @@ fn stage_list_nests_slices_under_results_with_eye_toggles() {
             .starts_with("Slice 1 selected. Slice 1: Y"));
         // By keyboard: Tab to the row, Enter.
         let two = app.slice_rows[1].1;
-        assert!(tab_to_at(&mut app, &ctx, size, "Slice 2"), "{size:?}");
+        assert!(
+            crate::stage_layout_tests::tree_row_to(&mut app, &ctx, size, "Slice 2"),
+            "{size:?}"
+        );
         frame_at(
             &mut app,
             &ctx,

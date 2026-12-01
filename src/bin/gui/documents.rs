@@ -1139,7 +1139,8 @@ impl Workspace {
             view["pan"][1].as_f64().unwrap_or(0.0) as f32,
         );
         self.visible = view["visible"].as_bool().unwrap_or(true);
-        self.stage = stage_from_view(&view);
+        self.study_tree = Default::default();
+        self.set_stage(stage_from_view(&view));
         self.marks = super::stages::Marks::from_value(&view["stage_marks"]);
         // A document from before slices has none: its field load adds the
         // one default slice it used to show.
@@ -1240,6 +1241,7 @@ impl Workspace {
                 self.documents = Documents::default();
                 self.fields = Default::default();
                 self.geometry_tree = Default::default();
+                self.study_tree = Default::default();
                 self.simulations = Default::default();
                 self.accept_selection();
             }
@@ -1270,6 +1272,7 @@ impl Workspace {
             Action::New | Action::CloseDocument => {
                 self.fields = Default::default();
                 self.geometry_tree = Default::default();
+                self.study_tree = Default::default();
                 self.simulations = Default::default();
                 self.documents = Documents::default();
                 self.case.clear();
@@ -2373,7 +2376,7 @@ mod tests {
         app.accept_selection();
         assert_eq!(app.temperature, 333.0, "the new setup showed early");
         assert_eq!(app.route(), route, "the new case's route showed early");
-        assert!(!app.status.contains("Set up each stage"), "{}", app.status);
+        assert!(!app.status.contains("Set up each branch"), "{}", app.status);
         assert!(app.status.contains("will not run"), "{}", app.status);
         let ran = settle(&mut app, &ctx);
         assert!(!ran);
@@ -2384,7 +2387,7 @@ mod tests {
         );
         assert_ne!(app.temperature, 333.0);
         assert_eq!(app.route(), Route::Setup(0));
-        assert!(app.status.contains("Set up each stage"), "{}", app.status);
+        assert!(app.status.contains("Set up each branch"), "{}", app.status);
         assert!(app.status.contains("not run"), "{}", app.status);
         Ok(())
     }
@@ -4108,6 +4111,45 @@ mod tests {
             name: name.into(),
             location: location.to_string_lossy().into_owned(),
         });
+    }
+    /// A branch with no panel (the Note) selected and a branch closed in the
+    /// Design study tree: opening a document, a new study, File → New and
+    /// File → Close each start the tree afresh, on the shown panel's branch.
+    #[test]
+    fn opening_starting_or_closing_a_document_resets_the_study_tree() -> anyhow::Result<()> {
+        use crate::study_tree::Branch;
+        let mark = |app: &mut Workspace| {
+            app.home_page = false;
+            app.study_tree.selected = Some(Branch::Note);
+            app.study_tree.closed.insert(Branch::Scenario);
+            assert_eq!(app.selected_branch(), Branch::Note);
+        };
+        let fresh = |app: &Workspace, how: &str| {
+            assert_eq!(app.study_tree.selected, None, "{how}");
+            assert!(app.study_tree.closed.is_empty(), "{how}");
+            assert_eq!(app.selected_branch(), Branch::for_stage(app.stage), "{how}");
+        };
+        let place = tempfile::tempdir()?;
+        let mut app = Workspace::default();
+        mark(&mut app);
+        new_study(&mut app, place.path(), "Tree");
+        fresh(&app, "new study");
+        let path = place.path().join("Tree/Tree.flc");
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        drop(app);
+        let mut app = Workspace::default();
+        mark(&mut app);
+        app.open_document(path, false)?;
+        fresh(&app, "open");
+        let ctx = egui::Context::default();
+        for (action, how) in [(Action::New, "New"), (Action::CloseDocument, "Close")] {
+            mark(&mut app);
+            app.perform_document_action(action, &ctx);
+            fresh(&app, how);
+        }
+        Ok(())
     }
     /// Save, close and reopen restores the Design and Scenario; the save
     /// holds no copy of the case, and moving the whole Study folder (with

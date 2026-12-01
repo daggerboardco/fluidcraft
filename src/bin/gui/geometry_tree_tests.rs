@@ -3,7 +3,7 @@
 //! keyboard routes, at both window sizes.
 use super::*;
 use crate::geometry_import::gui_tests::{click_at, face_point, node_centre, step_pipe};
-use crate::stage_layout_tests::{context, focus_label, frame_at, key, SIZES};
+use crate::stage_layout_tests::{context, focus_label, frame_at, key, tree_row_to, SIZES};
 use fluidcraft::geometry_tree::Key;
 
 fn internal_pipe(name: &str) -> (Workspace, std::path::PathBuf) {
@@ -51,7 +51,10 @@ fn eye(output: &egui::FullOutput, row: Rect) -> egui::Pos2 {
             }
             _ => None,
         })
-        .find(|b| row.contains(b.center()) && b.width() < 40.)
+        .filter(|b| row.contains(b.center()) && b.width() < 40.)
+        // The eye is the rightmost icon (a piece with pieces in it has its
+        // fold arrow on the left).
+        .max_by(|a, b| a.center().x.total_cmp(&b.center().x))
         .expect("an eye in the row")
         .center()
 }
@@ -105,11 +108,15 @@ fn the_tree_lists_the_pieces_of_each_geometry_under_geometry() {
             ["Fluid region", "outlet", "inlet", "wall"],
             "{size:?}"
         );
-        // Between the Geometry and Physics rows.
-        let stage = |name: &str| app.stage_rows.iter().find(|(_, n)| n == name).unwrap().0;
+        // Between the Geometry and Scenario rows of the Design study tree.
+        use crate::study_tree::Branch;
         for (rect, _, _) in &app.geometry_tree.rows {
-            assert!(rect.top() >= stage("Geometry").bottom() - 0.5, "{size:?}");
-            assert!(rect.bottom() <= stage("Physics").top() + 0.5, "{size:?}");
+            let geometry = app.branch_rect(Branch::Geometry);
+            assert!(rect.top() >= geometry.bottom() - 0.5, "{size:?}");
+            assert!(
+                rect.bottom() <= app.branch_rect(Branch::Scenario).top() + 0.5,
+                "{size:?}"
+            );
         }
         // Regions sit one level in from the fluid region.
         assert!(row(&app, "wall").left() >= row(&app, "Fluid region").left() - 0.5);
@@ -232,7 +239,7 @@ fn right_click_material_on_the_fluid_region_sets_the_physics_fluid() {
         assert_eq!(app.fluid, "dry_air", "{size:?}: {}", app.status);
         assert_eq!(
             app.status,
-            "Fluid region material: Dry air. The Physics fluid is Dry air."
+            "Fluid region material: Dry air. The fluid in Materials is Dry air."
         );
         assert_eq!(app.stage_state(PHYSICS), stages::State::Complete);
         // Physics shows it.
@@ -244,7 +251,7 @@ fn right_click_material_on_the_fluid_region_sets_the_physics_fluid() {
                 .iter()
                 .any(|(_, n)| n.label().is_some_and(|l| l.starts_with("Fluid"))
                     && n.value() == Some("Dry air")),
-            "{size:?}: Physics shows Dry air"
+            "{size:?}: Materials shows Dry air"
         );
         let _ = std::fs::remove_dir_all(root);
     }
@@ -282,7 +289,7 @@ fn rows_are_selected_by_keyboard_and_the_task_pane_shows_and_hides() {
         let (mut app, root) = internal_pipe("tree-keys");
         frame_at(&mut app, &ctx, size, vec![]);
         // Tab to the wall row, Enter selects it.
-        assert!(tab_to(&mut app, &ctx, size, "wall"), "{size:?}");
+        assert!(tree_row_to(&mut app, &ctx, size, "wall"), "{size:?}");
         frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, none)]);
         frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(
@@ -305,7 +312,10 @@ fn rows_are_selected_by_keyboard_and_the_task_pane_shows_and_hides() {
             .is_hidden(&Key::Region("wall".into())));
         assert_eq!(app.status, "wall hidden");
         // Shift+F10 on the fluid region row: its Material control.
-        assert!(tab_to(&mut app, &ctx, size, "Fluid region"), "{size:?}");
+        assert!(
+            tree_row_to(&mut app, &ctx, size, "Fluid region"),
+            "{size:?}"
+        );
         frame_at(
             &mut app,
             &ctx,
@@ -320,7 +330,7 @@ fn rows_are_selected_by_keyboard_and_the_task_pane_shows_and_hides() {
             "{size:?}"
         );
         // The Menu key on a region row goes to its Show control.
-        assert!(tab_to(&mut app, &ctx, size, "inlet"), "{size:?}");
+        assert!(tree_row_to(&mut app, &ctx, size, "inlet"), "{size:?}");
         frame_at(&mut app, &ctx, size, vec![key(egui::Key::Menu, none)]);
         frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(
@@ -455,4 +465,77 @@ fn the_current_material_is_said_in_its_menu_label() {
         "{labels:?}"
     );
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// A geometry piece with pieces in it (the fluid region and its boundary
+/// regions) opens and closes: Left on a region goes to the fluid region,
+/// Left there closes it and Left again goes to Geometry; Right opens it.
+#[test]
+fn nested_geometry_pieces_fold_and_left_goes_to_the_parent_piece() {
+    use crate::study_tree::{child_id, Branch};
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, _root) = internal_pipe("tree-fold");
+        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(row_names(&app), ["Fluid region", "outlet", "inlet", "wall"]);
+        let index = |app: &Workspace, name: &str| {
+            app.geometry_tree
+                .rows
+                .iter()
+                .find(|(_, _, n)| n == name)
+                .map(|(_, id, _)| *id)
+                .unwrap_or_else(|| panic!("row {name}"))
+        };
+        let fluid = child_id(GEOMETRY, index(&app, "Fluid region"));
+        let wall = child_id(GEOMETRY, index(&app, "wall"));
+        let focused = |app: &Workspace| {
+            let widget = ctx.memory(|m| m.focused());
+            app.study_tree
+                .rows
+                .iter()
+                .find(|r| Some(r.widget) == widget)
+                .map(|r| r.id)
+        };
+        let press = |app: &mut Workspace, pressed: egui::Key| {
+            frame_at(app, &ctx, size, vec![key(pressed, egui::Modifiers::NONE)]);
+            frame_at(app, &ctx, size, vec![]);
+            frame_at(app, &ctx, size, vec![]);
+        };
+        let wall_row = app.study_tree.rows.iter().find(|r| r.id == wall).unwrap();
+        assert_eq!(wall_row.parent, Some(fluid), "{size:?}");
+        let widget = wall_row.widget;
+        ctx.memory_mut(|m| m.request_focus(widget));
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(focused(&app), Some(wall), "{size:?}");
+        press(&mut app, egui::Key::ArrowLeft);
+        assert_eq!(
+            focused(&app),
+            Some(fluid),
+            "{size:?}: Left goes to the parent piece"
+        );
+        let fluid_row = app.study_tree.rows.iter().find(|r| r.id == fluid).unwrap();
+        assert_eq!(fluid_row.fold, Some(true), "{size:?}");
+        press(&mut app, egui::Key::ArrowLeft);
+        assert_eq!(row_names(&app), ["Fluid region"], "{size:?}: closed");
+        assert_eq!(focused(&app), Some(fluid), "{size:?}");
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let node = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Fluid region"))
+            .unwrap();
+        assert_eq!(node.1.is_expanded(), Some(false), "{size:?}");
+        press(&mut app, egui::Key::ArrowLeft);
+        assert_eq!(focused(&app), Some(Branch::Geometry.id()), "{size:?}");
+        press(&mut app, egui::Key::ArrowRight);
+        assert_eq!(focused(&app), Some(fluid), "{size:?}");
+        press(&mut app, egui::Key::ArrowRight);
+        assert_eq!(
+            row_names(&app),
+            ["Fluid region", "outlet", "inlet", "wall"],
+            "{size:?}: open again"
+        );
+    }
 }
