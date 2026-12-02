@@ -60,6 +60,8 @@ mod study_tree;
 mod toolbar;
 #[path = "gui/unit_fields.rs"]
 mod unit_fields;
+#[path = "gui/user_guide.rs"]
+mod user_guide;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/view_focus_tests.rs"]
 mod view_focus_tests;

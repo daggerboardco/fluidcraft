@@ -608,4 +608,27 @@ fn screenshot_scenes() {
     let mut app = pipe_on(fixtures, GEOMETRY, "31-keyboard-shortcuts");
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);
     shot.save(&mut app, &dir, "31-keyboard-shortcuts");
+
+    // Help → User guide, on its second section (#75).
+    let mut shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "32-user-guide");
+    app.run_menu_command(menu_bar::MenuCommand::UserGuide, &shot.ctx);
+    shot.frame(&mut app, vec![]);
+    shot.click(&mut app, "Next section");
+    shot.save(&mut app, &dir, "32-user-guide");
+
+    let mut shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "33-help-menu");
+    shot.click(&mut app, "Help");
+    shot.save(&mut app, &dir, "33-help-menu");
+
+    // About names the distribution its installation names (#75).
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "34-about-detected-distribution");
+    app.run_menu_command(menu_bar::MenuCommand::About, &shot.ctx);
+    app.menu_bar.openfoam = menu_bar::Probe::Done(Ok(menu_bar::Found {
+        version: "14".into(),
+        distribution: Some(fluidcraft::of::install::Distribution::Foundation),
+    }));
+    shot.save(&mut app, &dir, "34-about-detected-distribution");
 }
