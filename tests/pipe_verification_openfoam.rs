@@ -52,6 +52,7 @@ async fn solve(dir: &Path, length_mm: f64, flow: InternalFlow) -> Solved {
             add_layers: false,
         }),
         Some(&setup),
+        None,
     )
     .await
     .unwrap();
@@ -86,7 +87,10 @@ fn pipe(speed: f64, wall_layers: u32, momentum: Momentum) -> InternalFlow {
         momentum,
         boundaries: BTreeMap::from([
             ("inlet".into(), Boundary::VelocityInlet { speed }),
-            ("outlet".into(), Boundary::PressureOutlet { pressure: 0. }),
+            (
+                "outlet".into(),
+                Boundary::PressureOutlet { pressure_pa: 0. },
+            ),
             ("wall".into(), Boundary::Wall {}),
         ]),
     }

@@ -29,7 +29,7 @@
       "wall_layers": 3,
       "boundaries": {
         "inlet": { "type": "velocity_inlet", "speed": 0.1 },
-        "outlet": { "type": "pressure_outlet", "pressure": 0.0 },
+        "outlet": { "type": "pressure_outlet", "pressure_pa": 0.0 },
         "wall": { "type": "wall" }
       }
     }
@@ -43,7 +43,7 @@
         "wall_layers": 3,
         "boundaries": {
           "inlet": { "type": "velocity_inlet", "speed": 0.25 },
-          "outlet": { "type": "pressure_outlet", "pressure": 0.0 },
+          "outlet": { "type": "pressure_outlet", "pressure_pa": 0.0 },
           "wall": { "type": "wall" }
         }
       }
@@ -61,7 +61,7 @@
         },
         "boundaries": {
           "inlet": { "type": "velocity_inlet", "speed": 1.0 },
-          "outlet": { "type": "pressure_outlet", "pressure": 0.0 },
+          "outlet": { "type": "pressure_outlet", "pressure_pa": 0.0 },
           "wall": { "type": "wall" }
         }
       }

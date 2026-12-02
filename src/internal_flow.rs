@@ -45,8 +45,10 @@ const MARGIN_CELLS: f64 = 3.;
 pub enum Boundary {
     /// Fixed velocity of `speed` m/s along the region's inward normal; zeroGradient p.
     VelocityInlet { speed: f64 },
-    /// zeroGradient U; fixed kinematic pressure in m²/s² (not Pa).
-    PressureOutlet { pressure: f64 },
+    /// zeroGradient U; a fixed static gage pressure in Pa, relative to the
+    /// Environment pressure, written to `0/p` as p/ρ ([`crate::pressure`]).
+    /// Older saved forms held the kinematic value as `pressure`.
+    PressureOutlet { pressure_pa: f64 },
     /// No-slip wall: noSlip U, zeroGradient p. A struct variant, so unknown
     /// fields are rejected like the others'.
     Wall {},
@@ -179,7 +181,10 @@ impl Default for InternalFlow {
             momentum: Momentum::Laminar {},
             boundaries: BTreeMap::from([
                 ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
-                ("outlet".into(), Boundary::PressureOutlet { pressure: 0. }),
+                (
+                    "outlet".into(),
+                    Boundary::PressureOutlet { pressure_pa: 0. },
+                ),
                 ("wall".into(), Boundary::Wall {}),
             ]),
         }
@@ -247,9 +252,9 @@ impl InternalFlow {
                     speed.is_finite() && *speed > 0.,
                     "Velocity inlet `{name}` needs a positive speed in m/s"
                 ),
-                Boundary::PressureOutlet { pressure } => ensure!(
-                    pressure.is_finite(),
-                    "Pressure outlet `{name}` needs a finite kinematic pressure"
+                Boundary::PressureOutlet { pressure_pa } => ensure!(
+                    pressure_pa.is_finite(),
+                    "Pressure outlet `{name}` needs a finite pressure in Pa"
                 ),
                 Boundary::Wall {} => {}
             }
@@ -323,7 +328,7 @@ pub fn guess_boundary(name: &str) -> Boundary {
         .collect();
     let has = |stem: &str, word: &str| lower.contains(stem) || words.contains(&word);
     if has("outlet", "out") || lower.contains("outflow") {
-        Boundary::PressureOutlet { pressure: 0. }
+        Boundary::PressureOutlet { pressure_pa: 0. }
     } else if has("inlet", "in") || lower.contains("inflow") {
         Boundary::VelocityInlet { speed: 0.1 }
     } else {
@@ -883,8 +888,15 @@ pub struct Prepared {
     pub volume: f64,
 }
 
-/// Validate and generate an internal-flow case from a surface in its own units.
-pub fn prepare(surface: &FluidRegion, unit_scale: f64, flow: &InternalFlow) -> Result<Prepared> {
+/// Validate and generate an internal-flow case from a surface in its own
+/// units. Outlet pressures (Pa) are written to `0/p` as p/ρ with the fluid's
+/// density `density_kg_m3`; without one only 0 Pa can be written.
+pub fn prepare(
+    surface: &FluidRegion,
+    unit_scale: f64,
+    flow: &InternalFlow,
+    density_kg_m3: Option<f64>,
+) -> Result<Prepared> {
     flow.validate()?;
     flow.validate_regions(surface)?;
     let surface = surface.scaled(unit_scale)?;
@@ -892,7 +904,7 @@ pub fn prepare(surface: &FluidRegion, unit_scale: f64, flow: &InternalFlow) -> R
     let grid = Grid::around(&surface.bounds(), flow.cell_size)?;
     check_resolution(&surface, flow)?;
     let inside = inside_point(&surface, flow, &grid)?;
-    let (u, p) = fields(&surface, flow, outward)?;
+    let (u, p) = fields(&surface, flow, outward, density_kg_m3)?;
     let turbulence = turbulence_fields(&surface, flow)?;
     let through = flow_through_time(&surface, flow);
     Ok(Prepared {
@@ -1005,7 +1017,12 @@ pub fn snappy_hex_mesh_dict(flow: &InternalFlow, inside: Vec3) -> String {
 
 /// 0/U and 0/p: one entry per region from its boundary type, plus the empty
 /// background patch. Inlet velocity points along the inlet's inward normal.
-fn fields(surface: &FluidRegion, flow: &InternalFlow, outward: f64) -> Result<(String, String)> {
+fn fields(
+    surface: &FluidRegion,
+    flow: &InternalFlow,
+    outward: f64,
+    density_kg_m3: Option<f64>,
+) -> Result<(String, String)> {
     let mut u = String::from(
         "FoamFile { version 2.0; format ascii; class volVectorField; object U; }\ndimensions [0 1 -1 0 0 0 0];\ninternalField uniform (0 0 0);\nboundaryField\n{\n",
     );
@@ -1034,7 +1051,8 @@ fn fields(surface: &FluidRegion, flow: &InternalFlow, outward: f64) -> Result<(S
                 ));
                 p.push_str(&format!("{} {{ type zeroGradient; }}\n", region.name));
             }
-            Boundary::PressureOutlet { pressure } => {
+            Boundary::PressureOutlet { pressure_pa } => {
+                let pressure = crate::pressure::written(*pressure_pa, density_kg_m3)?;
                 // zeroGradient for outflow, zero velocity where flow would enter.
                 u.push_str(&format!(
                     "{} {{ type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }}\n",
@@ -1635,7 +1653,7 @@ mod tests {
         );
         assert_eq!(
             guess_boundary("outlet"),
-            Boundary::PressureOutlet { pressure: 0. }
+            Boundary::PressureOutlet { pressure_pa: 0. }
         );
     }
 
@@ -1657,7 +1675,10 @@ mod tests {
             BTreeMap::from([
                 // An edited region keeps its type and value.
                 ("inlet".into(), Boundary::VelocityInlet { speed: 0.4 }),
-                ("outlet".into(), Boundary::PressureOutlet { pressure: 0. }),
+                (
+                    "outlet".into(),
+                    Boundary::PressureOutlet { pressure_pa: 0. }
+                ),
                 ("wall".into(), Boundary::Wall {}),
             ])
         );
@@ -1766,11 +1787,11 @@ mod tests {
                     f.boundaries.insert(
                         "outlet".into(),
                         Boundary::PressureOutlet {
-                            pressure: f64::INFINITY,
+                            pressure_pa: f64::INFINITY,
                         },
                     );
                 },
-                "finite kinematic pressure",
+                "finite pressure in Pa",
             ),
             (
                 |f| {
@@ -1796,7 +1817,7 @@ mod tests {
             edit(&mut f);
             let error = f.validate().unwrap_err().to_string();
             assert!(error.contains(message), "{message}: {error}");
-            assert!(prepare(&surface, 1., &f).is_err());
+            assert!(prepare(&surface, 1., &f, None).is_err());
         }
     }
 
@@ -1826,7 +1847,7 @@ mod tests {
             cell_size: 1.,
             ..Default::default()
         };
-        let prepared = prepare(&surface, 1., &flow).unwrap();
+        let prepared = prepare(&surface, 1., &flow, None).unwrap();
         let snappy = &prepared.snappy_hex_mesh_dict;
         for (name, kind) in [("inlet", "patch"), ("outlet", "patch"), ("wall", "wall")] {
             let block = snappy
@@ -1864,7 +1885,7 @@ mod tests {
             wall_layers: 0,
             ..flow
         };
-        let snappy = prepare(&surface, 1., &no_layers)
+        let snappy = prepare(&surface, 1., &no_layers, None)
             .unwrap()
             .snappy_hex_mesh_dict;
         assert!(snappy.contains("addLayers       off;"));
@@ -1880,9 +1901,15 @@ mod tests {
         };
         flow.boundaries
             .insert("inlet".into(), Boundary::VelocityInlet { speed: 0.25 });
-        flow.boundaries
-            .insert("outlet".into(), Boundary::PressureOutlet { pressure: 2.5 });
-        let p = prepare(&surface, 1., &flow).unwrap();
+        flow.boundaries.insert(
+            "outlet".into(),
+            Boundary::PressureOutlet { pressure_pa: 2.5 },
+        );
+        // 2.5 Pa in a fluid of 1000 kg/m³ is 0.0025 m²/s² in 0/p; without a
+        // fluid a non-zero pressure is refused.
+        let error = prepare(&surface, 1., &flow, None).unwrap_err().to_string();
+        assert!(error.contains("Assign a fluid"), "{error}");
+        let p = prepare(&surface, 1., &flow, Some(1000.)).unwrap();
         // The inlet cap is at z=0, so its inward normal is +z.
         assert!(
             p.u.contains("inlet { type fixedValue; value uniform (0 0 0.25); }"),
@@ -1897,7 +1924,7 @@ mod tests {
         assert!(p.p.contains("inlet { type zeroGradient; }"));
         assert!(p
             .p
-            .contains("outlet { type fixedValue; value uniform 2.5; }"));
+            .contains("outlet { type fixedValue; value uniform 0.0025; }"));
         assert!(p.p.contains("wall { type zeroGradient; }"));
         assert!(p.p.contains("background { type zeroGradient; }"));
         assert_eq!(p.u.matches('{').count(), p.u.matches('}').count());
@@ -1909,7 +1936,7 @@ mod tests {
                 t.swap(1, 2);
             }
         }
-        let p = prepare(&flipped, 1., &flow).unwrap();
+        let p = prepare(&flipped, 1., &flow, Some(1000.)).unwrap();
         assert!(p.u.contains("value uniform (0 0 0.25);"), "{}", p.u);
 
         // A fixed inlet velocity needs one normal: a curved region is refused.
@@ -1917,7 +1944,10 @@ mod tests {
         curved
             .boundaries
             .insert("wall".into(), Boundary::VelocityInlet { speed: 0.1 });
-        let error = prepare(&surface, 1., &curved).err().unwrap().to_string();
+        let error = prepare(&surface, 1., &curved, Some(1000.))
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("`wall` must be flat"), "{error}");
     }
 
@@ -1944,7 +1974,9 @@ mod tests {
         assert!(p[2] > 0. && p[2] < 5. && p[0].hypot(p[1]) < 5.);
         let again = grid.cell_centre(p);
         assert!((0..3).all(|i| (again[i] - p[i]).abs() < 1e-9));
-        let snappy = prepare(&surface, 1., &flow).unwrap().snappy_hex_mesh_dict;
+        let snappy = prepare(&surface, 1., &flow, None)
+            .unwrap()
+            .snappy_hex_mesh_dict;
         assert!(snappy.contains(&format!(
             "insidePoint ({:.9e} {:.9e} {:.9e});",
             p[0], p[1], p[2]
@@ -1958,15 +1990,15 @@ mod tests {
             cell_size: 0.001,
             ..Default::default()
         };
-        let p = prepare(&surface, 0.001, &flow).unwrap();
+        let p = prepare(&surface, 0.001, &flow, None).unwrap();
         let mm = surface.signed_volume();
         assert!((p.volume - mm * 1e-9).abs() < 1e-12 * mm);
         // 10 mm + 3 cells of margin each side at 1 mm = 16 cells across.
         assert_eq!(p.grid.cells[0], 16);
         assert_eq!(p.grid.cells[2], 26);
         assert!(p.inside_point[2] > 0. && p.inside_point[2] < 0.005);
-        assert!(prepare(&surface, 0., &flow).is_err());
-        let error = prepare(&surface, 1., &flow).unwrap_err().to_string();
+        assert!(prepare(&surface, 0., &flow, None).is_err());
+        let error = prepare(&surface, 1., &flow, None).unwrap_err().to_string();
         assert!(error.contains("background cells"), "{error}");
     }
 
@@ -1978,11 +2010,11 @@ mod tests {
             cell_size: 1.,
             boundaries: BTreeMap::from([
                 ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
-                ("wall".into(), Boundary::PressureOutlet { pressure: 0. }),
+                ("wall".into(), Boundary::PressureOutlet { pressure_pa: 0. }),
             ]),
             ..Default::default()
         };
-        let error = prepare(&open, 1., &flow).unwrap_err().to_string();
+        let error = prepare(&open, 1., &flow, None).unwrap_err().to_string();
         assert!(error.contains("not closed"), "{error}");
         let mut mixed = cylinder(5., 20., 16);
         for t in &mut mixed.regions[0].triangles {
@@ -1995,6 +2027,7 @@ mod tests {
                 cell_size: 1.,
                 ..Default::default()
             },
+            None,
         )
         .unwrap_err()
         .to_string();
@@ -2035,12 +2068,15 @@ mod review_tests {
     #[test]
     fn cell_too_coarse_for_the_inlet_is_refused() {
         let duct = cuboid([0.; 3], [20., 10., 1.]);
-        let error = format!("{:#}", prepare(&duct, 1., &duct_flow(0.5)).unwrap_err());
+        let error = format!(
+            "{:#}",
+            prepare(&duct, 1., &duct_flow(0.5), None).unwrap_err()
+        );
         assert!(
             error.contains("too coarse") && error.contains("inlet"),
             "{error}"
         );
-        prepare(&duct, 1., &duct_flow(0.45)).unwrap();
+        prepare(&duct, 1., &duct_flow(0.45), None).unwrap();
     }
 
     #[test]
@@ -2099,7 +2135,7 @@ mod review_tests {
                     .map(|t| t.map(|v| [v[0] + 30., v[1], v[2]])),
             );
         }
-        let error = format!("{:#}", prepare(&two, 1., &duct_flow(1.)).unwrap_err());
+        let error = format!("{:#}", prepare(&two, 1., &duct_flow(1.), None).unwrap_err());
         assert!(error.contains("2 disjoint shells"), "{error}");
     }
 
@@ -2120,7 +2156,7 @@ mod review_tests {
             add_layers: false,
         };
         let case = dir.path().join("case");
-        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup))
+        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup), None)
             .await
             .unwrap();
         let read = |p: &str| std::fs::read_to_string(case.join(p)).unwrap();
@@ -2256,7 +2292,7 @@ mod review_tests {
         assert_eq!(flow.momentum, Momentum::Laminar {});
         let json = serde_json::to_value(&flow).unwrap();
         assert!(json.get("momentum").is_none(), "{json}");
-        let old = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":1},"outlet":{"type":"pressure_outlet","pressure":0},"wall":{"type":"wall"}}}"#;
+        let old = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":1},"outlet":{"type":"pressure_outlet","pressure_pa":0},"wall":{"type":"wall"}}}"#;
         assert_eq!(
             serde_json::from_str::<InternalFlow>(old).unwrap().momentum,
             Momentum::Laminar {}
@@ -2265,7 +2301,7 @@ mod review_tests {
 
     #[test]
     fn k_omega_sst_settings_parse_and_validate() {
-        let text = r#"{"cell_size":0.0005,"wall_layers":5,"momentum":{"model":"k_omega_sst","turbulence_intensity":0.05,"mixing_length":0.0007},"boundaries":{"inlet":{"type":"velocity_inlet","speed":1},"outlet":{"type":"pressure_outlet","pressure":0},"wall":{"type":"wall"}}}"#;
+        let text = r#"{"cell_size":0.0005,"wall_layers":5,"momentum":{"model":"k_omega_sst","turbulence_intensity":0.05,"mixing_length":0.0007},"boundaries":{"inlet":{"type":"velocity_inlet","speed":1},"outlet":{"type":"pressure_outlet","pressure_pa":0},"wall":{"type":"wall"}}}"#;
         let flow: InternalFlow = serde_json::from_str(text).unwrap();
         assert_eq!(
             flow.momentum,
@@ -2302,7 +2338,7 @@ mod review_tests {
             cell_size: 1.,
             ..Default::default()
         };
-        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow).unwrap();
+        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow, None).unwrap();
         assert!(prepared
             .momentum_transport
             .contains("simulationType laminar;"));
@@ -2324,7 +2360,7 @@ mod review_tests {
         };
         flow.boundaries
             .insert("inlet".into(), Boundary::VelocityInlet { speed });
-        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow).unwrap();
+        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow, None).unwrap();
         let transport = &prepared.momentum_transport;
         assert!(transport.contains("simulationType RAS;"), "{transport}");
         assert!(
@@ -2387,7 +2423,7 @@ mod review_tests {
             cell_size: 1.,
             ..Default::default()
         };
-        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow).unwrap();
+        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow, None).unwrap();
         assert!(!prepared.control_dict.contains("yPlus"));
         assert!(!prepared.fv_schemes.contains("wallDist"));
     }
@@ -2404,7 +2440,7 @@ mod review_tests {
             ..Default::default()
         };
         flow.validate().unwrap();
-        let prepared = prepare(&surface, 1., &flow).unwrap();
+        let prepared = prepare(&surface, 1., &flow, None).unwrap();
         let inlet = surface.regions.iter().find(|r| r.name == "inlet").unwrap();
         let length = 0.07 * hydraulic_diameter(inlet);
         // A 16-sided inlet's 4A/P is 2 r cos(π/16).

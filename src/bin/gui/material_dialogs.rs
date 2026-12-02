@@ -65,6 +65,15 @@ pub(super) const TEMPERATURE: Spec<'static> = Spec {
     precision: 0.01,
 };
 
+/// Whether the Scenario fluid of `materials` is a gas or a liquid; with no
+/// fluid, a liquid (water was the default fluid).
+pub(super) fn phase_of(materials: &library::StudyMaterials) -> fluidcraft::units::Phase {
+    match materials.scenario_fluid().and_then(Material::fluid) {
+        Some(d) if d.phase == "gas" => fluidcraft::units::Phase::Gas,
+        _ => fluidcraft::units::Phase::Liquid,
+    }
+}
+
 /// The Edit material dialog's state.
 #[derive(Clone, Debug)]
 pub(super) struct MaterialDialog {
@@ -288,10 +297,7 @@ impl Workspace {
     /// The fluid's phase, which the foot and inch systems' pressure and
     /// volume flow units follow (#148); a liquid while no fluid is assigned.
     pub(super) fn fluid_phase(&self) -> fluidcraft::units::Phase {
-        match self.materials.scenario_fluid().and_then(Material::fluid) {
-            Some(d) if d.phase == "gas" => fluidcraft::units::Phase::Gas,
-            _ => fluidcraft::units::Phase::Liquid,
-        }
+        phase_of(&self.materials)
     }
 
     /// The Scenario fluid's properties at the Environment, as the case
@@ -586,10 +592,16 @@ impl Workspace {
         };
         let mut next = self.materials.clone();
         let assigned = next.assign(bodies, &material);
-        let changed = self.execute(
-            commands::EDIT_MATERIAL,
-            commands::Change::Materials(Box::new(next)),
-        );
+        // Fields holding a value keep the unit they are shown in when the
+        // fluid's phase changes their default (#174), in the same command.
+        let kept = self.units_kept(&next);
+        let materials = commands::Change::Materials(Box::new(next));
+        let change = if kept.is_empty() {
+            materials
+        } else {
+            commands::Change::Several(std::iter::once(materials).chain(kept).collect())
+        };
+        let changed = self.execute(commands::EDIT_MATERIAL, change);
         if changed {
             let names: Vec<String> = bodies.iter().map(|b| self.body_label(b)).collect();
             let mut status = format!("{}: {}.", names.join(", "), material.name);

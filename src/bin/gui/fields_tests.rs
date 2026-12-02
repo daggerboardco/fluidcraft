@@ -24,6 +24,8 @@ fn loaded_in(case: &str, unit: LengthUnit) -> View {
             dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
             values: (0..cells).map(|c| c as f64).collect(),
             range: [0.0, cells as f64 - 1.0],
+            density_kg_m3: None,
+            density_error: None,
         }),
     )));
     view.time = "1".into();
@@ -275,10 +277,96 @@ fn files_load_off_the_ui_thread_with_progress_and_announcement() {
     wait(&mut view, &ctx, &case);
     assert!(Arc::ptr_eq(view.mesh.as_ref().unwrap(), &mesh));
     assert!(
-        view.summary_text().contains("p at time 2: min 1.000 m²/s²"),
+        view.summary_text()
+            .contains("p (kinematic) at time 2: min 1.000 m²/s²"),
         "{}",
         view.summary_text()
     );
+}
+
+/// #171: the solver's kinematic p is shown as static gage pressure p × ρ,
+/// with the density of the case's material snapshot, in a pressure unit the
+/// legend can change; a case without a snapshot shows p in m²/s², labelled
+/// kinematic.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_solvers_pressure_is_shown_as_gage_pressure_in_a_pressure_unit() {
+    use fluidcraft::units::{Phase, Quantity, Unit, UnitSystem, Units};
+    let root = tempfile::tempdir().unwrap();
+    let mesh = test_mesh::grid([2, 2, 2], [0.0; 3], [1.0; 3]);
+    test_mesh::write_mesh(root.path(), &mesh, Style::Ascii, false);
+    let kinematic: Vec<f64> = (0..8).map(|c| c as f64 * 0.25).collect();
+    test_mesh::write_field(root.path(), "1", "p", Style::Ascii, false, &kinematic, &[]);
+    let case = root.path().to_string_lossy().into_owned();
+    let ctx = egui::Context::default();
+    let load = |view: &mut View| {
+        view.synchronize(&ctx, &case, false);
+        view.discover(&case);
+        view.field = "p".into();
+        view.load(&ctx, &case);
+        wait(view, &ctx, &case);
+    };
+    // No material snapshot: kinematic, m²/s², no unit choice.
+    let mut view = View::default();
+    load(&mut view);
+    let field = view.data.clone().expect("loaded");
+    assert_eq!(field.label(), "p (kinematic)");
+    assert_eq!(view.legend_unit(), None);
+    assert_eq!(field.values, kinematic);
+    assert!(pressure_note(&field, &view.units)
+        .unwrap()
+        .contains("kinematic pressure"));
+    // A snapshot that cannot be read is not taken for "no fluid": p stays
+    // kinematic and the note says the density could not be read, and why.
+    std::fs::write(root.path().join("fluidcraft-material.json"), "{}").unwrap();
+    let mut view = View::default();
+    load(&mut view);
+    let field = view.data.clone().expect("loaded");
+    assert_eq!(field.label(), "p (kinematic)");
+    assert_eq!(field.values, kinematic);
+    let note = pressure_note(&field, &view.units).unwrap();
+    assert!(
+        note.contains("could not be read") && note.contains("has no density"),
+        "{note}"
+    );
+    assert!(!note.contains("has no fluid"), "{note}");
+    std::fs::remove_file(root.path().join("fluidcraft-material.json")).unwrap();
+    // With the case's water snapshot: × its density, in Pa.
+    let water = fluidcraft::materials::builtin("water")
+        .unwrap()
+        .evaluate_clamped(293.15)
+        .unwrap();
+    fluidcraft::materials::write_case(root.path(), &water).unwrap();
+    let mut view = View::default();
+    load(&mut view);
+    let field = view.data.clone().expect("loaded");
+    let rho = water.density_kg_m3;
+    assert_eq!(field.label(), "p (gage)");
+    let expected: Vec<f64> = kinematic.iter().map(|k| k * rho).collect();
+    assert_eq!(field.values, expected);
+    assert_eq!(view.legend_unit(), Some((Quantity::Pressure, Unit::Pascal)));
+    let note = pressure_note(&field, &view.units).unwrap();
+    assert!(
+        note.contains("relative to the Environment pressure") && note.contains("kg/m³"),
+        "{note}"
+    );
+    assert!(
+        view.summary_text().contains("p (gage) at time 1"),
+        "{}",
+        view.summary_text()
+    );
+    assert!(
+        view.summary_text().contains(" Pa"),
+        "{}",
+        view.summary_text()
+    );
+    // The legend's unit selector: psi, and the foot system's liquid default.
+    view.set_legend_unit(Quantity::Pressure, Unit::Psi);
+    assert_eq!(view.legend_unit(), Some((Quantity::Pressure, Unit::Psi)));
+    let mut foot = View::default();
+    foot.set_units(&Units::of(UnitSystem::Foot, Phase::Liquid));
+    load(&mut foot);
+    assert_eq!(foot.legend_unit(), Some((Quantity::Pressure, Unit::Psi)));
 }
 
 #[cfg(feature = "gui-tests")]
@@ -774,6 +862,8 @@ fn a_worker_cut_announces_only_the_summary_after_loading() {
             dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
             values: vec![1.0; cells],
             range: [1.0, 1.0],
+            density_kg_m3: None,
+            density_error: None,
         }),
     )));
     view.synchronize(&ctx, "big-case", false);
@@ -1056,6 +1146,8 @@ fn a_stale_cut_is_discarded_and_summaries_name_their_own_plane() {
             dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
             values: (0..cells).map(|c| c as f64).collect(),
             range: [0.0, cells as f64 - 1.0],
+            density_kg_m3: None,
+            density_error: None,
         }),
     )));
     view.synchronize(&ctx, "big-case", false);
@@ -1898,6 +1990,8 @@ fn loaded_big(ctx: &egui::Context) -> View {
             dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
             values: (0..cells).map(|c| c as f64).collect(),
             range: [0.0, cells as f64 - 1.0],
+            density_kg_m3: None,
+            density_error: None,
         }),
     )));
     view

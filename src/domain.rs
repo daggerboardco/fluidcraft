@@ -12,8 +12,11 @@ pub struct Setup {
     pub fluid_point: [f64; 3],
     pub cell_size: f64,
     pub inlet_velocity: [f64; 3],
-    /// Kinematic pressure in m²/s², not pascals.
-    pub outlet_pressure: f64,
+    /// The outlet's static gage pressure in Pa, relative to the Scenario's
+    /// Environment pressure. `0/p` gets it as p/ρ ([`crate::pressure`]);
+    /// older saved forms held that kinematic value as `outlet_pressure`.
+    #[serde(default)]
+    pub outlet_pressure_pa: f64,
     /// Internal flow (docs/adr/0002): mesh the inside of a named-region Fluid
     /// region STL instead of a box. The box fields above are then unused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -27,7 +30,7 @@ impl Default for Setup {
             fluid_point: [0.05; 3],
             cell_size: 0.1,
             inlet_velocity: [0.1, 0., 0.],
-            outlet_pressure: 0.,
+            outlet_pressure_pa: 0.,
             internal: None,
         }
     }
@@ -83,7 +86,7 @@ impl Setup {
                 .chain(&self.inlet_velocity)
                 .all(|v| v.is_finite())
                 && self.cell_size.is_finite()
-                && self.outlet_pressure.is_finite(),
+                && self.outlet_pressure_pa.is_finite(),
             "All domain and boundary values must be finite"
         );
         ensure!(self.cell_size > 0., "Background cell size must be positive");
@@ -141,7 +144,14 @@ impl Setup {
     pub fn block_mesh(&self) -> String {
         crate::meshing::generate_block_mesh_dict(&self.envelope(), 0., self.cell_size)
     }
-    pub fn fields(&self, surface: Option<&str>) -> (String, String) {
+    /// `0/U` and `0/p`; the outlet pressure is written as p/ρ with the
+    /// fluid's density `density_kg_m3` ([`crate::pressure::written`]).
+    pub fn fields(
+        &self,
+        surface: Option<&str>,
+        density_kg_m3: Option<f64>,
+    ) -> Result<(String, String)> {
+        let outlet = crate::pressure::written(self.outlet_pressure_pa, density_kg_m3)?;
         let v = self.inlet_velocity;
         let vector = format!("({} {} {})", v[0], v[1], v[2]);
         let mut u = format!(
@@ -163,7 +173,7 @@ boundaryField
 inlet {{ type zeroGradient; }}
 outlet {{ type fixedValue; value uniform {}; }}
 ",
-            self.outlet_pressure, self.outlet_pressure
+            outlet, outlet
         );
         for patch in [
             Some("lowerWall"),
@@ -191,7 +201,7 @@ outlet {{ type fixedValue; value uniform {}; }}
             "}
 ",
         );
-        (u, p)
+        Ok((u, p))
     }
 }
 /// Private temporary conversion workspace, removed after owned converter cleanup.
@@ -254,7 +264,7 @@ mod tests {
         assert_eq!(resized.fluid_point, [0.05 * 25.4; 3]);
         assert_eq!(resized.cell_size, 0.1 * 25.4);
         assert_eq!(resized.inlet_velocity, setup.inlet_velocity, "not a length");
-        assert_eq!(resized.outlet_pressure, setup.outlet_pressure);
+        assert_eq!(resized.outlet_pressure_pa, setup.outlet_pressure_pa);
         let flow = resized.internal.unwrap();
         assert_eq!(flow.cell_size, 0.004 * 25.4);
         assert_eq!(
@@ -289,7 +299,7 @@ mod tests {
             fluid_point: [2.05; 3],
             ..Default::default()
         };
-        crate::of::create_case_with_setup(&case, false, None, Some(&setup))
+        crate::of::create_case_with_setup(&case, false, None, Some(&setup), None)
             .await
             .unwrap();
         let text = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
@@ -339,13 +349,14 @@ STL
             &case,
             false,
             Some(profile.clone()),
-            Some(&setup)
+            Some(&setup),
+            None
         )
         .await
         .is_err());
         assert!(!case.exists());
         setup.fluid_point = [0.05; 3];
-        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup))
+        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup), None)
             .await
             .unwrap();
         assert!(case.join("constant/geometry/part.stl").exists());
@@ -357,10 +368,11 @@ STL
         let setup = Setup {
             envelope_max: [2., 1., 1.],
             inlet_velocity: [0.25, 0.01, 0.],
-            outlet_pressure: 2.,
+            // 2000 Pa gage in a fluid of 1000 kg/m³: 2 m²/s² in 0/p.
+            outlet_pressure_pa: 2000.,
             ..Default::default()
         };
-        crate::of::create_case_with_setup(&root, false, None, Some(&setup))
+        crate::of::create_case_with_setup(&root, false, None, Some(&setup), Some(1000.))
             .await
             .unwrap();
         let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
@@ -378,7 +390,7 @@ STL
         let before = read("0/U");
         assert!(crate::of::create_case(&root, true).await.is_err());
         assert!(
-            crate::of::create_case_with_setup(&root, true, None, Some(&setup))
+            crate::of::create_case_with_setup(&root, true, None, Some(&setup), None)
                 .await
                 .is_err()
         );
@@ -386,7 +398,7 @@ STL
         let mut invalid = setup.clone();
         invalid.cell_size = f64::NAN;
         assert!(
-            crate::of::create_case_with_setup(&root, true, None, Some(&invalid))
+            crate::of::create_case_with_setup(&root, true, None, Some(&invalid), None)
                 .await
                 .is_err()
         );
@@ -399,7 +411,10 @@ STL
             setup.fluid_point,
         );
         assert!(dict.contains("insidePoint (5.000000000e-2 5.000000000e-2 5.000000000e-2)"));
-        let (u, p) = setup.fields(Some("part"));
+        let (u, p) = setup.fields(Some("part"), Some(1000.)).unwrap();
+        // Without a fluid, a pressure other than 0 Pa is not written.
+        let error = setup.fields(None, None).unwrap_err().to_string();
+        assert!(error.contains("Assign a fluid"), "{error}");
         assert!(u.contains("part { type noSlip; }"));
         assert!(p.contains("part { type zeroGradient; }"));
         std::fs::remove_dir_all(root).unwrap();

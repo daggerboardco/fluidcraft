@@ -956,15 +956,21 @@ pub async fn create_case_with_geometry(
     overwrite: bool,
     geometry: Option<GeometryProfile>,
 ) -> Result<()> {
-    create_case_with_setup(case, overwrite, geometry, None).await
+    create_case_with_setup(case, overwrite, geometry, None, None).await
 }
 
 /// Generate a case using the explicit supported domain contract.
+/// `density_kg_m3` is the density of the fluid the case is for: outlet
+/// pressures, entered in Pa, are written to `0/p` as p/ρ
+/// ([`crate::pressure::written`]). The caller writes that fluid's
+/// transport properties (or leaves the defaults, whose density is
+/// [`crate::pressure::DEFAULT_PROPERTIES_DENSITY`]).
 pub async fn create_case_with_setup(
     case: &Path,
     overwrite: bool,
     geometry: Option<GeometryProfile>,
     setup: Option<&crate::domain::Setup>,
+    density_kg_m3: Option<f64>,
 ) -> Result<()> {
     if let Some(setup) = setup {
         setup.validate(None)?;
@@ -987,7 +993,7 @@ pub async fn create_case_with_setup(
     }
 
     if let Some(setup) = setup.filter(|s| s.internal.is_some()) {
-        return create_internal_case(&resolved, geometry.as_ref(), setup).await;
+        return create_internal_case(&resolved, geometry.as_ref(), setup, density_kg_m3).await;
     }
 
     // Explicit imports are converted and validated before touching case contents.
@@ -1029,7 +1035,7 @@ pub async fn create_case_with_setup(
         )
         .await?;
     }
-    write_files(&resolved, geometry.as_ref(), setup, prepared).await?;
+    write_files(&resolved, geometry.as_ref(), setup, prepared, density_kg_m3).await?;
     Ok(())
 }
 
@@ -1040,6 +1046,7 @@ async fn create_internal_case(
     case: &Path,
     geometry: Option<&GeometryProfile>,
     setup: &crate::domain::Setup,
+    density_kg_m3: Option<f64>,
 ) -> Result<()> {
     let flow = setup.internal.as_ref().expect("internal-flow setup");
     let profile = geometry.context(
@@ -1060,7 +1067,7 @@ async fn create_internal_case(
     );
     let prepared = tokio::task::spawn_blocking(move || {
         let surface = crate::internal_flow::FluidRegion::read(&input)?;
-        crate::internal_flow::prepare(&surface, scale, &settings)
+        crate::internal_flow::prepare(&surface, scale, &settings, density_kg_m3)
     })
     .await
     .context("internal-flow preparation stopped")??;
@@ -1142,6 +1149,7 @@ async fn write_files(
     geometry: Option<&GeometryProfile>,
     setup: Option<&crate::domain::Setup>,
     prepared: Option<(String, String)>,
+    density_kg_m3: Option<f64>,
 ) -> Result<()> {
     let system = case.join("system");
     let constant = case.join("constant");
@@ -1172,7 +1180,7 @@ async fn write_files(
     // snappy generator creates a wall patch for the imported triSurface, so the
     // fields must define a matching BC for that patch (audit 2026-11-05).
     let stem = geometry.map(|g| imported_surface_name(&g.input));
-    let [u, p, nut, nu_tilda] = external_fields(stem.as_deref(), setup);
+    let [u, p, nut, nu_tilda] = external_fields(stem.as_deref(), setup, density_kg_m3)?;
     crate::cancellation::check()?;
     tokio::fs::write(case.join("0").join("U"), u).await?;
     crate::cancellation::check()?;
@@ -1303,28 +1311,30 @@ pub(crate) fn external_dicts(
 }
 
 /// The initial fields `0/U`, `0/p`, `0/nut` and `0/nuTilda` of an
-/// external-flow case, with a wall condition for the imported surface `stem`.
+/// external-flow case, with a wall condition for the imported surface `stem`;
+/// the outlet pressure is written as p/ρ with `density_kg_m3`.
 pub(crate) fn external_fields(
     stem: Option<&str>,
     setup: Option<&crate::domain::Setup>,
-) -> [String; 4] {
+    density_kg_m3: Option<f64>,
+) -> Result<[String; 4]> {
     let wall = |base: &str, kind: &str, value: Option<&str>| match stem {
         Some(stem) => with_surface_bc(base, &surface_wall_bc(stem, kind, value)),
         None => base.to_string(),
     };
     let (u, p) = match setup {
-        Some(s) => s.fields(stem),
+        Some(s) => s.fields(stem, density_kg_m3)?,
         None => (
             wall(FIELD_U, "noSlip", None),
             wall(FIELD_P, "zeroGradient", None),
         ),
     };
-    [
+    Ok([
         u,
         p,
         wall(FIELD_NUT, "zeroGradient", None),
         wall(FIELD_NUTTILDA, "fixedValue", Some("uniform 1e-05")),
-    ]
+    ])
 }
 
 /// Run `blockMesh` for the base hex mesh, then `snappyHexMesh` for
@@ -2112,6 +2122,17 @@ fn with_surface_bc(base: &str, entry: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command line converts outlet pressures with the default
+    /// properties' density when it has no fluid: it must be theirs.
+    #[test]
+    fn the_default_density_is_the_default_transport_properties() {
+        let rho = TRANSPORT_PROPERTIES
+            .lines()
+            .find_map(|l| l.strip_prefix("rho"))
+            .and_then(|v| v.trim().trim_end_matches(';').parse::<f64>().ok());
+        assert_eq!(rho, Some(crate::pressure::DEFAULT_PROPERTIES_DENSITY));
+    }
 
     /// Exact stdout of OpenFOAM 14 `foamListTimes -withZero` on a case whose
     /// controlDict timePrecision (6) cannot name its latest time directory.

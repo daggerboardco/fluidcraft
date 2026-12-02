@@ -181,7 +181,69 @@ pub(super) fn vector(
     .inner
 }
 
+/// A value field whose default unit follows the Scenario fluid's phase:
+/// pressure and volume flow in the foot and inch systems (docs/units.md,
+/// ADR 0016).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PhaseField {
+    pub(super) key: String,
+    pub(super) quantity: Quantity,
+    /// Its value now, in SI.
+    pub(super) value: f64,
+    /// The value it starts with, in SI: a field still holding it has no
+    /// value entered.
+    pub(super) start: f64,
+}
+
 impl Workspace {
+    /// Every field of the study whose default unit follows the fluid's
+    /// phase (#174). A new pressure or volume-flow field (the inlet flow
+    /// rates of #150) registers here with its unit key, its value and the
+    /// value it starts with; Edit material then keeps its unit like the
+    /// others'.
+    pub(super) fn phase_fields(&self) -> Vec<PhaseField> {
+        let mut fields: Vec<PhaseField> = (self.domain.outlet_pressures().into_iter())
+            .map(|(key, value)| PhaseField {
+                key,
+                quantity: Quantity::Pressure,
+                value,
+                start: 0.0,
+            })
+            .collect();
+        fields.push(PhaseField {
+            key: super::material_dialogs::PRESSURE.key.to_owned(),
+            quantity: Quantity::Pressure,
+            value: self.materials.environment.pressure_pa,
+            start: fluidcraft::material_library::DEFAULT_PRESSURE_PA,
+        });
+        fields
+    }
+
+    /// ADR 0016: when Edit material changes the fluid to `next`, values
+    /// already entered keep their unit. Each registered field that holds
+    /// a value other than its start, has no unit of its own and would be
+    /// shown in another default unit gets the unit it is shown in now, as
+    /// Change unit steps of the same command (Undo puts both back). A field
+    /// with no value entered follows the new default.
+    pub(super) fn units_kept(
+        &self,
+        next: &fluidcraft::material_library::StudyMaterials,
+    ) -> Vec<super::commands::Change> {
+        let now = self.units();
+        let then = self
+            .prefs
+            .units(self.unit_system, super::material_dialogs::phase_of(next));
+        self.phase_fields()
+            .into_iter()
+            .filter(|f| f.value != f.start && !self.field_units.contains_key(&f.key))
+            .filter(|f| now.setup(f.quantity) != then.setup(f.quantity))
+            .map(|f| super::commands::Change::FieldUnit {
+                unit: Some(now.setup(f.quantity)),
+                key: f.key,
+            })
+            .collect()
+    }
+
     /// The study's units: its Unit system, its fluid's phase and the
     /// Default units of Preferences → Units.
     pub(super) fn units(&self) -> Units {

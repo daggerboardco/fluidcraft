@@ -36,13 +36,20 @@ pub enum Command {
     /// Generate an OpenFOAM case directory for a given meshing profile.
     New {
         /// Explicit domain/BC setup as JSON; otherwise historical defaults.
+        /// The outlet pressure is `outlet_pressure_pa` (static gage, Pa,
+        /// written to 0/p as p/ρ with the fluid's density, or the default
+        /// transport properties' without --fluid); an older kinematic
+        /// `outlet_pressure` (m²/s²) is still taken and written as given;
+        /// not both.
         #[arg(long, value_parser = parse_domain)]
-        domain: Option<Box<crate::domain::Setup>>,
+        domain: Option<Box<SetupJson>>,
         /// Internal flow (docs/adr/0002) as JSON: mesh the inside of the
         /// --geometry Fluid region STL; each named solid becomes a patch, e.g.
-        /// {"cell_size":0.0005,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":0.1},"outlet":{"type":"pressure_outlet","pressure":0},"wall":{"type":"wall"}}}
+        /// {"cell_size":0.0005,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":0.1},"outlet":{"type":"pressure_outlet","pressure_pa":0},"wall":{"type":"wall"}}}
+        /// (`pressure_pa`: static gage Pa; an older kinematic `pressure`,
+        /// m²/s², is still taken and written as given).
         #[arg(long, value_parser = parse_internal_flow, conflicts_with_all = ["domain", "layers"], requires = "geometry")]
-        internal_flow: Option<Box<crate::internal_flow::InternalFlow>>,
+        internal_flow: Option<Box<SetupJson>>,
         /// Output path for the new OpenFOAM case.
         path: std::path::PathBuf,
         /// Built-in fluid: water, dry_air or liquid_sodium.
@@ -223,19 +230,110 @@ pub enum GeometryCommand {
     },
 }
 
-fn parse_domain(text: &str) -> std::result::Result<Box<crate::domain::Setup>, String> {
-    let setup: crate::domain::Setup = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    setup.validate(None).map_err(|e| e.to_string())?;
-    Ok(Box::new(setup))
+/// A `--domain` or `--internal-flow` setup as given, read once the fluid
+/// is known: an older kinematic outlet pressure (m²/s²) becomes Pa with
+/// the density the case is written with, so 0/p gets the value given
+/// (#171). The window hands over its setup in Pa ([`SetupJson::from`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupJson(pub serde_json::Value);
+
+impl From<&crate::domain::Setup> for SetupJson {
+    fn from(setup: &crate::domain::Setup) -> Self {
+        Self(serde_json::to_value(setup).expect("a setup is plain data"))
+    }
 }
 
-fn parse_internal_flow(
-    text: &str,
-) -> std::result::Result<Box<crate::internal_flow::InternalFlow>, String> {
-    let flow: crate::internal_flow::InternalFlow =
-        serde_json::from_str(text).map_err(|e| e.to_string())?;
+impl SetupJson {
+    /// The domain setup, older kinematic pressures converted with
+    /// `density_kg_m3`.
+    pub fn setup(&self, density_kg_m3: f64) -> Result<crate::domain::Setup> {
+        let mut value = self.0.clone();
+        crate::pressure::migrate_setup(&mut value, density_kg_m3)?;
+        Ok(serde_json::from_value(value)?)
+    }
+    /// The internal flow, older kinematic pressures converted with
+    /// `density_kg_m3`.
+    pub fn internal_flow(&self, density_kg_m3: f64) -> Result<crate::internal_flow::InternalFlow> {
+        let mut value = self.0.clone();
+        crate::pressure::migrate_internal_flow(&mut value, density_kg_m3);
+        Ok(serde_json::from_value(value)?)
+    }
+}
+
+/// Refuse JSON with a key given twice in one object: a JSON value keeps
+/// only the last, which would silently drop a region's boundary.
+fn unique_keys(text: &str) -> std::result::Result<(), String> {
+    use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+    struct Unique;
+    impl<'de> Deserialize<'de> for Unique {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            d.deserialize_any(Unique)
+        }
+    }
+    impl<'de> Visitor<'de> for Unique {
+        type Value = Unique;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("JSON")
+        }
+        fn visit_bool<E>(self, _: bool) -> std::result::Result<Unique, E> {
+            Ok(Unique)
+        }
+        fn visit_i64<E>(self, _: i64) -> std::result::Result<Unique, E> {
+            Ok(Unique)
+        }
+        fn visit_u64<E>(self, _: u64) -> std::result::Result<Unique, E> {
+            Ok(Unique)
+        }
+        fn visit_f64<E>(self, _: f64) -> std::result::Result<Unique, E> {
+            Ok(Unique)
+        }
+        fn visit_str<E>(self, _: &str) -> std::result::Result<Unique, E> {
+            Ok(Unique)
+        }
+        fn visit_unit<E>(self) -> std::result::Result<Unique, E> {
+            Ok(Unique)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Unique, A::Error> {
+            while seq.next_element::<Unique>()?.is_some() {}
+            Ok(Unique)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Unique, A::Error> {
+            let mut keys = std::collections::BTreeSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !keys.insert(key.clone()) {
+                    return Err(serde::de::Error::custom(format!(
+                        "`{key}` is assigned twice"
+                    )));
+                }
+                map.next_value::<Unique>()?;
+            }
+            Ok(Unique)
+        }
+    }
+    serde_json::from_str::<Unique>(text)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn parse_domain(text: &str) -> std::result::Result<Box<SetupJson>, String> {
+    unique_keys(text)?;
+    let json = SetupJson(serde_json::from_str(text).map_err(|e| e.to_string())?);
+    // Checked now with the default density; read again once the fluid is known.
+    let setup = json
+        .setup(crate::pressure::DEFAULT_PROPERTIES_DENSITY)
+        .map_err(|e| e.to_string())?;
+    setup.validate(None).map_err(|e| e.to_string())?;
+    Ok(Box::new(json))
+}
+
+fn parse_internal_flow(text: &str) -> std::result::Result<Box<SetupJson>, String> {
+    unique_keys(text)?;
+    let json = SetupJson(serde_json::from_str(text).map_err(|e| e.to_string())?);
+    let flow = json
+        .internal_flow(crate::pressure::DEFAULT_PROPERTIES_DENSITY)
+        .map_err(|e| e.to_string())?;
     flow.validate().map_err(|e| e.to_string())?;
-    Ok(Box::new(flow))
+    Ok(Box::new(json))
 }
 
 pub async fn run(args: Args) -> Result<()> {
@@ -281,18 +379,8 @@ pub async fn run(args: Args) -> Result<()> {
                     || evaluated.is_some(),
                 "Internal flow requires --fluid (or --fluid-file) with --temperature-k"
             );
-            let domain = match internal_flow {
-                Some(flow) => Some(Box::new(crate::domain::Setup {
-                    internal: Some(*flow),
-                    ..Default::default()
-                })),
-                None => domain,
-            };
-            if let Some(setup) = &domain {
-                setup.validate(None)?;
-            }
             anyhow::ensure!(
-                domain.is_none() || !overwrite,
+                (domain.is_none() && internal_flow.is_none()) || !overwrite,
                 "Explicit domain setup requires a fresh case"
             );
             // Evaluate before case creation, so invalid material input cannot overwrite a case.
@@ -331,6 +419,27 @@ pub async fn run(args: Args) -> Result<()> {
             } else {
                 None
             };
+            // Outlet pressures are written as p/ρ with the density of the
+            // fluid the case gets: the chosen one, else the default
+            // transport properties' (#171). An older kinematic value given
+            // here is converted with the same density, so it is written as
+            // given.
+            let density = material
+                .as_ref()
+                .map_or(crate::pressure::DEFAULT_PROPERTIES_DENSITY, |m| {
+                    m.density_kg_m3
+                });
+            let domain = match (internal_flow, domain) {
+                (Some(flow), _) => Some(crate::domain::Setup {
+                    internal: Some(flow.internal_flow(density)?),
+                    ..Default::default()
+                }),
+                (None, Some(domain)) => Some(domain.setup(density)?),
+                (None, None) => None,
+            };
+            if let Some(setup) = &domain {
+                setup.validate(None)?;
+            }
             if geometry.is_some() {
                 crate::geometry::validate_scale(scale)?;
             }
@@ -350,7 +459,7 @@ pub async fn run(args: Args) -> Result<()> {
                 scale,
                 layers,
                 solidcraft,
-                domain.as_deref(),
+                domain.as_ref().map(|d| (d, density)),
             )
             .await;
             lock.retain_on_uncertain_cleanup(&result);
@@ -485,8 +594,10 @@ async fn new(
     scale: f32,
     layers: bool,
     solidcraft: Option<std::path::PathBuf>,
-    domain: Option<&crate::domain::Setup>,
+    // The explicit setup and the density its outlet pressures are written with.
+    domain: Option<(&crate::domain::Setup, f64)>,
 ) -> Result<()> {
+    let (domain, density_kg_m3) = (domain.map(|d| d.0), domain.map(|d| d.1));
     match geometry {
         Some(input) => {
             let profile = of::GeometryProfile {
@@ -496,7 +607,8 @@ async fn new(
                 solidcraft,
             };
             let geometry_path = profile.input.display().to_string();
-            of::create_case_with_setup(&path, overwrite, Some(profile), domain).await?;
+            of::create_case_with_setup(&path, overwrite, Some(profile), domain, density_kg_m3)
+                .await?;
             println!(
                 "Created OpenFOAM case with geometry {} at {}",
                 geometry_path,
@@ -504,7 +616,7 @@ async fn new(
             );
         }
         None => {
-            of::create_case_with_setup(&path, overwrite, None, domain).await?;
+            of::create_case_with_setup(&path, overwrite, None, domain, density_kg_m3).await?;
             println!("Created OpenFOAM case at {}", path.display());
         }
     }
@@ -710,6 +822,87 @@ mod internal_flow_tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("assigned twice"), "{error}");
+    }
+
+    /// #171: `outlet_pressure_pa` is a static gage pressure written as p/ρ
+    /// with the fluid's density; an older kinematic `outlet_pressure` keeps
+    /// its meaning and is written as given.
+    #[tokio::test]
+    async fn outlet_pressure_in_pa_is_written_with_the_fluids_density() {
+        let dir = tempfile::tempdir().unwrap();
+        let rho = crate::materials::builtin("water")
+            .unwrap()
+            .evaluate(293.15, None)
+            .unwrap()
+            .density_kg_m3;
+        let box_setup = |pressure: &str| {
+            format!(
+                r#"{{"envelope_min":[0,0,0],"envelope_max":[1,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"inlet_velocity":[0.25,0,0],{pressure}}}"#
+            )
+        };
+        let written = |case: &std::path::Path| -> f64 {
+            let p = std::fs::read_to_string(case.join("0/p")).unwrap();
+            let line = p.lines().find(|l| l.starts_with("outlet")).unwrap();
+            let value = line.split("uniform ").nth(1).unwrap();
+            value.trim_end_matches("; }").parse().unwrap()
+        };
+        let new_case = |name: &str, domain: String, fluid: bool| {
+            let case = dir.path().join(name);
+            let mut argv = vec![
+                "fluidcraft".to_string(),
+                "new".into(),
+                case.display().to_string(),
+                "--domain".into(),
+                domain,
+            ];
+            if fluid {
+                argv.extend(["--fluid", "water", "--temperature-k", "293.15"].map(String::from));
+            }
+            (case, Args::try_parse_from(argv).unwrap())
+        };
+        // In Pa, with water: 998.2 Pa is about 1 m²/s².
+        let (case, args) = new_case("pa", box_setup(r#""outlet_pressure_pa":998.2"#), true);
+        run(args).await.unwrap();
+        assert!((written(&case) - 998.2 / rho).abs() < 1e-12);
+        // The older kinematic value, with and without a fluid: as given.
+        for (name, fluid) in [("old-water", true), ("old-default", false)] {
+            let (case, args) = new_case(name, box_setup(r#""outlet_pressure":2.0"#), fluid);
+            run(args).await.unwrap();
+            assert!((written(&case) - 2.0).abs() <= 2.0 * 1e-12, "{name}");
+            // The case's setup holds it in Pa, with that density.
+            let saved: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(case.join("fluidcraft-domain.json")).unwrap(),
+            )
+            .unwrap();
+            let density = if fluid {
+                rho
+            } else {
+                crate::pressure::DEFAULT_PROPERTIES_DENSITY
+            };
+            assert_eq!(
+                saved["outlet_pressure_pa"],
+                serde_json::json!(2.0 * density)
+            );
+            assert!(saved.get("outlet_pressure").is_none(), "{saved}");
+        }
+        // A key given twice is refused, not silently taken last.
+        let twice = box_setup(r#""outlet_pressure_pa":1,"outlet_pressure_pa":2"#);
+        let error = Args::try_parse_from(["fluidcraft", "new", "x", "--domain", &twice])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("assigned twice"), "{error}");
+        // An older pressure that is not a number, or given with one in Pa, is
+        // refused rather than dropped.
+        for given in [
+            r#""outlet_pressure":"2""#,
+            r#""outlet_pressure":2.0,"outlet_pressure_pa":5.0"#,
+        ] {
+            let setup = box_setup(given);
+            let error = Args::try_parse_from(["fluidcraft", "new", "x", "--domain", &setup])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("outlet pressure"), "{given}: {error}");
+        }
     }
 
     /// The window hands over its fluid already evaluated at the Environment

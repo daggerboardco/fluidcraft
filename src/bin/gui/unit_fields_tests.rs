@@ -335,6 +335,97 @@ fn a_value_field_has_its_own_unit_selector_reached_by_tab() {
     }
 }
 
+/// #171: each outlet's gage pressure is a value field with its own unit
+/// selector, at both sizes: Pa in a metric study, psi for a liquid in the
+/// foot system. Typing a number in psi stores Pa; choosing kPa is Change
+/// unit and leaves the value as it is.
+#[test]
+fn an_outlet_gage_pressure_has_its_own_unit_selector() {
+    use fluidcraft::internal_flow::Boundary;
+    for size in SIZES {
+        for (internal, name) in [
+            (true, "Outlet gage pressure for outlet"),
+            (false, "Outlet gage pressure"),
+        ] {
+            let ctx = context();
+            let mut app = Workspace {
+                home_page: false,
+                unit_system: UnitSystem::Foot,
+                ..Default::default()
+            };
+            app.domain.enabled = true;
+            if internal {
+                app.domain.setup.internal = Some(Default::default());
+            }
+            let holder = if internal {
+                fluidcraft::geometry_tree::Key::Body
+            } else {
+                fluidcraft::geometry_tree::Key::FlowBox
+            };
+            assert!(app.apply_material(&[holder.text()], "default/fluid/water"));
+            app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+            frame_at(&mut app, &ctx, size, vec![]);
+            // A liquid in the foot system: psi. The name says gage.
+            assert!(
+                tab_to_at(&mut app, &ctx, size, &format!("{name} [psi]")),
+                "{size:?} {name}"
+            );
+            // Type 2 psi: stored in Pa.
+            for event in [
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Text("2".into()),
+            ] {
+                frame_at(&mut app, &ctx, size, vec![event]);
+            }
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            frame_at(&mut app, &ctx, size, vec![]);
+            let pa = if internal {
+                match app.domain.setup.internal.as_ref().unwrap().boundaries["outlet"] {
+                    Boundary::PressureOutlet { pressure_pa } => pressure_pa,
+                    _ => panic!("an outlet"),
+                }
+            } else {
+                app.domain.setup.outlet_pressure_pa
+            };
+            assert!((pa - 2.0 * 6894.757).abs() < 0.01, "{size:?} {name}: {pa}");
+            assert!(
+                tab_to_at(&mut app, &ctx, size, &format!("{name} unit: psi")),
+                "{size:?} {name}"
+            );
+            choose(&mut app, &ctx, size, "kPa");
+            let key = if internal {
+                crate::domain_editor::outlet_pressure_key("outlet")
+            } else {
+                crate::domain_editor::OUTLET_PRESSURE_KEY.to_owned()
+            };
+            assert_eq!(app.field_units.get(&key), Some(&Unit::Kilopascal));
+            assert_eq!(app.history.undo_name(), Some(crate::commands::CHANGE_UNIT));
+            let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+            assert!(
+                names.iter().any(|n| n == &format!("{name} [kPa]")),
+                "{size:?} {name}"
+            );
+            // Never the kinematic unit in setup.
+            assert!(
+                !names.iter().any(|n| n.contains("m²/s²")),
+                "{size:?} {name}: {names:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn preferences_units_are_reached_by_tab_at_both_sizes() {
     for size in SIZES {

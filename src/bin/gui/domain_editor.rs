@@ -11,6 +11,28 @@ use fluidcraft::{
 const VELOCITY_INLET: &str = "Velocity inlet";
 const PRESSURE_OUTLET: &str = "Pressure outlet";
 const WALL: &str = "No-slip wall";
+/// The External flow outlet's pressure field: its name and unit key.
+pub(super) const OUTLET_PRESSURE: &str = "Outlet gage pressure";
+pub(super) const OUTLET_PRESSURE_KEY: &str = "outlet_pressure";
+/// What every outlet pressure is (CONTEXT.md, **Environment**).
+const GAGE_NOTE: &str = "Outlet pressures are static gage pressures, relative to the Environment pressure (Materials → Edit scenario environment).";
+
+/// The unit key of the outlet pressure field of Internal flow region `name`.
+pub(super) fn outlet_pressure_key(name: &str) -> String {
+    format!("{OUTLET_PRESSURE_KEY}:{name}")
+}
+
+/// An outlet's gage pressure field (#171): Pa stored, shown in its unit.
+fn outlet_pressure<'a>(name: &'a str, key: &'a str) -> Spec<'a> {
+    Spec {
+        name,
+        key,
+        quantity: Quantity::Pressure,
+        range: None,
+        speed: 1.0,
+        precision: 0.001,
+    }
+}
 #[derive(Default)]
 pub struct Editor {
     pub enabled: bool,
@@ -62,7 +84,18 @@ impl FieldUnits {
 }
 impl Editor {
     /// Restore known controls without executing or discarding unknown metadata.
+    /// An older setup's kinematic outlet pressures are read in Pa
+    /// ([`fluidcraft::pressure::migrate_document_setup`]); one that cannot
+    /// be converted is refused.
     pub(super) fn from_metadata(metadata: &serde_json::Value) -> anyhow::Result<Self> {
+        let mut migrated;
+        let metadata = if metadata.get("domain_setup").is_some() {
+            migrated = metadata.clone();
+            fluidcraft::pressure::migrate_document_setup(&mut migrated)?;
+            &migrated
+        } else {
+            metadata
+        };
         let enabled = match metadata.get("domain_enabled") {
             None => false,
             Some(value) => value
@@ -125,6 +158,28 @@ impl Editor {
     /// resize set or replaced.
     pub fn set_internal_draft(&mut self, draft: Option<InternalFlow>) {
         self.internal_draft = draft;
+    }
+    /// The outlet pressure fields the setup uses, each with its unit key
+    /// and value in Pa: the flow box outlet (External flow, Set the flow
+    /// box) or each Internal flow pressure outlet.
+    pub(super) fn outlet_pressures(&self) -> Vec<(String, f64)> {
+        if !self.enabled {
+            return Vec::new();
+        }
+        match &self.setup.internal {
+            None => vec![(
+                OUTLET_PRESSURE_KEY.to_owned(),
+                self.setup.outlet_pressure_pa,
+            )],
+            Some(flow) => (flow.boundaries.iter())
+                .filter_map(|(name, boundary)| match boundary {
+                    Boundary::PressureOutlet { pressure_pa } => {
+                        Some((outlet_pressure_key(name), *pressure_pa))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        }
     }
     pub fn selected(&self) -> Option<Setup> {
         self.enabled.then(|| self.setup.clone())
@@ -213,17 +268,13 @@ impl Editor {
                 },
                 &mut self.setup.inlet_velocity,
             );
-            ui.label(
-                "outlet = x-max: velocity zeroGradient, fixed kinematic pressure [m²/s²] (not Pa)",
+            ui.label("outlet = x-max: velocity zeroGradient, fixed static gage pressure");
+            self.units.value(
+                ui,
+                &outlet_pressure(OUTLET_PRESSURE, OUTLET_PRESSURE_KEY),
+                &mut self.setup.outlet_pressure_pa,
             );
-            let response = ui.add(
-                egui::DragValue::new(&mut self.setup.outlet_pressure)
-                    .prefix("Outlet pressure: ")
-                    .speed(0.01),
-            );
-            ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_label("Outlet kinematic pressure [m²/s²]")
-            });
+            ui.label(GAGE_NOTE);
             ui.label("lowerWall = y-min; upperWall = y-max; sideWalls = both z faces; any solid surface = wall. All use noSlip velocity / zeroGradient pressure. Other patch roles are unsupported.");
         } else {
             ui.label("The baseline box: velocity inlet at x-min, pressure outlet at x-max, no-slip walls elsewhere and on the part. To set the inlet velocity and outlet pressure, choose Set the flow box in Geometry.");
@@ -385,7 +436,8 @@ fn number(ui: &mut egui::Ui, label: &str, value: egui::DragValue<'_>) {
 /// Region → boundary type table for internal flow: one row per region named
 /// on the Geometry stage, each with its type and value.
 fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) {
-    ui.label("Each named region becomes a patch. Velocity inlet: fixed velocity along the region's inward normal, pressure zeroGradient. Pressure outlet: velocity zeroGradient (zero where flow would enter), fixed kinematic pressure [m²/s²] (not Pa). No-slip wall: noSlip velocity, pressure zeroGradient.");
+    ui.label("Each named region becomes a patch. Velocity inlet: fixed velocity along the region's inward normal, pressure zeroGradient. Pressure outlet: velocity zeroGradient (zero where flow would enter), fixed static gage pressure. No-slip wall: noSlip velocity, pressure zeroGradient.");
+    ui.label(GAGE_NOTE);
     let types = [VELOCITY_INLET, PRESSURE_OUTLET, WALL].map(String::from);
     // Each region stacks its type and value, so the table fits a narrow
     // task pane; Tab order is type, then value.
@@ -396,7 +448,7 @@ fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldU
         if super::accessibility::combo(ui, &label, &mut kind, &types) {
             *boundary = match kind.as_str() {
                 VELOCITY_INLET => Boundary::VelocityInlet { speed: 0.1 },
-                PRESSURE_OUTLET => Boundary::PressureOutlet { pressure: 0. },
+                PRESSURE_OUTLET => Boundary::PressureOutlet { pressure_pa: 0. },
                 _ => Boundary::Wall {},
             };
         }
@@ -417,11 +469,11 @@ fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldU
                     speed,
                 );
             }
-            Boundary::PressureOutlet { pressure } => number(
-                ui,
-                &format!("Outlet kinematic pressure for {name} [m²/s²]"),
-                egui::DragValue::new(pressure).speed(0.01),
-            ),
+            Boundary::PressureOutlet { pressure_pa } => {
+                let label = format!("{OUTLET_PRESSURE} for {name}");
+                let key = outlet_pressure_key(name);
+                units.value(ui, &outlet_pressure(&label, &key), pressure_pa);
+            }
             Boundary::Wall {} => {}
         }
     }
@@ -444,12 +496,12 @@ mod tests {
     #[test]
     fn scalar_names_survive_keyboard_edit_mode() {
         for (internal, boundaries, label) in [
-            (false, true, "Outlet kinematic pressure [m²/s²]"),
+            (false, true, "Outlet gage pressure [Pa]"),
             (false, false, "Background cell size [mm]"),
             (true, false, "Internal-flow cell size [mm]"),
             (true, false, "Wall layers"),
             (true, true, "Inlet speed for inlet [m/s]"),
-            (true, true, "Outlet kinematic pressure for outlet [m²/s²]"),
+            (true, true, "Outlet gage pressure for outlet [Pa]"),
         ] {
             let ctx = solidcraft_ui_kit::test_support::context();
             ctx.enable_accesskit();
@@ -522,7 +574,7 @@ mod tests {
                     ),
                     ("Boundary type for wall: No-slip wall", Some("No-slip wall")),
                     ("Inlet speed for inlet [m/s]", None),
-                    ("Outlet kinematic pressure for outlet [m²/s²]", None),
+                    ("Outlet gage pressure for outlet [Pa]", None),
                 ],
             ),
         ] {
@@ -869,7 +921,7 @@ mod tests {
                 true,
                 vec![
                     ("Inlet speed for inlet [m/s]", Some(1e-4), Some(100.)),
-                    ("Outlet kinematic pressure for outlet [m²/s²]", None, None),
+                    ("Outlet gage pressure for outlet [Pa]", None, None),
                 ],
             ),
         ] {

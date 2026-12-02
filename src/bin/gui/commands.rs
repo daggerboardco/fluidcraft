@@ -82,6 +82,9 @@ pub(super) enum Change {
     FaceNames(FaceNaming),
     /// The model itself (Import geometry).
     Model(Box<ModelState>),
+    /// Several values changed by one command, written in order and undone
+    /// together: Edit material with the units it keeps (#174).
+    Several(Vec<Change>),
 }
 
 /// The names of a STEP model's faces.
@@ -349,6 +352,9 @@ impl Workspace {
                 choices: self.face_name_choices.clone(),
             }),
             Change::Model(_) => Change::Model(Box::new(self.model_state())),
+            Change::Several(changes) => {
+                Change::Several(changes.iter().map(|c| self.current(c)).collect())
+            }
         }
     }
 
@@ -589,6 +595,14 @@ impl Workspace {
                 self.regions = Some(regions);
             }
             Change::Model(state) => self.put_model(state),
+            Change::Several(changes) => {
+                let Change::Several(from) = from else {
+                    unreachable!("both ends of a command are the same kind")
+                };
+                for (from, to) in from.iter().zip(changes) {
+                    self.write(from, to);
+                }
+            }
         }
     }
 
@@ -699,6 +713,12 @@ impl Workspace {
                 Some(name) => format!("Model: {}.", name.to_string_lossy()),
                 None => "No model.".into(),
             },
+            // The first change is what the command is named after; the
+            // units it keeps go with it unannounced.
+            Change::Several(changes) => changes
+                .first()
+                .map(|c| self.describe(c))
+                .unwrap_or_default(),
         }
     }
 
@@ -842,6 +862,113 @@ mod tests {
         app.undo();
         assert_eq!(app.materials.environment.temperature_k, 293.15);
         assert_eq!(app.scenario_fluid_id(), Some("dry_air"));
+    }
+
+    /// #174 (ADR 0016): in the foot system, water → dry air changes the
+    /// default pressure unit from psi to in H₂O. An outlet holding a value
+    /// keeps psi, in the same Edit material command; one at 0 Pa and one
+    /// added afterwards follow the new default; Undo puts the fluid and the
+    /// unit back together, Redo both again.
+    #[test]
+    fn a_fluid_of_another_phase_keeps_the_unit_of_entered_pressures() {
+        use super::super::domain_editor::outlet_pressure_key;
+        use fluidcraft::internal_flow::Boundary;
+        let mut app = Workspace {
+            unit_system: UnitSystem::Foot,
+            ..Default::default()
+        };
+        app.domain.set_internal(true);
+        let body = vec![fluidcraft::geometry_tree::Key::Body.text()];
+        assert!(app.apply_material(&body, WATER));
+        let flow = app.domain.setup.internal.as_mut().unwrap();
+        // One psi, entered, and a second outlet left at 0 Pa.
+        flow.boundaries.insert(
+            "outlet".into(),
+            Boundary::PressureOutlet {
+                pressure_pa: 6894.757,
+            },
+        );
+        flow.boundaries
+            .insert("vent".into(), Boundary::PressureOutlet { pressure_pa: 0.0 });
+        let (outlet, vent) = (outlet_pressure_key("outlet"), outlet_pressure_key("vent"));
+        let unit = |app: &Workspace, key: &str| app.field_unit(key, Quantity::Pressure);
+        assert_eq!(unit(&app, &outlet), Unit::Psi);
+        assert_eq!(unit(&app, &vent), Unit::Psi);
+        assert!(app.apply_material(&body, AIR));
+        assert_eq!(app.history.undo_names(), [EDIT_MATERIAL, EDIT_MATERIAL]);
+        assert_eq!(unit(&app, &outlet), Unit::Psi, "entered: keeps its unit");
+        assert_eq!(app.field_units.get(&outlet), Some(&Unit::Psi));
+        assert_eq!(unit(&app, &vent), Unit::InchOfWater, "0 Pa: follows");
+        // The value in Pa is as entered: a static pressure.
+        let pressure = |app: &Workspace| {
+            app.domain.setup.internal.as_ref().unwrap().boundaries["outlet"].clone()
+        };
+        assert_eq!(
+            pressure(&app),
+            Boundary::PressureOutlet {
+                pressure_pa: 6894.757
+            }
+        );
+        // The Environment pressure still holds its default: it follows.
+        assert!(!app.field_units.contains_key("environment_pressure"));
+        // A new outlet starts in the gas default.
+        let new = outlet_pressure_key("outlet 2");
+        assert_eq!(unit(&app, &new), Unit::InchOfWater);
+        app.undo();
+        assert_eq!(app.scenario_fluid_id(), Some("water"));
+        assert!(!app.field_units.contains_key(&outlet));
+        assert_eq!(unit(&app, &outlet), Unit::Psi);
+        assert_eq!(
+            app.status,
+            "Undo Edit material. Environment: 14.6959 psi, 68 °F."
+        );
+        app.redo();
+        assert_eq!(app.scenario_fluid_id(), Some("dry_air"));
+        assert_eq!(app.field_units.get(&outlet), Some(&Unit::Psi));
+        // A unit chosen for a field is its own: a phase change leaves it.
+        app.undo();
+        app.undo();
+        assert!(app.choose_field_unit(&outlet, Quantity::Pressure, Unit::Kilopascal));
+        assert!(app.apply_material(&body, WATER));
+        assert!(app.apply_material(&body, AIR));
+        assert_eq!(app.field_units.get(&outlet), Some(&Unit::Kilopascal));
+        // In a metric system both phases use Pa: nothing is kept.
+        let mut metric = Workspace::default();
+        metric.domain.set_internal(true);
+        assert!(metric.apply_material(&body, WATER));
+        metric
+            .domain
+            .setup
+            .internal
+            .as_mut()
+            .unwrap()
+            .boundaries
+            .insert(
+                "outlet".into(),
+                Boundary::PressureOutlet { pressure_pa: 5.0 },
+            );
+        assert!(metric.apply_material(&body, AIR));
+        assert!(metric.field_units.is_empty());
+    }
+
+    /// An entered Environment pressure keeps its unit too.
+    #[test]
+    fn an_entered_environment_pressure_keeps_its_unit() {
+        let mut app = Workspace {
+            unit_system: UnitSystem::InchFahrenheit,
+            ..Default::default()
+        };
+        assert!(app.apply_material(&flow_box(), WATER));
+        let mut high = app.materials.environment;
+        high.pressure_pa = 200_000.0;
+        assert!(app.apply_environment(high));
+        assert!(app.apply_material(&flow_box(), AIR));
+        assert_eq!(
+            app.field_units.get("environment_pressure"),
+            Some(&Unit::Psi)
+        );
+        app.undo();
+        assert!(!app.field_units.contains_key("environment_pressure"));
     }
 
     #[test]

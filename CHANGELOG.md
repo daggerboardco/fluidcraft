@@ -33,6 +33,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Outlet gage pressure (#171, docs/units.md). Every outlet pressure (the flow box outlet
+  of External flow and each Internal flow pressure outlet) is entered as a static gage
+  pressure, relative to the Environment pressure, in a value field with its own unit
+  selector: **Outlet gage pressure** and **Outlet gage pressure for <region>**, Pa by
+  default, psi or in H₂O in the foot and inch systems by the fluid's phase. It is stored
+  in Pa (`outlet_pressure_pa`, and `pressure_pa` in a pressure outlet) and written to the
+  case's `0/p` divided by the Scenario fluid's density at the Environment
+  (`fluidcraft::pressure`), the density of its transport properties. A pressure stays as
+  entered when the fluid changes; the case's kinematic value follows the new density.
+  With no fluid assigned, a case is not created while an outlet holds a pressure other
+  than 0 Pa. Results show the solver's p as static gage pressure, p × ρ from the case's
+  `fluidcraft-material.json`, labelled "p (gage)", in a pressure unit with the legend's
+  selector; a case without that file shows "p (kinematic)" in m²/s², and so does one
+  whose file cannot be read, with a note saying why.
+- Edit material keeps the units of entered values (#174, docs/adr/0016). When the new
+  fluid's phase changes the default pressure unit (foot and inch systems: psi for
+  liquids, in H₂O for gases), a pressure field that holds a value (an outlet pressure
+  other than 0 Pa, an Environment pressure other than 101 325 Pa) keeps the unit it is
+  shown in, as part of the same Edit material command; Undo puts the fluid and the unit
+  back together. A field with no value entered, or added afterwards, follows the new
+  default. Volume-flow fields will register the same way.
+- Screenshot scenes for the outlet gage pressure (Pa in a metric study, psi for a liquid
+  in the foot system, the flow box outlet) and the Results legend of p in Pa.
+
 - Materials (#149, #133, docs/adr/0009). Every body starts Unassigned. Right-click a body
   (a geometry piece that takes a material), the Materials branch or its rows → **Edit
   material…**, the Materials panel's button or the Ribbon's Materials tool opens the
@@ -136,8 +160,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for liquids). The value fields have their own unit selector after them (the units
   docs/units.md lists, including those it also offers, such as kPa, bar, L/s, m³/h and
   rad/s); a choice is the named command Change unit and never changes the stored value.
-  Two fields have no selector yet: the outlet kinematic pressure (m²/s², which has no row
-  in docs/units.md) and the slice offset (in the study's length unit). A result legend
+  One field has no selector yet: the slice offset (in the study's length unit). A result legend
   shows one unit, changed with right-click → Units on the legend or, by keyboard,
   Shift+F10 on the focused view and the Legend unit selector; the slice summaries follow
   it, and the choice is saved with the document view. Preferences has a Units page:
@@ -237,6 +260,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   304 mm²"), details in the description, and a selection shared with the view.
 
 ### Changed
+
+- Outlet pressures are no longer kinematic (m²/s²) in the setup (#171). A document saved
+  before, and a case's `fluidcraft-domain.json`, are read in Pa: the older value times the
+  density of the fluid it was written for (the Scenario fluid at its Environment; with
+  materials but no Scenario fluid, the default transport properties' 1.225 kg/m³, as on
+  the command line; before materials, the older `fluid` at its `temperature`, else
+  water), so the case's `0/p` is unchanged. An older outlet pressure that is not a
+  number, or one given together with `outlet_pressure_pa`, is refused rather than
+  dropped. Opening alone does not change the document; it is saved in Pa once anything
+  changes.
+  The command line's `--domain` takes `outlet_pressure_pa` and `--internal-flow` a
+  pressure outlet's `pressure_pa`; the older kinematic `outlet_pressure` and `pressure`
+  are still taken and written as given (with the `--fluid` density, or the default
+  transport properties' 1.225 kg/m³). Example definitions use `pressure_pa`; an older one
+  is read in Pa with its own fluid.
+- Known limit: once this version has saved a study in Pa, an earlier version cannot open
+  it with Internal flow (it refuses the unknown `pressure_pa`), and with External flow it
+  reads the flow box outlet at 0, as it does not know `outlet_pressure_pa`.
 
 - Materials panel: the fluid combo and the operating temperature field are replaced by a
   read-only summary (the materials in use, the Environment, the fluid's properties) and

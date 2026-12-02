@@ -406,6 +406,10 @@ pub(super) struct Documents {
     source_directory: Option<tempfile::TempDir>,
     observed_inputs: Option<(String, String)>,
     setup_metadata: serde_json::Value,
+    /// The setup exactly as the document saved it, when opening read it
+    /// in a newer form (kinematic outlet pressures in Pa, #171): saved
+    /// unchanged while nothing changes, so opening alone changes nothing.
+    setup_as_saved: Option<serde_json::Value>,
     setup_baseline: serde_json::Value,
     domain_baseline: serde_json::Value,
     view_baseline: serde_json::Value,
@@ -519,6 +523,14 @@ pub(super) fn legacy_stage(stage: usize) -> usize {
 }
 impl Workspace {
     pub(super) fn setup_value(&self) -> serde_json::Value {
+        let merged = self.merged_setup_value();
+        match &self.documents.setup_as_saved {
+            // Nothing changed since opening: the setup as it was saved.
+            Some(saved) if merged == self.documents.setup_metadata => saved.clone(),
+            _ => merged,
+        }
+    }
+    fn merged_setup_value(&self) -> serde_json::Value {
         merge_metadata(
             &self.documents.setup_metadata,
             &self.documents.setup_baseline,
@@ -571,6 +583,16 @@ impl Workspace {
     /// `new_case`: an empty setup for a new or closed document starts from the
     /// app-wide rank default; a stored setup without ranks keeps 1.
     pub(super) fn apply_setup_value(&mut self, setup: &serde_json::Value, new_case: bool) {
+        // A setup saved before #171 has kinematic outlet pressures: they are
+        // read in Pa, with the density of the fluid they were written for,
+        // and saved that way (the older keys are gone from what is kept).
+        let mut migrated = setup.clone();
+        // An older pressure that cannot be converted was refused when the
+        // document was admitted ([`super::domain_editor::Editor::from_metadata`]).
+        self.documents.setup_as_saved = fluidcraft::pressure::migrate_document_setup(&mut migrated)
+            .expect("setup admitted before workspace replacement")
+            .then(|| setup.clone());
+        let setup = &migrated;
         self.documents.setup_baseline = serde_json::Value::Null;
         self.documents.setup_metadata = setup.clone();
         // Open, recovery, New, Close and a scenario switch replace the
@@ -666,7 +688,7 @@ impl Workspace {
             })
             .unwrap_or_default();
         self.documents.domain_baseline = self.domain.metadata_value();
-        self.documents.setup_baseline = self.setup_value();
+        self.documents.setup_baseline = self.merged_setup_value();
         if new_case && saved_system.is_none() {
             // A new study writes its Unit system with its first save.
             if let Some(baseline) = self.documents.setup_baseline.as_object_mut() {
@@ -3975,6 +3997,100 @@ mod tests {
         }
         Ok(())
     }
+    /// #171: a document saved before held the outlet's kinematic pressure
+    /// (m²/s²). It opens in Pa (× the density of its water at 20 °C), is
+    /// saved in Pa only, and the case it writes has the same 0/p.
+    #[test]
+    fn an_older_kinematic_outlet_pressure_opens_in_pascals() -> anyhow::Result<()> {
+        use fluidcraft::units::{Quantity, Unit};
+        let older = serde_json::json!({
+            "fluid": "water",
+            "temperature": 293.15,
+            "domain_enabled": true,
+            "domain_setup": {
+                "envelope_min": [0.0, 0.0, 0.0],
+                "envelope_max": [1.0, 1.0, 1.0],
+                "fluid_point": [0.05, 0.05, 0.05],
+                "cell_size": 0.1,
+                "inlet_velocity": [0.1, 0.0, 0.0],
+                "outlet_pressure": 2.0
+            }
+        });
+        // The older document is admitted as it is.
+        super::super::domain_editor::Editor::from_metadata(&older)?;
+        // One whose older pressure is not a number, or that also has one in
+        // Pa, is refused rather than opened at 0 Pa or with one dropped.
+        for (key, value) in [
+            ("outlet_pressure", serde_json::json!("2")),
+            ("outlet_pressure_pa", serde_json::json!(5.0)),
+        ] {
+            let mut bad = older.clone();
+            bad["domain_setup"][key] = value;
+            assert!(super::super::domain_editor::Editor::from_metadata(&bad).is_err());
+        }
+        let mut app = Workspace::default();
+        app.apply_setup_value(&older, false);
+        let rho = app.scenario_snapshot().expect("water").density_kg_m3;
+        assert!((rho - 998.2).abs() < 0.05, "{rho}");
+        assert_eq!(app.domain.setup.outlet_pressure_pa, 2.0 * rho);
+        assert_eq!(
+            app.field_unit(
+                super::super::domain_editor::OUTLET_PRESSURE_KEY,
+                Quantity::Pressure
+            ),
+            Unit::Pascal
+        );
+        // Opening alone changes nothing in the document.
+        assert_eq!(app.setup_value(), older);
+        // The case it writes: 0/p is 2.0 m²/s² again.
+        let dir = tempfile::tempdir()?;
+        app.case = dir.path().join("case").to_string_lossy().into_owned();
+        tokio::runtime::Runtime::new()?.block_on(fluidcraft::cli::run(fluidcraft::cli::Args {
+            command: app.create_command(),
+        }))?;
+        let p = std::fs::read_to_string(dir.path().join("case/0/p"))?;
+        let outlet: f64 = p
+            .lines()
+            .find(|l| l.starts_with("outlet"))
+            .and_then(|l| l.split("uniform ").nth(1))
+            .map(|v| v.trim_end_matches("; }").parse())
+            .expect("an outlet value")?;
+        assert!((outlet - 2.0).abs() <= 2.0 * 1e-12, "{outlet}");
+        // Any change saves the pressure in Pa, for the fluid it was meant
+        // for: changing the fluid to air keeps 2 × ρ(water) Pa.
+        let flow_box = [fluidcraft::geometry_tree::Key::FlowBox.text()];
+        assert!(app.apply_material(&flow_box, "default/fluid/dry_air"));
+        let saved = app.setup_value();
+        assert_eq!(
+            saved["domain_setup"]["outlet_pressure_pa"],
+            serde_json::json!(2.0 * rho)
+        );
+        assert!(saved["domain_setup"].get("outlet_pressure").is_none());
+        let mut reopened = Workspace::default();
+        reopened.apply_setup_value(&saved, false);
+        assert_eq!(reopened.domain.setup.outlet_pressure_pa, 2.0 * rho);
+        // Internal flow: each pressure outlet the same way.
+        let mut internal = older.clone();
+        internal["domain_setup"]["internal"] = serde_json::json!({
+            "cell_size": 0.001,
+            "wall_layers": 3,
+            "boundaries": {
+                "inlet": {"type": "velocity_inlet", "speed": 0.1},
+                "outlet": {"type": "pressure_outlet", "pressure": 2.0},
+                "wall": {"type": "wall"}
+            }
+        });
+        super::super::domain_editor::Editor::from_metadata(&internal)?;
+        app.apply_setup_value(&internal, false);
+        let flow = app.domain.setup.internal.as_ref().expect("internal flow");
+        assert_eq!(
+            flow.boundaries["outlet"],
+            fluidcraft::internal_flow::Boundary::PressureOutlet {
+                pressure_pa: 2.0 * rho
+            }
+        );
+        Ok(())
+    }
     #[test]
     fn domain_controls_round_trip() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
@@ -3983,7 +4099,7 @@ mod tests {
         app.domain.enabled = true;
         app.domain.setup.envelope_max = [2., 3., 4.];
         app.domain.setup.inlet_velocity = [0.25, 0.01, 0.02];
-        app.domain.setup.outlet_pressure = 1.5;
+        app.domain.setup.outlet_pressure_pa = 1.5;
         let expected = app.domain.setup.clone();
         app.save_document(path.clone())?;
         finish(&mut app);

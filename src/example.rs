@@ -191,6 +191,14 @@ impl Reference {
     }
 }
 
+/// The density of the built-in fluid `fluid` at `temperature_k`, as an
+/// example's case is written with it.
+fn density(fluid: &str, temperature_k: f64) -> Result<f64> {
+    Ok(crate::materials::builtin(fluid)?
+        .evaluate(temperature_k, None)?
+        .density_kg_m3)
+}
+
 fn plain_file(name: &str) -> bool {
     let path = Path::new(name);
     path.components().count() == 1 && matches!(path.components().next(), Some(Component::Normal(_)))
@@ -200,10 +208,30 @@ impl Definition {
     pub fn read(dir: &Path) -> Result<Self> {
         let path = dir.join(DEFINITION);
         let text = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        let definition: Self =
+        let mut value: serde_json::Value =
             serde_json::from_slice(&text).with_context(|| format!("parsing {}", path.display()))?;
+        // An older definition gives outlet pressures as kinematic values
+        // (m²/s²): they become Pa with the example's own fluid (#171).
+        if let (Some(fluid), Some(temperature_k)) =
+            (value["fluid"].as_str(), value["temperature_k"].as_f64())
+        {
+            if let Ok(density) = density(fluid, temperature_k) {
+                crate::pressure::migrate_internal_flow(&mut value["base"]["internal"], density);
+                for variant in value["variants"].as_array_mut().into_iter().flatten() {
+                    crate::pressure::migrate_internal_flow(&mut variant["internal"], density);
+                }
+            }
+        }
+        let definition: Self =
+            serde_json::from_value(value).with_context(|| format!("parsing {}", path.display()))?;
         definition.validate()?;
         Ok(definition)
+    }
+
+    /// The density of the example's fluid at its temperature, kg/m³: what
+    /// its outlet pressures are written with.
+    pub fn density(&self) -> Result<f64> {
+        density(&self.fluid, self.temperature_k)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -377,7 +405,14 @@ pub struct Report {
 }
 
 /// Measure the reference quantities on `case` at `time`.
-pub fn measure(case: &Path, time: &str, flow: &InternalFlow) -> Result<Measured> {
+/// `density_kg_m3` is the fluid's: the outlet's pressure (Pa) is compared
+/// with the solver's kinematic pressure as p/ρ.
+pub fn measure(
+    case: &Path,
+    time: &str,
+    flow: &InternalFlow,
+    density_kg_m3: f64,
+) -> Result<Measured> {
     use crate::fields::{self, Limits, Progress};
     let (limits, progress) = (Limits::default(), Progress::default());
     let mesh = fields::load_mesh(case, &limits, &progress)?;
@@ -388,7 +423,12 @@ pub fn measure(case: &Path, time: &str, flow: &InternalFlow) -> Result<Measured>
     for (name, boundary) in &flow.boundaries {
         match boundary {
             Boundary::VelocityInlet { .. } => inlet = Some(name),
-            Boundary::PressureOutlet { pressure } => outlet = Some((name, *pressure)),
+            Boundary::PressureOutlet { pressure_pa } => {
+                outlet = Some((
+                    name,
+                    crate::pressure::kinematic(*pressure_pa, density_kg_m3),
+                ))
+            }
             Boundary::Wall {} => {}
         }
     }
@@ -472,6 +512,7 @@ async fn create_case(
             add_layers: false,
         }),
         Some(&setup),
+        Some(definition.density()?),
     )
     .await
     .with_context(|| format!("creating the case of `{}`", variant.name))?;
@@ -583,8 +624,9 @@ async fn build_into(
     let times = write_times(&base)?;
     ensure!(times.len() >= 2, "the base run wrote fewer than two times");
     let (last, before) = (&times[times.len() - 1], &times[times.len() - 2]);
-    let measured = measure(&base, last, &definition.base.internal)?;
-    let previous = measure(&base, before, &definition.base.internal)?;
+    let density = definition.density()?;
+    let measured = measure(&base, last, &definition.base.internal, density)?;
+    let previous = measure(&base, before, &definition.base.internal, density)?;
     let steady_change = measured.change_from(&previous);
     let failures = definition.reference.failures(&measured);
     let cells = crate::fields::load_mesh(

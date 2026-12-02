@@ -83,6 +83,10 @@ const NO_GEOMETRY_HINT: &str =
     "No geometry yet. Import geometry from the Ribbon or by right-clicking Geometry.";
 /// What the 3D view shows (and says) while the imported model is read.
 const MODEL_LOADING: &str = "Loading the model…";
+/// Why the case is not created while an outlet has a pressure but the
+/// Scenario has no fluid: 0/p takes the pressure divided by its density.
+const NO_FLUID_FOR_PRESSURE: &str =
+    "Materials: assign a fluid. The outlet pressure is written to the case with the fluid's density.";
 /// What the 3D view shows (and says) when the imported model has no
 /// current preview, for example after its scale changed.
 const MODEL_NOT_PREVIEWED: &str =
@@ -1213,7 +1217,10 @@ impl Workspace {
     /// Geometry stage → Create independent case.
     fn create_command(&self) -> Command {
         Command::New {
-            domain: self.domain.selected().map(Box::new),
+            domain: self
+                .domain
+                .selected()
+                .map(|setup| Box::new((&setup).into())),
             internal_flow: None,
             path: self.case.clone().into(),
             fluid: None,
@@ -1326,6 +1333,15 @@ impl Workspace {
             Some("Fix the flow box in Geometry.".into())
         } else if !(self.scale.is_finite() && self.scale > 0.0) {
             Some("This document's geometry scale is invalid.".into())
+        } else if self.scenario_snapshot().is_none()
+            && self
+                .domain
+                .outlet_pressures()
+                .iter()
+                .any(|(_, p)| *p != 0.0)
+        {
+            // 0/p takes the pressure as p/ρ (#171); 0 Pa needs no density.
+            Some(NO_FLUID_FOR_PRESSURE.into())
         } else {
             None
         }
@@ -1927,6 +1943,26 @@ impl eframe::App for Workspace {
 #[cfg(all(test, feature = "gui-tests"))]
 mod tests {
     use super::*;
+    /// #171: 0/p takes the outlet pressure as p/ρ, so with no fluid the
+    /// case is not created while an outlet holds a pressure; 0 Pa needs no
+    /// density.
+    #[test]
+    fn an_outlet_pressure_without_a_fluid_blocks_creating_the_case() {
+        let mut app = Workspace {
+            case: "case".into(),
+            ..Default::default()
+        };
+        app.domain.enabled = true;
+        assert_eq!(app.creation_blocker(), None);
+        app.domain.setup.outlet_pressure_pa = 10.0;
+        assert_eq!(
+            app.creation_blocker().as_deref(),
+            Some(NO_FLUID_FOR_PRESSURE)
+        );
+        let flow_box = [fluidcraft::geometry_tree::Key::FlowBox.text()];
+        assert!(app.apply_material(&flow_box, "default/fluid/water"));
+        assert_eq!(app.creation_blocker(), None);
+    }
     /// A case lock left by a Fluidcraft killed during a recovery write is
     /// cleared when the app starts or opens the case, and the status says
     /// so; a lock without an owner record (older versions) is kept.

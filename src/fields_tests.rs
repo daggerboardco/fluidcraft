@@ -163,6 +163,8 @@ fn each_result_knows_its_quantity() {
         dimensions,
         values: Vec::new(),
         range: [0.0, 1.0],
+        density_kg_m3: None,
+        density_error: None,
     };
     let d = |kg: f64, m: f64, s: f64, k: f64| [kg, m, s, k, 0.0, 0.0, 0.0];
     assert_eq!(
@@ -194,8 +196,51 @@ fn each_result_knows_its_quantity() {
         Some(Quantity::Dimensionless)
     );
     // Kinematic pressure (an incompressible solver's p, m²/s²) has no row
-    // in docs/units.md: it stays in m²/s².
+    // in docs/units.md: without a density it stays in m²/s².
     assert_eq!(field("p", d(0., 2., -2., 0.)).quantity(), None);
+}
+
+/// #171: the solver's kinematic p, multiplied by the case's density, is the
+/// static gage pressure in Pa; nothing else is converted.
+#[test]
+fn kinematic_pressure_becomes_static_gage_pressure_with_the_density() {
+    use crate::units::Quantity;
+    let kinematic = Field {
+        source: Default::default(),
+        time: "1".into(),
+        name: "p".into(),
+        vector: false,
+        dimensions: [0., 2., -2., 0., 0., 0., 0.],
+        values: vec![-0.5, 0.0, 2.0],
+        range: [-0.5, 2.0],
+        density_kg_m3: None,
+        density_error: None,
+    };
+    assert!(kinematic.is_kinematic_pressure());
+    assert_eq!(kinematic.label(), "p (kinematic)");
+    assert_eq!(kinematic.units(), "m²/s²");
+    let rho = 998.2071;
+    let p = kinematic.clone().as_static_pressure(rho);
+    assert_eq!(p.values, vec![-0.5 * rho, 0.0, 2.0 * rho]);
+    assert_eq!(p.range, [-0.5 * rho, 2.0 * rho]);
+    assert_eq!(p.units(), "Pa");
+    assert_eq!(p.quantity(), Some(Quantity::Pressure));
+    assert_eq!(p.density_kg_m3, Some(rho));
+    assert_eq!(p.label(), "p (gage)");
+    assert!(!p.is_kinematic_pressure());
+    // Converted once only, and never with a density that is not above 0.
+    assert_eq!(p.clone().as_static_pressure(2.0).values, p.values);
+    assert_eq!(
+        kinematic.clone().as_static_pressure(0.0).values,
+        kinematic.values
+    );
+    // k has the same dimensions as kinematic pressure: it is not converted.
+    let k = Field {
+        name: "k".into(),
+        ..kinematic.clone()
+    };
+    assert_eq!(k.clone().as_static_pressure(rho).values, k.values);
+    assert_eq!(k.label(), "k");
 }
 
 #[test]

@@ -61,7 +61,7 @@ async fn mesh(case: &Path, stl: &Path, flow: InternalFlow) -> Mesh {
         solidcraft: None,
         add_layers: false,
     };
-    of::create_case_with_setup(case, false, Some(profile), Some(&setup))
+    of::create_case_with_setup(case, false, Some(profile), Some(&setup), None)
         .await
         .unwrap();
     of::mesh(case).await.unwrap();

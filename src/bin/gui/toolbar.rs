@@ -1076,7 +1076,7 @@ mod tests {
         assert!(super::super::stage_layout_tests::tab_to(
             &mut app,
             &ctx,
-            "Outlet kinematic pressure [m²/s²]"
+            "Outlet gage pressure [Pa]"
         ));
         frame_at(&mut app, &ctx, SIZES[0], vec![]);
         assert!(ctx.text_edit_focused());

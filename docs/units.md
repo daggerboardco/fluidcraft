@@ -1,8 +1,8 @@
 # Default units
 
-The unit each quantity starts in, for each **Unit system** (see CONTEXT.md and ADR 0007, 0016). The value fields have their own unit selector, so any of these can be changed per field (not yet the outlet kinematic pressure, in m²/s², or the slice offset, in the study's length unit); Preferences → Units changes the defaults. Values are always stored in SI. Setup and Results use the same defaults.
+The unit each quantity starts in, for each **Unit system** (see CONTEXT.md and ADR 0007, 0016). The value fields have their own unit selector, so any of these can be changed per field (not yet the slice offset, in the study's length unit); Preferences → Units changes the defaults. Values are always stored in SI. Setup and Results use the same defaults.
 
-In the foot and inch systems, pressure and volume flow follow the fluid: gases start in in H₂O and cfm, liquids in psi and gpm.
+In the foot and inch systems, pressure and volume flow follow the fluid: gases start in in H₂O and cfm, liquids in psi and gpm. Changing the fluid can change that default (ADR 0016); a field that holds a value keeps the unit it is shown in, as part of the same Edit material command (Undo puts both back), and a field with no value entered (an outlet still at 0 Pa, a new outlet, the Environment pressure at 101 325 Pa) follows the new default.
 
 | Quantity | mm | cm | metre | foot | inch, °F | inch, °C |
 |---|---|---|---|---|---|---|
@@ -38,7 +38,8 @@ Also offered in the unit selectors: rad/s for rotational speed; kPa and bar for 
 
 ## Display
 
-- Gage or absolute belongs in the label ("Gage pressure: 120 Pa"), never in the unit symbol (NIST SP 811 §7.4).
+- Gage or absolute belongs in the label ("Gage pressure: 120 Pa"), never in the unit symbol (NIST SP 811 §7.4). The outlet pressures are gage ("Outlet gage pressure for outlet [Pa]"), relative to the Environment pressure; the Environment pressure is absolute ("Pressure (absolute)").
+- Outlet pressures are static pressures, stored in Pa. The incompressible solver works in kinematic pressure, p/ρ (m²/s²): the case's `0/p` gets the pressure divided by the Scenario fluid's density at the Environment, the density its transport properties are written with. A pressure stays as entered when the fluid changes; the kinematic value written to the case follows the new density. Results show the solver's p multiplied by that density (from the case's `fluidcraft-material.json`) as static gage pressure, "p (gage)", in a pressure unit with the legend's selector; a case without that file shows "p (kinematic)" in m²/s², and so does one whose file cannot be read, with a note saying why. m²/s² is never a setup unit.
 - One unit per result legend or table column, never switched automatically between values (NIST SP 811 §7.9; SI Brochure §5.4.4).
 - A space between number and unit, including °C (SI Brochure §5.4).
 - A converted value keeps only the digits the original justifies (NIST SP 811 App. B.7.2).

@@ -27,7 +27,7 @@ This needs the OpenFOAM Foundation 14 environment and the STEP converter
 - Faces: the bottom cap (z = 0) is `inlet`, the top cap `outlet`, the other seven
   faces `wall`. Each face is identified by its area and centre.
 - **Base run** (solved): laminar, inlet 0.1 m/s along the bore (Re ≈ 1000), outlet at
-  gauge kinematic pressure 0, no-slip walls; 0.5 mm cells with 3 wall layers. It runs
+  0 Pa gage, no-slip walls; 0.5 mm cells with 3 wall layers. It runs
   three flow-through times (V / Q ≈ 2.62 s each).
 - **Transitional variant** (set up, not solved): laminar model at 0.25 m/s
   (Re ≈ 2500). This is in the transition range, so the flow after the bends may be

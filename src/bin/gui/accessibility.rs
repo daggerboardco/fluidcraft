@@ -694,7 +694,7 @@ mod tests {
             (PHYSICS, "Flow type"),
             (PHYSICS, "Edit material…"),
             (PHYSICS, "Edit scenario environment…"),
-            (BOUNDARY_CONDITIONS, "Outlet kinematic pressure [m²/s²]"),
+            (BOUNDARY_CONDITIONS, "Outlet gage pressure [Pa]"),
             (SOLVE, "Ranks"),
         ] {
             app.stage = stage;

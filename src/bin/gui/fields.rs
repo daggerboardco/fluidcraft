@@ -179,6 +179,38 @@ pub struct View {
     pub(super) legend: Option<Rect>,
 }
 
+/// What the solver's pressure p is shown as (#171): static gage pressure,
+/// relative to the Environment pressure, from the case's fluid density (in
+/// the study's density unit); or, in a case without a fluid snapshot or
+/// with one that cannot be read (the note says why), the kinematic
+/// pressure in m²/s². None for other results.
+pub(super) fn pressure_note(field: &Field, units: &fluidcraft::units::Units) -> Option<String> {
+    if let Some(rho) = field.density_kg_m3 {
+        let density = units.result(fluidcraft::units::Quantity::Density);
+        Some(format!(
+            "{} is the static gage pressure, relative to the Environment pressure: the solver's kinematic pressure × the fluid's density, {}.",
+            field.label(),
+            density.format(rho, 5)
+        ))
+    } else if let Some(error) = field
+        .density_error
+        .as_deref()
+        .filter(|_| field.is_kinematic_pressure())
+    {
+        Some(format!(
+            "{} is the solver's kinematic pressure (static pressure divided by density, m²/s²): the case's fluid density could not be read to convert it to a pressure ({error}).",
+            field.label()
+        ))
+    } else if field.is_kinematic_pressure() {
+        Some(format!(
+            "{} is the solver's kinematic pressure (static pressure divided by density, m²/s²): this case has no fluid to convert it to a pressure.",
+            field.label()
+        ))
+    } else {
+        None
+    }
+}
+
 /// What the field view's keys do, as its description says.
 pub(super) const FIELD_VIEW_KEYS: &str = "Focus the view: arrows orbit, Shift+arrows pan, plus/minus zoom, Home fits. Named controls also in View → Camera and surface.";
 
@@ -394,7 +426,8 @@ impl View {
         }
     }
     /// The loaded result's quantity and the unit its legend shows; None
-    /// for a result docs/units.md has no unit for (kinematic pressure).
+    /// for a result docs/units.md has no unit for (kinematic pressure, in a
+    /// case with no material snapshot to convert it with).
     pub(super) fn legend_unit(
         &self,
     ) -> Option<(fluidcraft::units::Quantity, fluidcraft::units::Unit)> {
@@ -730,7 +763,18 @@ impl View {
                     Some(m) => m,
                     None => Arc::new(fields::load_mesh(&case_path, &limits, &worker)?),
                 };
-                let field = fields::load_field(&mesh, &time, &name, &limits, &worker)?;
+                let mut field = fields::load_field(&mesh, &time, &name, &limits, &worker)?;
+                // The solver's kinematic p is shown as static gage pressure,
+                // p × ρ with the density of the case's material snapshot
+                // (#171); a case without one shows p in m²/s², and so does
+                // one whose snapshot cannot be read, saying why.
+                if field.is_kinematic_pressure() {
+                    match fluidcraft::pressure::case_density(&case_path) {
+                        Ok(Some(rho)) => field = field.as_static_pressure(rho),
+                        Ok(None) => {}
+                        Err(e) => field.density_error = Some(format!("{e:#}")),
+                    }
+                }
                 Ok((mesh, Arc::new(field)))
             })();
             let _ = sender.send(result);
@@ -1140,6 +1184,9 @@ impl View {
                     if mesh.binary { "binary" } else { "ASCII" },
                     if mesh.compressed { ", compressed" } else { "" }
                 ));
+                if let Some(text) = pressure_note(&d, &self.units) {
+                    ui.label(text);
+                }
                 ui.label(if self.show_boundary && self.boundary_by_field {
                     "Cell values, flat per cell (not interpolated). Boundary: translucent, each face coloured by its owner cell's value."
                 } else {

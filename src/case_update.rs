@@ -221,6 +221,10 @@ fn stage(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
 /// Every setup file the settings decide, by case-relative path.
 fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)>> {
     let mut files = Vec::new();
+    // Outlet pressures are in Pa; 0/p takes them as p/ρ with the fluid's
+    // density, the one its transport properties are written with. Without a
+    // fluid only 0 Pa can be written (#171).
+    let density = settings.material.map(|m| m.density_kg_m3);
     match settings
         .setup
         .and_then(|s| s.internal.as_ref().map(|f| (s, f)))
@@ -239,7 +243,7 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
                     (crate::internal_flow::FluidRegion::read(&path)?, 1.)
                 }
             };
-            let prepared = crate::internal_flow::prepare(&surface.0, surface.1, flow)?;
+            let prepared = crate::internal_flow::prepare(&surface.0, surface.1, flow, density)?;
             files.extend([
                 (
                     format!("constant/geometry/{}", crate::internal_flow::SURFACE_FILE),
@@ -282,7 +286,8 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
             let [u, p, nut, nu_tilda] = crate::of::external_fields(
                 part.as_ref().map(|(stem, _)| stem.as_str()),
                 settings.setup,
-            );
+                density,
+            )?;
             files.extend([
                 ("system/blockMeshDict".into(), block),
                 ("system/snappyHexMeshDict".into(), snappy),
@@ -371,7 +376,7 @@ mod tests {
             add_layers: false,
         };
         let case = dir.join("case");
-        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup))
+        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup), None)
             .await
             .unwrap();
         crate::materials::write_case(&case, &water(293.15)).unwrap();
@@ -403,7 +408,7 @@ mod tests {
             let case = dir
                 .path()
                 .join(format!("box-{}", u8::from(explicit.is_some())));
-            crate::of::create_case_with_setup(&case, false, None, explicit.as_ref())
+            crate::of::create_case_with_setup(&case, false, None, explicit.as_ref(), None)
                 .await
                 .unwrap();
             crate::materials::write_case(&case, &material).unwrap();
@@ -430,7 +435,7 @@ mod tests {
             solidcraft: None,
             add_layers: false,
         };
-        crate::of::create_case_with_setup(&case, false, Some(profile), None)
+        crate::of::create_case_with_setup(&case, false, Some(profile), None, None)
             .await
             .unwrap();
         let material = water(293.15);

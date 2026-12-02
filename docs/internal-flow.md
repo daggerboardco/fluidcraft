@@ -21,7 +21,7 @@ are scaled by the unit scale (0.001 for millimetres), so cell sizes are in metre
 
 ~~~sh
 fluidcraft new case --geometry fluid.stl --scale 0.001 --fluid water --temperature-k 293.15 \
-  --internal-flow '{"cell_size":0.0005,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":0.1},"outlet":{"type":"pressure_outlet","pressure":0},"wall":{"type":"wall"}}}'
+  --internal-flow '{"cell_size":0.0005,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":0.1},"outlet":{"type":"pressure_outlet","pressure_pa":0},"wall":{"type":"wall"}}}'
 ~~~
 
 `--fluid` (or `--fluid-file`) with `--temperature-k` is required: the case's
@@ -42,8 +42,15 @@ transport properties come from that fluid, never the historical air defaults.
 | Type | U | p |
 |---|---|---|
 | `velocity_inlet` (`speed` m/s) | fixedValue, `speed` along the region's inward normal | zeroGradient |
-| `pressure_outlet` (`pressure` m²/s², kinematic, not Pa) | inletOutlet: zeroGradient for outflow, zero where flow would enter | fixedValue |
+| `pressure_outlet` (`pressure_pa`, static gage Pa, relative to the Environment pressure) | inletOutlet: zeroGradient for outflow, zero where flow would enter | fixedValue: `pressure_pa` / ρ (kinematic, m²/s²) |
 | `wall` | noSlip | zeroGradient |
+
+ρ is the fluid's density at its temperature (in the app, the Scenario fluid's Local
+copy at the Environment), the density written to `constant/transportProperties`. The
+older kinematic `pressure` (m²/s²) is still accepted here and written as given; a
+document saved with it is read in Pa, multiplied by the density of its fluid. In the
+app each pressure outlet's field is **Outlet gage pressure for <region>**, with its
+own unit selector.
 
 A velocity inlet must be flat, because one fixed vector is applied over it. Cases
 are solved by Foundation 14 `foamRun` with `incompressibleFluid`, as for External

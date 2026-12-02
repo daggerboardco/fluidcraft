@@ -4,7 +4,7 @@
 //! `--ignored` and that variable set (see docs/gui.md).
 use super::*;
 use crate::geometry_import::gui_tests::step_pipe_in;
-use fluidcraft::{fields::Field, test_mesh};
+use fluidcraft::{fields::Field, internal_flow::Boundary, test_mesh, units::UnitSystem};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -178,6 +178,13 @@ fn external_on(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspac
 /// time folder, and the user opens Results from the Design study tree, so
 /// the Ribbon has switched to its Results tab as it does for any solved case.
 fn results(shot: &mut Shot, fixtures: &std::path::Path) -> Workspace {
+    results_of(shot, fixtures, None)
+}
+
+/// [`results`], showing `pressure`, the solver's pressure p as static gage
+/// pressure (#171), instead of |U| when given: kinematic values times the
+/// case's water density.
+fn results_of(shot: &mut Shot, fixtures: &std::path::Path, pressure: Option<f64>) -> Workspace {
     let case = fixtures.join("saved-case");
     std::fs::create_dir_all(case.join("1")).unwrap();
     let case = case.to_string_lossy().into_owned();
@@ -196,21 +203,34 @@ fn results(shot: &mut Shot, fixtures: &std::path::Path) -> Workspace {
     let cells = mesh.cells;
     let values: Vec<f64> = (0..cells).map(|c| (c % 24) as f64 * 0.05).collect();
     let top = values.iter().copied().fold(0.0, f64::max);
+    let field = match pressure {
+        None => Field {
+            source: "saved-case".into(),
+            time: "1".into(),
+            name: "U".into(),
+            vector: true,
+            dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
+            values,
+            range: [0.0, top],
+            density_kg_m3: None,
+            density_error: None,
+        },
+        // Kinematic p falling along the box, from 1.15 m²/s² to 0.
+        Some(density) => Field {
+            source: "saved-case".into(),
+            time: "1".into(),
+            name: "p".into(),
+            vector: false,
+            dimensions: [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0],
+            values: values.iter().map(|v| top - v).collect(),
+            range: [0.0, top],
+            density_kg_m3: None,
+            density_error: None,
+        }
+        .as_static_pressure(density),
+    };
     let sender = app.fields.start_test_reading();
-    sender
-        .send(Ok((
-            mesh,
-            Arc::new(Field {
-                source: "saved-case".into(),
-                time: "1".into(),
-                name: "U".into(),
-                vector: true,
-                dimensions: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
-                values,
-                range: [0.0, top],
-            }),
-        )))
-        .unwrap();
+    sender.send(Ok((mesh, Arc::new(field)))).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while app.fields.section().is_none() {
         assert!(
@@ -379,4 +399,36 @@ fn screenshot_scenes() {
         }
         shot.save(&mut app, &dir, name);
     }
+
+    // Outlet gage pressure (#171): its own unit selector, Pa in a metric
+    // study, psi for a liquid in the foot system; the flow box outlet of
+    // External flow too.
+    for (system, pressure_pa, name) in [
+        (UnitSystem::Millimetre, 250.0, "21-outlet-pressure-pa"),
+        (UnitSystem::Foot, 2.0 * 6894.757, "22-outlet-pressure-psi"),
+    ] {
+        let mut app = pipe_on(fixtures, BOUNDARY_CONDITIONS, name);
+        app.unit_system = system;
+        app.apply_material(&["body".into()], "default/fluid/water");
+        let flow = app.domain.setup.internal.as_mut().unwrap();
+        for boundary in flow.boundaries.values_mut() {
+            if let Boundary::PressureOutlet { pressure_pa: p } = boundary {
+                *p = pressure_pa;
+            }
+        }
+        Shot::new().save(&mut app, &dir, name);
+    }
+    let mut app = external_on(fixtures, BOUNDARY_CONDITIONS, "23-flow-box-outlet-pressure");
+    app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
+    app.domain.setup.outlet_pressure_pa = 25.0;
+    Shot::new().save(&mut app, &dir, "23-flow-box-outlet-pressure");
+
+    // Results: the solver's p as static gage pressure, legend in Pa.
+    let water = fluidcraft::materials::builtin("water")
+        .unwrap()
+        .evaluate_clamped(293.15)
+        .unwrap();
+    let mut shot = Shot::new();
+    let mut app = results_of(&mut shot, fixtures, Some(water.density_kg_m3));
+    shot.save(&mut app, &dir, "24-results-gage-pressure");
 }

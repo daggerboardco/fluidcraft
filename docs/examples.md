@@ -35,8 +35,11 @@ the next build. A missing OpenFOAM version is recorded as `unknown`.
 
 Reference quantities, measured on the base run's last write by `fluidcraft::example::measure`:
 
-- `pressure_drop` [m²/s², kinematic]: the area-weighted mean of p over the velocity
-  inlet (zeroGradient there, so the adjacent cell values) minus the outlet's fixed value.
+- `pressure_drop` [m²/s², kinematic, as the solver's p]: the area-weighted mean of p over the velocity
+  inlet (zeroGradient there, so the adjacent cell values) minus the outlet's fixed value
+  (its `pressure_pa` divided by the example fluid's density). An example's
+  `pressure_outlet` takes `pressure_pa` (static gage Pa); an older definition's kinematic
+  `pressure` is read in Pa with the example's fluid and temperature.
 - `outlet_mean_velocity` [m/s]: the outlet flux over its area, Q / A, from the cell
   velocities next to it (the outlet is zeroGradient for outflow). This is a
   mass-conservation sanity check, not a measurement of the flow: an incompressible

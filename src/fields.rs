@@ -92,8 +92,39 @@ pub struct Field {
     pub dimensions: [f64; 7],
     pub values: Vec<f64>,
     pub range: [f64; 2],
+    /// The density (kg/m³) an incompressible solver's kinematic pressure
+    /// p was multiplied by to give the static gage pressure in Pa these
+    /// values are ([`Field::as_static_pressure`]); `None` for any other
+    /// field.
+    pub density_kg_m3: Option<f64>,
+    /// Why the case's fluid density could not be read, for a kinematic
+    /// pressure left in m²/s² because of it (not because the case has no
+    /// fluid); `None` otherwise.
+    pub density_error: Option<String>,
 }
 impl Field {
+    /// An incompressible solver's kinematic pressure p (m²/s²).
+    pub fn is_kinematic_pressure(&self) -> bool {
+        self.name == "p" && !self.vector && self.dimensions == [0., 2., -2., 0., 0., 0., 0.]
+    }
+    /// The kinematic pressure p as the static gage pressure p × ρ in Pa,
+    /// relative to the Environment pressure (#171); ρ is the case's fluid
+    /// density, from its material snapshot. Any other field, or a density
+    /// that is not above 0, is returned unchanged.
+    pub fn as_static_pressure(mut self, density_kg_m3: f64) -> Self {
+        if !self.is_kinematic_pressure() || !(density_kg_m3.is_finite() && density_kg_m3 > 0.) {
+            return self;
+        }
+        for value in &mut self.values {
+            *value = crate::pressure::static_pa(*value, density_kg_m3);
+        }
+        self.range = self
+            .range
+            .map(|v| crate::pressure::static_pa(v, density_kg_m3));
+        self.dimensions = [1., -1., -2., 0., 0., 0., 0.];
+        self.density_kg_m3 = Some(density_kg_m3);
+        self
+    }
     pub fn units(&self) -> String {
         units(&self.dimensions)
     }
@@ -122,10 +153,16 @@ impl Field {
             None
         }
     }
-    /// "|U|" for vectors, the name otherwise.
+    /// "|U|" for vectors, the name otherwise; the solver's pressure says
+    /// what it is: "p (gage)" once shown as static gage pressure, "p
+    /// (kinematic)" while it is the solver's p/ρ.
     pub fn label(&self) -> String {
         if self.vector {
             format!("|{}|", self.name)
+        } else if self.density_kg_m3.is_some() {
+            format!("{} (gage)", self.name)
+        } else if self.is_kinematic_pressure() {
+            format!("{} (kinematic)", self.name)
         } else {
             self.name.clone()
         }
@@ -481,6 +518,8 @@ pub fn load_field(
         dimensions,
         values,
         range,
+        density_kg_m3: None,
+        density_error: None,
     })
 }
 

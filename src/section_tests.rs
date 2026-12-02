@@ -172,6 +172,8 @@ fn plane_outside_the_mesh_is_empty() {
         dimensions: [0.0; 7],
         values: vec![0.0; 8],
         range: [0.0, 0.0],
+        density_kg_m3: None,
+        density_error: None,
     };
     assert_eq!(s.stats(&field), None);
 }
@@ -193,6 +195,8 @@ fn stats_are_area_weighted() {
         dimensions: [0.0; 7],
         values: vec![1.0, 2.0, 3.0],
         range: [1.0, 3.0],
+        density_kg_m3: None,
+        density_error: None,
     };
     let s = cut(&mesh, Plane::axis(Axis::Z, 0.5), &no_cancel()).unwrap();
     let st = s.stats(&field).unwrap();

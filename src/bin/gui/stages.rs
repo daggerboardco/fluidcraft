@@ -612,6 +612,7 @@ pub(super) mod tests {
                 false,
                 Some(profile),
                 Some(&setup),
+                None,
             ))
             .unwrap();
         let water = fluidcraft::materials::builtin("water").unwrap();

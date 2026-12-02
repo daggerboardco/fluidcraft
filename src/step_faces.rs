@@ -1078,10 +1078,10 @@ pub(crate) mod tests {
         );
         flow.boundaries.insert(
             "exhaust".into(),
-            crate::internal_flow::Boundary::PressureOutlet { pressure: 0. },
+            crate::internal_flow::Boundary::PressureOutlet { pressure_pa: 0. },
         );
         let reparsed = FluidRegion::parse(&surface.to_ascii()).unwrap();
-        crate::internal_flow::prepare(&reparsed, 0.001, &flow).unwrap();
+        crate::internal_flow::prepare(&reparsed, 0.001, &flow, None).unwrap();
         // Names are checked, and one name per face is required.
         let bad: Vec<String> = ["in let", "outlet", "wall", "wall"]
             .map(String::from)

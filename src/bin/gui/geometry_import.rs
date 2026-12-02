@@ -692,7 +692,10 @@ pub(super) mod gui_tests {
             flow.boundaries.into_iter().collect::<Vec<_>>(),
             [
                 ("bore".into(), Boundary::Wall {}),
-                ("main_out".into(), Boundary::PressureOutlet { pressure: 0. }),
+                (
+                    "main_out".into(),
+                    Boundary::PressureOutlet { pressure_pa: 0. }
+                ),
                 ("pipe_in".into(), Boundary::VelocityInlet { speed: 0.1 }),
             ]
         );
@@ -1802,7 +1805,10 @@ pub(super) mod gui_tests {
             flow.boundaries.into_iter().collect::<Vec<_>>(),
             [
                 ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
-                ("outlet".into(), Boundary::PressureOutlet { pressure: 0. }),
+                (
+                    "outlet".into(),
+                    Boundary::PressureOutlet { pressure_pa: 0. }
+                ),
                 ("wall".into(), Boundary::Wall {}),
             ]
         );
