@@ -58,7 +58,9 @@ pub fn autosize(
 ) -> BTreeMap<String, f64> {
     let mut sizes = BTreeMap::new();
     for region in &surface.regions {
-        let opening = !matches!(boundaries.get(&region.name), Some(Boundary::Wall {}) | None);
+        // An opening lets fluid in or out or fixes its pressure; a wall or
+        // a Slip/Symmetry surface does not (#150).
+        let opening = (boundaries.get(&region.name)).is_some_and(|b| b.is_flow() || b.is_pressure());
         if opening {
             let d = hydraulic_diameter(region);
             if d.is_finite() && d > 0.0 {
@@ -123,6 +125,36 @@ pub fn use_uniform(sizes: &mut BTreeMap<String, f64>, chosen: &[String]) {
     }
 }
 
+/// The sizes after faces are renamed from `before` to `after` (one name
+/// per face, as Boundary condition names them, #150). A region that keeps
+/// any of its faces keeps its size; a region new to `after` takes the
+/// smallest size its faces' regions had in `before`; a region no face has
+/// any more loses its size. Unsized (empty) stays unsized.
+pub fn carry(
+    sizes: &BTreeMap<String, f64>,
+    before: &[String],
+    after: &[String],
+) -> BTreeMap<String, f64> {
+    let mut carried = BTreeMap::new();
+    if sizes.is_empty() {
+        return carried;
+    }
+    for (index, name) in after.iter().enumerate() {
+        if let Some(size) = sizes.get(name).filter(|_| before.contains(name)) {
+            carried.insert(name.clone(), *size);
+            continue;
+        }
+        let Some(size) = before.get(index).and_then(|old| sizes.get(old)) else {
+            continue;
+        };
+        carried
+            .entry(name.clone())
+            .and_modify(|s: &mut f64| *s = s.min(*size))
+            .or_insert(*size);
+    }
+    carried
+}
+
 /// Check sizes read from a document or typed: every one positive and
 /// finite. (A size finer than [`MAX_LEVEL`] halvings of the largest is
 /// meshed at that level.)
@@ -177,14 +209,48 @@ mod tests {
     fn pipe() -> (FluidRegion, BTreeMap<String, Boundary>) {
         let surface = tube(&[[0.0; 3], [0.0, 0.0, 0.1]], 0.005, 48);
         let boundaries = BTreeMap::from([
-            ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
-            (
-                "outlet".into(),
-                Boundary::PressureOutlet { pressure_pa: 0.0 },
-            ),
+            ("inlet".into(), Boundary::velocity(0.1)),
+            ("outlet".into(), Boundary::pressure(0.0)),
             ("wall".into(), Boundary::Wall {}),
         ]);
         (surface, boundaries)
+    }
+
+    /// Renaming faces (Boundary condition, #150) carries their sizes: a
+    /// region that keeps some of its faces keeps its size; a new name takes
+    /// the smallest size its faces had; a region left with no face loses
+    /// its size; unsized stays unsized.
+    #[test]
+    fn sizes_follow_their_faces_through_a_renaming() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let sizes = BTreeMap::from([
+            ("inlet".to_string(), 0.001),
+            ("outlet".to_string(), 0.002),
+            ("wall".to_string(), 0.004),
+        ]);
+        let before = names(&["outlet", "inlet", "wall", "wall"]);
+        // inlet renamed opening; one wall face joins the outlet.
+        let after = names(&["outlet", "opening", "outlet", "wall"]);
+        let carried = carry(&sizes, &before, &after);
+        assert_eq!(
+            carried,
+            BTreeMap::from([
+                ("opening".to_string(), 0.001),
+                ("outlet".to_string(), 0.002),
+                ("wall".to_string(), 0.004),
+            ])
+        );
+        // The outlet's faces all become walls: the outlet's size goes.
+        let walls = names(&["wall", "inlet", "wall", "wall"]);
+        assert_eq!(
+            carry(&sizes, &before, &walls).keys().collect::<Vec<_>>(),
+            ["inlet", "wall"]
+        );
+        // A new name over faces of two sized regions takes the smaller.
+        let merged = names(&["both", "both", "wall", "wall"]);
+        assert_eq!(carry(&sizes, &before, &merged)["both"], 0.001);
+        // Not sized: nothing to carry.
+        assert!(carry(&BTreeMap::new(), &before, &after).is_empty());
     }
 
     #[test]
@@ -229,15 +295,18 @@ mod tests {
     #[test]
     fn a_closed_model_without_openings_is_sized_from_its_extent() {
         let (surface, _) = pipe();
-        let walls = BTreeMap::from([
-            ("inlet".into(), Boundary::Wall {}),
-            ("outlet".into(), Boundary::Wall {}),
-            ("wall".into(), Boundary::Wall {}),
-        ]);
-        let sizes = autosize(&surface, &walls);
-        // Smallest extent: the 10 mm across.
-        for size in sizes.values() {
-            assert!((size - 0.0005).abs() < 1e-6, "{size}");
+        // Slip/Symmetry is no opening either (#150).
+        for other in [Boundary::Wall {}, Boundary::Slip {}] {
+            let walls = BTreeMap::from([
+                ("inlet".into(), other.clone()),
+                ("outlet".into(), Boundary::Wall {}),
+                ("wall".into(), Boundary::Wall {}),
+            ]);
+            let sizes = autosize(&surface, &walls);
+            // Smallest extent: the 10 mm across.
+            for size in sizes.values() {
+                assert!((size - 0.0005).abs() < 1e-6, "{size}");
+            }
         }
     }
 

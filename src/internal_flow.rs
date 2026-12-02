@@ -514,7 +514,7 @@ impl InternalFlow {
         for name in names {
             ensure!(
                 self.boundaries.contains_key(*name),
-                "Region `{name}` of the fluid region has no boundary type; assign velocity inlet, pressure outlet or no-slip wall"
+                "Region `{name}` of the fluid region has no boundary condition; give it one on Boundary conditions"
             );
         }
         for name in self.boundaries.keys() {
@@ -536,7 +536,8 @@ impl InternalFlow {
     /// Fill the region → boundary-type table from the fluid region's region
     /// names. A region already in the table keeps its
     /// type and value; a new one gets the type its name suggests
-    /// ([`guess_boundary`]); a name the STL does not have is dropped.
+    /// ([`guess_boundary`]); a name the STL does not have is dropped, with
+    /// its mesh size.
     pub fn assign_regions<S: AsRef<str>>(&mut self, regions: &[S]) {
         let mut previous = std::mem::take(&mut self.boundaries);
         for name in regions {
@@ -546,6 +547,9 @@ impl InternalFlow {
                 .unwrap_or_else(|| guess_boundary(name));
             self.boundaries.insert(name.to_string(), boundary);
         }
+        // A surface the model no longer has keeps no mesh size (#152).
+        let names: Vec<&str> = regions.iter().map(AsRef::as_ref).collect();
+        self.sizes.retain(|name, _| names.contains(&name.as_str()));
     }
 }
 
@@ -2058,6 +2062,7 @@ mod tests {
                 ("inlet".into(), Boundary::velocity(0.4)),
                 ("stale".into(), Boundary::Wall {}),
             ]),
+            sizes: BTreeMap::from([("inlet".into(), 0.5), ("stale".into(), 0.25)]),
             ..Default::default()
         };
         let surface = cylinder(5., 20., 12);
@@ -2073,6 +2078,8 @@ mod tests {
                 ("wall".into(), Boundary::Wall {}),
             ])
         );
+        // A region the model no longer has loses its mesh size (#152).
+        assert_eq!(flow.sizes, BTreeMap::from([("inlet".into(), 0.5)]));
         flow.validate_regions(&surface).unwrap();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         flow.validate_region_names(&refs).unwrap();
@@ -2147,7 +2154,7 @@ mod tests {
         missing.boundaries.remove("wall");
         let error = missing.validate_regions(&surface).unwrap_err().to_string();
         assert!(
-            error.contains("Region `wall`") && error.contains("no boundary type"),
+            error.contains("Region `wall`") && error.contains("no boundary condition"),
             "{error}"
         );
 
