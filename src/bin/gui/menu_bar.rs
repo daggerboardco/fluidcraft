@@ -4,7 +4,6 @@
 use super::*;
 
 pub(super) const OPENFOAM_URL: &str = "https://openfoam.org";
-pub(super) const REPORT_URL: &str = "https://github.com/daggerboardco/fluidcraft/issues/new";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuCommand {
@@ -55,6 +54,8 @@ pub(super) enum Dialog {
     Shortcuts,
     UserGuide,
     WorkflowHelp,
+    /// Help → Report an issue: the report, as it would be sent (#121).
+    ReportIssue,
 }
 
 /// What About found about the OpenFOAM operations use.
@@ -103,7 +104,9 @@ pub(super) struct State {
     // Last focused text field: Cut/Copy/Paste act on it after the menu closes.
     last_text: Option<egui::Id>,
     clipboard: Option<(egui::ViewportCommand, egui::Id)>,
-    pub(super) opened_url: Option<&'static str>,
+    pub(super) opened_url: Option<String>,
+    /// The problem report shown by Report an issue, paths removed.
+    pub(super) report: String,
     /// The user guide section shown (Help → User guide).
     pub(super) guide_section: usize,
     /// The user guide's enabled controls last frame, in Tab order.
@@ -125,6 +128,7 @@ impl Default for State {
             last_text: None,
             clipboard: None,
             opened_url: None,
+            report: String::new(),
             guide_section: 0,
             guide_controls: Vec::new(),
         }
@@ -393,7 +397,12 @@ impl Workspace {
                 }
             }
             MenuCommand::OpenFoamSite => self.open_link(OPENFOAM_URL),
-            MenuCommand::ReportIssue => self.open_link(REPORT_URL),
+            MenuCommand::ReportIssue => {
+                self.menu_bar.report = self.problem_report();
+                self.menu_bar.guide_controls.clear();
+                self.open_dialog(Dialog::ReportIssue);
+                self.status = "Report an issue: check the report before sending it".into();
+            }
         }
     }
 
@@ -403,8 +412,40 @@ impl Workspace {
         self.menu_bar.dialog_return = self.menu_bar.help.or(self.commands_focus);
     }
 
-    pub(super) fn open_link(&mut self, url: &'static str) {
-        self.menu_bar.opened_url = Some(url);
+    /// The problem report as Report an issue shows and sends it: versions,
+    /// the last status and log, local paths and the user's name removed.
+    pub(super) fn problem_report(&self) -> String {
+        use fluidcraft::problem_report::{Report, Scrub};
+        let openfoam = match &self.menu_bar.openfoam {
+            Probe::Done(Ok(found)) => found.describe().trim_start_matches("OpenFOAM: ").to_owned(),
+            _ => "not checked (Help → About Fluidcraft checks it)".to_owned(),
+        };
+        let study = self.documents.study.as_ref().map(|(_, root)| root.clone());
+        let case = std::path::PathBuf::from(&self.case);
+        let mut named: Vec<(&std::path::Path, &str)> = vec![(case.as_path(), "case folder")];
+        if let Some(study) = &study {
+            named.push((study.as_path(), "study folder"));
+        }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let user = std::env::var("USER").ok();
+        let scrub = Scrub::new(&named, home.as_deref(), user.as_deref());
+        Report {
+            fluidcraft: env!("CARGO_PKG_VERSION").into(),
+            os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            openfoam,
+            status: self.status.clone(),
+            log: self.detail.clone(),
+        }
+        .text(&scrub)
+    }
+
+    pub(super) fn open_link(&mut self, url: &str) {
+        self.open_url(url, url);
+    }
+
+    /// Open `url` in the browser; the status names it as `shown`.
+    fn open_url(&mut self, url: &str, shown: &str) {
+        self.menu_bar.opened_url = Some(url.to_owned());
         #[cfg(not(test))]
         let result = std::process::Command::new("xdg-open")
             .arg(url)
@@ -419,8 +460,8 @@ impl Workspace {
         #[cfg(test)]
         let result: std::io::Result<()> = Ok(());
         self.status = match result {
-            Ok(()) => format!("Opening {url} in the web browser"),
-            Err(error) => format!("Could not open {url}: {error}"),
+            Ok(()) => format!("Opening {shown} in the web browser"),
+            Err(error) => format!("Could not open {shown}: {error}"),
         };
     }
 
@@ -767,6 +808,7 @@ impl Workspace {
             Dialog::Shortcuts => "Keyboard shortcuts",
             Dialog::WorkflowHelp => "Status and workflow help",
             Dialog::UserGuide => "User guide",
+            Dialog::ReportIssue => "Report an issue",
         };
         // Own Tab before egui's traversal can carry focus out of the modal (it
         // wraps to the menu bar). Close is the only control, except in the user
@@ -785,7 +827,8 @@ impl Workspace {
             let focused = ctx.memory(|m| m.focused());
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             let controls = &self.menu_bar.guide_controls;
-            if let (Dialog::UserGuide, Some(forward), false) = (dialog, tab, controls.is_empty()) {
+            let several = matches!(dialog, Dialog::UserGuide | Dialog::ReportIssue);
+            if let (true, Some(forward), false) = (several, tab, controls.is_empty()) {
                 let at = focused.and_then(|id| controls.iter().position(|c| *c == id));
                 let n = controls.len();
                 let next = match (at, forward) {
@@ -798,7 +841,10 @@ impl Workspace {
                 ctx.memory_mut(|m| m.request_focus(target));
             }
         }
-        let tab = tab.is_some() && dialog != Dialog::UserGuide;
+        // The user guide and the report have several buttons; the other
+        // dialogs only Close.
+        let several = matches!(dialog, Dialog::UserGuide | Dialog::ReportIssue);
+        let tab = tab.is_some() && !several;
         let first = !std::mem::replace(&mut self.menu_bar.dialog_focused, true);
         let mut close = false;
         let mut close_id = None;
@@ -875,6 +921,36 @@ impl Workspace {
                         self.menu_bar.guide_section = moved;
                     }
                 }
+                Dialog::ReportIssue => {
+                    use fluidcraft::problem_report::{draft_url, Destination};
+                    let draft = self.prefs.problem_reports == Destination::GithubDraft;
+                    ui.label(if draft {
+                        "This is everything the report says. Open GitHub draft fills in a public issue in your web browser; check it there and send it yourself."
+                    } else {
+                        "This is everything the report says. Fluidcraft has no private address for reports yet: copy the report and send it to the maintainers privately (SECURITY.md). To file a public GitHub issue instead, choose it in Preferences → Security."
+                    });
+                    ui.label("Local paths and your user name are removed. Add what you did and what you expected at the top.");
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        ui.monospace(&self.menu_bar.report);
+                    });
+                    ui.horizontal(|ui| {
+                        let copy = ui.button("Copy report");
+                        guide_controls.push(copy.id);
+                        guide_default = Some(copy.id);
+                        if copy.clicked() {
+                            ui.ctx().copy_text(self.menu_bar.report.clone());
+                            self.status = "Report copied".into();
+                        }
+                        if draft {
+                            let open = ui.button("Open GitHub draft");
+                            guide_controls.push(open.id);
+                            if open.clicked() {
+                                let url = draft_url("Problem report", &self.menu_bar.report);
+                                self.open_url(&url, "the GitHub draft (check it before sending)");
+                            }
+                        }
+                    });
+                }
                 Dialog::Shortcuts => {
                     egui::Grid::new("shortcuts").num_columns(2).show(ui, |ui| {
                         for (action, keys) in SHORTCUTS {
@@ -888,7 +964,7 @@ impl Workspace {
             let button = ui.button("Close");
             close = button.clicked();
             close_id = Some(button.id);
-            if dialog == Dialog::UserGuide {
+            if several {
                 guide_controls.push(button.id);
                 // Focus starts on Next section and never leaves the guide's
                 // enabled buttons (a button that just became disabled hands it on).

@@ -1188,10 +1188,19 @@ mod tests {
         assert_ne!(solidcraft_theme::is_dark(), dark);
         app.run_menu_command(M::DarkTheme, &ctx);
         app.run_menu_command(M::OpenFoamSite, &ctx);
-        assert_eq!(app.menu_bar.opened_url, Some(menu_bar::OPENFOAM_URL));
+        assert_eq!(
+            app.menu_bar.opened_url.as_deref(),
+            Some(menu_bar::OPENFOAM_URL)
+        );
         assert!(app.status.contains("openfoam.org"));
         app.run_menu_command(M::ReportIssue, &ctx);
-        assert_eq!(app.menu_bar.opened_url, Some(menu_bar::REPORT_URL));
+        assert_eq!(app.menu_bar.dialog, Some(menu_bar::Dialog::ReportIssue));
+        assert!(
+            app.menu_bar.report.contains("Fluidcraft: "),
+            "{}",
+            app.menu_bar.report
+        );
+        app.menu_bar.dialog = None;
         app.run_menu_command(M::About, &ctx);
         assert_eq!(app.menu_bar.dialog, Some(menu_bar::Dialog::About));
         app.menu_bar.dialog = None;
@@ -1216,6 +1225,111 @@ mod tests {
             app.status.starts_with("User guide opened. Section 1 of "),
             "{}",
             app.status
+        );
+    }
+    #[test]
+    fn report_an_issue_shows_the_report_with_paths_removed_before_anything_is_sent() {
+        use fluidcraft::problem_report::Destination;
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let mut app = Workspace {
+            case: format!("{home}/studies/pipe/Design 1/Scenario 1"),
+            detail: format!(
+                "FOAM FATAL ERROR: cannot open {home}/studies/pipe/Design 1/Scenario 1/system/x\n"
+            ),
+            ..Default::default()
+        };
+        app.navigate(Route::Setup(1));
+        frame(&mut app, &ctx, vec![]);
+        assert!(tab_to(&mut app, &ctx, "Help"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        frame(&mut app, &ctx, vec![]);
+        assert!(tab_to(&mut app, &ctx, "Report an issue"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.menu_bar.dialog, Some(menu_bar::Dialog::ReportIssue));
+        assert!(app.menu_bar.opened_url.is_none(), "nothing opened or sent");
+        let report = app.menu_bar.report.clone();
+        assert!(
+            report.contains("cannot open <case folder>/system/x"),
+            "{report}"
+        );
+        if !home.is_empty() {
+            assert!(!report.contains(&home), "{report}");
+        }
+        // Private (the default): Copy report and Close; Tab stays inside.
+        assert_eq!(
+            settled_focus(&mut app, &ctx).as_deref(),
+            Some("Copy report")
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Close"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        assert_eq!(
+            settled_focus(&mut app, &ctx).as_deref(),
+            Some("Copy report")
+        );
+        let copied = frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert!(
+            copied.platform_output.commands.iter().any(|c| matches!(
+                c,
+                egui::OutputCommand::CopyText(text) if *text == report
+            )),
+            "Copy report copies exactly what is shown"
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Help"));
+        // A public draft: the issue form filled with the same report.
+        app.prefs.problem_reports = Destination::GithubDraft;
+        app.run_menu_command(menu_bar::MenuCommand::ReportIssue, &ctx);
+        frame(&mut app, &ctx, vec![]);
+        settled_focus(&mut app, &ctx);
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        assert_eq!(
+            settled_focus(&mut app, &ctx).as_deref(),
+            Some("Open GitHub draft")
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        let url = app.menu_bar.opened_url.clone().expect("draft opened");
+        assert_eq!(
+            url,
+            fluidcraft::problem_report::draft_url("Problem report", &app.menu_bar.report)
+        );
+        assert_eq!(
+            app.status,
+            "Opening the GitHub draft (check it before sending) in the web browser"
         );
     }
     #[test]

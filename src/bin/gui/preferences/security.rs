@@ -340,13 +340,53 @@ pub(super) fn page(ui: &mut egui::Ui, app: &mut Workspace) {
                 )
             });
         });
+        kit::settings_section(ui, "reports", "Problem reports", |ui| {
+            use fluidcraft::problem_report::Destination;
+            const OPTIONS: [(Destination, &str); 2] = [
+                (Destination::Private, "Private report (copy it and send it)"),
+                (Destination::GithubDraft, "Public GitHub draft"),
+            ];
+            let mut selected = OPTIONS
+                .iter()
+                .position(|(d, _)| *d == app.prefs.problem_reports)
+                .unwrap_or(0);
+            let labels: Vec<&str> = OPTIONS.iter().map(|(_, l)| *l).collect();
+            super::pages::choice(
+                ui,
+                "Send reports to",
+                "prefs_reports",
+                &mut selected,
+                &labels,
+            );
+            app.prefs.problem_reports = OPTIONS[selected.min(1)].0;
+            note(
+                ui,
+                "Help → Report an issue shows the whole report first: the Fluidcraft and OpenFOAM versions, the system, the last status and the end of the last operation's log, with local paths and your user name removed. Nothing is sent by Fluidcraft. A private address for reports is not set up yet, so a private report is copied and sent by you; a public draft opens GitHub's issue form in your browser.",
+            );
+        });
         kit::settings_section(ui, "updates", "Update checks", |ui| {
-            kit::row(ui, "Check for updates", |ui| {
-                note(
-                    ui,
-                    "Off. Fluidcraft does not contact any server to look for updates. When update checks arrive they stay off until you turn them on.",
-                )
-            });
+            use fluidcraft::problem_report::{server, RELEASE_CHANNEL};
+            let channel = RELEASE_CHANNEL;
+            let response = ui
+                .add_enabled_ui(channel.is_some(), |ui| {
+                    kit::checkbox(
+                        ui,
+                        "Check for updates at start and daily",
+                        &mut app.prefs.update_checks,
+                    )
+                })
+                .inner;
+            named(ui, &response, "Check for updates at start and daily");
+            note(
+                ui,
+                &match channel {
+                    Some(url) => format!(
+                        "Server: {}. Off until you turn it on; only the version number of the newest release is asked for.",
+                        server(url)
+                    ),
+                    None => "Server: none. Fluidcraft has no release channel yet, so it never contacts a server to look for updates. The setting stays off until one exists and you turn it on.".to_owned(),
+                },
+            );
         });
         kit::settings_section(ui, "case_code", "Code in cases", |ui| {
             kit::row(ui, "Case scripts", |ui| {

@@ -631,4 +631,14 @@ fn screenshot_scenes() {
         distribution: Some(fluidcraft::of::install::Distribution::Foundation),
     }));
     shot.save(&mut app, &dir, "34-about-detected-distribution");
+
+    // Help → Report an issue: the report as it would be sent (#121).
+    // Numbered after the scenes of other open pull requests.
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "39-report-an-issue");
+    // A made-up case folder, so the picture holds no local path.
+    app.case = "/srv/studies/pipe/Design 1/Scenario 1".into();
+    app.detail = "blockMesh: FOAM FATAL ERROR: cannot find file /srv/studies/pipe/Design 1/Scenario 1/system/blockMeshDict\n".into();
+    app.run_menu_command(menu_bar::MenuCommand::ReportIssue, &shot.ctx);
+    shot.save(&mut app, &dir, "39-report-an-issue");
 }

@@ -5,7 +5,7 @@ use fluidcraft::units::{Quantity, Unit, UnitSystem};
 
 /// A labelled dropdown whose accessible name carries its value
 /// ("Theme: System"), as the app's other dropdowns do.
-fn choice(
+pub(super) fn choice(
     ui: &mut egui::Ui,
     label: &str,
     id: &str,

@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Problem reports and update checks, first part (#121). Help → Report an issue now shows
+  the whole report first (Fluidcraft and OpenFOAM versions, system, last status, the end of
+  the last operation's log) with local paths and the user name removed, and offers Copy
+  report and, when chosen, Open GitHub draft (the issue form filled in, sent by the user).
+  Preferences → Security gains **Send reports to** (Private report, the default, or Public
+  GitHub draft) and **Check for updates at start and daily** (off; disabled, and the page
+  says no server is contacted, until a release channel exists). No private report address
+  and no release channel exist yet.
+
 - Help → User guide (#75): a guide to the whole workflow, built into the app from
   docs/user-guide.md so it works offline, shown one section at a time with Previous
   section and Next section. Opening it is announced in the status area, and each

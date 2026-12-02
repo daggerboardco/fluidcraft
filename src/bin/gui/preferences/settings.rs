@@ -129,6 +129,12 @@ preference_settings! {
     /// The environment files allowed so far. Survives Restore page defaults,
     /// as a grant should; turning the question off does not clear it.
     trusted_environments: Vec<TrustedFile> = Vec::new();
+    /// Where Help → Report an issue sends a report (#121).
+    problem_reports: fluidcraft::problem_report::Destination =
+        fluidcraft::problem_report::Destination::Private, PAGE_SECURITY;
+    /// Check for updates at start and daily (#121); off until turned on,
+    /// and only with a release channel.
+    update_checks: bool = false, PAGE_SECURITY;
     /// Saved profiles (General → Profiles). Survives Restore page defaults.
     profiles: Vec<super::profiles::Profile> = Vec::new();
 }

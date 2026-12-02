@@ -1392,7 +1392,7 @@ mod gui_tests {
         // The downloads link opens openfoam.org.
         app.open_link(fluidcraft::of::install::DOWNLOAD_URL);
         assert_eq!(
-            app.menu_bar.opened_url,
+            app.menu_bar.opened_url.as_deref(),
             Some("https://openfoam.org/download/")
         );
         Ok(())
@@ -1785,5 +1785,43 @@ mod gui_tests {
                 assert!(app.prefs_dialog.is_open());
             }
         }
+    }
+
+    #[test]
+    fn problem_reports_and_update_checks_say_where_things_go() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        assert_eq!(
+            app.prefs.problem_reports,
+            fluidcraft::problem_report::Destination::Private
+        );
+        assert!(!app.prefs.update_checks);
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_SECURITY;
+        let names = until(&mut app, &ctx, "reports", |names| {
+            names
+                .iter()
+                .any(|n| n == "Send reports to: Private report (copy it and send it)")
+        });
+        assert!(
+            names.iter().any(|n| n.starts_with("Server: none.")),
+            "the page names the server: {names:?}"
+        );
+        assert!(names
+            .iter()
+            .any(|n| n == "Check for updates at start and daily"));
+        // Stored by name; an older file sends privately and doesn't check.
+        let json = serde_json::to_value(Preferences {
+            problem_reports: fluidcraft::problem_report::Destination::GithubDraft,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(json["problem_reports"], "github_draft");
+        let old: Preferences = serde_json::from_str("{\"version\": 3}").unwrap();
+        assert_eq!(
+            old.problem_reports,
+            fluidcraft::problem_report::Destination::Private
+        );
+        assert!(!old.update_checks);
     }
 }

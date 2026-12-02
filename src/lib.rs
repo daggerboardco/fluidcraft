@@ -27,6 +27,7 @@ pub mod meshing;
 pub mod my_materials;
 pub mod of;
 pub mod pressure;
+pub mod problem_report;
 pub mod progress;
 pub mod reports;
 pub mod section;
