@@ -42,6 +42,7 @@ pub(super) enum MenuCommand {
     SimulationHistory,
     CurrentResults,
     Shortcuts,
+    UserGuide,
     WorkflowHelp,
     OpenFoamSite,
     ReportIssue,
@@ -53,13 +54,40 @@ pub(super) enum MenuCommand {
 pub(super) enum Dialog {
     About,
     Shortcuts,
+    UserGuide,
     WorkflowHelp,
+}
+
+/// What About found about the OpenFOAM operations use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Found {
+    pub(super) version: String,
+    /// Read from the installation's own files; `None` when they don't say.
+    pub(super) distribution: Option<fluidcraft::of::install::Distribution>,
+}
+
+impl Found {
+    /// The About line: the version and the distribution as detected.
+    pub(super) fn describe(&self) -> String {
+        use fluidcraft::of::install::DETECTED_FROM;
+        match self.distribution {
+            Some(distribution) => format!(
+                "OpenFOAM: {} ({} distribution, detected from {DETECTED_FROM})",
+                self.version,
+                distribution.label()
+            ),
+            None => format!(
+                "OpenFOAM: {} (distribution not detected: the installation's etc/bashrc names no OpenFOAM website)",
+                self.version
+            ),
+        }
+    }
 }
 
 pub(super) enum Probe {
     Idle,
-    Running(std::sync::mpsc::Receiver<Result<String, String>>),
-    Done(Result<String, String>),
+    Running(std::sync::mpsc::Receiver<Result<Found, String>>),
+    Done(Result<Found, String>),
 }
 
 pub(super) struct State {
@@ -77,6 +105,10 @@ pub(super) struct State {
     last_text: Option<egui::Id>,
     clipboard: Option<(egui::ViewportCommand, egui::Id)>,
     pub(super) opened_url: Option<&'static str>,
+    /// The user guide section shown (Help → User guide).
+    pub(super) guide_section: usize,
+    /// The user guide's enabled controls last frame, in Tab order.
+    guide_controls: Vec<egui::Id>,
 }
 
 impl Default for State {
@@ -94,6 +126,8 @@ impl Default for State {
             last_text: None,
             clipboard: None,
             opened_url: None,
+            guide_section: 0,
+            guide_controls: Vec::new(),
         }
     }
 }
@@ -160,20 +194,6 @@ fn shortcut(command: MenuCommand) -> &'static str {
         MenuCommand::Shortcuts => "F1",
         MenuCommand::Home => "Alt+Home",
         _ => "",
-    }
-}
-
-/// openfoam.com numbers releases by date (v2412); openfoam.org by release (14).
-pub(super) fn distribution(version: &str) -> &'static str {
-    let digits = version
-        .trim_start_matches(['v', 'V'])
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .count();
-    if digits >= 4 {
-        "openfoam.com"
-    } else {
-        "openfoam.org"
     }
 }
 
@@ -352,6 +372,12 @@ impl Workspace {
             MenuCommand::Build => {}
             MenuCommand::Shortcuts => self.open_dialog(Dialog::Shortcuts),
             MenuCommand::WorkflowHelp => self.open_dialog(Dialog::WorkflowHelp),
+            MenuCommand::UserGuide => {
+                self.menu_bar.guide_section = 0;
+                self.menu_bar.guide_controls.clear();
+                self.open_dialog(Dialog::UserGuide);
+                self.status = format!("User guide opened. {}", user_guide::position(0));
+            }
             MenuCommand::About => {
                 self.open_dialog(Dialog::About);
                 // Probe the OpenFOAM operations would use; again if that changed.
@@ -640,6 +666,7 @@ impl Workspace {
             trigger(ui, &case);
             open = open.or(case.inner.is_some().then_some(case.response.id));
             let help = ui.menu_button("Help", |ui| {
+                item(ui, "User guide", MenuCommand::UserGuide, true, &mut chosen);
                 item(
                     ui,
                     "Keyboard shortcuts",
@@ -755,19 +782,44 @@ impl Workspace {
             Dialog::About => "About Fluidcraft",
             Dialog::Shortcuts => "Keyboard shortcuts",
             Dialog::WorkflowHelp => "Status and workflow help",
+            Dialog::UserGuide => "User guide",
         };
-        // Close is the dialog's only control. Own Tab before egui's traversal
-        // can carry focus out of the modal (it wraps to the menu bar).
+        // Own Tab before egui's traversal can carry focus out of the modal (it
+        // wraps to the menu bar). Close is the only control, except in the user
+        // guide, where Tab cycles through its enabled buttons.
         let tab = ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
-                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)
+            // Shift first: the plain pattern also matches Shift+Tab.
+            if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab) {
+                Some(false)
+            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) {
+                Some(true)
+            } else {
+                None
+            }
         });
-        if tab {
+        if tab.is_some() {
+            let focused = ctx.memory(|m| m.focused());
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            let controls = &self.menu_bar.guide_controls;
+            if let (Dialog::UserGuide, Some(forward), false) = (dialog, tab, controls.is_empty()) {
+                let at = focused.and_then(|id| controls.iter().position(|c| *c == id));
+                let n = controls.len();
+                let next = match (at, forward) {
+                    (Some(at), true) => (at + 1) % n,
+                    (Some(at), false) => (at + n - 1) % n,
+                    (None, true) => 0,
+                    (None, false) => n - 1,
+                };
+                let target = controls[next];
+                ctx.memory_mut(|m| m.request_focus(target));
+            }
         }
+        let tab = tab.is_some() && dialog != Dialog::UserGuide;
         let first = !std::mem::replace(&mut self.menu_bar.dialog_focused, true);
         let mut close = false;
         let mut close_id = None;
+        let mut guide_controls = Vec::new();
+        let mut guide_default = None;
         let modal = egui::Modal::new(egui::Id::unique(("menu-dialog", title))).show(ctx, |ui| {
             ui.set_max_width(520.0);
             ui.heading(title);
@@ -780,10 +832,7 @@ impl Workspace {
                     ui.label(format!("Fluidcraft {}", env!("CARGO_PKG_VERSION")));
                     let openfoam = match &self.menu_bar.openfoam {
                         Probe::Idle | Probe::Running(_) => "OpenFOAM: detecting…".to_owned(),
-                        Probe::Done(Ok(version)) => format!(
-                            "OpenFOAM: {version} ({} distribution, inferred from the version number)",
-                            distribution(version)
-                        ),
+                        Probe::Done(Ok(found)) => found.describe(),
                         Probe::Done(Err(error)) => format!("OpenFOAM: not detected ({error})"),
                     };
                     accessibility::status(ui, &openfoam);
@@ -800,6 +849,48 @@ impl Workspace {
                         });
                     }
                 }
+                Dialog::UserGuide => {
+                    let all = user_guide::sections();
+                    let last = all.len().saturating_sub(1);
+                    let index = self.menu_bar.guide_section.min(last);
+                    // A polite live region: moving to another section reads it out.
+                    accessibility::status(ui, &user_guide::position(index));
+                    if let Some(section) = all.get(index) {
+                        ui.add_space(4.0);
+                        for paragraph in &section.paragraphs {
+                            ui.label(paragraph);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    let mut moved = None;
+                    ui.horizontal(|ui| {
+                        let previous =
+                            ui.add_enabled(index > 0, egui::Button::new("Previous section"));
+                        let next =
+                            ui.add_enabled(index < last, egui::Button::new("Next section"));
+                        if previous.clicked() {
+                            moved = Some(index - 1);
+                        }
+                        if next.clicked() {
+                            moved = Some(index + 1);
+                        }
+                        for (button, enabled) in [(&previous, index > 0), (&next, index < last)] {
+                            if enabled {
+                                guide_controls.push(button.id);
+                            }
+                        }
+                        guide_default = if index < last {
+                            Some(next.id)
+                        } else if index > 0 {
+                            Some(previous.id)
+                        } else {
+                            None
+                        };
+                    });
+                    if let Some(moved) = moved {
+                        self.menu_bar.guide_section = moved;
+                    }
+                }
                 Dialog::Shortcuts => {
                     egui::Grid::new("shortcuts").num_columns(2).show(ui, |ui| {
                         for (action, keys) in SHORTCUTS {
@@ -813,13 +904,31 @@ impl Workspace {
             let button = ui.button("Close");
             close = button.clicked();
             close_id = Some(button.id);
-            if (first || tab || !button.has_focus()) && !close {
+            if dialog == Dialog::UserGuide {
+                guide_controls.push(button.id);
+                // Focus starts on Next section and never leaves the guide's
+                // enabled buttons (a button that just became disabled hands it on).
+                let focused = ui.ctx().memory(|m| m.focused());
+                let inside = focused.is_some_and(|id| guide_controls.contains(&id));
+                if (first || !inside) && !close {
+                    ui.ctx()
+                        .memory_mut(|m| m.request_focus(guide_default.unwrap_or(button.id)));
+                }
+            } else if (first || tab || !button.has_focus()) && !close {
                 button.request_focus();
             }
         });
+        self.menu_bar.guide_controls = guide_controls;
         if close || modal.should_close() {
             self.menu_bar.dialog = None;
-            self.commands_return = Some((2, close_id, self.menu_bar.dialog_return.take()));
+            // The control that had focus vanishes with the dialog: in the user
+            // guide that may be a section button rather than Close.
+            let focused = ctx.memory(|m| m.focused());
+            let item = match focused {
+                Some(id) if self.menu_bar.guide_controls.contains(&id) => Some(id),
+                _ => close_id,
+            };
+            self.commands_return = Some((2, item, self.menu_bar.dialog_return.take()));
         }
     }
 }
@@ -828,7 +937,7 @@ impl Workspace {
 /// of one already on `PATH`.
 pub(super) fn probe_openfoam(
     bashrc: Option<std::path::PathBuf>,
-) -> std::sync::mpsc::Receiver<Result<String, String>> {
+) -> std::sync::mpsc::Receiver<Result<Found, String>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(fluidcraft::run_log::inherit(move || {
         let result = tokio::runtime::Builder::new_current_thread()
@@ -844,11 +953,27 @@ pub(super) fn probe_openfoam(
                             }
                             None => Default::default(),
                         };
-                        fluidcraft::launch::with_environment(
+                        // The installation this environment runs, named by
+                        // its own files rather than guessed from the version.
+                        let project = environment
+                            .get(fluidcraft::launch::PROJECT_DIR_VAR)
+                            .map(std::path::PathBuf::from)
+                            .or_else(|| {
+                                std::env::var_os(fluidcraft::launch::PROJECT_DIR_VAR)
+                                    .map(Into::into)
+                            });
+                        let version = fluidcraft::launch::with_environment(
                             environment,
                             fluidcraft::of::openfoam_version(),
                         )
-                        .await
+                        .await?;
+                        let distribution = project
+                            .as_deref()
+                            .and_then(fluidcraft::of::install::detected_distribution);
+                        anyhow::Ok(Found {
+                            version,
+                            distribution,
+                        })
                     })
                     .map_err(|e| e.to_string())
             });

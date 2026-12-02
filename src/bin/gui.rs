@@ -118,6 +118,8 @@ mod toolbar;
 mod unit_fields;
 #[path = "gui/update_check.rs"]
 mod update_check;
+#[path = "gui/user_guide.rs"]
+mod user_guide;
 #[path = "gui/video_export.rs"]
 mod video_export;
 #[path = "gui/video_mp4.rs"]
