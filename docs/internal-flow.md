@@ -139,6 +139,11 @@ u_τ = U √(f/8) ≈ 0.063 m/s and one wall unit is ν / u_τ ≈ 16 μm.
   where ADR 0013 found the wall treatment least accurate. A unit test keeps the
   variant's nominal first-cell y+ between 1 and 3; the straight-pipe check below
   measures the actual y+ with the yPlus function object.
+- Measured with those settings (5 layers, Layer factor 1.2, growth 1.2; 715,200
+  cells): wall y+ min 2.32, mean 2.41, max 6.19, and a friction factor 8.1 % below
+  Blasius (5.98 % below Haaland). The check's tolerances are unchanged (friction
+  within 10 % of Blasius, y+ mean 1–10 and max below 30). With the earlier layers the
+  mean y+ was 3.9, inside the 3–12 band, and the friction factor 8.7 % above Blasius.
 
 Spalding's law covers the whole profile from the wall through the log layer, so
 `nutUSpaldingWallFunction` with the blended `omegaWallFunction` is valid at that y+
