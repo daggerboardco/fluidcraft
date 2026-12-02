@@ -830,6 +830,7 @@ impl Workspace {
             HomeAction::Templates => self.navigate(Route::Templates),
             HomeAction::Examples => self.navigate(Route::Examples),
             HomeAction::Example(index) => self.open_example_dialog(index, ctx),
+            HomeAction::Menu(command) => self.run_menu_command(command, ctx),
         }
     }
     /// Open Recent on a study's Case folder opens that study as Open does:
@@ -1320,29 +1321,7 @@ impl Workspace {
                 ),
             ]
         };
-        let rail = [
-            ("home:start-nav", "Start page", HomeAction::Start),
-            ("home:new-nav", "New", HomeAction::New),
-            ("home:open-nav", "Open document…", HomeAction::Open),
-            ("home:examples-nav", "Examples", HomeAction::Examples),
-            (
-                "home:templates-nav",
-                "New from template",
-                HomeAction::Templates,
-            ),
-        ]
-        .into_iter()
-        .map(|(id, label, chosen)| {
-            h::RailItem::Entry(h::RailEntry {
-                id: id.into(),
-                label: label.into(),
-                shortcut: "".into(),
-                selected: chosen == self.home_section,
-                enabled: true,
-                chosen,
-            })
-        })
-        .collect();
+        let rail = self.start_rail();
         let mut samples = vec![h::Sample { title:"Box baseline walkthrough".into(), description:"The built-in box setup. Meshing and solving need OpenFOAM Foundation 14; no results are bundled.".into(), icon:h::Icon::Kit("box"), thumbnail:None, chosen:HomeAction::Box }];
         samples.extend((0..self.examples.catalogue.len()).map(|i| h::Sample {
             title: self.examples.catalogue[i].title.clone().into(),
@@ -1412,6 +1391,118 @@ impl Workspace {
         if let Some(recovery) = &self.recovery {
             ui.colored_label(Color32::LIGHT_RED, recovery);
         }
+    }
+}
+
+impl Workspace {
+    /// The start page's sidebar (#111), laid out as SolidCraft's: the
+    /// pages and documents, then saving, then the app. Rows without a
+    /// backend yet are left out (Case properties, Crash reports); Export
+    /// is shown disabled until #115 decides what it exports.
+    pub(super) fn start_rail(&self) -> Vec<kit::start_page::RailItem<'static, HomeAction>> {
+        use kit::start_page as h;
+        use menu_bar::MenuCommand as M;
+        type Row = (&'static str, &'static str, &'static str, bool, HomeAction);
+        let groups: [&[Row]; 3] = [
+            &[
+                ("home:start-nav", "Start page", "", true, HomeAction::Start),
+                ("home:new-nav", "New", "Ctrl+N", true, HomeAction::New),
+                (
+                    "home:templates-nav",
+                    "New from template",
+                    "",
+                    true,
+                    HomeAction::Templates,
+                ),
+                (
+                    "home:open-nav",
+                    "Open document…",
+                    "Ctrl+O",
+                    true,
+                    HomeAction::Open,
+                ),
+                (
+                    "home:examples-nav",
+                    "Examples",
+                    "",
+                    true,
+                    HomeAction::Examples,
+                ),
+                (
+                    "home:recover-nav",
+                    "Recover…",
+                    "",
+                    self.file_new_enabled(),
+                    HomeAction::Menu(M::Recover),
+                ),
+            ],
+            &[
+                (
+                    "home:save-nav",
+                    "Save",
+                    "Ctrl+S",
+                    self.file_save_enabled(),
+                    HomeAction::Menu(M::Save),
+                ),
+                (
+                    "home:save-as-nav",
+                    "Save As…",
+                    "Ctrl+Shift+S",
+                    self.file_save_as_enabled(),
+                    HomeAction::Menu(M::SaveAs),
+                ),
+                // What Export writes is not decided yet (#115).
+                ("home:export-nav", "Export", "", false, HomeAction::Start),
+            ],
+            &[
+                (
+                    "home:preferences-nav",
+                    "Preferences…",
+                    "",
+                    true,
+                    HomeAction::Menu(M::Preferences),
+                ),
+                (
+                    "home:shortcuts-nav",
+                    "Keyboard shortcuts",
+                    "F1",
+                    true,
+                    HomeAction::Menu(M::Shortcuts),
+                ),
+                (
+                    "home:about-nav",
+                    "About Fluidcraft",
+                    "",
+                    true,
+                    HomeAction::Menu(M::About),
+                ),
+            ],
+        ];
+        let mut rail = Vec::new();
+        for (index, group) in groups.iter().enumerate() {
+            if index > 0 {
+                rail.push(h::RailItem::Separator);
+            }
+            for &(id, label, shortcut, enabled, chosen) in group.iter() {
+                // Only the page rows can be the current one.
+                let page = matches!(
+                    chosen,
+                    HomeAction::Start
+                        | HomeAction::New
+                        | HomeAction::Templates
+                        | HomeAction::Examples
+                ) && id != "home:export-nav";
+                rail.push(h::RailItem::Entry(h::RailEntry {
+                    id: id.into(),
+                    label: label.into(),
+                    shortcut: shortcut.into(),
+                    selected: page && chosen == self.home_section,
+                    enabled,
+                    chosen,
+                }));
+            }
+        }
+        rail
     }
 }
 

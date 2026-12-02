@@ -375,6 +375,8 @@ enum HomeAction {
     Examples,
     /// One example's dialog.
     Example(usize),
+    /// A start-page sidebar row that runs a menu command (#111).
+    Menu(menu_bar::MenuCommand),
 }
 
 // Store views only, never commands, native pickers or setup snapshots.

@@ -14,6 +14,8 @@ The native build enables the eframe AccessKit bridge. Pinned SolidCraft componen
 
 Omitted because no backend exists yet: a user guide entry in Help. Shortcuts are ignored while a dialog, confirmation or recovery list is open. New, Open and Close refused during an operation or lock announce "… unavailable while an operation runs" in the polite status region. Only the menu-bar house icon is named "Home"; the start-page rail entry is named "Start page".
 
+The start page's sidebar (#111) follows SolidCraft's: Start page, New (Ctrl+N), New from template, Open document… (Ctrl+O), Examples, Recover…; Save (Ctrl+S), Save As… (Ctrl+Shift+S), Export; Preferences…, Keyboard shortcuts (F1), About Fluidcraft, in three groups separated by rules. Each row is a named button reached by Tab and run by Enter, and runs exactly what the menu bar's item runs, with the same enabled state; shortcuts are drawn as hints and published separately from the name. Export is disabled until #115 decides what it exports. Case properties and Crash reports are left out until they have a backend; support and community rows are left out (owner decision).
+
 ## Current action inventory
 
 | Actions | Keyboard and semantic path |

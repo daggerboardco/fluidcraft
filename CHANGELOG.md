@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The start page's sidebar now follows SolidCraft's (#111): Start page, New, New from
+  template, Open document…, Examples and Recover…; Save, Save As… and Export (disabled until
+  #115); Preferences…, Keyboard shortcuts and About Fluidcraft, with their shortcuts shown.
+  Each row does what the menu bar's item does. No support or community rows.
+
 - Initial conditions (#151, CONTEXT.md **Initial condition**). A fluid starts at rest at
   0 Pa, so a new study solves without opening anything; the Initial conditions branch
   says **Defaults**, or how many values are set ("1 condition"). Right-click a fluid body

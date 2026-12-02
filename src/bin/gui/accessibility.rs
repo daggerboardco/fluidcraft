@@ -1572,16 +1572,85 @@ mod tests {
                 if route == Route::Setup(5) && removed.starts_with("Results source") {
                     continue;
                 }
-                assert!(
-                    !names.iter().any(|n| n == removed),
-                    "{route:?} still shows {removed}"
-                );
+                // The start page's sidebar has Save, Save As… and Recover…
+                // as SolidCraft's does (#111): once each, nowhere else.
+                let rail = matches!(removed, "Save" | "Save As…" | "Recover…");
+                let count = names.iter().filter(|n| *n == removed).count();
+                let expected = usize::from(route == Route::Home && rail);
+                assert_eq!(count, expected, "{route:?} shows {removed} {count} times");
             }
             // The start page keeps its own Open document… tile; nothing else does.
             if route != Route::Home {
                 assert!(!names.iter().any(|n| n == "Open document…"), "{route:?}");
             }
         }
+    }
+    #[test]
+    fn the_start_sidebar_has_solidcrafts_rows_and_runs_them() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Home);
+        frame(&mut app, &ctx, vec![]);
+        let rows: Vec<(String, bool)> = app
+            .start_rail()
+            .into_iter()
+            .map(|item| match item {
+                kit::start_page::RailItem::Entry(e) => (e.label.to_string(), e.enabled),
+                kit::start_page::RailItem::Separator => ("—".into(), true),
+            })
+            .collect();
+        let names: Vec<&str> = rows.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Start page",
+                "New",
+                "New from template",
+                "Open document…",
+                "Examples",
+                "Recover…",
+                "—",
+                "Save",
+                "Save As…",
+                "Export",
+                "—",
+                "Preferences…",
+                "Keyboard shortcuts",
+                "About Fluidcraft",
+            ]
+        );
+        let enabled = |name: &str| rows.iter().find(|(n, _)| n == name).unwrap().1;
+        assert!(!enabled("Export"), "Export waits for #115");
+        assert_eq!(enabled("Save"), app.file_save_enabled());
+        assert_eq!(enabled("Save As…"), app.file_save_as_enabled());
+        // The exact list above has no support or community rows (owner
+        // decision on #111).
+        // Each row runs what the menu bar's item runs.
+        app.choose_home(HomeAction::Menu(menu_bar::MenuCommand::About), &ctx);
+        assert_eq!(app.menu_bar.dialog, Some(menu_bar::Dialog::About));
+        app.menu_bar.dialog = None;
+        app.choose_home(HomeAction::Menu(menu_bar::MenuCommand::Shortcuts), &ctx);
+        assert_eq!(app.menu_bar.dialog, Some(menu_bar::Dialog::Shortcuts));
+        app.menu_bar.dialog = None;
+        app.choose_home(HomeAction::Menu(menu_bar::MenuCommand::Preferences), &ctx);
+        assert!(app.prefs_dialog.is_open());
+    }
+    #[test]
+    fn the_start_sidebar_is_walked_by_keyboard_to_about() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Home);
+        frame(&mut app, &ctx, vec![]);
+        assert!(tab_to(&mut app, &ctx, "About Fluidcraft"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.menu_bar.dialog, Some(menu_bar::Dialog::About));
+        assert_eq!(app.route(), Route::Home, "the start page stays");
     }
     #[test]
     fn results_pane_states_the_results_source() {
