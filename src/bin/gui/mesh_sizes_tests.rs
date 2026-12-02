@@ -40,9 +40,19 @@ fn autosize_sizes_every_surface_as_one_command() {
         sized.keys().collect::<Vec<_>>(),
         ["inlet", "outlet", "wall"]
     );
-    for size in sized.values() {
-        assert!((size - 0.0005).abs() < 2e-5, "{size}");
+    // The openings: 20 cells across their 10 mm. The wall: the body's own
+    // size, its thickness 4 V / A (8.6 mm for 10 mm by 30 mm) over 20, in
+    // the openings' halving step.
+    for name in ["inlet", "outlet"] {
+        assert!(
+            (sized[name] - 0.0005).abs() < 2e-5,
+            "{name}: {}",
+            sized[name]
+        );
     }
+    assert!((sized["wall"] - 0.00043).abs() < 1e-5, "{}", sized["wall"]);
+    let flow = app.domain.setup.internal.as_ref().unwrap();
+    assert_eq!(flow.surface_level("wall"), 0);
     assert!(!app.needs_autosize());
     assert_eq!(app.history.undo_names(), vec![commands::AUTOSIZE]);
     assert!(
@@ -339,7 +349,7 @@ fn the_mesh_row_is_a_keyboard_and_screen_reader_route() {
             assert!(
                 t.nodes.iter().any(|(_, n)| n.role() == Role::CheckBox
                     && n.label()
-                        .is_some_and(|l| l.starts_with("wall: 0.") && l.ends_with(" mm"))),
+                        .is_some_and(|l| l.starts_with("wall: 0.") && l.contains(" mm"))),
                 "{size:?}: each surface with its size"
             );
             assert!(
@@ -492,5 +502,72 @@ fn solve_before_a_mesh_runs_autosize_first() {
     // Sized: Solve does not autosize again.
     app.toolbar_solve();
     assert_eq!(app.history.undo_names(), vec![commands::AUTOSIZE]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Remove every `sizes` and `manual_sizes` beside a `cell_size` in `value`:
+/// internal-flow settings as saved before mesh sizing.
+fn strip_sizes(value: &mut serde_json::Value) -> usize {
+    let mut stripped = 0;
+    match value {
+        serde_json::Value::Object(map) => {
+            if map.contains_key("cell_size") && map.remove("sizes").is_some() {
+                map.remove("manual_sizes");
+                stripped += 1;
+            }
+            for v in map.values_mut() {
+                stripped += strip_sizes(v);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for v in items {
+                stripped += strip_sizes(v);
+            }
+        }
+        _ => {}
+    }
+    stripped
+}
+
+/// Review of #193: a study saved before mesh sizing has one cell size the
+/// user chose. Reopened, it reads as Manual sizes at that size, so Solve
+/// (and Generate mesh) don't Autosize over it; a study whose sizes were
+/// removed with Remove all still autosizes.
+#[test]
+fn a_study_saved_before_mesh_sizing_keeps_its_cell_size() {
+    let (mut app, root) = pipe("mesh-old-study");
+    app.domain.setup.internal.as_mut().unwrap().cell_size = 0.00125;
+    let path = root.join("old.flc");
+    app.save_document(path.clone()).unwrap();
+    crate::home::tests::drain(&mut app);
+    let mut document = fluidcraft::document::Document::open(&path, Default::default()).unwrap();
+    let mut setup = document.manifest().setup.clone();
+    assert!(strip_sizes(&mut setup) > 0, "{setup}");
+    document.set_setup(setup);
+    document.save(&path).unwrap();
+    drop(document);
+    let mut reopened = Workspace::default();
+    reopened.open_document(path.clone(), false).unwrap();
+    let flow = reopened.domain.setup.internal.clone().unwrap();
+    assert!(flow.manual_sizes);
+    assert_eq!(
+        flow.sizes,
+        BTreeMap::from([
+            ("inlet".into(), 0.00125),
+            ("outlet".into(), 0.00125),
+            ("wall".into(), 0.00125)
+        ])
+    );
+    assert!(!reopened.needs_autosize());
+    reopened.toolbar_solve();
+    assert!(reopened.history.undo_names().is_empty(), "no Autosize");
+    assert_eq!(sizes(&reopened)["wall"], 0.00125);
+    // Remove all, saved and reopened: not sized, so Autosize runs first.
+    assert!(reopened.remove_all_sizes());
+    reopened.save_document(path.clone()).unwrap();
+    crate::home::tests::drain(&mut reopened);
+    let mut again = Workspace::default();
+    again.open_document(path, false).unwrap();
+    assert!(again.needs_autosize());
     let _ = std::fs::remove_dir_all(root);
 }

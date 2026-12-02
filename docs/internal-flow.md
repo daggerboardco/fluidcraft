@@ -32,8 +32,10 @@ transport properties come from that fluid, never the historical air defaults.
   4A/P (at its surface size, see `sizes`); a coarser cell cannot resolve the passage
   and is refused.
 - `sizes`: the mesh size of each surface (region) in metres, from **Autosize** and
-  Size adjustments (ADR 0012); `cell_size` is then the largest. Absent: every surface
-  at `cell_size`. A size for a region the STL does not have is refused. Sizes follow
+  Size adjustments (ADR 0012); `cell_size` is then the largest. Always written; empty
+  means not sized (Generate mesh and Solve run Autosize first). Absent: settings saved
+  before mesh sizing, read as Manual sizes with `cell_size` on every surface, so the
+  size the user chose is kept (the pipe example and its variants read this way). A size for a region the STL does not have is refused. Sizes follow
   their faces when a boundary condition renames them, and a region the model no longer
   has loses its size.
 - `manual_sizes`: `true` when the sizes were typed (Mesh sizes… → Manual); saved only
@@ -185,17 +187,21 @@ region becomes one patch with its own name: velocity inlet and pressure outlet a
 
 ### Mesh sizing
 
-**Autosize** (`InternalFlow::autosized`, `src/mesh_sizing.rs`) gives every surface a
-size from the geometry: each opening (any region that is not a wall) its hydraulic
-diameter over 20, every wall the smallest opening size; a model with no opening gets
-its smallest extent over 20. `cell_size` becomes the largest size. Each surface is
-written as a refinement level of `cell_size` (`refinementSurfaces`, `level (L L)`):
+**Autosize** (`InternalFlow::autosized`, `src/mesh_sizing.rs`) gives every body and
+surface a size from its own geometry (ADR 0012): each opening (a region that lets fluid
+in or out or fixes its pressure) its hydraulic diameter over 20; every other surface the
+body's size, its thickness 4 × volume / area over 20 (a pipe's bore, two thirds of a
+tank's width), but never finer than 2.5 million background cells (a quarter of the
+cell guard) in its bounding box. `cell_size` becomes the largest size, so a large body with small openings keeps a
+coarse background and is refined at its openings, in halving steps (at most 6). Each
+surface is written as a refinement level of `cell_size` (`refinementSurfaces`, `level (L L)`):
 the number of halvings nearest its size, from 0 to 6, so a Size adjustment of 0.7
 refines one step and 0.8 none. An approximate cell count (`mesh_sizing::estimate_cells`)
 adds the volume in background cells, a band of three cells along each refined surface
 and one cell per wall face per layer.
 
-On the pipe example (10 mm bore), Autosize gives 0.498 mm on every surface: about
+On the pipe example (10 mm bore), Autosize gives 0.498 mm on the openings and about
+0.488 mm on the wall (the same halving step, so every surface is meshed at 0.498 mm): about
 265,000 cells estimated, 252,507 meshed, checkMesh OK, three layers on 99.7 % of the
 wall's 28,839 faces (46 with two, 24 with one, 3 with none), median stack 0.224 mm
 (0.45 of the cell). Opt-in check:
