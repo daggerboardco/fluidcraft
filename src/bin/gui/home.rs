@@ -1448,6 +1448,8 @@ pub(super) mod tests {
         let p = path.to_string_lossy();
         assert!(source_matches(&p, b"solid a\nendsolid a\n"));
         assert!(!source_matches(&p, b"solid a\nendsolid a\n\n"));
+        // A shorter source of another size differs too.
+        assert!(!source_matches(&p, b"solid a\n"));
         assert!(!source_matches(&p, b"solid b\nendsolid b\n"));
         assert!(!source_matches(
             &dir.path().join("none").to_string_lossy(),
