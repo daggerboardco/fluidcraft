@@ -193,7 +193,7 @@ pub(super) fn value_with_info(
     spec: &Spec<'_>,
     unit: Unit,
     si: &mut f64,
-    info: Option<&str>,
+    info: Option<crate::glossary::Term>,
 ) -> (Option<Unit>, Vec<egui::Id>) {
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(spec.name);
@@ -242,7 +242,7 @@ pub(super) fn vector_with_info(
     spec: &Spec<'_>,
     unit: Unit,
     values: &mut [f64; 3],
-    info: Option<&str>,
+    info: Option<crate::glossary::Term>,
 ) -> (Option<Unit>, Vec<egui::Id>) {
     ui.label(spec.name);
     let label = spec.label(unit);

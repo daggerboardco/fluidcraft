@@ -11,6 +11,41 @@ use super::*;
 /// The glossary as written in the repository.
 const TEXT: &str = include_str!("../../../docs/glossary.md");
 
+/// A glossary term an Info button or description can name. Only the
+/// constants in [`terms`] exist, and a test checks each has an entry, so a
+/// missing entry fails the tests rather than showing an empty Info button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Term(&'static str);
+
+impl Term {
+    pub(super) fn name(self) -> &'static str {
+        self.0
+    }
+}
+
+macro_rules! terms {
+    ($($name:ident = $text:literal),* $(,)?) => {
+        /// Every term the app names.
+        pub(super) mod terms {
+            use super::Term;
+            $(pub(in crate) const $name: Term = Term($text);)*
+            /// All of them, for the test that each has an entry.
+            #[cfg(test)]
+            pub(in crate) const ALL: &[Term] = &[$($name),*];
+        }
+    };
+}
+
+terms! {
+    MATERIAL = "Material",
+    MATERIAL_DB_NAME = "Material DB Name",
+    MATERIAL_TYPE = "Material type",
+    ENVIRONMENT_PRESSURE = "Environment pressure",
+    ENVIRONMENT_TEMPERATURE = "Environment temperature",
+    INITIAL_VELOCITY = "Initial velocity",
+    INITIAL_PRESSURE = "Initial pressure",
+}
+
 /// One entry: the term, its one-sentence explanation and what follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
@@ -91,8 +126,8 @@ pub(super) fn request_id() -> egui::Id {
 }
 
 /// The entry's sentence as `field`'s accessible description.
-pub(super) fn describe(ui: &egui::Ui, field: egui::Id, term: &str) {
-    if let Some(entry) = entry(term) {
+pub(super) fn describe(ui: &egui::Ui, field: egui::Id, term: Term) {
+    if let Some(entry) = entry(term.name()) {
         ui.ctx()
             .accesskit_node_builder(field, |node| node.set_description(entry.short.clone()));
     }
@@ -101,9 +136,9 @@ pub(super) fn describe(ui: &egui::Ui, field: egui::Id, term: &str) {
 /// An Info button for `term` beside the control `field`: the entry's
 /// sentence becomes `field`'s accessible description, pointing shows it,
 /// and a click asks for the glossary at the entry. Not a Tab stop.
-pub(super) fn info(ui: &mut egui::Ui, field: egui::Id, term: &str) -> egui::Response {
+pub(super) fn info(ui: &mut egui::Ui, field: egui::Id, term: Term) -> egui::Response {
+    let term = term.name();
     let short = entry(term).map_or("", |e| e.short.as_str());
-    debug_assert!(!short.is_empty(), "no glossary entry for {term}");
     ui.ctx()
         .accesskit_node_builder(field, |node| node.set_description(short));
     let size = egui::vec2(16.0, 16.0);
@@ -144,6 +179,22 @@ pub(super) fn info(ui: &mut egui::Ui, field: egui::Id, term: &str) -> egui::Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The terms of `terms` with no glossary entry, or an empty one.
+    fn missing(terms: &[Term]) -> Vec<&'static str> {
+        terms
+            .iter()
+            .filter(|t| entry(t.name()).is_none_or(|e| e.short.is_empty()))
+            .map(|t| t.name())
+            .collect()
+    }
+
+    #[test]
+    fn every_term_the_app_names_has_an_entry() {
+        assert_eq!(missing(terms::ALL), Vec::<&str>::new());
+        // A term without an entry is found, in any build (not only debug).
+        assert_eq!(missing(&[Term("No such term")]), ["No such term"]);
+    }
 
     #[test]
     fn every_entry_has_one_short_sentence() {

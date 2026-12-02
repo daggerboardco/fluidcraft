@@ -1039,7 +1039,7 @@ impl Workspace {
                 .horizontal(|ui| {
                     let combo =
                         accessibility::combo_with_id(ui, "Material DB Name", &mut name, &libraries);
-                    glossary::info(ui, combo.1, "Material DB Name");
+                    glossary::info(ui, combo.1, glossary::terms::MATERIAL_DB_NAME);
                     combo
                 })
                 .inner;
@@ -1057,7 +1057,7 @@ impl Workspace {
             let (changed, type_combo) = ui
                 .horizontal(|ui| {
                     let combo = accessibility::combo_with_id(ui, "Type", &mut kind, &kinds);
-                    glossary::info(ui, combo.1, "Material type");
+                    glossary::info(ui, combo.1, glossary::terms::MATERIAL_TYPE);
                     combo
                 })
                 .inner;
@@ -1095,7 +1095,7 @@ impl Workspace {
                                 choices.iter().map(|m| m.name.clone()).collect();
                             accessibility::combo_with_id(ui, "Name", &mut name, &names)
                         };
-                        glossary::info(ui, name_combo, "Material");
+                        glossary::info(ui, name_combo, glossary::terms::MATERIAL);
                         let source = shown_name.map(|n| source_button(ui, &n, dialog.source_open));
                         (changed, name_combo, source)
                     })
@@ -1266,7 +1266,7 @@ impl Workspace {
                 &PRESSURE,
                 pressure_unit,
                 &mut dialog.environment.pressure_pa,
-                Some("Environment pressure"),
+                Some(glossary::terms::ENVIRONMENT_PRESSURE),
             );
             stops.extend(ids);
             if let Some(unit) = unit {
@@ -1277,7 +1277,7 @@ impl Workspace {
                 &TEMPERATURE,
                 temperature_unit,
                 &mut dialog.environment.temperature_k,
-                Some("Environment temperature"),
+                Some(glossary::terms::ENVIRONMENT_TEMPERATURE),
             );
             stops.extend(ids);
             if let Some(unit) = unit {

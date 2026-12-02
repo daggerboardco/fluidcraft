@@ -456,7 +456,7 @@ impl Workspace {
                 &velocity_spec(&vkey),
                 velocity_unit,
                 &mut dialog.initial.velocity,
-                Some("Initial velocity"),
+                Some(crate::glossary::terms::INITIAL_VELOCITY),
             );
             stops.extend(ids);
             if let Some(unit) = unit {
@@ -467,7 +467,7 @@ impl Workspace {
                 &pressure_spec(&pkey),
                 pressure_unit,
                 &mut dialog.initial.pressure_pa,
-                Some("Initial pressure"),
+                Some(crate::glossary::terms::INITIAL_PRESSURE),
             );
             stops.extend(ids);
             if let Some(unit) = unit {
