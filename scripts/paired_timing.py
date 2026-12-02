@@ -6,8 +6,8 @@ the whole command (start-up, transfers and teardown included). After each pair
 it compares a result file both runs wrote (for example the last time's p or U)
 value by value; a pair whose results differ by more than the tolerance is
 reported and the speed-up is not claimed. Nothing is run in parallel: one
-command at a time (on a shared machine, wrap the whole script in the OpenFOAM
-lock).
+command at a time (on a shared machine, wrap the whole script in a lock that
+every OpenFOAM run there takes, for example with flock).
 
     python3 scripts/paired_timing.py --case prepared/ --pairs 5 \
         --baseline 'foamRun -parallel …' --candidate '<accelerated command>' \

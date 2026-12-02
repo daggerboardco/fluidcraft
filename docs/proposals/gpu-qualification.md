@@ -22,7 +22,8 @@ changing accepted results, measured on whole cases, independently of the CPU rel
 record; `scripts/test_paired_timing.py` checks it with stand-in commands (equivalent
 runs give a speed-up, different results or a failed run claim none, the order
 alternates, the prepared case is never written to). On a shared machine, run the whole
-harness under the OpenFOAM lock so no other solve overlaps the timings.
+harness under one machine-wide lock (for example `flock`) that every OpenFOAM run on the
+machine takes, so no other solve overlaps the timings.
 
 ## Candidate accelerators (owner chooses; licences and installation are owner decisions)
 
