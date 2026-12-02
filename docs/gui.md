@@ -56,8 +56,9 @@ The setup panels are Geometry, Materials, Boundary conditions, Mesh, Solve and R
 (#100), each opened from its branch of the Design study tree or from the Ribbon (#146).
 Materials (the Physics stage before #146) holds the flow type (Internal or External flow, first chosen in the
 New case dialog, which defaults to the last one used; the Box baseline template sets
-External flow), the fluid and its operating temperature, and the momentum model
-(laminar; turbulence models are not available yet). Geometry imports the model, names
+External flow), a read-only summary of the materials in use, the Environment and the
+fluid's properties with buttons for Edit material… and Edit scenario environment… (#149),
+and the momentum model (laminar; turbulence models are not available yet). Geometry imports the model, names
 its boundary regions and, for External flow, holds the Flow box. Boundary conditions
 sets the condition on each region named on Geometry. Mesh holds the cell size and wall
 layers. The old Domain and Materials stages are retired.
@@ -80,11 +81,35 @@ its mark. Changing the flow type of an existing case works where its files allow
 (External to Internal needs named regions; Internal to External needs a new case),
 and an update that fails says why on the stage.
 
-Temperatures are shown in °C by default, with a quick °C/K/°F selector beside the field (one shared preference); the
-setup keeps kelvin, and switching the unit converts the shown value only
-(293.15 K = 20.00 °C = 68.00 °F). The fluid is shown as text: name and composition,
-phase, valid range in the chosen unit, and density and viscosity at the operating
-temperature with units; source and licence are behind Details (#103).
+Every body starts Unassigned (#149). Right-click a body → Edit material… (or the
+Materials branch, the Materials panel or the Ribbon's Materials tool) opens the Edit
+material dialog: Material DB Name (Default, My Materials; My Materials is empty until
+the Material Editor exists), Type (Fluid or Solid), Name, a summary of the chosen
+material at the Environment, Apply and Close. Apply is the named command Edit material.
+A Scenario has one fluid: a fluid assigned to some bodies goes to the other fluid bodies
+too, and the dialog says so before Apply. In External flow the flow box around the model
+holds the fluid and is listed with the bodies until it is a geometry piece. Solve is
+blocked while a body is Unassigned, with a link per body that opens the dialog for it,
+and while no body has a fluid. Solids are drawn and listed but not part of the
+calculation. The Materials branch lists each material with its bodies and an Unassigned
+row, and the 3D view colours each body by its material (grey while Unassigned) on every
+Setup branch except Boundary conditions, whose colours are the regions.
+
+Edit scenario environment… sets the Environment: the absolute pressure and the
+temperature (101 325 Pa and 20 °C by default), each in its own unit (the temperature in
+°C by default, with °C/K/°F in its selector). Material properties are worked out at the
+Environment and held fixed. Outside a fluid's data the nearest end of the data is used:
+Solve is not blocked, and the Materials and Solve panels say so ("Water: the Environment
+(100 °C) is outside its data (5 °C to 95 °C); properties at 95 °C are used."). The case's
+`fluidcraft-material.json` records the Environment temperature and the temperature used.
+
+The study keeps a Local copy of each material it uses, in the document's setup
+(`materials`: the Environment, the material of each body by its piece key, and the Local
+copies); a study's material values come only from them, so it opens the same after a
+library changes. A document saved before materials were assigned opens with its fluid
+on the body that holds it (the fluid region, or the flow box in External flow) and its
+temperature as the Environment's; documents still save the older `fluid` and
+`temperature` entries for earlier versions.
 
 Documents saved before this order open on the stage that took over their settings
 (Domain and Materials open Physics, Boundaries opens Boundary conditions); their setup
@@ -125,8 +150,8 @@ viewport, the task pane on the right (the selected branch's panel under its head
 a status area below (#146, docs/adr/0004). The tree holds a Note, Design 1 with its
 Geometry (and Geometry pieces) and Scenario 1 with Materials, Boundary conditions,
 Initial conditions, Mesh, Solve and Results (and its slices); each branch shows its main
-settings inline (the unit and model beside Geometry, the fluid and temperature beside
-Materials, …) and a tick or what it needs, and the first unfinished branch is marked
+settings inline (the unit and model beside Geometry, the fluid and Environment
+temperature beside Materials, or how many bodies have no material, …) and a tick or what it needs, and the first unfinished branch is marked
 Next. Selecting a branch opens its panel; the Note, Design, Scenario and Initial
 conditions have no panel yet and say what they hold. The tree takes focus and is walked
 with the arrow keys; Enter opens a row. The Ribbon has a Setup tab (Geometry, Materials,
@@ -226,7 +251,10 @@ of the actual UI during frame tests. This is not evidence of desktop/GPU interac
 
 Screenshot scenes for reviews render named scenes at 1280×800 from a fresh workspace
 each (start page, New case dialog, Geometry with a model and the Design study tree,
-Materials, Mesh, Solve, Results with a slice, Edit menu and View menu open) as PNG
+Materials, Mesh, Solve, Results with a slice, Edit menu and View menu open, Edit material
+with a fluid and with a solid, Edit scenario environment, bodies under their materials
+with the coloured model, Solve held back by an Unassigned body, and the outside-data
+warning on Materials and Solve) as PNG
 files into the folder named by FLUIDCRAFT_SHOTS_DIR; the test is ignored otherwise:
 
     FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests --bin fluidcraft-gui screenshot_scenes -- --ignored

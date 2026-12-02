@@ -4,9 +4,8 @@
 use super::super::*;
 use super::{Change, EDIT_MATERIAL, EDIT_SOLVE_SETTINGS};
 use crate::geometry_import::gui_tests::{click_at, node_centre, step_pipe};
-use crate::stage_layout_tests::{
-    context, drag, focus_label, frame_at, key, press, tab_to_at, SIZES,
-};
+use crate::material_dialogs::gui_tests::assign_in_dialog;
+use crate::stage_layout_tests::{context, drag, frame_at, key, press, tab_to_at, SIZES};
 use fluidcraft::geometry_tree::MaterialClass;
 
 fn internal_pipe(name: &str) -> (Workspace, std::path::PathBuf) {
@@ -78,7 +77,7 @@ fn undo_and_redo_are_plain_and_disabled_with_nothing_to_undo() {
             vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
         );
         press(&mut app, &ctx, size, egui::Key::Z, egui::Modifiers::COMMAND);
-        assert_eq!(app.fluid, "water");
+        assert_eq!(app.scenario_fluid_id(), None);
     }
 }
 
@@ -106,7 +105,10 @@ fn a_tree_material_is_undone_and_redone_from_the_edit_menu_and_keys() {
             egui::PointerButton::Secondary,
             egui::Modifiers::NONE,
         );
-        let choice = node_centre(frame_at(&mut app, &ctx, size, vec![]), "Dry air");
+        let choice = node_centre(
+            frame_at(&mut app, &ctx, size, vec![]),
+            material_dialogs::EDIT_MATERIAL_ITEM,
+        );
         click_at(
             &mut app,
             &ctx,
@@ -115,7 +117,17 @@ fn a_tree_material_is_undone_and_redone_from_the_edit_menu_and_keys() {
             egui::PointerButton::Primary,
             egui::Modifiers::NONE,
         );
-        assert_eq!(app.fluid, "dry_air", "{size:?}: {}", app.status);
+        assert!(
+            app.material_dialog.is_some(),
+            "{size:?}: Edit material open"
+        );
+        assign_in_dialog(&mut app, &ctx, size, "Dry air");
+        assert_eq!(
+            app.scenario_fluid_id(),
+            Some("dry_air"),
+            "{size:?}: {}",
+            app.status
+        );
         assert_eq!(app.history.undo_names(), [EDIT_MATERIAL]);
 
         // Keyboard route: Tab to Edit, Enter, Tab to the named Undo, Enter.
@@ -134,10 +146,10 @@ fn a_tree_material_is_undone_and_redone_from_the_edit_menu_and_keys() {
             size,
             vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
         );
-        assert_eq!(app.fluid, "water", "{size:?}");
+        assert_eq!(app.scenario_fluid_id(), None, "{size:?}");
         assert_eq!(
             app.status,
-            "Undo Edit material. The Physics fluid is Water."
+            "Undo Edit material. Fluid region: Unassigned. Environment: 101325 Pa, 20 °C."
         );
         let out = open_edit(&mut app, &ctx, size);
         assert_eq!(
@@ -153,9 +165,9 @@ fn a_tree_material_is_undone_and_redone_from_the_edit_menu_and_keys() {
 
         // The shortcuts: Ctrl+Y and Ctrl+Shift+Z redo, Ctrl+Z undoes.
         press(&mut app, &ctx, size, egui::Key::Y, egui::Modifiers::COMMAND);
-        assert_eq!(app.fluid, "dry_air", "{size:?}: Ctrl+Y");
+        assert_eq!(app.scenario_fluid_id(), Some("dry_air"), "{size:?}: Ctrl+Y");
         press(&mut app, &ctx, size, egui::Key::Z, egui::Modifiers::COMMAND);
-        assert_eq!(app.fluid, "water", "{size:?}: Ctrl+Z");
+        assert_eq!(app.scenario_fluid_id(), None, "{size:?}: Ctrl+Z");
         press(
             &mut app,
             &ctx,
@@ -163,46 +175,35 @@ fn a_tree_material_is_undone_and_redone_from_the_edit_menu_and_keys() {
             egui::Key::Z,
             egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
         );
-        assert_eq!(app.fluid, "dry_air", "{size:?}: Ctrl+Shift+Z");
+        assert_eq!(
+            app.scenario_fluid_id(),
+            Some("dry_air"),
+            "{size:?}: Ctrl+Shift+Z"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }
 
 #[test]
-fn the_physics_fluid_is_a_material_command() {
+fn the_materials_panel_opens_edit_material_and_apply_is_one_command() {
     let ctx = context();
     for size in SIZES {
         let mut app = Workspace::default();
         app.navigate(Route::Setup(PHYSICS));
         frame_at(&mut app, &ctx, size, vec![]);
-        assert!(tab_to_at(&mut app, &ctx, size, "Fluid: Water"), "{size:?}");
+        assert!(
+            tab_to_at(&mut app, &ctx, size, material_dialogs::EDIT_MATERIAL_ITEM),
+            "{size:?}"
+        );
         frame_at(
             &mut app,
             &ctx,
             size,
             vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
         );
-        let mut chosen = false;
-        for _ in 0..6 {
-            frame_at(
-                &mut app,
-                &ctx,
-                size,
-                vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)],
-            );
-            if focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref() == Some("Dry air") {
-                frame_at(
-                    &mut app,
-                    &ctx,
-                    size,
-                    vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-                );
-                chosen = true;
-                break;
-            }
-        }
-        assert!(chosen, "{size:?}: Dry air in the list");
-        assert_eq!(app.fluid, "dry_air");
+        assert!(app.material_dialog.is_some(), "{size:?}");
+        assign_in_dialog(&mut app, &ctx, size, "Dry air");
+        assert_eq!(app.scenario_fluid_id(), Some("dry_air"), "{size:?}");
         assert_eq!(app.history.undo_names(), [EDIT_MATERIAL]);
     }
 }
@@ -213,7 +214,7 @@ fn undo_and_redo_restore_what_save_writes_and_save_keeps_the_history() -> anyhow
     let path = root.join("study.flc");
     let before = app.setup_value();
     let fluid = fluid_key(&app);
-    assert!(app.assign_material(&fluid, "dry_air"));
+    assert!(app.apply_material(&[fluid.text()], "default/fluid/dry_air"));
     let after = app.setup_value();
     assert_ne!(before, after);
     let saved = |app: &mut Workspace| -> anyhow::Result<String> {
@@ -221,14 +222,14 @@ fn undo_and_redo_restore_what_save_writes_and_save_keeps_the_history() -> anyhow
         finish(app);
         let mut reopened = Workspace::default();
         reopened.open_document(path.clone(), false)?;
-        Ok(reopened.fluid)
+        Ok(reopened.scenario_fluid_id().unwrap_or("none").to_owned())
     };
     assert_eq!(saved(&mut app)?, "dry_air");
     // Save is not a command and keeps the history.
     assert_eq!(app.history.undo_name(), Some(EDIT_MATERIAL));
     app.undo();
     assert_eq!(app.setup_value(), before, "Undo restores the setup exactly");
-    assert_eq!(saved(&mut app)?, "water");
+    assert_eq!(saved(&mut app)?, "none");
     assert_eq!(app.history.redo_name(), Some(EDIT_MATERIAL));
     app.redo();
     assert_eq!(app.setup_value(), after, "Redo restores the setup exactly");
@@ -254,7 +255,10 @@ fn open_recovery_and_new_clear_the_history() -> anyhow::Result<()> {
         assert_eq!(app.history.redo_name(), None, "recovery={recovery}");
         assert!(!app.undo_enabled());
     }
-    app.execute(EDIT_MATERIAL, Change::Material("dry_air".into()));
+    app.apply_material(
+        &[fluidcraft::geometry_tree::Key::FlowBox.text()],
+        "default/fluid/dry_air",
+    );
     app.apply_setup_value(&serde_json::Value::Null, true);
     assert_eq!(app.history.undo_name(), None, "New and Close");
     Ok(())
@@ -442,7 +446,10 @@ fn switching_scenario_from_simulation_history_clears_the_history() -> anyhow::Re
     finish(&mut app);
     app.execute(EDIT_SOLVE_SETTINGS, Change::Ranks(3));
     app.undo();
-    app.execute(EDIT_MATERIAL, Change::Material("dry_air".into()));
+    app.apply_material(
+        &[fluidcraft::geometry_tree::Key::FlowBox.text()],
+        "default/fluid/dry_air",
+    );
     assert!(app.history.undo_name().is_some());
     app.activate_scenario(original)?;
     finish(&mut app);

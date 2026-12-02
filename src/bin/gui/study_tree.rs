@@ -217,7 +217,9 @@ pub(super) struct Child<'a> {
     /// Some(open) for a row with rows under it (a geometry piece).
     pub fold: Option<bool>,
     pub label: &'a str,
-    pub visible: bool,
+    /// Shown or hidden, for a row with an eye; None for a row without one
+    /// (a material and its bodies under Materials).
+    pub visible: Option<bool>,
     pub selected: bool,
     /// A short state the row's tooltip says, with a warning mark (for
     /// example a slice that misses the fluid).
@@ -236,8 +238,8 @@ pub(super) fn node<'a>(child: &Child<'a>, key: &'a str) -> kit::browser::Node<'a
             label: child.label,
             name: true,
             icon: "",
-            eye: Some(child.visible),
-            dim: !child.visible,
+            eye: child.visible,
+            dim: child.visible == Some(false),
             selected: child.selected,
             fold: child.fold,
             tip: child.warning,
@@ -286,6 +288,20 @@ pub(super) struct State {
     /// showed them, for the task pane of a branch with no panel.
     settings: Vec<String>,
     next: Option<Branch>,
+    /// The rows under Materials as last drawn.
+    pub(super) material_rows: Vec<material_dialogs::MaterialRow>,
+    /// The Materials branch's menu, opened with Shift+F10 or the Menu key.
+    materials_menu: Option<KeyboardMenu>,
+}
+
+/// A branch's right-click menu opened with the keyboard, below its row.
+struct KeyboardMenu {
+    /// The row it was opened from: focus returns there when it closes.
+    row: egui::Id,
+    /// Its first item takes focus in the next frame.
+    focus_first: bool,
+    /// Its items as last drawn.
+    items: Vec<egui::Id>,
 }
 
 /// What one branch row shows, worked out before the rows are drawn.
@@ -364,11 +380,7 @@ impl Workspace {
                 }
             }
             Branch::Scenario => "Active".into(),
-            Branch::Materials => format!(
-                "{} · {}",
-                physics::fluid_name(&self.fluid),
-                self.temperature_unit().format(self.temperature, 0)
-            ),
+            Branch::Materials => self.materials_settings(),
             Branch::BoundaryConditions => match &self.domain.setup.internal {
                 Some(flow) if internal => match flow.boundaries.len() {
                     1 => "1 condition".into(),
@@ -598,6 +610,18 @@ impl Workspace {
                     self.study_tree.closed.insert(branch);
                 }
             }
+            Some(Target::Child { stage: PHYSICS, id }) => {
+                let key = (self.study_tree.material_rows.iter())
+                    .find(|r| r.id == id)
+                    .map(|r| r.key.clone());
+                if let Some(key) = key {
+                    if open {
+                        self.study_tree.closed_pieces.remove(&key);
+                    } else {
+                        self.study_tree.closed_pieces.insert(key);
+                    }
+                }
+            }
             Some(Target::Child {
                 stage: GEOMETRY,
                 id,
@@ -629,6 +653,9 @@ impl Workspace {
                     if stage == GEOMETRY && self.stage == GEOMETRY {
                         self.geometry_row_event(id, GeometryEvent::Select);
                     }
+                    if stage == PHYSICS && self.stage == PHYSICS {
+                        self.select_material_row(id);
+                    }
                 }
                 None => {}
             },
@@ -651,7 +678,11 @@ impl Workspace {
                 Some(Target::Child {
                     stage: GEOMETRY,
                     id,
-                }) => self.geometry_row_event(id, GeometryEvent::Menu { action, params }),
+                }) => self.geometry_row_event(id, GeometryEvent::Menu { action }),
+                Some(Target::Child { stage: PHYSICS, id }) if action == "edit_material" => {
+                    self.open_material_row_dialog(id);
+                }
+                Some(Target::Branch(Branch::Materials)) => self.materials_branch_action(&action),
                 Some(Target::Branch(Branch::Geometry)) if action == "length_units" => {
                     let system = params
                         .as_ref()
@@ -673,6 +704,117 @@ impl Workspace {
         }
     }
 
+    /// An item of the Materials branch's menu: its dialog, with focus
+    /// returning to the branch row.
+    fn materials_branch_action(&mut self, action: &str) {
+        let back = self.row_widget(Branch::Materials.id());
+        match action {
+            "edit_material" => self.open_material_dialog(Vec::new(), back),
+            "edit_environment" => self.open_environment_dialog(back),
+            _ => {}
+        }
+    }
+
+    /// The Materials branch's menu opened with the keyboard: the same items
+    /// as its right-click menu, below the row. Arrow keys move between
+    /// them, Enter chooses one; Escape or a click elsewhere closes it, and
+    /// focus returns to the row unless it moved to another control.
+    fn materials_keyboard_menu(&mut self, ui: &egui::Ui) {
+        let Some(mut menu) = self.study_tree.materials_menu.take() else {
+            return;
+        };
+        let Some(rect) = self
+            .study_tree
+            .rows
+            .iter()
+            .find(|r| r.widget == menu.row)
+            .map(|r| r.rect)
+        else {
+            return;
+        };
+        let items = self.materials_menu_items();
+        let focus_first = std::mem::take(&mut menu.focus_first);
+        let mut open = true;
+        let mut chosen = None;
+        let mut drawn = Vec::new();
+        egui::Popup::new(
+            menu.row.with("keyboard_menu"),
+            ui.ctx().clone(),
+            rect,
+            ui.layer_id(),
+        )
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .anchor_widget(menu.row)
+        .frame(kit::menu::Menu::frame())
+        .open_bool(&mut open)
+        .show(|ui| {
+            for item in &items {
+                let entry = kit::menu::MenuItem::from_item(item, false).show(ui);
+                if focus_first && drawn.is_empty() {
+                    ui.memory_mut(|m| m.request_focus(entry.id));
+                }
+                drawn.push(entry.id);
+                if entry.clicked() && item.enabled {
+                    chosen = Some(item.id.clone());
+                    ui.close();
+                }
+            }
+        });
+        if open {
+            menu.items = drawn;
+            self.study_tree.materials_menu = Some(menu);
+            return;
+        }
+        if let Some(action) = chosen {
+            self.materials_branch_action(&action);
+            return;
+        }
+        let focused = ui.memory(|m| m.focused());
+        if focused.is_none_or(|f| menu.items.contains(&f) || drawn.contains(&f)) {
+            ui.memory_mut(|m| m.request_focus(menu.row));
+        }
+    }
+
+    /// The widget of the tree row `id` as last drawn.
+    fn row_widget(&self, id: u64) -> Option<egui::Id> {
+        self.study_tree
+            .rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.widget)
+    }
+
+    /// A row under Materials chosen: a body row selects its body, so Edit
+    /// material from the panel or the Ribbon acts on it.
+    fn select_material_row(&mut self, id: u32) {
+        let row = (self.study_tree.material_rows.iter()).find(|r| r.id == id);
+        if let Some(row) = row.filter(|r| r.parent.is_some()) {
+            let key = row
+                .bodies
+                .first()
+                .and_then(|b| fluidcraft::geometry_tree::Key::parse(b));
+            let label = row.label.clone();
+            if let Some(key) = key {
+                self.geometry_tree.selected = Some(key);
+                self.status = format!(
+                    "{label} selected. {}",
+                    row_description(&self.study_tree.material_rows, id)
+                );
+            }
+        }
+    }
+
+    /// Edit material for the bodies of the row `id` under Materials.
+    fn open_material_row_dialog(&mut self, id: u32) {
+        let bodies = (self.study_tree.material_rows.iter())
+            .find(|r| r.id == id)
+            .map(|r| r.bodies.clone())
+            .unwrap_or_default();
+        let back = self.row_widget(child_id(PHYSICS, id));
+        self.open_material_dialog(bodies, back);
+    }
+
     /// The tree's panel on the left of the setup pages.
     pub(super) fn study_tree_panel(&mut self, root: &mut egui::Ui) {
         self.study_tree_keys(root.ctx());
@@ -681,6 +823,7 @@ impl Workspace {
         let next = marks.next;
         let slices = self.fields.slice_rows();
         let pieces = self.geometry_pieces();
+        let material_rows = self.material_rows();
         let open = |tree: &State, branch: Branch| !tree.closed.contains(&branch);
         let views: Vec<BranchView> = Branch::ALL
             .into_iter()
@@ -699,6 +842,9 @@ impl Workspace {
                             Some(open(&self.study_tree, branch))
                         }
                         Branch::Results if !slices.is_empty() => {
+                            Some(open(&self.study_tree, branch))
+                        }
+                        Branch::Materials if !material_rows.is_empty() => {
                             Some(open(&self.study_tree, branch))
                         }
                         _ => None,
@@ -754,14 +900,36 @@ impl Workspace {
         self.study_tree.piece_keys = piece_keys.clone();
         let piece_menus: Vec<Vec<kit::menu::Item>> = pieces
             .iter()
-            .map(|p| {
-                geometry_tree::menu_items(
-                    p,
-                    self.piece_visible(&p.key),
-                    self.piece_material(p).as_deref(),
-                )
+            .map(|p| geometry_tree::menu_items(p, self.piece_visible(&p.key)))
+            .collect();
+        // The Materials branch's menu, and each of its rows': Edit material….
+        let materials_menu = self.materials_menu_items();
+        let materials_menu_fn = move || materials_menu.clone();
+        let material_row_menu_fn = || {
+            vec![kit::menu::Item::action(
+                "edit_material",
+                material_dialogs::EDIT_MATERIAL_ITEM,
+                "",
+            )]
+        };
+        // A material row with bodies opens and closes; a closed one hides
+        // its bodies.
+        let material_open: Vec<bool> = material_rows
+            .iter()
+            .map(|r| !self.study_tree.closed_pieces.contains(&r.key))
+            .collect();
+        let material_shown: Vec<bool> = material_rows
+            .iter()
+            .map(|r| {
+                r.parent.is_none_or(|parent| {
+                    material_rows
+                        .iter()
+                        .position(|g| g.id == parent && g.parent.is_none())
+                        .is_some_and(|g| material_open[g])
+                })
             })
             .collect();
+        self.study_tree.material_rows = material_rows.clone();
         let piece_menu_fns: Vec<Box<dyn Fn() -> Vec<kit::menu::Item>>> = piece_menus
             .into_iter()
             .map(|items| Box::new(move || items.clone()) as Box<dyn Fn() -> _>)
@@ -775,6 +943,9 @@ impl Workspace {
         let piece_selected = self.geometry_tree.selected.clone();
         let on_geometry = self.stage == GEOMETRY && self.study_tree.selected.is_none();
         let on_results = self.stage == RESULTS && self.study_tree.selected.is_none();
+        let on_materials = self.stage == PHYSICS && self.study_tree.selected.is_none();
+        let selected_body =
+            (self.geometry_tree.selected.as_ref()).map(fluidcraft::geometry_tree::Key::text);
         let min_width = tree_min_width(root.ctx());
         // Room for the inline settings on a large window; the narrowest tree
         // on a small one, so the 3D view keeps its room.
@@ -833,10 +1004,14 @@ impl Workspace {
                                         tip: needs,
                                         ..Default::default()
                                     },
-                                    menu: if branch == Branch::Geometry {
-                                        kit::browser::NodeMenu::Items(&geometry_menu_fn)
-                                    } else {
-                                        kit::browser::NodeMenu::None
+                                    menu: match branch {
+                                        Branch::Geometry => {
+                                            kit::browser::NodeMenu::Items(&geometry_menu_fn)
+                                        }
+                                        Branch::Materials => {
+                                            kit::browser::NodeMenu::Items(&materials_menu_fn)
+                                        }
+                                        _ => kit::browser::NodeMenu::None,
                                     },
                                     ..Default::default()
                                 });
@@ -875,7 +1050,7 @@ impl Workspace {
                                                         + usize::from(piece.depth),
                                                     fold: piece_fold[index],
                                                     label: &piece.label,
-                                                    visible: piece_visible[index],
+                                                    visible: Some(piece_visible[index]),
                                                     selected,
                                                     warning: None,
                                                     menu: kit::browser::NodeMenu::Items(
@@ -898,6 +1073,44 @@ impl Workspace {
                                             )
                                         })
                                         .collect(),
+                                    Branch::Materials if v.fold == Some(true) => material_rows
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(index, _)| material_shown[*index])
+                                        .map(|(index, row)| {
+                                            let body = row.parent.is_some();
+                                            let selected = on_materials
+                                                && body
+                                                && row.bodies.first() == selected_body.as_ref();
+                                            let out = rows.row(node(
+                                                &Child {
+                                                    stage: PHYSICS,
+                                                    id: row.id,
+                                                    depth: branch.depth() + row.depth,
+                                                    fold: (!body).then_some(material_open[index]),
+                                                    label: &row.label,
+                                                    visible: None,
+                                                    selected,
+                                                    warning: None,
+                                                    menu: kit::browser::NodeMenu::Items(
+                                                        &material_row_menu_fn,
+                                                    ),
+                                                },
+                                                &row.key,
+                                            ));
+                                            let parent = row
+                                                .parent
+                                                .map_or(branch.id(), |g| child_id(PHYSICS, g));
+                                            (
+                                                out,
+                                                row.label.clone(),
+                                                child_id(PHYSICS, row.id),
+                                                (!body).then_some(material_open[index]),
+                                                parent,
+                                                selected,
+                                            )
+                                        })
+                                        .collect(),
                                     Branch::Results if v.fold == Some(true) => slices
                                         .iter()
                                         .zip(&slice_keys)
@@ -910,7 +1123,7 @@ impl Workspace {
                                                     depth: branch.depth() + 1,
                                                     fold: None,
                                                     label: &slice.name,
-                                                    visible: slice.visible,
+                                                    visible: Some(slice.visible),
                                                     selected,
                                                     warning: slice.misses.then_some(fields::MISSES),
                                                     menu: kit::browser::NodeMenu::None,
@@ -972,6 +1185,18 @@ impl Workspace {
                                     + 1
                                     + pieces.get(id as usize).map_or(1, |p| usize::from(p.depth)),
                             ),
+                            Some(Target::Child { stage: PHYSICS, id }) => {
+                                let row = material_rows.iter().find(|r| r.id == id);
+                                (
+                                    on_materials
+                                        && row.is_some_and(|r| {
+                                            r.parent.is_some()
+                                                && r.bodies.first() == selected_body.as_ref()
+                                        }),
+                                    row.map(|r| r.description.clone()),
+                                    Branch::Materials.depth() + 1 + row.map_or(1, |r| r.depth),
+                                )
+                            }
                             Some(Target::Child { id, .. }) => {
                                 let slice = slices.iter().find(|s| s.id == id);
                                 (
@@ -1066,6 +1291,38 @@ impl Workspace {
                         self.open_length_units(self.unit_system, Some(widget));
                     }
                 }
+                // Shift+F10 or the Menu key on the Materials branch: its
+                // right-click menu; on a row under it: Edit material for
+                // its bodies.
+                let on_materials_row = self
+                    .study_tree
+                    .rows
+                    .iter()
+                    .find(|r| Some(r.widget) == focused)
+                    .and_then(|r| match target(r.id) {
+                        Some(Target::Branch(Branch::Materials)) => Some(Err(r.widget)),
+                        Some(Target::Child { stage: PHYSICS, id }) => Some(Ok(id)),
+                        _ => None,
+                    });
+                if let Some(row) = on_materials_row {
+                    let menu = ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+                            || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+                    });
+                    if menu {
+                        match row {
+                            Ok(id) => self.open_material_row_dialog(id),
+                            Err(widget) => {
+                                self.study_tree.materials_menu = Some(KeyboardMenu {
+                                    row: widget,
+                                    focus_first: true,
+                                    items: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                }
+                self.materials_keyboard_menu(ui);
                 if let Some(index) = on_piece {
                     let menu = ui.input_mut(|i| {
                         i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
@@ -1083,6 +1340,14 @@ impl Workspace {
                 }
             });
     }
+}
+
+/// The description of the row `id` under Materials.
+fn row_description(rows: &[material_dialogs::MaterialRow], id: u32) -> String {
+    rows.iter()
+        .find(|r| r.id == id)
+        .map(|r| r.description.clone())
+        .unwrap_or_default()
 }
 
 /// The inline settings, the tick or Next marker and the needs line of one
@@ -1252,6 +1517,8 @@ mod tests {
             case: "case".into(),
             ..Default::default()
         };
+        // The flow box has its fluid: Materials is done.
+        app.give_water();
         app.navigate(Route::Setup(GEOMETRY));
         assert_eq!(app.next_branch(), Some(Branch::Geometry));
         assert_eq!(

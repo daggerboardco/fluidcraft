@@ -11,7 +11,7 @@
 //! "Name [unit]" with its value, and the selector the next Tab stop, named
 //! "Name unit: symbol"; Enter or Space opens it, the arrow keys walk the
 //! units and Enter chooses one (#65).
-use super::{accessibility, egui, kit, physics, Workspace};
+use super::{accessibility, egui, kit, Workspace};
 use fluidcraft::units::{Quantity, Unit, Units};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
@@ -99,35 +99,63 @@ pub(super) fn selector(
     quantity: Quantity,
     unit: Unit,
 ) -> Option<Unit> {
+    selector_with_id(ui, name, quantity, unit).0
+}
+
+/// [`selector`], also returning the selector's id when it is a control
+/// (for a dialog's contained Tab order).
+pub(super) fn selector_with_id(
+    ui: &mut egui::Ui,
+    name: &str,
+    quantity: Quantity,
+    unit: Unit,
+) -> (Option<Unit>, Option<egui::Id>) {
     let units = quantity.units();
     if units.len() < 2 {
         if !unit.symbol().is_empty() {
             ui.label(unit.symbol());
         }
-        return None;
+        return (None, None);
     }
     let mut current = unit.symbol().to_owned();
     let items: Vec<String> = units.iter().map(|u| u.symbol().to_owned()).collect();
-    let (changed, _) = accessibility::unit_combo(ui, &format!("{name} unit"), &mut current, &items);
+    let (changed, id) =
+        accessibility::unit_combo(ui, &format!("{name} unit"), &mut current, &items);
     if !changed {
-        return None;
+        return (None, Some(id));
     }
-    units
+    let chosen = units
         .into_iter()
         .find(|u| u.symbol() == current)
-        .filter(|chosen| *chosen != unit)
+        .filter(|chosen| *chosen != unit);
+    (chosen, Some(id))
 }
 
 /// A labelled value field with its unit selector, on one wrapping row.
 /// Returns a unit chosen this frame.
 pub(super) fn value(ui: &mut egui::Ui, spec: &Spec<'_>, unit: Unit, si: &mut f64) -> Option<Unit> {
+    value_with_ids(ui, spec, unit, si).0
+}
+
+/// [`value`], also returning the ids of its controls in Tab order: the
+/// number, then the unit selector.
+pub(super) fn value_with_ids(
+    ui: &mut egui::Ui,
+    spec: &Spec<'_>,
+    unit: Unit,
+    si: &mut f64,
+) -> (Option<Unit>, Vec<egui::Id>) {
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(spec.name);
         let response = ui.add(drag(spec, unit, si)).labelled_by(label.id);
         let name = spec.label(unit);
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_label(name));
-        selector(ui, spec.name, spec.quantity, unit)
+        let (chosen, selector) = selector_with_id(ui, spec.name, spec.quantity, unit);
+        (
+            chosen,
+            std::iter::once(response.id).chain(selector).collect(),
+        )
     })
     .inner
 }
@@ -157,8 +185,7 @@ impl Workspace {
     /// The study's units: its Unit system, its fluid's phase and the
     /// Default units of Preferences → Units.
     pub(super) fn units(&self) -> Units {
-        self.prefs
-            .units(self.unit_system, physics::phase(&self.fluid))
+        self.prefs.units(self.unit_system, self.fluid_phase())
     }
 
     /// Hand the study's units to the parts of the window that draw values
@@ -174,16 +201,6 @@ impl Workspace {
         self.domain.units.units = units;
         if self.domain.units.own != self.field_units {
             self.domain.units.own = self.field_units.clone();
-        }
-    }
-
-    /// A value field of the Workspace's own setup, with its selector: the
-    /// unit it shows is the field's own or the default, and a choice is
-    /// recorded as Change unit.
-    pub(super) fn unit_value(&mut self, ui: &mut egui::Ui, spec: &Spec<'_>, si: &mut f64) {
-        let unit = self.field_unit(spec.key, spec.quantity);
-        if let Some(chosen) = value(ui, spec, unit, si) {
-            self.choose_field_unit(spec.key, spec.quantity, chosen);
         }
     }
 }

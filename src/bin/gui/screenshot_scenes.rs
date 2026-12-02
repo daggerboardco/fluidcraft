@@ -105,6 +105,16 @@ fn pipe_on(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
     app
 }
 
+/// The STEP pipe in External flow on `stage`: a solid Body and the flow box
+/// around it, both Unassigned.
+fn external_on(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
+    let (mut app, _) = step_pipe_in(fixtures, &format!("shots-{name}"));
+    app.domain.enabled = true;
+    app.domain.set_internal(false);
+    app.navigate(Route::Setup(stage));
+    app
+}
+
 /// Results of a saved case in `fixtures`: a 3 × 1.5 × 2 m box of cells with
 /// |U| rising along it, and its default slice cut. The case has a solved
 /// time folder, and the user opens Results from the Design study tree, so
@@ -201,5 +211,49 @@ fn screenshot_scenes() {
         let mut app = pipe_on(fixtures, GEOMETRY, name);
         shot.click(&mut app, menu);
         shot.save(&mut app, &dir, name);
+    }
+
+    // Materials (#149): Edit material with a fluid chosen for the fluid
+    // region, and with a solid chosen for a solid body.
+    let mut app = pipe_on(fixtures, PHYSICS, "10-edit-material-fluid");
+    app.open_material_dialog(vec!["body".into()], None);
+    Shot::new().save(&mut app, &dir, "10-edit-material-fluid");
+
+    let mut app = external_on(fixtures, PHYSICS, "11-edit-material-solid");
+    app.open_material_dialog(vec!["body".into()], None);
+    if let Some(dialog) = app.material_dialog.as_mut() {
+        dialog.chosen = Some("default/solid/stainless-steel-304".into());
+    }
+    Shot::new().save(&mut app, &dir, "11-edit-material-solid");
+
+    let mut app = pipe_on(fixtures, PHYSICS, "12-edit-environment");
+    app.apply_material(&["body".into()], "default/fluid/water");
+    app.open_environment_dialog(None);
+    Shot::new().save(&mut app, &dir, "12-edit-environment");
+
+    // Each body under its material in the tree, and coloured by it.
+    let mut app = external_on(fixtures, PHYSICS, "13-materials-tree");
+    app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+    app.apply_material(&["flow_box".into()], "default/fluid/water");
+    Shot::new().save(&mut app, &dir, "13-materials-tree");
+
+    // Solve held back by a body with no material: its readiness list.
+    let mut app = external_on(fixtures, SOLVE, "14-solve-unassigned");
+    app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
+    app.toolbar_solve();
+    Shot::new().save(&mut app, &dir, "14-solve-unassigned");
+
+    // An Environment outside the fluid's data: the warning, on Materials
+    // and on Solve.
+    for (stage, name) in [
+        (PHYSICS, "15-outside-data-materials"),
+        (SOLVE, "16-outside-data-solve"),
+    ] {
+        let mut app = pipe_on(fixtures, stage, name);
+        app.apply_material(&["body".into()], "default/fluid/water");
+        let mut hot = app.materials.environment;
+        hot.temperature_k = 373.15;
+        app.apply_environment(hot);
+        Shot::new().save(&mut app, &dir, name);
     }
 }

@@ -134,27 +134,6 @@ pub(super) struct CaseSync {
     retry: Option<(Instant, Duration)>,
 }
 
-/// The fluid's properties can be evaluated at the temperature. The Design
-/// study tree, Solve's readiness list and case creation ask this several
-/// times a frame; parsing the fluid's data each time made every frame
-/// slower, so the last answer is kept for its fluid and temperature.
-pub(super) fn fluid_in_range(fluid: &str, temperature: f64) -> bool {
-    thread_local! {
-        static LAST: std::cell::RefCell<Option<(String, u64, bool)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    LAST.with_borrow_mut(|last| match last {
-        Some((f, t, ok)) if f == fluid && *t == temperature.to_bits() => *ok,
-        _ => {
-            let ok = fluidcraft::materials::builtin(fluid)
-                .and_then(|d| d.evaluate(temperature, None))
-                .is_ok();
-            *last = Some((fluid.to_owned(), temperature.to_bits(), ok));
-            ok
-        }
-    })
-}
-
 impl Workspace {
     /// The case directory has the files Fluidcraft creates.
     pub(super) fn case_created(&self) -> bool {
@@ -213,8 +192,7 @@ impl Workspace {
                     None
                 }
             }
-            PHYSICS => (!fluid_in_range(&self.fluid, self.temperature))
-                .then(|| "Choose a fluid and a temperature in its valid range.".into()),
+            PHYSICS => self.materials_missing(),
             BOUNDARY_CONDITIONS => match &self.domain.setup.internal {
                 Some(_) if !self.domain.internal() => None,
                 Some(flow) if flow.boundaries.is_empty() => {
@@ -309,8 +287,15 @@ impl Workspace {
             settings: serde_json::json!({
                 "setup": self.domain.selected(),
                 "layers": self.layers && !internal,
-                "fluid": self.fluid,
-                "temperature": self.temperature,
+                // The fluid as the case files take it: its Local copy's
+                // properties at the Environment.
+                "material": self.scenario_snapshot().map(|s| (
+                    s.definition.id,
+                    s.temperature_k,
+                    s.environment_temperature_k,
+                    s.density_kg_m3,
+                    s.dynamic_viscosity_pa_s,
+                )),
             })
             .to_string(),
             regions: serde_json::json!({
@@ -456,8 +441,8 @@ impl Workspace {
         applied: &Fingerprint,
         current: &Fingerprint,
     ) -> anyhow::Result<OwnedSettings> {
-        let material =
-            fluidcraft::materials::builtin(&self.fluid)?.evaluate(self.temperature, None)?;
+        // No fluid assigned yet: the material files are left as they are.
+        let material = self.scenario_snapshot();
         let internal = self.domain.internal();
         // Renamed regions (or a change to Internal flow) need the fluid
         // region again, from the geometry previewed on the Geometry stage.
@@ -556,7 +541,7 @@ impl Workspace {
 struct OwnedSettings {
     setup: Option<fluidcraft::domain::Setup>,
     layers: bool,
-    material: fluidcraft::materials::Snapshot,
+    material: Option<fluidcraft::materials::Snapshot>,
     surface: Option<(std::path::PathBuf, f64)>,
 }
 
@@ -567,7 +552,7 @@ impl OwnedSettings {
             &CaseSettings {
                 setup: self.setup.as_ref(),
                 layers: self.layers,
-                material: Some(&self.material),
+                material: self.material.as_ref(),
                 surface: self.surface.as_ref().map(|(p, s)| (p.as_path(), *s)),
             },
         )
@@ -595,33 +580,6 @@ pub(super) mod tests {
     use super::super::{Operation, Route};
     use super::*;
     use fluidcraft::internal_flow::InternalFlow;
-
-    /// The kept answer follows the fluid and the temperature it was asked
-    /// for, as evaluating the fluid's data each time does.
-    #[test]
-    fn the_fluid_check_follows_its_fluid_and_temperature() {
-        let direct = |fluid: &str, temperature: f64| {
-            fluidcraft::materials::builtin(fluid)
-                .and_then(|d| d.evaluate(temperature, None))
-                .is_ok()
-        };
-        for (fluid, temperature) in [
-            ("water", 293.15),
-            ("water", 293.15),
-            ("water", 400.0),
-            ("dry_air", 400.0),
-            ("water", 293.15),
-            ("no_such_fluid", 293.15),
-        ] {
-            assert_eq!(
-                fluid_in_range(fluid, temperature),
-                direct(fluid, temperature),
-                "{fluid} at {temperature} K"
-            );
-        }
-        assert!(fluid_in_range("water", 293.15));
-        assert!(!fluid_in_range("water", 400.0));
-    }
 
     fn duct() -> InternalFlow {
         InternalFlow {
@@ -668,8 +626,7 @@ pub(super) mod tests {
         };
         app.domain.enabled = true;
         app.domain.setup.internal = Some(duct());
-        app.fluid = "water".into();
-        app.temperature = 293.15;
+        app.give_water();
         // No automatic recovery write during the test (it would lock the case).
         app.documents.last_recovery = Some(std::time::Instant::now());
         app.settle_case_files();
@@ -706,7 +663,7 @@ pub(super) mod tests {
 
         // A Physics edit: the fluid properties are written at once; the
         // mesh still fits, the results do not.
-        app.temperature = 313.15;
+        app.materials.environment.temperature_k = 313.15;
         settle(&mut app, &ctx);
         assert_ne!(read("constant/transportProperties"), transport);
         assert_eq!(read("system/blockMeshDict"), block);
@@ -764,7 +721,7 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, case) = open_case(dir.path());
         let before = std::fs::read_to_string(case.join("constant/transportProperties")).unwrap();
-        app.temperature = 313.15;
+        app.materials.environment.temperature_k = 313.15;
         app.settle_case_files(); // what loading a document does
         let ctx = context();
         frame(&mut app, &ctx, vec![]);
@@ -787,7 +744,7 @@ pub(super) mod tests {
         let read = |path: &str| std::fs::read_to_string(case.join(path)).unwrap();
         let before = read("constant/transportProperties");
         let held = fluidcraft::reports::RunLock::acquire(&case).unwrap();
-        app.temperature = 313.15;
+        app.materials.environment.temperature_k = 313.15;
         let until = |app: &mut Workspace, what: &str, done: &dyn Fn(&Workspace) -> bool| {
             let start = Instant::now();
             while !done(app) {
@@ -821,7 +778,7 @@ pub(super) mod tests {
         };
         app.settle_case_files();
         let ctx = context();
-        app.temperature = 300.;
+        app.materials.environment.temperature_k = 300.;
         frame(&mut app, &ctx, vec![]);
         std::thread::sleep(SETTLE + Duration::from_millis(50));
         frame(&mut app, &ctx, vec![]);
@@ -880,7 +837,7 @@ pub(super) mod tests {
             ..Default::default()
         };
         app.set_flow_type(true);
-        app.temperature = 400.;
+        app.materials.environment.temperature_k = 400.;
         let missing = app.earlier_missing(MESH);
         assert!(
             missing.iter().any(
@@ -888,8 +845,23 @@ pub(super) mod tests {
             ),
             "{missing:?}"
         );
-        assert!(missing.iter().any(|l| l
-            == "Materials is incomplete: Choose a fluid and a temperature in its valid range."));
+        // No body yet: Materials waits for Geometry. In External flow the
+        // flow box holds the fluid and needs a material; an Environment
+        // outside every fluid's data is never a need.
+        assert!(
+            !missing.iter().any(|l| l.starts_with("Materials")),
+            "{missing:?}"
+        );
+        app.set_flow_type(false);
+        assert!(app
+            .earlier_missing(MESH)
+            .iter()
+            .any(|l| l == "Materials is incomplete: Assign a material to Flow box."));
+        app.give_water();
+        assert!(!app
+            .earlier_missing(MESH)
+            .iter()
+            .any(|l| l.starts_with("Materials")));
         assert!(app.earlier_missing(GEOMETRY).is_empty());
         assert!(matches!(app.stage_state(MESH), State::Missing(_)));
     }
@@ -977,7 +949,7 @@ pub(super) mod tests {
             app.status, said,
             "the same message, not rewritten per retry"
         );
-        app.temperature = 313.15;
+        app.materials.environment.temperature_k = 313.15;
         app.finish_case_update(app.fingerprint(), Err(busy()));
         assert_eq!(
             wait(&app),
@@ -998,7 +970,7 @@ pub(super) mod tests {
         app.job = Some(job);
         let read = |path: &str| std::fs::read_to_string(case.join(path)).unwrap();
         let before = read("constant/transportProperties");
-        app.temperature = 313.15;
+        app.materials.environment.temperature_k = 313.15;
         let start = Instant::now();
         while start.elapsed() < SETTLE * 3 {
             frame(&mut app, &ctx, vec![]);

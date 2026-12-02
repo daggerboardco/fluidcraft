@@ -4,8 +4,9 @@
 //! which records a named command holding the value before and after. Edit →
 //! Undo and Redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z) walk the two stacks and are
 //! named after the command ("Undo Edit material"). Converted so far: the
-//! material of the fluid region (the Physics fluid, from the tree, the
-//! Geometry task pane or the Physics stage), the Solve stage's settings,
+//! materials of the Scenario (Edit material, which assigns a material to
+//! bodies and keeps the study's Local copies, and Edit scenario
+//! environment, #149), the Solve stage's settings,
 //! the study's **Unit system** (Change length units, #148) and the unit
 //! each value field shows (Change unit).
 //!
@@ -17,11 +18,14 @@
 //! confirmation and cannot be undone.
 use std::collections::VecDeque;
 
-use super::{physics, Workspace};
+use super::Workspace;
 use fluidcraft::units::{Quantity, Resize, Unit, UnitSystem};
 
-/// The name of a material change.
+/// The name of a material change: the bodies' materials and the Local
+/// copies they use.
 pub(super) const EDIT_MATERIAL: &str = "Edit material";
+/// The name of a change of the Scenario's Environment.
+pub(super) const EDIT_ENVIRONMENT: &str = "Edit scenario environment";
 /// The name of a change to the settings on the Solve stage.
 pub(super) const EDIT_SOLVE_SETTINGS: &str = "Edit solve settings";
 /// The name of a change of the study's Unit system.
@@ -37,8 +41,9 @@ const DEPTH: usize = 100;
 /// One setup value a command changes.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Change {
-    /// The fluid region's material, which is the Physics fluid.
-    Material(String),
+    /// The Scenario's materials (assignments, Local copies and
+    /// Environment), whole: one command covers every body it changed.
+    Materials(Box<fluidcraft::material_library::StudyMaterials>),
     /// Solve stage: the number of parallel ranks.
     Ranks(usize),
     /// The study's Unit system and, for a resize, the factor every length
@@ -188,7 +193,7 @@ impl Workspace {
     /// The current value of the setting `like` names.
     fn current(&self, like: &Change) -> Change {
         match like {
-            Change::Material(_) => Change::Material(self.fluid.clone()),
+            Change::Materials(_) => Change::Materials(Box::new(self.materials.clone())),
             Change::Ranks(_) => Change::Ranks(self.ranks),
             Change::LengthUnits(_) => Change::LengthUnits(Box::new(LengthUnits {
                 system: self.unit_system,
@@ -267,7 +272,7 @@ impl Workspace {
     /// replacement (`apply_setup_value`): `to`, replacing `from`.
     fn write(&mut self, from: &Change, to: &Change) {
         match to {
-            Change::Material(id) => self.fluid = id.clone(),
+            Change::Materials(materials) => self.materials = (**materials).clone(),
             Change::Ranks(ranks) => self.ranks = (*ranks).max(1),
             Change::LengthUnits(units) => {
                 self.unit_system = units.system;
@@ -363,7 +368,7 @@ impl Workspace {
 
     fn describe(&self, change: &Change) -> String {
         match change {
-            Change::Material(id) => format!("The Physics fluid is {}.", physics::fluid_name(id)),
+            Change::Materials(materials) => self.describe_materials(materials),
             Change::Ranks(ranks) => format!("Ranks: {ranks}."),
             Change::LengthUnits(units) => format!("Length units: {}.", units.system.label()),
             Change::FieldUnit { key, unit } => {
@@ -479,33 +484,57 @@ impl Workspace {
 mod tests {
     use super::*;
 
+    const AIR: &str = "default/fluid/dry_air";
+    const WATER: &str = "default/fluid/water";
+
+    fn flow_box() -> Vec<String> {
+        vec![fluidcraft::geometry_tree::Key::FlowBox.text()]
+    }
+
     #[test]
     fn a_command_is_undone_and_redone_exactly() {
         let mut app = Workspace::default();
         assert_eq!(undo_label(&app.history), "Undo");
         assert!(!app.undo_enabled() && !app.redo_enabled());
-        assert!(app.execute(EDIT_MATERIAL, Change::Material("dry_air".into())));
-        assert_eq!(app.fluid, "dry_air");
+        // External flow: the flow box holds the fluid; it starts Unassigned.
+        assert_eq!(app.scenario_fluid_id(), None);
+        assert!(app.apply_material(&flow_box(), AIR));
+        assert_eq!(app.scenario_fluid_id(), Some("dry_air"));
         assert_eq!(undo_label(&app.history), "Undo Edit material");
         assert_eq!(redo_label(&app.history), "Redo");
         app.undo();
-        assert_eq!(app.fluid, "water");
+        assert_eq!(app.scenario_fluid_id(), None);
         assert_eq!(
             app.status,
-            "Undo Edit material. The Physics fluid is Water."
+            "Undo Edit material. Flow box: Unassigned. Environment: 101325 Pa, 20 °C."
         );
         assert_eq!(undo_label(&app.history), "Undo");
         assert_eq!(redo_label(&app.history), "Redo Edit material");
         app.redo();
-        assert_eq!(app.fluid, "dry_air");
+        assert_eq!(app.scenario_fluid_id(), Some("dry_air"));
         assert_eq!(undo_label(&app.history), "Undo Edit material");
+        // The Environment is its own named command.
+        let mut warm = app.materials.environment;
+        warm.temperature_k = 313.15;
+        assert!(app.apply_environment(warm));
+        assert_eq!(undo_label(&app.history), "Undo Edit scenario environment");
+        app.undo();
+        assert_eq!(app.materials.environment.temperature_k, 293.15);
+        assert_eq!(app.scenario_fluid_id(), Some("dry_air"));
     }
 
     #[test]
     fn setting_the_same_value_records_nothing() {
         let mut app = Workspace::default();
-        assert!(!app.execute(EDIT_MATERIAL, Change::Material("water".into())));
-        assert!(app.history.undo_name().is_none());
+        assert!(app.apply_material(&flow_box(), WATER));
+        assert!(!app.apply_material(&flow_box(), WATER));
+        assert!(!app.apply_environment(app.materials.environment));
+        assert_eq!(app.history.undo_names(), [EDIT_MATERIAL]);
+        // An Environment below absolute zero is refused, recording nothing.
+        let mut cold = app.materials.environment;
+        cold.temperature_k = 0.0;
+        assert!(!app.apply_environment(cold));
+        assert_eq!(app.history.undo_names(), [EDIT_MATERIAL]);
     }
 
     #[test]
@@ -514,7 +543,7 @@ mod tests {
         app.execute(EDIT_SOLVE_SETTINGS, Change::Ranks(4));
         app.undo();
         assert_eq!(app.ranks, 1);
-        app.execute(EDIT_MATERIAL, Change::Material("dry_air".into()));
+        app.apply_material(&flow_box(), AIR);
         assert_eq!(app.history.redo_name(), None);
         assert_eq!(app.history.undo_names(), [EDIT_MATERIAL]);
     }
@@ -802,7 +831,7 @@ mod tests {
 
     /// Document replacement loads these; it is not a setup change.
     const ALLOWED: [(&str, &str); 9] = [
-        ("documents.rs", "self.fluid = setup[\"fluid\"]"),
+        ("documents.rs", "self.materials = stored_materials"),
         ("documents.rs", "self.ranks = setup[\"ranks\"]"),
         ("documents.rs", "self.unit_system = stored_system"),
         ("documents.rs", "self.field_units = stored_units"),
@@ -810,7 +839,7 @@ mod tests {
         ("commands.rs", "None => self.field_units.remove(key)"),
         (
             "commands.rs",
-            "Change::Material(id) => self.fluid = id.clone()",
+            "Change::Materials(materials) => self.materials = (**materials).clone()",
         ),
         (
             "commands.rs",
@@ -819,21 +848,22 @@ mod tests {
         ("commands.rs", "Some(unit) => self.field_units.insert"),
     ];
     /// The spellings of a direct write to a converted setting.
-    const WRITES: [&str; 14] = [
+    const WRITES: [&str; 15] = [
         "self.unit_system =",
         "&mut self.unit_system",
         "self.field_units =",
         "self.field_units.insert",
         "self.field_units.remove",
         "self.field_units.clear",
-        ".fluid =",
-        ".fluid=",
-        "&mut self.fluid",
+        "self.materials =",
+        "&mut self.materials",
+        "self.materials.assign",
+        "environment.temperature_k =",
+        "environment.pressure_pa =",
         ".ranks =",
         ".ranks=",
         "&mut self.ranks",
-        "fluid.push",
-        "fluid.clear",
+        "&mut self.materials.environment",
     ];
 
     /// The production code of a source file: every line except the test
@@ -1007,13 +1037,13 @@ fn helper() -> usize {
 }
 impl Workspace {
     fn pick(&mut self, id: &str) {
-        self.fluid = id.into();
+        self.materials = id.into();
     }
 }
 #[cfg(test)]
 mod tests {
     fn set(app: &mut super::Workspace) {
-        app.fluid = "water".into();
+        app.materials = Default::default();
         let brace = '}';
         let text = "}}";
     }
@@ -1027,7 +1057,7 @@ impl Workspace {
         assert_eq!(
             bypasses(&[("physics.rs".into(), source.into())]),
             [
-                "physics.rs: self.fluid = id.into();",
+                "physics.rs: self.materials = id.into();",
                 "physics.rs: ui.add(egui::DragValue::new(&mut self.ranks));",
             ]
         );

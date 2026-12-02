@@ -4,20 +4,16 @@
 //!
 //! The eye is pointer-only in the kit. The keyboard route: Tab to a piece's
 //! row and Enter selects it, and the Geometry task pane then offers Show and
-//! Material for the selected piece; Shift+F10 or the Menu key on the row
-//! selects it and takes focus to its Material control (Show for a boundary
-//! region). The hidden set is saved with the document view.
+//! Edit material… for the selected piece; Shift+F10 or the Menu key on the
+//! row selects it and takes focus to its Edit material… button (Show for a
+//! boundary region). The hidden set is saved with the document view.
 //!
-//! Materials: the fluid region takes a fluid from the Physics stage's list
-//! and assigning one sets the Physics fluid, the one source of truth. Solid
-//! bodies take a solid material from the material library (#114); until it
-//! exists [`material_choices`] says so, and #114 fills its `Solid` arm.
+//! Materials (#133, #149): a piece that takes a material has one menu item,
+//! Edit material…, which opens the Edit material dialog for it; the menu
+//! never lists the materials themselves.
 use super::*;
-use fluidcraft::geometry_tree::{self as tree, Key, MaterialClass, Piece};
+use fluidcraft::geometry_tree::{self as tree, Key, Piece};
 use kit::menu::Item;
-
-/// Says a solid body has no materials to choose yet.
-pub(super) const SOLID_PENDING: &str = "Solid materials come with the material library (#114).";
 
 /// The Geometry stage's tree state: what is hidden (saved), which piece is
 /// selected, and where keyboard focus goes next.
@@ -31,20 +27,6 @@ pub(super) struct GeometryTree {
     pub(super) rows: Vec<(Rect, u32, String)>,
 }
 
-/// The materials a piece of `class` can take: (id, name) pairs, or why
-/// there are none yet.
-pub(super) fn material_choices(
-    class: MaterialClass,
-) -> Result<Vec<(String, String)>, &'static str> {
-    match class {
-        MaterialClass::Fluid => Ok(physics::FLUIDS
-            .iter()
-            .map(|(id, name)| (id.to_string(), name.to_string()))
-            .collect()),
-        MaterialClass::Solid => Err(SOLID_PENDING),
-    }
-}
-
 /// The task pane's line for the selected piece: its label, and its kind
 /// unless the label already says it ("Fluid region", not "Fluid region
 /// (Fluid region)").
@@ -56,36 +38,21 @@ pub(super) fn selected_text(piece: &Piece) -> String {
     }
 }
 
-/// A row's context menu: Show or Hide, then Material and its choices.
-pub(super) fn menu_items(piece: &Piece, visible: bool, current: Option<&str>) -> Vec<Item> {
+/// A row's context menu: Show or Hide, then Edit material… for a piece
+/// that takes a material.
+pub(super) fn menu_items(piece: &Piece, visible: bool) -> Vec<Item> {
     let mut items = vec![if visible {
         Item::action("hide", &format!("Hide {}", piece.label), "")
     } else {
         Item::action("show", &format!("Show {}", piece.label), "")
     }];
-    if let Some(class) = piece.kind.material() {
+    if piece.kind.material().is_some() {
         items.push(Item::sep());
-        items.push(Item::heading("Material"));
-        match material_choices(class) {
-            Ok(choices) => {
-                for (id, name) in choices {
-                    let label = if current == Some(id.as_str()) {
-                        format!("{name} (current)")
-                    } else {
-                        name
-                    };
-                    items.push(
-                        Item::action("material", &label, "")
-                            .with(serde_json::json!({ "material": id })),
-                    );
-                }
-            }
-            Err(why) => items.push(
-                Item::action("material", "No solid materials yet", "")
-                    .on(false)
-                    .off_because(Some(why.into())),
-            ),
-        }
+        items.push(Item::action(
+            "edit_material",
+            material_dialogs::EDIT_MATERIAL_ITEM,
+            "",
+        ));
     }
     items
 }
@@ -107,13 +74,13 @@ impl Workspace {
         !self.geometry_tree.hidden.is_hidden(key)
     }
 
-    /// The material a piece has now: the Physics fluid for a fluid piece.
+    /// The name of the material a piece has now, from the study's Local
+    /// copy; None while it is Unassigned.
     pub(super) fn piece_material(&self, piece: &Piece) -> Option<String> {
-        match piece.kind.material()? {
-            MaterialClass::Fluid => Some(self.fluid.clone()),
-            // #114: a solid body's assigned material.
-            MaterialClass::Solid => None,
-        }
+        piece.kind.material()?;
+        self.materials
+            .material_of(&piece.key.text())
+            .map(|m| m.name.clone())
     }
 
     /// The row's description: shown or hidden, its kind and material.
@@ -124,12 +91,12 @@ impl Workspace {
             "Hidden"
         };
         let material = match (piece.kind.material(), self.piece_material(piece)) {
-            (Some(_), Some(id)) => format!(". Material: {}", physics::fluid_name(&id)),
-            (Some(_), None) => ". Material: none".into(),
+            (Some(_), Some(name)) => format!(". Material: {name}"),
+            (Some(_), None) => format!(". Material: {}", material_dialogs::UNASSIGNED),
             (None, _) => String::new(),
         };
         let menu = if piece.kind.material().is_some() {
-            "Shift+F10 for Show and Material"
+            "Shift+F10 for Show and Edit material"
         } else {
             "Shift+F10 for Show"
         };
@@ -211,36 +178,6 @@ impl Workspace {
         self.geometry_tree.selected = Some(piece.key);
     }
 
-    /// Assign material `id` to a piece; a fluid sets the Physics fluid.
-    pub(super) fn assign_material(&mut self, key: &Key, id: &str) -> bool {
-        let Some(piece) = self.geometry_pieces().into_iter().find(|p| &p.key == key) else {
-            return false;
-        };
-        let Some(class) = piece.kind.material() else {
-            self.status = format!("{} takes no material.", piece.label);
-            return false;
-        };
-        match material_choices(class) {
-            Ok(choices) => {
-                let Some((id, name)) = choices.into_iter().find(|(c, _)| c == id) else {
-                    self.status = format!("Unknown material for {}.", piece.label);
-                    return false;
-                };
-                // The fluid region's fluid is the Physics fluid.
-                self.execute(commands::EDIT_MATERIAL, commands::Change::Material(id));
-                self.status = format!(
-                    "{} material: {name}. The fluid in Materials is {name}.",
-                    piece.label
-                );
-                true
-            }
-            Err(why) => {
-                self.status = why.into();
-                false
-            }
-        }
-    }
-
     /// A Design study tree event on a geometry row (`index` in tree order).
     pub(super) fn geometry_row_event(&mut self, index: u32, event: GeometryEvent) {
         let Some(piece) = self.geometry_pieces().into_iter().nth(index as usize) else {
@@ -249,17 +186,17 @@ impl Workspace {
         match event {
             GeometryEvent::Select => self.select_piece(&piece.key),
             GeometryEvent::Visible(visible) => self.set_piece_visible(&piece.key, visible),
-            GeometryEvent::Menu { action, params } => match action.as_str() {
+            GeometryEvent::Menu { action, .. } => match action.as_str() {
                 "show" => self.set_piece_visible(&piece.key, true),
                 "hide" => self.set_piece_visible(&piece.key, false),
-                "material" => {
-                    if let Some(id) = params
-                        .as_ref()
-                        .and_then(|p| p["material"].as_str())
-                        .map(String::from)
-                    {
-                        self.assign_material(&piece.key, &id);
-                    }
+                "edit_material" => {
+                    let back = self
+                        .study_tree
+                        .rows
+                        .iter()
+                        .find(|r| r.id == study_tree::child_id(GEOMETRY, index))
+                        .map(|r| r.widget);
+                    self.open_material_dialog(vec![piece.key.text()], back);
                 }
                 _ => {}
             },
@@ -271,7 +208,7 @@ impl Workspace {
     }
 
     /// The selected piece's controls on the Geometry task pane: the
-    /// keyboard route to Show and Material.
+    /// keyboard route to Show and Edit material….
     pub(super) fn geometry_piece_controls(&mut self, ui: &mut egui::Ui) {
         let pieces = self.geometry_pieces();
         let Some(piece) = self
@@ -292,29 +229,15 @@ impl Workspace {
             self.set_piece_visible(&piece.key, visible);
         }
         let mut first = show.id;
-        if let Some(class) = piece.kind.material() {
-            match material_choices(class) {
-                Ok(choices) => {
-                    let names: Vec<String> = choices.iter().map(|(_, n)| n.clone()).collect();
-                    let current = self.piece_material(&piece).unwrap_or_default();
-                    let mut chosen = choices
-                        .iter()
-                        .find(|(id, _)| *id == current)
-                        .map(|(_, n)| n.clone())
-                        .unwrap_or(current);
-                    let label = format!("Material of {}", piece.label);
-                    let (changed, id) =
-                        accessibility::combo_with_id(ui, &label, &mut chosen, &names);
-                    first = id;
-                    if changed {
-                        if let Some((id, _)) = choices.iter().find(|(_, n)| *n == chosen) {
-                            self.assign_material(&piece.key, &id.clone());
-                        }
-                    }
-                }
-                Err(why) => {
-                    ui.label(why);
-                }
+        if piece.kind.material().is_some() {
+            let material = self
+                .piece_material(&piece)
+                .unwrap_or_else(|| material_dialogs::UNASSIGNED.into());
+            ui.label(format!("Material of {}: {material}", piece.label));
+            let button = ui.button(material_dialogs::EDIT_MATERIAL_ITEM);
+            first = button.id;
+            if button.clicked() {
+                self.open_material_dialog(vec![piece.key.text()], Some(button.id));
             }
         }
         if focus {
@@ -327,10 +250,7 @@ impl Workspace {
 pub(super) enum GeometryEvent {
     Select,
     Visible(bool),
-    Menu {
-        action: String,
-        params: Option<serde_json::Value>,
-    },
+    Menu { action: String },
     Keyboard,
 }
 

@@ -1847,7 +1847,7 @@ mod tests {
         let result = app.result_case().to_owned();
         let before = app.simulations.history.clone();
         let case = app.case.clone();
-        app.temperature = 345.0;
+        app.materials.environment.temperature_k = 345.0;
         app.geometry = root
             .path()
             .join("missing.step")
@@ -1866,7 +1866,7 @@ mod tests {
         assert!(app.documents.capture_failed);
         assert_eq!(app.simulations.history, before);
         assert_eq!(app.simulations.variation, Some(id));
-        assert_eq!(app.temperature, 345.0);
+        assert_eq!(app.materials.environment.temperature_k, 345.0);
         assert_eq!(app.case, case);
         assert_eq!(app.simulations.source, source);
         assert_eq!(app.result_case(), result);
@@ -1897,7 +1897,7 @@ mod tests {
         app.create_variation(id, "Other")?;
         wait_history(&mut app)?;
         let selected = app.simulations.scenario;
-        app.temperature = 355.0;
+        app.materials.environment.temperature_k = 355.0;
         let case = app.case.clone();
         let locked = tempfile::tempdir()?;
         app.simulations
@@ -1908,7 +1908,7 @@ mod tests {
         wait_history(&mut app)?;
         assert!(app.documents.capture_failed);
         assert_eq!(app.simulations.scenario, selected);
-        assert_eq!(app.temperature, 355.0);
+        assert_eq!(app.materials.environment.temperature_k, 355.0);
         assert_eq!(app.case, case);
         let mut selection = Vec::new();
         app.documents
@@ -2044,7 +2044,7 @@ mod tests {
         app.domain.setup.inlet_velocity = [0.25, 0., 0.];
         assert_ne!(app.case, original);
         assert!(!std::path::Path::new(&app.case).join("1/p").exists());
-        app.temperature = 330.0;
+        app.materials.environment.temperature_k = 330.0;
         app.persist_history()?;
         wait_history(&mut app)?;
         assert_eq!(app.simulations.source, source);
@@ -2092,7 +2092,7 @@ mod tests {
         std::fs::write(root.path().join("1/p"), "output")?;
         let mut app = Workspace {
             case: root.path().to_string_lossy().into_owned(),
-            temperature: 320.0,
+            materials: fluidcraft::material_library::StudyMaterials::at(320.0),
             ..Default::default()
         };
         app.sync_document(true)?;

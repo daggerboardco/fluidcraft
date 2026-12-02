@@ -1458,6 +1458,11 @@ fn slices_app(ctx: &egui::Context, size: egui::Vec2) -> crate::Workspace {
         case: "saved-case".into(),
         ..Default::default()
     };
+    // The Materials rows (its flow box) are folded away, so every slice
+    // row fits the tree at 900×600 without scrolling.
+    app.study_tree
+        .closed
+        .insert(crate::study_tree::Branch::Materials);
     frame_at(&mut app, ctx, size, vec![]);
     app.fields = loaded("saved-case");
     for _ in 0..3 {

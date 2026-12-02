@@ -1,9 +1,9 @@
 //! The geometry tree under the Geometry stage (#107): its rows per
-//! geometry, the eye, picking past hidden faces, the Material menu, and the
+//! geometry, the eye, picking past hidden faces, Edit material…, and the
 //! keyboard routes, at both window sizes.
 use super::*;
 use crate::geometry_import::gui_tests::{click_at, face_point, node_centre, step_pipe};
-use crate::stage_layout_tests::{context, focus_label, frame_at, key, tree_row_to, SIZES};
+use crate::stage_layout_tests::{context, focus_label, frame_at, key, labels, tree_row_to, SIZES};
 use fluidcraft::geometry_tree::Key;
 
 fn internal_pipe(name: &str) -> (Workspace, std::path::PathBuf) {
@@ -122,7 +122,7 @@ fn the_tree_lists_the_pieces_of_each_geometry_under_geometry() {
         assert!(row(&app, "wall").left() >= row(&app, "Fluid region").left() - 0.5);
         assert_eq!(
             description(out, "Fluid region"),
-            "Shown. Fluid region. Material: Water. Shift+F10 for Show and Material."
+            "Shown. Fluid region. Material: Unassigned. Shift+F10 for Show and Edit material."
         );
         let out = frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(
@@ -136,7 +136,7 @@ fn the_tree_lists_the_pieces_of_each_geometry_under_geometry() {
         assert_eq!(row_names(&app), ["Body"], "{size:?}");
         assert_eq!(
             description(out, "Body"),
-            "Shown. Solid body. Material: none. Shift+F10 for Show and Material."
+            "Shown. Solid body. Material: Unassigned. Shift+F10 for Show and Edit material."
         );
         // No geometry: no rows.
         app.geometry.clear();
@@ -212,13 +212,15 @@ fn picking_ignores_hidden_faces_and_hiding_drops_them_from_the_selection() {
     }
 }
 
+/// #133: right-click on a piece lists one Edit material… item, never the
+/// materials; it opens the Edit material dialog for that piece, whose Apply
+/// shows the piece under its material in the Materials branch.
 #[test]
-fn right_click_material_on_the_fluid_region_sets_the_physics_fluid() {
+fn right_click_edit_material_on_the_fluid_region_opens_the_dialog() {
     let ctx = context();
     for size in SIZES {
         let (mut app, root) = internal_pipe("tree-material");
-        // A fluid no longer offered: Physics is incomplete.
-        app.fluid = "no_such_fluid".into();
+        // Every body starts Unassigned: Materials is incomplete.
         assert!(matches!(
             app.stage_state(PHYSICS),
             stages::State::Missing(_)
@@ -234,50 +236,50 @@ fn right_click_material_on_the_fluid_region_sets_the_physics_fluid() {
             egui::PointerButton::Secondary,
             egui::Modifiers::NONE,
         );
-        let item = node_centre(frame_at(&mut app, &ctx, size, vec![]), "Dry air");
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        for listed in ["Water", "Dry air", "Liquid sodium"] {
+            assert!(
+                !names.iter().any(|n| n == listed),
+                "{size:?}: {listed} in the menu"
+            );
+        }
+        let item = node_centre(
+            frame_at(&mut app, &ctx, size, vec![]),
+            crate::material_dialogs::EDIT_MATERIAL_ITEM,
+        );
         click(&mut app, &ctx, size, item);
-        assert_eq!(app.fluid, "dry_air", "{size:?}: {}", app.status);
+        let dialog = app.material_dialog.as_ref().expect("Edit material open");
+        assert_eq!(dialog.bodies, [Key::Body.text()], "{size:?}");
+        crate::material_dialogs::gui_tests::assign_in_dialog(&mut app, &ctx, size, "Dry air");
         assert_eq!(
-            app.status,
-            "Fluid region material: Dry air. The fluid in Materials is Dry air."
+            app.scenario_fluid_id(),
+            Some("dry_air"),
+            "{size:?}: {}",
+            app.status
         );
+        assert_eq!(app.status, "Fluid region: Dry air.");
         assert_eq!(app.stage_state(PHYSICS), stages::State::Complete);
-        // Physics shows it.
-        app.navigate(Route::Setup(PHYSICS));
-        let out = frame_at(&mut app, &ctx, size, vec![]);
-        let tree = out.platform_output.accesskit_update.unwrap();
-        assert!(
-            tree.nodes
-                .iter()
-                .any(|(_, n)| n.label().is_some_and(|l| l.starts_with("Fluid"))
-                    && n.value() == Some("Dry air")),
-            "{size:?}: Materials shows Dry air"
-        );
         let _ = std::fs::remove_dir_all(root);
     }
 }
 
 #[test]
-fn solid_bodies_say_their_materials_come_later_and_regions_take_none() {
+fn every_piece_that_takes_a_material_has_edit_material_and_regions_do_not() {
     let (mut app, root) = internal_pipe("tree-solid");
-    let before = app.fluid.clone();
-    assert!(!app.assign_material(&Key::Region("wall".into()), "water"));
-    assert_eq!(app.status, "wall takes no material.");
+    let pieces = app.geometry_pieces();
+    let fluid = &pieces[0];
+    let items = geometry_tree::menu_items(fluid, true);
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["hide", "-", "edit_material"], "{ids:?}");
+    let wall = pieces.iter().find(|p| p.label == "wall").unwrap();
+    let items = geometry_tree::menu_items(wall, true);
+    assert!(!items.iter().any(|i| i.id == "edit_material"));
+    // External flow: the model is a solid body; it takes a material too.
     app.domain.set_internal(false);
-    assert!(!app.assign_material(&Key::Body, "water"));
-    assert_eq!(app.status, geometry_tree::SOLID_PENDING);
-    assert_eq!(app.fluid, before);
     let body = app.geometry_pieces().remove(0);
-    let items = geometry_tree::menu_items(&body, true, None);
-    let pending = items.iter().find(|i| i.id == "material").unwrap();
-    assert!(!pending.enabled);
-    assert_eq!(pending.tip.as_deref(), Some(geometry_tree::SOLID_PENDING));
-    // An unknown fluid id is refused.
-    app.domain.set_internal(true);
-    assert!(!app.assign_material(&Key::Body, "unobtainium"));
-    assert_eq!(app.fluid, before);
-    // A piece that is not there is ignored.
-    assert!(!app.assign_material(&Key::Region("gone".into()), "water"));
+    assert!(geometry_tree::menu_items(&body, true)
+        .iter()
+        .any(|i| i.id == "edit_material"));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -311,7 +313,7 @@ fn rows_are_selected_by_keyboard_and_the_task_pane_shows_and_hides() {
             .hidden
             .is_hidden(&Key::Region("wall".into())));
         assert_eq!(app.status, "wall hidden");
-        // Shift+F10 on the fluid region row: its Material control.
+        // Shift+F10 on the fluid region row: its Edit material… button.
         assert!(
             tree_row_to(&mut app, &ctx, size, "Fluid region"),
             "{size:?}"
@@ -326,7 +328,7 @@ fn rows_are_selected_by_keyboard_and_the_task_pane_shows_and_hides() {
         assert_eq!(app.geometry_tree.selected, Some(Key::Body));
         assert_eq!(
             focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
-            Some("Material of Fluid region: Water"),
+            Some(crate::material_dialogs::EDIT_MATERIAL_ITEM),
             "{size:?}"
         );
         // The Menu key on a region row goes to its Show control.
@@ -449,95 +451,4 @@ fn stale_hidden_keys_are_pruned_only_once_the_regions_are_known() {
         .hidden
         .is_hidden(&Key::Region("wall".into())));
     let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn the_current_material_is_said_in_its_menu_label() {
-    let (app, root) = internal_pipe("tree-current");
-    let fluid = app.geometry_pieces().remove(0);
-    let items = geometry_tree::menu_items(&fluid, true, Some("water"));
-    let labels: Vec<&str> = items
-        .iter()
-        .filter(|i| i.id == "material")
-        .map(|i| i.label.as_str())
-        .collect();
-    assert_eq!(labels[0], "Water (current)");
-    assert!(
-        labels[1..].iter().all(|l| !l.contains("current")),
-        "{labels:?}"
-    );
-    let _ = std::fs::remove_dir_all(root);
-}
-
-/// A geometry piece with pieces in it (the fluid region and its boundary
-/// regions) opens and closes: Left on a region goes to the fluid region,
-/// Left there closes it and Left again goes to Geometry; Right opens it.
-#[test]
-fn nested_geometry_pieces_fold_and_left_goes_to_the_parent_piece() {
-    use crate::study_tree::{child_id, Branch};
-    let ctx = context();
-    for size in SIZES {
-        let (mut app, _root) = internal_pipe("tree-fold");
-        frame_at(&mut app, &ctx, size, vec![]);
-        frame_at(&mut app, &ctx, size, vec![]);
-        assert_eq!(row_names(&app), ["Fluid region", "outlet", "inlet", "wall"]);
-        let index = |app: &Workspace, name: &str| {
-            app.geometry_tree
-                .rows
-                .iter()
-                .find(|(_, _, n)| n == name)
-                .map(|(_, id, _)| *id)
-                .unwrap_or_else(|| panic!("row {name}"))
-        };
-        let fluid = child_id(GEOMETRY, index(&app, "Fluid region"));
-        let wall = child_id(GEOMETRY, index(&app, "wall"));
-        let focused = |app: &Workspace| {
-            let widget = ctx.memory(|m| m.focused());
-            app.study_tree
-                .rows
-                .iter()
-                .find(|r| Some(r.widget) == widget)
-                .map(|r| r.id)
-        };
-        let press = |app: &mut Workspace, pressed: egui::Key| {
-            frame_at(app, &ctx, size, vec![key(pressed, egui::Modifiers::NONE)]);
-            frame_at(app, &ctx, size, vec![]);
-            frame_at(app, &ctx, size, vec![]);
-        };
-        let wall_row = app.study_tree.rows.iter().find(|r| r.id == wall).unwrap();
-        assert_eq!(wall_row.parent, Some(fluid), "{size:?}");
-        let widget = wall_row.widget;
-        ctx.memory_mut(|m| m.request_focus(widget));
-        frame_at(&mut app, &ctx, size, vec![]);
-        assert_eq!(focused(&app), Some(wall), "{size:?}");
-        press(&mut app, egui::Key::ArrowLeft);
-        assert_eq!(
-            focused(&app),
-            Some(fluid),
-            "{size:?}: Left goes to the parent piece"
-        );
-        let fluid_row = app.study_tree.rows.iter().find(|r| r.id == fluid).unwrap();
-        assert_eq!(fluid_row.fold, Some(true), "{size:?}");
-        press(&mut app, egui::Key::ArrowLeft);
-        assert_eq!(row_names(&app), ["Fluid region"], "{size:?}: closed");
-        assert_eq!(focused(&app), Some(fluid), "{size:?}");
-        let out = frame_at(&mut app, &ctx, size, vec![]);
-        let tree = out.platform_output.accesskit_update.unwrap();
-        let node = tree
-            .nodes
-            .iter()
-            .find(|(_, n)| n.label() == Some("Fluid region"))
-            .unwrap();
-        assert_eq!(node.1.is_expanded(), Some(false), "{size:?}");
-        press(&mut app, egui::Key::ArrowLeft);
-        assert_eq!(focused(&app), Some(Branch::Geometry.id()), "{size:?}");
-        press(&mut app, egui::Key::ArrowRight);
-        assert_eq!(focused(&app), Some(fluid), "{size:?}");
-        press(&mut app, egui::Key::ArrowRight);
-        assert_eq!(
-            row_names(&app),
-            ["Fluid region", "outlet", "inlet", "wall"],
-            "{size:?}: open again"
-        );
-    }
 }

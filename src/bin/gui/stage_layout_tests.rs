@@ -960,6 +960,9 @@ fn the_tree_is_walked_with_the_arrow_keys_and_enter_opens_a_branch() {
             "Geometry",
             "Scenario 1",
             "Materials",
+            // Its rows: the flow box, with no material yet.
+            "Unassigned",
+            "Flow box",
             "Boundary conditions",
             "Initial conditions",
             "Mesh",
@@ -1476,13 +1479,13 @@ fn folder_chosen_after_the_dialog_is_cancelled_is_ignored() {
 fn template_start_loads_the_template_setup() {
     let ctx = context();
     let mut app = Workspace {
-        fluid: "dry_air".into(),
-        temperature: 350.0,
+        materials: fluidcraft::material_library::StudyMaterials::at(350.0),
         ranks: 7,
         layers: true,
         ..Default::default()
     };
     app.domain.enabled = true;
+    app.give_water();
     app.run_menu_command(menu_bar::MenuCommand::Templates, &ctx);
     app.choose_home(HomeAction::Box, &ctx);
     let root = tempfile::tempdir().unwrap();
@@ -1491,8 +1494,9 @@ fn template_start_loads_the_template_setup() {
     assert!(!app.selection_pending());
     assert!(app.case.ends_with("Scenario 1"), "{}", app.case);
     let template = Workspace::default();
-    assert_eq!(app.fluid, template.fluid);
-    assert_eq!(app.temperature, template.temperature);
+    // The template's materials: every body Unassigned at the default
+    // Environment.
+    assert_eq!(app.materials, template.materials);
     assert_eq!(app.ranks, app.prefs.solver_cores());
     assert_eq!(app.layers, template.layers);
     assert!(!app.domain.enabled);
@@ -1755,7 +1759,11 @@ fn every_branch_row_is_a_tree_item_with_its_state_as_description() {
                 Some(branch == Branch::Materials),
                 "{name}"
             );
-            let folds = matches!(branch, Branch::Design | Branch::Scenario);
+            // Materials lists the flow box under Unassigned, so it folds.
+            let folds = matches!(
+                branch,
+                Branch::Design | Branch::Scenario | Branch::Materials
+            );
             assert_eq!(row.is_expanded(), folds.then_some(true), "{name}");
         }
     }
@@ -1789,8 +1797,13 @@ fn the_first_unfinished_branch_is_marked_next() {
     }
     assert_eq!(app.next_branch(), None);
     assert_eq!(app.branch_mark(Branch::Scenario), study_tree::Mark::Done);
-    // A fluid out of its valid range: Materials needs it and is Next.
-    app.temperature = 10.0;
+    // An Environment outside the fluid's data only warns: nothing is Next.
+    app.materials.environment.temperature_k = 10.0;
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.next_branch(), None);
+    assert!(app.material_warning().is_some());
+    // A body with no material: Materials needs it and is Next.
+    app.materials = Default::default();
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.next_branch(), Some(Branch::Materials));
     assert!(matches!(
@@ -1799,13 +1812,14 @@ fn the_first_unfinished_branch_is_marked_next() {
     ));
     let description = app.branch_description(Branch::Materials);
     assert!(
-        description.contains("Needs: Choose a fluid") && description.ends_with("Next step"),
+        description.contains("Needs: Assign a material to Flow box")
+            && description.ends_with("Next step"),
         "{description}"
     );
     assert_eq!(app.branch_mark(Branch::Scenario), study_tree::Mark::Plain);
     let texts = painted_texts(&frame(&mut app, &ctx, vec![]));
     let row = app.branch_rect(Branch::Materials);
-    for text in ["Next", "Choose a fluid"] {
+    for text in ["Next", "Assign a material to Flow box"] {
         assert!(
             texts
                 .iter()
@@ -1963,7 +1977,7 @@ fn no_visible_text_says_stage() {
     };
     let none = |_: &mut Workspace| {};
     // A fluid out of its range: Solve's list and the Materials row need it.
-    let blocked = |app: &mut Workspace| app.temperature = 400.;
+    let blocked = |app: &mut Workspace| app.materials.environment.temperature_k = 400.;
     let review = |app: &mut Workspace| {
         app.marks.review.extend([GEOMETRY, BOUNDARY_CONDITIONS]);
     };
@@ -2108,6 +2122,14 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                 );
                 assert_eq!(app.selected_branch(), branch, "{size:?}: {}", tool.label);
                 assert_eq!(app.route(), Route::Setup(branch.panel().unwrap()));
+                // Materials also opens Edit material, as its right-click does.
+                assert_eq!(
+                    app.material_dialog.is_some(),
+                    branch == Branch::Materials,
+                    "{size:?}: {}",
+                    tool.label
+                );
+                app.material_dialog = None;
             }
         }
         assert_eq!(app.ribbon.tab, ribbon::Tab::Results, "no results: stays");

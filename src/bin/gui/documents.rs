@@ -423,7 +423,13 @@ impl Workspace {
         merge_metadata(
             &self.documents.setup_metadata,
             &self.documents.setup_baseline,
-            serde_json::json!({"scale":self.scale,"layers":self.layers,"fluid":self.fluid,"temperature":self.temperature,"ranks":self.ranks,
+            // "fluid" and "temperature" are the Scenario fluid and the
+            // Environment temperature as older versions read them.
+            serde_json::json!({"scale":self.scale,"layers":self.layers,
+                "fluid":self.materials.legacy_fluid_id(),
+                "temperature":self.materials.environment.temperature_k,
+                "materials": self.materials.value(),
+                "ranks":self.ranks,
                 "unit_system": self.unit_system,
                 "field_units": self.field_units,
                 "domain_enabled": self.domain.enabled,
@@ -475,8 +481,30 @@ impl Workspace {
         let stored_units = serde_json::from_value(setup["field_units"].clone()).unwrap_or_default();
         self.field_units = stored_units;
         self.layers = setup["layers"].as_bool().unwrap_or(false);
-        self.fluid = setup["fluid"].as_str().unwrap_or("water").into();
-        self.temperature = setup["temperature"].as_f64().unwrap_or(293.15);
+        // The Scenario's materials (#149). A setup saved before them has a
+        // `fluid` and a `temperature`: the fluid goes to the body that holds
+        // it (the fluid region, or the flow box in External flow) from the
+        // Default library, and the temperature is the Environment's. An
+        // empty setup (a new study) has every body Unassigned.
+        let stored_materials = if setup.get("materials").is_some() {
+            fluidcraft::material_library::StudyMaterials::from_value(&setup["materials"])
+        } else if setup.get("fluid").is_some() || setup.get("temperature").is_some() {
+            let holder = if self.domain.internal() {
+                fluidcraft::geometry_tree::Key::Body
+            } else {
+                fluidcraft::geometry_tree::Key::FlowBox
+            };
+            fluidcraft::material_library::StudyMaterials::from_legacy(
+                setup["fluid"].as_str(),
+                setup["temperature"].as_f64(),
+                &[holder.text()],
+            )
+        } else {
+            Default::default()
+        };
+        self.materials = stored_materials;
+        self.material_dialog = None;
+        self.environment_dialog = None;
         let default_ranks = if new_case {
             self.prefs.solver_cores() as u64
         } else {
@@ -1853,7 +1881,7 @@ mod tests {
         let source = root.path().join("template.flc");
         let saved_copy = root.path().join("copy.flc");
         let mut app = Workspace {
-            temperature: 320.0,
+            materials: fluidcraft::material_library::StudyMaterials::at(320.0),
             ..Default::default()
         };
         app.sync_document(false)?;
@@ -1872,21 +1900,21 @@ mod tests {
             .view
             .get("fluidcraft_template")
             .is_none());
-        assert_eq!(app.temperature, 320.0);
+        assert_eq!(app.materials.environment.temperature_k, 320.0);
         assert!(
             fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?
                 .simulations()
                 .is_empty()
         );
         assert!(app.job.is_none());
-        app.temperature = 330.0;
+        app.materials.environment.temperature_k = 330.0;
         app.save_document(saved_copy.clone())?;
         finish(&mut app);
         assert_eq!(std::fs::read(&source)?, original);
         app.open_document(saved_copy.clone(), false)?;
         assert_eq!(app.documents.path, Some(saved_copy));
         assert!(!app.documents.document.as_ref().unwrap().dirty());
-        assert_eq!(app.temperature, 330.0);
+        assert_eq!(app.materials.environment.temperature_k, 330.0);
         Ok(())
     }
     fn finish(app: &mut Workspace) {
@@ -2088,7 +2116,7 @@ mod tests {
         assert!(app.case_editable() && app.navigation_enabled());
         app.navigate(Route::Setup(1));
         assert_eq!(app.route(), Route::Setup(1));
-        app.temperature = 300.0;
+        app.materials.environment.temperature_k = 300.0;
         // An operation asked for now waits for the snapshot, then starts.
         app.start(Command::Check);
         assert!(app.job.is_none());
@@ -2172,7 +2200,7 @@ mod tests {
         app.documents.study = Some(fluidcraft::study::Study::create(root.path(), "Study")?);
         let saved = root.path().join("saved.flc");
         app.documents.path = Some(saved.clone());
-        app.temperature = 301.0;
+        app.materials.environment.temperature_k = 301.0;
         let ctrl_s = egui::Event::Key {
             key: egui::Key::S,
             physical_key: None,
@@ -2434,7 +2462,7 @@ mod tests {
         ctx.enable_accesskit();
         let root = tempfile::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
-        app.temperature = 333.0;
+        app.materials.environment.temperature_k = 333.0;
         app.start(Command::Check);
         let route = app.route();
         app.choose_home(HomeAction::Blank, &ctx);
@@ -2442,7 +2470,10 @@ mod tests {
         assert!(app.selection_pending() && app.documents.recovering());
         // selection_ready needs an editable case; a snapshot leaves it so.
         app.accept_selection();
-        assert_eq!(app.temperature, 333.0, "the new setup showed early");
+        assert_eq!(
+            app.materials.environment.temperature_k, 333.0,
+            "the new setup showed early"
+        );
         assert_eq!(app.route(), route, "the new case's route showed early");
         assert!(!app.status.contains("Set up each branch"), "{}", app.status);
         assert!(app.status.contains("will not run"), "{}", app.status);
@@ -2453,7 +2484,7 @@ mod tests {
             "{}",
             app.case
         );
-        assert_ne!(app.temperature, 333.0);
+        assert_ne!(app.materials.environment.temperature_k, 333.0);
         assert_eq!(app.route(), Route::Setup(0));
         assert!(app.status.contains("Set up each branch"), "{}", app.status);
         assert!(app.status.contains("not run"), "{}", app.status);
@@ -2874,7 +2905,7 @@ mod tests {
                     .into_owned();
                 let mut app = Workspace {
                     case: original.clone(),
-                    temperature: 310.0,
+                    materials: fluidcraft::material_library::StudyMaterials::at(310.0),
                     ..Default::default()
                 };
                 app.documents.study = Some((study, study_root));
@@ -2923,7 +2954,7 @@ mod tests {
 
                 assert_eq!(app.case, original);
                 assert!(!home.path().join("Study 1").exists());
-                assert_eq!(app.temperature, 310.0);
+                assert_eq!(app.materials.environment.temperature_k, 310.0);
                 app.save_document(home.path().join("Original/later.flc"))?;
                 finish(&mut app);
                 assert_eq!(
@@ -2947,7 +2978,7 @@ mod tests {
                 ctx.enable_accesskit();
                 let mut app = Workspace {
                     geometry: original.to_string_lossy().into_owned(),
-                    temperature: 310.0,
+                    materials: fluidcraft::material_library::StudyMaterials::at(310.0),
                     ..Default::default()
                 };
                 app.sync_document(false)?;
@@ -3502,19 +3533,19 @@ mod tests {
         fluidcraft::study::Study::record_document(&study_root, &path)?;
         let mut app = Workspace {
             case: "old-case".into(),
-            temperature: 290.0,
+            materials: fluidcraft::material_library::StudyMaterials::at(290.0),
             ..Default::default()
         };
         app.sync_document(false)?;
         app.start_open(path, false)?;
         assert_eq!(app.case, "old-case");
-        assert_eq!(app.temperature, 290.0);
+        assert_eq!(app.materials.environment.temperature_k, 290.0);
         assert!(!app.case_editable());
         while app.documents.persisting() {
             app.poll_open();
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(app.temperature, 310.0);
+        assert_eq!(app.materials.environment.temperature_k, 310.0);
         let before = app.case.clone();
         app.start_open(root.path().join("missing.flc"), false)?;
         while app.documents.persisting() {
@@ -3522,7 +3553,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(app.case, before);
-        assert_eq!(app.temperature, 310.0);
+        assert_eq!(app.materials.environment.temperature_k, 310.0);
         assert!(!app.documents.error.is_empty());
         assert!(app.documents.document.is_some());
         Ok(())
@@ -3606,7 +3637,7 @@ mod tests {
     fn failed_scenario_materialization_preserves_entire_active_document() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let mut app = Workspace {
-            temperature: 315.0,
+            materials: fluidcraft::material_library::StudyMaterials::at(315.0),
             ..Default::default()
         };
         app.sync_document(true)?;
@@ -3636,7 +3667,7 @@ mod tests {
         let path = root.path().join("bad.flc");
         bad.save(&path)?;
         assert!(app.open_document(path, false).is_err());
-        assert_eq!(app.temperature, 315.0);
+        assert_eq!(app.materials.environment.temperature_k, 315.0);
         assert_eq!(app.case, case);
         assert_eq!(
             fluidcraft::history::History::load_from(app.documents.document.as_ref().unwrap())?,
@@ -3745,10 +3776,13 @@ mod tests {
             app.sync_document(false)?;
             assert!(!app.documents.document.as_ref().unwrap().dirty());
             assert_eq!(app.setup_value(), setup);
-            app.temperature = 315.0;
+            app.materials.environment.temperature_k = 315.0;
             app.sync_document(false)?;
             let mut expected = setup.as_object().cloned().unwrap_or_default();
+            // The Environment temperature, in the materials entry and as
+            // older versions read it.
             expected.insert("temperature".into(), serde_json::json!(315.0));
+            expected.insert("materials".into(), app.materials.value());
             assert_eq!(app.setup_value(), serde_json::Value::Object(expected));
             assert!(app.job.is_none());
         }
@@ -3949,7 +3983,12 @@ mod tests {
         let bytes: Vec<u8> = db.query_row("SELECT data FROM manifest", [], |r| r.get(0))?;
         let mut metadata: serde_json::Value = serde_json::from_slice(&bytes)?;
         // An older document: a Domain-stage internal-flow setup, a Materials
-        // fluid and temperature, and a view with the seven-stage index only.
+        // fluid and temperature (no materials), and a view with the
+        // seven-stage index only.
+        metadata["setup"]
+            .as_object_mut()
+            .unwrap()
+            .remove("materials");
         metadata["setup"]["fluid"] = serde_json::json!("dry_air");
         metadata["setup"]["temperature"] = serde_json::json!(300.0);
         metadata["setup"]["domain_enabled"] = serde_json::json!(true);
@@ -3988,8 +4027,14 @@ mod tests {
         drop(db);
         // Domain and Materials data, on the stages that took them over.
         assert!(app.domain.internal(), "Physics: internal flow");
-        assert_eq!(app.fluid, "dry_air");
-        assert_eq!(app.temperature, 300.0);
+        // A document from before materials: its fluid goes to the fluid
+        // region, its temperature is the Environment's.
+        assert_eq!(app.scenario_fluid_id(), Some("dry_air"));
+        assert_eq!(
+            app.materials.reference_of("body"),
+            Some("default/fluid/dry_air")
+        );
+        assert_eq!(app.materials.environment.temperature_k, 300.0);
         let flow = app.domain.setup.internal.as_ref().unwrap();
         assert_eq!((flow.cell_size, flow.wall_layers), (0.002, 2), "Mesh");
         assert_eq!(
@@ -4043,7 +4088,7 @@ mod tests {
         app.sync_document(false)?;
         assert!(!app.documents.document.as_ref().unwrap().dirty());
         assert!(app.job.is_none());
-        app.temperature = 315.0;
+        app.materials.environment.temperature_k = 315.0;
         app.sync_document(false)?;
         assert!(app.documents.document.as_ref().unwrap().dirty());
         app.save_document(copy.clone())?;
@@ -4052,6 +4097,7 @@ mod tests {
         let saved = Document::open(&copy, Default::default())?;
         let result = serde_json::to_value(saved.manifest())?;
         metadata["setup"]["temperature"] = serde_json::json!(315.0);
+        metadata["setup"]["materials"]["environment"]["temperature_k"] = serde_json::json!(315.0);
         metadata["history"]["scenarios"]["1"]["setup"] = result["setup"].clone();
         metadata["history"]["scenarios"]["1"]["setup"]["future"] = serde_json::json!(42);
         // Selecting the first known scenario updates the explicit selection asset.
@@ -4087,16 +4133,16 @@ mod tests {
         std::fs::write(case.join("1/p"), "retained field")?;
         let mut app = Workspace {
             case: case.to_string_lossy().into(),
-            temperature: 310.0,
+            materials: fluidcraft::material_library::StudyMaterials::at(310.0),
             ..Default::default()
         };
         let path = root.path().join("portable.flc");
         app.save_document(path.clone())?;
         finish(&mut app);
         std::fs::remove_dir_all(&case)?;
-        app.temperature = 290.0;
+        app.materials.environment.temperature_k = 290.0;
         app.open_document(path, false)?;
-        assert_eq!(app.temperature, 310.0);
+        assert_eq!(app.materials.environment.temperature_k, 310.0);
         assert_eq!(
             std::fs::read_to_string(std::path::Path::new(&app.case).join("1/p"))?,
             "retained field"
@@ -4106,7 +4152,7 @@ mod tests {
         std::fs::write(&bad, "not a document")?;
         assert!(app.open_document(bad, false).is_err());
         assert_eq!(app.case, before);
-        assert_eq!(app.temperature, 310.0);
+        assert_eq!(app.materials.environment.temperature_k, 310.0);
         Ok(())
     }
     #[test]
@@ -4246,7 +4292,7 @@ mod tests {
         );
         std::fs::create_dir_all(case.join("system"))?;
         std::fs::write(case.join("system/controlDict"), "dictionary")?;
-        app.temperature = 315.0;
+        app.materials.environment.temperature_k = 315.0;
         let path = root.join("Bend.flc");
         app.save_document(path.clone())?;
         finish(&mut app);
@@ -4280,7 +4326,7 @@ mod tests {
             std::fs::read_to_string(moved.join("Design 1/Scenario 1/system/controlDict"))?,
             "dictionary"
         );
-        assert_eq!(app.temperature, 315.0);
+        assert_eq!(app.materials.environment.temperature_k, 315.0);
         assert_eq!(app.documents.study.as_ref().unwrap().0.name, "Bend");
         assert_eq!(
             app.study_folder_label(),
@@ -4309,7 +4355,7 @@ mod tests {
         doc.save(&path)?;
         let mut app = Workspace {
             case: "current".into(),
-            temperature: 290.0,
+            materials: fluidcraft::material_library::StudyMaterials::at(290.0),
             ..Default::default()
         };
         let error = app
@@ -4324,7 +4370,7 @@ mod tests {
         }
         assert_eq!(app.documents.error, OLDER_DOCUMENT);
         assert_eq!(app.case, "current");
-        assert_eq!(app.temperature, 290.0);
+        assert_eq!(app.materials.environment.temperature_k, 290.0);
         Ok(())
     }
     /// An example opens as a self-contained unsaved copy; its first Save
@@ -4391,7 +4437,7 @@ mod tests {
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Recover");
         std::fs::write(std::path::Path::new(&app.case).join("p"), "field")?;
-        app.temperature = 305.0;
+        app.materials.environment.temperature_k = 305.0;
         app.sync_document(false)?;
         let snapshots = tempfile::tempdir()?;
         let snapshot = snapshots.path().join("recovery.flc");
@@ -4421,7 +4467,7 @@ mod tests {
                 .join("Recover/Design 1/Scenario 1")
                 .to_string_lossy()
         );
-        assert_eq!(recovered.temperature, 305.0);
+        assert_eq!(recovered.materials.environment.temperature_k, 305.0);
         assert!(recovered.documents.path.is_none());
         assert!(recovered.documents.document.as_ref().unwrap().dirty());
         // Without its Study folder it recovers, and the status says so.
@@ -4464,7 +4510,7 @@ mod tests {
         // Any other folder is not opened: the study and case stay, and the
         // next Save makes no new Study folder.
         let other = tempfile::tempdir()?;
-        app.temperature = 301.0;
+        app.materials.environment.temperature_k = 301.0;
         app.open_recent(other.path().to_string_lossy().into_owned());
         assert_eq!(app.status, super::super::home::NOT_A_STUDY);
         assert_eq!(app.case, case);
@@ -4491,7 +4537,7 @@ mod tests {
         app.save_document(path.clone())?;
         finish(&mut app);
         assert!(app.documents.error.is_empty(), "{}", app.documents.error);
-        app.temperature = 320.0;
+        app.materials.environment.temperature_k = 320.0;
         let elsewhere = place.path().join("Other.flc");
         let error = app.save_document(elsewhere.clone()).unwrap_err();
         assert_eq!(error.to_string(), SAVE_AS_STUDY);
@@ -4504,7 +4550,7 @@ mod tests {
         assert!(app.documents.error.is_empty(), "{}", app.documents.error);
         let mut reopened = Workspace::default();
         reopened.open_document(path, false)?;
-        assert_eq!(reopened.temperature, 320.0);
+        assert_eq!(reopened.materials.environment.temperature_k, 320.0);
         Ok(())
     }
     /// A received document cannot aim the app at a folder Fluidcraft did
@@ -4553,7 +4599,7 @@ mod tests {
         new_study(&mut app, &place.path().join("..."), "Odd");
         assert!(app.documents.study.is_some());
         std::fs::write(std::path::Path::new(&app.case).join("p"), "field")?;
-        app.temperature = 307.0;
+        app.materials.environment.temperature_k = 307.0;
         app.sync_document(false)?;
         let snapshot = place.path().join("snapshots/recovery.flc");
         std::fs::create_dir(place.path().join("snapshots"))?;
@@ -4565,7 +4611,7 @@ mod tests {
         assert!(saved.manifest().assets.contains_key("case/p"));
         let mut recovered = Workspace::default();
         recovered.open_document(snapshot, true)?;
-        assert_eq!(recovered.temperature, 307.0);
+        assert_eq!(recovered.materials.environment.temperature_k, 307.0);
         assert_eq!(
             std::fs::read_to_string(std::path::Path::new(&recovered.case).join("p"))?,
             "field"
@@ -4704,7 +4750,7 @@ mod tests {
         let model = place.join(format!("{name}.step"));
         std::fs::write(&model, format!("{name} model"))?;
         app.geometry = model.to_string_lossy().into_owned();
-        app.temperature = temperature;
+        app.materials.environment.temperature_k = temperature;
         let document = place.join(name).join(format!("{name}.flc"));
         app.save_document(document.clone())?;
         finish(&mut app);
@@ -4726,7 +4772,7 @@ mod tests {
         recent(&mut app, &b_case);
         assert!(app.documents.error.is_empty(), "{}", app.documents.error);
         assert_eq!(app.documents.path, Some(b.clone()), "B's document is open");
-        assert_eq!(app.temperature, 302.0);
+        assert_eq!(app.materials.environment.temperature_k, 302.0);
         app.file_save(&ctx);
         assert!(app.documents.picker.is_none(), "the save dialog was used");
         finish(&mut app);
@@ -4750,7 +4796,7 @@ mod tests {
         let mut app = Workspace::default();
         app.open_document(a.clone(), false)?;
         let case = app.case.clone();
-        app.temperature = 299.0;
+        app.materials.environment.temperature_k = 299.0;
         app.sync_document(false)?;
         recent(&mut app, &b_case);
         assert!(app.documents.action_pending(), "no unsaved-changes prompt");
@@ -4787,7 +4833,10 @@ mod tests {
             assert_eq!(app.documents.study.as_ref().unwrap().0.name, name);
             assert!(app.documents.path.is_none());
             assert!(app.geometry.is_empty(), "the model crossed over");
-            assert_ne!(app.temperature, 301.0, "the setup crossed over");
+            assert_ne!(
+                app.materials.environment.temperature_k, 301.0,
+                "the setup crossed over"
+            );
             assert!(
                 app.simulations.case_paths.is_empty(),
                 "history crossed over"
@@ -4840,7 +4889,7 @@ mod tests {
             app.open_document(own.clone(), false)?;
             let marker = serde_json::json!({"format": 1, "name": "Mark", "document": bad});
             std::fs::write(root.join(fluidcraft::study::MARKER), marker.to_string())?;
-            app.temperature = 310.0;
+            app.materials.environment.temperature_k = 310.0;
             app.file_save(&ctx);
             finish(&mut app);
             assert!(
@@ -4873,8 +4922,8 @@ mod tests {
         std::fs::rename(&own, &renamed)?;
         let mut app = Workspace::default();
         app.open_document(renamed.clone(), false)?;
-        assert_eq!(app.temperature, 300.0);
-        app.temperature = 304.0;
+        assert_eq!(app.materials.environment.temperature_k, 300.0);
+        app.materials.environment.temperature_k = 304.0;
         app.file_save(&ctx);
         finish(&mut app);
         assert!(app.documents.error.is_empty(), "{}", app.documents.error);
@@ -4981,7 +5030,7 @@ mod tests {
         first.save_document(root.join("Only.flc"))?;
         finish(&mut first);
         // Without a document path: a recovered study.
-        first.temperature = 306.0;
+        first.materials.environment.temperature_k = 306.0;
         first.sync_document(false)?;
         let snapshots = tempfile::tempdir()?;
         let snapshot = snapshots.path().join("recovery.flc");
@@ -5060,7 +5109,7 @@ mod tests {
         let own = root.join("Kept name.flc");
         app.save_document(own.clone())?;
         finish(&mut app);
-        app.temperature = 333.0;
+        app.materials.environment.temperature_k = 333.0;
         app.sync_document(false)?;
         let snapshots = tempfile::tempdir()?;
         let snapshot = snapshots.path().join("recovery.flc");
@@ -5083,7 +5132,7 @@ mod tests {
         assert_eq!(documents_in(&root)?, ["Kept name.flc"]);
         let mut reopened = Workspace::default();
         reopened.open_document(own, false)?;
-        assert_eq!(reopened.temperature, 333.0);
+        assert_eq!(reopened.materials.environment.temperature_k, 333.0);
         Ok(())
     }
 
@@ -5139,7 +5188,7 @@ mod tests {
             let mut evidence = Vec::new();
             saved.read_retained_asset(&run.assets()["case/system/controlDict"], &mut evidence)?;
             assert_eq!(evidence, b"first");
-            reopened.temperature = 300.0 + f64::from(round);
+            reopened.materials.environment.temperature_k = 300.0 + f64::from(round);
             reopened.save_document(document.clone())?;
             finish(&mut reopened);
             assert!(
@@ -5198,7 +5247,7 @@ mod tests {
         drop(edited);
         let mut reopened = Workspace::default();
         reopened.open_document(document.clone(), false)?;
-        reopened.temperature += 1.0;
+        reopened.materials.environment.temperature_k += 1.0;
         reopened.save_document(document.clone())?;
         finish(&mut reopened);
         assert!(
@@ -5417,7 +5466,7 @@ mod tests {
         let (case, document) = saved_study(place.path(), "Linked", 300.0)?;
         let mut app = Workspace::default();
         app.open_document(document.clone(), false)?;
-        app.temperature = 301.0;
+        app.materials.environment.temperature_k = 301.0;
         app.sync_document(false)?;
         let snapshots = tempfile::tempdir()?;
         let snapshot = snapshots.path().join("recovery.flc");
@@ -5445,7 +5494,7 @@ mod tests {
         let root = place.path().join("Guide");
         first.save_document(root.join("Guide.flc"))?;
         finish(&mut first);
-        first.temperature = 306.0;
+        first.materials.environment.temperature_k = 306.0;
         first.sync_document(false)?;
         let snapshots = tempfile::tempdir()?;
         let snapshot = snapshots.path().join("recovery.flc");
@@ -5471,7 +5520,7 @@ mod tests {
         let mut owner = Workspace::default();
         new_study(&mut owner, place.path(), "Owner");
         let shared = place.path().join("Shared.flc");
-        owner.temperature = 307.0;
+        owner.materials.environment.temperature_k = 307.0;
         owner.save_document(shared.clone())?;
         finish(&mut owner);
         assert!(
@@ -5500,7 +5549,7 @@ mod tests {
         let mut app = Workspace::default();
         recent(&mut app, &owner.case);
         assert_eq!(app.documents.path, Some(shared));
-        assert_eq!(app.temperature, 307.0);
+        assert_eq!(app.materials.environment.temperature_k, 307.0);
         Ok(())
     }
 }

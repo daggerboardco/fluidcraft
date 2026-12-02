@@ -232,6 +232,7 @@ mod tests {
             fluid_file: None,
             temperature_k: None,
             fluid_overrides: None,
+            material: None,
             overwrite: false,
             geometry: Some(source),
             scale: 1.0,

@@ -2,7 +2,7 @@
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sample {
     pub temperature_k: f64,
@@ -10,7 +10,7 @@ pub struct Sample {
     pub dynamic_viscosity_pa_s: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub schema_version: u32,
@@ -25,7 +25,7 @@ pub struct Definition {
     pub samples: Vec<Sample>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Overrides {
     pub density_kg_m3: Option<f64>,
@@ -33,13 +33,20 @@ pub struct Overrides {
     pub reason: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Snapshot {
     pub schema_version: u32,
     pub model: String,
     pub interpolation: String,
     pub definition: Definition,
+    /// The temperature the properties were taken at.
     pub temperature_k: f64,
+    /// The Scenario's Environment temperature, when the properties were
+    /// taken at the nearest end of the data because it lies outside
+    /// ([`Definition::evaluate_clamped`]); absent when they were taken at
+    /// `temperature_k` itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_temperature_k: Option<f64>,
     pub density_kg_m3: f64,
     pub dynamic_viscosity_pa_s: f64,
     pub kinematic_viscosity_m2_s: f64,
@@ -51,7 +58,10 @@ fn positive(value: f64) -> bool {
 }
 
 impl Definition {
-    pub fn evaluate(&self, temperature_k: f64, overrides: Option<Overrides>) -> Result<Snapshot> {
+    /// Check the definition itself: identity, provenance, phase and a
+    /// strictly increasing table of at least two positive samples inside
+    /// the single-phase envelope.
+    pub fn validate(&self) -> Result<()> {
         ensure!(self.schema_version == 1, "unsupported material schema");
         for s in [
             &self.id,
@@ -97,6 +107,21 @@ impl Definition {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// The temperatures the data covers: its first and last sample.
+    pub fn data_range_k(&self) -> Option<(f64, f64)> {
+        Some((
+            self.samples.first()?.temperature_k,
+            self.samples.last()?.temperature_k,
+        ))
+    }
+
+    /// Properties at `temperature_k`, which must lie inside the data and the
+    /// single-phase envelope: never extrapolated (the CLI's evaluation).
+    pub fn evaluate(&self, temperature_k: f64, overrides: Option<Overrides>) -> Result<Snapshot> {
+        self.validate()?;
         ensure!(positive(temperature_k), "invalid operating temperature");
         ensure!(
             temperature_k > self.single_phase_min_k && temperature_k < self.single_phase_max_k,
@@ -108,11 +133,33 @@ impl Definition {
             temperature_k >= first.temperature_k && temperature_k <= last.temperature_k,
             "temperature outside tabulated range; extrapolation is prohibited"
         );
+        self.interpolate(temperature_k, overrides)
+    }
+
+    /// Properties at the Scenario's Environment temperature: outside the
+    /// data they are taken at its nearest end (CONTEXT.md, **Environment**;
+    /// docs/adr/0009), never extrapolated. The snapshot records both the
+    /// Environment temperature and the temperature used.
+    pub fn evaluate_clamped(&self, environment_k: f64) -> Result<Snapshot> {
+        self.validate()?;
+        ensure!(environment_k.is_finite(), "invalid Environment temperature");
+        let (low, high) = self.data_range_k().expect("validated samples");
+        let used = environment_k.clamp(low, high);
+        let mut snapshot = self.interpolate(used, None)?;
+        if used != environment_k {
+            snapshot.interpolation =
+                "piecewise-linear; outside the data, the nearest end of the data".into();
+            snapshot.environment_temperature_k = Some(environment_k);
+        }
+        Ok(snapshot)
+    }
+
+    fn interpolate(&self, temperature_k: f64, overrides: Option<Overrides>) -> Result<Snapshot> {
         let pair = self
             .samples
             .windows(2)
             .find(|p| temperature_k >= p[0].temperature_k && temperature_k <= p[1].temperature_k)
-            .unwrap();
+            .ok_or_else(|| anyhow::anyhow!("temperature outside tabulated range"))?;
         let fraction = (temperature_k - pair[0].temperature_k)
             / (pair[1].temperature_k - pair[0].temperature_k);
         let mut rho =
@@ -148,6 +195,7 @@ impl Definition {
             interpolation: "piecewise-linear; no extrapolation".into(),
             definition: self.clone(),
             temperature_k,
+            environment_temperature_k: None,
             density_kg_m3: rho,
             dynamic_viscosity_pa_s: mu,
             kinematic_viscosity_m2_s: nu,
@@ -253,6 +301,37 @@ mod tests {
         assert!(serde_json::to_string(&s)
             .unwrap()
             .contains("measured sample"));
+    }
+    #[test]
+    fn outside_the_data_the_nearest_end_is_used_and_both_temperatures_recorded() {
+        let d = fixture();
+        // Inside the data: the same values as the strict evaluation.
+        let inside = d.evaluate_clamped(300.0).unwrap();
+        assert_eq!(inside.density_kg_m3, 950.0);
+        assert_eq!(inside.temperature_k, 300.0);
+        assert_eq!(inside.environment_temperature_k, None);
+        // Above and below: the end sample's values, never extrapolated,
+        // even outside the single-phase envelope.
+        for (environment, end, rho) in [
+            (360.0, 320.0, 900.0),
+            (500.0, 320.0, 900.0),
+            (200.0, 280.0, 1000.0),
+        ] {
+            let s = d.evaluate_clamped(environment).unwrap();
+            assert_eq!(s.temperature_k, end, "{environment}");
+            assert_eq!(s.environment_temperature_k, Some(environment));
+            assert_eq!(s.density_kg_m3, rho);
+            assert!(s.interpolation.contains("nearest end"));
+            let text = serde_json::to_string(&s).unwrap();
+            assert!(text.contains("environment_temperature_k"), "{text}");
+        }
+        // The strict evaluation still refuses those temperatures.
+        assert!(d.evaluate(360.0, None).is_err());
+        assert!(d.evaluate_clamped(f64::NAN).is_err());
+        assert_eq!(d.data_range_k(), Some((280.0, 320.0)));
+        // A strict snapshot has no Environment field, as before.
+        let strict = serde_json::to_string(&d.evaluate(300.0, None).unwrap()).unwrap();
+        assert!(!strict.contains("environment_temperature_k"));
     }
     #[test]
     fn rejects_unsorted_table() {

@@ -1,0 +1,702 @@
+//! The **Material library** (docs/adr/0009) and the materials of one
+//! Scenario: its **Environment**, the material assigned to each body, and
+//! the study's **Local** copy of every material it uses.
+//!
+//! **Default** is built in and read-only: the built-in fluids
+//! (`data/fluids/*.json`) and the Default solids (`data/solids/
+//! default-solids.json`, generated from docs/materials/default-solids.md).
+//! **My Materials** is the user's own library; it is made and edited in the
+//! Material Editor, which comes later, so it is empty here.
+//!
+//! A body is assigned by its geometry piece key's saved text
+//! ([`crate::geometry_tree::Key::text`]). A study's material values come
+//! only from its Local copies, never again from a library, so a study opens
+//! the same even if a library changes. In the first version every fluid
+//! body of a Scenario uses the same fluid; solids are listed and drawn but
+//! not part of the calculation.
+//!
+//! No GUI code here: the window builds its dialogs on this module.
+use crate::materials::{Definition, Snapshot};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+/// Saved-form version of the `materials` setup entry.
+const VERSION: u64 = 1;
+/// Most body assignments read from a document; more are ignored.
+pub const MAX_ASSIGNMENTS: usize = 256;
+/// Most Local copies read from a document; more are ignored.
+pub const MAX_LOCAL: usize = 64;
+/// Longest body key or material reference kept, in characters.
+pub const MAX_KEY: usize = crate::geometry_tree::MAX_KEY;
+/// Longest text of a Local copy (a name, source or note), in characters.
+const MAX_TEXT: usize = 4096;
+/// Most samples a Local fluid table may hold.
+const MAX_SAMPLES: usize = 10_000;
+/// The Environment's defaults: 101 325 Pa and 20 °C (CONTEXT.md).
+pub const DEFAULT_PRESSURE_PA: f64 = 101_325.0;
+pub const DEFAULT_TEMPERATURE_K: f64 = 293.15;
+/// The highest Environment pressure and temperature accepted.
+pub const MAX_PRESSURE_PA: f64 = 1e9;
+pub const MAX_TEMPERATURE_K: f64 = 1e5;
+
+/// Which library a material comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Library {
+    Default,
+    MyMaterials,
+}
+
+impl Library {
+    pub const ALL: [Library; 2] = [Library::Default, Library::MyMaterials];
+    /// The name the dialog's Material DB Name shows.
+    pub fn name(self) -> &'static str {
+        match self {
+            Library::Default => "Default",
+            Library::MyMaterials => "My Materials",
+        }
+    }
+    /// The first part of a material reference.
+    pub fn key(self) -> &'static str {
+        match self {
+            Library::Default => "default",
+            Library::MyMaterials => "my",
+        }
+    }
+}
+
+/// Fluid or Solid: what a material makes the body it is assigned to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialType {
+    Fluid,
+    Solid,
+}
+
+impl MaterialType {
+    pub const ALL: [MaterialType; 2] = [MaterialType::Fluid, MaterialType::Solid];
+    pub fn name(self) -> &'static str {
+        match self {
+            MaterialType::Fluid => "Fluid",
+            MaterialType::Solid => "Solid",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            MaterialType::Fluid => "fluid",
+            MaterialType::Solid => "solid",
+        }
+    }
+}
+
+/// One value of a Default solid, as its source table gives it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SolidValue {
+    pub value: f64,
+    /// The source's key letter in docs/materials/default-solids.md.
+    pub source: String,
+    /// Words beside the value in the table ("at 25 °C").
+    pub qualifier: String,
+    /// More words in the source's brackets ("G-10 data").
+    pub source_note: String,
+    /// The value is to be cross-checked before release.
+    pub check: bool,
+    /// The table's cell, as written.
+    pub text: String,
+}
+
+/// A solid's constant properties at about 20 °C, in SI units. Only the
+/// density is required; a value the source table lacks stays `None`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Solid {
+    pub number: u32,
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub grade: String,
+    pub density_kg_m3: SolidValue,
+    pub conductivity_w_m_k: Option<SolidValue>,
+    pub specific_heat_j_kg_k: Option<SolidValue>,
+    pub notes: String,
+    pub check: bool,
+    /// The sources its values cite, by key: the citation and licence.
+    #[serde(default)]
+    pub sources: BTreeMap<String, SolidSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SolidSource {
+    pub source: String,
+    pub licence: String,
+}
+
+/// The generated Default solid table.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolidTable {
+    schema_version: u32,
+    #[allow(dead_code)]
+    generated_from: String,
+    #[allow(dead_code)]
+    generator: String,
+    #[allow(dead_code)]
+    temperature_note: String,
+    sources: BTreeMap<String, SolidSource>,
+    solids: Vec<Solid>,
+}
+
+/// What a material holds: a fluid's tabulated data or a solid's values.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum MaterialData {
+    Fluid(Definition),
+    Solid(Box<Solid>),
+}
+
+/// One material record: a library's, or a study's Local copy of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Material {
+    /// "default/fluid/water", "default/solid/<id>".
+    pub reference: String,
+    pub library: Library,
+    pub name: String,
+    pub data: MaterialData,
+}
+
+/// How a Local copy is saved, under its reference.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalCopy {
+    library: Library,
+    name: String,
+    #[serde(flatten)]
+    data: MaterialData,
+}
+
+impl Material {
+    pub fn kind(&self) -> MaterialType {
+        match self.data {
+            MaterialData::Fluid(_) => MaterialType::Fluid,
+            MaterialData::Solid(_) => MaterialType::Solid,
+        }
+    }
+    pub fn fluid(&self) -> Option<&Definition> {
+        match &self.data {
+            MaterialData::Fluid(d) => Some(d),
+            MaterialData::Solid(_) => None,
+        }
+    }
+    pub fn solid(&self) -> Option<&Solid> {
+        match &self.data {
+            MaterialData::Solid(s) => Some(s.as_ref()),
+            MaterialData::Fluid(_) => None,
+        }
+    }
+    /// A fluid's properties at the Environment temperature, taken at the
+    /// nearest end of its data outside it.
+    pub fn fluid_at(&self, environment_k: f64) -> Option<anyhow::Result<Snapshot>> {
+        self.fluid().map(|d| d.evaluate_clamped(environment_k))
+    }
+    /// Where the Environment temperature lies outside a fluid's data: the
+    /// data's ends and the temperature its properties are taken at.
+    pub fn outside_data(&self, environment_k: f64) -> Option<OutsideData> {
+        let (low_k, high_k) = self.fluid()?.data_range_k()?;
+        if (low_k..=high_k).contains(&environment_k) || !environment_k.is_finite() {
+            return None;
+        }
+        Some(OutsideData {
+            name: self.name.clone(),
+            environment_k,
+            low_k,
+            high_k,
+            used_k: environment_k.clamp(low_k, high_k),
+        })
+    }
+    /// The saved Local copy is consistent and in bounds.
+    fn check(&self) -> bool {
+        let short = |s: &str| s.chars().count() <= MAX_TEXT;
+        let parts: Vec<&str> = self.reference.split('/').collect();
+        let reference_ok = self.reference.chars().count() <= MAX_KEY
+            && parts.len() == 3
+            && parts[0] == self.library.key()
+            && parts[1] == self.kind().key()
+            && !parts[2].is_empty();
+        if !reference_ok || self.name.trim().is_empty() || !short(&self.name) {
+            return false;
+        }
+        match &self.data {
+            MaterialData::Fluid(d) => {
+                d.samples.len() <= MAX_SAMPLES
+                    && [
+                        &d.id,
+                        &d.composition,
+                        &d.source,
+                        &d.redistribution,
+                        &d.phase,
+                    ]
+                    .iter()
+                    .all(|s| short(s))
+                    && d.validate().is_ok()
+            }
+            MaterialData::Solid(s) => {
+                let value_ok = |v: &SolidValue| {
+                    v.value.is_finite()
+                        && v.value > 0.0
+                        && [&v.source, &v.qualifier, &v.source_note, &v.text]
+                            .iter()
+                            .all(|t| short(t))
+                };
+                value_ok(&s.density_kg_m3)
+                    && s.conductivity_w_m_k.as_ref().is_none_or(value_ok)
+                    && s.specific_heat_j_kg_k.as_ref().is_none_or(value_ok)
+                    && [&s.id, &s.name, &s.group, &s.grade, &s.notes]
+                        .iter()
+                        .all(|t| short(t))
+                    && s.sources.len() <= 16
+                    && s.sources
+                        .iter()
+                        .all(|(k, v)| short(k) && short(&v.source) && short(&v.licence))
+            }
+        }
+    }
+}
+
+/// A fluid whose data does not reach the Environment temperature.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutsideData {
+    pub name: String,
+    pub environment_k: f64,
+    pub low_k: f64,
+    pub high_k: f64,
+    /// The nearest end of the data, where the properties are taken.
+    pub used_k: f64,
+}
+
+/// The built-in fluids: id and the name shown.
+pub const FLUIDS: [(&str, &str); 3] = [
+    ("water", "Water"),
+    ("dry_air", "Dry air"),
+    ("liquid_sodium", "Liquid sodium"),
+];
+
+/// The name shown for built-in fluid `id`, or the id itself.
+pub fn fluid_name(id: &str) -> &str {
+    FLUIDS
+        .iter()
+        .find(|(fluid, _)| *fluid == id)
+        .map_or(id, |(_, name)| name)
+}
+
+/// The reference of a library material.
+pub fn reference(library: Library, kind: MaterialType, id: &str) -> String {
+    format!("{}/{}/{id}", library.key(), kind.key())
+}
+
+/// The Default library, in the order the dialog lists it: the built-in
+/// fluids, then the Default solids in table order.
+pub fn default_library() -> &'static [Material] {
+    static DEFAULT: std::sync::OnceLock<Vec<Material>> = std::sync::OnceLock::new();
+    DEFAULT.get_or_init(|| {
+        let mut out = Vec::new();
+        for (id, name) in FLUIDS {
+            let definition = crate::materials::builtin(id).expect("built-in fluid");
+            out.push(Material {
+                reference: reference(Library::Default, MaterialType::Fluid, id),
+                library: Library::Default,
+                name: name.into(),
+                data: MaterialData::Fluid(definition),
+            });
+        }
+        let table: SolidTable =
+            serde_json::from_str(include_str!("../data/solids/default-solids.json"))
+                .expect("generated solid table");
+        assert_eq!(table.schema_version, 1, "solid table schema");
+        for mut solid in table.solids {
+            let cited = [
+                Some(&solid.density_kg_m3),
+                solid.conductivity_w_m_k.as_ref(),
+                solid.specific_heat_j_kg_k.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|v| v.source.clone())
+            .collect::<Vec<_>>();
+            for key in cited {
+                if let Some(source) = table.sources.get(&key) {
+                    solid.sources.insert(key, source.clone());
+                }
+            }
+            out.push(Material {
+                reference: reference(Library::Default, MaterialType::Solid, &solid.id),
+                library: Library::Default,
+                name: solid.name.clone(),
+                data: MaterialData::Solid(Box::new(solid)),
+            });
+        }
+        out
+    })
+}
+
+/// The materials of `library` of `kind`, in list order. My Materials is
+/// empty until the Material Editor exists.
+pub fn materials(library: Library, kind: MaterialType) -> Vec<Material> {
+    match library {
+        Library::Default => default_library()
+            .iter()
+            .filter(|m| m.kind() == kind)
+            .map(edited)
+            .collect(),
+        Library::MyMaterials => Vec::new(),
+    }
+}
+
+/// A library material by reference.
+pub fn lookup(reference: &str) -> Option<Material> {
+    default_library()
+        .iter()
+        .find(|m| m.reference == reference)
+        .map(edited)
+}
+
+/// Tests: a change to every library material, as a library update would.
+#[cfg(any(test, feature = "gui-tests"))]
+pub type LibraryEdit = Box<dyn Fn(&mut Material)>;
+
+#[cfg(any(test, feature = "gui-tests"))]
+thread_local! {
+    static LIBRARY_EDIT: std::cell::RefCell<Option<LibraryEdit>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: change what the library holds on this thread (as an update of
+/// the library would), or put it back with `None`.
+#[cfg(any(test, feature = "gui-tests"))]
+pub fn edit_library_for_tests(edit: Option<LibraryEdit>) {
+    LIBRARY_EDIT.with_borrow_mut(|e| *e = edit);
+}
+
+fn edited(material: &Material) -> Material {
+    #[allow(unused_mut)]
+    let mut material = material.clone();
+    #[cfg(any(test, feature = "gui-tests"))]
+    LIBRARY_EDIT.with_borrow(|edit| {
+        if let Some(edit) = edit {
+            edit(&mut material);
+        }
+    });
+    material
+}
+
+/// The reference pressure and temperature of a Scenario, at which material
+/// properties are worked out and held fixed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Environment {
+    /// Absolute pressure, Pa.
+    pub pressure_pa: f64,
+    pub temperature_k: f64,
+}
+
+impl Default for Environment {
+    fn default() -> Self {
+        Self {
+            pressure_pa: DEFAULT_PRESSURE_PA,
+            temperature_k: DEFAULT_TEMPERATURE_K,
+        }
+    }
+}
+
+impl Environment {
+    /// Both values are physical and in range.
+    pub fn valid(&self) -> bool {
+        self.pressure_pa.is_finite()
+            && self.pressure_pa > 0.0
+            && self.pressure_pa <= MAX_PRESSURE_PA
+            && self.temperature_k.is_finite()
+            && self.temperature_k > 0.0
+            && self.temperature_k <= MAX_TEMPERATURE_K
+    }
+}
+
+/// The materials of a Scenario: the Environment, each body's material and
+/// the Local copies they use.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StudyMaterials {
+    pub environment: Environment,
+    /// Body key text → material reference.
+    assignments: BTreeMap<String, String>,
+    /// Material reference → Local copy.
+    local: BTreeMap<String, Material>,
+}
+
+/// What [`StudyMaterials::assign`] changed beyond the bodies asked for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Assigned {
+    /// Other bodies that had another fluid and now have this one: one
+    /// fluid per Scenario.
+    pub also: Vec<String>,
+}
+
+impl StudyMaterials {
+    /// The Default Environment at `temperature_k`, nothing assigned.
+    pub fn at(temperature_k: f64) -> Self {
+        Self {
+            environment: Environment {
+                temperature_k,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// The material assigned to body `key`, from the study's Local copy.
+    pub fn material_of(&self, key: &str) -> Option<&Material> {
+        self.local.get(self.assignments.get(key)?)
+    }
+
+    /// The reference assigned to body `key`.
+    pub fn reference_of(&self, key: &str) -> Option<&str> {
+        self.assignments.get(key).map(String::as_str)
+    }
+
+    /// The study's Local copy of `reference`.
+    pub fn local(&self, reference: &str) -> Option<&Material> {
+        self.local.get(reference)
+    }
+
+    /// Every Local copy, by reference.
+    pub fn locals(&self) -> impl Iterator<Item = &Material> {
+        self.local.values()
+    }
+
+    /// Every assignment: body key text and reference.
+    pub fn assignments(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.assignments
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    /// The Scenario's fluid: the one fluid assigned to its fluid bodies.
+    pub fn scenario_fluid(&self) -> Option<&Material> {
+        self.assignments
+            .values()
+            .filter_map(|r| self.local.get(r))
+            .find(|m| m.kind() == MaterialType::Fluid)
+    }
+
+    /// The fluid bodies among `keys`.
+    pub fn fluid_bodies<'a>(&self, keys: &'a [String]) -> Vec<&'a String> {
+        keys.iter()
+            .filter(|k| {
+                self.material_of(k)
+                    .is_some_and(|m| m.kind() == MaterialType::Fluid)
+            })
+            .collect()
+    }
+
+    /// The bodies among `keys` with no material.
+    pub fn unassigned<'a>(&self, keys: &'a [String]) -> Vec<&'a String> {
+        keys.iter()
+            .filter(|k| self.material_of(k).is_none())
+            .collect()
+    }
+
+    /// The bodies of `all`, other than `keys`, that assigning `chosen` to
+    /// `keys` would move to it too: those with another fluid.
+    pub fn would_reassign(
+        &self,
+        chosen: &Material,
+        keys: &[String],
+        all: &[String],
+    ) -> Vec<String> {
+        if chosen.kind() != MaterialType::Fluid {
+            return Vec::new();
+        }
+        let chosen = chosen.reference.as_str();
+        all.iter()
+            .filter(|k| !keys.contains(k))
+            .filter(|k| {
+                self.material_of(k)
+                    .is_some_and(|m| m.kind() == MaterialType::Fluid && m.reference != chosen)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Assign `material` to the bodies `keys`, keeping (or making) the
+    /// study's Local copy of it. A fluid also goes to every other body that
+    /// had another fluid, as a Scenario has one fluid. Local copies no body
+    /// uses any more are dropped. An existing Local copy is kept as it is:
+    /// the study's values never change because a library did.
+    pub fn assign(&mut self, keys: &[String], material: &Material) -> Assigned {
+        let mut also = Vec::new();
+        if material.kind() == MaterialType::Fluid {
+            for (key, reference) in self.assignments.iter_mut() {
+                let other_fluid = self
+                    .local
+                    .get(reference.as_str())
+                    .is_some_and(|m| m.kind() == MaterialType::Fluid);
+                if other_fluid && *reference != material.reference && !keys.contains(key) {
+                    *reference = material.reference.clone();
+                    also.push(key.clone());
+                }
+            }
+        }
+        for key in keys {
+            if key.is_empty() || key.chars().count() > MAX_KEY {
+                continue;
+            }
+            if !self.assignments.contains_key(key) && self.assignments.len() >= MAX_ASSIGNMENTS {
+                continue;
+            }
+            self.assignments
+                .insert(key.clone(), material.reference.clone());
+        }
+        self.local
+            .entry(material.reference.clone())
+            .or_insert_with(|| material.clone());
+        self.drop_unused();
+        Assigned { also }
+    }
+
+    /// Forget Local copies no assignment uses.
+    fn drop_unused(&mut self) {
+        let used: std::collections::BTreeSet<&String> = self.assignments.values().collect();
+        self.local.retain(|r, _| used.contains(r));
+    }
+
+    /// The saved form, the setup's `materials` entry.
+    pub fn value(&self) -> Value {
+        let local: serde_json::Map<String, Value> = self
+            .local
+            .iter()
+            .map(|(r, m)| {
+                let copy = LocalCopy {
+                    library: m.library,
+                    name: m.name.clone(),
+                    data: m.data.clone(),
+                };
+                (r.clone(), serde_json::to_value(copy).unwrap_or(Value::Null))
+            })
+            .collect();
+        json!({
+            "version": VERSION,
+            "environment": {
+                "pressure_pa": self.environment.pressure_pa,
+                "temperature_k": self.environment.temperature_k,
+            },
+            "assignments": self.assignments,
+            "local": local,
+        })
+    }
+
+    /// Reads the saved form. A newer version is ignored (nothing
+    /// assigned); an Environment out of range takes the default; a damaged
+    /// or over-long Local copy is skipped, and so is an assignment whose
+    /// Local copy is missing (that body is Unassigned). Of several fluids,
+    /// the first body's (in key order) is kept and the other bodies are
+    /// Unassigned. Never reads a library.
+    pub fn from_value(value: &Value) -> Self {
+        let mut out = Self::default();
+        if value["version"].as_u64().is_some_and(|v| v > VERSION) {
+            return out;
+        }
+        let environment = Environment {
+            pressure_pa: value["environment"]["pressure_pa"]
+                .as_f64()
+                .unwrap_or(DEFAULT_PRESSURE_PA),
+            temperature_k: value["environment"]["temperature_k"]
+                .as_f64()
+                .unwrap_or(DEFAULT_TEMPERATURE_K),
+        };
+        if environment.valid() {
+            out.environment = environment;
+        }
+        if let Some(local) = value["local"].as_object() {
+            for (reference, copy) in local.iter().take(MAX_LOCAL) {
+                let Ok(copy) = serde_json::from_value::<LocalCopy>(copy.clone()) else {
+                    continue;
+                };
+                let material = Material {
+                    reference: reference.clone(),
+                    library: copy.library,
+                    name: copy.name,
+                    data: copy.data,
+                };
+                if material.check() {
+                    out.local.insert(reference.clone(), material);
+                }
+            }
+        }
+        let mut fluid: Option<String> = None;
+        if let Some(assignments) = value["assignments"].as_object() {
+            for (key, reference) in assignments {
+                if out.assignments.len() >= MAX_ASSIGNMENTS {
+                    break;
+                }
+                let Some(reference) = reference.as_str() else {
+                    continue;
+                };
+                if key.is_empty() || key.chars().count() > MAX_KEY {
+                    continue;
+                }
+                let Some(material) = out.local.get(reference) else {
+                    continue;
+                };
+                if material.kind() == MaterialType::Fluid {
+                    match &fluid {
+                        Some(first) if first != reference => continue,
+                        _ => fluid = Some(reference.to_owned()),
+                    }
+                }
+                out.assignments.insert(key.clone(), reference.to_owned());
+            }
+        }
+        out.drop_unused();
+        out
+    }
+
+    /// A setup saved before materials were assigned: its `fluid` goes to
+    /// the bodies `fluid_keys`, from the Default library, and its
+    /// `temperature` is the Environment temperature.
+    pub fn from_legacy(
+        fluid: Option<&str>,
+        temperature_k: Option<f64>,
+        fluid_keys: &[String],
+    ) -> Self {
+        let mut out = Self::default();
+        if let Some(t) = temperature_k {
+            let environment = Environment {
+                temperature_k: t,
+                ..Default::default()
+            };
+            if environment.valid() {
+                out.environment = environment;
+            }
+        }
+        let reference = reference(
+            Library::Default,
+            MaterialType::Fluid,
+            fluid.unwrap_or("water"),
+        );
+        if let Some(material) = lookup(&reference) {
+            out.assign(fluid_keys, &material);
+        }
+        out
+    }
+
+    /// The Scenario fluid's library id ("water"), as the setup's older
+    /// `fluid` entry saves it.
+    pub fn legacy_fluid_id(&self) -> Option<&str> {
+        self.scenario_fluid()
+            .and_then(Material::fluid)
+            .map(|d| d.id.as_str())
+    }
+}
+
+#[cfg(test)]
+#[path = "material_library_tests.rs"]
+mod tests;

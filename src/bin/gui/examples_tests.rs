@@ -57,8 +57,7 @@ fn built_example(root: &std::path::Path) -> PathBuf {
         case: case.to_string_lossy().into_owned(),
         geometry: stl.to_string_lossy().into_owned(),
         stage: RESULTS,
-        fluid: "water".into(),
-        temperature: 293.15,
+        materials: fluidcraft::material_library::StudyMaterials::at(293.15),
         ..Default::default()
     };
     author.domain.enabled = true;
@@ -66,6 +65,7 @@ fn built_example(root: &std::path::Path) -> PathBuf {
         .domain
         .import_regions(&["inlet".into(), "outlet".into(), "wall".into()]);
     author.domain.set_internal(true);
+    author.give_water();
     author.examples.dir = None;
     author.sync_document(true).unwrap();
     author.save_document(built.join("tiny.flc")).unwrap();
@@ -459,8 +459,11 @@ fn assert_every_stage(app: &mut Workspace, ctx: &egui::Context, e: &Expected) {
         e.inlet_speed
     );
     assert_eq!(
-        (app.fluid.as_str(), app.temperature),
-        ("water", 293.15),
+        (
+            app.scenario_fluid_id(),
+            app.materials.environment.temperature_k
+        ),
+        (Some("water"), 293.15),
         "Physics"
     );
     let mut seen = Vec::new();
@@ -487,7 +490,7 @@ fn assert_every_stage(app: &mut Workspace, ctx: &egui::Context, e: &Expected) {
         has(GEOMETRY, "Region for face 1: ");
     }
     has(PHYSICS, "Flow type: Internal flow");
-    has(PHYSICS, "Fluid: Water");
+    has(PHYSICS, "Water (Fluid): Fluid region");
     has(
         BOUNDARY_CONDITIONS,
         "Boundary type for inlet: Velocity inlet",

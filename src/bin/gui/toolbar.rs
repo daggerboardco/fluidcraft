@@ -22,8 +22,22 @@ pub(super) struct Need {
     /// The stage that provides it; None when it is not a stage's (an
     /// operation is running).
     pub(super) stage: Option<usize>,
-    /// "Materials: Choose a fluid …", as listed and spoken.
+    /// "Materials: assign a material to Fluid region.", as listed and spoken.
     pub(super) text: String,
+    /// Some for a Materials need: its link opens Edit material for these
+    /// bodies (none: the dialog's default bodies) instead of the branch.
+    pub(super) material: Option<Vec<String>>,
+}
+
+impl Need {
+    /// A need its stage provides; its link goes to the stage.
+    pub(super) fn of(stage: Option<usize>, text: String) -> Self {
+        Self {
+            stage,
+            text,
+            material: None,
+        }
+    }
 }
 
 /// What the Slice tool did.
@@ -57,25 +71,33 @@ impl Workspace {
     /// generate again (Mesh's Rerun, which blocks Solve), so only a Geometry
     /// review still holds Solve back there.
     pub(super) fn solve_needs(&self) -> Vec<Need> {
-        let mut needs: Vec<Need> = (GEOMETRY..=MESH)
-            .filter_map(|stage| match self.stage_state(stage) {
-                stages::State::Missing(_) if stage == GEOMETRY && self.disk.created => None,
-                stages::State::Missing(why) | stages::State::Review(why) => Some(Need {
-                    stage: Some(stage),
-                    text: format!("{}: {why}", STAGES[stage]),
-                }),
-                stages::State::Rerun(why) if stage == MESH => Some(Need {
-                    stage: Some(stage),
-                    text: format!("{}: {why}", STAGES[stage]),
-                }),
-                _ => None,
-            })
-            .collect();
+        let mut needs: Vec<Need> = Vec::new();
+        for (stage, name) in STAGES.iter().enumerate().take(MESH + 1).skip(GEOMETRY) {
+            match self.stage_state(stage) {
+                stages::State::Missing(_) if stage == GEOMETRY && self.disk.created => {}
+                // Materials: one need per body with no material, each a link
+                // that opens Edit material for it.
+                stages::State::Missing(_) if stage == PHYSICS => {
+                    needs.extend(self.material_needs().into_iter().map(|(body, why)| Need {
+                        stage: Some(PHYSICS),
+                        text: format!("{name}: {why}"),
+                        material: Some(body.into_iter().collect()),
+                    }));
+                }
+                stages::State::Missing(why) | stages::State::Review(why) => {
+                    needs.push(Need::of(Some(stage), format!("{name}: {why}")));
+                }
+                stages::State::Rerun(why) if stage == MESH => {
+                    needs.push(Need::of(Some(stage), format!("{name}: {why}")));
+                }
+                _ => {}
+            }
+        }
         if needs.is_empty() && !self.case_editable() {
-            needs.push(Need {
-                stage: None,
-                text: "Wait for the current operation to finish.".into(),
-            });
+            needs.push(Need::of(
+                None,
+                "Wait for the current operation to finish.".into(),
+            ));
         }
         needs
     }
@@ -84,12 +106,7 @@ impl Workspace {
     /// when Solve is pressed, not every frame.
     pub(super) fn solve_start_need(&self) -> Option<Need> {
         let case = std::path::Path::new(&self.case);
-        let need = |text: &str| {
-            Some(Need {
-                stage: Some(SOLVE),
-                text: format!("{}: {text}", STAGES[SOLVE]),
-            })
-        };
+        let need = |text: &str| Some(Need::of(Some(SOLVE), format!("{}: {text}", STAGES[SOLVE])));
         if !case.join("system/controlDict").is_file() {
             return need("The case has no controlDict; create the case again.");
         }
@@ -340,9 +357,22 @@ impl Workspace {
         if !open || needs.is_empty() {
             self.toolbar.readiness_open = false;
         }
-        if let Some(stage) = chosen {
+        if let Some(index) = chosen {
             self.toolbar.readiness_open = false;
-            self.navigate(Route::Setup(stage));
+            self.follow_need(&needs[index], Some(solve.id));
+        }
+    }
+
+    /// A readiness link chosen: open Edit material for a Materials need,
+    /// else go to the need's branch.
+    pub(super) fn follow_need(&mut self, need: &Need, back: Option<egui::Id>) {
+        match (&need.material, need.stage) {
+            (Some(bodies), _) => {
+                self.navigate(Route::Setup(PHYSICS));
+                self.open_material_dialog(bodies.clone(), back);
+            }
+            (None, Some(stage)) => self.navigate(Route::Setup(stage)),
+            (None, None) => {}
         }
     }
 }
@@ -367,18 +397,21 @@ pub(super) fn readiness_announcement(needs: &[Need]) -> String {
 }
 
 /// The open readiness list: a heading and one button per need that goes to
-/// its stage. Returns the stage chosen.
+/// its stage (or, for a body with no material, opens Edit material). Returns
+/// the index of the need chosen.
 fn readiness_list(ui: &mut egui::Ui, needs: &[Need], focus_first: bool) -> Option<usize> {
     ui.label("Before Solve can start:");
     let mut chosen = None;
     for (i, need) in needs.iter().enumerate() {
         let response = match need.stage {
             Some(stage) => {
-                let response = ui
-                    .button(&need.text)
-                    .on_hover_text(format!("Go to {}", STAGES[stage]));
+                let tip = match need.material {
+                    Some(_) => format!("Open {}", material_dialogs::EDIT_MATERIAL_ITEM),
+                    None => format!("Go to {}", STAGES[stage]),
+                };
+                let response = ui.button(&need.text).on_hover_text(tip);
                 if response.clicked() {
-                    chosen = Some(stage);
+                    chosen = Some(i);
                 }
                 response
             }
@@ -397,16 +430,17 @@ mod tests {
     use super::*;
     use egui::accesskit::Role;
 
-    const PHYSICS_NEED: &str = "Materials: Choose a fluid and a temperature in its valid range.";
+    const PHYSICS_NEED: &str = "Materials: assign a material to Flow box.";
     const MESH_NEED: &str = "Mesh: Create the case in Geometry.";
 
-    /// A new case with an out-of-range temperature and no case files yet.
+    /// A new case with its flow box Unassigned, an Environment outside
+    /// every fluid's data and no case files yet.
     fn blocked() -> Workspace {
         let mut app = Workspace {
             case: "case".into(),
             ..Default::default()
         };
-        app.temperature = 400.;
+        app.materials.environment.temperature_k = 400.;
         app.documents.last_recovery = Some(std::time::Instant::now());
         app.navigate(Route::Setup(GEOMETRY));
         app
@@ -443,15 +477,13 @@ mod tests {
         assert!(
             needs.contains(&Need {
                 stage: Some(PHYSICS),
-                text: PHYSICS_NEED.into()
+                text: PHYSICS_NEED.into(),
+                material: Some(vec!["flow_box".into()]),
             }),
             "{needs:?}"
         );
         assert!(
-            needs.contains(&Need {
-                stage: Some(MESH),
-                text: MESH_NEED.into()
-            }),
+            needs.contains(&Need::of(Some(MESH), MESH_NEED.into())),
             "{needs:?}"
         );
         // Stage order: Physics before Mesh.
@@ -466,9 +498,14 @@ mod tests {
         app.marks.review.clear();
         assert!(!app.solve_needs().iter().any(|n| n.stage == Some(GEOMETRY)));
         app.set_flow_type(false);
-        app.temperature = 293.15;
         app.disk.mesh = true;
+        // Water on the flow box: the Environment outside its data warns
+        // but does not hold Solve back.
+        app.give_water();
         assert_eq!(app.solve_needs(), vec![]);
+        assert!(app
+            .material_warning()
+            .is_some_and(|w| w.starts_with("Water: the Environment (126.85 °C)")));
         assert_eq!(
             readiness_announcement(&needs[..1]),
             format!("Solve needs: {}", needs[0].text)
@@ -512,7 +549,8 @@ mod tests {
                 }
                 // The list takes keyboard focus at its first item.
                 assert_eq!(focused(&list).as_deref(), Some(PHYSICS_NEED), "{size:?}");
-                // Activating an item goes to its stage and closes the list.
+                // Activating the Materials item opens Edit material for the
+                // Unassigned body, on Materials, and closes the list.
                 frame_at(
                     &mut app,
                     &ctx,
@@ -521,6 +559,11 @@ mod tests {
                 );
                 frame_at(&mut app, &ctx, size, vec![]);
                 assert_eq!(app.stage, PHYSICS, "{size:?} {press}");
+                assert_eq!(
+                    app.material_dialog.as_ref().map(|d| d.bodies.clone()),
+                    Some(vec!["flow_box".to_owned()]),
+                    "{size:?} {press}"
+                );
                 assert!(!app.toolbar.readiness_open);
                 assert!(app.job.is_none() && app.capture_dispatch().is_none());
             }
@@ -613,7 +656,7 @@ mod tests {
         assert_eq!(app.solve_needs(), vec![], "{}", app.status);
         // An edit not yet written that keeps the mesh: Solve writes it first.
         let before = std::fs::read_to_string(case.join("constant/transportProperties")).unwrap();
-        app.temperature = 313.15;
+        app.materials.environment.temperature_k = 313.15;
         frame_at(
             &mut app,
             &ctx,
@@ -708,11 +751,9 @@ mod tests {
     fn f8_does_nothing_while_a_value_is_being_edited() {
         let ctx = context();
         let mut app = blocked();
-        app.navigate(Route::Setup(PHYSICS));
+        app.navigate(Route::Setup(SOLVE));
         assert!(super::super::stage_layout_tests::tab_to(
-            &mut app,
-            &ctx,
-            "Operating temperature [°C]"
+            &mut app, &ctx, "Ranks"
         ));
         frame_at(&mut app, &ctx, SIZES[0], vec![]);
         assert!(ctx.text_edit_focused(), "the value is being edited");
@@ -781,7 +822,7 @@ mod tests {
         for _ in 0..3 {
             frame_at(&mut app, &ctx, SIZES[0], vec![]);
         }
-        app.temperature = 293.15;
+        app.materials.environment.temperature_k = 293.15;
         let mut list = tree(frame_at(&mut app, &ctx, SIZES[0], vec![]));
         for _ in 0..2 {
             list = tree(frame_at(&mut app, &ctx, SIZES[0], vec![]));
@@ -1030,11 +1071,12 @@ mod tests {
         }
         let ctx = context();
         let mut app = blocked();
-        app.navigate(Route::Setup(PHYSICS));
+        app.domain.enabled = true;
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         assert!(super::super::stage_layout_tests::tab_to(
             &mut app,
             &ctx,
-            "Operating temperature [°C]"
+            "Outlet kinematic pressure [m²/s²]"
         ));
         frame_at(&mut app, &ctx, SIZES[0], vec![]);
         assert!(ctx.text_edit_focused());

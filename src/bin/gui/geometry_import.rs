@@ -725,6 +725,8 @@ pub(super) mod gui_tests {
         app.finish_geometry_pick(Ok(Some(stl)));
         drain(&mut app);
         assert_eq!(app.creation_blocker(), None);
+        // The fluid region's fluid, from its Local copy, goes into the case.
+        app.give_water();
         app.start(app.create_command());
         assert!(app.job.is_some(), "{}", app.status);
         drain(&mut app);

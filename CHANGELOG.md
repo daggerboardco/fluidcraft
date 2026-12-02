@@ -23,6 +23,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Materials (#149, #133, docs/adr/0009). Every body starts Unassigned. Right-click a body
+  (a geometry piece that takes a material), the Materials branch or its rows → **Edit
+  material…**, the Materials panel's button or the Ribbon's Materials tool opens the
+  **Edit material** dialog: Material DB Name (Default, My Materials), Type (Fluid or
+  Solid), Name, a summary of the chosen material at the Environment, Apply and Close.
+  Apply is the named command Edit material. The Default library holds the built-in fluids
+  and the 42 Default solids, generated into `data/solids/default-solids.json` from
+  docs/materials/default-solids.md by `scripts/generate_solid_table.py` (each value with
+  its source, gaps left empty); My Materials is empty until the Material Editor (#114).
+  A Scenario has one fluid: a fluid assigned to some bodies also goes to the other fluid
+  bodies, and the dialog says so first. Solids are drawn and listed but not part of the
+  calculation. In External flow the flow box around the model holds the fluid and is
+  listed with the bodies.
+- The Materials branch lists each material in use with its bodies under it and an
+  Unassigned row; its inline settings say the fluid and the Environment temperature
+  ("Water · 20 °C") or how many bodies have no material. The 3D view colours each body by
+  its material (grey while Unassigned), with a legend, on every Setup branch except
+  Boundary conditions, whose colours stay the regions'.
+- **Edit scenario environment…** (Materials branch right-click and the Materials panel;
+  by keyboard, Shift+F10 or the Menu key on the Materials branch opens the same menu,
+  focus on its first item, and Escape returns focus to the row):
+  the Environment's absolute pressure and temperature, each in its own unit (101 325 Pa
+  and 20 °C by default), as the named command Edit scenario environment.
+- Solve is blocked while a body is Unassigned: the readiness list and the Solve panel
+  name each one ("Materials: assign a material to Body.") as a link that opens Edit
+  material for it, and say when no body has a fluid.
+- Each study keeps a Local copy of every material it uses in its document (`materials`
+  in the setup: the Environment, each body's material by its piece key, the Local
+  copies), validated and size-limited when read; its material values come only from them,
+  so a study opens the same after a library changes.
+- Known limit: a study saved by this version, then edited and saved by an older version,
+  keeps this version's materials and Environment when it is opened here again. The older
+  version's change of fluid or temperature is not taken, because the `materials` entry
+  takes precedence over the older `fluid` and `temperature` settings.
+- Screenshot scenes for the Edit material dialog (a fluid, a solid), Edit scenario
+  environment, bodies under their materials with the coloured model, Solve held back by
+  an Unassigned body, and the outside-data warning.
+
 - Units (#148, docs/adr/0007, docs/adr/0016, docs/units.md). Each study has a **Unit
   system**: mm (the default), cm, metre, foot, inch with °F or inch with °C, saved with
   the study and shown beside Geometry in the Design study tree. Right-click Geometry →
@@ -140,6 +178,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   304 mm²"), details in the description, and a selection shared with the view.
 
 ### Changed
+
+- Materials panel: the fluid combo and the operating temperature field are replaced by a
+  read-only summary (the materials in use, the Environment, the fluid's properties) and
+  the buttons Edit material… and Edit scenario environment…; the flow type stays. The
+  geometry piece menu lists one Edit material… item instead of every material (#133), and
+  the Geometry task pane's Material combo became an Edit material… button.
+- Outside a fluid's data the nearest end of the data is used (docs/adr/0009): Solve and
+  case creation are no longer blocked by the temperature ("Choose a fluid and a
+  temperature in its valid range" is gone); the Materials and Solve panels warn, naming
+  the fluid and its range in the temperature's unit. The case's `fluidcraft-material.json`
+  records the Environment temperature and the temperature used. The CLI keeps its strict
+  evaluation (`fluidcraft fluid`, `new --fluid --temperature-k`).
+- Documents saved before materials open with their fluid on the body that holds it (the
+  fluid region, or the flow box in External flow) and their temperature as the
+  Environment's, unchanged until edited; documents still write the older `fluid` and
+  `temperature` entries for earlier versions.
 
 - Units (#148): Preferences → General → Units (SI or US customary, and one temperature
   unit) is replaced by the Units page; a version 2 preferences file still loads ("si" is

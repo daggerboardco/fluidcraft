@@ -147,12 +147,17 @@ impl Workspace {
                     n.set_description(description);
                 });
                 if response.clicked() {
-                    chosen = tool.opens;
+                    chosen = tool.opens.map(|branch| (branch, response.id));
                 }
             }
         });
-        if let Some(branch) = chosen {
+        if let Some((branch, button)) = chosen {
             self.select_branch(branch);
+            // Materials opens its dialog, as right-click → Edit material…
+            // on the Materials branch does.
+            if branch == Branch::Materials && self.selected_branch() == Branch::Materials {
+                self.open_material_dialog(Vec::new(), Some(button));
+            }
         }
     }
 }

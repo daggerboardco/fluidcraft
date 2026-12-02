@@ -56,6 +56,10 @@ pub enum Command {
         /// Recorded constant-property overrides, with reason, as JSON.
         #[arg(long)]
         fluid_overrides: Option<std::path::PathBuf>,
+        /// The window's fluid, already evaluated from the study's Local copy
+        /// at its Environment (not a command-line option).
+        #[arg(skip)]
+        material: Option<Box<crate::materials::Snapshot>>,
         /// Overwrite an existing case directory (refused by default).
         #[arg(long)]
         overwrite: bool,
@@ -267,10 +271,14 @@ pub async fn run(args: Args) -> Result<()> {
             fluid_file,
             temperature_k,
             fluid_overrides,
+            material: evaluated,
         } => {
             // The default transport properties are air; internal-flow cases name their fluid.
             anyhow::ensure!(
-                internal_flow.is_none() || fluid.is_some() || fluid_file.is_some(),
+                internal_flow.is_none()
+                    || fluid.is_some()
+                    || fluid_file.is_some()
+                    || evaluated.is_some(),
                 "Internal flow requires --fluid (or --fluid-file) with --temperature-k"
             );
             let domain = match internal_flow {
@@ -294,6 +302,10 @@ pub async fn run(args: Args) -> Result<()> {
                     || (temperature_k.is_none() && fluid_overrides.is_none()),
                 "temperature/overrides require a fluid selection"
             );
+            anyhow::ensure!(
+                evaluated.is_none() || (fluid.is_none() && fluid_file.is_none()),
+                "an evaluated material excludes --fluid and --fluid-file"
+            );
             let definition = if let Some(file) = fluid_file {
                 Some(serde_json::from_slice::<crate::materials::Definition>(
                     &std::fs::read(file)?,
@@ -304,7 +316,9 @@ pub async fn run(args: Args) -> Result<()> {
                     .map(crate::materials::builtin)
                     .transpose()?
             };
-            let material = if let Some(definition) = definition {
+            let material = if let Some(snapshot) = evaluated {
+                Some(*snapshot)
+            } else if let Some(definition) = definition {
                 let overrides = fluid_overrides
                     .map(|p| -> Result<crate::materials::Overrides> {
                         Ok(serde_json::from_slice(&std::fs::read(p)?)?)
@@ -696,5 +710,55 @@ mod internal_flow_tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("assigned twice"), "{error}");
+    }
+
+    /// The window hands over its fluid already evaluated at the Environment
+    /// (outside the data: at the nearest end); the case keeps both
+    /// temperatures, and --fluid cannot be given with it.
+    #[tokio::test]
+    async fn an_evaluated_material_is_written_as_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let case = dir.path().join("case");
+        let snapshot = crate::materials::builtin("water")
+            .unwrap()
+            .evaluate_clamped(400.0)
+            .unwrap();
+        let command = |fluid: Option<String>, path: std::path::PathBuf| Command::New {
+            domain: None,
+            internal_flow: None,
+            path,
+            fluid: fluid.clone(),
+            fluid_file: None,
+            temperature_k: fluid.map(|_| 293.15),
+            fluid_overrides: None,
+            material: Some(Box::new(snapshot.clone())),
+            overwrite: false,
+            geometry: None,
+            scale: 1.0,
+            layers: false,
+            solidcraft: None,
+        };
+        let other = dir.path().join("other");
+        let error = run(Args {
+            command: command(Some("water".into()), other.clone()),
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("excludes --fluid"),
+            "{error:#}"
+        );
+        assert!(!other.exists());
+        run(Args {
+            command: command(None, case.clone()),
+        })
+        .await
+        .unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(case.join("fluidcraft-material.json")).unwrap())
+                .unwrap();
+        assert_eq!(written["temperature_k"], 368.15);
+        assert_eq!(written["environment_temperature_k"], 400.0);
+        assert_eq!(written["density_kg_m3"], snapshot.density_kg_m3);
     }
 }

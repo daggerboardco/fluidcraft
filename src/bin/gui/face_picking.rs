@@ -63,6 +63,12 @@ pub(super) struct FaceCache {
 }
 
 impl FaceCache {
+    /// Tests: each face's colour as last painted.
+    #[cfg(test)]
+    pub(super) fn painted_colours(&self) -> &[Color32] {
+        &self.colours
+    }
+
     fn new(faces: Arc<Vec<FaceGroup>>) -> Option<Self> {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
@@ -578,11 +584,16 @@ impl Workspace {
         if let Some(cache) = self.face_cache.as_mut() {
             cache.hover_at = None;
         }
+        // Each body in its material's colour (#149); on Boundary conditions
+        // the faces keep their regions' colours.
+        let by_material = self.colours_by_material();
         let order = self.custom_region_order();
+        let body = self.body_colour(&fluidcraft::geometry_tree::Key::Body);
         // A face with no name (names from another model) takes a plain
         // grey.
         let colours: Vec<Color32> = (0..faces.len())
             .map(|index| match self.face_names.get(index) {
+                _ if by_material => body,
                 Some(name) => region_colour_in(name, &order),
                 None => Color32::from_gray(170),
             })
@@ -590,7 +601,11 @@ impl Workspace {
         if let Some(cache) = self.face_cache.as_mut() {
             cache.paint(ui, colours);
         }
-        self.face_legend(ui, rect, Hint::Faces);
+        if by_material {
+            self.paint_material_legend(ui, rect, Hint::Faces);
+        } else {
+            self.face_legend(ui, rect, Hint::Faces);
+        }
     }
 
     /// The assignment menu over the view.

@@ -2,7 +2,7 @@
 
 The solids in the read-only **Default** material library. Properties are Constant, at about 20 °C, in SI units: density ρ (kg/m³), thermal conductivity k (W/(m·K)) and specific heat cp (J/(kg·K)). In the first version solids are not part of the calculation, so only **density is required**; conductivity and specific heat are filled where a clean source exists and are needed once heat transfer is added.
 
-Status: agreed list; data files not yet generated.
+Status: agreed list; the data file `data/solids/default-solids.json` is generated from the First version table below by `scripts/generate_solid_table.py` (values copied as written, with their source key; a value marked — stays empty). Run the script again after editing the table.
 
 ## Sourcing policy
 

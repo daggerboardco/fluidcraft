@@ -1,0 +1,1365 @@
+{
+  "schema_version": 1,
+  "generated_from": "docs/materials/default-solids.md",
+  "generator": "scripts/generate_solid_table.py",
+  "temperature_note": "Constant properties at about 20 °C, SI units.",
+  "sources": {
+    "M": {
+      "source": "MIL-HDBK-5J, *Metallic Materials and Elements for Aerospace Vehicle Structures* (2003), Distribution Statement A",
+      "licence": "US government work, public release"
+    },
+    "N": {
+      "source": "NIST Cryogenic Materials Properties, https://trc.nist.gov/cryogenics/materials/materialproperties.htm (fits evaluated at 293 K)",
+      "licence": "US government work (NIST non-SRD data); ship NIST's public-domain notice"
+    },
+    "W": {
+      "source": "*Wood Handbook*, FPL-GTR-190, ch. 4, USDA Forest Products Laboratory (2010)",
+      "licence": "US government work"
+    },
+    "H": {
+      "source": "US military handbooks: MIL-HDBK-694A *Aluminum and Aluminum Alloys*; MIL-HDBK-698A *Copper and Copper Alloys* (1971); MIL-HDBK-722 *Glass* (1969); MIL-HDBK-700A *Plastics* (1975)",
+      "licence": "US government works"
+    },
+    "Z": {
+      "source": "NISTIR 5632, Hubbell & Seltzer (1995), Table 1 (element densities)",
+      "licence": "US government work (NIST non-SRD)"
+    },
+    "F": {
+      "source": "Lyon & Janssens, *Polymer Flammability*, DOT/FAA/AR-05/14, FAA (2005), Table A-3 (values at 295 K)",
+      "licence": "US government report; its table compiles values from other publications, so values are used singly, each cited"
+    },
+    "B": {
+      "source": "Peacock, Davis & Lee, NBSIR 88-3752, NBS (1988), Table 2",
+      "licence": "US government report; values cited there to other publications, used singly"
+    },
+    "D": {
+      "source": "Wikidata (density P2054, thermal conductivity P2068, specific heat P2056)",
+      "licence": "CC0; **check** = no federal or primary reference behind the Wikidata value (a reference to another wiki or a commercial handbook does not count), cross-check before release"
+    }
+  },
+  "solids": [
+    {
+      "number": 1,
+      "id": "aluminium-6061-t6",
+      "name": "Aluminium 6061-T6",
+      "group": "Metal",
+      "grade": "UNS A96061",
+      "density_kg_m3": {
+        "value": 2713,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2713 (M)"
+      },
+      "conductivity_w_m_k": {
+        "value": 154,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "154 (N)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 943,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "943 (N)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 2,
+      "id": "aluminium-1100-commercially-pure",
+      "name": "Aluminium 1100 (commercially pure)",
+      "group": "Metal",
+      "grade": "UNS A91100",
+      "density_kg_m3": {
+        "value": 2699,
+        "source": "Z",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2699 (Z)"
+      },
+      "conductivity_w_m_k": {
+        "value": 212,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "212 (N)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 897,
+        "source": "D",
+        "qualifier": "",
+        "source_note": "",
+        "check": true,
+        "text": "897 (D, check)"
+      },
+      "notes": "ρ and cp are for pure Al",
+      "check": true
+    },
+    {
+      "number": 3,
+      "id": "aluminium-7075-t6",
+      "name": "Aluminium 7075-T6",
+      "group": "Metal",
+      "grade": "UNS A97075",
+      "density_kg_m3": {
+        "value": 2796,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2796 (M)"
+      },
+      "conductivity_w_m_k": {
+        "value": 121,
+        "source": "H",
+        "qualifier": "at 25 °C",
+        "source_note": "",
+        "check": false,
+        "text": "121 at 25 °C (H)"
+      },
+      "specific_heat_j_kg_k": null,
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 4,
+      "id": "carbon-steel-aisi-1025",
+      "name": "Carbon steel AISI 1025",
+      "group": "Metal",
+      "grade": "AMS 5046",
+      "density_kg_m3": {
+        "value": 7861,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "7861 (M)"
+      },
+      "conductivity_w_m_k": {
+        "value": 51.9,
+        "source": "M",
+        "qualifier": "at 0 °C",
+        "source_note": "",
+        "check": false,
+        "text": "51.9 at 0 °C (M)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 486,
+        "source": "M",
+        "qualifier": "50–100 °C mean",
+        "source_note": "",
+        "check": false,
+        "text": "486, 50–100 °C mean (M)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 5,
+      "id": "stainless-steel-304",
+      "name": "Stainless steel 304",
+      "group": "Metal",
+      "grade": "UNS S30400, annealed",
+      "density_kg_m3": {
+        "value": 7916,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "7916 (M)"
+      },
+      "conductivity_w_m_k": {
+        "value": 15.1,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "15.1 (N)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 471,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "471 (N)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 6,
+      "id": "stainless-steel-316",
+      "name": "Stainless steel 316",
+      "group": "Metal",
+      "grade": "UNS S31600, annealed",
+      "density_kg_m3": {
+        "value": 7916,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "7916 (M)"
+      },
+      "conductivity_w_m_k": {
+        "value": 15.1,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "15.1 (N)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 485,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "485 (N)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 7,
+      "id": "copper-oxygen-free",
+      "name": "Copper, oxygen-free",
+      "group": "Metal",
+      "grade": "C10100/C10200",
+      "density_kg_m3": {
+        "value": 8941,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "8941 (H)"
+      },
+      "conductivity_w_m_k": {
+        "value": 397,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "397 (N)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 389,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "389 (N)"
+      },
+      "notes": "Also used for PCB copper",
+      "check": false
+    },
+    {
+      "number": 8,
+      "id": "titanium-ti-6al-4v",
+      "name": "Titanium Ti-6Al-4V",
+      "group": "Metal",
+      "grade": "UNS R56400",
+      "density_kg_m3": {
+        "value": 4429,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "4429 (M)"
+      },
+      "conductivity_w_m_k": {
+        "value": 7.4,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "7.4 (N)"
+      },
+      "specific_heat_j_kg_k": null,
+      "notes": "cp only as a curve in M",
+      "check": false
+    },
+    {
+      "number": 9,
+      "id": "nickel-alloy-718",
+      "name": "Nickel alloy 718",
+      "group": "Metal",
+      "grade": "UNS N07718",
+      "density_kg_m3": {
+        "value": 8221,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "8221 (M)"
+      },
+      "conductivity_w_m_k": {
+        "value": 9.7,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "9.7 (N)"
+      },
+      "specific_heat_j_kg_k": null,
+      "notes": "k slightly extrapolated from data to 293 K",
+      "check": false
+    },
+    {
+      "number": 10,
+      "id": "magnesium-alloy-az31b",
+      "name": "Magnesium alloy AZ31B",
+      "group": "Metal",
+      "grade": "sheet/plate",
+      "density_kg_m3": {
+        "value": 1769,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1769 (M)"
+      },
+      "conductivity_w_m_k": null,
+      "specific_heat_j_kg_k": null,
+      "notes": "k and cp only as curves in M",
+      "check": false
+    },
+    {
+      "number": 11,
+      "id": "lead",
+      "name": "Lead",
+      "group": "Metal",
+      "grade": "pure",
+      "density_kg_m3": {
+        "value": 11350,
+        "source": "Z",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "11350 (Z)"
+      },
+      "conductivity_w_m_k": {
+        "value": 35.4,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "35.4 (N)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 131,
+        "source": "D",
+        "qualifier": "",
+        "source_note": "",
+        "check": true,
+        "text": "131 (D, check)"
+      },
+      "notes": "",
+      "check": true
+    },
+    {
+      "number": 12,
+      "id": "ptfe",
+      "name": "PTFE",
+      "group": "Plastic",
+      "grade": "unfilled",
+      "density_kg_m3": {
+        "value": 2150,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2150 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.273,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.273 (N)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1016,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1016 (N)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 13,
+      "id": "polycarbonate",
+      "name": "Polycarbonate",
+      "group": "Plastic",
+      "grade": "unfilled",
+      "density_kg_m3": {
+        "value": 1200,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1200 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.2,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.20 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1220,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1220 (F)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 14,
+      "id": "pvc-rigid",
+      "name": "PVC, rigid",
+      "group": "Plastic",
+      "grade": "unplasticised",
+      "density_kg_m3": {
+        "value": 1415,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1415 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.19,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.19 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 980,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "980 (F)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 15,
+      "id": "acrylic-pmma",
+      "name": "Acrylic (PMMA)",
+      "group": "Plastic",
+      "grade": "cast or extruded",
+      "density_kg_m3": {
+        "value": 1175,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1175 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.2,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.20 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1400,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1400 (F)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 16,
+      "id": "polypropylene",
+      "name": "Polypropylene",
+      "group": "Plastic",
+      "grade": "homopolymer",
+      "density_kg_m3": {
+        "value": 880,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "880 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.15,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.15 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1880,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1880 (F)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 17,
+      "id": "hdpe",
+      "name": "HDPE",
+      "group": "Plastic",
+      "grade": "",
+      "density_kg_m3": {
+        "value": 959,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "959 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.43,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.43 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 2000,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2000 (F)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 18,
+      "id": "polyurethane-foam-rigid",
+      "name": "Polyurethane foam, rigid",
+      "group": "Foam",
+      "grade": "closed-cell, 32 kg/m³",
+      "density_kg_m3": {
+        "value": 32,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "32 (N)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.039,
+        "source": "N",
+        "qualifier": "CO2-blown",
+        "source_note": "",
+        "check": false,
+        "text": "0.039, CO2-blown (N)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1512,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1512 (N)"
+      },
+      "notes": "k depends on blowing gas and ageing",
+      "check": false
+    },
+    {
+      "number": 19,
+      "id": "silicon",
+      "name": "Silicon",
+      "group": "Electronics",
+      "grade": "single crystal, undoped",
+      "density_kg_m3": {
+        "value": 2330,
+        "source": "Z",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2330 (Z)"
+      },
+      "conductivity_w_m_k": {
+        "value": 150,
+        "source": "D",
+        "qualifier": "",
+        "source_note": "",
+        "check": true,
+        "text": "150 (D, check)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 703,
+        "source": "D",
+        "qualifier": "",
+        "source_note": "",
+        "check": true,
+        "text": "703 (D, check)"
+      },
+      "notes": "",
+      "check": true
+    },
+    {
+      "number": 20,
+      "id": "pcb-copper",
+      "name": "PCB copper",
+      "group": "Electronics",
+      "grade": "= Copper, oxygen-free",
+      "density_kg_m3": {
+        "value": 8941,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "8941 (H)"
+      },
+      "conductivity_w_m_k": {
+        "value": 397,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "397 (N)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 389,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "389 (N)"
+      },
+      "notes": "For explicitly modelled traces and planes",
+      "check": false
+    },
+    {
+      "number": 21,
+      "id": "borosilicate-glass",
+      "name": "Borosilicate glass",
+      "group": "Glass",
+      "grade": "low expansion",
+      "density_kg_m3": {
+        "value": 2230,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2230 (H)"
+      },
+      "conductivity_w_m_k": {
+        "value": 1.19,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1.19 (H)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 741,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "741 (H)"
+      },
+      "notes": "20 °C values interpolated from H's 0 and 200 °C data",
+      "check": false
+    },
+    {
+      "number": 22,
+      "id": "southern-pine-12-percent-moisture",
+      "name": "Southern pine, 12 % moisture",
+      "group": "Wood",
+      "grade": "specific gravity 0.54",
+      "density_kg_m3": {
+        "value": 605,
+        "source": "W",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "605 (W)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.15,
+        "source": "W",
+        "qualifier": "across grain, ≈ 0.27 along grain",
+        "source_note": "",
+        "check": false,
+        "text": "0.15 across grain, ≈ 0.27 along grain (W)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1620,
+        "source": "W",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1620 (W)"
+      },
+      "notes": "Conducts differently along and across the grain",
+      "check": false
+    },
+    {
+      "number": 23,
+      "id": "red-oak-12-percent-moisture",
+      "name": "Red oak, 12 % moisture",
+      "group": "Wood",
+      "grade": "specific gravity 0.65",
+      "density_kg_m3": {
+        "value": 728,
+        "source": "W",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "728 (W)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.18,
+        "source": "W",
+        "qualifier": "across grain, ≈ 0.32 along grain",
+        "source_note": "",
+        "check": false,
+        "text": "0.18 across grain, ≈ 0.32 along grain (W)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1620,
+        "source": "W",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1620 (W)"
+      },
+      "notes": "As above",
+      "check": false
+    },
+    {
+      "number": 24,
+      "id": "aluminium-6063-t6",
+      "name": "Aluminium 6063-T6",
+      "group": "Metal",
+      "grade": "UNS A96063",
+      "density_kg_m3": {
+        "value": 2713,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2713 (H)"
+      },
+      "conductivity_w_m_k": {
+        "value": 201,
+        "source": "H",
+        "qualifier": "at 25 °C",
+        "source_note": "",
+        "check": false,
+        "text": "201 at 25 °C (H)"
+      },
+      "specific_heat_j_kg_k": null,
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 25,
+      "id": "zinc",
+      "name": "Zinc",
+      "group": "Metal",
+      "grade": "pure",
+      "density_kg_m3": {
+        "value": 7133,
+        "source": "Z",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "7133 (Z)"
+      },
+      "conductivity_w_m_k": {
+        "value": 120,
+        "source": "D",
+        "qualifier": "",
+        "source_note": "",
+        "check": true,
+        "text": "120 (D, check)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 388,
+        "source": "D",
+        "qualifier": "",
+        "source_note": "",
+        "check": true,
+        "text": "388 (D, check)"
+      },
+      "notes": "",
+      "check": true
+    },
+    {
+      "number": 26,
+      "id": "brass-cartridge-70-30",
+      "name": "Brass, cartridge (70/30)",
+      "group": "Metal",
+      "grade": "C26000",
+      "density_kg_m3": {
+        "value": 8525,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "8525 (H)"
+      },
+      "conductivity_w_m_k": {
+        "value": 121,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "121 (H)"
+      },
+      "specific_heat_j_kg_k": null,
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 27,
+      "id": "phosphor-bronze",
+      "name": "Phosphor bronze",
+      "group": "Metal",
+      "grade": "C51000, wrought",
+      "density_kg_m3": {
+        "value": 8858,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "8858 (H)"
+      },
+      "conductivity_w_m_k": {
+        "value": 69.2,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "69.2 (H)"
+      },
+      "specific_heat_j_kg_k": null,
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 28,
+      "id": "tin-bronze",
+      "name": "Tin bronze",
+      "group": "Metal",
+      "grade": "C90300, cast",
+      "density_kg_m3": {
+        "value": 8802,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "8802 (H)"
+      },
+      "conductivity_w_m_k": {
+        "value": 74.8,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "74.8 (H)"
+      },
+      "specific_heat_j_kg_k": null,
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 29,
+      "id": "manganese-bronze",
+      "name": "Manganese bronze",
+      "group": "Metal",
+      "grade": "C86500, cast",
+      "density_kg_m3": {
+        "value": 8332,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "8332 (M)"
+      },
+      "conductivity_w_m_k": {
+        "value": 86.5,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "86.5 (M)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 377,
+        "source": "M",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "377 (M)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 30,
+      "id": "soda-lime-glass",
+      "name": "Soda-lime glass",
+      "group": "Glass",
+      "grade": "window/container",
+      "density_kg_m3": {
+        "value": 2480,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "range 2460–2490",
+        "check": false,
+        "text": "2480 (H, range 2460–2490)"
+      },
+      "conductivity_w_m_k": {
+        "value": 1.03,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1.03 (H)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 783,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "783 (H)"
+      },
+      "notes": "20 °C values interpolated",
+      "check": false
+    },
+    {
+      "number": 31,
+      "id": "fused-silica",
+      "name": "Fused silica",
+      "group": "Glass",
+      "grade": "",
+      "density_kg_m3": {
+        "value": 2200,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2200 (H)"
+      },
+      "conductivity_w_m_k": {
+        "value": 1.49,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1.49 (H)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 699,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "699 (H)"
+      },
+      "notes": "20 °C values interpolated",
+      "check": false
+    },
+    {
+      "number": 32,
+      "id": "abs",
+      "name": "ABS",
+      "group": "Plastic",
+      "grade": "unfilled",
+      "density_kg_m3": {
+        "value": 1050,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1050 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.26,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.26 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1500,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1500 (F)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 33,
+      "id": "acetal-pom",
+      "name": "Acetal (POM)",
+      "group": "Plastic",
+      "grade": "unfilled",
+      "density_kg_m3": {
+        "value": 1420,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1420 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.23,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.23 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1370,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1370 (F)"
+      },
+      "notes": "Homopolymer or copolymer not stated",
+      "check": false
+    },
+    {
+      "number": 34,
+      "id": "peek",
+      "name": "PEEK",
+      "group": "Plastic",
+      "grade": "unfilled",
+      "density_kg_m3": {
+        "value": 1310,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1310 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.2,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.20 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1700,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1700 (F)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 35,
+      "id": "nylon-6-pa6",
+      "name": "Nylon 6 (PA6)",
+      "group": "Plastic",
+      "grade": "unfilled",
+      "density_kg_m3": {
+        "value": 1130,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1130 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.24,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.24 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1550,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1550 (F)"
+      },
+      "notes": "Moisture state not stated; N's generic nylon gives k 0.338",
+      "check": false
+    },
+    {
+      "number": 36,
+      "id": "nylon-66-pa66",
+      "name": "Nylon 66 (PA66)",
+      "group": "Plastic",
+      "grade": "unfilled",
+      "density_kg_m3": {
+        "value": 1140,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1140 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.23,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.23 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1570,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1570 (F)"
+      },
+      "notes": "As above",
+      "check": false
+    },
+    {
+      "number": 37,
+      "id": "polyimide-film",
+      "name": "Polyimide film",
+      "group": "Plastic",
+      "grade": "",
+      "density_kg_m3": {
+        "value": 1395,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "generic polyimide",
+        "check": false,
+        "text": "1395 (F, generic polyimide)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.191,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.191 (N)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 747,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "747 (N)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 38,
+      "id": "epdm-rubber",
+      "name": "EPDM rubber",
+      "group": "Elastomer",
+      "grade": "unfilled",
+      "density_kg_m3": {
+        "value": 930,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "930 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.2,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.20 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 2000,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2000 (F)"
+      },
+      "notes": "Filled commercial parts are denser",
+      "check": false
+    },
+    {
+      "number": 39,
+      "id": "silicone-rubber",
+      "name": "Silicone rubber",
+      "group": "Elastomer",
+      "grade": "unfilled",
+      "density_kg_m3": {
+        "value": 970,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "970 (F)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.23,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.23 (F)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1590,
+        "source": "F",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1590 (F)"
+      },
+      "notes": "Filled commercial grades are denser",
+      "check": false
+    },
+    {
+      "number": 40,
+      "id": "concrete-normal-weight",
+      "name": "Concrete, normal weight",
+      "group": "Building",
+      "grade": "",
+      "density_kg_m3": {
+        "value": 2280,
+        "source": "B",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "2280 (B)"
+      },
+      "conductivity_w_m_k": {
+        "value": 1.8,
+        "source": "B",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1.8 (B)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1040,
+        "source": "B",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1040 (B)"
+      },
+      "notes": "",
+      "check": false
+    },
+    {
+      "number": 41,
+      "id": "gypsum-board",
+      "name": "Gypsum board",
+      "group": "Building",
+      "grade": "12.7 mm",
+      "density_kg_m3": {
+        "value": 930,
+        "source": "B",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "930 (B)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.17,
+        "source": "B",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "0.17 (B)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 1090,
+        "source": "B",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1090 (B)"
+      },
+      "notes": "Type X and lightweight boards differ",
+      "check": false
+    },
+    {
+      "number": 42,
+      "id": "fr-4-laminate-bare-no-copper",
+      "name": "FR-4 laminate (bare, no copper)",
+      "group": "Electronics",
+      "grade": "G-10/FR-4",
+      "density_kg_m3": {
+        "value": 1820,
+        "source": "H",
+        "qualifier": "",
+        "source_note": "",
+        "check": false,
+        "text": "1820 (H)"
+      },
+      "conductivity_w_m_k": {
+        "value": 0.6,
+        "source": "N",
+        "qualifier": "through the board, 0.85 in-plane",
+        "source_note": "G-10 data",
+        "check": false,
+        "text": "0.60 through the board, 0.85 in-plane (N, G-10 data)"
+      },
+      "specific_heat_j_kg_k": {
+        "value": 977,
+        "source": "N",
+        "qualifier": "",
+        "source_note": "G-10 data",
+        "check": false,
+        "text": "977 (N, G-10 data)"
+      },
+      "notes": "Uses the through-board value until direction-dependent conductivity exists",
+      "check": false
+    }
+  ]
+}

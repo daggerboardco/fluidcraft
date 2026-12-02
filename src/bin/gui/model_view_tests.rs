@@ -81,18 +81,32 @@ fn write_generated(app: &Workspace) {
     std::fs::write(dir.join("surface.stl"), GENERATED).unwrap();
 }
 
-/// The wireframe edges a frame drew (the 3D view's thin accent lines).
+/// The wireframe edges a frame drew (the 3D view's thin lines: the
+/// imported model's in its material's colour, the generated surface's in
+/// the accent colour).
 fn wireframe_edges(output: &egui::FullOutput) -> usize {
     output
         .shapes
         .iter()
         .filter(|clipped| match &clipped.shape {
-            egui::Shape::LineSegment { stroke, .. } => {
-                stroke.width == 0.6 && stroke.color == Tokens::get().accent
-            }
+            egui::Shape::LineSegment { stroke, .. } => stroke.width == 0.6,
             _ => false,
         })
         .count()
+}
+
+/// The colours of the wireframe edges a frame drew.
+fn wireframe_colours(output: &egui::FullOutput) -> std::collections::BTreeSet<[u8; 4]> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { stroke, .. } if stroke.width == 0.6 => {
+                Some(stroke.color.to_array())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether the frame painted the model's shaded faces: the face image the
@@ -408,13 +422,31 @@ fn a_hidden_piece_stays_hidden_on_other_branches() {
             "STL on {branch:?}: {description}"
         );
     }
-    // Shown again, the STL model's wireframe is drawn on every branch.
+    // Shown again, the STL model's wireframe is drawn on every branch, in
+    // its material's colour (grey while Unassigned), and in the regions'
+    // place on Boundary conditions in the accent colour.
     app.set_piece_visible(&Key::Body, true);
     for branch in SETUP {
         app.select_branch(branch);
         let output = settled(&mut app, &ctx);
         assert!(wireframe_edges(&output) > 0, "STL on {branch:?}: not drawn");
+        let expected = if branch == Branch::BoundaryConditions {
+            Tokens::get().accent
+        } else {
+            crate::material_dialogs::UNASSIGNED_COLOUR
+        };
+        assert_eq!(
+            wireframe_colours(&output),
+            [expected.to_array()].into(),
+            "STL on {branch:?}"
+        );
     }
+    app.give_water();
+    app.select_branch(Branch::Materials);
+    let output = settled(&mut app, &ctx);
+    let water = app.body_colour(&Key::Body);
+    assert_ne!(water, crate::material_dialogs::UNASSIGNED_COLOUR);
+    assert_eq!(wireframe_colours(&output), [water.to_array()].into());
     app.step_faces = step;
     app.select_branch(Branch::Materials);
     // A hidden boundary region leaves only its own faces out, and the

@@ -645,10 +645,9 @@ mod tests {
         app.domain.enabled = true;
         for (stage, label) in [
             (MESH, "Background cell size [mm]"),
-            (PHYSICS, "Operating temperature [°C]"),
             (PHYSICS, "Flow type"),
-            (PHYSICS, "Fluid"),
-            (PHYSICS, "Operating temperature unit: °C"),
+            (PHYSICS, "Edit material…"),
+            (PHYSICS, "Edit scenario environment…"),
             (BOUNDARY_CONDITIONS, "Outlet kinematic pressure [m²/s²]"),
             (SOLVE, "Ranks"),
         ] {

@@ -18,6 +18,7 @@ pub mod hardware;
 pub mod history;
 pub mod internal_flow;
 pub mod launch;
+pub mod material_library;
 pub mod materials;
 pub mod meshing;
 pub mod of;

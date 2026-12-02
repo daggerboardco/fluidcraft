@@ -18,6 +18,8 @@ mod geometry_import;
 mod geometry_tree;
 #[path = "gui/home.rs"]
 mod home;
+#[path = "gui/material_dialogs.rs"]
+mod material_dialogs;
 #[path = "gui/menu_bar.rs"]
 mod menu_bar;
 #[cfg(all(test, feature = "gui-tests"))]
@@ -497,8 +499,14 @@ struct Workspace {
     /// The Change length units dialog, while it is open.
     length_units: Option<unit_fields::LengthUnitsDialog>,
     layers: bool,
-    fluid: String,
-    temperature: f64,
+    /// The Scenario's materials: its Environment, each body's material and
+    /// the study's Local copies (#149). Changed only by Edit material and
+    /// Edit scenario environment.
+    materials: fluidcraft::material_library::StudyMaterials,
+    /// The Edit material dialog, while it is open.
+    material_dialog: Option<material_dialogs::MaterialDialog>,
+    /// The Edit scenario environment dialog, while it is open.
+    environment_dialog: Option<material_dialogs::EnvironmentDialog>,
     ranks: usize,
     status: String,
     detail: String,
@@ -616,8 +624,9 @@ impl Default for Workspace {
             field_units: Default::default(),
             length_units: None,
             layers: false,
-            fluid: "water".into(),
-            temperature: 293.15,
+            materials: Default::default(),
+            material_dialog: None,
+            environment_dialog: None,
             ranks: 1,
             job: None,
             status: "Choose geometry or a template to begin".into(),
@@ -1170,10 +1179,14 @@ impl Workspace {
             domain: self.domain.selected().map(Box::new),
             internal_flow: None,
             path: self.case.clone().into(),
-            fluid: Some(self.fluid.clone()),
+            fluid: None,
             fluid_file: None,
-            temperature_k: Some(self.temperature),
+            temperature_k: None,
             fluid_overrides: None,
+            // The Scenario fluid's Local copy at the Environment; with no
+            // fluid assigned yet the case gets the default properties and
+            // the fluid is written once it is assigned.
+            material: self.scenario_snapshot().map(Box::new),
             overwrite: false,
             geometry: (!self.geometry.trim().is_empty()).then(|| self.geometry.clone().into()),
             scale: self.scale,
@@ -1275,8 +1288,6 @@ impl Workspace {
             Some("Fix the flow box in Geometry.".into())
         } else if !(self.scale.is_finite() && self.scale > 0.0) {
             Some("This document's geometry scale is invalid.".into())
-        } else if !stages::fluid_in_range(&self.fluid, self.temperature) {
-            Some("Choose a fluid and a temperature in its valid range in Materials.".into())
         } else {
             None
         }
@@ -1366,10 +1377,23 @@ impl Workspace {
                     accessibility::status(ui, &solved);
                 }
                 let summary_available = self.start_summary_ui(ui);
-                // The toolbar's needs: both ways to start agree.
+                // The toolbar's needs: both ways to start agree. A body with
+                // no material is a link that opens Edit material for it.
                 let needs = self.solve_needs();
                 for need in &needs {
-                    ui.label(&need.text);
+                    if need.material.is_some() {
+                        let link = ui.link(&need.text);
+                        if link.clicked() {
+                            self.follow_need(need, Some(link.id));
+                        }
+                    } else {
+                        ui.label(&need.text);
+                    }
+                }
+                // A fluid's data not reaching the Environment: said, never
+                // blocking.
+                if let Some(warning) = self.material_warning() {
+                    accessibility::status(ui, &warning);
                 }
                 ui.label(if ready {
                     "A completed run is not verified or validated; mesh quality is not certified."
@@ -1526,9 +1550,20 @@ impl Workspace {
                 self.say_if_body_hidden(ui, rect);
                 face_picking::Hint::Faces
             }
-            home::ViewSurface::Wireframe { mesh, .. } => {
-                draw_wireframe(ui, rect, axes, mesh, self.zoom, self.pan);
+            home::ViewSurface::Wireframe { mesh, generated } => {
+                // The imported model in its material's colour (#149); the
+                // generated surface in the accent colour.
+                let by_material = !generated && self.colours_by_material();
+                let colour = if by_material {
+                    self.body_colour(&fluidcraft::geometry_tree::Key::Body)
+                } else {
+                    Tokens::get().accent
+                };
+                draw_wireframe(ui, rect, axes, mesh, self.zoom, self.pan, colour);
                 self.face_cache = None;
+                if by_material {
+                    self.paint_material_legend(ui, rect, face_picking::Hint::Wireframe);
+                }
                 face_picking::Hint::Wireframe
             }
         }
@@ -1565,6 +1600,7 @@ fn draw_wireframe(
     mesh: &fluidcraft::geometry::StlMesh,
     zoom: f32,
     pan: egui::Vec2,
+    colour: Color32,
 ) {
     let (lo, hi) = mesh.bounding_box();
     let extent = (0..3)
@@ -1572,7 +1608,7 @@ fn draw_wireframe(
         .fold(0.0_f32, f32::max)
         .max(f32::EPSILON);
     let factor = rect.width().min(rect.height()) * 0.65 * zoom / extent;
-    let stroke = egui::Stroke::new(0.6, Tokens::get().accent);
+    let stroke = egui::Stroke::new(0.6, colour);
     let painter = ui.painter();
     for triangle in mesh.triangles.iter().take(100_000) {
         let points = [triangle.v0, triangle.v1, triangle.v2].map(|v| {
@@ -1752,6 +1788,8 @@ impl Workspace {
         self.confirm_selection(ctx);
         self.example_dialog(ctx);
         self.length_units_dialog(ctx);
+        self.material_dialog(ctx);
+        self.environment_dialog(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {
