@@ -451,21 +451,23 @@ impl Workspace {
                 );
             }
             let mut stops = Vec::new();
-            let (unit, ids) = unit_fields::vector_with_ids(
+            let (unit, ids) = unit_fields::vector_with_info(
                 ui,
                 &velocity_spec(&vkey),
                 velocity_unit,
                 &mut dialog.initial.velocity,
+                Some("Initial velocity"),
             );
             stops.extend(ids);
             if let Some(unit) = unit {
                 dialog.units.insert(Quantity::Velocity, unit);
             }
-            let (unit, ids) = unit_fields::value_with_ids(
+            let (unit, ids) = unit_fields::value_with_info(
                 ui,
                 &pressure_spec(&pkey),
                 pressure_unit,
                 &mut dialog.initial.pressure_pa,
+                Some("Initial pressure"),
             );
             stops.extend(ids);
             if let Some(unit) = unit {

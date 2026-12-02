@@ -631,4 +631,15 @@ fn screenshot_scenes() {
         distribution: Some(fluidcraft::of::install::Distribution::Foundation),
     }));
     shot.save(&mut app, &dir, "34-about-detected-distribution");
+
+    // Info buttons beside the Environment's fields, and the glossary they
+    // open (#160). Numbered after the scenes of other open pull requests.
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, PHYSICS, "40-info-buttons");
+    app.open_environment_dialog(None);
+    shot.save(&mut app, &dir, "40-info-buttons");
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, PHYSICS, "41-glossary");
+    app.open_glossary(Some("Environment pressure".into()));
+    shot.save(&mut app, &dir, "41-glossary");
 }

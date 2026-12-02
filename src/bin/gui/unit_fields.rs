@@ -183,6 +183,18 @@ pub(super) fn value_with_ids(
     unit: Unit,
     si: &mut f64,
 ) -> (Option<Unit>, Vec<egui::Id>) {
+    value_with_info(ui, spec, unit, si, None)
+}
+
+/// [`value_with_ids`] with an Info button for the glossary entry `info`
+/// after the unit selector; the entry's sentence describes the value field.
+pub(super) fn value_with_info(
+    ui: &mut egui::Ui,
+    spec: &Spec<'_>,
+    unit: Unit,
+    si: &mut f64,
+    info: Option<&str>,
+) -> (Option<Unit>, Vec<egui::Id>) {
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(spec.name);
         step_keys(ui, ui.next_auto_id(), spec, unit, si);
@@ -191,6 +203,9 @@ pub(super) fn value_with_ids(
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_label(name));
         let (chosen, selector) = selector_with_id(ui, spec.name, spec.quantity, unit);
+        if let Some(term) = info {
+            crate::glossary::info(ui, response.id, term);
+        }
         (
             chosen,
             std::iter::once(response.id).chain(selector).collect(),
@@ -217,6 +232,18 @@ pub(super) fn vector_with_ids(
     unit: Unit,
     values: &mut [f64; 3],
 ) -> (Option<Unit>, Vec<egui::Id>) {
+    vector_with_info(ui, spec, unit, values, None)
+}
+
+/// [`vector_with_ids`] with an Info button for the glossary entry `info`;
+/// its sentence describes each of x, y and z.
+pub(super) fn vector_with_info(
+    ui: &mut egui::Ui,
+    spec: &Spec<'_>,
+    unit: Unit,
+    values: &mut [f64; 3],
+    info: Option<&str>,
+) -> (Option<Unit>, Vec<egui::Id>) {
     ui.label(spec.name);
     let label = spec.label(unit);
     ui.horizontal_wrapped(|ui| {
@@ -230,6 +257,12 @@ pub(super) fn vector_with_ids(
             ids.push(response.id);
         }
         let (chosen, selector) = selector_with_id(ui, spec.name, spec.quantity, unit);
+        if let Some(term) = info {
+            for id in &ids {
+                crate::glossary::describe(ui, *id, term);
+            }
+            crate::glossary::info(ui, ids[0], term);
+        }
         ids.extend(selector);
         (chosen, ids)
     })

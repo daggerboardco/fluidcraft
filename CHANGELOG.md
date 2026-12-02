@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- User glossary and Info buttons, first part (#160). Help → Glossary opens a searchable
+  glossary of every term in the app, in plain English, built in from docs/glossary.md. An
+  Info button (a circled "i") beside the fields of Edit material, Edit scenario environment
+  and Initial condition shows a one-line explanation on pointing and opens the glossary at
+  its entry on a click; the same line is the field's screen-reader description, so the
+  button is not an extra Tab stop.
+
 - Help → User guide (#75): a guide to the whole workflow, built into the app from
   docs/user-guide.md so it works offline, shown one section at a time with Previous
   section and Next section. Opening it is announced in the status area, and each

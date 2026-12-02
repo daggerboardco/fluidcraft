@@ -1035,8 +1035,14 @@ impl Workspace {
             ui.label(format!("Bodies: {}", labels.join(", ")));
             let libraries: Vec<String> = Library::ALL.iter().map(|l| l.name().to_owned()).collect();
             let mut name = dialog.library.name().to_owned();
-            let (changed, library_combo) =
-                accessibility::combo_with_id(ui, "Material DB Name", &mut name, &libraries);
+            let (changed, library_combo) = ui
+                .horizontal(|ui| {
+                    let combo =
+                        accessibility::combo_with_id(ui, "Material DB Name", &mut name, &libraries);
+                    glossary::info(ui, combo.1, "Material DB Name");
+                    combo
+                })
+                .inner;
             if changed {
                 if let Some(library) = Library::ALL.into_iter().find(|l| l.name() == name) {
                     dialog.library = library;
@@ -1048,7 +1054,13 @@ impl Workspace {
                 .map(|k| k.name().to_owned())
                 .collect();
             let mut kind = dialog.kind.name().to_owned();
-            let (changed, type_combo) = accessibility::combo_with_id(ui, "Type", &mut kind, &kinds);
+            let (changed, type_combo) = ui
+                .horizontal(|ui| {
+                    let combo = accessibility::combo_with_id(ui, "Type", &mut kind, &kinds);
+                    glossary::info(ui, combo.1, "Material type");
+                    combo
+                })
+                .inner;
             if changed {
                 if let Some(kind) = MaterialType::ALL.into_iter().find(|k| k.name() == kind) {
                     dialog.kind = kind;
@@ -1083,6 +1095,7 @@ impl Workspace {
                                 choices.iter().map(|m| m.name.clone()).collect();
                             accessibility::combo_with_id(ui, "Name", &mut name, &names)
                         };
+                        glossary::info(ui, name_combo, "Material");
                         let source = shown_name.map(|n| source_button(ui, &n, dialog.source_open));
                         (changed, name_combo, source)
                     })
@@ -1248,21 +1261,23 @@ impl Workspace {
             });
             ui.label("Material properties are worked out at this pressure and temperature and held fixed.");
             let mut stops = Vec::new();
-            let (unit, ids) = unit_fields::value_with_ids(
+            let (unit, ids) = unit_fields::value_with_info(
                 ui,
                 &PRESSURE,
                 pressure_unit,
                 &mut dialog.environment.pressure_pa,
+                Some("Environment pressure"),
             );
             stops.extend(ids);
             if let Some(unit) = unit {
                 chosen_units.push((PRESSURE.key, Quantity::Pressure, unit));
             }
-            let (unit, ids) = unit_fields::value_with_ids(
+            let (unit, ids) = unit_fields::value_with_info(
                 ui,
                 &TEMPERATURE,
                 temperature_unit,
                 &mut dialog.environment.temperature_k,
+                Some("Environment temperature"),
             );
             stops.extend(ids);
             if let Some(unit) = unit {

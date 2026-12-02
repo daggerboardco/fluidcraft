@@ -18,6 +18,8 @@ mod geometry_dialogs;
 mod geometry_import;
 #[path = "gui/geometry_tree.rs"]
 mod geometry_tree;
+#[path = "gui/glossary.rs"]
+mod glossary;
 #[path = "gui/home.rs"]
 mod home;
 #[path = "gui/initial_conditions.rs"]

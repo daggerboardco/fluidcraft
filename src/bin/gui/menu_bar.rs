@@ -43,6 +43,7 @@ pub(super) enum MenuCommand {
     CurrentResults,
     Shortcuts,
     UserGuide,
+    Glossary,
     WorkflowHelp,
     OpenFoamSite,
     ReportIssue,
@@ -55,6 +56,8 @@ pub(super) enum Dialog {
     Shortcuts,
     UserGuide,
     WorkflowHelp,
+    /// Help → Glossary, or an Info button's entry (#160).
+    Glossary,
 }
 
 /// What About found about the OpenFOAM operations use.
@@ -108,6 +111,10 @@ pub(super) struct State {
     pub(super) guide_section: usize,
     /// The user guide's enabled controls last frame, in Tab order.
     guide_controls: Vec<egui::Id>,
+    /// Help → Glossary: the search typed, and the entry an Info button
+    /// asked for (scrolled to once).
+    pub(super) glossary_query: String,
+    pub(super) glossary_entry: Option<String>,
 }
 
 impl Default for State {
@@ -127,6 +134,8 @@ impl Default for State {
             opened_url: None,
             guide_section: 0,
             guide_controls: Vec::new(),
+            glossary_query: String::new(),
+            glossary_entry: None,
         }
     }
 }
@@ -373,6 +382,7 @@ impl Workspace {
                 self.open_dialog(Dialog::UserGuide);
                 self.status = format!("User guide opened. {}", user_guide::position(0));
             }
+            MenuCommand::Glossary => self.open_glossary(None),
             MenuCommand::About => {
                 self.open_dialog(Dialog::About);
                 // Probe the OpenFOAM operations would use; again if that changed.
@@ -394,6 +404,23 @@ impl Workspace {
             }
             MenuCommand::OpenFoamSite => self.open_link(OPENFOAM_URL),
             MenuCommand::ReportIssue => self.open_link(REPORT_URL),
+        }
+    }
+
+    /// Help → Glossary, at `entry` when an Info button asked for one.
+    pub(super) fn open_glossary(&mut self, entry: Option<String>) {
+        self.menu_bar.glossary_query.clear();
+        self.menu_bar.guide_controls.clear();
+        self.status = match &entry {
+            Some(term) => format!("Glossary opened at {term}"),
+            None => "Glossary opened".into(),
+        };
+        self.menu_bar.glossary_entry = entry;
+        // An Info button may be in another dialog: focus returns there.
+        let back = self.commands_focus;
+        self.open_dialog(Dialog::Glossary);
+        if self.menu_bar.glossary_entry.is_some() {
+            self.menu_bar.dialog_return = back;
         }
     }
 
@@ -663,6 +690,7 @@ impl Workspace {
             open = open.or(case.inner.is_some().then_some(case.response.id));
             let help = ui.menu_button("Help", |ui| {
                 item(ui, "User guide", MenuCommand::UserGuide, true, &mut chosen);
+                item(ui, "Glossary", MenuCommand::Glossary, true, &mut chosen);
                 item(
                     ui,
                     "Keyboard shortcuts",
@@ -724,6 +752,10 @@ impl Workspace {
                 self.commands_return = None;
             }
         }
+        // An Info button asked for its glossary entry (#160).
+        if let Some(term) = ctx.data_mut(|d| d.remove_temp::<String>(glossary::request_id())) {
+            self.open_glossary(Some(term));
+        }
         self.dialog(&ctx);
         self.preferences_dialog(&ctx);
         if let Some((frames, item, target)) = self.commands_return.take() {
@@ -767,6 +799,7 @@ impl Workspace {
             Dialog::Shortcuts => "Keyboard shortcuts",
             Dialog::WorkflowHelp => "Status and workflow help",
             Dialog::UserGuide => "User guide",
+            Dialog::Glossary => "Glossary",
         };
         // Own Tab before egui's traversal can carry focus out of the modal (it
         // wraps to the menu bar). Close is the only control, except in the user
@@ -785,7 +818,8 @@ impl Workspace {
             let focused = ctx.memory(|m| m.focused());
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             let controls = &self.menu_bar.guide_controls;
-            if let (Dialog::UserGuide, Some(forward), false) = (dialog, tab, controls.is_empty()) {
+            let several = matches!(dialog, Dialog::UserGuide | Dialog::Glossary);
+            if let (true, Some(forward), false) = (several, tab, controls.is_empty()) {
                 let at = focused.and_then(|id| controls.iter().position(|c| *c == id));
                 let n = controls.len();
                 let next = match (at, forward) {
@@ -798,7 +832,10 @@ impl Workspace {
                 ctx.memory_mut(|m| m.request_focus(target));
             }
         }
-        let tab = tab.is_some() && dialog != Dialog::UserGuide;
+        // The user guide and the glossary have several controls; the other
+        // dialogs only Close.
+        let several = matches!(dialog, Dialog::UserGuide | Dialog::Glossary);
+        let tab = tab.is_some() && !several;
         let first = !std::mem::replace(&mut self.menu_bar.dialog_focused, true);
         let mut close = false;
         let mut close_id = None;
@@ -875,6 +912,42 @@ impl Workspace {
                         self.menu_bar.guide_section = moved;
                     }
                 }
+                Dialog::Glossary => {
+                    ui.label("Plain-English explanations of the terms and fields in Fluidcraft.");
+                    let search = ui.add(
+                        egui::TextEdit::singleline(&mut self.menu_bar.glossary_query)
+                            .hint_text("Search the glossary")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.ctx().accesskit_node_builder(search.id, |node| {
+                        node.set_label("Search the glossary")
+                    });
+                    guide_controls.push(search.id);
+                    guide_default = Some(search.id);
+                    let found = glossary::search(&self.menu_bar.glossary_query);
+                    accessibility::status(
+                        ui,
+                        &match found.len() {
+                            0 => "No entries match.".to_owned(),
+                            1 => "1 entry".to_owned(),
+                            n => format!("{n} entries"),
+                        },
+                    );
+                    let target = self.menu_bar.glossary_entry.take();
+                    egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                        for entry in found {
+                            let heading = ui.strong(&entry.term);
+                            if target.as_deref() == Some(entry.term.as_str()) {
+                                heading.scroll_to_me(Some(egui::Align::TOP));
+                            }
+                            ui.label(&entry.short);
+                            for more in &entry.more {
+                                ui.label(more);
+                            }
+                            ui.add_space(6.0);
+                        }
+                    });
+                }
                 Dialog::Shortcuts => {
                     egui::Grid::new("shortcuts").num_columns(2).show(ui, |ui| {
                         for (action, keys) in SHORTCUTS {
@@ -888,7 +961,7 @@ impl Workspace {
             let button = ui.button("Close");
             close = button.clicked();
             close_id = Some(button.id);
-            if dialog == Dialog::UserGuide {
+            if several {
                 guide_controls.push(button.id);
                 // Focus starts on Next section and never leaves the guide's
                 // enabled buttons (a button that just became disabled hands it on).

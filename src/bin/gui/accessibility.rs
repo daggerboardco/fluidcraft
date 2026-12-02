@@ -1219,6 +1219,63 @@ mod tests {
         );
     }
     #[test]
+    fn the_glossary_is_searched_from_the_keyboard() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(1));
+        frame(&mut app, &ctx, vec![]);
+        assert!(tab_to(&mut app, &ctx, "Help"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        frame(&mut app, &ctx, vec![]);
+        assert!(tab_to(&mut app, &ctx, "Glossary"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.menu_bar.dialog, Some(menu_bar::Dialog::Glossary));
+        assert_eq!(app.status, "Glossary opened");
+        assert_eq!(
+            settled_focus(&mut app, &ctx).as_deref(),
+            Some("Search the glossary")
+        );
+        frame(&mut app, &ctx, vec![egui::Event::Text("reynolds".into())]);
+        assert_eq!(app.menu_bar.glossary_query, "reynolds");
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.extend(labels(frame(&mut app, &ctx, vec![])));
+        }
+        assert!(seen.iter().any(|l| l == "2 entries"), "{seen:?}");
+        // Tab: the search field and Close only.
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Close"));
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        assert_eq!(
+            settled_focus(&mut app, &ctx).as_deref(),
+            Some("Search the glossary")
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(app.menu_bar.dialog.is_none());
+        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Help"));
+    }
+    #[test]
     fn the_user_guide_is_read_section_by_section_from_the_keyboard() {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();

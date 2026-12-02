@@ -1086,3 +1086,111 @@ fn tabbing_through_a_long_source_list_scrolls_each_link_into_view() {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[test]
+fn info_buttons_describe_their_fields_and_open_the_glossary_without_a_tab_stop() {
+    let ctx = context();
+    let entry = |term: &str| crate::glossary::entry(term).unwrap().short.clone();
+    for size in SIZES {
+        let (mut app, root) = external_pipe("materials-info");
+        app.give_water();
+        app.navigate(Route::Setup(PHYSICS));
+        app.materials_tree_checked(&ctx, size);
+        app.open_environment_dialog(None);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        on_screen(&out, "Environment pressure: more in the glossary", size);
+        on_screen(&out, "Environment temperature: more in the glossary", size);
+        let nodes = tree(out).nodes;
+        let description = |label: &str| {
+            nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .and_then(|(_, n)| n.description().map(str::to_owned))
+        };
+        // The screen reader reads the sentence with the field itself.
+        assert_eq!(
+            description("Pressure (absolute) [Pa]"),
+            Some(entry("Environment pressure")),
+            "{size:?}"
+        );
+        assert_eq!(
+            description("Temperature [°C]"),
+            Some(entry("Environment temperature"))
+        );
+        // Tab never stops on an Info button.
+        for _ in 0..12 {
+            let focused = focus_label(frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![key(egui::Key::Tab, NONE)],
+            ));
+            assert!(
+                !focused
+                    .as_deref()
+                    .unwrap_or("")
+                    .ends_with("more in the glossary"),
+                "{size:?}: {focused:?}"
+            );
+        }
+        // A click opens the glossary at the entry, over the dialog.
+        assert!(click_named(
+            &mut app,
+            &ctx,
+            size,
+            "Environment pressure: more in the glossary"
+        ));
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(
+            app.menu_bar.dialog,
+            Some(menu_bar::Dialog::Glossary),
+            "{size:?}"
+        );
+        assert_eq!(app.status, "Glossary opened at Environment pressure");
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Escape, NONE)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(app.menu_bar.dialog.is_none());
+        assert!(
+            app.environment_dialog.is_some(),
+            "{size:?}: the dialog stays open"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[test]
+fn edit_material_and_initial_condition_fields_have_info() {
+    let ctx = context();
+    let size = SIZES[0];
+    let (mut app, root) = external_pipe("materials-info-2");
+    app.give_water();
+    app.navigate(Route::Setup(PHYSICS));
+    app.materials_tree_checked(&ctx, size);
+    app.open_material_dialog(vec!["body".into()], None);
+    frame_at(&mut app, &ctx, size, vec![]);
+    let out = frame_at(&mut app, &ctx, size, vec![]);
+    for term in ["Material DB Name", "Material type", "Material"] {
+        on_screen(&out, &format!("{term}: more in the glossary"), size);
+    }
+    let nodes = tree(out).nodes;
+    let described = nodes.iter().any(|(_, n)| {
+        n.label().is_some_and(|l| l.starts_with("Type: "))
+            && n.description()
+                == Some(
+                    crate::glossary::entry("Material type")
+                        .unwrap()
+                        .short
+                        .as_str(),
+                )
+    });
+    assert!(described, "the Type combo carries its description");
+    app.material_dialog = None;
+    app.open_initial_dialog(None, None);
+    frame_at(&mut app, &ctx, size, vec![]);
+    let out = frame_at(&mut app, &ctx, size, vec![]);
+    for term in ["Initial velocity", "Initial pressure"] {
+        on_screen(&out, &format!("{term}: more in the glossary"), size);
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
