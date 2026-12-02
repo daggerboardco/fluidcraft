@@ -13,8 +13,10 @@ visibility or plans; those are the owner's.
 | No reference-product names, no private paths, history guards | local git hooks in the maintainer's clone; `scripts/check_privacy.py` in CI | local hooks only stop pushes from that clone |
 
 **Audit (read-only):** `scripts/audit_merges.py` lists merged pull requests without an
-APPROVED review by someone other than the author. On the last 200 pull requests: 0
-merged with such an approval, 78 merged without one, 9 by bots. Independent reviews
+APPROVED review by someone other than the author, submitted before the merge (an
+approval given afterwards gated nothing). On all 87 merged pull requests (read on
+2026-12-02 with `--limit 1000`): 0 merged with such an approval, 78 merged without one, 9 by
+bots. Independent reviews
 happened (agent reviews reported in the pull requests), but GitHub records none of them
 as an approval, because the pull requests and the reviews come from the same account,
 and GitHub does not let an author approve their own pull request.

@@ -3,9 +3,10 @@ import unittest
 from audit_merges import audit
 
 
-def pr(number, author, *reviews):
-    return {'number': number, 'author': {'login': author},
-            'reviews': [{'author': {'login': who}, 'state': state} for who, state in reviews]}
+def pr(number, author, *reviews, merged='2026-12-01T12:00:00Z'):
+    return {'number': number, 'author': {'login': author}, 'mergedAt': merged,
+            'reviews': [{'author': {'login': who}, 'state': state,
+                         'submittedAt': '2026-12-01T11:00:00Z'} for who, state in reviews]}
 
 
 class MergeAudit(unittest.TestCase):
@@ -22,6 +23,16 @@ class MergeAudit(unittest.TestCase):
         self.assertEqual(reviewed, [1])
         self.assertEqual(unreviewed, [2, 3, 4, 6])
         self.assertEqual(bots, [5, 7])
+
+    def test_an_approval_after_the_merge_does_not_count(self):
+        late = pr(8, 'alice', ('bob', 'APPROVED'))
+        late['reviews'][0]['submittedAt'] = '2026-12-01T13:00:00Z'
+        on_time = pr(9, 'alice', ('bob', 'APPROVED'))
+        unknown = pr(10, 'alice', ('bob', 'APPROVED'))
+        del unknown['reviews'][0]['submittedAt']
+        reviewed, unreviewed, _ = audit([late, on_time, unknown])
+        self.assertEqual(reviewed, [9])
+        self.assertEqual(unreviewed, [8, 10])
 
 
 if __name__ == '__main__':

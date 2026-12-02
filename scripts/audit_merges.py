@@ -2,7 +2,8 @@
 
 Read-only: it asks GitHub (through the `gh` CLI the developer is logged in
 with) for merged pull requests and their reviews, and reports each one whose
-merge had no APPROVED review from someone other than its author. It changes
+merge had no APPROVED review from someone other than its author, submitted
+before the merge. It changes
 nothing and posts nothing. Bots (dependabot) are listed separately.
 
     python3 scripts/audit_merges.py --repo OWNER/NAME --limit 100
@@ -23,8 +24,13 @@ def audit(pulls):
         if author in BOTS or author.endswith('[bot]') or author.startswith('app/'):
             bots.append(pr['number'])
             continue
+        merged = pr.get('mergedAt') or ''
+        # Only approvals submitted before the merge gated it; one given
+        # afterwards (or with no time) does not count.
         approvers = {(r.get('author') or {}).get('login', '') for r in pr.get('reviews', [])
-                     if r.get('state') == 'APPROVED'}
+                     if r.get('state') == 'APPROVED'
+                     and r.get('submittedAt') and merged
+                     and r['submittedAt'] <= merged}
         approvers.discard(author)
         approvers.discard('')
         (reviewed if approvers else unreviewed).append(pr['number'])
@@ -48,4 +54,5 @@ if __name__ == '__main__':
     print(f'merged with an independent approval: {len(reviewed)}')
     print(f'merged without one: {len(unreviewed)}' + (f": {', '.join(f'#{n}' for n in unreviewed)}" if unreviewed else ''))
     print(f'bot pull requests: {len(bots)}')
+    print(f'merged pull requests read: {len(reviewed) + len(unreviewed) + len(bots)}')
     sys.exit(1 if unreviewed else 0)
