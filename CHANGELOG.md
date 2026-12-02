@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Problem reports and update checks, first part (#121). Help → Report an issue now shows
   the whole report first (Fluidcraft and OpenFOAM versions, system, last status, the end of
-  the last operation's log) with local paths and the user name removed, and offers Copy
+  the last operation's log) with paths on this computer, the user and computer names and process ids removed, and offers Copy
   report and, when chosen, Open GitHub draft (the issue form filled in, sent by the user).
   Preferences → Security gains **Send reports to** (Private report, the default, or Public
   GitHub draft) and **Check for updates at start and daily** (off; disabled, and the page

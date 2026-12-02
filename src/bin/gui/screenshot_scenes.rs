@@ -629,6 +629,7 @@ fn screenshot_scenes() {
     app.menu_bar.openfoam = menu_bar::Probe::Done(Ok(menu_bar::Found {
         version: "14".into(),
         distribution: Some(fluidcraft::of::install::Distribution::Foundation),
+        project_dir: None,
     }));
     shot.save(&mut app, &dir, "34-about-detected-distribution");
 

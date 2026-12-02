@@ -64,6 +64,9 @@ pub(super) struct Found {
     pub(super) version: String,
     /// Read from the installation's own files; `None` when they don't say.
     pub(super) distribution: Option<fluidcraft::of::install::Distribution>,
+    /// The installation folder (`WM_PROJECT_DIR`), for problem reports to
+    /// keep only the part of a path below it.
+    pub(super) project_dir: Option<std::path::PathBuf>,
 }
 
 impl Found {
@@ -428,7 +431,15 @@ impl Workspace {
         }
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let user = std::env::var("USER").ok();
-        let scrub = Scrub::new(&named, home.as_deref(), user.as_deref());
+        let openfoam_root = match &self.menu_bar.openfoam {
+            Probe::Done(Ok(found)) => found.project_dir.clone(),
+            _ => None,
+        };
+        let mut scrub =
+            Scrub::new(&named, home.as_deref(), user.as_deref()).with_host(host_name().as_deref());
+        if let Some(root) = &openfoam_root {
+            scrub = scrub.with_openfoam(root);
+        }
         Report {
             fluidcraft: env!("CARGO_PKG_VERSION").into(),
             os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
@@ -925,11 +936,11 @@ impl Workspace {
                     use fluidcraft::problem_report::{draft_url, Destination};
                     let draft = self.prefs.problem_reports == Destination::GithubDraft;
                     ui.label(if draft {
-                        "This is everything the report says. Open GitHub draft fills in a public issue in your web browser; check it there and send it yourself."
+                        "This is everything the report says. Open GitHub draft fills in an issue in the Fluidcraft repository in your web browser; check it there and send it yourself. Who can read it depends on that repository."
                     } else {
-                        "This is everything the report says. Fluidcraft has no private address for reports yet: copy the report and send it to the maintainers privately (SECURITY.md). To file a public GitHub issue instead, choose it in Preferences → Security."
+                        "This is everything the report says. Fluidcraft has no private address for reports yet: copy the report and send it to the maintainers privately (SECURITY.md). To file a GitHub issue draft instead, choose it in Preferences → Security."
                     });
-                    ui.label("Local paths and your user name are removed. Add what you did and what you expected at the top.");
+                    ui.label("Paths on this computer (all of them below your home folder), your user name, the computer's name and process ids are removed. Add what you did and what you expected at the top.");
                     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                         ui.monospace(&self.menu_bar.report);
                     });
@@ -1033,6 +1044,7 @@ fn probe_openfoam(
                         anyhow::Ok(Found {
                             version,
                             distribution,
+                            project_dir: project,
                         })
                     })
                     .map_err(|e| e.to_string())
@@ -1040,4 +1052,27 @@ fn probe_openfoam(
         let _ = sender.send(result);
     });
     receiver
+}
+
+/// This computer's name, for problem reports to remove.
+pub(super) fn host_name() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut buffer = [0u8; 256];
+        // SAFETY: the buffer is valid for its length; gethostname writes at
+        // most that many bytes.
+        let result = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) };
+        if result == 0 {
+            let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
+            let name = String::from_utf8_lossy(&buffer[..end]).trim().to_owned();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::var("COMPUTERNAME").ok()
+    }
 }

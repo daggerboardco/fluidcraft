@@ -344,7 +344,7 @@ pub(super) fn page(ui: &mut egui::Ui, app: &mut Workspace) {
             use fluidcraft::problem_report::Destination;
             const OPTIONS: [(Destination, &str); 2] = [
                 (Destination::Private, "Private report (copy it and send it)"),
-                (Destination::GithubDraft, "Public GitHub draft"),
+                (Destination::GithubDraft, "GitHub issue draft"),
             ];
             let mut selected = OPTIONS
                 .iter()
@@ -361,7 +361,7 @@ pub(super) fn page(ui: &mut egui::Ui, app: &mut Workspace) {
             app.prefs.problem_reports = OPTIONS[selected.min(1)].0;
             note(
                 ui,
-                "Help → Report an issue shows the whole report first: the Fluidcraft and OpenFOAM versions, the system, the last status and the end of the last operation's log, with local paths and your user name removed. Nothing is sent by Fluidcraft. A private address for reports is not set up yet, so a private report is copied and sent by you; a public draft opens GitHub's issue form in your browser.",
+                "Help → Report an issue shows the whole report first: the Fluidcraft and OpenFOAM versions, the system, the last status and the end of the last operation's log, with paths on this computer, your user name, the computer's name and process ids removed. Nothing is sent by Fluidcraft. A private address for reports is not set up yet, so a private report is copied and sent by you; a GitHub issue draft opens the issue form of the Fluidcraft repository in your browser, and who can read it there depends on that repository.",
             );
         });
         kit::settings_section(ui, "updates", "Update checks", |ui| {

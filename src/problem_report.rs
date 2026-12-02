@@ -2,9 +2,11 @@
 //!
 //! A problem report is plain text the user sees in full before it goes
 //! anywhere: the versions, the last status and the operation's log, with
-//! local paths removed. Where it goes is a setting: a private report (no
-//! private address exists yet, so it is copied by hand) or a public GitHub
-//! draft (the issue form opened in the browser, filled in, sent by the user).
+//! paths on this computer, the user's and computer's names and process ids
+//! removed. Where it goes is a setting: a private report (no private
+//! address exists yet, so it is copied by hand) or a GitHub issue draft in
+//! the Fluidcraft repository (the issue form opened in the browser, filled
+//! in, sent by the user; who can read it depends on the repository).
 //!
 //! Update checks stay off until the user turns them on, and run only against
 //! a release channel; none exists yet ([`RELEASE_CHANNEL`] is `None`), so
@@ -12,7 +14,8 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-/// Where public drafts are filed.
+/// Where GitHub issue drafts are filed (the Fluidcraft repository; who can
+/// read an issue there is the repository's setting, not Fluidcraft's).
 pub const ISSUE_FORM: &str = "https://github.com/daggerboardco/fluidcraft/issues/new";
 
 /// The release channel update checks ask, once one exists. Its server is
@@ -36,7 +39,8 @@ pub enum Destination {
     /// the report is shown to copy.
     #[default]
     Private,
-    /// A public GitHub issue draft, opened in the browser to review and send.
+    /// A GitHub issue draft in the Fluidcraft repository, opened in the
+    /// browser to review and send.
     GithubDraft,
 }
 
@@ -54,7 +58,7 @@ pub struct Report {
 }
 
 impl Report {
-    /// The report as the user sees and sends it, local paths removed.
+    /// The report as the user sees and sends it, scrubbed ([`Scrub`]).
     pub fn text(&self, scrub: &Scrub) -> String {
         let log: String = {
             let chars: Vec<char> = self.log.chars().collect();
@@ -78,57 +82,213 @@ impl Report {
     }
 }
 
-/// Removes local paths and the user's name from report text.
+/// Removes local paths, the user's and the computer's names and process
+/// ids from report text.
 #[derive(Clone, Debug, Default)]
 pub struct Scrub {
     /// Folders replaced by a name for what they are, longest first:
     /// ("/srv/someone/studies/pipe", "<study folder>").
     named: Vec<(String, String)>,
+    /// The OpenFOAM installation: `<OpenFOAM>`, the part below it kept.
+    openfoam: Option<String>,
     home: Option<String>,
     user: Option<String>,
+    /// The computer's name, and its first part when that is long enough.
+    hosts: Vec<String>,
+}
+
+/// OpenFOAM's banner lines whose value names this computer, a process or a
+/// local folder (`Host   : "name"`).
+const BANNER_REMOVED: [&str; 7] = ["Host", "PID", "Case", "Slaves", "Hosts", "Roots", "User"];
+
+fn usable_folder(path: &Path) -> Option<String> {
+    (path.is_absolute() && path.components().count() > 1)
+        .then(|| path.to_string_lossy().trim_end_matches('/').to_owned())
 }
 
 impl Scrub {
     /// `named`: folders to call by what they are (the case folder, the
-    /// study folder); `home` becomes `~`; `user`, the login name, is
-    /// replaced wherever it appears as a word.
+    /// study folder); `home`: everything below it is removed; `user`, the
+    /// login name, is replaced wherever it appears as a word.
     pub fn new(named: &[(&Path, &str)], home: Option<&Path>, user: Option<&str>) -> Self {
         let mut named: Vec<(String, String)> = named
             .iter()
-            .filter(|(path, _)| path.is_absolute() && path.components().count() > 1)
-            .map(|(path, name)| {
-                (
-                    path.to_string_lossy().trim_end_matches('/').to_owned(),
-                    format!("<{name}>"),
-                )
-            })
+            .filter_map(|(path, name)| Some((usable_folder(path)?, format!("<{name}>"))))
             .collect();
         named.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
         Self {
             named,
-            home: home
-                .filter(|h| h.is_absolute() && h.components().count() > 1)
-                .map(|h| h.to_string_lossy().trim_end_matches('/').to_owned()),
+            openfoam: None,
+            home: home.and_then(usable_folder),
             user: user.filter(|u| u.len() >= 2).map(str::to_owned),
+            hosts: Vec::new(),
         }
     }
 
-    /// `text` with the named folders, the home folder, every other absolute
-    /// path and the user's name taken out.
+    /// Also call the OpenFOAM installation folder `<OpenFOAM>`, keeping the
+    /// part below it (`<OpenFOAM>/etc/bashrc`).
+    pub fn with_openfoam(mut self, root: &Path) -> Self {
+        self.openfoam = usable_folder(root);
+        self
+    }
+
+    /// Also replace the computer's name (and its first part) as a word.
+    pub fn with_host(mut self, host: Option<&str>) -> Self {
+        self.hosts.clear();
+        if let Some(host) = host.filter(|h| h.len() >= 2) {
+            self.hosts.push(host.to_owned());
+            if let Some((first, _)) = host.split_once('.') {
+                if first.len() >= 3 {
+                    self.hosts.push(first.to_owned());
+                }
+            }
+        }
+        self
+    }
+
+    /// `text` with OpenFOAM's banner values for the host, processes and case,
+    /// the named folders, everything below the home folder, every other
+    /// absolute path and the user's and computer's names taken out.
     pub fn apply(&self, text: &str) -> String {
-        let mut out = text.to_owned();
+        let mut out = remove_banner_values(text);
         for (path, name) in &self.named {
             out = out.replace(path.as_str(), name);
         }
-        if let Some(home) = &self.home {
-            out = out.replace(home.as_str(), "~");
+        if let Some(openfoam) = &self.openfoam {
+            out = out.replace(openfoam.as_str(), "<OpenFOAM>");
         }
-        let out = remove_absolute_paths(&out);
-        match &self.user {
-            Some(user) => replace_word(&out, user, "<user>"),
-            None => out,
+        if let Some(home) = &self.home {
+            out = remove_paths_from(&out, home);
+        }
+        out = remove_paths_from(&out, "~/");
+        out = remove_absolute_paths(&out);
+        if let Some(user) = &self.user {
+            out = replace_word(&out, user, "<user>");
+        }
+        for host in &self.hosts {
+            out = replace_word(&out, host, "<host>");
+        }
+        out
+    }
+}
+
+/// OpenFOAM's banner with the values of [`BANNER_REMOVED`] lines as
+/// `<removed>`; a `Slaves :` list that follows on its own lines goes too.
+fn remove_banner_values(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let key = line.split(':').next().unwrap_or("").trim();
+        let removed = line.contains(':') && BANNER_REMOVED.contains(&key);
+        if !removed {
+            out.push_str(line);
+            continue;
+        }
+        let colon = line.find(':').unwrap_or(line.len());
+        out.push_str(&line[..=colon]);
+        out.push_str(" <removed>");
+        if line.ends_with('\n') {
+            out.push('\n');
+        }
+        // `Slaves :` then a count, `(`, one line each, `)`.
+        if line[colon + 1..].trim().is_empty() {
+            let mut depth = 0i32;
+            while let Some(next) = lines.peek() {
+                let t = next.trim();
+                let is_list =
+                    depth > 0 || t == "(" || t.chars().all(|c| c.is_ascii_digit()) && !t.is_empty();
+                if !is_list {
+                    break;
+                }
+                if t == "(" {
+                    depth += 1;
+                } else if t == ")" {
+                    depth -= 1;
+                }
+                lines.next();
+                if depth == 0 && t == ")" {
+                    break;
+                }
+            }
         }
     }
+    out
+}
+
+/// Where a path starting at `start` ends. Quoted (`"…"`, `'…'`): at the
+/// closing quote or the line's end, spaces included. Unquoted: at
+/// whitespace, quotes, `)`, `,`, `;` or a sentence's `:`/`.`, carrying on
+/// past a space when the next word goes on with folders (`My Studies/x`).
+fn path_end(chars: &[char], start: usize) -> usize {
+    let quote = start
+        .checked_sub(1)
+        .map(|i| chars[i])
+        .filter(|c| matches!(c, '"' | '\''));
+    let mut i = start;
+    if let Some(quote) = quote {
+        while i < chars.len() && chars[i] != quote && chars[i] != '\n' {
+            i += 1;
+        }
+        return i;
+    }
+    loop {
+        while i < chars.len()
+            && !chars[i].is_whitespace()
+            && !matches!(chars[i], '"' | '\'' | ')' | ',' | ';')
+            && !(matches!(chars[i], ':' | '.')
+                && chars.get(i + 1).is_none_or(|n| n.is_whitespace()))
+        {
+            i += 1;
+        }
+        // A space, then a word holding a `/` that is not a new path: the
+        // same path, with a space in a folder name.
+        if chars.get(i) == Some(&' ') {
+            let word: String = chars[i + 1..]
+                .iter()
+                .take_while(|c| !c.is_whitespace())
+                .collect();
+            // Or the line's last word: a file name with a space in it
+            // (`wing 2.stl`). Taking a word too many is safer than leaving
+            // part of a name.
+            let last_on_line = chars[i + 1 + word.chars().count()..]
+                .iter()
+                .take_while(|c| **c != '\n')
+                .all(|c| c.is_whitespace());
+            let new_path = word.starts_with('/') || word.starts_with('<');
+            if !new_path && !word.is_empty() && (word.contains('/') || last_on_line) {
+                i += 1;
+                continue;
+            }
+        }
+        return i;
+    }
+}
+
+/// Every path starting with `prefix` (at a word's start) as `<path>`, with
+/// everything below it.
+fn remove_paths_from(text: &str, prefix: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let prefix: Vec<char> = prefix.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let at_start = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        let matches = at_start && chars[i..].starts_with(&prefix);
+        // `/srv/someone` but not `/srv/someoneelse`.
+        let whole = matches
+            && (prefix.last() == Some(&'/')
+                || chars
+                    .get(i + prefix.len())
+                    .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-'))));
+        if whole {
+            i = path_end(&chars, i + prefix.len()).max(i + prefix.len());
+            out.push_str("<path>");
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 /// Every absolute path (`/` followed by a name, outside a `<…>` name) as
@@ -147,15 +307,7 @@ fn remove_absolute_paths(text: &str) -> String {
                 || !matches!(chars[i - 1], '>' | '~' | '/' | ':')
                     && !chars[i - 1].is_alphanumeric());
         if starts_path {
-            while i < chars.len()
-                && !chars[i].is_whitespace()
-                && !matches!(chars[i], '"' | '\'' | ')' | ',' | ';')
-                // A colon or full stop that ends a sentence is not the path's.
-                && !(matches!(chars[i], ':' | '.')
-                    && chars.get(i + 1).is_none_or(|n| n.is_whitespace()))
-            {
-                i += 1;
-            }
+            i = path_end(&chars, i);
             out.push_str("<path>");
             continue;
         }
@@ -287,16 +439,8 @@ mod tests {
             "Saved <study folder>/pipe.flc"
         );
         assert_eq!(
-            s.apply("sourced /srv/someone/OpenFOAM/OpenFOAM-14/etc/bashrc"),
-            "sourced ~/OpenFOAM/OpenFOAM-14/etc/bashrc"
-        );
-        assert_eq!(
             s.apply("cannot open /data/x.stl: denied"),
             "cannot open <path>: denied"
-        );
-        assert_eq!(
-            s.apply("file \"/srv/a b\" (/opt/openfoam14)"),
-            "file \"<path> b\" (<path>)"
         );
         assert_eq!(
             s.apply("user someone ran; someoneelse ran"),
@@ -318,6 +462,49 @@ mod tests {
     }
 
     #[test]
+    fn everything_below_the_home_folder_is_removed() {
+        let s = scrub();
+        // The folder names below home say what the user works on.
+        assert_eq!(
+            s.apply("sourced /srv/someone/secret-project/bashrc"),
+            "sourced <path>"
+        );
+        assert_eq!(s.apply("in ~/client-x/run, then"), "in <path>, then");
+        assert_eq!(s.apply("home is /srv/someone."), "home is <path>.");
+        // Paths with spaces, quoted or not.
+        assert_eq!(
+            s.apply("file \"/srv/a b/c d\" (/opt/openfoam14)"),
+            "file \"<path>\" (<path>)"
+        );
+        assert_eq!(
+            s.apply("cannot read /srv/someone/My Studies/wing 2/x.stl at line 3"),
+            "cannot read <path> at line 3"
+        );
+        assert_eq!(s.apply("'/tmp/a b/c'"), "'<path>'");
+        assert_eq!(
+            s.apply("read /srv/someone/My Parts/wing 2.stl\nnext"),
+            "read <path>\nnext"
+        );
+        // Inside the OpenFOAM installation only the part below it is kept,
+        // even when the installation is in the home folder.
+        let s = scrub().with_openfoam(Path::new("/srv/someone/OpenFOAM/OpenFOAM-14"));
+        assert_eq!(
+            s.apply("sourced /srv/someone/OpenFOAM/OpenFOAM-14/etc/bashrc"),
+            "sourced <OpenFOAM>/etc/bashrc"
+        );
+    }
+
+    #[test]
+    fn the_openfoam_banner_loses_host_process_and_case() {
+        let s = scrub().with_host(Some("workstation-7.example.lan"));
+        let log = "Build  : 14-1234abcd\nExec   : foamRun -case /srv/someone/x\nDate   : Dec 02 2026\nHost   : \"workstation-7\"\nPID    : 41234\nI/O    : uncollated\nCase   : /srv/someone/My Studies/x\nnProcs : 2\nSlaves : \n1\n(\n\"workstation-7.41235\"\n)\n\nPstream initialised\nUser   : someone\nconnected to workstation-7.example.lan\n";
+        assert_eq!(
+            s.apply(log),
+            "Build  : 14-1234abcd\nExec   : foamRun -case <path>\nDate   : Dec 02 2026\nHost   : <removed>\nPID    : <removed>\nI/O    : uncollated\nCase   : <removed>\nnProcs : 2\nSlaves : <removed>\n\nPstream initialised\nUser   : <removed>\nconnected to <host>\n"
+        );
+    }
+
+    #[test]
     fn a_report_lists_versions_status_and_the_end_of_the_log() {
         let report = Report {
             fluidcraft: "0.1.0".into(),
@@ -334,7 +521,7 @@ mod tests {
         ));
         assert!(text.contains("Last status: Operation failed: blockMesh failed in <case folder>\n"));
         assert!(
-            text.ends_with("FOAM FATAL ERROR in ~/x\n"),
+            text.ends_with("FOAM FATAL ERROR in <path>\n"),
             "{}",
             &text[text.len() - 60..]
         );

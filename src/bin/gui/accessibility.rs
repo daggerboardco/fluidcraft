@@ -1236,7 +1236,8 @@ mod tests {
         let mut app = Workspace {
             case: format!("{home}/studies/pipe/Design 1/Scenario 1"),
             detail: format!(
-                "FOAM FATAL ERROR: cannot open {home}/studies/pipe/Design 1/Scenario 1/system/x\n"
+                "Host   : \"{host}\"\nPID    : 4242\nFOAM FATAL ERROR: cannot open {home}/studies/pipe/Design 1/Scenario 1/system/x\nread {home}/My Parts/wing 2.stl\n",
+                host = menu_bar::host_name().unwrap_or_default()
             ),
             ..Default::default()
         };
@@ -1264,6 +1265,15 @@ mod tests {
         );
         if !home.is_empty() {
             assert!(!report.contains(&home), "{report}");
+        }
+        // The banner's host and process, and a home path with spaces.
+        assert!(
+            report.contains("Host   : <removed>\nPID    : <removed>\n"),
+            "{report}"
+        );
+        assert!(report.contains("read <path>\n"), "{report}");
+        if let Some(host) = menu_bar::host_name().filter(|h| h.len() >= 2) {
+            assert!(!report.contains(&host), "{report}");
         }
         // Private (the default): Copy report and Close; Tab stays inside.
         assert_eq!(
@@ -1303,7 +1313,7 @@ mod tests {
             vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
         );
         assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Help"));
-        // A public draft: the issue form filled with the same report.
+        // A GitHub issue draft: the issue form filled with the same report.
         app.prefs.problem_reports = Destination::GithubDraft;
         app.run_menu_command(menu_bar::MenuCommand::ReportIssue, &ctx);
         frame(&mut app, &ctx, vec![]);
