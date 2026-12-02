@@ -476,6 +476,23 @@ impl InternalFlow {
         self.layer_gradation.unwrap_or(AUTO_LAYER_GRADATION)
     }
 
+    /// The nominal height of the first wall layer where the local cell size
+    /// is `cell`: the stack (Layer factor × `cell`) split over the layers,
+    /// each the Layer gradation times the one below. 0 without layers.
+    pub fn first_layer_height(&self, cell: f64) -> f64 {
+        if self.wall_layers == 0 {
+            return 0.;
+        }
+        let stack = self.layer_factor * cell;
+        let growth = self.layer_gradation();
+        let n = self.wall_layers as i32;
+        if (growth - 1.).abs() < 1e-12 {
+            stack / f64::from(self.wall_layers)
+        } else {
+            stack * (growth - 1.) / (growth.powi(n) - 1.)
+        }
+    }
+
     /// **Autosize**: these settings with a size for every surface of
     /// `surface` (in its own units, read at `unit_scale` metres per unit)
     /// and `cell_size` the largest of them.
@@ -2533,7 +2550,9 @@ mod tests {
             flow.cell_size,
             flow.sizes.values().copied().fold(0., f64::max)
         );
-        let snappy = prepare(&surface, 1., &flow).unwrap().snappy_hex_mesh_dict;
+        let snappy = prepare(&surface, 1., &flow, None)
+            .unwrap()
+            .snappy_hex_mesh_dict;
         for region in ["inlet", "outlet", "wall"] {
             assert_eq!(written_level(&snappy, region), "level (0 0);", "{region}");
         }
@@ -2542,7 +2561,9 @@ mod tests {
         crate::mesh_sizing::adjust(&mut finer.sizes, &["wall".into()], 0.5).unwrap();
         assert_eq!(finer.surface_level("wall"), 1);
         assert_eq!(finer.surface_size("wall"), flow.cell_size / 2.);
-        let snappy = prepare(&surface, 1., &finer).unwrap().snappy_hex_mesh_dict;
+        let snappy = prepare(&surface, 1., &finer, None)
+            .unwrap()
+            .snappy_hex_mesh_dict;
         assert_eq!(written_level(&snappy, "wall"), "level (1 1);");
         assert_eq!(written_level(&snappy, "inlet"), "level (0 0);");
         // Autosize reads the surface at its unit: millimetres give metres.
@@ -2551,7 +2572,7 @@ mod tests {
         // A size for a surface the model does not have is refused.
         let mut stray = flow.clone();
         stray.sizes.insert("nowhere".into(), 0.5);
-        assert!(prepare(&surface, 1., &stray).is_err());
+        assert!(prepare(&surface, 1., &stray, None).is_err());
     }
 
     #[test]
@@ -2562,13 +2583,13 @@ mod tests {
             ..Default::default()
         };
         // 4 is too coarse for a 10-wide inlet (at most a quarter: 2.5).
-        assert!(prepare(&surface, 1., &flow).is_err());
+        assert!(prepare(&surface, 1., &flow, None).is_err());
         flow.sizes = BTreeMap::from([
             ("inlet".into(), 1.),
             ("outlet".into(), 4.),
             ("wall".into(), 4.),
         ]);
-        prepare(&surface, 1., &flow).unwrap();
+        prepare(&surface, 1., &flow, None).unwrap();
     }
 
     #[test]
@@ -2579,7 +2600,9 @@ mod tests {
             ..Default::default()
         };
         let layers_block = |flow: &InternalFlow| {
-            let snappy = prepare(&surface, 1., flow).unwrap().snappy_hex_mesh_dict;
+            let snappy = prepare(&surface, 1., flow, None)
+                .unwrap()
+                .snappy_hex_mesh_dict;
             snappy.split("addLayersControls").nth(1).unwrap().to_owned()
         };
         // ADR 0012: the whole stack is 0.45 of the cell, Auto gradation 1.2.
@@ -2637,8 +2660,27 @@ mod tests {
     }
 
     #[test]
+    fn the_first_layer_is_the_bottom_of_the_graded_stack() {
+        let flow = InternalFlow::default();
+        // 3 layers, 0.45 of a 1 mm cell, growth 1.2: h (1 + 1.2 + 1.44) = 0.45.
+        let h = flow.first_layer_height(0.001);
+        assert!((h * (1. + 1.2 + 1.44) - 0.00045).abs() < 1e-12, "{h}");
+        let even = InternalFlow {
+            layer_gradation: Some(1.),
+            wall_layers: 5,
+            ..flow.clone()
+        };
+        assert!((even.first_layer_height(0.001) - 0.00009).abs() < 1e-12);
+        let none = InternalFlow {
+            wall_layers: 0,
+            ..flow
+        };
+        assert_eq!(none.first_layer_height(0.001), 0.);
+    }
+
+    #[test]
     fn settings_saved_before_mesh_sizing_read_as_unsized_with_the_default_layers() {
-        let old = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":1.0},"outlet":{"type":"pressure_outlet","pressure":0.0},"wall":{"type":"wall"}}}"#;
+        let old = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":1.0},"outlet":{"type":"pressure_outlet","pressure_pa":0.0},"wall":{"type":"wall"}}}"#;
         let flow: InternalFlow = serde_json::from_str(old).unwrap();
         assert!(flow.sizes.is_empty());
         assert_eq!(flow.layer_factor, DEFAULT_LAYER_FACTOR);

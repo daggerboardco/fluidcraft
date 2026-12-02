@@ -68,13 +68,13 @@ The internal-flow settings are checked on straight 10 mm pipes against theory
 
 | Case | Quantity | Measured error | Threshold ([contract](../../docs/verification.md)) |
 |---|---|---|---|
-| Laminar Poiseuille, Re = 100 | dp/dx vs 32 ν U / D² | −0.42 % | V1 |
-| Laminar Poiseuille, Re = 100 | centreline speed vs 2 U | −0.51 % | V2 |
+| Laminar Poiseuille, Re = 100 | dp/dx vs 32 ν U / D² | −0.62 % | V1 |
+| Laminar Poiseuille, Re = 100 | centreline speed vs 2 U | −0.68 % | V2 |
 | Turbulent, Re = 10,000, k-omega SST, 60 D pipe, 35–50 D | friction factor vs Blasius | +8.69 % (+11.20 % vs Haaland) | V4 |
 | Turbulent: developed profile | max \|U\| change 35 → 50 D | +0.34 % | case precondition |
 | Turbulent: wall y+ (yPlus function object) | min / mean / max | 3.73 / 3.90 / 7.95 | V5 |
 
-The laminar errors are unchanged after the convection schemes dropped `bounded`.
+The laminar errors were −0.42 % and −0.51 % with the earlier layers (last layer half a cell, about 0.63 mm in all); with the stack 0.45 of the cell (0.225 mm) they are −0.62 % and −0.68 % (145,200 cells).
 The turbulent friction factor is about 9 % above Blasius in fully developed flow:
 k-omega SST with wall functions at y+ ≈ 4 over-predicts wall shear here. An earlier
 30 D check measured +1.11 % between 18 and 27 D, where the flow was still developing.

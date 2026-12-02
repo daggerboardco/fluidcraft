@@ -122,15 +122,23 @@ sublayer. For the pipe example's turbulent variant (water, U = 1.0 m/s, D = 10 m
 Re = 10,000), Blasius gives f = 0.316 Re^-¼ = 0.0316, so the friction velocity is
 u_τ = U √(f/8) ≈ 0.063 m/s and one wall unit is ν / u_τ ≈ 16 μm.
 
+- Wall layers are a stack whose total height is the Layer factor times the local
+  cell size, each layer the Layer gradation (Auto: 1.2) times the one below (ADR
+  0012). The first layer is h₁ = factor × cell × (g − 1) / (gⁿ − 1)
+  (`InternalFlow::first_layer_height`).
 - Resolving to y+ ≈ 1 at the first cell centre needs a first layer about 32 μm
-  thick. With 0.5 mm cells, the final layer at half a cell (250 μm) and expansion
-  1.2, that is about 13 layers, above the 10-layer limit, and such thin layers on
-  the bends are where snappyHexMesh most often fails to add layers.
+  thick. The default stack (3 layers, factor 0.45, growth 1.2) on 0.5 mm cells gives
+  h₁ ≈ 62 μm, its centre at y+ ≈ 1.9; five layers at that factor give 30 μm, y+ ≈ 0.95,
+  below the range the yPlus function object reports reliably with wall functions
+  (it uses k, which the finest cells under-resolve, ADR 0013).
 - Standard log-law wall functions need y+ ≥ 30 at the first cell centre, a first
   cell about 1 mm thick: thicker than the 0.5 mm cells and a fifth of the radius.
-- With the turbulent variant's 5 layers the first layer is nominally 0.5 × 0.5 mm /
-  1.2⁴ ≈ 121 μm, its centre at y+ ≈ 4, in the viscous and buffer region. The
-  straight-pipe check below measures the actual y+ with the yPlus function object.
+- The turbulent variant therefore uses 5 layers with a Layer factor of 1.2 (the top
+  of its range): a stack 0.6 mm high, h₁ = 0.6 mm × 0.2 / (1.2⁵ − 1) ≈ 80.6 μm, its
+  centre at y+ ≈ 2.5, in the viscous and buffer region and below the y+ 3–12 band
+  where ADR 0013 found the wall treatment least accurate. A unit test keeps the
+  variant's nominal first-cell y+ between 1 and 3; the straight-pipe check below
+  measures the actual y+ with the yPlus function object.
 
 Spalding's law covers the whole profile from the wall through the log layer, so
 `nutUSpaldingWallFunction` with the blended `omegaWallFunction` is valid at that y+
@@ -262,13 +270,13 @@ FLUIDCRAFT_VERIFY_RANKS=4 cargo test --release --test pipe_verification_openfoam
   the 130 mm section against 2 U. U is the outlet's Q / A and D the section's
   area-equivalent diameter. Tolerances: V1 and V2 in the
   [verification contract](verification.md).
-- Turbulent, Re = 10,000, k-omega SST with 5 wall layers and the automatic mixing
-  length, 600 mm (60 D). The profile counts as developed when the section maximum
-  of |U| changes by less than 1 % between 35 and 50 D. The friction factor
-  f = 2 D (dp/dx) / U² between 35 and 50 D is compared with Blasius (0.316 Re^-¼),
-  with the smooth-pipe Haaland value printed alongside, and the wall y+ is read from
-  the yPlus function object. Tolerances: V4 and V5 in the
-  [verification contract](verification.md).
+- Turbulent, Re = 10,000, k-omega SST with the turbulent variant's 5 wall layers
+  (Layer factor 1.2) and the automatic mixing length, 600 mm (60 D). The profile
+  counts as developed when the section maximum of |U| changes by less than 1 %
+  between 35 and 50 D. The friction factor f = 2 D (dp/dx) / U² between 35 and 50 D
+  is compared with Blasius (0.316 Re^-¼), with the smooth-pipe Haaland value printed
+  alongside, and the wall y+ is read from the yPlus function object. Tolerances: V4
+  and V5 in the [verification contract](verification.md).
 - Grid sensitivity: the laminar case on three of the app's meshes (cell sizes 1.0, 0.707
   and 0.5 mm), `laminar_pipe_grid_convergence`; V3 in the
   [verification contract](verification.md), which records the measured result.
