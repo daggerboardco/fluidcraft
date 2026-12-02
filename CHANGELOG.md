@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Reynolds number as a hint, and the inlet turbulence (intensity and length scale).
   **Control**: Ranks, the run length, the OpenFOAM in use and the case configuration.
   What Solve needs is listed as links; **Start simulation** is the toolbar's Solve (F8).
+  Flow type, Momentum model, Inlet turbulence intensity and Inlet length scale are named
+  commands with Undo and Redo (docs/adr/0015).
   Steady runs, the save interval, Continue from, the convergence setting, meshing before
   a solve and the y+ report come later (#201).
 - Mesh sizes (#152, #135, docs/adr/0012). Right-click Mesh (or Shift+F10; the Ribbon's
@@ -414,9 +416,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Inlet turbulence follows docs/adr/0011 (#153): k = ½ (I U)² (was 1.5 (I U)², OpenFOAM's
   own definition, three times higher), with k and omega fixed at velocity and flow-rate
-  inlets (was OpenFOAM's intensity and mixing-length inlet conditions). A 5 % intensity now
-  means what users of established CFD tools expect. Checked in OpenFOAM 14 (an SST run
-  keeps the inlet values as set).
+  inlets (was OpenFOAM's intensity and mixing-length inlet conditions), each inlet from its
+  own mean speed and, with the automatic length scale, 0.07 × its own hydraulic diameter.
+  A 5 % intensity now means what users of established CFD tools expect. Checked in
+  OpenFOAM 14 (an SST run with two inlets keeps each inlet's values as set).
 - A pressure condition's velocity is now `pressureInletOutletVelocity` (docs/adr/0010),
   instead of `inletOutlet` with zero inflow: flow may cross a Static pressure surface
   either way. Types read "Velocity" and "Pressure" (were "Velocity inlet" and "Pressure

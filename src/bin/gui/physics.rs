@@ -7,9 +7,20 @@ pub(super) const INTERNAL_FLOW: &str = "Internal flow — through a part (pipe, 
 pub(super) const EXTERNAL_FLOW: &str = "External flow — around a part (car, wing, building)";
 
 impl Workspace {
-    /// Internal or External flow. A change updates the Geometry and Boundary
-    /// conditions stages, which the Design study tree then marks for review.
-    pub(super) fn set_flow_type(&mut self, internal: bool) {
+    /// The named command Flow type: Internal or External flow. False when
+    /// it is set already.
+    pub(super) fn set_flow_type(&mut self, internal: bool) -> bool {
+        self.commit_drafts();
+        self.execute(
+            super::commands::FLOW_TYPE,
+            super::commands::Change::FlowType(internal),
+        )
+    }
+
+    /// Put the flow type `internal` in place (the Flow type command, its
+    /// Undo and Redo). A change updates the Geometry and Boundary conditions
+    /// stages, which the Design study tree then marks for review.
+    pub(super) fn put_flow_type(&mut self, internal: bool) {
         let before = self.domain.internal();
         if before == internal {
             return;

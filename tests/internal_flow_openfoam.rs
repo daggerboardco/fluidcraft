@@ -291,29 +291,54 @@ async fn boundary_conditions_drive_the_flow_as_set() {
     }
 }
 
-/// k-omega SST with ADR 0011's inlet turbulence (#153): foamRun accepts the
-/// fixed inlet k and omega, keeps them at k = ½ (I U)² and omega =
-/// √k / (Cμ^¼ L), and the run stays finite.
+/// k-omega SST with ADR 0011's inlet turbulence (#153), per inlet: a duct
+/// with two inlets of different speeds and sizes. foamRun accepts the fixed
+/// inlet k and omega and keeps each at its own k = ½ (I U)² and omega =
+/// √k / (Cμ^¼ · 0.07 D_h), worked out here from the ADR's formula and the
+/// inlets' own numbers, and the run stays finite.
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn sst_inlet_turbulence_is_fixed_as_adr_0011_defines_it() {
-    use fluidcraft::internal_flow::{inlet_turbulence, Boundary, Momentum};
+    use fluidcraft::internal_flow::{Boundary, Momentum, Profile, Region};
     let dir = tempfile::tempdir().unwrap();
-    let surface = fixtures::cylinder(5., 30., 48);
+    // A 20 × 10 × 10 mm duct: "inlet" is the x = 0 face (10 × 10 mm), "feed"
+    // the top face (20 × 10 mm), "outlet" the x = 20 face.
+    let mut surface = fixtures::cuboid([0., 0., 0.], [20., 10., 10.]);
+    let wall = surface
+        .regions
+        .iter_mut()
+        .find(|r| r.name == "wall")
+        .unwrap();
+    let top: Vec<_> = wall.triangles.drain(2..4).collect();
+    assert!(top.iter().flatten().all(|v| v[2] == 10.), "the top face");
+    surface.regions.push(Region {
+        name: "feed".into(),
+        triangles: top,
+    });
     let stl = dir.path().join("fluid.stl");
     std::fs::write(&stl, surface.to_ascii()).unwrap();
-    let (speed, intensity, length) = (0.5, 0.05, 0.0007);
+    let intensity = 0.05;
+    // The feed: 0.2 m/s over its 200 mm², as a volume flow rate.
+    let (inlet_speed, feed_speed) = (0.5, 0.2);
     let mut flow = InternalFlow {
         cell_size: 0.001,
         wall_layers: 0,
         momentum: Momentum::KOmegaSst {
             turbulence_intensity: intensity,
-            mixing_length: Some(length),
+            mixing_length: None,
         },
         ..Default::default()
     };
     flow.boundaries
-        .insert("inlet".into(), Boundary::velocity(speed));
+        .insert("inlet".into(), Boundary::velocity(inlet_speed));
+    flow.boundaries.insert(
+        "feed".into(),
+        Boundary::VolumeFlowRate {
+            volume_flow_m3_s: feed_speed * 200e-6,
+            profile: Profile::Constant,
+            reverse: false,
+        },
+    );
     let case = dir.path().join("sst");
     mesh(&case, &stl, flow).await;
     let control = case.join("system/controlDict");
@@ -326,7 +351,19 @@ async fn sst_inlet_turbulence_is_fixed_as_adr_0011_defines_it() {
     }
     let run = of::solve_parallel(&case, "foamRun", 1).await.unwrap();
     assert!(run.max_final_residual().is_some_and(f64::is_finite));
-    let (k0, omega0) = inlet_turbulence(intensity, speed, length);
+    // ADR 0011 by hand: k = ½ (I U)²; omega = √k / (0.09^¼ · 0.07 D_h),
+    // D_h = 4 A / P: 10 mm for the 10 × 10 mm inlet, 13.33 mm for the
+    // 20 × 10 mm feed.
+    let adr = |speed: f64, d_h: f64| {
+        let k = 0.5 * (intensity * speed) * (intensity * speed);
+        (k, k.sqrt() / (0.09_f64.sqrt().sqrt() * 0.07 * d_h))
+    };
+    let expected = [
+        ("inlet", adr(inlet_speed, 0.010)),
+        ("feed", adr(feed_speed, 4. * 200e-6 / 0.060)),
+    ];
+    // The two inlets' values differ: a mix-up between them fails below.
+    assert!(expected[0].1 .0 > 6. * expected[1].1 .0);
     // The last written time's inlet values are still the fixed ones.
     let last = std::fs::read_dir(&case)
         .unwrap()
@@ -334,24 +371,29 @@ async fn sst_inlet_turbulence_is_fixed_as_adr_0011_defines_it() {
         .fold(0.0, f64::max);
     assert!(last > 0.0, "no time written");
     let time = case.join(format!("{last}"));
-    for (field, want) in [("k", k0), ("omega", omega0)] {
-        let value = tool(
-            &case,
-            "foamDictionary",
-            &[
-                time.join(field).to_str().unwrap(),
-                "-entry",
-                "boundaryField/inlet/value",
-                "-value",
-            ],
-        );
-        let got: f64 = value
-            .trim()
-            .trim_start_matches("uniform")
-            .trim()
-            .parse()
-            .unwrap_or_else(|_| panic!("{field}: {value}"));
-        println!("inlet {field}: {got:e} (ADR 0011: {want:e})");
-        assert!((got / want - 1.).abs() < 1e-5, "{field} {got} vs {want}");
+    for (patch, (k, omega)) in expected {
+        for (field, want) in [("k", k), ("omega", omega)] {
+            let value = tool(
+                &case,
+                "foamDictionary",
+                &[
+                    time.join(field).to_str().unwrap(),
+                    "-entry",
+                    &format!("boundaryField/{patch}/value"),
+                    "-value",
+                ],
+            );
+            let got: f64 = value
+                .trim()
+                .trim_start_matches("uniform")
+                .trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("{patch} {field}: {value}"));
+            println!("{patch} {field}: {got:e} (ADR 0011: {want:e})");
+            assert!(
+                (got / want - 1.).abs() < 1e-5,
+                "{patch} {field} {got} vs {want}"
+            );
+        }
     }
 }

@@ -270,11 +270,14 @@ impl Editor {
     /// SST, its inlet turbulence inputs.
     /// The momentum model and inlet turbulence (the Solve dialog's
     /// Physics tab). Returns the controls' ids, in Tab order.
-    pub fn momentum_settings(&mut self, ui: &mut egui::Ui) -> Vec<egui::Id> {
-        match &mut self.setup.internal {
-            Some(flow) => momentum(ui, flow, &mut self.units),
-            None => Vec::new(),
-        }
+    /// The momentum model and inlet turbulence controls over `momentum`
+    /// (a copy: the Solve dialog records the change as a command).
+    pub fn momentum_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        momentum: &mut Momentum,
+    ) -> Vec<egui::Id> {
+        self::momentum(ui, momentum, &mut self.units)
     }
     pub fn set_internal(&mut self, internal: bool) {
         if internal {
@@ -293,10 +296,10 @@ impl Editor {
     }
 }
 /// Momentum model choice and, for k-omega SST, its inlet turbulence inputs.
-fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) -> Vec<egui::Id> {
+fn momentum(ui: &mut egui::Ui, momentum: &mut Momentum, units: &mut FieldUnits) -> Vec<egui::Id> {
     let laminar = Momentum::default().label();
     let sst = Momentum::SST_DEFAULT.label();
-    let mut current = flow.momentum.label().to_string();
+    let mut current = momentum.label().to_string();
     let (changed, id) = super::accessibility::combo_with_id(
         ui,
         "Momentum model",
@@ -304,8 +307,8 @@ fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) 
         &[laminar, sst].map(String::from),
     );
     let mut ids = vec![id];
-    if changed && current != flow.momentum.label() {
-        flow.momentum = if current == sst {
+    if changed && current != momentum.label() {
+        *momentum = if current == sst {
             Momentum::SST_DEFAULT
         } else {
             Momentum::default()
@@ -314,7 +317,7 @@ fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) 
     if let Momentum::KOmegaSst {
         turbulence_intensity,
         mixing_length,
-    } = &mut flow.momentum
+    } = momentum
     {
         ids.extend(units.value(
             ui,
@@ -388,7 +391,9 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                editor.momentum_settings(ui);
+                let mut m = editor.setup.internal.as_ref().unwrap().momentum.clone();
+                editor.momentum_settings(ui, &mut m);
+                editor.setup.internal.as_mut().unwrap().momentum = m;
             },
         );
         out.textures_delta.clear();
@@ -516,7 +521,10 @@ mod tests {
                                 editor.flow_box(ui, None);
                             }
                             _ => {
-                                editor.momentum_settings(ui);
+                                let mut m =
+                                    editor.setup.internal.as_ref().unwrap().momentum.clone();
+                                editor.momentum_settings(ui, &mut m);
+                                editor.setup.internal.as_mut().unwrap().momentum = m;
                             }
                         },
                     );

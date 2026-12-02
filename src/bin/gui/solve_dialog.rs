@@ -224,7 +224,27 @@ impl Workspace {
             if !reynolds.is_empty() {
                 accessibility::status(ui, reynolds);
             }
-            stops.extend(self.domain.momentum_settings(ui));
+            // Edited on a copy; each change is a named command (ADR 0015),
+            // recorded once a typed or dragged value is left.
+            let shown = self.momentum_shown();
+            let mut edited = shown.clone();
+            let ids = self.domain.momentum_settings(ui, &mut edited);
+            let ctx = ui.ctx().clone();
+            let editing = ids.iter().any(|id| {
+                ctx.dragged_id() == Some(*id)
+                    || (ctx.memory(|m| m.has_focus(*id)) && ctx.text_edit_focused())
+            });
+            if editing {
+                if edited != shown {
+                    self.draft_momentum(edited);
+                }
+            } else if edited != shown {
+                // A choice, a tick or a step: recorded at once.
+                self.set_momentum(edited);
+            } else {
+                self.commit_drafts();
+            }
+            stops.extend(ids);
         } else {
             ui.label("Momentum: laminar. Turbulence for external flow comes in a later version.");
         }

@@ -13,7 +13,8 @@
 //! geometry); on Boundary conditions (#150) each condition with the STEP
 //! faces it names (Boundary condition, Remove boundary condition); on Mesh
 //! (#152) the mesh sizes and wall layers (Edit mesh sizes, Autosize,
-//! Remove all mesh sizes).
+//! Remove all mesh sizes); in the Solve dialog (#153) Flow type, Momentum
+//! model, Inlet turbulence intensity and Inlet length scale.
 //!
 //! Import geometry keeps what it replaced so that Undo puts it back
 //! exactly: the file, its unit, the face names, the hidden pieces, each
@@ -61,6 +62,12 @@ pub(super) const BOUNDARY_CONDITION: &str = "Boundary condition";
 pub(super) const REMOVE_BOUNDARY_CONDITION: &str = "Remove boundary condition";
 /// The name of Mesh sizes…'s Apply (#152).
 pub(super) const EDIT_MESH_SIZES: &str = "Edit mesh sizes";
+/// The names of the Solve dialog's Physics settings (#153): the flow
+/// type, the momentum model and its inlet turbulence (ADR 0011).
+pub(super) const FLOW_TYPE: &str = "Flow type";
+pub(super) const MOMENTUM_MODEL: &str = "Momentum model";
+pub(super) const INLET_TURBULENCE_INTENSITY: &str = "Inlet turbulence intensity";
+pub(super) const INLET_LENGTH_SCALE: &str = "Inlet length scale";
 /// The name of Autosize (#152).
 pub(super) const AUTOSIZE: &str = "Autosize";
 /// The name of the Mesh branch's Remove all (#152).
@@ -101,6 +108,10 @@ pub(super) enum Change {
     Boundaries(Box<super::boundary_conditions::BoundaryState>),
     /// Every mesh setting of the Mesh branch, whole (#152).
     Mesh(Box<super::mesh_sizes::MeshState>),
+    /// The flow type: Internal flow (true) or External flow (#153).
+    FlowType(bool),
+    /// Internal flow's momentum model with its inlet turbulence (#153).
+    Momentum(fluidcraft::internal_flow::Momentum),
     /// Several values changed by one command, written in order and undone
     /// together: Edit material with the units it keeps (#174).
     Several(Vec<Change>),
@@ -294,6 +305,10 @@ pub(super) struct History {
     /// keystroke. Each arrow-key step on the focused field is its own
     /// command, as the field is not being dragged or typed in.
     ranks_draft: Option<usize>,
+    /// The Solve dialog's momentum settings while a value is being typed or
+    /// dragged, with the name of the command it becomes; recorded as one
+    /// command like the Ranks draft.
+    momentum_draft: Option<(&'static str, fluidcraft::internal_flow::Momentum)>,
 }
 
 impl History {
@@ -374,6 +389,8 @@ impl Workspace {
             Change::Model(_) => Change::Model(Box::new(self.model_state())),
             Change::Boundaries(_) => Change::Boundaries(Box::new(self.boundary_state())),
             Change::Mesh(_) => Change::Mesh(Box::new(self.mesh_state())),
+            Change::FlowType(_) => Change::FlowType(self.domain.internal()),
+            Change::Momentum(_) => Change::Momentum(self.momentum_now()),
             Change::Several(changes) => {
                 Change::Several(changes.iter().map(|c| self.current(c)).collect())
             }
@@ -620,6 +637,12 @@ impl Workspace {
             Change::Model(state) => self.put_model(state),
             Change::Boundaries(state) => self.put_boundaries(state),
             Change::Mesh(state) => self.put_mesh(state),
+            Change::FlowType(internal) => self.put_flow_type(*internal),
+            Change::Momentum(momentum) => {
+                if let Some(flow) = self.domain.setup.internal.as_mut() {
+                    flow.momentum = momentum.clone();
+                }
+            }
             Change::Several(changes) => {
                 let Change::Several(from) = from else {
                     unreachable!("both ends of a command are the same kind")
@@ -665,6 +688,98 @@ impl Workspace {
     pub(super) fn commit_drafts(&mut self) {
         if let Some(ranks) = self.history.ranks_draft.take() {
             self.execute(EDIT_SOLVE_SETTINGS, Change::Ranks(ranks));
+        }
+        if let Some((name, momentum)) = self.history.momentum_draft.take() {
+            self.execute(name, Change::Momentum(momentum));
+        }
+    }
+
+    /// Internal flow's momentum settings now (laminar without Internal flow).
+    fn momentum_now(&self) -> fluidcraft::internal_flow::Momentum {
+        (self.domain.setup.internal.as_ref()).map_or_else(Default::default, |f| f.momentum.clone())
+    }
+
+    /// The momentum settings the Solve dialog shows: the value being typed,
+    /// else the setting.
+    pub(super) fn momentum_shown(&self) -> fluidcraft::internal_flow::Momentum {
+        (self.history.momentum_draft.as_ref())
+            .map_or_else(|| self.momentum_now(), |(_, m)| m.clone())
+    }
+
+    /// The command that takes the momentum settings from `from` to `to`:
+    /// another model, else another intensity, else another length scale.
+    fn momentum_command(
+        from: &fluidcraft::internal_flow::Momentum,
+        to: &fluidcraft::internal_flow::Momentum,
+    ) -> &'static str {
+        use fluidcraft::internal_flow::Momentum::KOmegaSst;
+        match (from, to) {
+            (
+                KOmegaSst {
+                    turbulence_intensity: a,
+                    ..
+                },
+                KOmegaSst {
+                    turbulence_intensity: b,
+                    ..
+                },
+            ) if a != b => INLET_TURBULENCE_INTENSITY,
+            (KOmegaSst { .. }, KOmegaSst { .. }) => INLET_LENGTH_SCALE,
+            _ => MOMENTUM_MODEL,
+        }
+    }
+
+    /// The named command for the momentum settings `momentum` (Momentum
+    /// model, Inlet turbulence intensity or Inlet length scale). False when
+    /// they are set already.
+    pub(super) fn set_momentum(&mut self, momentum: fluidcraft::internal_flow::Momentum) -> bool {
+        self.commit_drafts();
+        let name = Self::momentum_command(&self.momentum_now(), &momentum);
+        self.execute(name, Change::Momentum(momentum))
+    }
+
+    /// The Solve dialog's momentum settings changed to `momentum` while a
+    /// field may still be being edited: held as a draft, recorded by
+    /// [`Self::commit_drafts`]. A change of another kind first records the
+    /// one before it.
+    pub(super) fn draft_momentum(&mut self, momentum: fluidcraft::internal_flow::Momentum) {
+        let shown = self.momentum_shown();
+        let name = Self::momentum_command(&shown, &momentum);
+        if self
+            .history
+            .momentum_draft
+            .as_ref()
+            .is_some_and(|(n, _)| *n != name)
+        {
+            self.commit_drafts();
+        }
+        let name = Self::momentum_command(&self.momentum_now(), &momentum);
+        self.history.momentum_draft = Some((name, momentum));
+    }
+
+    /// What Undo and Redo say the momentum settings `momentum` are.
+    fn describe_momentum(&self, momentum: &fluidcraft::internal_flow::Momentum) -> String {
+        use fluidcraft::internal_flow::Momentum::KOmegaSst;
+        match momentum {
+            KOmegaSst {
+                turbulence_intensity,
+                mixing_length,
+            } => {
+                let intensity = self
+                    .field_unit("turbulence_intensity", Quantity::TurbulenceIntensity)
+                    .format(*turbulence_intensity, 4);
+                let length = match mixing_length {
+                    Some(length) => self
+                        .field_unit("mixing_length", Quantity::TurbulenceLengthScale)
+                        .format(*length, 4),
+                    None => "from the inlet (0.07 × hydraulic diameter)".into(),
+                };
+                format!(
+                    "Momentum model: {}; inlet turbulence intensity {intensity}, length scale {length}.",
+                    momentum.label()
+                )
+            }
+            _ => format!("Momentum model: {}.", momentum.label()),
         }
     }
 
@@ -741,6 +856,15 @@ impl Workspace {
             },
             Change::Boundaries(state) => self.describe_boundaries(state),
             Change::Mesh(state) => self.describe_mesh(state),
+            Change::FlowType(internal) => format!(
+                "Flow type: {}.",
+                if *internal {
+                    "Internal flow"
+                } else {
+                    "External flow"
+                }
+            ),
+            Change::Momentum(momentum) => self.describe_momentum(momentum),
             // The first change is what the command is named after; the
             // units it keeps go with it unannounced.
             Change::Several(changes) => changes
@@ -1309,7 +1433,7 @@ mod tests {
 
     /// Document replacement loads these; it is not a setup change. A new
     /// model's first preview gives its faces the guessed names.
-    const ALLOWED: [(&str, &str); 28] = [
+    const ALLOWED: [(&str, &str); 33] = [
         ("documents.rs", "self.materials = stored_materials"),
         // An older document's whole-model material, once the model reads
         // as several bodies (#147): document loading, not a setup change.
@@ -1352,11 +1476,22 @@ mod tests {
             "commands.rs",
             "self.face_name_choices = naming.choices.clone()",
         ),
+        // The Flow type and momentum commands (#153).
+        ("physics.rs", "self.domain.set_internal(internal)"),
+        ("commands.rs", "flow.momentum = momentum.clone()"),
+        // A new study's flow type, chosen when it is created: creation.
+        ("home.rs", "self.domain.set_internal(self.pending_internal)"),
+        // Screenshot scenes stage the window they draw (tests only).
+        ("screenshot_scenes.rs", "app.domain.set_internal("),
+        (
+            "screenshot_scenes.rs",
+            "flow.momentum = fluidcraft::internal_flow::Momentum::SST_DEFAULT",
+        ),
         // A test-only stand-in for a scenario's geometry replacement.
         ("simulations.rs", "self.scale = scale;"),
     ];
     /// The spellings of a direct write to a converted setting.
-    const WRITES: [&str; 39] = [
+    const WRITES: [&str; 41] = [
         "self.initial_conditions =",
         "&mut self.initial_conditions",
         "self.initial_conditions.insert",
@@ -1396,6 +1531,8 @@ mod tests {
         "self.face_name_choices =",
         "self.face_name_choices.clear",
         "&mut self.face_name_choices",
+        ".momentum =",
+        "domain.set_internal(",
     ];
 
     /// The production code of a source file: every line except the test

@@ -1580,16 +1580,21 @@ fn turbulence_fields(
     else {
         return Ok(None);
     };
-    // The fastest inflow (velocity, or flow rate over its area) sets the
-    // inflow turbulence.
+    // ADR 0011: each inlet's k and omega from its own mean speed and, with
+    // the Automatic length scale, its own hydraulic diameter.
+    let at_inlet = |region: &Region, speed: f64| {
+        let length =
+            mixing_length.unwrap_or_else(|| MIXING_LENGTH_FRACTION * hydraulic_diameter(region));
+        inlet_turbulence(intensity, speed, length)
+    };
+    // The fastest inflow (velocity, or flow rate over its area) starts the
+    // field and is what flows back in at the pressure openings.
     let Some((inlet, speed)) = fastest_inflow(surface, flow, density_kg_m3) else {
         bail!(
             "k-omega SST needs flow coming in (a velocity or flow rate) for its inflow turbulence"
         );
     };
-    let length =
-        mixing_length.unwrap_or_else(|| MIXING_LENGTH_FRACTION * hydraulic_diameter(inlet));
-    let (k0, omega0) = inlet_turbulence(intensity, speed, length);
+    let (k0, omega0) = at_inlet(inlet, speed);
     let start = |object: &str, dimensions: &str, value: f64| {
         format!("FoamFile {{ version 2.0; format ascii; class volScalarField; object {object}; }}\ndimensions {dimensions};\ninternalField uniform {value:e};\nboundaryField\n{{\n")
     };
@@ -1602,11 +1607,16 @@ fn turbulence_fields(
         match boundary {
             // Fixed inflow values (ADR 0011).
             b if b.is_inflow() => {
+                let area = region.area();
+                let speed = volume_flow(b, area, density_kg_m3, name)?
+                    .filter(|q| *q > 0. && area > 0.)
+                    .map(|q| q / area);
+                let (ki, omegai) = speed.map_or((k0, omega0), |speed| at_inlet(region, speed));
                 k.push_str(&format!(
-                    "{name} {{ type fixedValue; value uniform {k0:e}; }}\n"
+                    "{name} {{ type fixedValue; value uniform {ki:e}; }}\n"
                 ));
                 omega.push_str(&format!(
-                    "{name} {{ type fixedValue; value uniform {omega0:e}; }}\n"
+                    "{name} {{ type fixedValue; value uniform {omegai:e}; }}\n"
                 ));
                 nut.push_str(&format!("{name} {{ type calculated; value uniform 0; }}\n"));
             }
@@ -3350,6 +3360,116 @@ mod review_tests {
         assert!(prepared.turbulence.is_none());
         assert!(prepared.fv_solution.contains("\"(U)\""));
         assert!(!prepared.fv_schemes.contains("div(phi,k)"));
+    }
+
+    /// ADR 0011, per inlet: each inlet's k and omega come from its own
+    /// mean speed (a velocity, or a flow rate over its area) and, with the
+    /// Automatic length scale, 0.07 × its own hydraulic diameter. The
+    /// fastest inflow sets the starting field and the pressure openings.
+    #[test]
+    fn each_inlet_gets_turbulence_from_its_own_speed_and_diameter() {
+        let intensity = 0.05;
+        let small = tube(&[[0., 0., 0.], [0., 0., 20.]], 2., 16);
+        let large = tube(&[[20., 0., 0.], [20., 0., 20.]], 5., 16);
+        let take = |surface: &FluidRegion, name: &str| -> Region {
+            surface
+                .regions
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .clone()
+        };
+        let mut a = take(&small, "inlet");
+        a.name = "jet".into();
+        let mut b = take(&large, "inlet");
+        b.name = "feed".into();
+        let surface = FluidRegion {
+            regions: vec![
+                a.clone(),
+                b.clone(),
+                take(&large, "outlet"),
+                take(&large, "wall"),
+            ],
+        };
+        // The jet: 3 m/s. The feed: 0.5 m/s as a volume flow rate.
+        let feed_speed = 0.5;
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            momentum: Momentum::KOmegaSst {
+                turbulence_intensity: intensity,
+                mixing_length: None,
+            },
+            ..Default::default()
+        };
+        flow.boundaries = BTreeMap::from([
+            ("jet".into(), Boundary::velocity(3.)),
+            (
+                "feed".into(),
+                Boundary::VolumeFlowRate {
+                    volume_flow_m3_s: feed_speed * b.area(),
+                    profile: Profile::Constant,
+                    reverse: false,
+                },
+            ),
+            ("outlet".into(), Boundary::pressure(0.)),
+            ("wall".into(), Boundary::Wall {}),
+        ]);
+        let t = turbulence_fields(&surface, &flow, None).unwrap().unwrap();
+        let fixed = |field: &str, patch: &str| -> f64 {
+            let line = (field.lines())
+                .find(|l| l.starts_with(&format!("{patch} {{")))
+                .unwrap_or_else(|| panic!("no {patch} in {field}"));
+            let value = line.split("uniform ").nth(1).unwrap();
+            value.trim_end_matches("; }").parse().unwrap()
+        };
+        let close = |a: f64, b: f64| (a / b - 1.).abs() < 1e-9;
+        for (name, region, speed) in [("jet", &a, 3.), ("feed", &b, feed_speed)] {
+            let (k, omega) = inlet_turbulence(
+                intensity,
+                speed,
+                MIXING_LENGTH_FRACTION * hydraulic_diameter(region),
+            );
+            assert!(close(fixed(&t.k, name), k), "{name}: {}", t.k);
+            assert!(close(fixed(&t.omega, name), omega), "{name}: {}", t.omega);
+        }
+        // Different inlets, different values.
+        assert!(fixed(&t.k, "jet") > 30. * fixed(&t.k, "feed"));
+        // The fastest inflow (the jet) starts the field and the openings.
+        let (k0, omega0) = inlet_turbulence(
+            intensity,
+            3.,
+            MIXING_LENGTH_FRACTION * hydraulic_diameter(&a),
+        );
+        let internal = |field: &str| -> f64 {
+            let line = (field.lines())
+                .find(|l| l.starts_with("internalField uniform "))
+                .unwrap();
+            line["internalField uniform ".len()..]
+                .trim_end_matches(';')
+                .parse()
+                .unwrap()
+        };
+        assert!(close(internal(&t.k), k0), "{}", t.k);
+        assert!(close(internal(&t.omega), omega0), "{}", t.omega);
+        let opening = |field: &str| -> f64 {
+            let line = (field.lines()).find(|l| l.starts_with("outlet {")).unwrap();
+            assert!(line.contains("type inletOutlet;"), "{line}");
+            let value = line.split("inletValue uniform ").nth(1).unwrap();
+            value.split(';').next().unwrap().parse().unwrap()
+        };
+        assert!(close(opening(&t.k), k0), "{}", t.k);
+        assert!(close(opening(&t.omega), omega0), "{}", t.omega);
+        // A fixed length scale is used at every inlet; the speeds still differ.
+        flow.momentum = Momentum::KOmegaSst {
+            turbulence_intensity: intensity,
+            mixing_length: Some(0.7),
+        };
+        let t = turbulence_fields(&surface, &flow, None).unwrap().unwrap();
+        for (name, speed) in [("jet", 3.), ("feed", feed_speed)] {
+            let (k, omega) = inlet_turbulence(intensity, speed, 0.7);
+            assert!(close(fixed(&t.k, name), k), "{name}");
+            assert!(close(fixed(&t.omega, name), omega), "{name}");
+        }
     }
 
     #[test]

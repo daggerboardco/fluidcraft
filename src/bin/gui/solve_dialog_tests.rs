@@ -199,3 +199,110 @@ fn materials_and_solve_have_no_task_pane() {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+/// Review of #203 (ADR 0015): the Physics tab's Flow type, Momentum model,
+/// inlet turbulence intensity and length scale are named commands, each
+/// undone and redone exactly; setting a value it has records nothing.
+#[test]
+fn the_physics_settings_are_named_undoable_commands() {
+    let (mut app, root) = pipe("solve-commands");
+    let sst = |intensity: f64, length: Option<f64>| Momentum::KOmegaSst {
+        turbulence_intensity: intensity,
+        mixing_length: length,
+    };
+    let momentum = |app: &Workspace| app.domain.setup.internal.as_ref().unwrap().momentum.clone();
+    assert!(app.set_momentum(Momentum::SST_DEFAULT));
+    assert!(app.set_momentum(sst(0.1, None)));
+    assert!(app.set_momentum(sst(0.1, Some(0.002))));
+    assert!(!app.set_momentum(sst(0.1, Some(0.002))), "unchanged");
+    assert!(app.set_flow_type(false));
+    assert!(!app.set_flow_type(false), "unchanged");
+    assert!(!app.domain.internal());
+    assert_eq!(
+        app.history.undo_names(),
+        vec![
+            commands::MOMENTUM_MODEL,
+            commands::INLET_TURBULENCE_INTENSITY,
+            commands::INLET_LENGTH_SCALE,
+            commands::FLOW_TYPE,
+        ]
+    );
+    app.undo();
+    assert!(app.domain.internal());
+    assert_eq!(app.status, "Undo Flow type. Flow type: Internal flow.");
+    // Internal flow comes back with what it had.
+    assert_eq!(momentum(&app), sst(0.1, Some(0.002)));
+    app.undo();
+    assert_eq!(momentum(&app), sst(0.1, None));
+    assert!(
+        app.status.starts_with("Undo Inlet length scale. "),
+        "{}",
+        app.status
+    );
+    app.undo();
+    assert_eq!(momentum(&app), Momentum::SST_DEFAULT);
+    app.undo();
+    assert_eq!(momentum(&app), Momentum::default());
+    assert_eq!(app.status, "Undo Momentum model. Momentum model: Laminar.");
+    for _ in 0..4 {
+        app.redo();
+    }
+    assert!(!app.domain.internal());
+    app.undo();
+    assert_eq!(momentum(&app), sst(0.1, Some(0.002)));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The dialog's own fields go through those commands: typing an intensity
+/// is one command when the field is left, not one per keystroke.
+#[test]
+fn the_physics_tab_records_its_changes_as_commands() {
+    let ctx = context();
+    let size = SIZES[1];
+    let (mut app, root) = pipe("solve-tab-commands");
+    assert!(app.set_momentum(Momentum::SST_DEFAULT));
+    app.open_solve_dialog(SolveTab::Physics, None);
+    frame_at(&mut app, &ctx, size, vec![]);
+    // Type 12 into the intensity, then leave the field.
+    let mut typed = false;
+    for _ in 0..12 {
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Tab, NONE)]);
+        let f = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+        if f.as_deref() == Some("Inlet turbulence intensity [%]") {
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
+            );
+            for c in ["1", "2"] {
+                frame_at(&mut app, &ctx, size, vec![egui::Event::Text(c.into())]);
+                assert_eq!(
+                    app.history.undo_names(),
+                    vec![commands::MOMENTUM_MODEL],
+                    "nothing recorded while typing"
+                );
+            }
+            // Enter ends the edit: one command.
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+            frame_at(&mut app, &ctx, size, vec![]);
+            typed = true;
+            break;
+        }
+    }
+    assert!(typed, "Tab reaches the intensity");
+    assert_eq!(
+        app.history.undo_names(),
+        vec![
+            commands::MOMENTUM_MODEL,
+            commands::INLET_TURBULENCE_INTENSITY
+        ]
+    );
+    let flow = app.domain.setup.internal.as_ref().unwrap();
+    assert!(
+        matches!(flow.momentum, Momentum::KOmegaSst { turbulence_intensity, .. } if (turbulence_intensity - 0.12).abs() < 1e-9),
+        "{:?}",
+        flow.momentum
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

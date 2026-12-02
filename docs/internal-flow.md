@@ -91,25 +91,25 @@ flow. `--layers` does not apply: use `wall_layers`.
 
 ## Turbulence
 
-`momentum` chooses the model (in the app: Momentum model on the Physics stage, for
-internal flow):
+`momentum` chooses the model (in the app: Momentum model on the Solve dialog's Physics
+tab, for internal flow):
 
 - `{"model": "laminar"}` (default): `simulationType laminar`.
 - `{"model": "k_omega_sst", "turbulence_intensity": I, "mixing_length": L}`:
   RAS k-omega SST. `I` is the inlet turbulence intensity as a fraction of the inlet
   speed, in (0, 1]; `L` the inlet mixing length in metres. Without `mixing_length`,
-  L is 0.07 of the fastest velocity inlet's hydraulic diameter 4A/P, computed when
-  the case is created. In the app, choosing k-omega SST starts with 5 % intensity
+  L is 0.07 of each inlet's own hydraulic diameter 4A/P, computed when the case is
+  created. In the app, choosing k-omega SST starts with 5 % intensity
   and that automatic length ("Mixing length from the inlet (0.07 × hydraulic
   diameter)"); unticking it shows "Inlet mixing length [m]". k-omega SST needs flow
-  coming in: the fastest inflow (a velocity, or a flow rate over its area) sets the
-  inflow turbulence.
+  coming in (a velocity or a flow rate).
 
-k-omega SST adds `0/k`, `0/omega` and `0/nut`. Initial and inflow values come from
-the fastest inflow U (a velocity, or a flow rate over its area): k = ½ (I U)², as
-established CFD tools define a turbulence intensity (docs/adr/0011; OpenFOAM's own
-intensity inlet uses 1.5 (I U)², three times higher), omega = √k / (Cμ^¼ L),
-Cμ = 0.09. They are fixed at the inlets.
+k-omega SST adds `0/k`, `0/omega` and `0/nut`. Each inlet's values come from its own
+mean speed U (a velocity, or its flow rate over its area) and its own length scale:
+k = ½ (I U)², as established CFD tools define a turbulence intensity (docs/adr/0011;
+OpenFOAM's own intensity inlet uses 1.5 (I U)², three times higher), omega =
+√k / (Cμ^¼ L), Cμ = 0.09. They are fixed at each inlet. The fastest inflow's values
+start the field and are what flows back in at pressure openings.
 
 | Region | k | omega | nut |
 |---|---|---|---|
