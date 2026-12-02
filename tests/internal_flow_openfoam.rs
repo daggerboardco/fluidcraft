@@ -412,8 +412,9 @@ async fn sst_inlet_turbulence_is_fixed_as_adr_0011_defines_it() {
 /// Gravity through the pressure (#154, docs/adr/0017) in OpenFOAM, on a
 /// vertical pipe 10 mm across and 100 mm tall (inlet at the bottom, outlet
 /// at the top, ν 1.4e-5 m²/s, water's 1000 kg/m³ for the pascals):
-/// - a closed box of still fluid stays still, and shows the hydrostatic
-///   pressure once ρ g·r is added back;
+/// - a closed box of still fluid is solved with a uniform pressure and,
+///   with the gravity its case records, shows the hydrostatic pressure
+///   once ρ g·r is added back (without gravity, none);
 /// - two openings into the same fluid at their hydrostatic pressures give
 ///   no flow;
 /// - a bottom pressure δ above hydrostatic drives the flow the
@@ -471,30 +472,61 @@ async fn gravity_through_the_pressure_drives_only_what_it_should() {
         }
     };
     let pressure = |pa: f64| Boundary::pressure(pa);
-    // Closed: slip ends, no flow condition.
-    let case = run("closed", "0.05", down, Boundary::Slip {}, Boundary::Slip {}).await;
+    // Closed: slip ends, no flow condition. Nothing in the case drives a
+    // flow, so the speed alone proves nothing; what is checked is the
+    // pressure: the solver's leaves out the hydrostatic part (uniform), and
+    // the gravity the case records, read as the app reads it for results,
+    // puts ρ g Δz back. The same box without gravity shows none.
     let limits = fluidcraft::fields::Limits::default();
     let progress = fluidcraft::fields::Progress::default();
-    let mesh = fluidcraft::fields::load_mesh(&case, &limits, &progress).unwrap();
-    let u = fluidcraft::fields::load_field(&mesh, "0.05", "U", &limits, &progress).unwrap();
-    let speed = u.values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-    println!("closed: max |U| component {speed:e} m/s");
-    assert!(speed < 1e-9, "a still box stays still: {speed}");
-    let p = fluidcraft::fields::load_field(&mesh, "0.05", "p", &limits, &progress).unwrap();
-    let p = p.with_height(&mesh, [0., 0., -g]).as_static_pressure(1000.);
-    let centres = mesh.cell_centres();
-    let (low, high) = centres
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, hi), c| {
-            (l.min(c[2]), hi.max(c[2]))
-        });
-    let hydrostatic = 1000. * g * (high - low);
-    let shown = p.range[1] - p.range[0];
-    println!("closed: pressure range {shown:.4} Pa, ρ g Δz {hydrostatic:.4} Pa");
+    let shown_range = |case: &Path| -> (f64, f64, f64) {
+        let mesh = fluidcraft::fields::load_mesh(case, &limits, &progress).unwrap();
+        let raw = fluidcraft::fields::load_field(&mesh, "0.05", "p", &limits, &progress).unwrap();
+        let solved = raw.range[1] - raw.range[0];
+        let shown = match fluidcraft::pressure::case_gravity(case).unwrap() {
+            Some(g) => raw.with_height(&mesh, g),
+            None => raw,
+        }
+        .as_static_pressure(1000.);
+        let centres = mesh.cell_centres();
+        let (low, high) = centres
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, hi), c| {
+                (l.min(c[2]), hi.max(c[2]))
+            });
+        (solved, shown.range[1] - shown.range[0], high - low)
+    };
+    let case = run("closed", "0.05", down, Boundary::Slip {}, Boundary::Slip {}).await;
+    assert_eq!(
+        fluidcraft::pressure::case_gravity(&case).unwrap(),
+        down,
+        "the case records gravity"
+    );
+    let (solved, shown, dz) = shown_range(&case);
+    let hydrostatic = 1000. * g * dz;
+    println!(
+        "closed: solved p range {solved:e} m²/s², shown {shown:.4} Pa, ρ g Δz {hydrostatic:.4} Pa"
+    );
+    assert!(
+        solved < 1e-6 * g * dz,
+        "the solver leaves out the height: {solved}"
+    );
     assert!(
         (shown / hydrostatic - 1.).abs() < 1e-6,
         "{shown} vs {hydrostatic}"
     );
+    let plain = run(
+        "closed-no-gravity",
+        "0.05",
+        None,
+        Boundary::Slip {},
+        Boundary::Slip {},
+    )
+    .await;
+    assert_eq!(fluidcraft::pressure::case_gravity(&plain).unwrap(), None);
+    let (_, shown_plain, _) = shown_range(&plain);
+    println!("closed without gravity: shown {shown_plain:e} Pa");
+    assert!(shown_plain < 1e-6 * hydrostatic, "{shown_plain}");
     // Openings into the same fluid at its hydrostatic pressures: no flow.
     let still = run("still", "5", down, pressure(1000. * g * h), pressure(0.)).await;
     let q_still = patch_flow(&still, "outlet");

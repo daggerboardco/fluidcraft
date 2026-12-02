@@ -28,6 +28,32 @@ const DIRECTIONS: [(&str, [f64; 3]); 6] = [
     ("−X", [-1.0, 0.0, 0.0]),
     ("+X", [1.0, 0.0, 0.0]),
 ];
+
+/// The axis direction gravity `g` points along ("−Z"), if any.
+pub(super) fn direction_name(g: [f64; 3]) -> Option<&'static str> {
+    let size = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+    (size > 0.0)
+        .then(|| {
+            DIRECTIONS
+                .iter()
+                .find(|(_, d)| (0..3).all(|i| (d[i] * size - g[i]).abs() < 1e-9))
+        })
+        .flatten()
+        .map(|(name, _)| *name)
+}
+
+/// Gravity `g` with the direction `chosen` (an axis, or "Other" to keep
+/// its own) and the size `magnitude` in m/s².
+pub(super) fn gravity_with(g: [f64; 3], chosen: &str, magnitude: f64) -> [f64; 3] {
+    let size = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+    match DIRECTIONS.iter().find(|(name, _)| *name == chosen) {
+        Some((_, d)) => d.map(|c| c * magnitude),
+        // Another direction: keep it, at the new size.
+        None if size > 0.0 => g.map(|c| c / size * magnitude),
+        None => [0.0, 0.0, -magnitude],
+    }
+}
+
 /// What gravity does, in the dialog.
 const GRAVITY_TEXT: &str = "Gravity is applied through the pressure: each Pressure condition is converted for its height and results show the pressure including the height. Say on each Pressure condition whether the same fluid or another fluid is outside it.";
 /// What the dialog says of the settings that come later.
@@ -225,25 +251,24 @@ impl Workspace {
     /// Gravity (docs/adr/0017): off by default; on, a direction (−Z by
     /// default) and its size, 9.80665 m/s². Applied through the pressure.
     fn gravity_ui(&mut self, ui: &mut egui::Ui, stops: &mut Vec<egui::Id>) {
-        let Some(flow) = self.domain.setup.internal.as_mut() else {
-            return;
-        };
-        let mut on = flow.gravity.is_some();
+        // Edited on a copy; each change is the named command Gravity
+        // (ADR 0015), recorded once a typed or dragged magnitude is left.
+        let shown = self.gravity_shown();
+        let mut on = shown.is_some();
         let check = ui.checkbox(&mut on, "Gravity");
         stops.push(check.id);
         if check.changed() {
-            flow.gravity = on.then_some([0.0, 0.0, -STANDARD_GRAVITY]);
+            self.set_gravity(on.then_some([0.0, 0.0, -STANDARD_GRAVITY]));
+            ui.label(GRAVITY_TEXT);
+            return;
         }
-        let Some(g) = flow.gravity.as_mut() else {
+        let Some(g) = shown else {
             ui.label(GRAVITY_TEXT);
             return;
         };
         let size = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
         let directions = DIRECTIONS.map(|(name, _)| name.to_string());
-        let mut chosen = DIRECTIONS
-            .iter()
-            .find(|(_, d)| (0..3).all(|i| (d[i] * size - g[i]).abs() < 1e-9))
-            .map_or_else(|| "Other".to_string(), |(name, _)| name.to_string());
+        let mut chosen = direction_name(g).unwrap_or("Other").to_string();
         let (changed, id) =
             accessibility::combo_with_id(ui, "Gravity direction", &mut chosen, &directions);
         stops.push(id);
@@ -258,10 +283,20 @@ impl Workspace {
             })
             .inner;
         stops.push(r.id);
-        if let Some((_, d)) = DIRECTIONS.iter().find(|(name, _)| *name == chosen) {
-            if changed || magnitude != size {
-                *g = d.map(|c| c * magnitude);
+        let edited = if changed || magnitude != size {
+            gravity_with(g, &chosen, magnitude)
+        } else {
+            g
+        };
+        let editing = r.dragged() || (r.has_focus() && ui.ctx().text_edit_focused());
+        if edited != g {
+            if editing {
+                self.draft_gravity(Some(edited));
+            } else {
+                self.set_gravity(Some(edited));
             }
+        } else if !editing {
+            self.commit_drafts();
         }
         ui.label(GRAVITY_TEXT);
     }

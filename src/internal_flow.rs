@@ -178,9 +178,14 @@ pub const OPENINGS_AT_HEIGHTS: &str = "Gravity: openings into another fluid (a l
 /// What gravity makes Solve warn about (docs/adr/0017): Pressure
 /// conditions with another fluid outside at different heights along the
 /// gravity direction (more than a hundredth of the model's size apart).
-/// `surface` in metres.
-pub fn gravity_warnings(surface: &FluidRegion, flow: &InternalFlow) -> Vec<&'static str> {
-    let Some(g) = flow.gravity.filter(|g| norm(*g) > 0.) else {
+/// `surface` in metres. Only a liquid (`liquid`) is warned: its openings
+/// into air have a free surface between them; a gas's do not.
+pub fn gravity_warnings(
+    surface: &FluidRegion,
+    flow: &InternalFlow,
+    liquid: bool,
+) -> Vec<&'static str> {
+    let Some(g) = flow.gravity.filter(|g| liquid && norm(*g) > 0.) else {
         return Vec::new();
     };
     let d = normalize(g);
@@ -2635,16 +2640,23 @@ mod tests {
         };
         flow.boundaries.insert("inlet".into(), open(true));
         flow.boundaries.insert("outlet".into(), open(true));
-        assert_eq!(gravity_warnings(&surface, &flow), vec![OPENINGS_AT_HEIGHTS]);
+        assert_eq!(
+            gravity_warnings(&surface, &flow, true),
+            vec![OPENINGS_AT_HEIGHTS]
+        );
         // The same fluid outside, or no gravity: no warning.
         flow.boundaries.insert("inlet".into(), open(false));
-        assert!(gravity_warnings(&surface, &flow).is_empty());
+        assert!(gravity_warnings(&surface, &flow, true).is_empty());
         flow.boundaries.insert("inlet".into(), open(true));
         flow.gravity = None;
-        assert!(gravity_warnings(&surface, &flow).is_empty());
+        assert!(gravity_warnings(&surface, &flow, true).is_empty());
         // Gravity across the pipe: both ends at one height.
         flow.gravity = Some([-9.80665, 0., 0.]);
-        assert!(gravity_warnings(&surface, &flow).is_empty());
+        assert!(gravity_warnings(&surface, &flow, true).is_empty());
+        // Only a liquid's openings into air (ADR 0017): a gas is not warned.
+        flow.gravity = Some([0., 0., -9.80665]);
+        assert!(!gravity_warnings(&surface, &flow, true).is_empty());
+        assert!(gravity_warnings(&surface, &flow, false).is_empty());
     }
 
     #[test]

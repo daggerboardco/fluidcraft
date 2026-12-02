@@ -444,3 +444,127 @@ fn the_pressure_note_says_it_includes_the_height() {
     assert!(note.ends_with("is added back."), "{note}");
     assert!(note.contains("It includes the height"), "{note}");
 }
+
+/// Review of #205 (ADR 0015): gravity changes are the named command
+/// Gravity: the check box, Undo and Redo, with what they say.
+#[test]
+fn gravity_is_a_named_undoable_command() {
+    let ctx = context();
+    let size = SIZES[1];
+    let (mut app, root) = pipe("solve-gravity-command");
+    app.open_solve_dialog(SolveTab::Physics, None);
+    frame_at(&mut app, &ctx, size, vec![]);
+    let t = frame_at(&mut app, &ctx, size, vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap();
+    let (id, _) = (t.nodes.iter())
+        .find(|(_, n)| n.role() == Role::CheckBox && n.label() == Some("Gravity"))
+        .expect("the Gravity check box");
+    frame_at(
+        &mut app,
+        &ctx,
+        size,
+        vec![egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            },
+        )],
+    );
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert_eq!(app.history.undo_names(), vec![commands::GRAVITY]);
+    let gravity = |app: &Workspace| app.domain.setup.internal.as_ref().unwrap().gravity;
+    assert_eq!(gravity(&app), Some([0.0, 0.0, -9.80665]));
+    app.undo();
+    assert_eq!(gravity(&app), None);
+    assert_eq!(app.status, "Undo Gravity. Gravity: off.");
+    app.redo();
+    assert_eq!(gravity(&app), Some([0.0, 0.0, -9.80665]));
+    assert_eq!(app.status, "Redo Gravity. Gravity: 9.80665 m/s² toward −Z.");
+    assert!(app.set_gravity(Some([3.0, 0.0, -4.0])));
+    assert!(!app.set_gravity(Some([3.0, 0.0, -4.0])), "unchanged");
+    app.undo();
+    app.redo();
+    assert_eq!(
+        app.status,
+        "Redo Gravity. Gravity: 5 m/s² toward (0.6, 0, −0.8)."
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Review of #205: a magnitude typed while the direction is not along an
+/// axis scales gravity along that direction (it was ignored), as one
+/// Gravity command when the field is left.
+#[test]
+fn a_magnitude_typed_with_another_direction_keeps_the_direction() {
+    let ctx = context();
+    let size = SIZES[1];
+    let (mut app, root) = pipe("solve-gravity-other");
+    assert!(app.set_gravity(Some([3.0, 0.0, -4.0])));
+    app.history.clear();
+    app.open_solve_dialog(SolveTab::Physics, None);
+    frame_at(&mut app, &ctx, size, vec![]);
+    let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+    assert!(
+        names.iter().any(|n| n == "Gravity direction: Other"),
+        "{names:?}"
+    );
+    let mut typed = false;
+    for _ in 0..20 {
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Tab, NONE)]);
+        let f = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+        if f.as_deref() == Some("Gravity [m/s²]") {
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
+            );
+            frame_at(&mut app, &ctx, size, vec![egui::Event::Text("10".into())]);
+            assert!(app.history.undo_names().is_empty(), "nothing while typing");
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+            frame_at(&mut app, &ctx, size, vec![]);
+            typed = true;
+            break;
+        }
+    }
+    assert!(typed, "Tab reaches the magnitude");
+    let g = app.domain.setup.internal.as_ref().unwrap().gravity.unwrap();
+    for (got, want) in g.iter().zip([6.0, 0.0, -8.0]) {
+        assert!((got - want).abs() < 1e-9, "{g:?}");
+    }
+    assert_eq!(app.history.undo_names(), vec![commands::GRAVITY]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Review of #205 (ADR 0017): the openings warning is a liquid's: a gas
+/// with openings into another fluid at different heights is not warned.
+#[test]
+fn a_gas_is_not_warned_about_openings_at_heights() {
+    let (mut app, root) = pipe("solve-gravity-gas");
+    assert!(app.set_gravity(Some([0.0, 0.0, -9.80665])));
+    if let Some(flow) = app.domain.setup.internal.as_mut() {
+        for end in ["inlet", "outlet"] {
+            flow.boundaries.insert(
+                end.into(),
+                Boundary::PressureOutlet {
+                    pressure_pa: 0.0,
+                    absolute: false,
+                    total: true,
+                    other_fluid: true,
+                },
+            );
+        }
+    }
+    let surface = app.fluid_surface().unwrap();
+    assert_eq!(
+        app.gravity_warnings(&surface),
+        vec![fluidcraft::internal_flow::OPENINGS_AT_HEIGHTS]
+    );
+    app.apply_material(&["body".into()], "default/fluid/dry_air");
+    assert!(app.gravity_warnings(&surface).is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}

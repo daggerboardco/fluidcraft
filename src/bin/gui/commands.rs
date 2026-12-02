@@ -68,6 +68,8 @@ pub(super) const FLOW_TYPE: &str = "Flow type";
 pub(super) const MOMENTUM_MODEL: &str = "Momentum model";
 pub(super) const INLET_TURBULENCE_INTENSITY: &str = "Inlet turbulence intensity";
 pub(super) const INLET_LENGTH_SCALE: &str = "Inlet length scale";
+/// The name of the Solve dialog's gravity setting (#154, docs/adr/0017).
+pub(super) const GRAVITY: &str = "Gravity";
 /// The name of Autosize (#152).
 pub(super) const AUTOSIZE: &str = "Autosize";
 /// The name of the Mesh branch's Remove all (#152).
@@ -112,6 +114,8 @@ pub(super) enum Change {
     FlowType(bool),
     /// Internal flow's momentum model with its inlet turbulence (#153).
     Momentum(fluidcraft::internal_flow::Momentum),
+    /// Internal flow's gravity in m/s², or off (#154).
+    Gravity(Option<[f64; 3]>),
     /// Several values changed by one command, written in order and undone
     /// together: Edit material with the units it keeps (#174).
     Several(Vec<Change>),
@@ -309,6 +313,9 @@ pub(super) struct History {
     /// dragged, with the name of the command it becomes; recorded as one
     /// command like the Ranks draft.
     momentum_draft: Option<(&'static str, fluidcraft::internal_flow::Momentum)>,
+    /// The Solve dialog's gravity while its magnitude is being typed or
+    /// dragged; recorded as one Gravity command.
+    gravity_draft: Option<Option<[f64; 3]>>,
 }
 
 impl History {
@@ -358,6 +365,35 @@ pub(super) fn undo_label(history: &History) -> String {
         .map_or_else(|| "Undo".into(), |name| format!("Undo {name}"))
 }
 
+/// What Undo and Redo say gravity `gravity` is: "Gravity: off.",
+/// "Gravity: 9.80665 m/s² toward −Z." or, off the axes, toward its unit
+/// direction.
+fn describe_gravity(gravity: Option<[f64; 3]>) -> String {
+    let Some(g) = gravity else {
+        return "Gravity: off.".into();
+    };
+    let size = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+    let number = |v: f64| {
+        let text = format!("{:.6}", v);
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        match text {
+            "-0" => "0".to_string(),
+            t => t.replace('-', "−"),
+        }
+    };
+    let toward = match super::solve_dialog::direction_name(g) {
+        Some(name) => name.to_string(),
+        None if size > 0.0 => format!(
+            "({}, {}, {})",
+            number(g[0] / size),
+            number(g[1] / size),
+            number(g[2] / size)
+        ),
+        None => "nowhere".into(),
+    };
+    format!("Gravity: {} m/s² toward {toward}.", number(size))
+}
+
 /// Redo's menu text: "Redo Edit material", or "Redo" when there is nothing.
 pub(super) fn redo_label(history: &History) -> String {
     history
@@ -391,6 +427,7 @@ impl Workspace {
             Change::Mesh(_) => Change::Mesh(Box::new(self.mesh_state())),
             Change::FlowType(_) => Change::FlowType(self.domain.internal()),
             Change::Momentum(_) => Change::Momentum(self.momentum_now()),
+            Change::Gravity(_) => Change::Gravity(self.gravity_now()),
             Change::Several(changes) => {
                 Change::Several(changes.iter().map(|c| self.current(c)).collect())
             }
@@ -643,6 +680,11 @@ impl Workspace {
                     flow.momentum = momentum.clone();
                 }
             }
+            Change::Gravity(gravity) => {
+                if let Some(flow) = self.domain.setup.internal.as_mut() {
+                    flow.gravity = *gravity;
+                }
+            }
             Change::Several(changes) => {
                 let Change::Several(from) = from else {
                     unreachable!("both ends of a command are the same kind")
@@ -692,6 +734,36 @@ impl Workspace {
         if let Some((name, momentum)) = self.history.momentum_draft.take() {
             self.execute(name, Change::Momentum(momentum));
         }
+        if let Some(gravity) = self.history.gravity_draft.take() {
+            self.execute(GRAVITY, Change::Gravity(gravity));
+        }
+    }
+
+    /// Internal flow's gravity now (off without Internal flow).
+    fn gravity_now(&self) -> Option<[f64; 3]> {
+        self.domain.setup.internal.as_ref().and_then(|f| f.gravity)
+    }
+
+    /// The gravity the Solve dialog shows: the value being typed, else the
+    /// setting.
+    pub(super) fn gravity_shown(&self) -> Option<[f64; 3]> {
+        self.history
+            .gravity_draft
+            .unwrap_or_else(|| self.gravity_now())
+    }
+
+    /// The named command Gravity: `gravity` in m/s², or off. False when it
+    /// is set already.
+    pub(super) fn set_gravity(&mut self, gravity: Option<[f64; 3]>) -> bool {
+        self.commit_drafts();
+        self.execute(GRAVITY, Change::Gravity(gravity))
+    }
+
+    /// The Solve dialog's gravity changed to `gravity` while its magnitude
+    /// is being edited: held as a draft, recorded by
+    /// [`Self::commit_drafts`].
+    pub(super) fn draft_gravity(&mut self, gravity: Option<[f64; 3]>) {
+        self.history.gravity_draft = Some(gravity);
     }
 
     /// Internal flow's momentum settings now (laminar without Internal flow).
@@ -865,6 +937,7 @@ impl Workspace {
                 }
             ),
             Change::Momentum(momentum) => self.describe_momentum(momentum),
+            Change::Gravity(gravity) => describe_gravity(*gravity),
             // The first change is what the command is named after; the
             // units it keeps go with it unannounced.
             Change::Several(changes) => changes
@@ -1433,7 +1506,7 @@ mod tests {
 
     /// Document replacement loads these; it is not a setup change. A new
     /// model's first preview gives its faces the guessed names.
-    const ALLOWED: [(&str, &str); 33] = [
+    const ALLOWED: [(&str, &str); 35] = [
         ("documents.rs", "self.materials = stored_materials"),
         // An older document's whole-model material, once the model reads
         // as several bodies (#147): document loading, not a setup change.
@@ -1479,6 +1552,7 @@ mod tests {
         // The Flow type and momentum commands (#153).
         ("physics.rs", "self.domain.set_internal(internal)"),
         ("commands.rs", "flow.momentum = momentum.clone()"),
+        ("commands.rs", "flow.gravity = *gravity"),
         // A new study's flow type, chosen when it is created: creation.
         ("home.rs", "self.domain.set_internal(self.pending_internal)"),
         // Screenshot scenes stage the window they draw (tests only).
@@ -1487,11 +1561,15 @@ mod tests {
             "screenshot_scenes.rs",
             "flow.momentum = fluidcraft::internal_flow::Momentum::SST_DEFAULT",
         ),
+        (
+            "screenshot_scenes.rs",
+            "flow.gravity = Some([0.0, 0.0, -9.80665])",
+        ),
         // A test-only stand-in for a scenario's geometry replacement.
         ("simulations.rs", "self.scale = scale;"),
     ];
     /// The spellings of a direct write to a converted setting.
-    const WRITES: [&str; 41] = [
+    const WRITES: [&str; 43] = [
         "self.initial_conditions =",
         "&mut self.initial_conditions",
         "self.initial_conditions.insert",
@@ -1532,6 +1610,8 @@ mod tests {
         "self.face_name_choices.clear",
         "&mut self.face_name_choices",
         ".momentum =",
+        ".gravity =",
+        "gravity.as_mut()",
         "domain.set_internal(",
     ];
 

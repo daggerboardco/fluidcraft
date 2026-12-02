@@ -378,8 +378,8 @@ impl Workspace {
         let liquid = self.scenario_snapshot().is_some()
             && self.fluid_phase() == fluidcraft::units::Phase::Liquid;
         match &self.domain.setup.internal {
-            Some(flow) if liquid && self.domain.internal() => {
-                fluidcraft::internal_flow::gravity_warnings(surface, flow)
+            Some(flow) if self.domain.internal() => {
+                fluidcraft::internal_flow::gravity_warnings(surface, flow, liquid)
             }
             _ => Vec::new(),
         }
