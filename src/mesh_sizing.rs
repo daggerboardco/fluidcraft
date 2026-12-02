@@ -178,7 +178,10 @@ mod tests {
         let surface = tube(&[[0.0; 3], [0.0, 0.0, 0.1]], 0.005, 48);
         let boundaries = BTreeMap::from([
             ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
-            ("outlet".into(), Boundary::PressureOutlet { pressure: 0.0 }),
+            (
+                "outlet".into(),
+                Boundary::PressureOutlet { pressure_pa: 0.0 },
+            ),
             ("wall".into(), Boundary::Wall {}),
         ]);
         (surface, boundaries)
