@@ -51,6 +51,50 @@ area-vector magnitude; this is a diagnostic for this mesh, not a general OpenFOA
 file parser. It assumes five requested layers, ASCII constant/polyMesh and fields
 in time 0. Unexpected counts, nonfinite values and missing patches fail.
 
+## Proposed acceptance criteria (#8, for the owner to decide)
+
+The wall-layer defaults are decided (docs/adr/0012: 3 layers, stack height 0.45 of the
+local cell size, gradation 1.2). What a generated layer mesh must reach is not. This is a
+proposal; nothing in the app or CI enforces it until the owner accepts it. For each wall
+patch (inlets, outlets and the far sides of an external box take no layers and are not
+checked):
+
+| Quantity (from `measure_layers.py`) | Proposed minimum | Why |
+|---|---|---|
+| Covered area: share of the wall's area with at least one layer | 95 % | gaps leave cells with no wall resolution; corners and sharp edges may lose layers |
+| Full-layer area: share with every requested layer | 80 % | snappyHexMesh collapses layers near concave corners and feature edges first |
+| Thickness: median over covered faces of the actual / requested stack height | 0.75 | a stack much thinner than asked moves the first cell and the y+ the wall treatment sees |
+
+`scripts/layer_criteria.py` applies them to a measurement (thresholds are parameters,
+the proposal is the default; it names every shortfall and exits non-zero when a wall
+fails):
+
+    python3 scripts/measure_layers.py <case> --layers 3 > measured.json
+    python3 scripts/layer_criteria.py measured.json --walls wall
+
+Measured on earlier local OpenFOAM 14 snappyHexMesh runs with 3 layers, expansion ratio
+1.2 and `finalLayerThickness 0.45` (relative sizes). These meshes come from a parameter
+study made before ADR 0012 fixed its definition of the factor (the whole stack relative
+to the cell, where these runs set the final layer), so they show the method and the
+order of magnitude, not the defaults' final numbers; rerun on meshes from the current
+writer (#152) before deciding:
+
+| Mesh (cells across) | Cells | checkMesh | Covered area | Full-layer area | Thickness median | Proposal |
+|---|---|---|---|---|---|---|
+| Circular pipe, 16 | 15 954 | OK | 100 % | 98.9 % | 1.00 | pass |
+| Circular pipe, 32 | 102 598 | OK | 100 % | 99.8 % | 1.00 | pass |
+| Square duct, 16 | 11 957 | OK | 99.1 % | 70.1 % | 0.87 | fails full-layer area |
+| Square duct, 32 | 73 935 | OK | 98.6 % | 81.6 % | 1.00 | pass |
+
+The square duct loses full layers in its four corners, more on the coarse mesh: the
+proposal would flag that, which is the intent (a coarse mesh of a cornered duct is the
+case where wall layers are least complete). Inlets and outlets had no layers, as
+expected.
+
+What the owner decides: the three minimums (or others), whether they apply per wall
+patch or to all walls together, and whether a failing mesh blocks Solve, warns in the
+Output bar, or is a CI check on the examples only.
+
 Raw logs may contain private paths. Keep them private and sanitize before sharing.
 Engineering acceptance still needs owner-agreed per-patch coverage/thickness and
 wall-resolution criteria; do not tune quality controls or invent thresholds to
