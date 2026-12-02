@@ -484,6 +484,12 @@ impl Workspace {
                             .into(),
                     );
                 }
+                let taken = map.contains_key(&name) || self.face_names.contains(&name);
+                if original.as_ref() != Some(&name) && taken {
+                    return Err(format!(
+                        "A condition named {name} exists: give this one another name."
+                    ));
+                }
                 if dialog.faces.is_empty() {
                     return Err(NO_FACES.into());
                 }
@@ -610,10 +616,13 @@ impl Workspace {
                 }
             }
             _ => {
-                let [x, y, z] = state.inlet_velocity;
+                let velocity = self.field_unit("inlet_velocity", Quantity::Velocity);
+                let [x, y, z] = state.inlet_velocity.map(|v| short(velocity.format(v, 4)));
+                let pressure =
+                    self.field_unit(domain_editor::OUTLET_PRESSURE_KEY, Quantity::Pressure);
                 format!(
-                    "Boundary conditions: inlet velocity x {x}, y {y}, z {z} m/s; outlet {} Pa.",
-                    state.outlet_pressure_pa
+                    "Boundary conditions: inlet velocity x {x}, y {y}, z {z}; outlet {}.",
+                    short(pressure.format(state.outlet_pressure_pa, 6))
                 )
             }
         }

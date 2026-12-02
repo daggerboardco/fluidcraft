@@ -642,3 +642,88 @@ fn faces_are_ticked_by_keyboard_in_the_dialog_and_saved() {
     assert!(boundaries(&reopened).contains_key("bend"));
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A new or renamed condition can't take another condition's name: the
+/// dialog says which name exists and records nothing, so no condition is
+/// silently overwritten.
+#[test]
+fn a_name_another_condition_has_is_refused() {
+    let (mut app, root) = pipe("bc-taken");
+    // Renaming the inlet to "outlet".
+    app.open_boundary_dialog(
+        Some(Subject::Region {
+            original: Some("inlet".into()),
+        }),
+        None,
+    );
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    dialog.name = "outlet".into();
+    assert!(!app.apply_boundary(&dialog));
+    assert_eq!(
+        app.status,
+        "A condition named outlet exists: give this one another name."
+    );
+    // A new condition on a wall face named "inlet".
+    app.face_selection.toggle(3);
+    app.open_boundary_dialog(None, None);
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    dialog.name = " inlet ".into();
+    assert!(!app.apply_boundary(&dialog));
+    assert_eq!(
+        app.status,
+        "A condition named inlet exists: give this one another name."
+    );
+    assert!(app.history.undo_names().is_empty());
+    assert_eq!(app.face_names, ["outlet", "inlet", "wall", "wall"]);
+    assert_eq!(boundaries(&app)["outlet"], Boundary::pressure(0.0));
+    assert_eq!(boundaries(&app)["inlet"], Boundary::velocity(0.1));
+    // Keeping its own name is no clash.
+    app.open_boundary_dialog(
+        Some(Subject::Region {
+            original: Some("inlet".into()),
+        }),
+        None,
+    );
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    dialog.boundary = Boundary::velocity(0.2);
+    assert!(app.apply_boundary(&dialog), "{}", app.status);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Undo and Redo say the flow box's values in the units their fields
+/// show, not raw SI with fixed m/s and Pa.
+#[test]
+fn undo_says_the_flow_box_values_in_their_units() {
+    use fluidcraft::units::Unit;
+    let mut app = Workspace::default();
+    app.domain.enabled = true;
+    app.domain.set_internal(false);
+    assert!(app.choose_field_unit(
+        "inlet_velocity",
+        Quantity::Velocity,
+        Unit::MillimetrePerSecond
+    ));
+    assert!(app.choose_field_unit(
+        domain_editor::OUTLET_PRESSURE_KEY,
+        Quantity::Pressure,
+        Unit::Kilopascal
+    ));
+    app.open_boundary_dialog(Some(Subject::FlowBoxOutlet), None);
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    dialog.outlet_pressure_pa = 2500.0;
+    assert!(app.apply_boundary(&dialog));
+    app.undo();
+    let undone = app.status.clone();
+    app.redo();
+    let redone = app.status.clone();
+    for (status, kpa) in [(&undone, "0 kPa"), (&redone, "2.5 kPa")] {
+        assert!(status.contains(kpa), "{status}");
+        assert!(status.contains("mm/s"), "{status}");
+        assert!(!status.contains(" m/s"), "{status}");
+        assert!(!status.contains(" Pa"), "{status}");
+    }
+    assert!(
+        undone.contains("x 100 mm/s,"),
+        "the inlet's 0.1 m/s in mm/s: {undone}"
+    );
+}

@@ -342,7 +342,10 @@ fn parse_environment_pressure(text: &str) -> std::result::Result<f64, String> {
     if value.is_finite() && value > 0.0 && value <= crate::material_library::MAX_PRESSURE_PA {
         Ok(value)
     } else {
-        Err("the Environment pressure must be above 0 Pa".into())
+        Err(format!(
+            "the Environment pressure must be above 0 Pa and at most {:e} Pa",
+            crate::material_library::MAX_PRESSURE_PA
+        ))
     }
 }
 
@@ -1004,5 +1007,19 @@ mod internal_flow_tests {
         assert_eq!(written["temperature_k"], 368.15);
         assert_eq!(written["environment_temperature_k"], 400.0);
         assert_eq!(written["density_kg_m3"], snapshot.density_kg_m3);
+    }
+
+    /// A refused Environment pressure says the accepted range, not only
+    /// its lower end.
+    #[test]
+    fn the_environment_pressure_error_states_its_range() {
+        assert_eq!(parse_environment_pressure("101325"), Ok(101325.0));
+        for text in ["0", "-5", "2e9", "inf"] {
+            assert_eq!(
+                parse_environment_pressure(text),
+                Err("the Environment pressure must be above 0 Pa and at most 1e9 Pa".into()),
+                "{text}"
+            );
+        }
     }
 }
