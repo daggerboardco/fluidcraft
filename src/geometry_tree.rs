@@ -291,6 +291,14 @@ impl Hidden {
             "hidden": self.0.iter().map(Key::text).collect::<Vec<_>>(),
         })
     }
+    /// Show every body of a model of several again (#176: their numbering
+    /// changed, so a saved `body:N` may name another body now). Returns
+    /// whether any was hidden.
+    pub fn show_all_parts(&mut self) -> bool {
+        let before = self.0.len();
+        self.0.retain(|key| !matches!(key, Key::Part(_)));
+        self.0.len() != before
+    }
     /// Reads the saved form. A document from before the tree (no entry)
     /// hides nothing and a newer version is ignored; damaged and unknown
     /// entries are skipped, and at most [`MAX_HIDDEN`] are kept.

@@ -700,3 +700,119 @@ fn two_bodies(dir: &std::path::Path) -> Workspace {
     app.navigate(Route::Setup(GEOMETRY));
     app
 }
+
+/// The face-tagged preview of two cubes side by side that touch on a
+/// face, each its own body in the file, with or without the bodies in
+/// its names.
+pub(crate) fn two_touching_cubes(with_bodies: bool) -> String {
+    use fluidcraft::step_faces::FaceGroup;
+    let mut faces = Vec::new();
+    let mut bodies = Vec::new();
+    for (body, x0) in [(0, 0.0), (1, 10.0)] {
+        let v = |x: f64, y: f64, z: f64| [x0 + x * 10.0, y * 10.0, z * 10.0];
+        let p = [
+            v(0., 0., 0.),
+            v(1., 0., 0.),
+            v(1., 1., 0.),
+            v(0., 1., 0.),
+            v(0., 0., 1.),
+            v(1., 0., 1.),
+            v(1., 1., 1.),
+            v(0., 1., 1.),
+        ];
+        for [a, b, c, d] in [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [2, 3, 7, 6],
+            [0, 4, 7, 3],
+            [1, 2, 6, 5],
+        ] {
+            faces.push(FaceGroup {
+                triangles: vec![[p[a], p[b], p[c]], [p[a], p[c], p[d]]],
+            });
+            bodies.push(body);
+        }
+    }
+    if with_bodies {
+        fluidcraft::step_faces::tagged_surface_with_bodies(&faces, &bodies).to_ascii()
+    } else {
+        fluidcraft::step_faces::tagged_surface(&faces).to_ascii()
+    }
+}
+
+/// #176: two STEP bodies that touch are two Geometry pieces, read from the
+/// file's bodies; a preview stored before (no bodies in its names) still
+/// reads them as one, as then.
+#[test]
+fn touching_step_bodies_are_two_pieces() {
+    for (with_bodies, count) in [(true, 2), (false, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _root) = crate::home::tests::fixture_with_model(
+            dir.path(),
+            "touching",
+            &two_touching_cubes(with_bodies),
+            1.0,
+            false,
+        );
+        app.finish_preview(true);
+        crate::home::tests::drain(&mut app);
+        assert!(app.preview_ready(), "{}", app.status);
+        assert_eq!(app.body_count(), count, "{with_bodies}");
+        assert_eq!(app.bodies_from_file, with_bodies);
+        if count == 2 {
+            let pieces: Vec<String> = app.geometry_pieces().into_iter().map(|p| p.label).collect();
+            assert_eq!(&pieces[..2], ["Body 1", "Body 2"]);
+            // Each a row of the tree, with its eye, at both sizes.
+            app.navigate(Route::Setup(GEOMETRY));
+            for size in SIZES {
+                let ctx = context();
+                frame_at(&mut app, &ctx, size, vec![]);
+                let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+                for row in ["Body 1", "Body 2"] {
+                    assert!(
+                        names.iter().any(|n| n == row),
+                        "{size:?}: {row} in {names:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// #176 acceptance: hidden bodies saved with the earlier numbering (faces
+/// that touch are one body) are never re-mapped when the file's bodies
+/// number them otherwise: they are shown again, with a note. Saved with
+/// the file's numbering, they stay hidden.
+#[test]
+fn hidden_bodies_of_the_earlier_numbering_are_shown_again_with_a_note() {
+    for saved_by_file in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _root) = crate::home::tests::fixture_with_model(
+            dir.path(),
+            "renumbered",
+            &two_touching_cubes(true),
+            1.0,
+            false,
+        );
+        app.bodies_from_file = saved_by_file;
+        app.geometry_tree.hidden.set_visible(&Key::Part(2), false);
+        app.finish_preview(true);
+        crate::home::tests::drain(&mut app);
+        assert!(app.preview_ready(), "{}", app.status);
+        assert_eq!(
+            app.piece_visible(&Key::Part(2)),
+            !saved_by_file,
+            "{saved_by_file}"
+        );
+        assert_eq!(
+            app.status.contains(crate::home::BODIES_RENUMBERED),
+            !saved_by_file,
+            "{}",
+            app.status
+        );
+        assert!(app.bodies_from_file);
+        // Saved with how its bodies are numbered.
+        assert_eq!(app.hidden_value()["bodies"], "file");
+    }
+}

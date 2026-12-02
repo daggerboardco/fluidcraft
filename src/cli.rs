@@ -223,8 +223,9 @@ pub enum GeometryCommand {
         solidcraft: Option<std::path::PathBuf>,
     },
     /// Split a STEP model into its faces: an ASCII STL with one solid per
-    /// face (`face_1`, `face_2`, …) in the model's units, for naming boundary
-    /// regions. Prints each face's area, centre, planar normal and guessed name.
+    /// face, named with its body (`face_1_body_1`, `face_2_body_1`, …), in
+    /// the model's units, for naming boundary regions. Prints each face's
+    /// area, centre, planar normal and guessed name.
     Faces {
         /// Input STEP file.
         input: std::path::PathBuf,
@@ -764,8 +765,12 @@ async fn geometry(command: GeometryCommand) -> Result<()> {
             solidcraft,
         } => {
             let bin = geometry::locate_solidcraft(solidcraft.as_deref())?;
-            let faces = crate::step_faces::step_to_faces(&input, &bin).await?;
-            std::fs::write(&out, crate::step_faces::tagged_surface(&faces).to_ascii())
+            // Each face's name says its body too (#176), so bodies that
+            // touch stay apart in the preview.
+            let (faces, bodies) =
+                crate::step_faces::step_to_faces_with_bodies(&input, &bin).await?;
+            let tagged = crate::step_faces::tagged_surface_with_bodies(&faces, &bodies);
+            std::fs::write(&out, tagged.to_ascii())
                 .with_context(|| format!("writing {}", out.display()))?;
             let names = crate::step_faces::guess_names(&faces);
             println!("{} faces -> {}", faces.len(), out.display());

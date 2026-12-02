@@ -52,6 +52,9 @@ pub(super) enum ViewSurface<'a> {
     Said(String),
 }
 
+/// Said when the bodies of a model are now read from its file and the hidden
+/// bodies saved with the earlier numbering are shown again (#176).
+pub(super) const BODIES_RENUMBERED: &str = "The model's bodies are now read from its file, so bodies that touch are separate pieces; the bodies hidden before are shown again.";
 /// Said when a kept face-tagged preview is not used because the model
 /// file has changed in place since it was made.
 pub(super) const MODEL_FILE_CHANGED: &str =
@@ -168,10 +171,12 @@ pub(super) fn read_display_surface_within(
         .and_then(|text| fluidcraft::internal_flow::FluidRegion::parse(text).ok())
         .map(|tagged| {
             let faces = fluidcraft::step_faces::faces_of(&tagged);
+            let named = fluidcraft::step_faces::bodies_from_names(&tagged);
             StepFaces {
                 summaries: faces.iter().map(|f| f.summary()).collect(),
                 guess: fluidcraft::step_faces::guess_names(&faces),
-                bodies: fluidcraft::step_faces::bodies_of(&faces),
+                bodies_from_file: named.is_some(),
+                bodies: named.unwrap_or_else(|| fluidcraft::step_faces::bodies_of(&faces)),
                 faces: std::sync::Arc::new(faces),
             }
         });
@@ -214,8 +219,12 @@ pub(super) struct StepFaces {
     pub(super) faces: std::sync::Arc<Vec<fluidcraft::step_faces::FaceGroup>>,
     pub(super) summaries: Vec<fluidcraft::step_faces::FaceSummary>,
     pub(super) guess: Vec<String>,
-    /// The body of each face (#147): faces that touch are one body.
+    /// The body of each face (#147): from the converter's bodies when the
+    /// face-tagged preview names them (#176), else faces that touch are one
+    /// body.
     pub(super) bodies: Vec<usize>,
+    /// Whether `bodies` came from the file's bodies (#176).
+    pub(super) bodies_from_file: bool,
 }
 // Fixed-memory exact comparison detects same-size, same-mtime replacement.
 pub(super) fn source_matches(path: &str, expected: &[u8]) -> bool {
@@ -702,6 +711,17 @@ impl Workspace {
                         self.face_fingerprints =
                             faces.summaries.iter().map(|f| f.fingerprint()).collect();
                         let count = faces.faces.len();
+                        // Bodies now read from the file (#176) may be numbered
+                        // otherwise than the touching-faces bodies a hidden set
+                        // was saved with: never re-mapped, shown again.
+                        if faces.bodies_from_file && !self.bodies_from_file {
+                            let before = fluidcraft::step_faces::bodies_of(&faces.faces);
+                            if before != faces.bodies && self.geometry_tree.hidden.show_all_parts()
+                            {
+                                self.body_note = Some(BODIES_RENUMBERED.into());
+                            }
+                            self.bodies_from_file = true;
+                        }
                         self.step_faces = Some(faces);
                         // An older document's hidden model is every body,
                         // and so is its material (#149).
@@ -768,6 +788,9 @@ impl Workspace {
                 // what was read, so the reading does not hide it.
                 if self.model_is_kept_copy() {
                     self.status = format!("{} {}", self.status, super::commands::KEPT_COPY_USED);
+                }
+                if let Some(note) = self.body_note.take() {
+                    self.status = format!("{} {note}", self.status.trim_end());
                 }
                 self.say_after_preview();
                 self.refresh_preview();
