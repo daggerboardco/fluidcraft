@@ -70,14 +70,18 @@ The internal-flow settings are checked on straight 10 mm pipes against theory
 |---|---|---|---|
 | Laminar Poiseuille, Re = 100 | dp/dx vs 32 ν U / D² | −0.62 % | V1 |
 | Laminar Poiseuille, Re = 100 | centreline speed vs 2 U | −0.68 % | V2 |
-| Turbulent, Re = 10,000, k-omega SST, 60 D pipe, 35–50 D | friction factor vs Blasius | +8.69 % (+11.20 % vs Haaland) | V4 |
-| Turbulent: developed profile | max \|U\| change 35 → 50 D | +0.34 % | case precondition |
-| Turbulent: wall y+ (yPlus function object) | min / mean / max | 3.73 / 3.90 / 7.95 | V5 |
+| Turbulent, Re = 10,000, k-omega SST, 60 D pipe, 35–50 D, 5 wall layers, Layer factor 1.2 | friction factor vs Blasius | −8.10 % (−5.98 % vs Haaland) | V4 |
+| Turbulent: developed profile | max \|U\| change 35 → 50 D | +0.18 % | case precondition |
+| Turbulent: wall y+ (yPlus function object) | min / mean / max | 2.32 / 2.41 / 6.19 | V5 |
 
 The laminar errors were −0.42 % and −0.51 % with the earlier layers (last layer half a cell, about 0.63 mm in all); with the stack 0.45 of the cell (0.225 mm) they are −0.62 % and −0.68 % (145,200 cells).
-The turbulent friction factor is about 9 % above Blasius in fully developed flow:
-k-omega SST with wall functions at y+ ≈ 4 over-predicts wall shear here. An earlier
-30 D check measured +1.11 % between 18 and 27 D, where the flow was still developing.
+The turbulent check uses the turbulent variant's wall layers (5 layers, Layer factor
+1.2, growth 1.2; 715,200 cells). Its first cell centre sits at a measured mean y+ of
+2.41, below the y+ 3–12 band, and the friction factor is 8.1 % below Blasius
+(f = 0.02906 against 0.03162; Haaland 0.03091), within the unchanged 10 % tolerance.
+With the earlier layers the first cell sat at y+ ≈ 3.9, inside that band, and the
+friction factor was 8.7 % above Blasius. An earlier 30 D check measured +1.11 % between
+18 and 27 D, where the flow was still developing.
 
 ## Licence
 
