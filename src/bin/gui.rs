@@ -1,5 +1,7 @@
 #[path = "gui/accessibility.rs"]
 mod accessibility;
+#[path = "gui/boundary_conditions.rs"]
+mod boundary_conditions;
 #[path = "gui/commands.rs"]
 mod commands;
 #[path = "gui/documents.rs"]
@@ -466,26 +468,21 @@ struct Workspace {
     source_digest: Option<(String, String)>,
     // The Import geometry or Model unit dialog, while open (#147).
     unit_dialog: Option<geometry_dialogs::UnitDialog>,
-    // Name faces…, External volume… or the geometry review, while open.
+    // External volume… or the geometry review, while open.
     geometry_dialog: Option<geometry_dialogs::OpenDialog>,
     // One region name per STEP face, saved with the setup.
     face_names: Vec<String>,
     // Area and centre of each named face, saved with the names: names apply
     // to a model only when its faces still match.
     face_fingerprints: Vec<fluidcraft::step_faces::FaceFingerprint>,
-    // Region names added on the Geometry stage, offered for every face.
+    // Custom region names in the order they were first used: the order of
+    // their colours.
     face_name_choices: Vec<String>,
-    new_face_name: String,
-    // Focus the new region name field again after Add region name.
-    focus_new_face_name: bool,
-    // Faces picked in the 3D view or ticked in the face list.
+    // Faces picked in the 3D view on Boundary conditions or ticked in the
+    // Boundary condition dialog.
     face_selection: fluidcraft::step_faces::FaceSelection,
-    // The face under the pointer in the 3D view, and the face whose list
-    // row is hovered or focused: both are highlighted.
+    // The face under the pointer in the 3D view, highlighted.
     face_hover: Option<usize>,
-    face_list_focus: Option<usize>,
-    // Custom region name typed in the viewport toolbar or menu.
-    face_custom_name: String,
     // The faces as last drawn, for picking and redrawing.
     face_cache: Option<face_picking::FaceCache>,
     // The assignment menu over the view: where it opens, whether it is open
@@ -553,6 +550,8 @@ struct Workspace {
     my_store: material_editor::MyStore,
     /// The Material Editor, while it is open over Edit material.
     material_editor: Option<material_editor::MaterialEditor>,
+    /// The Boundary condition dialog, while open (#150).
+    boundary_dialog: Option<boundary_conditions::BoundaryDialog>,
     ranks: usize,
     status: String,
     detail: String,
@@ -645,12 +644,8 @@ impl Default for Workspace {
             face_names: Vec::new(),
             face_fingerprints: Vec::new(),
             face_name_choices: Vec::new(),
-            new_face_name: String::new(),
-            focus_new_face_name: false,
             face_selection: Default::default(),
             face_hover: None,
-            face_list_focus: None,
-            face_custom_name: String::new(),
             face_cache: None,
             face_menu_at: None,
             face_menu_open: false,
@@ -688,6 +683,7 @@ impl Default for Workspace {
             my_materials: Default::default(),
             my_store: Default::default(),
             material_editor: None,
+            boundary_dialog: None,
             ranks: 1,
             job: None,
             status: "Choose geometry or a template to begin".into(),
@@ -1407,10 +1403,8 @@ impl Workspace {
             // No task pane: see `render_panels`.
             GEOMETRY => {}
             PHYSICS => self.physics_stage(ui),
-            BOUNDARY_CONDITIONS => {
-                let bounds = self.preview_bounds();
-                self.domain.boundary_conditions(ui, bounds);
-            }
+            // No task pane: see `render_panels` (#150).
+            BOUNDARY_CONDITIONS => {}
             MESH => {
                 self.domain
                     .mesh_settings(ui, &mut self.layers, !self.geometry.is_empty());
@@ -1586,7 +1580,6 @@ impl Workspace {
             }
         }
         self.viewport_accessibility(ui, &response);
-        self.face_toolbar_over(ui, rect, compass_rect);
         let hint = face_picking::viewport_hint(ui, rect, hint);
         let hint_width = hint.size().x;
         ui.painter().with_clip_rect(rect).galley(
@@ -1843,8 +1836,6 @@ impl Workspace {
         }
     }
     fn render_panels(&mut self, root: &mut egui::Ui) {
-        // Set again by the face list when one of its rows is hovered or focused.
-        self.face_list_focus = None;
         let context = root.ctx().clone();
         let ctx = &context;
         self.apply_preferences(ctx);
@@ -1890,6 +1881,7 @@ impl Workspace {
         self.unit_dialog_ui(ctx);
         self.geometry_dialog_ui(ctx);
         self.initial_dialog(ctx);
+        self.boundary_dialog(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {
@@ -1964,9 +1956,13 @@ impl Workspace {
                     });
             });
         self.study_tree_panel(root);
-        // Geometry has no task pane (#147): its actions are in its menu,
-        // on the Ribbon and in the 3D view.
-        if self.menu_bar.task_pane && self.selected_branch() != study_tree::Branch::Geometry {
+        // Geometry (#147) and Boundary conditions (#150) have no task pane:
+        // their actions are in their menus, on the Ribbon and in the 3D view.
+        let no_pane = matches!(
+            self.selected_branch(),
+            study_tree::Branch::Geometry | study_tree::Branch::BoundaryConditions
+        );
+        if self.menu_bar.task_pane && !no_pane {
             egui::Panel::right("task")
                 .default_size(290.0)
                 .show(root, |ui| {

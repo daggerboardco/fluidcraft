@@ -505,12 +505,12 @@ fn the_model_unit_is_a_named_command_undone_in_order() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Naming faces (assigning the selection to a region, or renaming one
-/// face) is the named command Name faces; adding a region name is Add
-/// region name. Undo puts back the names and the boundary regions they
-/// make, and leaves an earlier command alone; Redo applies them again.
+/// Giving faces a boundary condition is the named command Boundary
+/// condition (#150). Undo puts back the faces' names and the boundary
+/// regions they make, and leaves an earlier command alone; Redo applies
+/// them again.
 #[test]
-fn naming_faces_is_a_named_command_undone_in_order() {
+fn a_boundary_condition_on_faces_is_a_named_command_undone_in_order() {
     let (mut app, root) = internal_pipe("name-faces-command");
     let names = app.face_names.clone();
     let regions = app.regions.clone();
@@ -519,11 +519,16 @@ fn naming_faces_is_a_named_command_undone_in_order() {
     assert!(app.assign_selected_faces("bore"));
     assert_eq!(app.face_names[2], "bore");
     assert!(app.regions.as_ref().unwrap().contains(&"bore".to_owned()));
-    assert_eq!(super::undo_label(&app.history), "Undo Name faces");
-    app.set_face_name(3, "bend");
+    assert_eq!(super::undo_label(&app.history), "Undo Boundary condition");
+    app.face_selection.toggle(3);
+    assert!(app.assign_selected_faces("bend"));
     assert_eq!(
         app.history.undo_names(),
-        [EDIT_SOLVE_SETTINGS, super::NAME_FACES, super::NAME_FACES]
+        [
+            EDIT_SOLVE_SETTINGS,
+            super::BOUNDARY_CONDITION,
+            super::BOUNDARY_CONDITION
+        ]
     );
     app.undo();
     assert_eq!(app.face_names[3], names[3]);
@@ -538,12 +543,6 @@ fn naming_faces_is_a_named_command_undone_in_order() {
     assert!(app.regions.as_ref().unwrap().contains(&"bore".to_owned()));
     app.redo();
     assert_eq!(app.face_names[3], "bend");
-    // A region name added for later is its own command.
-    app.new_face_name = "tee".into();
-    assert!(app.add_region_name("tee"));
-    assert_eq!(super::undo_label(&app.history), "Undo Add region name");
-    app.undo();
-    assert!(!app.face_name_choices.contains(&"tee".to_owned()));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -591,7 +590,7 @@ fn import_geometry_is_a_named_command_that_undo_puts_back_exactly() {
     assert_eq!(
         app.history.undo_names(),
         [
-            super::NAME_FACES,
+            super::BOUNDARY_CONDITION,
             EDIT_SOLVE_SETTINGS,
             super::IMPORT_GEOMETRY
         ]
@@ -656,7 +655,7 @@ fn import_geometry_is_a_named_command_that_undo_puts_back_exactly() {
     crate::home::tests::drain(&mut app);
     app.undo();
     assert_eq!(app.ranks, 1);
-    assert_eq!(super::undo_label(&app.history), "Undo Name faces");
+    assert_eq!(super::undo_label(&app.history), "Undo Boundary condition");
 }
 
 /// Review of #147, finding 8: Undo and Redo of a resizing Change length

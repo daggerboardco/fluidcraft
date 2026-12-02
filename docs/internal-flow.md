@@ -283,11 +283,11 @@ area, centre, planar normal and guessed name. The model must be one body (the fl
 region); a model with several bodies is refused. The 3MF package is read by Fluidcraft
 itself (stored or deflated ZIP entries; ZIP64 is refused).
 
-The Geometry stage lists the faces: "Face 9: planar, area 78.03 mm², centre (0.00,
-0.00, 0.00) mm, normal (0.00, 0.00, -1.00)" or "Face 3: curved, …", each with a
-**Region for face N** combo (inlet, outlet, wall and any added names). **New region
-name** and **Add region name** add a custom name to every face's combo; names follow
-the region name rules above. Faces with the same name form one region, in the order of
+Faces are named by the boundary condition they get (#150, docs/adr/0010): on Boundary
+conditions, faces picked in the 3D view (or ticked in the dialog's face list, "Face 9,
+planar, 78.0 mm²", with the details "Face 9: planar, area 78.03 mm², centre (0.00,
+0.00, 0.00) mm, normal (0.00, 0.00, -1.00)") get the condition's name, which follows the
+region name rules above; faces without a condition are named `wall`. Faces with the same name form one region, in the order of
 their first face. The names are saved with the document (`face_names` in its setup),
 each with its face's area and centre (`face_fingerprints`). They apply again only when
 every face of the reopened model still matches its fingerprint (within a ten-thousandth of

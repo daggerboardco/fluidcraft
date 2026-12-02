@@ -191,58 +191,6 @@ impl Workspace {
         fluidcraft::step_faces::region_names(&self.face_names)
     }
 
-    /// Name face `index`; faces with the same name form one region. The
-    /// named command Name faces.
-    pub(super) fn set_face_name(&mut self, index: usize, name: &str) {
-        if self.face_names.get(index).is_none_or(|n| n == name) {
-            return;
-        }
-        let mut names = self.face_names.clone();
-        names[index] = name.to_string();
-        self.name_faces(names, self.face_name_choices.clone());
-        self.status = format!(
-            "Face {} is now {name}; boundary regions: {}",
-            index + 1,
-            self.face_regions().join(", ")
-        );
-    }
-
-    /// The named command Name faces: `names` for the faces and `choices`
-    /// offered for them; the boundary regions follow.
-    pub(super) fn name_faces(&mut self, names: Vec<String>, choices: Vec<String>) -> bool {
-        self.execute(
-            super::commands::NAME_FACES,
-            super::commands::Change::FaceNames(super::commands::FaceNaming { names, choices }),
-        )
-    }
-
-    /// The named command Add region name: offer `name` for every face.
-    /// False, with the reason said, when it is not a valid region name or
-    /// is offered already.
-    pub(super) fn add_region_name(&mut self, name: &str) -> bool {
-        let name = name.trim();
-        if let Err(error) = fluidcraft::internal_flow::validate_region_name(name) {
-            self.status = error.to_string();
-            return false;
-        }
-        if self.face_choices().iter().any(|c| c == name) {
-            self.status = format!("Region name {name} is already offered for every face");
-            return false;
-        }
-        let mut choices = self.face_name_choices.clone();
-        choices.push(name.to_string());
-        self.execute(
-            super::commands::ADD_REGION_NAME,
-            super::commands::Change::FaceNames(super::commands::FaceNaming {
-                names: self.face_names.clone(),
-                choices,
-            }),
-        );
-        self.new_face_name.clear();
-        self.status = format!("Region name {name} added: choose it for a face above");
-        true
-    }
-
     /// Write the named faces, merged by name, as a named-region STL beside
     /// the staged source, for case creation. Returns its path.
     pub(super) fn write_face_regions(
@@ -261,110 +209,6 @@ impl Workspace {
             ));
         std::fs::write(&path, surface.to_ascii())?;
         Ok(path)
-    }
-
-    /// The faces of a STEP model, each with its region name (Geometry →
-    /// Name faces…): the accessible alternative to picking in the 3D view.
-    /// A ticked row is a selected face, so the list and the view show one
-    /// selection. Returns the first face's control, where focus goes first.
-    pub(super) fn faces_ui(&mut self, ui: &mut egui::Ui) -> Option<egui::Id> {
-        let faces = self.step_faces.clone()?;
-        let mut first = None;
-        ui.label(format!(
-            "Faces: {}. Click faces in the 3D view or tick them here, then assign them to a region; faces with the same name form one region. The colours show the guess: open-end flat faces as inlet (the lower one) and outlet, the rest as wall.",
-            faces.faces.len()
-        ));
-        let choices = self.face_choices();
-        let order = self.custom_region_order();
-        let mut renamed = None;
-        let mut toggled = None;
-        let mut focused = None;
-        for (index, summary) in faces.summaries.iter().enumerate() {
-            let details = face_text(index, summary, self.scale, self.length_unit());
-            let short = face_short_text(index, summary, self.scale, self.length_unit());
-            let mut name = self.face_names.get(index).cloned().unwrap_or_default();
-            ui.horizontal_wrapped(|ui| {
-                let colour = face_picking::region_colour_in(&name, &order);
-                let (swatch, _) = ui.allocate_exact_size(vec2(10., 10.), Sense::hover());
-                ui.painter().rect_filled(swatch, 2, colour);
-                let mut selected = self.face_selection.contains(index);
-                let row = ui.checkbox(&mut selected, &short);
-                first.get_or_insert(row.id);
-                ui.ctx()
-                    .accesskit_node_builder(row.id, |node| node.set_description(details.clone()));
-                if row.hovered() || row.has_focus() {
-                    focused = Some(index);
-                }
-                if row.on_hover_text(&details).changed() {
-                    toggled = Some(index);
-                }
-                let (changed, id) = accessibility::combo_with_id(
-                    ui,
-                    &format!("Region for face {}", index + 1),
-                    &mut name,
-                    &choices,
-                );
-                // The combo says which face it names, also when reached by Tab.
-                ui.ctx()
-                    .accesskit_node_builder(id, |node| node.set_description(details));
-                if changed {
-                    renamed = Some((index, name));
-                }
-            });
-        }
-        self.face_list_focus = focused;
-        if let Some(index) = toggled {
-            self.face_selection.toggle(index);
-            let count = self.face_selection.len();
-            self.status = format!(
-                "Face {} {}; {} selected",
-                index + 1,
-                if self.face_selection.contains(index) {
-                    "selected"
-                } else {
-                    "deselected"
-                },
-                face_picking::faces_count(count)
-            );
-        }
-        if let Some((index, name)) = renamed {
-            self.set_face_name(index, &name);
-        }
-        // Keyboard route to the viewport toolbar's assignment.
-        let mut target = String::new();
-        let selected = self.face_selection.len();
-        ui.add_enabled_ui(selected > 0, |ui| {
-            let (changed, _) = accessibility::combo_with_id(
-                ui,
-                &format!("Assign {} selected to", face_picking::faces_count(selected)),
-                &mut target,
-                &choices,
-            );
-            if changed {
-                self.assign_selected_faces(&target);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            let label = ui.label("New region name");
-            let field = ui
-                .add(egui::TextEdit::singleline(&mut self.new_face_name).desired_width(120.))
-                .labelled_by(label.id);
-            ui.ctx()
-                .accesskit_node_builder(field.id, |node| node.set_label("New region name"));
-            if std::mem::take(&mut self.focus_new_face_name) {
-                field.request_focus();
-            }
-            let name = self.new_face_name.trim().to_string();
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let add = ui
-                .add_enabled(!name.is_empty(), egui::Button::new("Add region name"))
-                .clicked();
-            if (add || entered) && !name.is_empty() {
-                self.add_region_name(&name);
-                self.focus_new_face_name = true;
-            }
-        });
-        first
     }
 
     /// Import geometry… (the Geometry menu or the Ribbon):
@@ -1307,20 +1151,11 @@ pub(super) mod gui_tests {
         )
     }
 
-    /// Whether the node named `label` is ticked.
-    fn ticked(output: egui::FullOutput, label_start: &str) -> Option<bool> {
-        let tree = output.platform_output.accesskit_update.unwrap();
-        tree.nodes
-            .iter()
-            .find(|(_, n)| n.label().is_some_and(|l| l.starts_with(label_start)))
-            .and_then(|(_, n)| n.toggled())
-            .map(|t| t == egui::accesskit::Toggled::True)
-    }
-
     #[test]
     fn clicking_faces_selects_shift_or_ctrl_adds_and_empty_space_clears() {
         let (mut app, root) = step_pipe("face-click");
-        app.navigate(Route::Setup(0));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         let none = egui::Modifiers::NONE;
         let primary = egui::PointerButton::Primary;
@@ -1355,207 +1190,18 @@ pub(super) mod gui_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[test]
-    fn the_toolbar_and_the_context_menu_assign_the_selection() {
-        let (mut app, root) = step_pipe("face-assign");
-        app.navigate(Route::Setup(0));
-        let ctx = context();
-        let none = egui::Modifiers::NONE;
-        for size in SIZES {
-            app.face_names = ["outlet", "inlet", "wall", "wall"].map(String::from).into();
-            app.face_selection.clear();
-            frame_at(&mut app, &ctx, size, vec![]);
-            frame_at(&mut app, &ctx, size, vec![]);
-            let wall = face_point(&app, 3);
-            click_at(
-                &mut app,
-                &ctx,
-                size,
-                wall,
-                egui::PointerButton::Primary,
-                none,
-            );
-            // Toolbar: a region button.
-            let button = node_centre(
-                frame_at(&mut app, &ctx, size, vec![]),
-                "Assign selection to inlet",
-            );
-            click_at(
-                &mut app,
-                &ctx,
-                size,
-                button,
-                egui::PointerButton::Primary,
-                none,
-            );
-            assert_eq!(
-                app.face_names,
-                ["outlet", "inlet", "wall", "inlet"],
-                "{size:?}"
-            );
-            assert_eq!(
-                app.status,
-                "1 face assigned to inlet; boundary regions: outlet, inlet, wall"
-            );
-            assert_eq!(app.regions.as_deref().unwrap(), ["outlet", "inlet", "wall"]);
-            // Toolbar: a custom name, typed and entered.
-            let field = node_centre(frame_at(&mut app, &ctx, size, vec![]), "Custom region name");
-            click_at(
-                &mut app,
-                &ctx,
-                size,
-                field,
-                egui::PointerButton::Primary,
-                none,
-            );
-            frame_at(&mut app, &ctx, size, vec![egui::Event::Text("bend".into())]);
-            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, none)]);
-            frame_at(&mut app, &ctx, size, vec![]);
-            assert_eq!(app.face_names[3], "bend", "{size:?}: {}", app.status);
-            assert!(app.face_name_choices.contains(&"bend".to_string()));
-            // Context menu: right-click an unselected face selects it and
-            // offers the region names.
-            let cap = face_point(&app, 0);
-            click_at(
-                &mut app,
-                &ctx,
-                size,
-                cap,
-                egui::PointerButton::Secondary,
-                none,
-            );
-            assert_eq!(app.face_selection.faces(), [0], "{size:?}");
-            let output = frame_at(&mut app, &ctx, size, vec![]);
-            assert!(labels(output).iter().any(|l| l == "Assign 1 face to"));
-            let item = node_centre(frame_at(&mut app, &ctx, size, vec![]), "bend");
-            click_at(
-                &mut app,
-                &ctx,
-                size,
-                item,
-                egui::PointerButton::Primary,
-                none,
-            );
-            assert_eq!(
-                app.face_names,
-                ["bend", "inlet", "wall", "bend"],
-                "{size:?}"
-            );
-            assert_eq!(
-                app.status,
-                "1 face assigned to bend; boundary regions: bend, inlet, wall"
-            );
-            // The menu is closed and focus is back on the view.
-            let output = frame_at(&mut app, &ctx, size, vec![]);
-            assert!(!labels(output).iter().any(|l| l == "Assign 1 face to"));
-            assert_eq!(
-                focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
-                Some("Surface camera")
-            );
-        }
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn the_face_list_and_the_view_share_one_selection() {
-        let (mut app, root) = step_pipe("face-sync");
-        app.navigate(Route::Setup(0));
-        let ctx = context();
-        let none = egui::Modifiers::NONE;
-        frame(&mut app, &ctx, vec![]);
-        frame(&mut app, &ctx, vec![]);
-        // The view's description carries the legend for a screen reader.
-        let tree = frame(&mut app, &ctx, vec![])
-            .platform_output
-            .accesskit_update
-            .unwrap();
-        let description = tree.nodes.iter().find_map(|(_, node)| {
-            (node.label() == Some("Surface camera"))
-                .then(|| node.description().map(String::from))
-                .flatten()
-        });
-        assert!(
-            description.as_deref().is_some_and(|d| d.starts_with(
-                "Faces coloured by boundary region: outlet (1 face), inlet (1 face), wall (2 faces)."
-            )),
-            "{description:?}"
-        );
-        // View → list: a clicked face is ticked in the list, which is in
-        // Geometry → Name faces… (#147).
-        let cap = face_point(&app, 0);
-        click_at(
-            &mut app,
-            &ctx,
-            SIZES[0],
-            cap,
-            egui::PointerButton::Primary,
-            none,
-        );
-        app.open_geometry_dialog(super::super::geometry_dialogs::GeometryDialog::Faces, None);
-        frame(&mut app, &ctx, vec![]);
-        assert_eq!(
-            ticked(frame(&mut app, &ctx, vec![]), "Face 1, planar, "),
-            Some(true)
-        );
-        assert_eq!(
-            ticked(frame(&mut app, &ctx, vec![]), "Face 2, planar, "),
-            Some(false)
-        );
-        // List → view, by keyboard: Space ticks face 2 and it is selected
-        // (and drawn highlighted) in the view.
-        let face2 = labels(frame(&mut app, &ctx, vec![]))
-            .into_iter()
-            .find(|l| l.starts_with("Face 2, planar, "))
-            .unwrap();
-        assert!(tab_to(&mut app, &ctx, &face2));
-        assert_eq!(
-            app.face_list_focus,
-            Some(1),
-            "the focused row is highlighted"
-        );
-        frame(&mut app, &ctx, vec![key(egui::Key::Space, none)]);
-        frame(&mut app, &ctx, vec![]);
-        assert_eq!(app.face_selection.faces(), [0, 1]);
-        assert_eq!(app.status, "Face 2 selected; 2 faces selected");
-        // Keyboard assignment of the selection from the list.
-        assert!(tab_to(&mut app, &ctx, "Assign 2 faces selected to"));
-        frame(&mut app, &ctx, vec![key(egui::Key::Enter, none)]);
-        frame(&mut app, &ctx, vec![]);
-        // inlet, outlet, wall: the third item.
-        for _ in 0..3 {
-            frame(&mut app, &ctx, vec![key(egui::Key::ArrowDown, none)]);
-        }
-        frame(&mut app, &ctx, vec![key(egui::Key::Enter, none)]);
-        frame(&mut app, &ctx, vec![]);
-        assert_eq!(app.face_names, ["wall", "wall", "wall", "wall"]);
-        assert_eq!(
-            app.status,
-            "2 faces assigned to wall; boundary regions: wall"
-        );
-        assert_eq!(
-            focus_label(frame(&mut app, &ctx, vec![])).as_deref(),
-            Some("Assign 2 faces selected to"),
-            "focus returns to the combo"
-        );
-        // Unticking in the list deselects in the view.
-        assert!(tab_to(&mut app, &ctx, &face2));
-        frame(&mut app, &ctx, vec![key(egui::Key::Space, none)]);
-        frame(&mut app, &ctx, vec![]);
-        assert_eq!(app.face_selection.faces(), [0]);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    /// The status, focus and whether the assignment menu is shown.
+    /// Whether the view's menu is shown (its Clear selection item).
     fn menu_shown(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> bool {
         labels(frame_at(app, ctx, size, vec![]))
             .iter()
-            .any(|l| l.starts_with("Assign ") && l.ends_with(" to") && !l.contains("selected"))
+            .any(|l| l == "Clear selection")
     }
 
     #[test]
     fn the_menu_clears_the_selection_and_focus_returns_to_the_view() {
         let (mut app, root) = step_pipe("face-menu-clear");
-        app.navigate(Route::Setup(0));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         let none = egui::Modifiers::NONE;
         let size = SIZES[1];
@@ -1601,7 +1247,8 @@ pub(super) mod gui_tests {
     #[test]
     fn right_click_on_the_compass_opens_no_menu_and_keeps_the_selection() {
         let (mut app, root) = step_pipe("face-compass");
-        app.navigate(Route::Setup(0));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         let none = egui::Modifiers::NONE;
         let size = SIZES[0];
@@ -1627,7 +1274,8 @@ pub(super) mod gui_tests {
     #[test]
     fn shift_f10_or_the_menu_key_opens_the_menu_from_the_focused_view() {
         let (mut app, root) = step_pipe("face-menu-key");
-        app.navigate(Route::Setup(0));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         let none = egui::Modifiers::NONE;
         let size = SIZES[0];
@@ -1659,20 +1307,29 @@ pub(super) mod gui_tests {
             vec![key(egui::Key::F10, egui::Modifiers::SHIFT)],
         );
         assert!(menu_shown(&mut app, &ctx, size));
-        // Focus is on the first region; Enter assigns it.
+        // Focus is on Boundary condition…; Enter opens the dialog for the
+        // selected face (#150), and Close brings focus back to the view.
         assert_eq!(
             focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
-            Some("inlet")
+            Some(super::super::boundary_conditions::BOUNDARY_CONDITION_ITEM)
         );
         frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, none)]);
         frame_at(&mut app, &ctx, size, vec![]);
-        assert_eq!(app.face_names[2], "inlet", "{}", app.status);
-        assert!(app.status.starts_with("1 face assigned to inlet"));
-        assert!(!menu_shown(&mut app, &ctx, size));
         assert_eq!(
-            focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
-            Some("Surface camera")
+            app.boundary_dialog.as_ref().map(|d| d.faces.clone()),
+            Some(vec![2]),
+            "{}",
+            app.status
         );
+        assert!(!menu_shown(&mut app, &ctx, size));
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Escape, none)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(app.boundary_dialog.is_none());
+        let mut focus = None;
+        for _ in 0..4 {
+            focus = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+        }
+        assert_eq!(focus.as_deref(), Some("Surface camera"));
         // The Menu key opens it too; Escape closes it and focus comes back.
         frame_at(&mut app, &ctx, size, vec![key(egui::Key::Menu, none)]);
         assert!(menu_shown(&mut app, &ctx, size));
@@ -1689,6 +1346,7 @@ pub(super) mod gui_tests {
     #[test]
     fn custom_regions_keep_the_colour_of_the_order_they_were_added() {
         let (mut app, root) = step_pipe("face-colours");
+        app.domain.set_internal(true);
         // "bend" is added but not used; "tee" is used.
         app.face_name_choices.push("bend".into());
         app.face_selection.click(Some(3), false);
@@ -1712,145 +1370,11 @@ pub(super) mod gui_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// The face toolbar drawn over the view (#132) is still reached by Tab,
-    /// named for screen readers, and works from the keyboard.
     #[test]
-    fn the_toolbar_over_the_view_works_by_keyboard_and_is_named() {
-        let (mut app, root) = step_pipe("face-toolbar-keys");
-        app.navigate(Route::Setup(0));
-        let ctx = context();
-        let none = egui::Modifiers::NONE;
-        app.face_names = ["outlet", "inlet", "wall", "wall"].map(String::from).into();
-        frame(&mut app, &ctx, vec![]);
-        let output = frame(&mut app, &ctx, vec![]);
-        let names = labels(output);
-        for name in [
-            "Assign selection to outlet",
-            "Assign selection to inlet",
-            "Assign selection to wall",
-            "Custom region name",
-            "Assign custom",
-        ] {
-            assert!(
-                names.iter().any(|l| l == name),
-                "{name} not named: {names:?}"
-            );
-        }
-        let wall = face_point(&app, 3);
-        click_at(
-            &mut app,
-            &ctx,
-            SIZES[0],
-            wall,
-            egui::PointerButton::Primary,
-            none,
-        );
-        assert_eq!(app.face_selection.faces(), [3]);
-        assert!(tab_to(&mut app, &ctx, "Assign selection to inlet"));
-        frame(&mut app, &ctx, vec![key(egui::Key::Space, none)]);
-        frame(&mut app, &ctx, vec![]);
-        assert_eq!(app.face_names, ["outlet", "inlet", "wall", "inlet"]);
-        assert!(tab_to(&mut app, &ctx, "Custom region name"));
-        frame(&mut app, &ctx, vec![egui::Event::Text("bend".into())]);
-        frame(&mut app, &ctx, vec![key(egui::Key::Enter, none)]);
-        frame(&mut app, &ctx, vec![]);
-        assert_eq!(app.face_names[3], "bend", "{}", app.status);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    /// Clicks on the face toolbar over the view (#132) do not reach the
-    /// view: a disabled button, the "N selected" label or a gap between
-    /// buttons leaves the selection as it was.
-    #[test]
-    fn clicks_on_the_toolbar_do_not_reach_the_view() {
-        let (mut app, root) = step_pipe("face-toolbar-clicks");
-        app.navigate(Route::Setup(0));
-        let ctx = context();
-        let none = egui::Modifiers::NONE;
-        for size in SIZES {
-            frame_at(&mut app, &ctx, size, vec![]);
-            frame_at(&mut app, &ctx, size, vec![]);
-            let face = face_point(&app, 2);
-            click_at(
-                &mut app,
-                &ctx,
-                size,
-                face,
-                egui::PointerButton::Primary,
-                none,
-            );
-            assert_eq!(app.face_selection.faces(), [2], "{size:?}");
-            let output = frame_at(&mut app, &ctx, size, vec![]);
-            let ppp = f64::from(output.pixels_per_point);
-            let tree = output.platform_output.accesskit_update.as_ref().unwrap();
-            let bounds = |pick: &dyn Fn(&str) -> bool| -> Vec<Rect> {
-                let mut rects: Vec<Rect> = tree
-                    .nodes
-                    .iter()
-                    .filter(|(_, n)| n.label().is_some_and(pick))
-                    .filter_map(|(_, n)| n.bounds())
-                    .map(|b| {
-                        Rect::from_min_max(
-                            egui::pos2((b.x0 / ppp) as f32, (b.y0 / ppp) as f32),
-                            egui::pos2((b.x1 / ppp) as f32, (b.y1 / ppp) as f32),
-                        )
-                    })
-                    .collect();
-                rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
-                rects
-            };
-            // "Assign" for a custom name is disabled while the name is empty.
-            let assign = bounds(&|l| l == "Assign custom")[0];
-            let label = output
-                .shapes
-                .iter()
-                .find_map(|c| match &c.shape {
-                    egui::Shape::Text(t) if t.galley.text() == "1 selected" => {
-                        Some(t.visual_bounding_rect())
-                    }
-                    _ => None,
-                })
-                .expect("the selected count");
-            let regions = bounds(&|l| l.starts_with("Assign selection to "));
-            let (first, second) = (regions[0], regions[1]);
-            assert!(second.left() > first.right(), "{size:?}: one row");
-            let gap = egui::pos2((first.right() + second.left()) / 2.0, first.center().y);
-            for (what, at) in [
-                ("the disabled Assign", assign.center()),
-                ("the label", label.center()),
-                ("the gap", gap),
-            ] {
-                click_at(&mut app, &ctx, size, at, egui::PointerButton::Primary, none);
-                assert_eq!(
-                    app.face_selection.faces(),
-                    [2],
-                    "{size:?}: a click on {what} at {at:?} reached the view"
-                );
-            }
-            // A right-drag from the toolbar still orbits the view.
-            let yaw = app.yaw;
-            super::super::stage_layout_tests::drag(
-                &mut app,
-                &ctx,
-                size,
-                egui::PointerButton::Secondary,
-                gap,
-                &[gap + vec2(20.0, 0.0), gap + vec2(60.0, 0.0)],
-                none,
-            );
-            assert_ne!(
-                app.yaw, yaw,
-                "{size:?}: a drag from the toolbar did not orbit"
-            );
-            assert_eq!(app.face_selection.faces(), [2], "{size:?}");
-        }
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn the_hint_fits_the_view_and_the_toolbar_stays_left_of_the_compass() {
+    fn the_hint_fits_the_view() {
         let (mut app, root) = step_pipe("face-hint");
-        app.navigate(Route::Setup(0));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         for size in SIZES {
             frame_at(&mut app, &ctx, size, vec![]);
@@ -1870,60 +1394,15 @@ pub(super) mod gui_tests {
                 }
             }
             assert_eq!(hints, 1, "{size:?}");
-            // The toolbar is drawn over the view (it takes no height from
-            // it, #132): every control inside the view's top part, left of
-            // the compass.
-            let tree = output.platform_output.accesskit_update.unwrap();
-            let ppp = f64::from(output.pixels_per_point);
-            let compass = super::super::compass_rect(rect);
-            let controls: Vec<Rect> = tree
-                .nodes
-                .iter()
-                .filter(|(_, n)| {
-                    n.label().is_some_and(|l| {
-                        l.starts_with("Assign selection to ")
-                            || l == "Custom region name"
-                            || l == "Assign custom"
-                    })
-                })
-                .filter_map(|(_, n)| n.bounds())
-                .map(|b| {
-                    Rect::from_min_max(
-                        egui::pos2((b.x0 / ppp) as f32, (b.y0 / ppp) as f32),
-                        egui::pos2((b.x1 / ppp) as f32, (b.y1 / ppp) as f32),
-                    )
-                })
-                .collect();
-            assert_eq!(controls.len(), 5, "{size:?}");
-            for control in controls {
-                assert!(
-                    rect.contains_rect(control)
-                        && control.right() < compass.left()
-                        && control.bottom() < rect.center().y,
-                    "{size:?}: control {control:?} in view {rect:?}, compass {compass:?}"
-                );
-            }
         }
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_face_list_highlight_ends_when_the_list_is_not_shown() {
-        let (mut app, root) = step_pipe("face-list-focus");
-        app.navigate(Route::Setup(0));
-        let ctx = context();
-        frame(&mut app, &ctx, vec![]);
-        app.face_list_focus = Some(1);
-        app.menu_bar.task_pane = false;
-        frame(&mut app, &ctx, vec![]);
-        assert_eq!(app.face_list_focus, None);
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn the_drawing_is_cached_and_hover_picks_only_when_the_pointer_moves() {
         let (mut app, root) = step_pipe("face-cache");
-        app.navigate(Route::Setup(0));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         let size = SIZES[0];
         // Let the layout settle.
@@ -1969,7 +1448,8 @@ pub(super) mod gui_tests {
     #[test]
     fn faces_are_picked_at_two_pixels_per_point_and_a_dpi_change_redraws() {
         let (mut app, root) = step_pipe("face-hidpi");
-        app.navigate(Route::Setup(0));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         // A view under 1024 points wide, so twice its width is within the
         // test context's largest texture (Geometry's view is wide: #147).
@@ -2001,7 +1481,8 @@ pub(super) mod gui_tests {
     #[test]
     fn a_large_viewport_is_drawn_capped_and_still_picks() {
         let (mut app, root) = step_pipe("face-cap");
-        app.navigate(Route::Setup(0));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         ctx.set_pixels_per_point(4.0);
         let size = SIZES[0];
@@ -2048,7 +1529,8 @@ pub(super) mod gui_tests {
     #[test]
     fn hovering_the_compass_highlights_no_face() {
         let (mut app, root) = step_pipe("face-compass-hover");
-        app.navigate(Route::Setup(0));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         let size = SIZES[0];
         // Zoomed in, the faces fill the view, under the compass too.
@@ -2127,7 +1609,8 @@ pub(super) mod gui_tests {
         app.finish_preview(true);
         drain(&mut app);
         assert!(app.preview_ready(), "{}", app.status);
-        app.navigate(Route::Setup(0));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         let size = SIZES[0];
         frame_at(&mut app, &ctx, size, vec![]);
@@ -2283,8 +1766,11 @@ pub(super) mod gui_tests {
         app.navigate(Route::Setup(0));
         assert!(app.display_mesh().is_none(), "drawn anyway");
         let ctx = context();
-        // The 3D view says why; Name faces… still lists the faces (#147).
-        app.open_geometry_dialog(super::super::geometry_dialogs::GeometryDialog::Faces, None);
+        // The 3D view says why; Boundary condition… still lists the faces
+        // (#150).
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        app.open_boundary_dialog(None, None);
         for size in SIZES {
             frame_at(&mut app, &ctx, size, vec![]);
             let output = frame_at(&mut app, &ctx, size, vec![]);
@@ -2302,156 +1788,13 @@ pub(super) mod gui_tests {
             );
             let names = labels(output);
             assert!(
-                names.iter().any(|n| n == "Region for face 1: outlet"),
+                names
+                    .iter()
+                    .any(|n| n.starts_with("Face 1, planar, ") && n.ends_with("(outlet)")),
                 "{size:?}: {names:?}"
             );
         }
     }
-    #[test]
-    fn faces_are_listed_and_renamed_by_keyboard_and_names_are_saved() {
-        let (mut app, root) = step_pipe("step-face-names");
-        assert_eq!(app.face_names, ["outlet", "inlet", "wall", "wall"]);
-        app.navigate(Route::Setup(0));
-        app.open_geometry_dialog(super::super::geometry_dialogs::GeometryDialog::Faces, None);
-        let ctx = context();
-        for size in SIZES {
-            frame_at(&mut app, &ctx, size, vec![]);
-            let names = labels(frame_at(&mut app, &ctx, size, vec![]));
-            for expected in [
-                "Region for face 1: outlet",
-                "Region for face 2: inlet",
-                "Region for face 3: wall",
-                "Region for face 4: wall",
-                "New region name",
-                "Add region name",
-            ] {
-                assert!(
-                    names.iter().any(|n| n == expected),
-                    "{size:?}: {expected} in {names:?}"
-                );
-            }
-            // Each face's combo carries the face's description.
-            let tree = frame_at(&mut app, &ctx, size, vec![])
-                .platform_output
-                .accesskit_update
-                .unwrap();
-            let description = tree.nodes.iter().find_map(|(_, node)| {
-                (node.label() == Some("Region for face 1: outlet"))
-                    .then(|| node.description().map(String::from))
-                    .flatten()
-            });
-            assert!(
-                description
-                    .as_deref()
-                    .is_some_and(|d| d.starts_with("Face 1: planar, area ")),
-                "{size:?}: {description:?}"
-            );
-            // Each face has a short name; where it is and which way it faces
-            // are in its description and tooltip, not in the list.
-            assert!(
-                names.iter().any(|n| n == "Face 1, planar, 78.0 mm²"),
-                "{names:?}"
-            );
-            assert!(
-                names
-                    .iter()
-                    .any(|n| n.starts_with("Face 3, curved, ") && n.ends_with(" mm²")),
-                "{names:?}"
-            );
-            assert!(
-                !names.iter().any(|n| n.contains("centre (")),
-                "no long face prose in the list: {names:?}"
-            );
-            let description = tree.nodes.iter().find_map(|(_, node)| {
-                (node.label() == Some("Face 1, planar, 78.0 mm²"))
-                    .then(|| node.description().map(String::from))
-                    .flatten()
-            });
-            assert!(
-                description
-                    .as_deref()
-                    .is_some_and(|d| d
-                        .contains("mm², centre (0.00, 0.00, 30.00) mm, normal (0.00, 0.00, 1.00)")),
-                "{size:?}: {description:?}"
-            );
-        }
-        // Keyboard: a face's region combo opens with Enter and a choice
-        // renames the face; the region list follows.
-        assert!(tab_to(&mut app, &ctx, "Region for face 4: wall"));
-        frame(
-            &mut app,
-            &ctx,
-            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-        );
-        frame(&mut app, &ctx, vec![]);
-        // The first arrow press focuses the popup's first item, inlet.
-        frame(
-            &mut app,
-            &ctx,
-            vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)],
-        );
-        frame(
-            &mut app,
-            &ctx,
-            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-        );
-        frame(&mut app, &ctx, vec![]);
-        assert_ne!(
-            app.face_names[3], "wall",
-            "the keyboard choice renamed face 4"
-        );
-        let label = focus_label(frame(&mut app, &ctx, vec![])).unwrap();
-        assert_eq!(label, format!("Region for face 4: {}", app.face_names[3]));
-        // A custom name: typed, added, then offered for every face.
-        assert!(tab_to(&mut app, &ctx, "New region name"));
-        frame(&mut app, &ctx, vec![egui::Event::Text("bend".into())]);
-        frame(
-            &mut app,
-            &ctx,
-            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-        );
-        frame(&mut app, &ctx, vec![]);
-        assert_eq!(app.face_name_choices, ["bend"], "{}", app.status);
-        assert_eq!(
-            focus_label(frame(&mut app, &ctx, vec![])).as_deref(),
-            Some("New region name")
-        );
-        app.set_face_name(3, "bend");
-        assert_eq!(
-            app.regions.as_deref(),
-            Some(&["outlet", "inlet", "wall", "bend"].map(String::from)[..])
-        );
-        app.domain.enabled = true;
-        app.domain.set_internal(true);
-        assert_eq!(
-            app.domain.setup.internal.as_ref().unwrap().boundaries["bend"],
-            Boundary::Wall {}
-        );
-        // An invalid name is refused with the reason.
-        app.new_face_name = "two words".into();
-        assert!(tab_to(&mut app, &ctx, "Add region name"));
-        frame(
-            &mut app,
-            &ctx,
-            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-        );
-        frame(&mut app, &ctx, vec![]);
-        assert!(
-            app.status.contains("must start with a letter"),
-            "{}",
-            app.status
-        );
-        assert_eq!(app.face_name_choices, ["bend"]);
-        // The names are saved with the document and come back with it.
-        let path = root.join("pipe.flc");
-        app.save_document(path.clone()).unwrap();
-        drain(&mut app);
-        let mut reopened = Workspace::default();
-        reopened.open_document(path, false).unwrap();
-        assert_eq!(reopened.face_names, ["outlet", "inlet", "wall", "bend"]);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
     #[test]
     fn a_step_preview_without_face_tags_is_one_surface() {
         // An unnamed solid cannot be told apart into faces.
@@ -2658,28 +2001,16 @@ pub(super) mod gui_tests {
         app.navigate(Route::Setup(2));
         let ctx = context();
         frame(&mut app, &ctx, vec![]);
+        // An STL's regions are named in its file: each is listed under
+        // Boundary conditions with its guessed type (#150).
         let names = labels(frame(&mut app, &ctx, vec![]));
-        assert!(
-            names
-                .iter()
-                .any(|n| n.starts_with("Regions named in Geometry: pipe_in, main_out, bore.")),
-            "{names:?}"
-        );
-        assert!(tab_to(
-            &mut app,
-            &ctx,
-            "Boundary type for pipe_in: Velocity"
-        ));
-        assert!(tab_to(
-            &mut app,
-            &ctx,
-            "Boundary type for main_out: Pressure"
-        ));
-        assert!(tab_to(
-            &mut app,
-            &ctx,
-            "Boundary type for bore: No-slip wall"
-        ));
+        for row in [
+            "pipe_in · Velocity",
+            "main_out · Pressure",
+            "bore · No-slip wall",
+        ] {
+            assert!(names.iter().any(|n| n == row), "{row}: {names:?}");
+        }
     }
 
     #[test]

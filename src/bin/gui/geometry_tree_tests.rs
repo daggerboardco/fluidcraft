@@ -167,7 +167,12 @@ fn the_eye_hides_the_wall_and_the_view_shows_the_caps_only() {
         click(&mut app, &ctx, size, at);
         assert_eq!(app.status, "Fluid region hidden");
         frame_at(&mut app, &ctx, size, vec![]);
-        assert!(drawn_faces(&app).is_empty(), "{size:?}");
+        // Geometry draws nothing then, as every branch but Boundary
+        // conditions (#150), whose picking keeps the faces.
+        assert!(
+            app.face_cache.is_none() || drawn_faces(&app).is_empty(),
+            "{size:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }
@@ -177,6 +182,7 @@ fn picking_ignores_hidden_faces_and_hiding_drops_them_from_the_selection() {
     let ctx = context();
     for size in SIZES {
         let (mut app, root) = internal_pipe("tree-pick");
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         frame_at(&mut app, &ctx, size, vec![]);
         frame_at(&mut app, &ctx, size, vec![]);
         let outlet = face_point(&app, 0);

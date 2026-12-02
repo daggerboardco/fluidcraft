@@ -492,7 +492,8 @@ fn assert_every_stage(app: &mut Workspace, ctx: &egui::Context, e: &Expected) {
     }
     has(PHYSICS, "Flow type: Internal flow");
     has(PHYSICS, "Water (Fluid): Fluid region");
-    has(BOUNDARY_CONDITIONS, "Boundary type for inlet: Velocity");
+    // Each condition is a row under Boundary conditions (#150).
+    has(BOUNDARY_CONDITIONS, "| inlet · Velocity |");
     has(MESH, &format!("Existing mesh: {} cells", e.cells));
     has(SOLVE, &format!("Solved: saved results at time {}", e.time));
     // Opening changes nothing on disk, so nothing asks to rerun: every

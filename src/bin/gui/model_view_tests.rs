@@ -261,15 +261,19 @@ fn the_imported_model_is_drawn_on_every_setup_branch() {
             camera,
             "{branch:?} moved the camera"
         );
-        // No picking away from Geometry.
-        assert!(app.pickable_faces().is_none(), "{branch:?} picks faces");
+        // Faces are picked on Boundary conditions only (#150).
+        assert_eq!(
+            app.pickable_faces().is_some(),
+            branch == Branch::BoundaryConditions,
+            "{branch:?} picks faces"
+        );
     }
-    // Back on Geometry the faces are drawn for picking, as before.
+    // Back on Geometry the faces are drawn without picking (#150).
     app.select_branch(Branch::Geometry);
     settled(&mut app, &ctx);
-    assert!(app.pickable_faces().is_some());
+    assert!(app.pickable_faces().is_none());
     assert_eq!((app.yaw, app.pitch, app.zoom, app.pan), camera);
-    // Initial conditions has no panel of its own: it is still not Geometry.
+    // Initial conditions has no panel of its own: it picks nothing.
     app.select_branch(Branch::InitialConditions);
     settled(&mut app, &ctx);
     assert!(app.pickable_faces().is_none());
@@ -283,13 +287,7 @@ fn the_model_has_the_same_size_and_place_on_geometry_and_other_branches() {
     for size in SIZES {
         app.select_branch(Branch::Geometry);
         frame_at(&mut app, &ctx, size, vec![]);
-        let output = frame_at(&mut app, &ctx, size, vec![]);
-        // The face toolbar is shown on Geometry, over the view.
-        let texts = all_text(&output);
-        assert!(
-            texts.iter().any(|t| t == "Assign custom"),
-            "{size:?}: no face toolbar on Geometry"
-        );
+        frame_at(&mut app, &ctx, size, vec![]);
         // Geometry has no task pane (#147), so its view is wider than the
         // other branches': the model keeps its orientation and its size and
         // place relative to the view (the same framing, zoom and pan).
@@ -324,8 +322,9 @@ fn the_model_has_the_same_size_and_place_on_geometry_and_other_branches() {
 }
 
 #[test]
-fn a_face_under_a_still_pointer_is_hovered_again_back_on_geometry() {
+fn a_face_under_a_still_pointer_is_hovered_again_back_on_boundary_conditions() {
     let (mut app, root) = imported("model-view-hover");
+    app.select_branch(Branch::BoundaryConditions);
     let ctx = context();
     settled(&mut app, &ctx);
     let cap = super::geometry_import::gui_tests::face_point(&app, 0);
@@ -338,9 +337,9 @@ fn a_face_under_a_still_pointer_is_hovered_again_back_on_geometry() {
     frame(&mut app, &ctx, moved());
     frame(&mut app, &ctx, moved());
     assert_eq!(app.face_hover, None);
-    // Back on Geometry with the pointer where it was, the face under it is
-    // hovered again (the cache does not keep the old pointer).
-    app.select_branch(Branch::Geometry);
+    // Back on Boundary conditions with the pointer where it was, the face
+    // under it is hovered again (the cache does not keep the old pointer).
+    app.select_branch(Branch::BoundaryConditions);
     frame(&mut app, &ctx, moved());
     frame(&mut app, &ctx, moved());
     assert_eq!(app.face_hover, Some(0), "stale hover");
@@ -385,7 +384,11 @@ fn a_hidden_piece_stays_hidden_on_other_branches() {
     settled(&mut app, &ctx);
     app.set_piece_visible(&Key::Body, false);
     assert!(!app.piece_visible(&Key::Body), "{}", app.status);
-    for branch in BRANCHES {
+    // Boundary conditions keeps its (hidden) faces for picking: below.
+    for branch in BRANCHES
+        .into_iter()
+        .filter(|b| *b != Branch::BoundaryConditions)
+    {
         app.select_branch(branch);
         let output = settled(&mut app, &ctx);
         assert_eq!(wireframe_edges(&output), 0, "{branch:?} drew a hidden body");
@@ -402,7 +405,7 @@ fn a_hidden_piece_stays_hidden_on_other_branches() {
     // On Geometry a STEP model's faces stay pickable (the face toolbar and
     // picking keep working), none is drawn, and the view says why it is
     // blank.
-    app.select_branch(Branch::Geometry);
+    app.select_branch(Branch::BoundaryConditions);
     let output = settled(&mut app, &ctx);
     assert!(app.pickable_faces().is_some());
     assert_eq!(wireframe_edges(&output), 0, "Geometry drew a hidden body");

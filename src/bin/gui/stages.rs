@@ -196,7 +196,7 @@ impl Workspace {
             BOUNDARY_CONDITIONS => match &self.domain.setup.internal {
                 Some(_) if !self.domain.internal() => None,
                 Some(flow) if flow.boundaries.is_empty() => {
-                    Some("Name the boundary regions in Geometry.".into())
+                    Some("Import a model in Geometry first.".into())
                 }
                 Some(flow) => flow.validate().err().map(|e| e.to_string()),
                 None => None,

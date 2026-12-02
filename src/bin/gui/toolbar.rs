@@ -1073,6 +1073,10 @@ mod tests {
         let mut app = blocked();
         app.domain.enabled = true;
         app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        app.open_boundary_dialog(
+            Some(super::super::boundary_conditions::Subject::FlowBoxOutlet),
+            None,
+        );
         assert!(super::super::stage_layout_tests::tab_to(
             &mut app,
             &ctx,

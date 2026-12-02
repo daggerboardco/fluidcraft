@@ -505,11 +505,22 @@ fn screenshot_scenes() {
                 *p = pressure_pa;
             }
         }
+        // The outlet's Boundary condition dialog (#150).
+        app.open_boundary_dialog(
+            Some(super::boundary_conditions::Subject::Region {
+                original: Some("outlet".into()),
+            }),
+            None,
+        );
         Shot::new().save(&mut app, &dir, name);
     }
     let mut app = external_on(fixtures, BOUNDARY_CONDITIONS, "23-flow-box-outlet-pressure");
     app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
     app.domain.setup.outlet_pressure_pa = 25.0;
+    app.open_boundary_dialog(
+        Some(super::boundary_conditions::Subject::FlowBoxOutlet),
+        None,
+    );
     Shot::new().save(&mut app, &dir, "23-flow-box-outlet-pressure");
 
     // Results: the solver's p as static gage pressure, legend in Pa.
@@ -608,4 +619,27 @@ fn screenshot_scenes() {
     let mut app = pipe_on(fixtures, GEOMETRY, "31-keyboard-shortcuts");
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);
     shot.save(&mut app, &dir, "31-keyboard-shortcuts");
+
+    // Boundary conditions (#150): the conditions striped on their faces
+    // with a legend and listed in the tree, then a new condition for a
+    // selected wall face in its dialog, and the face's right-click menu.
+    let mut app = pipe_on(fixtures, BOUNDARY_CONDITIONS, "32-boundary-conditions");
+    app.apply_material(&["body".into()], "default/fluid/water");
+    Shot::new().save(&mut app, &dir, "32-boundary-conditions");
+    let mut app = pipe_on(
+        fixtures,
+        BOUNDARY_CONDITIONS,
+        "33-boundary-condition-dialog",
+    );
+    app.apply_material(&["body".into()], "default/fluid/water");
+    app.face_selection.toggle(3);
+    app.open_boundary_dialog(None, None);
+    if let Some(dialog) = app.boundary_dialog.as_mut() {
+        dialog.boundary = Boundary::PressureOutlet {
+            pressure_pa: 0.0,
+            absolute: false,
+            total: true,
+        };
+    }
+    Shot::new().save(&mut app, &dir, "33-boundary-condition-dialog");
 }

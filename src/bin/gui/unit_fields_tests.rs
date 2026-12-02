@@ -82,7 +82,7 @@ fn change_length_units_by_keyboard_from_the_geometry_branch() {
             .unwrap();
         assert!(description.starts_with("mm"), "{size:?}: {description}");
         assert!(
-            description.contains("Shift+F10 for Import geometry, Name faces, Change length units"),
+            description.contains("Shift+F10 for Import geometry, Change length units"),
             "{size:?}: {description}"
         );
         // Shift+F10 opens the Geometry menu (#147); its Change length
@@ -298,9 +298,16 @@ fn a_value_field_has_its_own_unit_selector_reached_by_tab() {
         app.domain.enabled = true;
         app.domain.setup.internal = Some(Default::default());
         app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        // The inlet's Boundary condition dialog (#150).
+        app.open_boundary_dialog(
+            Some(crate::boundary_conditions::Subject::Region {
+                original: Some("inlet".into()),
+            }),
+            None,
+        );
         frame_at(&mut app, &ctx, size, vec![]);
         assert!(
-            tab_to_at(&mut app, &ctx, size, "Velocity for inlet unit: m/s"),
+            tab_to_at(&mut app, &ctx, size, "Velocity unit: m/s"),
             "{size:?}"
         );
         choose(&mut app, &ctx, size, "mm/s");
@@ -315,12 +322,12 @@ fn a_value_field_has_its_own_unit_selector_reached_by_tab() {
         let shown = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.label() == Some("Velocity for inlet [mm/s]"))
+            .find(|(_, n)| n.label() == Some("Velocity [mm/s]"))
             .and_then(|(_, n)| n.numeric_value());
         assert_eq!(shown, Some(100.0), "{size:?}: 0.1 m/s shown as 100 mm/s");
         assert_eq!(
             settled(&mut app, &ctx, size).as_deref(),
-            Some("Velocity for inlet unit: mm/s"),
+            Some("Velocity unit: mm/s"),
             "{size:?}: focus stays on the selector, its name says the choice"
         );
         assert_eq!(app.history.undo_name(), Some(crate::commands::CHANGE_UNIT));
@@ -328,10 +335,7 @@ fn a_value_field_has_its_own_unit_selector_reached_by_tab() {
         app.undo();
         assert_eq!(app.field_units.get("inlet_speed:inlet"), None);
         let names = labels(frame_at(&mut app, &ctx, size, vec![]));
-        assert!(
-            names.iter().any(|n| n == "Velocity for inlet [m/s]"),
-            "{size:?}"
-        );
+        assert!(names.iter().any(|n| n == "Velocity [m/s]"), "{size:?}");
     }
 }
 
@@ -343,10 +347,7 @@ fn a_value_field_has_its_own_unit_selector_reached_by_tab() {
 fn an_outlet_gage_pressure_has_its_own_unit_selector() {
     use fluidcraft::internal_flow::Boundary;
     for size in SIZES {
-        for (internal, name) in [
-            (true, "Outlet gage pressure for outlet"),
-            (false, "Outlet gage pressure"),
-        ] {
+        for (internal, name) in [(true, "Gage pressure"), (false, "Outlet gage pressure")] {
             let ctx = context();
             let mut app = Workspace {
                 home_page: false,
@@ -364,6 +365,15 @@ fn an_outlet_gage_pressure_has_its_own_unit_selector() {
             };
             assert!(app.apply_material(&[holder.text()], "default/fluid/water"));
             app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+            // The outlet's Boundary condition dialog (#150).
+            let subject = if internal {
+                crate::boundary_conditions::Subject::Region {
+                    original: Some("outlet".into()),
+                }
+            } else {
+                crate::boundary_conditions::Subject::FlowBoxOutlet
+            };
+            app.open_boundary_dialog(Some(subject), None);
             frame_at(&mut app, &ctx, size, vec![]);
             // A liquid in the foot system: psi. The name says gage.
             assert!(
@@ -391,6 +401,13 @@ fn an_outlet_gage_pressure_has_its_own_unit_selector() {
                 egui::Modifiers::NONE,
             );
             frame_at(&mut app, &ctx, size, vec![]);
+            // Apply: the value typed in psi is stored in Pa.
+            let dialog = app.boundary_dialog.clone().expect("open");
+            assert!(
+                app.apply_boundary(&dialog),
+                "{size:?} {name}: {}",
+                app.status
+            );
             let pa = if internal {
                 match app.domain.setup.internal.as_ref().unwrap().boundaries["outlet"] {
                     Boundary::PressureOutlet { pressure_pa, .. } => pressure_pa,

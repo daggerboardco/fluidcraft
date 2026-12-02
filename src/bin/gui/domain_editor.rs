@@ -4,44 +4,21 @@ use super::unit_fields::{self, FieldUnits, Spec};
 use eframe::egui;
 use fluidcraft::{
     domain::Setup,
-    internal_flow::{Boundary, InternalFlow, Momentum, Profile},
+    internal_flow::{Boundary, InternalFlow, Momentum},
     meshing::BoundingBox,
     units::Quantity,
 };
-const VELOCITY: &str = "Velocity";
-const VOLUME_FLOW: &str = "Volume flow rate";
-const MASS_FLOW: &str = "Mass flow rate";
-const PRESSURE: &str = "Pressure";
-const SLIP: &str = "Slip/Symmetry";
-const WALL: &str = "No-slip wall";
-const CONSTANT: &str = "Constant";
-const FULLY_DEVELOPED: &str = "Fully developed";
-const GAGE: &str = "Gage";
-const ABSOLUTE: &str = "Absolute";
-const STATIC: &str = "Static";
-const TOTAL: &str = "Total";
 /// The External flow outlet's pressure field: its name and unit key.
 pub(super) const OUTLET_PRESSURE: &str = "Outlet gage pressure";
 pub(super) const OUTLET_PRESSURE_KEY: &str = "outlet_pressure";
 /// What every outlet pressure is (CONTEXT.md, **Environment**).
-const GAGE_NOTE: &str = "Outlet pressures are static gage pressures, relative to the Environment pressure (Materials → Edit scenario environment).";
+pub(super) const GAGE_NOTE: &str = "Outlet pressures are static gage pressures, relative to the Environment pressure (Materials → Edit scenario environment).";
 
 /// The unit key of the outlet pressure field of Internal flow region `name`.
 pub(super) fn outlet_pressure_key(name: &str) -> String {
     format!("{OUTLET_PRESSURE_KEY}:{name}")
 }
 
-/// An outlet's gage pressure field (#171): Pa stored, shown in its unit.
-fn outlet_pressure<'a>(name: &'a str, key: &'a str) -> Spec<'a> {
-    Spec {
-        name,
-        key,
-        quantity: Quantity::Pressure,
-        range: None,
-        speed: 1.0,
-        precision: 0.001,
-    }
-}
 #[derive(Default)]
 pub struct Editor {
     pub enabled: bool,
@@ -198,7 +175,10 @@ impl Editor {
                 .filter_map(|(name, boundary)| match boundary {
                     Boundary::VolumeFlowRate {
                         volume_flow_m3_s, ..
-                    } => Some((volume_flow_key(name), *volume_flow_m3_s)),
+                    } => Some((
+                        super::boundary_conditions::volume_flow_key(name),
+                        *volume_flow_m3_s,
+                    )),
                     _ => None,
                 })
                 .collect(),
@@ -270,49 +250,6 @@ impl Editor {
         }
         self.problem(ui, solid);
         first
-    }
-
-    /// Boundary conditions stage: the condition on each region named on the
-    /// Geometry stage (Internal flow), or on the flow box's faces (External).
-    pub fn boundary_conditions(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) {
-        if let Some(flow) = &mut self.setup.internal {
-            if flow.boundaries.is_empty() {
-                ui.label("No boundary regions yet. Name the faces of the model in Geometry (for example inlet, outlet, wall).");
-                return;
-            }
-            if !self.regions.is_empty() {
-                ui.label(format!(
-                    "Regions named in Geometry: {}. Types are guessed from the names; check each one.",
-                    self.regions.join(", ")
-                ));
-            }
-            boundary_table(ui, flow, &mut self.units);
-        } else if self.enabled {
-            ui.label("inlet = x-min: fixed velocity, pressure zeroGradient");
-            self.units.vector(
-                ui,
-                &Spec {
-                    name: "Inlet velocity",
-                    key: "inlet_velocity",
-                    quantity: Quantity::Velocity,
-                    range: None,
-                    speed: 0.01,
-                    precision: 1e-6,
-                },
-                &mut self.setup.inlet_velocity,
-            );
-            ui.label("outlet = x-max: velocity zeroGradient, fixed static gage pressure");
-            self.units.value(
-                ui,
-                &outlet_pressure(OUTLET_PRESSURE, OUTLET_PRESSURE_KEY),
-                &mut self.setup.outlet_pressure_pa,
-            );
-            ui.label(GAGE_NOTE);
-            ui.label("lowerWall = y-min; upperWall = y-max; sideWalls = both z faces; any solid surface = wall. All use noSlip velocity / zeroGradient pressure. Other patch roles are unsupported.");
-        } else {
-            ui.label("The baseline box: velocity inlet at x-min, pressure outlet at x-max, no-slip walls elsewhere and on the part. To set the inlet velocity and outlet pressure, choose Set the flow box in Geometry.");
-        }
-        self.problem(ui, solid);
     }
 
     /// Mesh stage: cell size and wall layers.
@@ -467,197 +404,25 @@ fn number<T: egui::emath::Numeric>(
             .accesskit_node_builder(response.id, |node| node.set_label(name));
     });
 }
-/// The condition types the table offers, in order (docs/adr/0010).
-pub(super) const TYPES: [&str; 6] = [VELOCITY, VOLUME_FLOW, MASS_FLOW, PRESSURE, SLIP, WALL];
 /// A volume flow rate starts at 0.1 L/s.
-pub(super) const VOLUME_FLOW_START: f64 = 1e-4;
-/// A mass flow rate starts at 0.1 kg/s.
-const MASS_FLOW_START: f64 = 0.1;
-
-/// The condition a type name starts as.
-fn start(kind: &str) -> Boundary {
-    match kind {
-        VELOCITY => Boundary::velocity(0.1),
-        VOLUME_FLOW => Boundary::VolumeFlowRate {
-            volume_flow_m3_s: VOLUME_FLOW_START,
-            profile: Profile::Constant,
-            reverse: false,
-        },
-        MASS_FLOW => Boundary::MassFlowRate {
-            mass_flow_kg_s: MASS_FLOW_START,
-            reverse: false,
-        },
-        PRESSURE => Boundary::pressure(0.),
-        SLIP => Boundary::Slip {},
-        _ => Boundary::Wall {},
-    }
-}
-
-/// The unit key of the volume flow field of region `name`.
-pub(super) fn volume_flow_key(name: &str) -> String {
-    format!("volume_flow:{name}")
-}
-
-/// Region → boundary condition table for internal flow: one row per region
-/// named on the Geometry stage, each with its type, its value and its
-/// options (docs/adr/0010).
-fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) {
-    ui.label("Each named region becomes a patch. Velocity and flow rates are positive into the fluid; Reverse makes the flow leave. Fully developed: the value is the mean over a flat surface. Pressure: Static fixes the pressure on the surface whichever way the flow crosses it; Total is the pressure of still fluid outside it, for openings. Slip/Symmetry: no friction. No-slip wall: insulated wall.");
-    ui.label(GAGE_NOTE);
-    let types = TYPES.map(String::from);
-    // Each region stacks its type, value and options, so the table fits a
-    // narrow task pane; Tab order follows.
-    for (name, boundary) in flow.boundaries.iter_mut() {
-        ui.separator();
-        let mut kind = boundary.label().to_string();
-        let label = format!("Boundary type for {name}");
-        if super::accessibility::combo(ui, &label, &mut kind, &types) {
-            *boundary = start(&kind);
-        }
-        let profile_combo = |ui: &mut egui::Ui, profile: &mut Profile| {
-            let items = [CONSTANT, FULLY_DEVELOPED].map(String::from);
-            let mut shown = match profile {
-                Profile::Constant => CONSTANT,
-                Profile::FullyDeveloped => FULLY_DEVELOPED,
-            }
-            .to_owned();
-            if super::accessibility::combo(ui, &format!("Profile for {name}"), &mut shown, &items) {
-                *profile = if shown == FULLY_DEVELOPED {
-                    Profile::FullyDeveloped
-                } else {
-                    Profile::Constant
-                };
-            }
-        };
-        let reverse_box = |ui: &mut egui::Ui, reverse: &mut bool| {
-            ui.checkbox(reverse, format!("Reverse: flow leaves through {name}"));
-        };
-        match boundary {
-            Boundary::VelocityInlet {
-                speed,
-                profile,
-                reverse,
-            } => {
-                let label = format!("Velocity for {name}");
-                let key = format!("inlet_speed:{name}");
-                units.value(
-                    ui,
-                    &Spec {
-                        name: &label,
-                        key: &key,
-                        quantity: Quantity::Velocity,
-                        range: Some(1e-4..=100.),
-                        speed: 0.01,
-                        precision: 1e-6,
-                    },
-                    speed,
-                );
-                profile_combo(ui, profile);
-                reverse_box(ui, reverse);
-            }
-            Boundary::VolumeFlowRate {
-                volume_flow_m3_s,
-                profile,
-                reverse,
-            } => {
-                let label = format!("Volume flow rate for {name}");
-                let key = volume_flow_key(name);
-                units.value(
-                    ui,
-                    &Spec {
-                        name: &label,
-                        key: &key,
-                        quantity: Quantity::VolumeFlow,
-                        range: Some(1e-12..=1e3),
-                        speed: 1e-5,
-                        precision: 1e-9,
-                    },
-                    volume_flow_m3_s,
-                );
-                profile_combo(ui, profile);
-                reverse_box(ui, reverse);
-            }
-            Boundary::MassFlowRate {
-                mass_flow_kg_s,
-                reverse,
-            } => {
-                let label = format!("Mass flow rate for {name}");
-                let key = format!("mass_flow:{name}");
-                units.value(
-                    ui,
-                    &Spec {
-                        name: &label,
-                        key: &key,
-                        quantity: Quantity::MassFlow,
-                        range: Some(1e-12..=1e6),
-                        speed: 1e-3,
-                        precision: 1e-9,
-                    },
-                    mass_flow_kg_s,
-                );
-                reverse_box(ui, reverse);
-            }
-            Boundary::PressureOutlet {
-                pressure_pa,
-                absolute,
-                total,
-            } => {
-                let kinds = [GAGE, ABSOLUTE].map(String::from);
-                let mut shown = if *absolute { ABSOLUTE } else { GAGE }.to_owned();
-                if super::accessibility::combo(
-                    ui,
-                    &format!("Gage or absolute for {name}"),
-                    &mut shown,
-                    &kinds,
-                ) {
-                    *absolute = shown == ABSOLUTE;
-                }
-                let kinds = [STATIC, TOTAL].map(String::from);
-                let mut shown = if *total { TOTAL } else { STATIC }.to_owned();
-                if super::accessibility::combo(
-                    ui,
-                    &format!("Static or total for {name}"),
-                    &mut shown,
-                    &kinds,
-                ) {
-                    *total = shown == TOTAL;
-                }
-                let label = if *absolute {
-                    format!("Outlet absolute pressure for {name}")
-                } else {
-                    format!("{OUTLET_PRESSURE} for {name}")
-                };
-                let key = outlet_pressure_key(name);
-                units.value(ui, &outlet_pressure(&label, &key), pressure_pa);
-            }
-            Boundary::Slip {} | Boundary::Wall {} => {}
-        }
-    }
-}
+pub(super) use super::boundary_conditions::VOLUME_FLOW_START;
 #[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(feature = "gui-tests")]
     impl Editor {
-        /// Boundary conditions stage, or (`boundaries` false) the Mesh stage.
-        fn show(&mut self, ui: &mut egui::Ui, boundaries: bool, solid: Option<BoundingBox>) {
-            if boundaries {
-                self.boundary_conditions(ui, solid);
-            } else {
-                self.mesh_settings(ui, &mut false, false);
-            }
+        /// The Mesh stage (Boundary conditions has no panel since #150).
+        fn show(&mut self, ui: &mut egui::Ui, _boundaries: bool, _solid: Option<BoundingBox>) {
+            self.mesh_settings(ui, &mut false, false);
         }
     }
     #[cfg(feature = "gui-tests")]
     #[test]
     fn scalar_names_survive_keyboard_edit_mode() {
         for (internal, boundaries, label) in [
-            (false, true, "Outlet gage pressure [Pa]"),
             (false, false, "Background cell size [mm]"),
             (true, false, "Internal-flow cell size [mm]"),
             (true, false, "Wall layers"),
-            (true, true, "Velocity for inlet [m/s]"),
-            (true, true, "Outlet gage pressure for outlet [Pa]"),
         ] {
             let ctx = solidcraft_ui_kit::test_support::context();
             ctx.enable_accesskit();
@@ -709,25 +474,13 @@ mod tests {
             ..Default::default()
         };
         editor.setup.internal = Some(InternalFlow::default());
-        for (boundaries, expected) in [
-            (
-                false,
-                vec![
-                    ("Internal-flow cell size [mm]", None),
-                    ("Wall layers", None),
-                ],
-            ),
-            (
-                true,
-                vec![
-                    ("Boundary type for inlet: Velocity", Some("Velocity")),
-                    ("Boundary type for outlet: Pressure", Some("Pressure")),
-                    ("Boundary type for wall: No-slip wall", Some("No-slip wall")),
-                    ("Velocity for inlet [m/s]", None),
-                    ("Outlet gage pressure for outlet [Pa]", None),
-                ],
-            ),
-        ] {
+        for (boundaries, expected) in [(
+            false,
+            vec![
+                ("Internal-flow cell size [mm]", None),
+                ("Wall layers", None),
+            ],
+        )] {
             let mut tree = None;
             for _ in 0..2 {
                 let mut out =
@@ -746,12 +499,6 @@ mod tests {
                 if let Some(value) = value {
                     assert_eq!(node.value(), Some(value), "{label}");
                 }
-            }
-            // Numeric fields publish their current values.
-            if boundaries {
-                assert!(tree.nodes.iter().any(|(_, n)| {
-                    n.label() == Some("Velocity for inlet [m/s]") && n.numeric_value() == Some(0.1)
-                }));
             }
         }
     }
@@ -1019,61 +766,17 @@ mod tests {
             .unwrap_or_else(|| panic!("no control {label}"))
             .0
     }
-    /// Boundary conditions apply to the regions named on the Geometry
-    /// stage: there is no second region table to add or remove regions in.
-    #[cfg(feature = "gui-tests")]
-    #[test]
-    fn boundary_conditions_list_only_the_regions_named_on_geometry() {
-        let (ctx, mut editor) = harness();
-        editor.import_regions(&["inlet".into(), "outlet".into(), "wall".into()]);
-        frame(&ctx, &mut editor, true, vec![]);
-        let tree = frame(&ctx, &mut editor, true, vec![]);
-        let labels: Vec<&str> = tree
-            .nodes
-            .iter()
-            .flat_map(|(_, n)| [n.label(), n.value()])
-            .flatten()
-            .collect();
-        for gone in [
-            "Add region",
-            "New region name",
-            "Remove inlet",
-            "Remove wall",
-        ] {
-            assert!(!labels.contains(&gone), "{gone} in {labels:?}");
-        }
-        assert!(labels
-            .iter()
-            .any(|l| l.starts_with("Regions named in Geometry: inlet, outlet, wall.")));
-        // No named regions: the stage says where they are named.
-        editor.setup.internal.as_mut().unwrap().boundaries.clear();
-        frame(&ctx, &mut editor, true, vec![]);
-        let tree = frame(&ctx, &mut editor, true, vec![]);
-        assert!(tree.nodes.iter().any(|(_, n)| [n.label(), n.value()]
-            .into_iter()
-            .flatten()
-            .any(|l| l.starts_with("No boundary regions yet. Name the faces"))));
-    }
     #[cfg(feature = "gui-tests")]
     #[test]
     fn visible_labels_match_names_and_ranges_are_published() {
         let (ctx, mut editor) = harness();
-        for (boundaries, controls) in [
-            (
-                false,
-                vec![
-                    ("Internal-flow cell size [mm]", Some(1e-2), Some(1e2)),
-                    ("Wall layers", Some(0.), Some(10.)),
-                ],
-            ),
-            (
-                true,
-                vec![
-                    ("Velocity for inlet [m/s]", Some(1e-4), Some(100.)),
-                    ("Outlet gage pressure for outlet [Pa]", None, None),
-                ],
-            ),
-        ] {
+        for (boundaries, controls) in [(
+            false,
+            vec![
+                ("Internal-flow cell size [mm]", Some(1e-2), Some(1e2)),
+                ("Wall layers", Some(0.), Some(10.)),
+            ],
+        )] {
             frame(&ctx, &mut editor, boundaries, vec![]);
             let tree = frame(&ctx, &mut editor, boundaries, vec![]);
             for (label, min, max) in controls {
@@ -1095,43 +798,6 @@ mod tests {
                 }
             }
         }
-    }
-    #[cfg(feature = "gui-tests")]
-    #[test]
-    fn region_table_fits_a_narrow_task_pane() {
-        let (ctx, mut editor) = harness();
-        let width = 240.;
-        let mut tree = None;
-        for _ in 0..3 {
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 900.),
-                    )),
-                    ..Default::default()
-                },
-                |ui| editor.show(ui, true, None),
-            );
-            out.textures_delta.clear();
-            tree = out.platform_output.accesskit_update;
-        }
-        let tree = tree.unwrap();
-        let mut checked = 0;
-        for (_, node) in &tree.nodes {
-            if node.role() == egui::accesskit::Role::Label {
-                continue;
-            }
-            if let (Some(label), Some(bounds)) = (node.label(), node.bounds()) {
-                checked += 1;
-                assert!(
-                    bounds.x1 <= f64::from(width) + 0.5,
-                    "{label} ends at {}",
-                    bounds.x1
-                );
-            }
-        }
-        assert!(checked >= 5, "{checked}");
     }
     #[test]
     fn internal_flow_metadata_round_trips_and_switching_back_is_saved() {
