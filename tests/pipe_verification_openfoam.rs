@@ -174,8 +174,14 @@ fn y_plus(case: &Path, patch: &str) -> [f64; 3] {
     [v[0], v[1], v[2]]
 }
 
+/// The pipe example's turbulent variant's Layer factor
+/// (examples/pipe/example.json): with 5 layers grown by 1.2 on 0.5 mm cells
+/// the first layer is 80.6 μm, its centre at y+ ≈ 2.5.
+const TURBULENT_LAYER_FACTOR: f64 = 1.2;
+
 /// Turbulent pipe flow at Re = 10,000 with k-omega SST and wall functions,
-/// the turbulent variant's settings (0.5 mm cells, 5 wall layers), in a 60 D
+/// the turbulent variant's settings (0.5 mm cells, 5 wall layers, Layer
+/// factor 1.2), in a 60 D
 /// pipe. The flow is developed when the largest speed changes by less than
 /// 1 % between the sections at 35 and 50 D. The friction factor
 /// f = 2 D (dp/dx) / U² between them is compared with Blasius,
@@ -185,7 +191,15 @@ fn y_plus(case: &Path, patch: &str) -> [f64; 3] {
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn turbulent_pipe_friction_factor_matches_blasius() {
     let dir = tempfile::tempdir().unwrap();
-    let solved = solve(dir.path(), 600., pipe(1.0, 5, Momentum::SST_DEFAULT)).await;
+    let solved = solve(
+        dir.path(),
+        600.,
+        InternalFlow {
+            layer_factor: TURBULENT_LAYER_FACTOR,
+            ..pipe(1.0, 5, Momentum::SST_DEFAULT)
+        },
+    )
+    .await;
     let d = developed(&solved, 0.35, 0.50);
     let upstream = developed(&solved, 0.30, 0.35).centreline;
     let development = d.centreline / upstream - 1.;
@@ -208,7 +222,7 @@ async fn turbulent_pipe_friction_factor_matches_blasius() {
     assert!(development.abs() < 0.01, "not developed: {development}");
     assert!(error.abs() < 0.10, "friction factor error {error}");
     // Spalding's law holds at any y+; the first cell should sit in the
-    // viscous/buffer region the layer settings aim for (nominal ≈ 4).
+    // viscous/buffer region the layer settings aim for (nominal ≈ 2.5).
     assert!((1. ..=10.).contains(&y_mean), "mean y+ {y_mean}");
     assert!(y_max < 30., "max y+ {y_max}");
 }

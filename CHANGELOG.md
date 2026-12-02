@@ -414,7 +414,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads the flow box outlet at 0, as it does not know `outlet_pressure_pa`.
 - Wall layers are a stack 0.45 of the local cell high, grown by 1.2 (ADR 0012), instead
   of a last layer half a cell thick: the pipe example's layers are thinner (0.224 mm in
-  all, from about 0.63 mm). Up to 20 layers (was 10).
+  all, from about 0.63 mm). Up to 20 layers (was 10), in the app's Wall layers field
+  too. The laminar straight-pipe check now measures −0.62 % (dp/dx) and −0.68 %
+  (centreline) against Poiseuille (was −0.42 % and −0.51 %). The pipe example's
+  turbulent variant sets a Layer factor of 1.2, keeping its first cell centre at
+  y+ ≈ 2.5 (at 0.45 it would be y+ ≈ 0.95).
 
 - Materials panel: the fluid combo and the operating temperature field are replaced by a
   read-only summary (the materials in use, the Environment, the fluid's properties) and
