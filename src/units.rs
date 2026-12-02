@@ -276,6 +276,17 @@ impl UnitSystem {
         }
     }
 
+    /// A new study's system for a model file that states `length`
+    /// (ADR 0007): the user's Startup length units `startup` when they have
+    /// that length unit (so inch, °C stays), else the system `length` names.
+    pub fn for_stated_length(length: LengthUnit, startup: Self) -> Self {
+        if startup.length() == length {
+            startup
+        } else {
+            Self::from_length(length)
+        }
+    }
+
     /// Whether the system uses US customary units (foot and inch).
     pub fn customary(self) -> bool {
         matches!(self, Self::Foot | Self::InchFahrenheit | Self::InchCelsius)
@@ -1341,6 +1352,31 @@ mod system_tests {
             ..Units::default()
         };
         assert_eq!(units.setup(Quantity::Velocity), Unit::MetrePerSecond);
+    }
+
+    /// ADR 0007: a STEP file's stated unit names a new study's system;
+    /// inches keep the Startup system's temperature when it is an inch one.
+    #[test]
+    fn a_stated_length_unit_names_the_new_study_system() {
+        use LengthUnit as L;
+        use UnitSystem as S;
+        for (length, startup, expected) in [
+            (L::Millimetre, S::InchCelsius, S::Millimetre),
+            (L::Centimetre, S::Millimetre, S::Centimetre),
+            (L::Metre, S::Foot, S::Metre),
+            (L::Foot, S::Millimetre, S::Foot),
+            (L::Inch, S::Millimetre, S::InchFahrenheit),
+            (L::Inch, S::Metre, S::InchFahrenheit),
+            (L::Inch, S::InchCelsius, S::InchCelsius),
+            (L::Inch, S::InchFahrenheit, S::InchFahrenheit),
+            (L::Millimetre, S::Millimetre, S::Millimetre),
+        ] {
+            assert_eq!(
+                S::for_stated_length(length, startup),
+                expected,
+                "{length:?} with {startup:?}"
+            );
+        }
     }
 
     #[test]

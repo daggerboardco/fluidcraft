@@ -139,9 +139,14 @@ Study folder, named after the study) and keeps the case in its Case folder; see
 [native documents](native-documents.md#design-study-and-study-folder). There is no
 separate start from STEP: the dialog's model uses Import geometry. Geometry is imported
 with right-click Geometry → Import geometry… (or the Ribbon's Import geometry), which takes
-a STEP model or an STL surface (#147). A first STEP model starts at the study's length
-unit, a replacement keeps the model's unit, and it is previewed at once (Model unit…
-changes it later). An STL has no unit: the Import geometry dialog asks it first, starting
+a STEP model or an STL surface (#147). A STEP file that states its length unit sets the
+Unit system of a new study made with it, and the status says so once its preview is read
+(#173, ADR 0007); a study that imports one later keeps its Unit system. Such a model is
+imported at the size its file states, at the scale of the numbers the STEP converter
+writes (see [units](units.md#a-step-files-length-unit)); a replacement that changes the
+model's size says so. A STEP file that states no unit starts, on a first import, at the
+study's length unit, and a replacement keeps the model's unit. Either is previewed
+at once (Model unit… changes it later). An STL has no unit: the Import geometry dialog asks it first, starting
 at the study's length unit, and shows the size it gives before Import. Every length the app shows or takes (dimensions, Flow box
 envelope and fluid point, cell sizes, inlet mixing length, slice offsets and
 summaries) is in those model units, labelled with the unit ("Background cell size
@@ -214,7 +219,10 @@ as a collision-free content fingerprint. Preview and Create convert that same sn
 Create never reopens the original path. Path, content or scale changes invalidate
 approval and require another preview, including changes during conversion. Preview
 mesh and dimensions are separate from loaded case surfaces and diagnostic operations.
-Coordinates are multiplied by explicit scale; units are not inferred from STEP metadata.
+Coordinates are multiplied by explicit scale. The STEP converter converts most stated
+length units itself (its output is then millimetres) and writes the file's own numbers
+for the rest; the app reads the file's unit (`fluidcraft::step_units`) to choose a new
+study's Unit system and the scale that gives the model the size its file states.
 The display reader accepts at most 32 MiB / 100000 triangles for an STL. A STEP model's
 face file is read up to the import's own limits (500000 triangles, 1500000 vertices), so
 every model the import accepts lists its faces; past 100000 triangles the viewport leaves

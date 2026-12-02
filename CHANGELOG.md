@@ -103,6 +103,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   makes Apply replace the study's copy, for every body that uses it, in the one Edit
   material command. Saving My Materials is not an undoable setup command, and units
   chosen in the editor stay in the editor; assigning stays the command Edit material.
+- A STEP file that states its length unit sets the Unit system of a new study made with
+  it (#173, docs/adr/0007): millimetres, centimetres or metres (`SI_UNIT`), inches or feet
+  (`CONVERSION_BASED_UNIT`, by its conversion factor, simple or complex, else its name).
+  Inches give inch, °F, or inch, °C when that is the Startup length units. Only the unit
+  the file's representation contexts assign counts; a file that states none, several or
+  one Fluidcraft does not offer (micrometres, mils) starts in the Startup length units, as
+  before. The status area says which, after what the preview read ("Unit system: inch,
+  °F, from the length unit part.step states (in)."). A study that imports a STEP model
+  later keeps its Unit system. The file is streamed: at most its first 64 MiB and, for a
+  larger file, its last 16 MiB are read, and the kept unit entities are bounded. Model
+  unit… for such a model says the unit its file states and whether the model is read at
+  that size (else which unit to choose). A replacement import that changes the model's
+  size says so in the status area ("part.step is read at the size it states, in
+  millimetres (mm); the previous model was read in inches (in).").
 - Materials (#149, #133, docs/adr/0009). Every body starts Unassigned. Right-click a body
   (a geometry piece that takes a material), the Materials branch or its rows → **Edit
   material…**, the Materials panel's button or the Ribbon's Materials tool opens the
@@ -447,6 +461,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A STEP model that states its length unit, imported first into a study whose Unit
+  system is not mm, was scaled as if its numbers were in the study's unit (an mm model in
+  an inch study came in 25.4 times too large). Such a model is now imported at the size
+  its file states, whatever the study's Unit system (#173), also when the unit is one
+  Fluidcraft does not offer (micrometres, kilometres, mils) or the file's contexts state
+  several units the STEP converter converts. The scale is that of the numbers the STEP
+  converter writes: millimetres where it converts the file's unit (an `SI_UNIT`, or a
+  conversion factor it follows), the file's own unit where it does not (a factor written
+  as the complex instance `(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(…))`, or an inch
+  or foot known only by its name). A STEP file that states no length unit is imported as
+  before. A file larger than 80 MiB in which no unit is found in the parts read is taken
+  as millimetres, the converter's output for a file that states one. Studies saved before
+  keep their model's scale when reopened; Model unit… says when that is not the size the
+  file states. Since that rule follows the converter version it was measured with
+  (0.52.0), importing such a file with another version, or one whose version cannot be
+  read, says to check the model's dimensions.
 - No focus border when a 3D view is clicked (#131). The Setup view and the Results field
   view drew their white focus border whenever they had keyboard focus, so a click or drag
   showed it. Now a click or a drag with any button focuses the view without the border,

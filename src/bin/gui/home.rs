@@ -769,6 +769,7 @@ impl Workspace {
                 if self.model_is_kept_copy() {
                     self.status = format!("{} {}", self.status, super::commands::KEPT_COPY_USED);
                 }
+                self.say_after_preview();
                 self.refresh_preview();
             }
             Err(error) => {
@@ -782,6 +783,25 @@ impl Workspace {
                     "Generated surface unavailable — see Diagnostics"
                 }
                 .into();
+                if self.reading_preview {
+                    self.say_after_preview();
+                }
+            }
+        }
+    }
+
+    /// A model's first preview says, after what it read, where a new
+    /// study's Unit system came from or that the model's size changed
+    /// (#173), so the converter's progress does not hide it.
+    pub(super) fn say_after_preview(&mut self) {
+        if let Some((model, said)) = self.after_preview.take() {
+            if model == self.geometry {
+                let stop = if self.status.ends_with(['.', '…']) {
+                    ""
+                } else {
+                    "."
+                };
+                self.status = format!("{}{stop} {said}", self.status);
             }
         }
     }
@@ -1037,7 +1057,32 @@ impl Workspace {
         self.status =
             "Set up each branch of the Design study tree, then create the case in Geometry".into();
         if !new.model.is_empty() {
-            self.finish_geometry_pick(Ok(Some(new.model.into())));
+            // A STEP file that states its length unit sets the new study's
+            // Unit system (ADR 0007, #173); it is part of creating the
+            // study, not a setup change.
+            let unit = super::geometry_import::new_study_unit_system(
+                std::path::Path::new(&new.model),
+                self.prefs.startup_length_units,
+            );
+            if let Some((system, _, _)) = &unit {
+                self.unit_system = *system;
+            }
+            let model = new.model.clone();
+            let said = match unit {
+                // The unit already read: not read again.
+                Some((_, said, stated)) => {
+                    self.import_step(new.model, Some(stated));
+                    Some(said)
+                }
+                None => {
+                    self.finish_geometry_pick(Ok(Some(new.model.into())));
+                    None
+                }
+            };
+            if let Some(said) = said {
+                self.status = format!("{said} {}", self.status).trim_end().to_owned();
+                self.after_preview = Some((model, said));
+            }
         }
     }
     pub(super) fn confirm_selection(&mut self, ctx: &egui::Context) {

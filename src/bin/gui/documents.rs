@@ -600,6 +600,8 @@ impl Workspace {
         // setup: the commands recorded against the old one no longer apply.
         // Save keeps them.
         self.history.clear();
+        // Another setup: a new study's unit is not said for it.
+        self.after_preview = None;
         self.domain = super::domain_editor::Editor::from_metadata(setup)
             .expect("setup admitted before workspace replacement");
         self.scale = setup["scale"].as_f64().unwrap_or(1.0) as f32;
@@ -3933,6 +3935,43 @@ mod tests {
                 .assets
                 .contains_key("source/geometry.step"));
         }
+        Ok(())
+    }
+    /// A study saved before #173 with a STEP model that states millimetres
+    /// read in inches (scale 0.0254) reopens as it was saved: nothing
+    /// rescales its model unasked.
+    #[test]
+    fn a_saved_scale_reopens_unchanged_for_a_step_that_states_its_unit() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("part.step");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pipe/fluid.step"),
+            &source,
+        )?;
+        assert_eq!(
+            fluidcraft::step_units::stated_length_unit(&source).unit(),
+            Some(fluidcraft::units::LengthUnit::Millimetre)
+        );
+        let mut app = Workspace {
+            geometry: source.to_string_lossy().into_owned(),
+            scale: 0.0254,
+            unit_system: fluidcraft::units::UnitSystem::InchFahrenheit,
+            ..Default::default()
+        };
+        app.sync_document(true)?;
+        let path = root.path().join("old.flc");
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty());
+        let mut app = Workspace::default();
+        app.open_document(path, false)?;
+        finish(&mut app);
+        assert!(!app.geometry.is_empty());
+        assert_eq!(app.scale, 0.0254);
+        assert_eq!(
+            app.unit_system,
+            fluidcraft::units::UnitSystem::InchFahrenheit
+        );
         Ok(())
     }
     #[test]

@@ -135,6 +135,13 @@ impl Shot {
 
     /// Draws `FRAMES` frames and writes the last one as `<dir>/<name>.png`.
     fn save(mut self, app: &mut Workspace, dir: &std::path::Path, name: &str) {
+        self.snap(app, dir, name);
+    }
+
+    /// As [`Shot::save`], keeping the context for the next scene of the
+    /// same app: the textures the app made in it (the 3D view's) stay its
+    /// own.
+    fn snap(&mut self, app: &mut Workspace, dir: &std::path::Path, name: &str) {
         let mut last = None;
         for _ in 0..FRAMES {
             last = Some(self.frame(app, vec![]));
@@ -309,6 +316,59 @@ fn screenshot_scenes() {
     app.finish_geometry_pick(Ok(Some(stl)));
     app.unit_dialog.as_mut().expect("the unit dialog").wait();
     shot.save(&mut app, &dir, "03b-stl-import-unit");
+
+    // A new study from a STEP file that states inches (#173): the study
+    // starts in inch, °F and the status says why once the model is read
+    // (with the STEP converter, if it is installed); then Model unit… for
+    // that model, drawn in the same context so the 3D view keeps its
+    // texture.
+    let mut shot = Shot::new();
+    let model = crate::geometry_import::gui_tests::step_in_unit(
+        fixtures,
+        "inch-part.step",
+        crate::geometry_import::gui_tests::INCH,
+    );
+    let mut app = Workspace::default();
+    app.start_new_study(crate::home::NewStudy {
+        model: model.to_string_lossy().into_owned(),
+        name: "Inch study".into(),
+        location: fixtures.to_string_lossy().into_owned(),
+    });
+    crate::home::tests::drain(&mut app);
+    shot.snap(&mut app, &dir, "03d-new-study-from-inch-step");
+    app.navigate(Route::Setup(GEOMETRY));
+    app.open_model_unit(None);
+    shot.save(&mut app, &dir, "03e-model-unit-inch-step");
+
+    // An inch file whose factor is the complex instance the converter
+    // does not follow: the same size, read in inches (#173).
+    let mut shot = Shot::new();
+    let model = crate::geometry_import::gui_tests::step_in_unit(
+        fixtures,
+        "inch-complex.step",
+        "fixture:inch-complex",
+    );
+    let mut app = Workspace::default();
+    app.start_new_study(crate::home::NewStudy {
+        model: model.to_string_lossy().into_owned(),
+        name: "Complex inch study".into(),
+        location: fixtures.to_string_lossy().into_owned(),
+    });
+    crate::home::tests::drain(&mut app);
+    app.navigate(Route::Setup(GEOMETRY));
+    app.open_model_unit(None);
+    shot.snap(&mut app, &dir, "03f-model-unit-inch-complex-step");
+    app.unit_dialog = None;
+
+    // A replacement import that changes the model's size says so.
+    let mm = crate::geometry_import::gui_tests::step_in_unit(
+        fixtures,
+        "mm-part.step",
+        "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));",
+    );
+    app.finish_geometry_pick(Ok(Some(mm)));
+    crate::home::tests::drain(&mut app);
+    shot.save(&mut app, &dir, "03g-replacement-changes-size");
 
     let mut app = pipe_on(fixtures, GEOMETRY, "03c-geometry-pieces");
     app.set_piece_visible(

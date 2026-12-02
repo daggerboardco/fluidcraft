@@ -36,6 +36,39 @@ In the foot and inch systems, pressure and volume flow follow the fluid: gases s
 
 Also offered in the unit selectors: rad/s for rotational speed; kPa and bar for pressure; L/s, m³/h and m³/s for volume flow; Pa·s for dynamic viscosity; litres for volume.
 
+## A STEP file's length unit
+
+A STEP file that states its length unit sets the **Unit system** of a new study made with it (ADR 0007, #173); otherwise the study starts in the Startup length units (Preferences → Units). The unit is the one the file's representation contexts assign (`GLOBAL_UNIT_ASSIGNED_CONTEXT`), not a unit that appears elsewhere in the file:
+
+| The file states | Unit system |
+|---|---|
+| `SI_UNIT(.MILLI.,.METRE.)` | mm |
+| `SI_UNIT(.CENTI.,.METRE.)` | cm |
+| `SI_UNIT($,.METRE.)` | metre |
+| `CONVERSION_BASED_UNIT('FOOT', …)` (0.3048 m) | foot |
+| `CONVERSION_BASED_UNIT('INCH', …)` (25.4 mm) | inch, °F; inch, °C when that is the Startup length units |
+| another unit (micrometre, mil), contexts with different units, or none | the Startup length units |
+
+A converted unit is known by its conversion factor when it leads to a metre (written as a simple `LENGTH_MEASURE_WITH_UNIT` or `MEASURE_WITH_UNIT`, or as the complex `(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(…))`), else by its name. Inches give inch, °F, as a file in inches usually comes with US customary units (the system the older "us" preference named), unless the user's Startup length units are already inch, °C; this choice awaits the owner's confirmation. The status area says where a new study's system came from ("Unit system: inch, °F, from the length unit part.step states (in).").
+
+Only a study made with its model in the New case dialog counts as new: a study created blank keeps its Unit system when its first model, a STEP file, is imported later (as does any study that imports a STEP model; ADR 0007 sets the system of a new study only). Whether a study with no model yet should count as new awaits the owner's decision.
+
+### The model's size
+
+Whatever the Unit system, a STEP model whose file states its length unit is imported at the size the file states. The app's scale is that of the numbers the STEP converter writes for the file, which depends on how the unit is stated (measured with solidcraft-cli 0.52.0; the ignored test `the_converter_writes_what_the_reader_says` checks it against the fixtures in `tests/fixtures/step-units`):
+
+| The unit is stated as | The converter writes | Scale |
+|---|---|---|
+| an `SI_UNIT` with any prefix (mm, cm, m, µm, km…) | millimetres at the stated size | mm |
+| a conversion factor written as a simple `LENGTH_MEASURE_WITH_UNIT(…)` or `MEASURE_WITH_UNIT(…)`, or a complex instance whose first subtype holds the factor | millimetres at the stated size | mm |
+| a conversion factor written as the complex `(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(…))` | the file's own numbers | the stated unit |
+| a unit known only by its name (`'INCH'`, `'FOOT'`, no factor) | the file's own numbers | the stated unit |
+| no length unit | the file's own numbers | the study's length unit on a first import; a replacement keeps the model's unit |
+
+A unit Fluidcraft does not offer as a Unit system (micrometre, kilometre, mil) or several units in different contexts leave the study's Unit system as it is, but the model is still imported at its stated size when the scale can be told (the converter converts them all); when it cannot (a unit known only by a name Fluidcraft does not know, or several contexts of which one is written as its own numbers), the rule for a file with no length unit applies. A replacement import that changes the model's size says so ("part.step is read at the size it states, in millimetres (mm); the previous model was read in inches (in)."); Undo puts the previous model and its scale back. Because the scale rests on how the converter writes a stated unit, importing such a file with a converter other than the checked version (`CHECKED_CONVERTER`, 0.52.0), or one whose `--version` cannot be read, says to check the model's dimensions ("Check the model's dimensions: the STEP converter is version 0.53.0, and the size of a model whose file states its unit was checked with version 0.52.0."); when the ignored test passes with a newer converter, that version becomes the checked one. A study saved before #173 reopens with its model's scale as saved, and Model unit… says when that is not the size its file states and which unit gives it.
+
+At most the first 64 MiB of the file and, for a file larger than 80 MiB, its last 16 MiB (where many exporters write the contexts) are read for its unit. A file that large in which no unit is found in the parts read is imported at the millimetre scale, as a file that states its unit almost always does, and the study keeps its Unit system; for a new study the status says why.
+
 ## Display
 
 - Gage or absolute belongs in the label ("Gage pressure: 120 Pa"), never in the unit symbol (NIST SP 811 §7.4). The outlet pressures are gage ("Outlet gage pressure for outlet [Pa]"), relative to the Environment pressure; the Environment pressure is absolute ("Pressure (absolute)").

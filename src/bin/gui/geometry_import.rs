@@ -4,6 +4,7 @@
 //! (#147): its actions are in its menu ([`super::geometry_dialogs`]).
 use super::*;
 use fluidcraft::geometry::SourceKind;
+use fluidcraft::step_units::StepUnit;
 use fluidcraft::units::LengthUnit;
 
 /// Model units offered on import, with the scale to metres. Millimetres
@@ -17,6 +18,56 @@ pub(super) const UNITS: [(&str, &str, f32); 5] = [
 ];
 #[cfg(test)]
 pub(super) const DEFAULT_SCALE: f32 = 0.001;
+/// A new study's Unit system for its model `path` (ADR 0007, #173): the
+/// one a STEP file's stated length unit names, else the Startup length
+/// units `startup`; with the sentence that says which and why, and what
+/// the file states. None for a model that is not a STEP file.
+pub(super) fn new_study_unit_system(
+    path: &std::path::Path,
+    startup: fluidcraft::units::UnitSystem,
+) -> Option<(fluidcraft::units::UnitSystem, String, StepUnit)> {
+    if SourceKind::of(path).ok()? != SourceKind::Step {
+        return None;
+    }
+    let file = file_name(path);
+    let unit = fluidcraft::step_units::stated_length_unit(path);
+    let (system, text) = match unit.unit() {
+        Some(length) => {
+            let system = fluidcraft::units::UnitSystem::for_stated_length(length, startup);
+            let text = format!(
+                "Unit system: {}, from the length unit {file} states ({}).",
+                system.label(),
+                length.symbol()
+            );
+            (system, text)
+        }
+        None => (
+            startup,
+            format!(
+                "Unit system: {}, the Startup length units: {file} {}.",
+                startup.label(),
+                unit.reason().unwrap_or("states no length unit")
+            ),
+        ),
+    };
+    Some((system, text, unit))
+}
+
+/// The file name of `path`, as said in sentences.
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The unit numbers of `scale` metres are in, as said in a sentence:
+/// "inches (in)", or the scale itself when it is no listed unit.
+pub(super) fn scale_words(scale: f32) -> String {
+    match units_for(scale) {
+        Some((label, _, _)) => label.to_lowercase(),
+        None => format!("numbers of {scale} m"),
+    }
+}
 
 /// The units entry for `scale`, if it is one of [`UNITS`].
 pub(super) fn units_for(scale: f32) -> Option<(&'static str, &'static str, f32)> {
@@ -411,14 +462,52 @@ impl Workspace {
             self.open_import_unit(path);
             return;
         }
-        // A first STEP import starts at the study's length unit
-        // (CONTEXT.md, Import geometry); a replacement keeps the file's
-        // unit.
-        let scale = self
-            .geometry
-            .is_empty()
-            .then(|| snap_scale(self.length_unit().metres()));
-        self.import_model_command(path, scale);
+        self.import_step(path, None);
+    }
+
+    /// Import the STEP model `path` (the command Import geometry); `unit`
+    /// is what its file states, when that is already read.
+    ///
+    /// A file that states its length unit is imported at the size it
+    /// states, whatever the study's Unit system (#173): at the scale of the
+    /// numbers the STEP converter writes for it (millimetres when it
+    /// converts them, else the file's own unit). A file that states none
+    /// starts, on a first import, at the study's length unit (CONTEXT.md,
+    /// Import geometry), and a replacement keeps the model's unit. A
+    /// replacement whose size this changes says so.
+    pub(super) fn import_step(&mut self, path: String, unit: Option<StepUnit>) {
+        let unit =
+            unit.unwrap_or_else(|| fluidcraft::step_units::stated_length_unit(path.as_ref()));
+        let replacing = !self.geometry.is_empty();
+        let scale = match unit.converter_scale() {
+            Some(scale) => Some(snap_scale(scale)),
+            None => (!replacing).then(|| snap_scale(self.length_unit().metres())),
+        };
+        let said = scale
+            .filter(|scale| replacing && scale.to_bits() != self.scale.to_bits())
+            .map(|scale| {
+                format!(
+                    "{} is read at the size it states, in {}; the previous model was read in {}.",
+                    file_name(path.as_ref()),
+                    scale_words(scale),
+                    scale_words(self.scale)
+                )
+            });
+        // The scale rests on what the checked converter writes (#173).
+        let caution = unit.converter_scale().and_then(|_| {
+            let converter = fluidcraft::geometry::locate_solidcraft(None).ok()?;
+            let version = fluidcraft::step_units::converter_version_cached(&converter);
+            fluidcraft::step_units::converter_caution(&unit, version.as_deref())
+        });
+        let said = match (said, caution) {
+            (Some(said), Some(caution)) => Some(format!("{said} {caution}")),
+            (said, caution) => said.or(caution),
+        };
+        self.import_model_command(path.clone(), scale);
+        if let Some(said) = said {
+            self.status = format!("{said} {}", self.status).trim_end().to_owned();
+            self.after_preview = Some((path, said));
+        }
     }
 
     /// Make `path` the study's model, in the current scale, and preview it.
@@ -618,6 +707,302 @@ pub(super) mod gui_tests {
         assert!(app.status.contains("not a STEP"), "{}", app.status);
         app.finish_geometry_pick(Err("portal gone".into()));
         assert!(app.status.contains("portal gone"));
+    }
+
+    /// The pipe example's fluid region as a STEP file in `dir`, its length
+    /// unit `#5` replaced by `unit`; with `unit` empty, no context assigns
+    /// a unit; `fixture:name` copies that committed fixture. The numbers
+    /// stay those of the millimetre file.
+    pub(in super::super) fn step_in_unit(
+        dir: &std::path::Path,
+        name: &str,
+        unit: &str,
+    ) -> std::path::PathBuf {
+        let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples")
+            .join("pipe")
+            .join("fluid.step");
+        let path = dir.join(name);
+        // A committed fixture (tests/fixtures/step-units), as it is.
+        if let Some(fixture) = unit.strip_prefix("fixture:") {
+            let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/step-units")
+                .join(format!("{fixture}.step"));
+            std::fs::copy(from, &path).unwrap();
+            return path;
+        }
+        let text = std::fs::read_to_string(example).unwrap();
+        let mm = "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+        assert!(text.contains(mm));
+        let text = if unit.is_empty() {
+            text.replace("GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#6,#7))", "")
+        } else {
+            text.replace(mm, unit)
+        };
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+    pub(in super::super) const INCH: &str =
+        "#5=(CONVERSION_BASED_UNIT('INCH',#9001)LENGTH_UNIT()NAMED_UNIT(#9002));
+#9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9003);
+#9002=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);
+#9003=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+    const METRE: &str = "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));";
+    const MM: &str = "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+
+    /// ADR 0007 (#173): a STEP file that states its length unit sets the
+    /// Unit system of a new study made with it; otherwise it is the
+    /// Startup length units. Its model is at its true size, and the status
+    /// says where the unit system came from.
+    #[test]
+    fn a_new_study_takes_the_unit_system_its_step_file_states() {
+        use fluidcraft::units::UnitSystem as S;
+        for (unit, startup, system, scale, said) in [
+            (
+                INCH,
+                S::Millimetre,
+                S::InchFahrenheit,
+                0.001,
+                "Unit system: inch, °F, from the length unit part.step states (in).",
+            ),
+            (
+                INCH,
+                S::InchCelsius,
+                S::InchCelsius,
+                0.001,
+                "Unit system: inch, °C, from the length unit part.step states (in).",
+            ),
+            // The converter writes these files' numbers as they are, in
+            // inches.
+            (
+                "fixture:inch-complex",
+                S::Millimetre,
+                S::InchFahrenheit,
+                0.0254,
+                "Unit system: inch, °F, from the length unit part.step states (in).",
+            ),
+            (
+                "fixture:inch-name-only",
+                S::Millimetre,
+                S::InchFahrenheit,
+                0.0254,
+                "Unit system: inch, °F, from the length unit part.step states (in).",
+            ),
+            (
+                METRE,
+                S::Foot,
+                S::Metre,
+                0.001,
+                "Unit system: metre, from the length unit part.step states (m).",
+            ),
+            (
+                MM,
+                S::InchFahrenheit,
+                S::Millimetre,
+                0.001,
+                "Unit system: mm, from the length unit part.step states (mm).",
+            ),
+            // A unit stated that is no Unit system: the Startup length
+            // units, the model at its true size all the same.
+            (
+                "fixture:micrometre",
+                S::InchFahrenheit,
+                S::InchFahrenheit,
+                0.001,
+                "Unit system: inch, °F, the Startup length units: part.step states its length unit as micrometre, which Fluidcraft does not offer.",
+            ),
+            (
+                "fixture:two-contexts",
+                S::Foot,
+                S::Foot,
+                0.001,
+                "Unit system: foot, the Startup length units: part.step states several length units (mm, in).",
+            ),
+            (
+                "",
+                S::Foot,
+                S::Foot,
+                0.3048,
+                "Unit system: foot, the Startup length units: part.step states no length unit.",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = step_in_unit(dir.path(), "part.step", unit);
+            let mut app = Workspace::default();
+            app.prefs.startup_length_units = startup;
+            app.start_new_study(super::super::home::NewStudy {
+                model: model.to_string_lossy().into_owned(),
+                name: "Study 1".into(),
+                location: dir.path().to_string_lossy().into_owned(),
+            });
+            assert_eq!(app.geometry, model.to_string_lossy(), "{said}");
+            assert_eq!(app.unit_system, system, "{said}");
+            assert_eq!(app.scale, scale, "{said}");
+            assert!(app.status.starts_with(said), "{said} in {}", app.status);
+            assert_eq!(
+                app.setup_value()["unit_system"],
+                serde_json::json!(system),
+                "saved with the study"
+            );
+            drain(&mut app);
+            assert_eq!(app.unit_system, system, "{said}: the preview keeps it");
+            // Said again after what the preview read, whether the converter
+            // ran or not, once.
+            assert!(
+                app.status.ends_with(&format!(". {said}")),
+                "{said} in {}",
+                app.status
+            );
+            assert!(app.after_preview.is_none());
+        }
+    }
+
+    /// ADR 0007 sets the unit system of a new study only: a STEP model
+    /// imported into a study keeps the study's Unit system, and a file
+    /// that states its unit is at its true size whatever that system is,
+    /// also when it is a unit no Unit system has (#173).
+    #[test]
+    fn a_step_import_keeps_the_study_unit_system_at_the_true_size() {
+        use fluidcraft::units::UnitSystem;
+        let dir = tempfile::tempdir().unwrap();
+        let stated = step_in_unit(dir.path(), "stated.step", MM);
+        let unstated = step_in_unit(dir.path(), "unstated.step", "");
+        for (unit, scale) in [
+            (MM, 0.001),
+            ("fixture:micrometre", 0.001),
+            ("fixture:two-contexts", 0.001),
+            ("fixture:inch-factor", 0.001),
+            ("fixture:inch-complex", 0.0254),
+            ("fixture:inch-name-only", 0.0254),
+            ("fixture:foot-factor", 0.001),
+            ("", 0.0254),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = step_in_unit(dir.path(), "first.step", unit);
+            let mut app = Workspace {
+                case: dir.path().join("case").to_string_lossy().into_owned(),
+                unit_system: UnitSystem::InchFahrenheit,
+                ..Default::default()
+            };
+            app.finish_geometry_pick(Ok(Some(model.clone())));
+            assert_eq!(app.geometry, model.to_string_lossy(), "{unit}");
+            assert_eq!(app.unit_system, UnitSystem::InchFahrenheit, "{unit}");
+            assert_eq!(app.scale, scale, "{unit}");
+            drain(&mut app);
+        }
+        let mut app = Workspace {
+            case: dir.path().join("case").to_string_lossy().into_owned(),
+            unit_system: UnitSystem::InchFahrenheit,
+            ..Default::default()
+        };
+        app.finish_geometry_pick(Ok(Some(stated.clone())));
+        assert_eq!(app.scale, 0.001, "millimetres, not inches");
+        // Imported again after a resize: a file that states its unit is
+        // at its true size again.
+        app.scale = 0.0254;
+        app.finish_geometry_pick(Ok(Some(stated)));
+        assert_eq!(app.scale, 0.001);
+        // A file that states none keeps the model's unit, as before #173.
+        app.scale = 0.0254;
+        app.finish_geometry_pick(Ok(Some(unstated)));
+        assert_eq!(app.scale, 0.0254);
+        drain(&mut app);
+    }
+
+    /// A replacement import that changes the model's size says so, before
+    /// and after its preview; Undo puts back the model and its scale, Redo
+    /// the new ones (#173).
+    #[test]
+    fn a_replacement_that_changes_the_size_says_so_and_undoes() {
+        use fluidcraft::units::UnitSystem;
+        let dir = tempfile::tempdir().unwrap();
+        let old = step_in_unit(dir.path(), "old.step", "");
+        let new = step_in_unit(dir.path(), "part.step", MM);
+        let mut app = Workspace {
+            case: dir.path().join("case").to_string_lossy().into_owned(),
+            unit_system: UnitSystem::InchFahrenheit,
+            ..Default::default()
+        };
+        app.finish_geometry_pick(Ok(Some(old.clone())));
+        drain(&mut app);
+        assert_eq!(app.scale, 0.0254);
+        app.finish_geometry_pick(Ok(Some(new.clone())));
+        assert_eq!(app.scale, 0.001);
+        let said = "part.step is read at the size it states, in millimetres (mm); the previous model was read in inches (in).";
+        assert!(app.status.starts_with(said), "{}", app.status);
+        drain(&mut app);
+        assert!(app.status.ends_with(said), "{}", app.status);
+        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
+        app.undo();
+        drain(&mut app);
+        assert_eq!(app.geometry, old.to_string_lossy());
+        assert_eq!(app.scale, 0.0254, "Undo puts back the scale");
+        app.redo();
+        drain(&mut app);
+        assert_eq!(app.geometry, new.to_string_lossy());
+        assert_eq!(app.scale, 0.001);
+        // The same scale: nothing to say.
+        app.finish_geometry_pick(Ok(Some(new)));
+        assert!(!app.status.contains("the previous model"), "{}", app.status);
+        drain(&mut app);
+    }
+
+    /// The real STEP converter: an inch file's model is shown at the size
+    /// its file states, in the new study's inches, however the file states
+    /// its inches (#173).
+    #[test]
+    #[ignore = "requires the real STEP converter (solidcraft-cli on PATH)"]
+    fn real_converter_shows_an_inch_step_file_at_its_stated_size() {
+        for unit in [
+            INCH,
+            "fixture:inch-factor",
+            "fixture:inch-complex",
+            "fixture:inch-complex-reversed",
+            "fixture:inch-name-only",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let model = step_in_unit(dir.path(), "inch.step", unit);
+            let mut app = Workspace::default();
+            app.start_new_study(super::super::home::NewStudy {
+                model: model.to_string_lossy().into_owned(),
+                name: "Inch".into(),
+                location: dir.path().to_string_lossy().into_owned(),
+            });
+            drain(&mut app);
+            assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+            assert_eq!(
+                app.unit_system,
+                fluidcraft::units::UnitSystem::InchFahrenheit
+            );
+            assert!(
+                app.status.ends_with(
+                    "Unit system: inch, °F, from the length unit inch.step states (in)."
+                ),
+                "{}",
+                app.status
+            );
+            // The file's own numbers, in inches: 77.678 × 10 × 212.678.
+            let name = unit.strip_prefix("fixture:").unwrap_or("factor");
+            let dimensions = app.model_dimensions().unwrap();
+            println!("REAL_INCH {name}: {dimensions}");
+            assert_eq!(
+                dimensions, "Dimensions: 77.678 × 10.000 × 212.678 in",
+                "{name}"
+            );
+            let faces = app.step_faces.as_ref().unwrap();
+            let (index, cap) = faces
+                .summaries
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.normal.is_some())
+                .unwrap();
+            let text = face_text(index, cap, app.scale, app.length_unit());
+            println!("REAL_INCH {name}: {text}");
+            // A flat end of the 10 in bore, π × 5² = 78.54 in² less what its
+            // triangles cut off, at the end the file states.
+            assert!(text.contains("area 78."), "{text}");
+            assert!(text.contains("centre (67.68, 0.00, 212.68) in"), "{text}");
+        }
     }
 
     #[test]

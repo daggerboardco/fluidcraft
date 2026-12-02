@@ -18,7 +18,7 @@
 //! Each dialog is modal: it opens with focus on its first control, Tab and
 //! Shift+Tab stay inside it, Escape or Cancel closes it, and focus returns
 //! to where it was opened from.
-use super::geometry_import::{dimensions_text, snap_scale, units_for, UNITS};
+use super::geometry_import::{dimensions_text, scale_words, snap_scale, units_for, UNITS};
 use super::*;
 
 /// The Import geometry dialog's title.
@@ -48,6 +48,9 @@ pub(super) struct UnitDialog {
     pub(super) path: String,
     /// Metres per unit of the model's numbers.
     pub(super) scale: f32,
+    /// The length unit a STEP model's file states (#173), with the scale
+    /// that reads its model at that size, which the dialog says.
+    pub(super) stated: Option<(fluidcraft::units::LengthUnit, f32)>,
     /// The model's extent in its own numbers once read, or why it was not.
     pub(super) extent: Option<Result<[f32; 3], String>>,
     read: Option<std::sync::mpsc::Receiver<Result<[f32; 3], String>>>,
@@ -377,6 +380,7 @@ impl Workspace {
             read: Some(read_extent(path.clone())),
             path,
             scale: snap_scale(self.length_unit().metres()),
+            stated: None,
             extent: None,
             first: true,
             back,
@@ -404,8 +408,19 @@ impl Workspace {
                 let (lo, hi) = mesh.bounding_box();
                 std::array::from_fn(|i| (hi[i] - lo[i]) / self.scale)
             });
-        let stl = fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
-            .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Stl);
+        let kind = fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry));
+        let stl = kind
+            .as_ref()
+            .is_ok_and(|kind| *kind == fluidcraft::geometry::SourceKind::Stl);
+        let stated = kind
+            .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Step)
+            .then(|| {
+                let unit = fluidcraft::step_units::stated_length_unit(std::path::Path::new(
+                    &self.geometry,
+                ));
+                Some((unit.unit()?, snap_scale(unit.converter_scale()?)))
+            })
+            .flatten();
         let (extent, read) = match extent {
             Some(extent) => (Some(Ok(extent)), None),
             None if stl => (None, Some(read_extent(self.geometry.clone()))),
@@ -415,6 +430,7 @@ impl Workspace {
             purpose: UnitPurpose::ModelUnit,
             path: self.geometry.clone(),
             scale: self.scale,
+            stated,
             extent,
             read,
             first: true,
@@ -493,10 +509,25 @@ impl Workspace {
                 UnitPurpose::Import => format!(
                     "{file} is an STL surface, which does not say its unit. Choose the unit its numbers are in."
                 ),
-                UnitPurpose::ModelUnit => format!(
-                    "The unit {file}'s numbers are in. Another unit resizes the model; the study's length unit stays {}.",
-                    self.unit_system.label()
-                ),
+                UnitPurpose::ModelUnit => match dialog.stated {
+                    // The model as it is now, not as the combo would make it.
+                    Some((stated, scale)) if scale.to_bits() == self.scale.to_bits() => format!(
+                        "{file} states its length unit ({}), and its model is read at that size. Another unit resizes the model; the study's length unit stays {}.",
+                        stated.symbol(),
+                        self.unit_system.label()
+                    ),
+                    Some((stated, scale)) => format!(
+                        "{file} states its length unit ({}), but its model is not read at that size: its numbers are read as {}. Choose {} to read it at that size; the study's length unit stays {}.",
+                        stated.symbol(),
+                        scale_words(self.scale),
+                        units_for(scale).map_or("another unit", |(label, _, _)| label),
+                        self.unit_system.label()
+                    ),
+                    None => format!(
+                        "The unit {file}'s numbers are in. Another unit resizes the model; the study's length unit stays {}.",
+                        self.unit_system.label()
+                    ),
+                },
             });
             let labels: Vec<String> = UNITS.iter().map(|(l, _, _)| l.to_string()).collect();
             let mut items = labels.clone();
@@ -688,6 +719,105 @@ mod tests {
                 Some("Model unit: Millimetres (mm)"),
                 "{size:?}"
             );
+        }
+    }
+
+    /// #173: Model unit… for a STEP model whose file states its unit says
+    /// so, and whether its model is read at that size (else what to
+    /// choose); it opens on its unit, and Escape closes it, at both window
+    /// sizes.
+    #[test]
+    fn model_unit_says_the_unit_a_step_file_states() {
+        for size in SIZES {
+            let ctx = context();
+            let dir = tempfile::tempdir().unwrap();
+            let model = super::super::geometry_import::gui_tests::step_in_unit(
+                dir.path(),
+                "part.step",
+                super::super::geometry_import::gui_tests::INCH,
+            );
+            let mut app = Workspace {
+                case: dir.path().join("case").to_string_lossy().into_owned(),
+                geometry: model.to_string_lossy().into_owned(),
+                scale: 0.001,
+                unit_system: fluidcraft::units::UnitSystem::InchFahrenheit,
+                ..Default::default()
+            };
+            app.navigate(Route::Setup(GEOMETRY));
+            frame_at(&mut app, &ctx, size, vec![]);
+            app.open_model_unit(None);
+            assert_eq!(
+                app.unit_dialog.as_ref().and_then(|d| d.stated),
+                Some((LengthUnit::Inch, 0.001))
+            );
+            let mut shown = Vec::new();
+            let mut focus = None;
+            for _ in 0..3 {
+                let output = frame_at(&mut app, &ctx, size, vec![]);
+                focus = focus_label(output.clone());
+                shown = labels(output);
+            }
+            let said = "part.step states its length unit (in), and its model is read at that size. Another unit resizes the model; the study's length unit stays inch, °F.";
+            assert!(shown.iter().any(|l| l == said), "{size:?}: {shown:?}");
+            assert_eq!(
+                focus.as_deref(),
+                Some("Model unit: Millimetres (mm)"),
+                "{size:?}"
+            );
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+            );
+            assert!(app.unit_dialog.is_none(), "{size:?}");
+            assert_eq!(app.scale, 0.001);
+            // A model read at another size than its file states (a study
+            // saved before #173, or a unit chosen since) is told so, and
+            // what to choose.
+            app.scale = 0.0254;
+            app.open_model_unit(None);
+            let mut shown = Vec::new();
+            for _ in 0..3 {
+                shown = labels(frame_at(&mut app, &ctx, size, vec![]));
+            }
+            let said = "part.step states its length unit (in), but its model is not read at that size: its numbers are read as inches (in). Choose Millimetres (mm) to read it at that size; the study's length unit stays inch, °F.";
+            assert!(shown.iter().any(|l| l == said), "{size:?}: {shown:?}");
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+            );
+            assert!(app.unit_dialog.is_none(), "{size:?}");
+            assert_eq!(app.scale, 0.0254, "Escape changes nothing");
+            // A file whose inches the converter writes as they are is read
+            // at its size in inches.
+            let complex = super::super::geometry_import::gui_tests::step_in_unit(
+                dir.path(),
+                "complex.step",
+                "fixture:inch-complex",
+            );
+            app.geometry = complex.to_string_lossy().into_owned();
+            app.open_model_unit(None);
+            assert_eq!(
+                app.unit_dialog.as_ref().and_then(|d| d.stated),
+                Some((LengthUnit::Inch, 0.0254))
+            );
+            let mut shown = Vec::new();
+            for _ in 0..3 {
+                shown = labels(frame_at(&mut app, &ctx, size, vec![]));
+            }
+            let said = "complex.step states its length unit (in), and its model is read at that size. Another unit resizes the model; the study's length unit stays inch, °F.";
+            assert!(shown.iter().any(|l| l == said), "{size:?}: {shown:?}");
+            app.unit_dialog = None;
+            // An STL says the unit of its numbers, as before.
+            let (_stl_dir, stl, _) = stl();
+            app.geometry = stl.to_string_lossy().into_owned();
+            app.open_model_unit(None);
+            assert_eq!(app.unit_dialog.as_ref().map(|d| d.stated), Some(None));
         }
     }
 

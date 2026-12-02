@@ -32,6 +32,7 @@ pub mod reports;
 pub mod section;
 pub mod slices;
 pub mod step_faces;
+pub mod step_units;
 pub mod study;
 #[cfg(any(test, feature = "gui-tests"))]
 #[doc(hidden)]

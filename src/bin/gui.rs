@@ -422,6 +422,10 @@ struct Workspace {
     pending_box: bool,
     pending_blank: bool,
     pending_model: String,
+    /// A model and a sentence said again after what its first preview
+    /// reads (#173): where a new study's Unit system came from, or that an
+    /// imported model's size changed.
+    after_preview: Option<(String, String)>,
     pending_name: String,
     pending_location: String,
     // The last check of the New case dialog's model, name and location
@@ -613,6 +617,7 @@ impl Default for Workspace {
             pending_box: false,
             pending_blank: false,
             pending_model: String::new(),
+            after_preview: None,
             pending_name: home::DEFAULT_STUDY_NAME.into(),
             pending_location: String::new(),
             pending_problem: Default::default(),
@@ -1784,6 +1789,7 @@ impl Workspace {
             }
         }
         let solved = std::mem::take(&mut self.solving);
+        let failed = result.is_err();
         self.progress_step = None;
         // Steps too quick to have their own announcement are named here.
         let unannounced = self.announcer.finish();
@@ -1795,6 +1801,11 @@ impl Workspace {
         };
         if let Some(steps) = unannounced {
             self.status = format!("{} ({steps})", self.status);
+        }
+        // A new study's model that could not be previewed: where its Unit
+        // system came from is still said (#173).
+        if failed {
+            self.say_after_preview();
         }
     }
     fn render(&mut self, root: &mut egui::Ui) {

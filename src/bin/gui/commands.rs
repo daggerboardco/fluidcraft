@@ -1286,7 +1286,7 @@ mod tests {
 
     /// Document replacement loads these; it is not a setup change. A new
     /// model's first preview gives its faces the guessed names.
-    const ALLOWED: [(&str, &str); 27] = [
+    const ALLOWED: [(&str, &str); 28] = [
         ("documents.rs", "self.materials = stored_materials"),
         // An older document's whole-model material, once the model reads
         // as several bodies (#147): document loading, not a setup change.
@@ -1299,6 +1299,8 @@ mod tests {
         ),
         ("documents.rs", "self.ranks = setup[\"ranks\"]"),
         ("documents.rs", "self.unit_system = stored_system"),
+        // A new study's Unit system from its STEP model (#173): creation.
+        ("home.rs", "self.unit_system = *system"),
         ("documents.rs", "self.field_units = stored_units"),
         ("commands.rs", "self.unit_system = units.system"),
         ("commands.rs", "None => self.field_units.remove(key)"),
