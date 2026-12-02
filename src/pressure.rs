@@ -186,6 +186,33 @@ pub fn migrate_document_setup(setup: &mut Value) -> Result<bool> {
     migrate_setup(&mut setup["domain_setup"], density)
 }
 
+/// The gravity (m/s²) a case was solved with (docs/adr/0017), from its
+/// `fluidcraft-domain.json`; `None` for a case without gravity, without
+/// that file, or for External flow.
+pub fn case_gravity(case: &Path) -> Result<Option<[f64; 3]>> {
+    let path = case.join("fluidcraft-domain.json");
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).context("reading the case's setup"),
+    };
+    ensure!(
+        metadata.is_file() && metadata.len() <= MAX_SNAPSHOT_BYTES,
+        "The case's fluidcraft-domain.json is not a small regular file"
+    );
+    let text = std::fs::read(&path).context("reading the case's setup")?;
+    let value: Value = serde_json::from_slice(&text).context("reading the case's setup")?;
+    let Some(g) = value["internal"]["gravity"].as_array() else {
+        return Ok(None);
+    };
+    let g: Vec<f64> = g.iter().filter_map(Value::as_f64).collect();
+    ensure!(
+        g.len() == 3 && g.iter().all(|c| c.is_finite()),
+        "The case's gravity must be three numbers"
+    );
+    Ok(Some([g[0], g[1], g[2]]))
+}
+
 /// The density in a case's `fluidcraft-material.json` (the snapshot its
 /// transport properties were written from), or `None` when the case has
 /// none (it has the default transport properties). A link or an over-long
@@ -376,5 +403,28 @@ mod tests {
             .unwrap();
         assert!(case_density(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod gravity_tests {
+    use super::*;
+
+    /// The case's gravity comes from its setup file; none without one.
+    #[test]
+    fn a_case_says_the_gravity_it_was_solved_with() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(case_gravity(dir.path()).unwrap(), None);
+        let setup = dir.path().join("fluidcraft-domain.json");
+        std::fs::write(&setup, r#"{"internal":{"cell_size":0.001}}"#).unwrap();
+        assert_eq!(case_gravity(dir.path()).unwrap(), None);
+        std::fs::write(
+            &setup,
+            r#"{"internal":{"cell_size":0.001,"gravity":[0,0,-9.80665]}}"#,
+        )
+        .unwrap();
+        assert_eq!(case_gravity(dir.path()).unwrap(), Some([0., 0., -9.80665]));
+        std::fs::write(&setup, r#"{"internal":{"gravity":[0,"x",1]}}"#).unwrap();
+        assert!(case_gravity(dir.path()).is_err());
     }
 }

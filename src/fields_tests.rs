@@ -165,6 +165,7 @@ fn each_result_knows_its_quantity() {
         range: [0.0, 1.0],
         density_kg_m3: None,
         density_error: None,
+        gravity: None,
     };
     let d = |kg: f64, m: f64, s: f64, k: f64| [kg, m, s, k, 0.0, 0.0, 0.0];
     assert_eq!(
@@ -215,6 +216,7 @@ fn kinematic_pressure_becomes_static_gage_pressure_with_the_density() {
         range: [-0.5, 2.0],
         density_kg_m3: None,
         density_error: None,
+        gravity: None,
     };
     assert!(kinematic.is_kinematic_pressure());
     assert_eq!(kinematic.label(), "p (kinematic)");
@@ -526,4 +528,58 @@ fn progress_total_covers_mesh_and_field_up_front() {
         after_field >= after_mesh && after_field > 0.99,
         "{after_field}"
     );
+}
+
+/// docs/adr/0017: the pressure shown includes the height: g·r is added
+/// back to the solver's kinematic pressure at each cell centre, before the
+/// density converts it; once only, and to nothing else.
+#[test]
+fn the_hydrostatic_part_is_added_back_at_each_cell_centre() {
+    let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
+    let centres = mesh.cell_centres();
+    assert_eq!(centres.len(), mesh.cells);
+    for c in &centres {
+        assert!(
+            [0.5, 1.5, 2.5].iter().any(|x| (c[0] - x).abs() < 1e-12),
+            "{c:?}"
+        );
+        assert!([0.5, 1.5].iter().any(|y| (c[1] - y).abs() < 1e-12), "{c:?}");
+        assert!(
+            [0.25, 0.75].iter().any(|z| (c[2] - z).abs() < 1e-12),
+            "{c:?}"
+        );
+    }
+    let kinematic = Field {
+        source: Default::default(),
+        time: "1".into(),
+        name: "p".into(),
+        vector: false,
+        dimensions: [0., 2., -2., 0., 0., 0., 0.],
+        values: vec![1.0; mesh.cells],
+        range: [1.0, 1.0],
+        density_kg_m3: None,
+        density_error: None,
+        gravity: None,
+    };
+    let g = [0.0, 0.0, -10.0];
+    let shown = kinematic.clone().with_height(&mesh, g);
+    for (value, c) in shown.values.iter().zip(&centres) {
+        assert!(
+            (value - (1.0 - 10.0 * c[2])).abs() < 1e-12,
+            "{value} at {c:?}"
+        );
+    }
+    assert_eq!(shown.range, [1.0 - 7.5, 1.0 - 2.5]);
+    assert_eq!(shown.gravity, Some(g));
+    // Once only.
+    assert_eq!(shown.clone().with_height(&mesh, g).values, shown.values);
+    // Then in Pa with the density, as without gravity.
+    let pa = shown.clone().as_static_pressure(1000.0);
+    assert!((pa.values[0] - 1000.0 * shown.values[0]).abs() < 1e-9);
+    // Not a kinematic pressure: unchanged.
+    let k = Field {
+        name: "k".into(),
+        ..kinematic.clone()
+    };
+    assert_eq!(k.clone().with_height(&mesh, g).values, k.values);
 }

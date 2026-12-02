@@ -221,6 +221,7 @@ fn results_of(shot: &mut Shot, fixtures: &std::path::Path, pressure: Option<f64>
             range: [0.0, top],
             density_kg_m3: None,
             density_error: None,
+            gravity: None,
         },
         // Kinematic p falling along the box, from 1.15 m²/s² to 0.
         Some(density) => Field {
@@ -233,6 +234,7 @@ fn results_of(shot: &mut Shot, fixtures: &std::path::Path, pressure: Option<f64>
             range: [0.0, top],
             density_kg_m3: None,
             density_error: None,
+            gravity: None,
         }
         .as_static_pressure(density),
     };
@@ -641,6 +643,7 @@ fn screenshot_scenes() {
             pressure_pa: 0.0,
             absolute: false,
             total: true,
+            other_fluid: false,
         };
     }
     Shot::new().save(&mut app, &dir, "33-boundary-condition-dialog");
@@ -674,4 +677,25 @@ fn screenshot_scenes() {
     app.apply_material(&["body".into()], "default/fluid/water");
     app.open_solve_dialog(super::solve_dialog::SolveTab::Control, None);
     Shot::new().save(&mut app, &dir, "37-solve-dialog-control");
+
+    // Gravity (#154): on, −Z, with both ends opening into air at different
+    // heights, so the dialog warns.
+    let mut app = pipe_on(fixtures, SOLVE, "38-solve-dialog-gravity");
+    app.apply_material(&["body".into()], "default/fluid/water");
+    if let Some(flow) = app.domain.setup.internal.as_mut() {
+        flow.gravity = Some([0.0, 0.0, -9.80665]);
+        for end in ["inlet", "outlet"] {
+            flow.boundaries.insert(
+                end.into(),
+                Boundary::PressureOutlet {
+                    pressure_pa: 0.0,
+                    absolute: false,
+                    total: true,
+                    other_fluid: true,
+                },
+            );
+        }
+    }
+    app.open_solve_dialog(super::solve_dialog::SolveTab::Physics, None);
+    Shot::new().save(&mut app, &dir, "38-solve-dialog-gravity");
 }

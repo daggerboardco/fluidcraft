@@ -26,6 +26,7 @@ fn loaded_in(case: &str, unit: LengthUnit) -> View {
             range: [0.0, cells as f64 - 1.0],
             density_kg_m3: None,
             density_error: None,
+            gravity: None,
         }),
     )));
     view.time = "1".into();
@@ -864,6 +865,7 @@ fn a_worker_cut_announces_only_the_summary_after_loading() {
             range: [1.0, 1.0],
             density_kg_m3: None,
             density_error: None,
+            gravity: None,
         }),
     )));
     view.synchronize(&ctx, "big-case", false);
@@ -1148,6 +1150,7 @@ fn a_stale_cut_is_discarded_and_summaries_name_their_own_plane() {
             range: [0.0, cells as f64 - 1.0],
             density_kg_m3: None,
             density_error: None,
+            gravity: None,
         }),
     )));
     view.synchronize(&ctx, "big-case", false);
@@ -1992,6 +1995,7 @@ fn loaded_big(ctx: &egui::Context) -> View {
             range: [0.0, cells as f64 - 1.0],
             density_kg_m3: None,
             density_error: None,
+            gravity: None,
         }),
     )));
     view

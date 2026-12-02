@@ -17,6 +17,19 @@ pub(super) const SOLVE_SETTINGS: &str = "solve_settings";
 /// A pipe's laminar flow usually turns turbulent above about this
 /// Reynolds number: the hint's threshold.
 const TRANSITION_RE: f64 = 2300.0;
+/// Standard gravity, m/s² (docs/adr/0017).
+const STANDARD_GRAVITY: f64 = 9.80665;
+/// Gravity's directions offered, as unit vectors.
+const DIRECTIONS: [(&str, [f64; 3]); 6] = [
+    ("−Z", [0.0, 0.0, -1.0]),
+    ("+Z", [0.0, 0.0, 1.0]),
+    ("−Y", [0.0, -1.0, 0.0]),
+    ("+Y", [0.0, 1.0, 0.0]),
+    ("−X", [-1.0, 0.0, 0.0]),
+    ("+X", [1.0, 0.0, 0.0]),
+];
+/// What gravity does, in the dialog.
+const GRAVITY_TEXT: &str = "Gravity is applied through the pressure: each Pressure condition is converted for its height and results show the pressure including the height. Say on each Pressure condition whether the same fluid or another fluid is outside it.";
 /// What the dialog says of the settings that come later.
 const LATER: &str = "Steady runs, heat transfer, compressibility, the save interval, Continue from and the convergence setting come in a later version; runs are transient.";
 
@@ -150,7 +163,12 @@ impl Workspace {
                 .max_height(height.max(120.0))
                 .show(ui, |ui| {
                     ui.add_enabled_ui(editable, |ui| match dialog.tab {
-                        SolveTab::Physics => self.physics_tab(ui, &reynolds, &mut stops),
+                        SolveTab::Physics => self.physics_tab(
+                            ui,
+                            &reynolds,
+                            dialog.surface.as_deref().ok(),
+                            &mut stops,
+                        ),
                         SolveTab::Control => self.control_tab(ui, &mut stops),
                     });
                 });
@@ -204,8 +222,58 @@ impl Workspace {
         }
     }
 
+    /// Gravity (docs/adr/0017): off by default; on, a direction (−Z by
+    /// default) and its size, 9.80665 m/s². Applied through the pressure.
+    fn gravity_ui(&mut self, ui: &mut egui::Ui, stops: &mut Vec<egui::Id>) {
+        let Some(flow) = self.domain.setup.internal.as_mut() else {
+            return;
+        };
+        let mut on = flow.gravity.is_some();
+        let check = ui.checkbox(&mut on, "Gravity");
+        stops.push(check.id);
+        if check.changed() {
+            flow.gravity = on.then_some([0.0, 0.0, -STANDARD_GRAVITY]);
+        }
+        let Some(g) = flow.gravity.as_mut() else {
+            ui.label(GRAVITY_TEXT);
+            return;
+        };
+        let size = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+        let directions = DIRECTIONS.map(|(name, _)| name.to_string());
+        let mut chosen = DIRECTIONS
+            .iter()
+            .find(|(_, d)| (0..3).all(|i| (d[i] * size - g[i]).abs() < 1e-9))
+            .map_or_else(|| "Other".to_string(), |(name, _)| name.to_string());
+        let (changed, id) =
+            accessibility::combo_with_id(ui, "Gravity direction", &mut chosen, &directions);
+        stops.push(id);
+        let mut magnitude = size;
+        let r = ui
+            .horizontal(|ui| {
+                ui.label("Gravity [m/s²]");
+                let r = spin::number(ui, &mut magnitude, Some(0.0..=100.0), 0.01);
+                ui.ctx()
+                    .accesskit_node_builder(r.id, |n| n.set_label("Gravity [m/s²]"));
+                r
+            })
+            .inner;
+        stops.push(r.id);
+        if let Some((_, d)) = DIRECTIONS.iter().find(|(name, _)| *name == chosen) {
+            if changed || magnitude != size {
+                *g = d.map(|c| c * magnitude);
+            }
+        }
+        ui.label(GRAVITY_TEXT);
+    }
+
     /// Physics: the flow type, the momentum model and inlet turbulence.
-    fn physics_tab(&mut self, ui: &mut egui::Ui, reynolds: &str, stops: &mut Vec<egui::Id>) {
+    fn physics_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        reynolds: &str,
+        surface: Option<&fluidcraft::internal_flow::FluidRegion>,
+        stops: &mut Vec<egui::Id>,
+    ) {
         let (flow, example) = if self.domain.internal() {
             ("Internal flow", "Through a part (pipe, duct, manifold)")
         } else {
@@ -245,6 +313,13 @@ impl Workspace {
                 self.commit_drafts();
             }
             stops.extend(ids);
+            ui.separator();
+            self.gravity_ui(ui, stops);
+            if let Some(surface) = surface {
+                for warning in self.gravity_warnings(surface) {
+                    accessibility::status(ui, warning);
+                }
+            }
         } else {
             ui.label("Momentum: laminar. Turbulence for external flow comes in a later version.");
         }

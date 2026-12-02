@@ -306,3 +306,141 @@ fn the_physics_tab_records_its_changes_as_commands() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+/// Gravity (#154, docs/adr/0017) in the Physics tab: off by default; the
+/// Gravity check box turns it on at −Z, 9.80665 m/s², with its direction
+/// and size as named controls; liquid openings into air at different
+/// heights are warned about, in the dialog and when Solve starts.
+#[test]
+fn gravity_is_set_in_the_physics_tab_and_warns_for_openings_at_heights() {
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, root) = pipe("solve-gravity");
+        assert_eq!(app.domain.setup.internal.as_ref().unwrap().gravity, None);
+        app.open_solve_dialog(SolveTab::Physics, None);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let t = frame_at(&mut app, &ctx, size, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let (id, _) = t
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::CheckBox && n.label() == Some("Gravity"))
+            .expect("the Gravity check box");
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: *id,
+                    data: None,
+                },
+            )],
+        );
+        assert_eq!(
+            app.domain.setup.internal.as_ref().unwrap().gravity,
+            Some([0.0, 0.0, -9.80665]),
+            "{size:?}"
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        for name in ["Gravity direction: −Z", "Gravity [m/s²]"] {
+            assert!(
+                names.iter().any(|n| n == name),
+                "{size:?}: {name} in {names:?}"
+            );
+        }
+        assert!(
+            !names
+                .iter()
+                .any(|n| n == fluidcraft::internal_flow::OPENINGS_AT_HEIGHTS),
+            "{size:?}: no warning while the same fluid is outside"
+        );
+        // Both ends open into air (another fluid): the warning.
+        if let Some(flow) = app.domain.setup.internal.as_mut() {
+            for end in ["inlet", "outlet"] {
+                flow.boundaries.insert(
+                    end.into(),
+                    Boundary::PressureOutlet {
+                        pressure_pa: 0.0,
+                        absolute: false,
+                        total: true,
+                        other_fluid: true,
+                    },
+                );
+            }
+        }
+        frame_at(&mut app, &ctx, size, vec![]);
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        assert!(
+            names
+                .iter()
+                .any(|n| n == fluidcraft::internal_flow::OPENINGS_AT_HEIGHTS),
+            "{size:?}: {names:?}"
+        );
+        app.status = "Running…".into();
+        app.say_solve_warnings();
+        assert!(
+            app.status
+                .ends_with(fluidcraft::internal_flow::OPENINGS_AT_HEIGHTS),
+            "{}",
+            app.status
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// Each Pressure condition says what is outside it (#154): its Outside
+/// combo, and the condition's text when another fluid is.
+#[test]
+fn a_pressure_condition_says_what_is_outside() {
+    let ctx = context();
+    let (mut app, root) = pipe("solve-outside");
+    app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+    app.open_boundary_dialog(
+        Some(crate::boundary_conditions::Subject::Region {
+            original: Some("outlet".into()),
+        }),
+        None,
+    );
+    frame_at(&mut app, &ctx, SIZES[0], vec![]);
+    let names = labels(frame_at(&mut app, &ctx, SIZES[0], vec![]));
+    assert!(
+        names.iter().any(|n| n == "Outside: The same fluid"),
+        "{names:?}"
+    );
+    let other = Boundary::PressureOutlet {
+        pressure_pa: 0.0,
+        absolute: false,
+        total: false,
+        other_fluid: true,
+    };
+    assert_eq!(
+        app.condition_text("outlet", &other),
+        "Pressure 0 Pa (gage, static, another fluid outside)"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Results say when the pressure includes the height (#154).
+#[test]
+fn the_pressure_note_says_it_includes_the_height() {
+    let field = fluidcraft::fields::Field {
+        source: Default::default(),
+        time: "1".into(),
+        name: "p".into(),
+        vector: false,
+        dimensions: [1., -1., -2., 0., 0., 0., 0.],
+        values: vec![0.0],
+        range: [0.0, 0.0],
+        density_kg_m3: Some(1000.0),
+        density_error: None,
+        gravity: Some([0.0, 0.0, -9.80665]),
+    };
+    let note = crate::fields::pressure_note(&field, &Default::default()).unwrap();
+    assert!(note.ends_with("is added back."), "{note}");
+    assert!(note.contains("It includes the height"), "{note}");
+}

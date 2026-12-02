@@ -51,6 +51,22 @@ struct Mesh {
 
 /// Create and mesh an internal-flow case; check patches and `checkMesh`.
 async fn mesh(case: &Path, stl: &Path, flow: InternalFlow) -> Mesh {
+    mesh_with(
+        case,
+        stl,
+        flow,
+        &fluidcraft::initial::FieldInputs::default(),
+    )
+    .await
+}
+
+/// [`mesh`] with the case's field inputs (its fluid density).
+async fn mesh_with(
+    case: &Path,
+    stl: &Path,
+    flow: InternalFlow,
+    inputs: &fluidcraft::initial::FieldInputs,
+) -> Mesh {
     let setup = Setup {
         internal: Some(flow),
         ..Default::default()
@@ -61,15 +77,9 @@ async fn mesh(case: &Path, stl: &Path, flow: InternalFlow) -> Mesh {
         solidcraft: None,
         add_layers: false,
     };
-    of::create_case_with_setup(
-        case,
-        false,
-        Some(profile),
-        Some(&setup),
-        &fluidcraft::initial::FieldInputs::default(),
-    )
-    .await
-    .unwrap();
+    of::create_case_with_setup(case, false, Some(profile), Some(&setup), inputs)
+        .await
+        .unwrap();
     of::mesh(case).await.unwrap();
     let boundary = std::fs::read_to_string(case.join("constant/polyMesh/boundary")).unwrap();
     for (patch, kind) in [("inlet", "patch"), ("outlet", "patch"), ("wall", "wall")] {
@@ -261,6 +271,7 @@ async fn boundary_conditions_drive_the_flow_as_set() {
                 pressure_pa: 0.,
                 absolute: false,
                 total,
+                other_fluid: false,
             },
         );
         let case = dir.path().join(name);
@@ -396,4 +407,119 @@ async fn sst_inlet_turbulence_is_fixed_as_adr_0011_defines_it() {
             );
         }
     }
+}
+
+/// Gravity through the pressure (#154, docs/adr/0017) in OpenFOAM, on a
+/// vertical pipe 10 mm across and 100 mm tall (inlet at the bottom, outlet
+/// at the top, ν 1.4e-5 m²/s, water's 1000 kg/m³ for the pascals):
+/// - a closed box of still fluid stays still, and shows the hydrostatic
+///   pressure once ρ g·r is added back;
+/// - two openings into the same fluid at their hydrostatic pressures give
+///   no flow;
+/// - a bottom pressure δ above hydrostatic drives the flow the
+///   gravity-free pipe gets from δ, and the Poiseuille flow within the
+///   mesh error.
+#[tokio::test]
+#[ignore = "requires OpenFOAM 14 tools on PATH"]
+async fn gravity_through_the_pressure_drives_only_what_it_should() {
+    use fluidcraft::internal_flow::Boundary;
+    let dir = tempfile::tempdir().unwrap();
+    let (radius, height) = (5., 100.);
+    let surface = fixtures::cylinder(radius, height, 48);
+    let stl = dir.path().join("fluid.stl");
+    std::fs::write(&stl, surface.to_ascii()).unwrap();
+    let inputs = fluidcraft::initial::FieldInputs::with_density(1000.);
+    let g = 9.80665;
+    let down = Some([0., 0., -g]);
+    let (r, h, nu) = (radius * 1e-3, height * 1e-3, 1.4e-5);
+    // δ for a 0.01 m/s mean speed: 8 ν U L / R², kinematic, then in Pa.
+    let delta_pa = 8. * nu * 0.01 * h / (r * r) * 1000.;
+    let poiseuille = std::f64::consts::PI * r.powi(4) * (delta_pa / 1000.) / (8. * nu * h);
+    let run = |name: &'static str,
+               end: &'static str,
+               gravity: Option<[f64; 3]>,
+               bottom: Boundary,
+               top: Boundary| {
+        let mut flow = InternalFlow {
+            cell_size: 0.001,
+            wall_layers: 0,
+            gravity,
+            ..Default::default()
+        };
+        flow.boundaries.insert("inlet".into(), bottom);
+        flow.boundaries.insert("outlet".into(), top);
+        let case = dir.path().join(name);
+        let (stl, inputs) = (stl.clone(), inputs);
+        async move {
+            mesh_with(&case, &stl, flow, &inputs).await;
+            let control = case.join("system/controlDict");
+            for (entry, value) in [("endTime", end), ("writeInterval", end)] {
+                tool(
+                    &case,
+                    "foamDictionary",
+                    &[control.to_str().unwrap(), "-entry", entry, "-set", value],
+                );
+            }
+            let started = std::time::Instant::now();
+            let solved = of::solve_parallel(&case, "foamRun", 1).await.unwrap();
+            println!(
+                "{name}: solved to {end} s in {:.1} s",
+                started.elapsed().as_secs_f64()
+            );
+            assert!(solved.max_final_residual().is_some_and(f64::is_finite));
+            case
+        }
+    };
+    let pressure = |pa: f64| Boundary::pressure(pa);
+    // Closed: slip ends, no flow condition.
+    let case = run("closed", "0.05", down, Boundary::Slip {}, Boundary::Slip {}).await;
+    let limits = fluidcraft::fields::Limits::default();
+    let progress = fluidcraft::fields::Progress::default();
+    let mesh = fluidcraft::fields::load_mesh(&case, &limits, &progress).unwrap();
+    let u = fluidcraft::fields::load_field(&mesh, "0.05", "U", &limits, &progress).unwrap();
+    let speed = u.values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    println!("closed: max |U| component {speed:e} m/s");
+    assert!(speed < 1e-9, "a still box stays still: {speed}");
+    let p = fluidcraft::fields::load_field(&mesh, "0.05", "p", &limits, &progress).unwrap();
+    let p = p.with_height(&mesh, [0., 0., -g]).as_static_pressure(1000.);
+    let centres = mesh.cell_centres();
+    let (low, high) = centres
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, hi), c| {
+            (l.min(c[2]), hi.max(c[2]))
+        });
+    let hydrostatic = 1000. * g * (high - low);
+    let shown = p.range[1] - p.range[0];
+    println!("closed: pressure range {shown:.4} Pa, ρ g Δz {hydrostatic:.4} Pa");
+    assert!(
+        (shown / hydrostatic - 1.).abs() < 1e-6,
+        "{shown} vs {hydrostatic}"
+    );
+    // Openings into the same fluid at its hydrostatic pressures: no flow.
+    let still = run("still", "5", down, pressure(1000. * g * h), pressure(0.)).await;
+    let q_still = patch_flow(&still, "outlet");
+    // δ above hydrostatic at the bottom: the flow δ drives without gravity.
+    let driven = run(
+        "driven",
+        "5",
+        down,
+        pressure(1000. * g * h + delta_pa),
+        pressure(0.),
+    )
+    .await;
+    let q_driven = patch_flow(&driven, "outlet");
+    let level = run("level", "5", None, pressure(delta_pa), pressure(0.)).await;
+    let q_level = patch_flow(&level, "outlet");
+    println!(
+        "still {q_still:.4e} m³/s; driven {q_driven:.4e}; gravity-free {q_level:.4e}; Poiseuille {poiseuille:.4e} (δ {delta_pa:.4} Pa)"
+    );
+    assert!(q_still.abs() < 1e-3 * poiseuille, "false flow {q_still}");
+    assert!(
+        (q_driven / q_level - 1.).abs() < 1e-3,
+        "{q_driven} vs {q_level}"
+    );
+    assert!(
+        (q_driven / poiseuille - 1.).abs() < 0.1,
+        "{q_driven} vs {poiseuille}"
+    );
 }

@@ -174,6 +174,7 @@ fn plane_outside_the_mesh_is_empty() {
         range: [0.0, 0.0],
         density_kg_m3: None,
         density_error: None,
+        gravity: None,
     };
     assert_eq!(s.stats(&field), None);
 }
@@ -197,6 +198,7 @@ fn stats_are_area_weighted() {
         range: [1.0, 3.0],
         density_kg_m3: None,
         density_error: None,
+        gravity: None,
     };
     let s = cut(&mesh, Plane::axis(Axis::Z, 0.5), &no_cancel()).unwrap();
     let st = s.stats(&field).unwrap();

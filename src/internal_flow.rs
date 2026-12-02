@@ -89,13 +89,18 @@ pub enum Boundary {
     },
     /// Pressure in Pa: gage (relative to the Environment pressure) or
     /// `absolute`; Static (fixed p, `pressureInletOutletVelocity`) or
-    /// `total` (`totalPressure`: still fluid outside, for openings).
+    /// `total` (`totalPressure`: still fluid outside, for openings). With
+    /// gravity (docs/adr/0017), `other_fluid` says a different fluid is
+    /// outside (a liquid's opening into air: the pressure is uniform over
+    /// the surface); otherwise the same fluid is (it changes with height).
     PressureOutlet {
         pressure_pa: f64,
         #[serde(default, skip_serializing_if = "is_default")]
         absolute: bool,
         #[serde(default, skip_serializing_if = "is_default")]
         total: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        other_fluid: bool,
     },
     /// Slip/Symmetry: slip U, zeroGradient p; no value.
     Slip {},
@@ -123,6 +128,7 @@ impl Boundary {
             pressure_pa,
             absolute: false,
             total: false,
+            other_fluid: false,
         }
     }
     /// User-facing name of the boundary type.
@@ -166,6 +172,41 @@ impl Boundary {
 /// Why Solve is blocked: a fluid body with flow coming in has no pressure
 /// condition (docs/adr/0010).
 pub const NO_PRESSURE: &str = "Boundary conditions: the fluid region has flow coming in but no pressure condition. Add one where the flow leaves.";
+/// The warning for openings into another fluid at different heights.
+pub const OPENINGS_AT_HEIGHTS: &str = "Gravity: openings into another fluid (a liquid's openings into air) are at different heights; the free surface between them is not modelled, so the flow through them may be wrong.";
+
+/// What gravity makes Solve warn about (docs/adr/0017): Pressure
+/// conditions with another fluid outside at different heights along the
+/// gravity direction (more than a hundredth of the model's size apart).
+/// `surface` in metres.
+pub fn gravity_warnings(surface: &FluidRegion, flow: &InternalFlow) -> Vec<&'static str> {
+    let Some(g) = flow.gravity.filter(|g| norm(*g) > 0.) else {
+        return Vec::new();
+    };
+    let d = normalize(g);
+    let heights: Vec<f64> = (surface.regions.iter())
+        .filter(|r| {
+            matches!(
+                flow.boundaries.get(&r.name),
+                Some(Boundary::PressureOutlet {
+                    other_fluid: true,
+                    ..
+                })
+            )
+        })
+        .map(|r| dot(d, r.centroid()))
+        .collect();
+    let b = surface.bounds();
+    let size = (0..3).map(|i| b.max[i] - b.min[i]).fold(0., f64::max);
+    let low = heights.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if heights.len() > 1 && high - low > 0.01 * size {
+        vec![OPENINGS_AT_HEIGHTS]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The warning for a fluid body with no flow condition at all.
 pub const CLOSED_BOX: &str = "Boundary conditions: the fluid region has no velocity, flow rate or pressure condition, so the fluid can only move inside it (a closed box).";
 
@@ -253,6 +294,11 @@ pub struct InternalFlow {
     /// Auto ([`AUTO_LAYER_GRADATION`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_gradation: Option<f64>,
+    /// Gravity in m/s² (docs/adr/0017), applied through the pressure: the
+    /// solver runs without it, each Pressure condition is written for its
+    /// height and results add ρ g·r back. Absent: off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gravity: Option<[f64; 3]>,
     /// Momentum transport model. Absent means laminar, so laminar settings
     /// keep the shape they were saved with before turbulence existed.
     #[serde(default, skip_serializing_if = "Momentum::is_laminar")]
@@ -282,6 +328,8 @@ struct StoredInternalFlow {
     #[serde(default)]
     layer_gradation: Option<f64>,
     #[serde(default)]
+    gravity: Option<[f64; 3]>,
+    #[serde(default)]
     momentum: Momentum,
     #[serde(deserialize_with = "unique_regions")]
     boundaries: BTreeMap<String, Boundary>,
@@ -305,6 +353,7 @@ impl From<StoredInternalFlow> for InternalFlow {
             manual_sizes,
             layer_factor: stored.layer_factor,
             layer_gradation: stored.layer_gradation,
+            gravity: stored.gravity,
             momentum: stored.momentum,
             boundaries: stored.boundaries,
         }
@@ -369,6 +418,7 @@ impl Default for InternalFlow {
             wall_layers: 3,
             sizes: BTreeMap::new(),
             manual_sizes: false,
+            gravity: None,
             layer_factor: DEFAULT_LAYER_FACTOR,
             layer_gradation: None,
             momentum: Momentum::Laminar {},
@@ -419,6 +469,10 @@ impl InternalFlow {
             "Internal flow supports at most {MAX_WALL_LAYERS} wall layers"
         );
         crate::mesh_sizing::validate(&self.sizes)?;
+        ensure!(
+            self.gravity.is_none_or(|g| g.iter().all(|c| c.is_finite())),
+            "Gravity must be a finite vector"
+        );
         let (low, high) = LAYER_FACTOR_RANGE;
         ensure!(
             self.layer_factor.is_finite() && (low..=high).contains(&self.layer_factor),
@@ -666,6 +720,23 @@ pub struct Region {
 }
 
 impl Region {
+    /// Its area-weighted centre.
+    pub fn centroid(&self) -> [f64; 3] {
+        let mut sum = [0.; 3];
+        let mut total = 0.;
+        for t in &self.triangles {
+            let a = 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])));
+            for (i, s) in sum.iter_mut().enumerate() {
+                *s += a * (t[0][i] + t[1][i] + t[2][i]) / 3.;
+            }
+            total += a;
+        }
+        if total > 0. {
+            sum.map(|s| s / total)
+        } else {
+            sum
+        }
+    }
     /// Its area, in the square of its length unit.
     pub fn area(&self) -> f64 {
         self.triangles
@@ -1486,22 +1557,45 @@ fn fields(
                 pressure_pa,
                 absolute,
                 total,
+                other_fluid,
             } => {
                 let gage = if *absolute {
                     pressure_pa - inputs.environment_pressure_pa
                 } else {
                     *pressure_pa
                 };
-                let pressure = crate::pressure::written(gage, density_kg_m3)?;
+                let set = crate::pressure::written(gage, density_kg_m3)?;
+                // docs/adr/0017: the solver's pressure leaves out the
+                // hydrostatic part, p − ρ g·r; at the condition's centre.
+                let pressure = match flow.gravity {
+                    Some(g) => tidy(set - dot(g, region.centroid())),
+                    None => set,
+                };
                 u.push_str(&format!(
                     "{name} {{ type pressureInletOutletVelocity; value uniform (0 0 0); }}\n"
                 ));
-                if *total {
-                    p.push_str(&format!("{name} {{ type totalPressure; p0 uniform {pressure}; value uniform {pressure}; }}\n"));
-                } else {
-                    p.push_str(&format!(
-                        "{name} {{ type fixedValue; value uniform {pressure}; }}\n"
-                    ));
+                match flow.gravity {
+                    // Another fluid outside, a uniform pressure: the
+                    // solver's changes with height, p/ρ − |g| (ĝ·Cf).
+                    Some(g) if *other_fluid && !*total && norm(g) > 0. => {
+                        let d = normalize(g);
+                        p.push_str(&format!(
+                            "{name} {{ type fixedProfile; profile polynomial (({set} 0) ({} 1)); direction ({} {} {}); origin 0; value uniform {pressure}; }}\n",
+                            -norm(g),
+                            tidy(d[0]),
+                            tidy(d[1]),
+                            tidy(d[2])
+                        ));
+                    }
+                    // Total pressure takes one p0: at the centre's height.
+                    _ if *total => {
+                        p.push_str(&format!("{name} {{ type totalPressure; p0 uniform {pressure}; value uniform {pressure}; }}\n"));
+                    }
+                    _ => {
+                        p.push_str(&format!(
+                            "{name} {{ type fixedValue; value uniform {pressure}; }}\n"
+                        ));
+                    }
                 }
             }
             Boundary::Slip {} => {
@@ -2402,6 +2496,157 @@ mod tests {
     /// #150: each condition type and option writes the OpenFOAM entries
     /// docs/adr/0010 names (flowRateInletVelocity and totalPressure as the
     /// local OpenFOAM 14 source defines them).
+    /// docs/adr/0017: with gravity on, each Pressure condition is written
+    /// for the solver's pressure without the hydrostatic part, p − ρ g·r:
+    /// uniform at its centre's height when the same fluid is outside, and
+    /// along the height (`fixedProfile`) when another fluid is.
+    #[test]
+    fn gravity_converts_each_pressure_condition_for_its_height() {
+        let surface = cylinder(5., 20., 16);
+        let inputs = crate::initial::FieldInputs::with_density(1000.);
+        let g = 9.80665;
+        let written = |outlet: Boundary, gravity: Option<[f64; 3]>| -> String {
+            let mut flow = InternalFlow {
+                cell_size: 1.,
+                gravity,
+                ..Default::default()
+            };
+            flow.boundaries.insert("outlet".into(), outlet);
+            let p = prepare(&surface, 1., &flow, &inputs).unwrap().p;
+            p.lines()
+                .find(|l| l.starts_with("outlet {"))
+                .unwrap()
+                .to_string()
+        };
+        let down = Some([0., 0., -g]);
+        // The outlet cap is at z = 20: p/ρ = 0.1 (100 Pa in water) + g·20.
+        let same = written(Boundary::pressure(100.), down);
+        let want = 0.1 + g * 20.;
+        let value: f64 = same
+            .split("uniform ")
+            .nth(1)
+            .and_then(|v| v.split(';').next())
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!((value - want).abs() < 1e-9, "{same}");
+        assert!(same.contains("type fixedValue;"), "{same}");
+        // Another fluid outside: uniform pressure, so the solver's varies
+        // with height: p/ρ − g·Cf along the gravity direction.
+        let other = Boundary::PressureOutlet {
+            pressure_pa: 100.,
+            absolute: false,
+            total: false,
+            other_fluid: true,
+        };
+        let line = written(other.clone(), down);
+        let start = format!(
+            "outlet {{ type fixedProfile; profile polynomial ((0.1 0) ({} 1)); direction (0 0 -1); origin 0; value uniform ",
+            -g
+        );
+        assert!(line.starts_with(&start), "{line}");
+        let value: f64 = line[start.len()..]
+            .split(';')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((value - want).abs() < 1e-9, "{line}");
+        // Total pressure: p0 at the centre's height.
+        let total = Boundary::PressureOutlet {
+            pressure_pa: 100.,
+            absolute: false,
+            total: true,
+            other_fluid: false,
+        };
+        let line = written(total, down);
+        let p0: f64 = line
+            .split("p0 uniform ")
+            .nth(1)
+            .and_then(|v| v.split(';').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((p0 - want).abs() < 1e-9, "{line}");
+        // Gravity off: as before, whatever is outside.
+        assert_eq!(
+            written(other, None),
+            "outlet { type fixedValue; value uniform 0.1; }"
+        );
+        // No fluid: 0 Pa still needs no density.
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            gravity: down,
+            ..Default::default()
+        };
+        flow.boundaries
+            .insert("outlet".into(), Boundary::pressure(0.));
+        prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default()).unwrap();
+    }
+
+    /// Gravity and "another fluid outside" are saved only when set, so
+    /// setups from before read and save the same; gravity must be finite.
+    #[test]
+    fn gravity_and_the_fluid_outside_are_optional_settings() {
+        let flow: InternalFlow = serde_json::from_str(
+            r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"outlet":{"type":"pressure_outlet","pressure_pa":0}}}"#,
+        )
+        .unwrap();
+        assert_eq!(flow.gravity, None);
+        assert_eq!(flow.boundaries["outlet"], Boundary::pressure(0.));
+        let json = serde_json::to_string(&flow).unwrap();
+        assert!(
+            !json.contains("gravity") && !json.contains("other_fluid"),
+            "{json}"
+        );
+        let mut on = flow.clone();
+        on.gravity = Some([0., 0., -9.80665]);
+        on.boundaries.insert(
+            "outlet".into(),
+            Boundary::PressureOutlet {
+                pressure_pa: 0.,
+                absolute: false,
+                total: false,
+                other_fluid: true,
+            },
+        );
+        let json = serde_json::to_string(&on).unwrap();
+        assert_eq!(serde_json::from_str::<InternalFlow>(&json).unwrap(), on);
+        on.gravity = Some([0., 0., f64::NAN]);
+        assert!(on.validate().is_err());
+    }
+
+    /// Solve warns when openings into another fluid (a liquid's openings
+    /// into air) are at different heights: the free surface between them
+    /// is not modelled (docs/adr/0017).
+    #[test]
+    fn openings_into_another_fluid_at_different_heights_warn() {
+        let surface = cylinder(5., 20., 16);
+        let open = |other_fluid| Boundary::PressureOutlet {
+            pressure_pa: 0.,
+            absolute: false,
+            total: true,
+            other_fluid,
+        };
+        let mut flow = InternalFlow {
+            gravity: Some([0., 0., -9.80665]),
+            ..Default::default()
+        };
+        flow.boundaries.insert("inlet".into(), open(true));
+        flow.boundaries.insert("outlet".into(), open(true));
+        assert_eq!(gravity_warnings(&surface, &flow), vec![OPENINGS_AT_HEIGHTS]);
+        // The same fluid outside, or no gravity: no warning.
+        flow.boundaries.insert("inlet".into(), open(false));
+        assert!(gravity_warnings(&surface, &flow).is_empty());
+        flow.boundaries.insert("inlet".into(), open(true));
+        flow.gravity = None;
+        assert!(gravity_warnings(&surface, &flow).is_empty());
+        // Gravity across the pipe: both ends at one height.
+        flow.gravity = Some([-9.80665, 0., 0.]);
+        assert!(gravity_warnings(&surface, &flow).is_empty());
+    }
+
     #[test]
     fn every_condition_type_writes_its_openfoam_entries() {
         let surface = cylinder(5., 20., 16);
@@ -2473,6 +2718,7 @@ mod tests {
             pressure_pa: 101_325.0 + 500.0,
             absolute: true,
             total: true,
+            other_fluid: false,
         };
         let (u, p, _) = written(Boundary::Slip {}, total).unwrap();
         assert!(

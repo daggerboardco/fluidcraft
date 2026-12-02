@@ -139,6 +139,7 @@ mod tests {
             range: [0.25, 0.75],
             density_kg_m3: None,
             density_error: None,
+            gravity: None,
         };
         let s = section_stats(&mesh, &field, Plane::axis(Axis::X, 1.1)).unwrap();
         assert!(

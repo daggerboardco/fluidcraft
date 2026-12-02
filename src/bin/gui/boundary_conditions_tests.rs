@@ -83,6 +83,7 @@ fn a_condition_on_selected_faces_is_one_command_with_its_faces() {
         pressure_pa: 0.0,
         absolute: false,
         total: true,
+        other_fluid: false,
     };
     assert!(app.apply_boundary(&dialog));
     assert_eq!(app.face_names, ["outlet", "inlet", "wall", "opening"]);
@@ -91,7 +92,8 @@ fn a_condition_on_selected_faces_is_one_command_with_its_faces() {
         Some(&Boundary::PressureOutlet {
             pressure_pa: 0.0,
             absolute: false,
-            total: true
+            total: true,
+            other_fluid: false,
         })
     );
     assert_eq!(

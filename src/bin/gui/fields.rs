@@ -185,6 +185,16 @@ pub struct View {
 /// with one that cannot be read (the note says why), the kinematic
 /// pressure in m²/s². None for other results.
 pub(super) fn pressure_note(field: &Field, units: &fluidcraft::units::Units) -> Option<String> {
+    let note = pressure_note_without_height(field, units)?;
+    Some(match field.gravity {
+        Some(_) => format!(
+            "{note} It includes the height: the hydrostatic pressure ρ g·r, which the solver leaves out with gravity on, is added back."
+        ),
+        None => note,
+    })
+}
+
+fn pressure_note_without_height(field: &Field, units: &fluidcraft::units::Units) -> Option<String> {
     if let Some(rho) = field.density_kg_m3 {
         let density = units.result(fluidcraft::units::Quantity::Density);
         Some(format!(
@@ -769,6 +779,12 @@ impl View {
                 // (#171); a case without one shows p in m²/s², and so does
                 // one whose snapshot cannot be read, saying why.
                 if field.is_kinematic_pressure() {
+                    // With gravity the solver left out the hydrostatic
+                    // part: it is added back (docs/adr/0017). A setup file
+                    // that can't be read shows the pressure without it.
+                    if let Ok(Some(g)) = fluidcraft::pressure::case_gravity(&case_path) {
+                        field = field.with_height(&mesh, g);
+                    }
                     match fluidcraft::pressure::case_density(&case_path) {
                         Ok(Some(rho)) => field = field.as_static_pressure(rho),
                         Ok(None) => {}

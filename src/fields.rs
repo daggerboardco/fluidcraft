@@ -70,6 +70,39 @@ pub struct Mesh {
     pub compressed: bool,
 }
 impl Mesh {
+    /// Each cell's centre, as the mean of its faces' centres (each face's
+    /// the mean of its points): exact for a box, within the cell otherwise.
+    pub fn cell_centres(&self) -> Vec<[f64; 3]> {
+        let mut sum = vec![[0.0; 3]; self.cells];
+        let mut count = vec![0u32; self.cells];
+        for face in 0..self.faces.len() {
+            let points = self.faces.face(face);
+            if points.is_empty() {
+                continue;
+            }
+            let mut centre = [0.0; 3];
+            for p in points {
+                let p = self.points[*p as usize];
+                for i in 0..3 {
+                    centre[i] += p[i] / points.len() as f64;
+                }
+            }
+            let owner = Some(self.owner[face] as usize);
+            let neighbour = self.neighbour.get(face).map(|n| *n as usize);
+            for cell in [owner, neighbour].into_iter().flatten() {
+                if cell < self.cells {
+                    for i in 0..3 {
+                        sum[cell][i] += centre[i];
+                    }
+                    count[cell] += 1;
+                }
+            }
+        }
+        sum.iter()
+            .zip(count)
+            .map(|(s, n)| s.map(|v| v / f64::from(n.max(1))))
+            .collect()
+    }
     pub fn internal_faces(&self) -> usize {
         self.neighbour.len()
     }
@@ -101,11 +134,41 @@ pub struct Field {
     /// pressure left in m²/s² because of it (not because the case has no
     /// fluid); `None` otherwise.
     pub density_error: Option<String>,
+    /// The gravity (m/s²) whose hydrostatic part, g·r, was added back to a
+    /// pressure ([`Field::with_height`], docs/adr/0017); `None` otherwise.
+    pub gravity: Option<[f64; 3]>,
 }
 impl Field {
     /// An incompressible solver's kinematic pressure p (m²/s²).
     pub fn is_kinematic_pressure(&self) -> bool {
         self.name == "p" && !self.vector && self.dimensions == [0., 2., -2., 0., 0., 0., 0.]
+    }
+    /// docs/adr/0017: the solver's kinematic pressure leaves out the
+    /// hydrostatic part; add g·r back at each cell centre of `mesh` (before
+    /// [`Self::as_static_pressure`]), so the pressure shown includes the
+    /// height. Any other field, or a pressure given it already, is returned
+    /// unchanged.
+    pub fn with_height(mut self, mesh: &Mesh, gravity: [f64; 3]) -> Self {
+        if !self.is_kinematic_pressure()
+            || self.gravity.is_some()
+            || self.values.len() != mesh.cells
+        {
+            return self;
+        }
+        for (value, centre) in self.values.iter_mut().zip(mesh.cell_centres()) {
+            *value += (0..3).map(|i| gravity[i] * centre[i]).sum::<f64>();
+        }
+        let (low, high) = self
+            .values
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
+                (l.min(*v), h.max(*v))
+            });
+        if low <= high {
+            self.range = [low, high];
+        }
+        self.gravity = Some(gravity);
+        self
     }
     /// The kinematic pressure p as the static gage pressure p × ρ in Pa,
     /// relative to the Environment pressure (#171); ρ is the case's fluid
@@ -520,6 +583,7 @@ pub fn load_field(
         range,
         density_kg_m3: None,
         density_error: None,
+        gravity: None,
     })
 }
 

@@ -44,6 +44,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Gravity through the pressure (#154, docs/adr/0017): in the Solve dialog's Physics tab,
+  off by default, direction −Z by default and 9.80665 m/s². The solver runs without a
+  gravity term; each Pressure condition is written for its height (p − ρ g·r: uniform at
+  its centre's height with the same fluid outside, along the height with `fixedProfile`
+  when another fluid is), and Results add ρ g·r back to the pressure shown, saying so.
+  Each Pressure condition has **Outside**: The same fluid or Another fluid. Solve warns
+  when a liquid's openings into another fluid are at different heights. A Total pressure
+  with another fluid outside takes its centre's height (`totalPressure` takes one p0).
+  Checked in OpenFOAM 14: a closed box stays still and shows ρ g Δz; openings at their
+  hydrostatic pressures give no flow; a pressure δ above hydrostatic drives the flow δ
+  drives without gravity.
 - The Solve dialog (#153, docs/adr/0013): right-click Solve → **Solve settings…** (or the
   Ribbon's Solve). **Physics**: the flow type, Laminar or k-omega SST with the estimated
   Reynolds number as a hint, and the inlet turbulence (intensity and length scale).

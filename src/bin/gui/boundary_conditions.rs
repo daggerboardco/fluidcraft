@@ -48,6 +48,11 @@ const FULLY_DEVELOPED: &str = "Fully developed";
 const GAGE: &str = "Gage";
 const ABSOLUTE: &str = "Absolute";
 const STATIC: &str = "Static";
+/// What is outside a Pressure condition (docs/adr/0017).
+const SAME_FLUID: &str = "The same fluid";
+const OTHER_FLUID: &str = "Another fluid";
+/// What the choice means.
+const OUTSIDE_TEXT: &str = "With gravity on, the same fluid outside makes the pressure change with height over the surface; another fluid (a liquid's opening into air) keeps it uniform.";
 const TOTAL: &str = "Total";
 /// The types the dialog offers, in order (docs/adr/0010).
 pub(super) const TYPES: [&str; 5] = [VELOCITY, VOLUME_FLOW, MASS_FLOW, PRESSURE, SLIP];
@@ -234,14 +239,20 @@ impl Workspace {
                 pressure_pa,
                 absolute,
                 total,
+                other_fluid,
             } => {
                 let key = domain_editor::outlet_pressure_key(name);
                 let unit = self.field_unit(&key, Quantity::Pressure);
                 format!(
-                    "{PRESSURE} {} ({}, {})",
+                    "{PRESSURE} {} ({}, {}{})",
                     short(unit.format(*pressure_pa, 6)),
                     if *absolute { "absolute" } else { "gage" },
-                    if *total { "total" } else { "static" }
+                    if *total { "total" } else { "static" },
+                    if *other_fluid {
+                        ", another fluid outside"
+                    } else {
+                        ""
+                    }
                 )
             }
             Boundary::Slip {} => SLIP.into(),
@@ -348,8 +359,29 @@ impl Workspace {
 
     /// Add Solve's warnings to the status it started with.
     pub(super) fn say_solve_warnings(&mut self) {
-        for warning in self.boundary_warnings() {
+        let surface = self.fluid_surface().ok();
+        let gravity = surface
+            .map(|s| self.gravity_warnings(&s))
+            .unwrap_or_default();
+        for warning in self.boundary_warnings().into_iter().chain(gravity) {
             self.status = format!("{} {warning}", self.status.trim_end());
+        }
+    }
+
+    /// What gravity makes Solve warn about (docs/adr/0017): a liquid's
+    /// openings into another fluid at different heights. `surface` in
+    /// metres.
+    pub(super) fn gravity_warnings(
+        &self,
+        surface: &fluidcraft::internal_flow::FluidRegion,
+    ) -> Vec<&'static str> {
+        let liquid = self.scenario_snapshot().is_some()
+            && self.fluid_phase() == fluidcraft::units::Phase::Liquid;
+        match &self.domain.setup.internal {
+            Some(flow) if liquid && self.domain.internal() => {
+                fluidcraft::internal_flow::gravity_warnings(surface, flow)
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -1000,9 +1032,13 @@ impl Workspace {
                 pressure_pa,
                 absolute,
                 total,
+                other_fluid,
             } => {
                 options.push(combo(ui, "Gage or absolute", [GAGE, ABSOLUTE], absolute));
                 options.push(combo(ui, "Static or total", [STATIC, TOTAL], total));
+                // docs/adr/0017: what is outside, for gravity.
+                options.push(combo(ui, "Outside", [SAME_FLUID, OTHER_FLUID], other_fluid));
+                ui.label(OUTSIDE_TEXT);
                 let key = domain_editor::outlet_pressure_key(name);
                 let label = if *absolute {
                     "Absolute pressure"

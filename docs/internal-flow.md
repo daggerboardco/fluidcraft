@@ -89,6 +89,21 @@ Reverse with a Total pressure opening draws the same flow in through the opening
 are solved by Foundation 14 `foamRun` with `incompressibleFluid`, as for External
 flow. `--layers` does not apply: use `wall_layers`.
 
+## Gravity
+
+`gravity` (m/s², absent: off) applies gravity through the pressure (docs/adr/0017). The
+solver runs without a gravity term; its pressure leaves out the hydrostatic part,
+p* = p − ρ g·r. Each Pressure condition is written for its height: with the same fluid
+outside (the default) the set pressure is the one at the condition's centre c, so
+p*/ρ = p/ρ − g·c, uniform (`fixedValue`, or `totalPressure` p0); with another fluid
+outside (`other_fluid`, a liquid's opening into air) the pressure is uniform over the
+surface, so p*/ρ = p/ρ − g·Cf changes with height (`fixedProfile`, a polynomial in the
+height along g; a Total pressure takes its centre's height, as `totalPressure` has one
+p0). Results add g·r back at each cell centre before multiplying by ρ, so the pressure
+shown includes the height. Solve warns when Pressure conditions with another fluid
+outside are at different heights in a liquid: the free surface between them is not
+modelled. Checked in OpenFOAM 14 (`gravity_through_the_pressure_drives_only_what_it_should`).
+
 ## Turbulence
 
 `momentum` chooses the model (in the app: Momentum model on the Solve dialog's Physics
