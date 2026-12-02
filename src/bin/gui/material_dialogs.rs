@@ -87,6 +87,9 @@ pub(super) struct MaterialDialog {
     /// Apply takes the library's version of the chosen material when it
     /// differs from the study's Local copy (the dialog's check box).
     pub(super) take_newer: bool,
+    /// The Source bubble is open: where the chosen material's values
+    /// come from.
+    pub(super) source_open: bool,
     first: bool,
     back: Option<egui::Id>,
 }
@@ -191,6 +194,219 @@ pub(super) fn summary_lines(
             ]
         }
     }
+}
+
+/// What the Source bubble says of a My Materials material.
+pub(super) const NO_SOURCE: &str =
+    "No source recorded: values entered in the Material Editor are your own data.";
+/// What it says of a Default material's Local copy that records no source
+/// and whose citations the library cannot give.
+pub(super) const NO_LIBRARY_SOURCE: &str = "No source recorded in this study's copy.";
+
+/// One line of a material's Source bubble: the property, the publication
+/// its value comes from, and a link to it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SourceLine {
+    pub(super) property: String,
+    pub(super) citation: String,
+    pub(super) link: Option<String>,
+}
+
+/// The Source bubble's lines for `material`: a fluid's publications per
+/// property and the CoolProp release that computed its table; a solid's
+/// citation for each value it gives. A study's Local copy holds no
+/// citations: they come from the library material of its reference while
+/// its data agrees with the copy's (a fluid's samples and source text, a
+/// solid value's number and cell). Otherwise the copy's own source text is
+/// shown, without the library's links.
+pub(super) fn source_lines(material: &Material) -> Vec<SourceLine> {
+    let line = |property: &str, citation: String, link: Option<String>| SourceLine {
+        property: property.to_owned(),
+        citation,
+        link: link.filter(|l| l.starts_with("https://") || l.starts_with("http://")),
+    };
+    let library_copy = || {
+        material
+            .reference
+            .starts_with("default/")
+            .then(|| library::lookup(&material.reference))
+            .flatten()
+    };
+    if material.library == Library::MyMaterials {
+        return vec![line("Source", NO_SOURCE.to_owned(), None)];
+    }
+    let mut lines = Vec::new();
+    match &material.data {
+        library::MaterialData::Fluid(definition) => {
+            let from_library;
+            let definition = if definition.sources.is_empty() {
+                from_library = library_copy();
+                match &from_library {
+                    Some(Material {
+                        data: library::MaterialData::Fluid(d),
+                        ..
+                    }) if d.samples == definition.samples && d.source == definition.source => d,
+                    // Not the library's data: only the copy's own words.
+                    _ => {
+                        let own = if definition.source.trim().is_empty() {
+                            NO_LIBRARY_SOURCE.to_owned()
+                        } else {
+                            definition.source.clone()
+                        };
+                        return vec![line("Source", own, None)];
+                    }
+                }
+            } else {
+                definition
+            };
+            for (property, name) in [
+                ("density", "Density"),
+                ("dynamic_viscosity", "Dynamic viscosity"),
+            ] {
+                for s in definition.sources.iter().filter(|s| s.property == property) {
+                    let mut citation = s.citation.clone();
+                    if let Some(note) = &s.note {
+                        citation.push_str(&format!(" ({note})"));
+                    }
+                    let link = s
+                        .doi
+                        .as_ref()
+                        .map(|doi| format!("https://doi.org/{doi}"))
+                        .or_else(|| s.url.clone());
+                    lines.push(line(name, citation, link));
+                }
+            }
+            // "CoolProp 7.2.0 (revision); HEOS::Water; https://…; bounds".
+            let parts: Vec<&str> = definition.source.split("; ").collect();
+            if !lines.is_empty() && parts.len() >= 3 && parts[0].starts_with("CoolProp ") {
+                let release = parts[0].split(" (").next().unwrap_or(parts[0]);
+                lines.push(line(
+                    "Computed with",
+                    format!("{release} ({}), MIT licence", parts[1]),
+                    Some(parts[2].to_owned()),
+                ));
+            }
+        }
+        library::MaterialData::Solid(solid) => {
+            let from_library = library_copy();
+            let library_solid = from_library.as_ref().and_then(|m| m.solid());
+            let values = |s: &library::Solid| {
+                [
+                    ("Density", Some(s.density_kg_m3.clone())),
+                    ("Thermal conductivity", s.conductivity_w_m_k.clone()),
+                    ("Specific heat", s.specific_heat_j_kg_k.clone()),
+                ]
+            };
+            let fallback = library_solid.map(values);
+            for (i, (name, value)) in values(solid).into_iter().enumerate() {
+                let Some(value) = value else { continue };
+                let Some(source) = solid.sources.get(&value.source) else {
+                    continue;
+                };
+                // A Local copy has no links or items: the library's, where
+                // its value agrees.
+                let theirs = fallback.as_ref().and_then(|f| f[i].1.clone()).filter(|v| {
+                    v.source == value.source && v.text == value.text && v.value == value.value
+                });
+                let item = if value.item.is_empty() {
+                    theirs.as_ref().map_or("", |v| v.item.as_str())
+                } else {
+                    value.item.as_str()
+                };
+                let url = match (&value.url, &theirs) {
+                    (url, _) if !url.is_empty() => Some(url.clone()),
+                    (_, Some(v)) if !v.url.is_empty() => Some(v.url.clone()),
+                    _ => (!source.link.contains('{') && !source.link.is_empty())
+                        .then(|| source.link.clone()),
+                };
+                // A Wikidata value: its item, not the whole key's text.
+                let mut citation = match source.source.split_once(',') {
+                    Some((site, _)) if !item.is_empty() => format!("{site}, item {item}"),
+                    _ => source.source.replace('*', ""),
+                };
+                if value.check {
+                    citation.push_str(" (to be cross-checked)");
+                }
+                lines.push(line(name, citation, url));
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push(line("Source", NO_LIBRARY_SOURCE.to_owned(), None));
+    }
+    lines
+}
+
+/// The small button beside Name that opens and closes the Source bubble,
+/// named for the material ("Source of Water") and marked expanded while
+/// the bubble is open.
+fn source_button(ui: &mut egui::Ui, name: &str, open: bool) -> egui::Response {
+    let label = format!("Source of {name}");
+    let response = ui
+        .add(egui::Button::new(SOURCE_ICON).small().selected(open))
+        .on_hover_text(&label);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(label);
+        node.set_expanded(open);
+    });
+    response
+}
+
+/// The Source button's text (the fonts have no information sign).
+const SOURCE_ICON: &str = "Source";
+/// The tallest the Source bubble's list grows before it scrolls.
+const SOURCE_HEIGHT: f32 = 150.0;
+
+/// The Source bubble: each property and the publication its value comes
+/// from, as a link where there is one. Returns the links' ids, for Tab.
+fn source_bubble(ui: &mut egui::Ui, material: &Material) -> Vec<egui::Id> {
+    let lines = source_lines(material);
+    let mut links = Vec::new();
+    egui::Frame::group(ui.style())
+        .fill(ui.visuals().faint_bg_color)
+        .corner_radius(6.0)
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new("Where the values come from").strong());
+            egui::ScrollArea::vertical()
+                .id_salt("material-source")
+                .max_height(SOURCE_HEIGHT)
+                .show(ui, |ui| {
+                    let mut last = "";
+                    for line in &lines {
+                        if line.property != last {
+                            ui.label(format!("{}:", line.property));
+                            last = &line.property;
+                        }
+                        ui.indent(
+                            ("source-line", links.len(), &line.citation),
+                            |ui| match &line.link {
+                                Some(url) => {
+                                    let link = ui.add(egui::Hyperlink::from_label_and_url(
+                                        line.citation.as_str(),
+                                        url,
+                                    ));
+                                    // Tab can reach a link scrolled out of
+                                    // the list: bring the focused link into
+                                    // view at once, not animated.
+                                    if link.has_focus() && !ui.clip_rect().contains_rect(link.rect)
+                                    {
+                                        ui.scroll_to_rect_animation(
+                                            link.rect,
+                                            Some(egui::Align::Center),
+                                            egui::style::ScrollAnimation::none(),
+                                        );
+                                    }
+                                    links.push(link.id);
+                                }
+                                None => {
+                                    ui.label(&line.citation);
+                                }
+                            },
+                        );
+                    }
+                });
+        });
+    links
 }
 
 /// A Default solid's value as its table writes it, with its unit, its
@@ -559,6 +775,7 @@ impl Workspace {
             library,
             kind,
             chosen,
+            source_open: false,
             first: true,
             back,
         });
@@ -847,21 +1064,29 @@ impl Workspace {
                 accessibility::status(ui, text);
             } else {
                 let mut name = chosen.as_ref().map(|m| m.name.clone()).unwrap_or_default();
-                let groups = library::grouped(&choices);
-                let (changed, name_combo) = if groups.iter().any(|(g, _)| g.is_some()) {
-                    // The Default fluids under their groups' names (#66).
-                    let groups: Vec<(&str, Vec<String>)> = groups
-                        .into_iter()
-                        .map(|(group, list)| {
-                            let names = list.iter().map(|m| m.name.clone()).collect();
-                            (group.unwrap_or_default(), names)
-                        })
-                        .collect();
-                    accessibility::grouped_combo(ui, "Name", &mut name, &groups)
-                } else {
-                    let names: Vec<String> = choices.iter().map(|m| m.name.clone()).collect();
-                    accessibility::combo_with_id(ui, "Name", &mut name, &names)
-                };
+                let shown_name = shown.as_ref().map(|m| m.name.clone());
+                let (changed, name_combo, source) = ui
+                    .horizontal(|ui| {
+                        let groups = library::grouped(&choices);
+                        let (changed, name_combo) = if groups.iter().any(|(g, _)| g.is_some()) {
+                            // The Default fluids under their groups' names (#66).
+                            let groups: Vec<(&str, Vec<String>)> = groups
+                                .into_iter()
+                                .map(|(group, list)| {
+                                    let names = list.iter().map(|m| m.name.clone()).collect();
+                                    (group.unwrap_or_default(), names)
+                                })
+                                .collect();
+                            accessibility::grouped_combo(ui, "Name", &mut name, &groups)
+                        } else {
+                            let names: Vec<String> =
+                                choices.iter().map(|m| m.name.clone()).collect();
+                            accessibility::combo_with_id(ui, "Name", &mut name, &names)
+                        };
+                        let source = shown_name.map(|n| source_button(ui, &n, dialog.source_open));
+                        (changed, name_combo, source)
+                    })
+                    .inner;
                 if changed {
                     dialog.chosen = choices
                         .iter()
@@ -869,6 +1094,17 @@ impl Workspace {
                         .map(|m| m.reference.clone());
                 }
                 stops.push(name_combo);
+                if let Some(source) = source {
+                    stops.push(source.id);
+                    if source.clicked() {
+                        dialog.source_open = !dialog.source_open;
+                    }
+                }
+            }
+            if dialog.source_open {
+                if let Some(material) = &shown {
+                    stops.extend(source_bubble(ui, material));
+                }
             }
             if let Some(material) = &shown {
                 ui.separator();
@@ -1267,6 +1503,167 @@ mod tests {
             solid_value(fr4.conductivity_w_m_k.as_ref().unwrap(), "W/(m·K)"),
             "0.60 W/(m·K) through the board, 0.85 in-plane (source N, G-10 data)"
         );
+    }
+
+    fn default(kind: MaterialType, id: &str) -> Material {
+        library::lookup(&library::reference(Library::Default, kind, id)).unwrap()
+    }
+
+    #[test]
+    fn a_default_fluid_cites_each_property_and_links_it() {
+        let lines = source_lines(&default(MaterialType::Fluid, "water"));
+        let line = |property: &str| {
+            lines
+                .iter()
+                .find(|l| l.property == property)
+                .unwrap_or_else(|| panic!("{property} in {lines:?}"))
+        };
+        let density = line("Density");
+        assert!(density
+            .citation
+            .starts_with("W. Wagner and A. Pruß (2002). The IAPWS"));
+        assert_eq!(
+            density.link.as_deref(),
+            Some("https://doi.org/10.1063/1.1461829")
+        );
+        let viscosity = line("Dynamic viscosity");
+        assert!(viscosity
+            .citation
+            .contains("New International Formulation for the Viscosity of H2O"));
+        assert_eq!(
+            viscosity.link.as_deref(),
+            Some("https://doi.org/10.1063/1.3088050")
+        );
+        let computed = line("Computed with");
+        assert_eq!(
+            computed.citation,
+            "CoolProp 7.2.0 (HEOS::Water), MIT licence"
+        );
+        assert_eq!(
+            computed.link.as_deref(),
+            Some("https://github.com/CoolProp/CoolProp/tree/v7.2.0")
+        );
+        // Natural gas: every component's source, each under its property.
+        let gas = source_lines(&default(MaterialType::Fluid, "natural_gas"));
+        assert!(gas.iter().filter(|l| l.property == "Density").count() >= 10);
+        assert!(gas.iter().any(|l| l.citation.contains("GERG-2008")));
+    }
+
+    #[test]
+    fn a_default_solid_cites_each_value_and_links_it() {
+        let zinc = source_lines(&default(MaterialType::Solid, "zinc"));
+        assert_eq!(
+            zinc.iter().map(|l| l.property.as_str()).collect::<Vec<_>>(),
+            ["Density", "Thermal conductivity", "Specific heat"]
+        );
+        assert!(zinc[0]
+            .citation
+            .starts_with("J. H. Hubbell and S. M. Seltzer"));
+        assert!(!zinc[0].citation.contains('*'), "{}", zinc[0].citation);
+        assert_eq!(
+            zinc[0].link.as_deref(),
+            Some("https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir5632.pdf")
+        );
+        assert_eq!(
+            zinc[1].citation,
+            "Wikidata, item Q758 (to be cross-checked)"
+        );
+        assert_eq!(
+            zinc[1].link.as_deref(),
+            Some("https://www.wikidata.org/wiki/Q758")
+        );
+        // A value the source lacks is not cited.
+        let magnesium = source_lines(&default(MaterialType::Solid, "magnesium-alloy-az31b"));
+        assert_eq!(magnesium.len(), 1);
+    }
+
+    #[test]
+    fn a_local_copy_cites_the_library_while_its_data_agrees() {
+        // A study's Local copy holds no citations: they come from the
+        // library material of the same reference, with links and items.
+        let water = default(MaterialType::Fluid, "water");
+        assert_eq!(source_lines(&water.local_copy()), source_lines(&water));
+        let zinc = default(MaterialType::Solid, "zinc");
+        assert_eq!(source_lines(&zinc.local_copy()), source_lines(&zinc));
+        assert_eq!(
+            source_lines(&zinc.local_copy())[1].citation,
+            "Wikidata, item Q758 (to be cross-checked)"
+        );
+    }
+
+    #[test]
+    fn a_local_copy_whose_data_differs_from_the_library_shows_its_own_source() {
+        let water = default(MaterialType::Fluid, "water");
+        let own_source = water.fluid().unwrap().source.clone();
+        // Values the library no longer has (a later table, say).
+        let mut older = water.local_copy();
+        if let library::MaterialData::Fluid(d) = &mut older.data {
+            d.samples[0].density_kg_m3 += 0.5;
+        }
+        // Or the same values from another release of the generator.
+        let mut other_release = water.local_copy();
+        if let library::MaterialData::Fluid(d) = &mut other_release.data {
+            d.source = d.source.replace("7.2.0", "7.1.0");
+        }
+        for (copy, source) in [
+            (&older, own_source.clone()),
+            (&other_release, own_source.replace("7.2.0", "7.1.0")),
+        ] {
+            let lines = source_lines(copy);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert_eq!(lines[0].property, "Source");
+            assert_eq!(lines[0].citation, source);
+            assert_eq!(lines[0].link, None);
+        }
+        // A solid value that differs from the library's keeps its own
+        // source's citation but takes no link or item from the library.
+        let zinc = default(MaterialType::Solid, "zinc");
+        let mut changed = zinc.local_copy();
+        if let library::MaterialData::Solid(solid) = &mut changed.data {
+            let c = solid.conductivity_w_m_k.as_mut().unwrap();
+            c.value += 1.0;
+            c.text = format!("{}", c.value);
+        }
+        let lines = source_lines(&changed);
+        assert_eq!(lines[0], source_lines(&zinc)[0], "density agrees");
+        assert_eq!(lines[1].property, "Thermal conductivity");
+        assert!(lines[1].citation.starts_with("Wikidata"), "{lines:?}");
+        assert!(!lines[1].citation.contains("Q758"), "{lines:?}");
+        assert_eq!(lines[1].link, None);
+    }
+
+    #[test]
+    fn a_default_copy_no_longer_in_the_library_shows_its_own_source() {
+        let water = default(MaterialType::Fluid, "water");
+        let mut gone = water.local_copy();
+        gone.reference = library::reference(Library::Default, MaterialType::Fluid, "retired");
+        let lines = source_lines(&gone);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].citation, water.fluid().unwrap().source);
+        assert_ne!(lines[0].citation, NO_SOURCE);
+        assert!(!lines.iter().any(|l| l.citation.contains("Material Editor")));
+        // With no source text at all, it says so without claiming the
+        // values are the user's.
+        if let library::MaterialData::Fluid(d) = &mut gone.data {
+            d.source.clear();
+        }
+        let lines = source_lines(&gone);
+        assert_eq!(lines[0].citation, NO_LIBRARY_SOURCE);
+    }
+
+    #[test]
+    fn a_my_materials_material_has_no_recorded_source() {
+        let mut mine = default(MaterialType::Fluid, "water");
+        mine.library = Library::MyMaterials;
+        mine.reference = library::reference(Library::MyMaterials, MaterialType::Fluid, "mine");
+        if let library::MaterialData::Fluid(definition) = &mut mine.data {
+            definition.sources.clear();
+        }
+        let lines = source_lines(&mine);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].property, "Source");
+        assert_eq!(lines[0].citation, NO_SOURCE);
+        assert_eq!(lines[0].link, None);
     }
 }
 

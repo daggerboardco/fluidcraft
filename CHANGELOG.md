@@ -77,6 +77,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default. Volume-flow fields will register the same way.
 - Screenshot scenes for the outlet gage pressure (Pa in a metric study, psi for a liquid
   in the foot system, the flow box outlet) and the Results legend of p in Pa.
+- A **Source** button beside Edit material's Name (#66): it opens a bubble, "Where the
+  values come from", with each property of the chosen material and the publication its
+  value comes from, linked where it has a link (a DOI where there is one). Default
+  fluids give the literature behind CoolProp's models and the CoolProp release; Default
+  solids give the full citation of each value's source. A study's Local copy shows the
+  library's citations while its values match the library's, and otherwise its own source
+  text, unlinked. Keyboard and screen-reader reachable ("Source of Water"); Tab scrolls a
+  long list to the focused link.
+
 - The Material Editor and My Materials (#114, docs/adr/0009). Edit material's **Copy to
   Material Editor…** opens the editor with a copy of the chosen material ("Water copy"):
   **Name**, **Type** (a new material may change it; its values start again), and the

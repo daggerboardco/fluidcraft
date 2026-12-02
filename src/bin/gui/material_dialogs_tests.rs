@@ -478,11 +478,11 @@ fn the_dialogs_are_keyboard_and_screen_reader_routes() {
             Some("Material DB Name: Default"),
             "{size:?}: focus starts in the dialog"
         );
-        // Tab cycles inside: Material DB Name, Type, Name, Copy to
-        // Material Editor… (#114), Close (Apply is off: water is already on
-        // both), then back to the start.
+        // Tab cycles inside: Material DB Name, Type, Name, its Source
+        // button (#66), Copy to Material Editor… (#114), Close (Apply is
+        // off: water is already on both), then back to the start.
         let mut seen = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..7 {
             frame_at(&mut app, &ctx, size, vec![key(egui::Key::Tab, NONE)]);
             seen.push(focus_label(frame_at(&mut app, &ctx, size, vec![])).unwrap_or_default());
         }
@@ -491,6 +491,7 @@ fn the_dialogs_are_keyboard_and_screen_reader_routes() {
             [
                 "Type: Fluid",
                 "Name: Water",
+                "Source of Water",
                 super::material_editor::COPY_ITEM,
                 "Close",
                 "Material DB Name: Default",
@@ -889,6 +890,199 @@ fn the_open_name_list_shows_the_current_fluid() {
         }
         let output = frame_at(&mut app, &ctx, size, vec![]);
         assert!(shown_inside(&output, size, last), "{size:?}: {last}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// The node named `name` in `output`'s screen-reader tree.
+fn node_named(output: &egui::FullOutput, name: &str) -> Option<(Role, Option<bool>)> {
+    let t = output.platform_output.accesskit_update.as_ref()?;
+    t.nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(name))
+        .map(|(_, n)| (n.role(), n.is_expanded()))
+}
+
+/// The first link whose name starts with `prefix`.
+fn link_starting(output: &egui::FullOutput, prefix: &str) -> Option<String> {
+    let t = output.platform_output.accesskit_update.as_ref()?;
+    t.nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::Link)
+        .filter_map(|(_, n)| n.label())
+        .find(|l| l.starts_with(prefix))
+        .map(str::to_owned)
+}
+
+fn opened_urls(output: &egui::FullOutput) -> Vec<String> {
+    output
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Edit material's Source button opens a bubble with the chosen material's
+/// source for each property, linked where it has a link; the keyboard reaches the button
+/// and the links, Enter opens a link, and the button closes the bubble.
+/// At 900×600 and 1280×800, for a fluid and a solid (#66).
+#[test]
+fn the_source_button_shows_each_property_source_as_a_link() {
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, root) = external_pipe("materials-source");
+        app.give_water();
+        app.navigate(Route::Setup(PHYSICS));
+        app.materials_tree_checked(&ctx, size);
+        app.open_material_dialog(vec!["flow_box".into()], None);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(
+            node_named(&out, "Source of Water"),
+            Some((Role::Button, Some(false))),
+            "{size:?}: a closed Source button named for the material"
+        );
+        assert!(
+            link_starting(&out, "W. Wagner").is_none(),
+            "{size:?}: closed"
+        );
+        assert!(
+            tab_in_dialog(&mut app, &ctx, size, "Source of Water"),
+            "{size:?}"
+        );
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(
+            node_named(&out, "Source of Water").map(|n| n.1),
+            Some(Some(true)),
+            "{size:?}: expanded"
+        );
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        for name in ["Density:", "Dynamic viscosity:", "Computed with:"] {
+            assert!(
+                names.iter().any(|n| n == name),
+                "{size:?}: {name} in {names:?}"
+            );
+        }
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let density = link_starting(&out, "W. Wagner and A. Pruß (2002)")
+            .unwrap_or_else(|| panic!("{size:?}: the density source as a link"));
+        on_screen(&out, &density, size);
+        for name in ["Apply", "Close"] {
+            on_screen(&out, name, size);
+        }
+        // Tab reaches the link; Enter opens its DOI.
+        assert!(
+            tab_in_dialog(&mut app, &ctx, size, "W. Wagner"),
+            "{size:?}: Tab to the link"
+        );
+        let out = frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+        let out2 = frame_at(&mut app, &ctx, size, vec![]);
+        let urls: Vec<String> = opened_urls(&out)
+            .into_iter()
+            .chain(opened_urls(&out2))
+            .collect();
+        assert_eq!(urls, ["https://doi.org/10.1063/1.1461829"], "{size:?}");
+        // The button closes it again.
+        assert!(
+            tab_in_dialog(&mut app, &ctx, size, "Source of Water"),
+            "{size:?}"
+        );
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        assert!(
+            link_starting(&out, "W. Wagner").is_none(),
+            "{size:?}: closed again"
+        );
+        // A solid: each value's source, a Wikidata value to its item.
+        let dialog = app.material_dialog.as_mut().unwrap();
+        dialog.kind = MaterialType::Solid;
+        dialog.chosen = Some("default/solid/zinc".into());
+        dialog.source_open = true;
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        assert!(node_named(&out, "Source of Zinc").is_some(), "{size:?}");
+        let wikidata = link_starting(&out, "Wikidata").expect("a Wikidata link");
+        on_screen(&out, &wikidata, size);
+        on_screen(&out, "Close", size);
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        for name in ["Density:", "Thermal conductivity:", "Specific heat:"] {
+            assert!(names.iter().any(|n| n == name), "{size:?}: {name}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// The focused node of `output`: its role, name and bounds.
+fn focused_node(output: &egui::FullOutput) -> Option<(Role, String, egui::accesskit::Rect)> {
+    let t = output.platform_output.accesskit_update.as_ref()?;
+    t.nodes
+        .iter()
+        .find(|(id, _)| *id == t.focus)
+        .and_then(|(_, n)| Some((n.role(), n.label()?.to_owned(), n.bounds()?)))
+}
+
+/// A long Source list scrolls: Tab through natural gas's links (more than
+/// twenty) brings each one into the bubble's visible part, between its
+/// heading and the bottom of the list, at both sizes (#66).
+#[test]
+fn tabbing_through_a_long_source_list_scrolls_each_link_into_view() {
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, root) = external_pipe("materials-source-scroll");
+        app.give_water();
+        app.navigate(Route::Setup(PHYSICS));
+        app.materials_tree_checked(&ctx, size);
+        app.open_material_dialog(vec!["flow_box".into()], None);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let dialog = app.material_dialog.as_mut().unwrap();
+        dialog.chosen = Some("default/fluid/natural_gas".into());
+        dialog.source_open = true;
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(
+            tab_in_dialog(&mut app, &ctx, size, "Source of Natural gas"),
+            "{size:?}"
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..80 {
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Tab, NONE)]);
+            // The focus moves, the list is asked to scroll, it scrolls.
+            for _ in 0..3 {
+                frame_at(&mut app, &ctx, size, vec![]);
+            }
+            let out = frame_at(&mut app, &ctx, size, vec![]);
+            let Some((role, name, link)) = focused_node(&out) else {
+                break;
+            };
+            if role != Role::Link {
+                break;
+            }
+            let t = out.platform_output.accesskit_update.as_ref().unwrap();
+            let heading = t
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.role() != Role::TextRun
+                        && n.label().or(n.value()) == Some("Where the values come from")
+                })
+                .and_then(|(_, n)| n.bounds())
+                .expect("the bubble's heading");
+            let ppp = f64::from(out.pixels_per_point);
+            let bottom = heading.y1 + (f64::from(super::SOURCE_HEIGHT) + 12.) * ppp;
+            assert!(
+                link.y0 >= heading.y1 - 0.5 && link.y1 <= bottom,
+                "{size:?}: link {} ({name}) at {link:?} outside the list ({} to {bottom})",
+                seen.len() + 1,
+                heading.y1
+            );
+            seen.insert(name);
+        }
+        assert!(seen.len() > 20, "{size:?}: {} links reached", seen.len());
         let _ = std::fs::remove_dir_all(root);
     }
 }

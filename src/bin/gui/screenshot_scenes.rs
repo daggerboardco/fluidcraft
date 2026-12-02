@@ -405,6 +405,24 @@ fn screenshot_scenes() {
     shot.click(&mut app, "Name: Water");
     shot.save(&mut app, &dir, "10b-edit-material-fluid-list");
 
+    // Its Source bubble (#66): where the chosen material's values come
+    // from, per property, linked where it has a link.
+    let mut app = pipe_on(fixtures, PHYSICS, "10c-edit-material-source");
+    app.open_material_dialog(vec!["body".into()], None);
+    if let Some(dialog) = app.material_dialog.as_mut() {
+        dialog.source_open = true;
+    }
+    Shot::new().save(&mut app, &dir, "10c-edit-material-source");
+
+    let mut app = external_on(fixtures, PHYSICS, "11b-edit-material-solid-source");
+    app.open_material_dialog(vec!["body".into()], None);
+    if let Some(dialog) = app.material_dialog.as_mut() {
+        dialog.kind = fluidcraft::material_library::MaterialType::Solid;
+        dialog.chosen = Some("default/solid/zinc".into());
+        dialog.source_open = true;
+    }
+    Shot::new().save(&mut app, &dir, "11b-edit-material-solid-source");
+
     let mut app = external_on(fixtures, PHYSICS, "11-edit-material-solid");
     app.open_material_dialog(vec!["body".into()], None);
     if let Some(dialog) = app.material_dialog.as_mut() {
