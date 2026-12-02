@@ -415,6 +415,10 @@ mod tests {
                 .map(|l| {
                     let (argv, dir) = l.split_once(" | ").unwrap();
                     assert_eq!(dir, home, "{l}");
+                    // Asking OpenFOAM its version, recorded with a solve (#71).
+                    if argv == "blockMesh -help" || argv == "blockMesh -version" {
+                        return "version".to_string();
+                    }
                     argv.split_whitespace().next().unwrap().to_string()
                         + if argv.contains(" -np 2 foamRun") {
                             " -np 2 foamRun"
@@ -434,11 +438,15 @@ mod tests {
             run(crate::cli::Command::Mesh { path: case.clone() }),
             ["blockMesh", "snappyHexMesh", "checkMesh"]
         );
-        assert_eq!(run(solve(1)), ["foamRun"]);
+        // This fake blockMesh prints no version: both ways of asking are
+        // tried, then the solve goes on with the OpenFOAM left unknown.
+        assert_eq!(run(solve(1)), ["version", "version", "foamRun"]);
         std::fs::remove_file(case.join("fluidcraft-run.json")).unwrap();
         assert_eq!(
             run(solve(2)),
             [
+                "version",
+                "version",
                 "foamDictionary",
                 "decomposePar",
                 "mpirun -np 2 foamRun",
