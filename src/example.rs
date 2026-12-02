@@ -450,7 +450,7 @@ pub fn measure(
 }
 
 /// The document view the example opens with: Results (study order, and
-/// the older index for earlier versions), Slice 1 on the default plane of
+/// the older index for earlier versions), Plane 1 on the default plane of
 /// the mesh and selected, and every geometry piece shown.
 pub fn view(case: &Path) -> Result<serde_json::Value> {
     use crate::fields::{self, Limits, Progress};
@@ -458,7 +458,7 @@ pub fn view(case: &Path) -> Result<serde_json::Value> {
     let mut slices = crate::slices::Slices::default();
     slices
         .add_default(&mesh.bounds)
-        .context("adding the default slice")?;
+        .context("adding the default plane")?;
     Ok(serde_json::json!({
         "stage": LEGACY_RESULTS_STAGE,
         "study_stage": RESULTS_STAGE,

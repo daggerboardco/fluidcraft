@@ -153,9 +153,14 @@ pub struct View {
     pub(super) pitch: f64,
     pub(super) zoom: f32,
     pan: egui::Vec2,
-    /// The unit slice offsets are shown and typed in (the study's length
-    /// unit).
+    /// The study's length unit.
     length: LengthUnit,
+    /// The unit plane offsets are shown and typed in: the field's own
+    /// (#172), the study's length unit until one is chosen.
+    offset_unit: Option<fluidcraft::units::Unit>,
+    /// A unit chosen in the offset's selector last frame, for the Workspace
+    /// to record as a Change unit command.
+    pub(super) chosen_offset_unit: Option<fluidcraft::units::Unit>,
     /// The study's units: what a result is first shown in (#148).
     units: fluidcraft::units::Units,
     /// The unit each legend shows, chosen with right-click → Units, by
@@ -256,7 +261,7 @@ impl View {
         if busy {
             // An operation may change the saved case: drop the in-memory copy.
             self.drop_results();
-            if self.status.starts_with("Loaded") || self.status.starts_with("Slice") {
+            if self.status.starts_with("Loaded") || self.status.starts_with("Plane") {
                 self.status.clear();
             }
         }
@@ -345,7 +350,7 @@ impl View {
             Ok((mesh, field)) => {
                 if self.mesh.as_ref().is_none_or(|m| !Arc::ptr_eq(m, &mesh)) {
                     // A document from before slices showed one default
-                    // section: it becomes Slice 1.
+                    // section: it becomes Plane 1.
                     self.slices.ensure_default(&mesh.bounds);
                     let axis = self.slices.selected_slice().map_or(Axis::Y, |s| s.axis);
                     (self.yaw, self.pitch) = orientation(axis);
@@ -400,8 +405,21 @@ impl View {
             .map(|c| c.summary.clone())
             .unwrap_or_default()
     }
-    /// Shows and takes slice offsets in `unit`; the summaries follow, and so
-    /// does a summary already in the status.
+    /// The unit plane offsets are shown and typed in.
+    fn offset_unit(&self) -> fluidcraft::units::Unit {
+        self.offset_unit.unwrap_or(self.length.into())
+    }
+
+    /// Shows and takes plane offsets in `unit` (#172); the summaries follow.
+    pub(super) fn set_offset_unit(&mut self, unit: fluidcraft::units::Unit) {
+        if self.offset_unit != Some(unit) {
+            self.offset_unit = Some(unit);
+            self.refresh_summaries();
+        }
+    }
+
+    /// The study's length unit; the summaries follow, and so does a summary
+    /// already in the status.
     pub(super) fn set_length(&mut self, unit: LengthUnit) {
         if self.length != unit {
             self.length = unit;
@@ -569,8 +587,8 @@ impl View {
         let units = self.shown_symbol(field);
         let units = units.as_str();
         let show = |v: f64| number(self.shown(field, v));
-        let length = self.length;
-        let offset = format!("{} {}", number(length.from_metres(offset)), length.symbol());
+        let unit = self.offset_unit();
+        let offset = format!("{} {}", number(unit.from_si(offset)), unit.symbol());
         match section.stats(field) {
             Some(s) => format!(
                 "{}: {} = {offset}, {} at time {}: min {} {units}, max {} {units}, area-weighted mean {} {units}, over {} cells",
@@ -673,7 +691,7 @@ impl View {
             None => {
                 self.focus = Some(Focus::Shared);
                 self.say(format!(
-                    "Removed {}. No slices left; Slice on the toolbar adds one",
+                    "Removed {}. No planes left; Plane on the toolbar adds one",
                     removed.name
                 ));
             }
@@ -911,9 +929,9 @@ impl View {
 
     /// The slice chooser and the selected slice's own controls.
     fn slice_controls(&mut self, ui: &mut egui::Ui, mesh: &Mesh) {
-        ui.strong("Slices");
+        ui.strong("Planes");
         if self.slices.items().is_empty() {
-            ui.label("No slices. Slice on the toolbar adds one.");
+            ui.label("No planes. Plane on the toolbar adds one.");
             return;
         }
         let names: Vec<String> = self.slices.items().iter().map(|s| s.name.clone()).collect();
@@ -923,7 +941,7 @@ impl View {
             .map(|s| s.name.clone())
             .unwrap_or_default();
         let (changed, chooser) =
-            super::accessibility::combo_with_id(ui, "Selected slice", &mut name, &names);
+            super::accessibility::combo_with_id(ui, "Selected plane", &mut name, &names);
         if self.focus == Some(Focus::Chooser) {
             self.focus = None;
             ui.memory_mut(|m| m.request_focus(chooser));
@@ -949,7 +967,7 @@ impl View {
         let mut axis_name = axis.name().to_owned();
         let axes = Axis::ALL.map(|a| a.name().to_owned());
         let (changed, normal) =
-            super::accessibility::combo_with_id(ui, "Slice normal", &mut axis_name, &axes);
+            super::accessibility::combo_with_id(ui, "Plane normal", &mut axis_name, &axes);
         if self.focus == Some(Focus::Normal) {
             self.focus = None;
             ui.memory_mut(|m| m.request_focus(normal));
@@ -967,14 +985,14 @@ impl View {
         // the fluid. A saved offset outside that is shown where it is.
         let margin = OFFSET_MARGIN * (hi - lo);
         let (lo, hi) = ((lo - margin).min(offset), (hi + margin).max(offset));
-        // The slider shows and takes the model's length unit; the offset
-        // stays in metres.
-        let length = self.length;
-        let (lo, hi) = (length.from_metres(lo), length.from_metres(hi));
-        let exact = length.from_metres(offset);
+        // The slider shows and takes the offset's own unit (#172); the
+        // offset stays in metres.
+        let unit = self.offset_unit();
+        let (lo, hi) = (unit.from_si(lo), unit.from_si(hi));
+        let exact = unit.from_si(offset);
         let mut shown = exact;
         ui.horizontal(|ui| {
-            let label = ui.label(length.label("Slice offset"));
+            let label = ui.label(format!("Plane offset [{}]", unit.symbol()));
             let slider = ui
                 .add(
                     egui::Slider::new(&mut shown, lo..=hi)
@@ -996,12 +1014,21 @@ impl View {
             if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 self.announce_section = true;
             }
+            let (chosen, _) = super::unit_fields::selector_with_id(
+                ui,
+                "Plane offset",
+                fluidcraft::units::Quantity::Length,
+                unit,
+            );
+            if chosen.is_some() {
+                self.chosen_offset_unit = chosen;
+            }
         });
         // Unchanged, the offset keeps its exact value in metres.
         if shown.to_bits() != exact.to_bits() {
-            offset = length.to_metres(shown);
+            offset = unit.to_si(shown);
         }
-        if ui.button("Default slice plane").clicked() {
+        if ui.button("Default plane").clicked() {
             (axis, offset) = section::default_plane(&mesh.bounds);
             (self.yaw, self.pitch) = orientation(axis);
             self.announce_section = true;
@@ -1147,9 +1174,9 @@ impl View {
             .collect();
         if visible.is_empty() {
             if self.slices.items().is_empty() {
-                "No slices".into()
+                "No planes".into()
             } else {
-                "No visible slices".into()
+                "No visible planes".into()
             }
         } else {
             visible.join("; ")
@@ -1278,7 +1305,7 @@ impl View {
             painter.text(
                 rect.left_top() + vec2(10.0, 10.0),
                 egui::Align2::LEFT_TOP,
-                "Computing slices…",
+                "Computing planes…",
                 egui::FontId::proportional(12.0),
                 Color32::LIGHT_GRAY,
             );
@@ -1545,7 +1572,7 @@ fn build_scene(
     };
     let (mut range, named) = slice_range(sections, range_from, field);
     let has_values = named.as_deref() != Some(FIELD_RANGE);
-    let mut range_label = named.unwrap_or_else(|| "visible slices range".into());
+    let mut range_label = named.unwrap_or_else(|| "visible planes range".into());
     if boundary == Boundary::Field {
         // One scale for the slices and the boundary faces' owner cells.
         if !has_values {
@@ -1560,7 +1587,7 @@ fn build_scene(
         } else if range_from.is_some() {
             format!("{range_label} and boundary")
         } else {
-            "slices and boundary range".into()
+            "planes and boundary range".into()
         };
     }
     let t_of = |value: f64| {
@@ -1685,7 +1712,7 @@ fn color_bar(
     range_label: &str,
     title: &str,
 ) -> Option<Rect> {
-    // Below the "Computing slices…" note; clear of the bottom-left note.
+    // Below the "Computing planes…" note; clear of the bottom-left note.
     let height = (rect.height() * 0.5)
         .min(rect.height() - 120.0)
         .clamp(40.0, 260.0);

@@ -148,7 +148,7 @@ model's size says so. A STEP file that states no unit starts, on a first import,
 study's length unit, and a replacement keeps the model's unit. Either is previewed
 at once (Model unit… changes it later). An STL has no unit: the Import geometry dialog asks it first, starting
 at the study's length unit, and shows the size it gives before Import. Every length the app shows or takes (dimensions, Flow box
-envelope and fluid point, cell sizes, inlet mixing length, slice offsets and
+envelope and fluid point, cell sizes, inlet mixing length, plane offsets and
 summaries) is in those model units, labelled with the unit ("Background cell size
 [mm]"), never with a metre duplicate; with no geometry lengths are in millimetres.
 Values are stored in metres (docs/adr/0007) (see [internal flow](internal-flow.md#native-app) and
@@ -157,14 +157,14 @@ keeps it.
 
 The start page's Examples (rail entry and cards) offer the Example packs: download on
 request with progress and Cancel, checked against the pinned SHA-256, then open at
-Results with the base run's field loaded on Slice 1 and every branch of the Design study tree ticked ([examples](examples.md#in-the-app)).
+Results with the base run's field loaded on Plane 1 and every branch of the Design study tree ticked ([examples](examples.md#in-the-app)).
 
 A setup page is the Ribbon under the menu bar, the Design study tree on the left, the
 viewport, the task pane on the right (the selected branch's panel under its heading;
 Geometry has none, #147: right-click it for Import geometry…, Model unit…, Name faces…
 and its other actions) and a status area below (#146, docs/adr/0004). The tree holds a Note, Design 1 with its
 Geometry (and Geometry pieces) and Scenario 1 with Materials, Boundary conditions,
-Initial conditions, Mesh, Solve and Results (and its slices); each branch shows its main
+Initial conditions, Mesh, Solve and Results (and its planes); each branch shows its main
 settings inline (the unit and model beside Geometry, the fluid and Environment
 temperature beside Materials, or how many bodies have no material, …) and a tick or what it needs, and the first unfinished branch is marked
 Next. Selecting a branch opens its panel; the Note, Design and Scenario have no panel
@@ -176,7 +176,7 @@ Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its t
 tools not built yet are greyed out, and the tab switches to Results once results exist.
 There is no Stage list, Case → stage, stage tab row, app bar or Previous/Next button.
 The toolbar over the viewport holds Solve and, on
-Results, Slice; it has no view buttons (#131). The view is navigated on the view itself:
+Results, Plane; it has no view buttons (#131). The view is navigated on the view itself:
 drag the compass (top right of the Geometry and Results views) to orbit, Shift while dragging snaps to
 the nearest axis view, click an axis tip to look along it or its fit chip to fit; right-drag
 orbits, middle-drag pans and the wheel zooms; with the view focused, arrows orbit,
@@ -270,7 +270,7 @@ of the actual UI during frame tests. This is not evidence of desktop/GPU interac
 
 Screenshot scenes for reviews render named scenes at 1280×800 from a fresh workspace
 each (start page, New case dialog, Geometry with a model and the Design study tree,
-Materials, Mesh, Solve, Results with a slice, Edit menu and View menu open, Edit material
+Materials, Mesh, Solve, Results with a plane, Edit menu and View menu open, Edit material
 with a fluid and with a solid, Edit scenario environment, bodies under their materials
 with the coloured model, Solve held back by an Unassigned body, and the outside-data
 warning on Materials and Solve, and the Geometry and Results views

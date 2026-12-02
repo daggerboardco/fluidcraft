@@ -237,11 +237,11 @@ impl Workspace {
         let slice = self.fields.slice();
         match slice {
             Slice::NothingLoaded => {
-                self.status = "Load a saved field first, then slice it.".into();
+                self.status = "Load a saved field first, then add a plane.".into();
             }
             Slice::Full => {
                 self.status = format!(
-                    "{} slices at most; remove one first.",
+                    "{} planes at most; remove one first.",
                     fluidcraft::slices::MAX_SLICES
                 );
             }
@@ -262,7 +262,7 @@ impl Workspace {
             if self.stage == RESULTS {
                 ui.separator();
                 let (rect, _) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::hover());
-                if kit::icon_button_at(ui, rect, "section", "Slice").clicked() {
+                if kit::icon_button_at(ui, rect, "section", "Plane").clicked() {
                     self.toolbar_slice();
                 }
             }
@@ -881,7 +881,7 @@ mod tests {
                     assert!(!has_button(&bar, removed), "{size:?} {stage}: {removed}");
                 }
                 assert_eq!(
-                    has_button(&bar, "Slice"),
+                    has_button(&bar, "Plane"),
                     stage == RESULTS,
                     "{size:?} {stage}"
                 );

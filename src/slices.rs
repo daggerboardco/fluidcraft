@@ -15,7 +15,7 @@ const MAX_OFFSET: f64 = 1e100;
 pub const MAX_SLICES: usize = 64;
 /// Names are cut to this many characters.
 pub const MAX_NAME: usize = 64;
-/// The highest number a default name ("Slice N") takes.
+/// The highest number a default name ("Plane N") takes.
 pub const MAX_NUMBER: u32 = 1_000_000;
 
 /// One slice: the plane `axis = offset` (metres).
@@ -42,8 +42,8 @@ impl Range {
     pub const ALL: [Range; 2] = [Range::Visible, Range::Selected];
     pub fn label(self) -> &'static str {
         match self {
-            Range::Visible => "All visible slices",
-            Range::Selected => "Selected slice",
+            Range::Visible => "All visible planes",
+            Range::Selected => "Selected plane",
         }
     }
     fn key(self) -> &'static str {
@@ -59,7 +59,7 @@ impl Range {
 pub struct Slices {
     items: Vec<Slice>,
     selected: Option<u32>,
-    /// The number in the next default name ("Slice N"); names are not reused.
+    /// The number in the next default name ("Plane N"); names are not reused.
     next_number: u32,
     next_id: u32,
     /// The list was set (by the user or a saved document). A document from
@@ -100,7 +100,7 @@ impl Slices {
     }
     fn fresh_name(&mut self) -> String {
         self.next_number = self.next_number.clamp(1, MAX_NUMBER);
-        let mut name = format!("Slice {}", self.next_number);
+        let mut name = format!("Plane {}", self.next_number);
         // Past the cap the counter stays; a taken name gets a suffix.
         self.next_number = (self.next_number + 1).min(MAX_NUMBER);
         while self.items.iter().any(|s| s.name == name) {
@@ -231,12 +231,17 @@ impl Slices {
                 .chars()
                 .take(MAX_NAME)
                 .collect();
-            if let Some(n) = name
-                .strip_prefix("Slice ")
-                .and_then(|n| n.parse::<u32>().ok())
-                .filter(|n| *n < MAX_NUMBER)
-            {
+            // A default name: "Plane N", or "Slice N" from a document saved
+            // before planes were called planes (#156), which reads as
+            // "Plane N". Names the user typed are kept as they are.
+            let number = ["Plane ", "Slice "].iter().find_map(|prefix| {
+                name.strip_prefix(prefix)
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .filter(|n| *n < MAX_NUMBER)
+            });
+            if let Some(n) = number {
                 out.next_number = out.next_number.max(n + 1);
+                name = format!("Plane {n}");
             }
             // Rows and the chooser tell slices apart by name too.
             while !name.is_empty() && out.items.iter().any(|s| s.name == name) {

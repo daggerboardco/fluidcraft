@@ -18,6 +18,8 @@ use fluidcraft::units::{Quantity, Unit, Units};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
+/// The field key of the Results plane offset's own unit (#172).
+pub(super) const PLANE_OFFSET: &str = "results.plane_offset";
 /// The units a part of the window without the Workspace (the domain
 /// editor) shows its fields in, and the units chosen there this frame.
 #[derive(Clone, Debug, Default)]
@@ -319,8 +321,14 @@ impl Workspace {
         for (key, quantity, unit) in std::mem::take(&mut self.domain.units.chosen) {
             self.choose_field_unit(&key, quantity, unit);
         }
+        // The plane offset's own unit (#172).
+        if let Some(unit) = self.fields.chosen_offset_unit.take() {
+            self.choose_field_unit(PLANE_OFFSET, Quantity::Length, unit);
+        }
         let units = self.units();
         self.fields.set_length(self.length_unit());
+        self.fields
+            .set_offset_unit(self.field_unit(PLANE_OFFSET, Quantity::Length));
         self.fields.set_units(&units);
         self.domain.units.units = units;
         if self.domain.units.own != self.field_units {

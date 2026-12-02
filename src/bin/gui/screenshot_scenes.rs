@@ -242,7 +242,7 @@ fn results_of(shot: &mut Shot, fixtures: &std::path::Path, pressure: Option<f64>
     while app.fields.section().is_none() {
         assert!(
             std::time::Instant::now() < deadline,
-            "the slice was not cut"
+            "the plane was not cut"
         );
         shot.frame(&mut app, vec![]);
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -379,7 +379,7 @@ fn screenshot_scenes() {
 
     let mut shot = Shot::new();
     let mut app = results(&mut shot, fixtures);
-    shot.save(&mut app, &dir, "07-results-slice");
+    shot.save(&mut app, &dir, "07-results-plane");
 
     for (menu, name) in [("Edit", "08-edit-menu"), ("View", "09-view-menu")] {
         let mut shot = Shot::new();

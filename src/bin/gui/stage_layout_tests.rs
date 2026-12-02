@@ -377,10 +377,10 @@ fn the_toolbar_has_no_view_buttons_and_tab_goes_from_solve_to_the_next_region() 
             let after = |i: usize| &stops[(solve + i) % stops.len()];
             let next = after(1);
             if stage == RESULTS {
-                assert_eq!(next, "Slice", "{size:?}: {stops:?}");
-                assert_ne!(after(2), "Slice", "{size:?}: {stops:?}");
+                assert_eq!(next, "Plane", "{size:?}: {stops:?}");
+                assert_ne!(after(2), "Plane", "{size:?}: {stops:?}");
             } else {
-                assert_ne!(next, "Slice", "{size:?} stage {stage}: {stops:?}");
+                assert_ne!(next, "Plane", "{size:?} stage {stage}: {stops:?}");
             }
         }
     }

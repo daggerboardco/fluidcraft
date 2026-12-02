@@ -439,9 +439,9 @@ impl Workspace {
                 n => format!("{n} ranks"),
             },
             Branch::Results => match self.fields.slices.items().len() {
-                0 => "No slices".into(),
-                1 => "1 slice".into(),
-                n => format!("{n} slices"),
+                0 => "No planes".into(),
+                1 => "1 plane".into(),
+                n => format!("{n} planes"),
             },
         }
     }

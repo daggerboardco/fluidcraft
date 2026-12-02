@@ -468,3 +468,23 @@ fn preferences_units_are_reached_by_tab_at_both_sizes() {
         assert_eq!(distinct.len(), units.len(), "{size:?}: {units:?}");
     }
 }
+
+#[test]
+fn the_plane_offset_unit_is_a_named_command_saved_with_the_study() {
+    use fluidcraft::units::Quantity;
+    let mut app = Workspace::default();
+    let before = app.field_unit(PLANE_OFFSET, Quantity::Length);
+    assert_eq!(before, Unit::Millimetre, "follows the study's length unit");
+    app.fields.chosen_offset_unit = Some(Unit::Inch);
+    app.sync_field_units();
+    assert_eq!(app.field_unit(PLANE_OFFSET, Quantity::Length), Unit::Inch);
+    assert_eq!(app.field_units.get(PLANE_OFFSET), Some(&Unit::Inch));
+    assert!(app.fields.chosen_offset_unit.is_none(), "taken once");
+    assert_eq!(app.history.undo_name(), Some("Change unit"));
+    // Edit → Undo takes it back.
+    app.undo();
+    assert_eq!(
+        app.field_unit(PLANE_OFFSET, Quantity::Length),
+        Unit::Millimetre
+    );
+}
