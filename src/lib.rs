@@ -31,6 +31,7 @@ pub mod pressure;
 pub mod progress;
 pub mod reports;
 pub mod section;
+pub mod signing;
 pub mod slices;
 pub mod step_faces;
 pub mod step_units;

@@ -349,5 +349,6 @@ pub(super) fn page(ui: &mut egui::Ui, app: &mut Workspace) {
             });
         });
         super::case_check::sections(ui, app);
+        super::signing::section(ui, app);
     });
 }

@@ -26,6 +26,8 @@ mod profiles;
 mod security;
 #[path = "preferences/settings.rs"]
 mod settings;
+#[path = "preferences/signing.rs"]
+mod signing;
 
 pub(crate) use settings::Preferences;
 use settings::{setting, TrustedFile};
@@ -684,6 +686,13 @@ pub(super) struct Dialog {
     /// A mesh or solve waiting for the user to allow its case's code or
     /// files outside it (#118, #119).
     pub(super) case_check: Option<case_check::CasePrompt>,
+    /// The secret keys GnuPG can sign with (Security → Signing).
+    secret_keys: Pending<signing::Keys>,
+    /// A signing after Save, until GnuPG answers.
+    signing: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// The fingerprint typed to trust, and why it was refused.
+    trust_typed: String,
+    trust_note: Option<String>,
 }
 
 impl Default for Dialog {
@@ -708,6 +717,10 @@ impl Default for Dialog {
             profile_replace: None,
             trust: None,
             case_check: None,
+            secret_keys: Pending::Idle,
+            signing: None,
+            trust_typed: String::new(),
+            trust_note: None,
         }
     }
 }
@@ -852,6 +865,16 @@ impl Workspace {
         self.open_preferences_at(PAGE_SECURITY);
     }
 
+    /// Preferences → Security with these signing keys listed (screenshots).
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn open_security_preferences_with_keys(
+        &mut self,
+        keys: Vec<fluidcraft::signing::SecretKey>,
+    ) {
+        self.open_preferences_at(PAGE_SECURITY);
+        self.prefs_dialog.secret_keys = Pending::Ready(Ok(keys));
+    }
+
     pub(super) fn open_preferences_at(&mut self, page: usize) {
         let dialog = &mut self.prefs_dialog;
         dialog.state.open_at(page, PAGES.len());
@@ -909,6 +932,7 @@ impl Workspace {
         solidcraft_ui_text::install(&CATALOGS);
         self.trust_prompt(ctx);
         self.case_prompt(ctx);
+        self.poll_signing(ctx);
         if !self.prefs_dialog.state.open {
             return;
         }

@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Signed cases (#120, docs/case-checks.md#signed-cases-120). Preferences → Security →
+  Signing: Sign cases when saving, the Signing key (from GnuPG's secret keys) and Trusted
+  keys (full fingerprints), all off by default. On Save, GnuPG signs a manifest of the files
+  a run reads; the signature and the signer's public key are kept in the case folder.
+  Fluidcraft never touches secret keys. Before a run with code, the signature is checked in
+  a throwaway keyring and counts only for a trusted fingerprint: with Run code in cases set
+  to Always, code in a case signed by a trusted key runs without asking, and the question
+  says what the signature showed.
+
 - Case checks before meshing and solving (#118, #119, docs/case-checks.md). Fluidcraft
   checks the case for code OpenFOAM would compile or run (`#codeStream`, `#calc`, code
   blocks, `coded…` types, `systemCall`), for libraries it would load other than the

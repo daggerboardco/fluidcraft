@@ -6,7 +6,8 @@ reads files a case points to anywhere on the computer. A case from someone else 
 therefore run code on this computer as soon as it is meshed or solved. Before Mesh and
 Solve, Fluidcraft checks the case and asks first (#118, #119). Nothing in the case is run
 to check it. The rule throughout: anything that could be code counts as code, and is asked
-about; the check never guesses that something is harmless.
+about; the check never guesses that something is harmless. A case can be
+signed so that the person who made it can be told (#120).
 
 ## What is read
 
@@ -88,7 +89,7 @@ keywords.
 
 - **Run code in cases**: Ask (default) shows the code and its file; Allow for cases I created
   runs it in case folders New case made on this computer (remembered in the preferences file,
-  at most 1000); Always also runs it in signed cases once signing exists (#120). A case from
+  at most 1000); Always also runs it in cases signed by a trusted key (below). A case from
   elsewhere that is not signed always asks.
 - **Case files outside this case folder**: Ask (default), Only allowed folders (anything
   else is refused, with a status naming the file and what to do), Allow. Forget removes an
@@ -101,6 +102,28 @@ the folder a link points to). It is never offered for the root folder, the home 
 folder holding the home folder.
 
 Neither setting is part of a profile.
+
+## Signed cases (#120)
+
+Preferences → Security → **Signing** (all off by default): **Sign cases when saving**, the
+**Signing key** (the secret keys GnuPG lists; Refresh looks again) and the **Trusted keys**
+(full fingerprints; typed and added with Trust, removed with Forget).
+
+On Save, GnuPG signs a manifest of the case folder: the SHA-256 of every file a run reads
+(the same files the check reads, whatever their size) and every link there. Three files are
+written at the top of the case folder: `fluidcraft-signature.manifest`,
+`fluidcraft-signature.sig` (detached signature) and `fluidcraft-signature.key` (the
+signer's public key). Fluidcraft never reads or exports a secret key; GnuPG may ask for the
+passphrase or a smartcard PIN through its own pinentry. A signature file that is a link is
+refused, never followed.
+
+When the check finds code, the signature is verified: the manifest must match the files
+now, and GnuPG checks the signature with only the case's public key in a throwaway keyring.
+It counts only when the signing key's fingerprint (or its primary key's) is a trusted key;
+the name on a key is not proof. With **Run code in cases** set to Always, code in a case
+signed by a trusted key runs without asking. In every other case the question says what the
+signature showed: signed by a trusted key, signed by a key not trusted (with its
+fingerprint), changed since it was signed, or not usable.
 
 ## Limits
 

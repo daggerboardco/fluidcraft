@@ -659,4 +659,37 @@ fn screenshot_scenes() {
         );
     }
     shot.save(&mut app, &dir, "37-security-case-settings");
+
+    // Security → Signing with a key chosen and one trusted (#120).
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "38-security-signing");
+    let key = "45B85402DC2ED2FE65894AA6A9591F8A065C19A8";
+    app.prefs.sign_on_save = true;
+    app.prefs.signing_key = key.into();
+    app.prefs.trusted_keys = vec![key.into()];
+    app.open_security_preferences_with_keys(vec![fluidcraft::signing::SecretKey {
+        fingerprint: key.into(),
+        user_id: "Example Signer <signer@example.invalid>".into(),
+    }]);
+    let mut shot = shot;
+    for _ in 0..30 {
+        shot.frame(&mut app, vec![]);
+    }
+    shot.frame(
+        &mut app,
+        vec![egui::Event::PointerMoved(egui::pos2(680.0, 400.0))],
+    );
+    for _ in 0..20 {
+        shot.frame(
+            &mut app,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -200.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            }],
+        );
+    }
+    shot.save(&mut app, &dir, "38-security-signing");
 }

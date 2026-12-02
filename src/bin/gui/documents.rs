@@ -1332,6 +1332,8 @@ impl Workspace {
                         } else if !worker.snapshot {
                             self.documents.path = Some(worker.path.clone());
                             self.status = "Native document saved with all retained assets".into();
+                            // Preferences → Security → Sign cases when saving (#120).
+                            self.sign_after_save();
                             // Running saves contain only the pre-run snapshot. Ask again
                             // after cleanup and capture make terminal evidence dirty.
                             if self.job.is_none()
