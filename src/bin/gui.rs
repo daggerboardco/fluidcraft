@@ -1467,6 +1467,15 @@ impl Workspace {
         let Some(command) = self.allow_openfoam_for(command) else {
             return;
         };
+        // Preferences → Security: code in the case, and case files outside
+        // the case folder, wait for the user to allow them (#118, #119).
+        let Some(command) = self.allow_case_for(command) else {
+            return;
+        };
+        self.start_checked(command);
+    }
+    /// Start an operation whose environment file and case were allowed.
+    fn start_checked(&mut self, command: Command) {
         self.detail.clear();
         self.fields.discard();
         self.mesh = None;
@@ -2254,6 +2263,8 @@ impl Workspace {
 
         if let Some(path) = self.creating_case.take() {
             if result.is_ok() {
+                // Allow for cases I created (Preferences → Security).
+                self.remember_created_case(&path);
                 self.remember_case(path);
             }
         }

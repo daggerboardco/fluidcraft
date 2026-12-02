@@ -1,6 +1,7 @@
 //! Shared Fluidcraft application engine.
 pub mod animation;
 pub mod cancellation;
+pub mod case_scan;
 pub mod case_update;
 pub mod cli;
 pub mod convergence;

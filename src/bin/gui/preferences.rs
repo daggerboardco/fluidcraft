@@ -15,6 +15,8 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[path = "preferences/case_check.rs"]
+mod case_check;
 #[path = "preferences/hardware.rs"]
 mod hardware;
 #[path = "preferences/openfoam.rs"]
@@ -780,6 +782,9 @@ pub(super) struct Dialog {
     /// confirms replacing it.
     profile_replace: Option<profiles::Profile>,
     pub(super) trust: Option<TrustPrompt>,
+    /// A mesh or solve waiting for the user to allow its case's code or
+    /// files outside it (#118, #119).
+    pub(super) case_check: Option<case_check::CasePrompt>,
 }
 
 impl Default for Dialog {
@@ -803,14 +808,16 @@ impl Default for Dialog {
             profile_name: String::new(),
             profile_replace: None,
             trust: None,
+            case_check: None,
         }
     }
 }
 
 impl Dialog {
-    /// The window or the environment-file question is up: other shortcuts wait.
+    /// The window, the environment-file question or the case check is up:
+    /// other shortcuts wait.
     pub(super) fn is_open(&self) -> bool {
-        self.state.open || self.trust.is_some()
+        self.state.open || self.trust.is_some() || self.case_check.is_some()
     }
     /// The page shown.
     #[cfg(all(test, feature = "gui-tests"))]
@@ -994,6 +1001,12 @@ impl Workspace {
         }
     }
 
+    /// Preferences → Security (screenshots).
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn open_security_preferences(&mut self) {
+        self.open_preferences_at(PAGE_SECURITY);
+    }
+
     pub(super) fn open_preferences_at(&mut self, page: usize) {
         if !self.prefs_dialog.state.open {
             self.refresh_recovery_choice();
@@ -1053,6 +1066,7 @@ impl Workspace {
         // The message catalogs install once at startup (crate::text, #177), not here: the
         // first frame of a test process, or of the app, reads messages before this runs.
         self.trust_prompt(ctx);
+        self.case_prompt(ctx);
         if !self.prefs_dialog.state.open {
             return;
         }
