@@ -1,0 +1,426 @@
+{
+  "schema_version": 1,
+  "id": "oxygen",
+  "composition": "O2",
+  "source": "CoolProp 7.2.0 (98b3523d5daa98454618d381d2ae53f7471d216b); HEOS::Oxygen; https://github.com/CoolProp/CoolProp/tree/v7.2.0; gas from the 1-atm dew point (CoolProp) up to the limit of CoolProp's model",
+  "redistribution": "Generated using MIT-licensed CoolProp; see LICENSES/CoolProp.txt",
+  "sources": [
+    {
+      "property": "density",
+      "key": "Schmidt-FPE-1985",
+      "short": "Schmidt and Wagner (1985)",
+      "citation": "Schmidt, R. and Wagner, W. (1985). A New Form of the Equation of State for Pure Substances and its Application to Oxygen. Fluid Phase Equilib. 19, 175–200.",
+      "doi": "10.1016/0378-3812(85)87016-3"
+    },
+    {
+      "property": "density",
+      "key": "Stewart-JPCRD-1991",
+      "short": "Stewart et al. (1991)",
+      "citation": "Richard B. Stewart, Richard T. Jacobsen and W. Wagner (1991). Thermodynamic Properties of Oxygen from the Triple Point to 300 K with Pressures to 80 MPa. J. Phys. Chem. Ref. Data 20, 917–1021.",
+      "doi": "10.1063/1.555897"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Lemmon-IJT-2004",
+      "short": "Lemmon and Jacobsen (2004)",
+      "citation": "E. W. Lemmon and R. T Jacobsen (2004). Viscosity and Thermal Conductivity Equations for Nitrogen, Oxygen, Argon, and Air. Int. J. Thermophys. 25, 21–69.",
+      "doi": "10.1023/B:IJOT.0000022327.04529.f3"
+    }
+  ],
+  "phase": "gas",
+  "pressure_pa": 101325.0,
+  "single_phase_min_k": 90.19,
+  "single_phase_max_k": 2000.0,
+  "samples": [
+    {
+      "temperature_k": 96.15,
+      "density_kg_m3": 4.16655800346936,
+      "dynamic_viscosity_pa_s": 7.415078897547651e-06
+    },
+    {
+      "temperature_k": 98.15,
+      "density_kg_m3": 4.075337224788581,
+      "dynamic_viscosity_pa_s": 7.56970823543298e-06
+    },
+    {
+      "temperature_k": 103.15,
+      "density_kg_m3": 3.86471712938645,
+      "dynamic_viscosity_pa_s": 7.953554360285471e-06
+    },
+    {
+      "temperature_k": 108.15,
+      "density_kg_m3": 3.6756964624004778,
+      "dynamic_viscosity_pa_s": 8.333580998797216e-06
+    },
+    {
+      "temperature_k": 113.15,
+      "density_kg_m3": 3.5049902829742265,
+      "dynamic_viscosity_pa_s": 8.709873497486953e-06
+    },
+    {
+      "temperature_k": 118.15,
+      "density_kg_m3": 3.3499791792095452,
+      "dynamic_viscosity_pa_s": 9.082508740343356e-06
+    },
+    {
+      "temperature_k": 123.15,
+      "density_kg_m3": 3.208529484728364,
+      "dynamic_viscosity_pa_s": 9.451557994882994e-06
+    },
+    {
+      "temperature_k": 128.15,
+      "density_kg_m3": 3.078883687089919,
+      "dynamic_viscosity_pa_s": 9.817088754634931e-06
+    },
+    {
+      "temperature_k": 133.15,
+      "density_kg_m3": 2.959581133839274,
+      "dynamic_viscosity_pa_s": 1.0179165915860493e-05
+    },
+    {
+      "temperature_k": 138.15,
+      "density_kg_m3": 2.8493978044762973,
+      "dynamic_viscosity_pa_s": 1.0537852516310203e-05
+    },
+    {
+      "temperature_k": 143.15,
+      "density_kg_m3": 2.747299904518403,
+      "dynamic_viscosity_pa_s": 1.0893210189026436e-05
+    },
+    {
+      "temperature_k": 148.15,
+      "density_kg_m3": 2.6524078399847064,
+      "dynamic_viscosity_pa_s": 1.1245299432296876e-05
+    },
+    {
+      "temperature_k": 153.15,
+      "density_kg_m3": 2.5639680515123917,
+      "dynamic_viscosity_pa_s": 1.1594179762036051e-05
+    },
+    {
+      "temperature_k": 158.15,
+      "density_kg_m3": 2.481330824168419,
+      "dynamic_viscosity_pa_s": 1.1939909789933972e-05
+    },
+    {
+      "temperature_k": 163.15,
+      "density_kg_m3": 2.4039326636335563,
+      "dynamic_viscosity_pa_s": 1.2282547255693145e-05
+    },
+    {
+      "temperature_k": 173.15,
+      "density_kg_m3": 2.2629487185198007,
+      "dynamic_viscosity_pa_s": 1.2958771113097546e-05
+    },
+    {
+      "temperature_k": 183.15,
+      "density_kg_m3": 2.1377598218623857,
+      "dynamic_viscosity_pa_s": 1.3623295668599804e-05
+    },
+    {
+      "temperature_k": 193.15,
+      "density_kg_m3": 2.025822007580696,
+      "dynamic_viscosity_pa_s": 1.4276550584625872e-05
+    },
+    {
+      "temperature_k": 203.15,
+      "density_kg_m3": 1.9251163733075305,
+      "dynamic_viscosity_pa_s": 1.4918950246654179e-05
+    },
+    {
+      "temperature_k": 213.15,
+      "density_kg_m3": 1.8340186164736738,
+      "dynamic_viscosity_pa_s": 1.5550893332167533e-05
+    },
+    {
+      "temperature_k": 223.15,
+      "density_kg_m3": 1.7512060790387929,
+      "dynamic_viscosity_pa_s": 1.617276260788499e-05
+    },
+    {
+      "temperature_k": 233.15,
+      "density_kg_m3": 1.675590165896213,
+      "dynamic_viscosity_pa_s": 1.678492494336084e-05
+    },
+    {
+      "temperature_k": 243.15,
+      "density_kg_m3": 1.6062663279826943,
+      "dynamic_viscosity_pa_s": 1.738773150554969e-05
+    },
+    {
+      "temperature_k": 253.15,
+      "density_kg_m3": 1.5424764558284536,
+      "dynamic_viscosity_pa_s": 1.798151809420317e-05
+    },
+    {
+      "temperature_k": 263.15,
+      "density_kg_m3": 1.4835802030081442,
+      "dynamic_viscosity_pa_s": 1.856660558094128e-05
+    },
+    {
+      "temperature_k": 273.15,
+      "density_kg_m3": 1.4290328405969683,
+      "dynamic_viscosity_pa_s": 1.9143300420473667e-05
+    },
+    {
+      "temperature_k": 283.15,
+      "density_kg_m3": 1.3783679585853539,
+      "dynamic_viscosity_pa_s": 1.9711895208483556e-05
+    },
+    {
+      "temperature_k": 293.15,
+      "density_kg_m3": 1.33118381231348,
+      "dynamic_viscosity_pa_s": 2.0272669266206736e-05
+    },
+    {
+      "temperature_k": 303.15,
+      "density_kg_m3": 1.2871324431453175,
+      "dynamic_viscosity_pa_s": 2.0825889236429494e-05
+    },
+    {
+      "temperature_k": 313.15,
+      "density_kg_m3": 1.2459109338867516,
+      "dynamic_viscosity_pa_s": 2.137180967946102e-05
+    },
+    {
+      "temperature_k": 333.15,
+      "density_kg_m3": 1.1709298231340382,
+      "dynamic_viscosity_pa_s": 2.2442713323711242e-05
+    },
+    {
+      "temperature_k": 353.15,
+      "density_kg_m3": 1.1044791585210056,
+      "dynamic_viscosity_pa_s": 2.3487196966689172e-05
+    },
+    {
+      "temperature_k": 373.15,
+      "density_kg_m3": 1.0451787103179846,
+      "dynamic_viscosity_pa_s": 2.4506919849650892e-05
+    },
+    {
+      "temperature_k": 393.15,
+      "density_kg_m3": 0.9919313416083866,
+      "dynamic_viscosity_pa_s": 2.5503399625571316e-05
+    },
+    {
+      "temperature_k": 413.15,
+      "density_kg_m3": 0.9438538336903896,
+      "dynamic_viscosity_pa_s": 2.6478026776205445e-05
+    },
+    {
+      "temperature_k": 433.15,
+      "density_kg_m3": 0.900227086811643,
+      "dynamic_viscosity_pa_s": 2.7432077539260007e-05
+    },
+    {
+      "temperature_k": 453.15,
+      "density_kg_m3": 0.860459635972171,
+      "dynamic_viscosity_pa_s": 2.8366725438795643e-05
+    },
+    {
+      "temperature_k": 473.15,
+      "density_kg_m3": 0.824060499005151,
+      "dynamic_viscosity_pa_s": 2.9283051539356537e-05
+    },
+    {
+      "temperature_k": 493.15,
+      "density_kg_m3": 0.7906186819689499,
+      "dynamic_viscosity_pa_s": 3.0182053552182555e-05
+    },
+    {
+      "temperature_k": 513.15,
+      "density_kg_m3": 0.7597875098910296,
+      "dynamic_viscosity_pa_s": 3.106465391909313e-05
+    },
+    {
+      "temperature_k": 533.15,
+      "density_kg_m3": 0.7312725059554476,
+      "dynamic_viscosity_pa_s": 3.1931706991466635e-05
+    },
+    {
+      "temperature_k": 553.15,
+      "density_kg_m3": 0.7048219147600225,
+      "dynamic_viscosity_pa_s": 3.278400541119742e-05
+    },
+    {
+      "temperature_k": 573.15,
+      "density_kg_m3": 0.680219219701075,
+      "dynamic_viscosity_pa_s": 3.362228578930648e-05
+    },
+    {
+      "temperature_k": 593.15,
+      "density_kg_m3": 0.6572771811036472,
+      "dynamic_viscosity_pa_s": 3.444723376694296e-05
+    },
+    {
+      "temperature_k": 613.15,
+      "density_kg_m3": 0.6358330460397934,
+      "dynamic_viscosity_pa_s": 3.5259488533316064e-05
+    },
+    {
+      "temperature_k": 633.15,
+      "density_kg_m3": 0.6157446695065536,
+      "dynamic_viscosity_pa_s": 3.60596468658474e-05
+    },
+    {
+      "temperature_k": 653.15,
+      "density_kg_m3": 0.5968873507524669,
+      "dynamic_viscosity_pa_s": 3.684826674958762e-05
+    },
+    {
+      "temperature_k": 673.15,
+      "density_kg_m3": 0.5791512354112228,
+      "dynamic_viscosity_pa_s": 3.762587062567223e-05
+    },
+    {
+      "temperature_k": 693.15,
+      "density_kg_m3": 0.5624391687322688,
+      "dynamic_viscosity_pa_s": 3.8392948312229776e-05
+    },
+    {
+      "temperature_k": 713.15,
+      "density_kg_m3": 0.5466649110438727,
+      "dynamic_viscosity_pa_s": 3.914995963561512e-05
+    },
+    {
+      "temperature_k": 733.15,
+      "density_kg_m3": 0.5317516460542386,
+      "dynamic_viscosity_pa_s": 3.989733680502873e-05
+    },
+    {
+      "temperature_k": 753.15,
+      "density_kg_m3": 0.5176307273926676,
+      "dynamic_viscosity_pa_s": 4.063548655941171e-05
+    },
+    {
+      "temperature_k": 773.15,
+      "density_kg_m3": 0.5042406201302192,
+      "dynamic_viscosity_pa_s": 4.1364792111892224e-05
+    },
+    {
+      "temperature_k": 793.15,
+      "density_kg_m3": 0.4915260027740256,
+      "dynamic_viscosity_pa_s": 4.208561491392902e-05
+    },
+    {
+      "temperature_k": 813.15,
+      "density_kg_m3": 0.4794370020392225,
+      "dynamic_viscosity_pa_s": 4.279829625858508e-05
+    },
+    {
+      "temperature_k": 833.15,
+      "density_kg_m3": 0.4679285380361285,
+      "dynamic_viscosity_pa_s": 4.350315874001183e-05
+    },
+    {
+      "temperature_k": 853.15,
+      "density_kg_m3": 0.4569597617151174,
+      "dynamic_viscosity_pa_s": 4.4200507584182426e-05
+    },
+    {
+      "temperature_k": 873.15,
+      "density_kg_m3": 0.4464935697470831,
+      "dynamic_viscosity_pa_s": 4.48906318641372e-05
+    },
+    {
+      "temperature_k": 893.15,
+      "density_kg_m3": 0.4364961846787723,
+      "dynamic_viscosity_pa_s": 4.557380561145957e-05
+    },
+    {
+      "temperature_k": 913.15,
+      "density_kg_m3": 0.42693679033766646,
+      "dynamic_viscosity_pa_s": 4.6250288834353305e-05
+    },
+    {
+      "temperature_k": 933.15,
+      "density_kg_m3": 0.4177872141835759,
+      "dynamic_viscosity_pa_s": 4.692032845151653e-05
+    },
+    {
+      "temperature_k": 953.15,
+      "density_kg_m3": 0.4090216497005512,
+      "dynamic_viscosity_pa_s": 4.7584159149978715e-05
+    },
+    {
+      "temperature_k": 973.15,
+      "density_kg_m3": 0.4006164130603002,
+      "dynamic_viscosity_pa_s": 4.824200417416646e-05
+    },
+    {
+      "temperature_k": 993.15,
+      "density_kg_m3": 0.3925497292192732,
+      "dynamic_viscosity_pa_s": 4.889407605267297e-05
+    },
+    {
+      "temperature_k": 1013.15,
+      "density_kg_m3": 0.3848015433768336,
+      "dynamic_viscosity_pa_s": 4.95405772685112e-05
+    },
+    {
+      "temperature_k": 1033.15,
+      "density_kg_m3": 0.37735335435360945,
+      "dynamic_viscosity_pa_s": 5.01817008780186e-05
+    },
+    {
+      "temperature_k": 1053.15,
+      "density_kg_m3": 0.3701880669726445,
+      "dynamic_viscosity_pa_s": 5.081763108304237e-05
+    },
+    {
+      "temperature_k": 1073.15,
+      "density_kg_m3": 0.3632898609615362,
+      "dynamic_viscosity_pa_s": 5.144854376055618e-05
+    },
+    {
+      "temperature_k": 1093.15,
+      "density_kg_m3": 0.35664407425747424,
+      "dynamic_viscosity_pa_s": 5.2074606953438955e-05
+    },
+    {
+      "temperature_k": 1113.15,
+      "density_kg_m3": 0.35023709890192867,
+      "dynamic_viscosity_pa_s": 5.269598132577072e-05
+    },
+    {
+      "temperature_k": 1133.15,
+      "density_kg_m3": 0.34405628796805765,
+      "dynamic_viscosity_pa_s": 5.3312820585670066e-05
+    },
+    {
+      "temperature_k": 1153.15,
+      "density_kg_m3": 0.3380898721801879,
+      "dynamic_viscosity_pa_s": 5.392527187840131e-05
+    },
+    {
+      "temperature_k": 1173.15,
+      "density_kg_m3": 0.3323268850677477,
+      "dynamic_viscosity_pa_s": 5.4533476152217496e-05
+    },
+    {
+      "temperature_k": 1193.15,
+      "density_kg_m3": 0.32675709565144023,
+      "dynamic_viscosity_pa_s": 5.5137568499170005e-05
+    },
+    {
+      "temperature_k": 1213.15,
+      "density_kg_m3": 0.3213709477917409,
+      "dynamic_viscosity_pa_s": 5.57376784729073e-05
+    },
+    {
+      "temperature_k": 1233.15,
+      "density_kg_m3": 0.31615950544278837,
+      "dynamic_viscosity_pa_s": 5.633393038529614e-05
+    },
+    {
+      "temperature_k": 1253.15,
+      "density_kg_m3": 0.31111440315146255,
+      "dynamic_viscosity_pa_s": 5.692644358353293e-05
+    },
+    {
+      "temperature_k": 1273.15,
+      "density_kg_m3": 0.3062278012244847,
+      "dynamic_viscosity_pa_s": 5.7515332709260066e-05
+    }
+  ]
+}

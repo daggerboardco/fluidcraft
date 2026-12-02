@@ -2,8 +2,24 @@
   "schema_version": 1,
   "id": "dry_air",
   "composition": "CoolProp dry-air mixture; fixed-reference-density approximation",
-  "source": "CoolProp 7.2.0 (98b3523d5daa98454618d381d2ae53f7471d216b); HEOS::Air; https://github.com/CoolProp/CoolProp/tree/v7.2.0; conservative single-phase envelope; sodium phase bounds: https://webbook.nist.gov/cgi/cbook.cgi?ID=C7440235&Units=SI&Mask=4",
+  "source": "CoolProp 7.2.0 (98b3523d5daa98454618d381d2ae53f7471d216b); HEOS::Air; https://github.com/CoolProp/CoolProp/tree/v7.2.0; conservative single-phase envelope",
   "redistribution": "Generated using MIT-licensed CoolProp; see LICENSES/CoolProp.txt",
+  "sources": [
+    {
+      "property": "density",
+      "key": "Lemmon-JPCRD-2000",
+      "short": "Lemmon et al. (2000)",
+      "citation": "Eric W. Lemmon, Richard T. Jacobsen, Steven G. Penoncello and Daniel G. Friend (2000). Thermodynamic Properties of Air and Mixtures of Nitrogen, Argon, and Oxygen from 60 to 2000 K at Pressures to 2000 MPa. J. Phys. Chem. Ref. Data 29, 331–385.",
+      "doi": "10.1063/1.1285884"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Lemmon-IJT-2004",
+      "short": "Lemmon and Jacobsen (2004)",
+      "citation": "E. W. Lemmon and R. T Jacobsen (2004). Viscosity and Thermal Conductivity Equations for Nitrogen, Oxygen, Argon, and Air. Int. J. Thermophys. 25, 21–69.",
+      "doi": "10.1023/B:IJOT.0000022327.04529.f3"
+    }
+  ],
   "phase": "gas",
   "pressure_pa": 101325.0,
   "single_phase_min_k": 250.0,

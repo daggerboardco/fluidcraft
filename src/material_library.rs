@@ -2,9 +2,11 @@
 //! Scenario: its **Environment**, the material assigned to each body, and
 //! the study's **Local** copy of every material it uses.
 //!
-//! **Default** is built in and read-only: the built-in fluids
-//! (`data/fluids/*.json`) and the Default solids (`data/solids/
-//! default-solids.json`, generated from docs/materials/default-solids.md).
+//! **Default** is built in and read-only: the Default fluids
+//! (`data/fluids/*.json`, listed with their groups in
+//! `data/fluids/library.json`, [`crate::default_fluids`]) and the Default
+//! solids (`data/solids/default-solids.json`, generated from
+//! docs/materials/default-solids.md).
 //! **My Materials** is the user's own library; it is made and edited in the
 //! Material Editor, which comes later, so it is empty here.
 //!
@@ -33,6 +35,8 @@ pub const MAX_KEY: usize = crate::geometry_tree::MAX_KEY;
 const MAX_TEXT: usize = 4096;
 /// Most samples a Local fluid table may hold.
 const MAX_SAMPLES: usize = 10_000;
+/// The most sources a saved fluid may cite.
+const MAX_SOURCES: usize = 64;
 /// The Environment's defaults: 101 325 Pa and 20 °C (CONTEXT.md).
 pub const DEFAULT_PRESSURE_PA: f64 = 101_325.0;
 pub const DEFAULT_TEMPERATURE_K: f64 = 293.15;
@@ -95,7 +99,7 @@ impl MaterialType {
 #[serde(deny_unknown_fields)]
 pub struct SolidValue {
     pub value: f64,
-    /// The source's key letter in docs/materials/default-solids.md.
+    /// The source's key in docs/materials/default-solids.md ("M", "H698").
     pub source: String,
     /// Words beside the value in the table ("at 25 °C").
     pub qualifier: String,
@@ -105,6 +109,14 @@ pub struct SolidValue {
     pub check: bool,
     /// The table's cell, as written.
     pub text: String,
+    /// The source's item the cell names, where its link needs one (a
+    /// Wikidata item, "Q758"); empty otherwise. Library data only: a Local
+    /// copy has none ([`Material::local_copy`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub item: String,
+    /// The link to the value's source. Library data only, like `item`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
 }
 
 /// A solid's constant properties at about 20 °C, in SI units. Only the
@@ -130,7 +142,12 @@ pub struct Solid {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SolidSource {
+    /// The full citation.
     pub source: String,
+    /// Its link; "{item}" stands for the item a value names. Library data
+    /// only: a Local copy has none ([`Material::local_copy`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub link: String,
     pub licence: String,
 }
 
@@ -178,6 +195,33 @@ struct LocalCopy {
 }
 
 impl Material {
+    /// The study's Local copy of this material: its values and its own
+    /// `source` text, without the library's citations and links (a fluid's
+    /// `sources`, a solid value's `item` and `url`, a source's `link`).
+    /// Those are looked up in the library by reference ([`lookup`]) when
+    /// shown, so a study saved now keeps the Local copy format earlier
+    /// builds read: they refuse unknown fields and would drop the copy,
+    /// leaving its bodies Unassigned.
+    pub fn local_copy(&self) -> Material {
+        let mut copy = self.clone();
+        match &mut copy.data {
+            MaterialData::Fluid(d) => d.sources.clear(),
+            MaterialData::Solid(s) => {
+                for v in std::iter::once(&mut s.density_kg_m3)
+                    .chain(s.conductivity_w_m_k.as_mut())
+                    .chain(s.specific_heat_j_kg_k.as_mut())
+                {
+                    v.item.clear();
+                    v.url.clear();
+                }
+                for source in s.sources.values_mut() {
+                    source.link.clear();
+                }
+            }
+        }
+        copy
+    }
+
     pub fn kind(&self) -> MaterialType {
         match self.data {
             MaterialData::Fluid(_) => MaterialType::Fluid,
@@ -240,15 +284,24 @@ impl Material {
                     ]
                     .iter()
                     .all(|s| short(s))
+                    && d.sources.len() <= MAX_SOURCES
+                    && d.sources.iter().all(|s| s.texts().all(short))
                     && d.validate().is_ok()
             }
             MaterialData::Solid(s) => {
                 let value_ok = |v: &SolidValue| {
                     v.value.is_finite()
                         && v.value > 0.0
-                        && [&v.source, &v.qualifier, &v.source_note, &v.text]
-                            .iter()
-                            .all(|t| short(t))
+                        && [
+                            &v.source,
+                            &v.qualifier,
+                            &v.source_note,
+                            &v.text,
+                            &v.item,
+                            &v.url,
+                        ]
+                        .iter()
+                        .all(|t| short(t))
                 };
                 value_ok(&s.density_kg_m3)
                     && s.conductivity_w_m_k.as_ref().is_none_or(value_ok)
@@ -257,9 +310,9 @@ impl Material {
                         .iter()
                         .all(|t| short(t))
                     && s.sources.len() <= 16
-                    && s.sources
-                        .iter()
-                        .all(|(k, v)| short(k) && short(&v.source) && short(&v.licence))
+                    && s.sources.iter().all(|(k, v)| {
+                        short(k) && short(&v.source) && short(&v.link) && short(&v.licence)
+                    })
             }
         }
     }
@@ -276,19 +329,50 @@ pub struct OutsideData {
     pub used_k: f64,
 }
 
-/// The built-in fluids: id and the name shown.
-pub const FLUIDS: [(&str, &str); 3] = [
-    ("water", "Water"),
-    ("dry_air", "Dry air"),
-    ("liquid_sodium", "Liquid sodium"),
-];
+/// The fluid the Edit material dialog offers first: Water, the default
+/// fluid, though the Default library lists Gas first.
+pub const FIRST_FLUID: &str = "water";
 
 /// The name shown for built-in fluid `id`, or the id itself.
 pub fn fluid_name(id: &str) -> &str {
-    FLUIDS
-        .iter()
-        .find(|(fluid, _)| *fluid == id)
-        .map_or(id, |(_, name)| name)
+    crate::default_fluids::find(id).map_or(id, |fluid| fluid.name.as_str())
+}
+
+/// The group a material is listed under: a Default fluid's group ("Gas",
+/// "Water and solutions", …, [`crate::default_fluids::GROUPS`]); None for
+/// solids and My Materials.
+pub fn group(material: &Material) -> Option<&'static str> {
+    if material.library != Library::Default || material.kind() != MaterialType::Fluid {
+        return None;
+    }
+    let id = material.reference.rsplit('/').next()?;
+    crate::default_fluids::find(id).map(|fluid| fluid.group.as_str())
+}
+
+/// `materials` in runs under their [`group`], in list order: (group,
+/// materials). The Default library lists its fluids group by group, so
+/// each group is one run.
+pub fn grouped(materials: &[Material]) -> Vec<(Option<&'static str>, Vec<&Material>)> {
+    let mut out: Vec<(Option<&'static str>, Vec<&Material>)> = Vec::new();
+    for material in materials {
+        let group = group(material);
+        match out.last_mut() {
+            Some((last, run)) if *last == group => run.push(material),
+            _ => out.push((group, vec![material])),
+        }
+    }
+    out
+}
+
+/// The material Edit material offers when the bodies have none: Water for
+/// the Default fluids, else the first in the list.
+pub fn first_choice(library: Library, kind: MaterialType) -> Option<String> {
+    let list = materials(library, kind);
+    let water = reference(library, kind, FIRST_FLUID);
+    list.iter()
+        .find(|m| m.reference == water)
+        .or(list.first())
+        .map(|m| m.reference.clone())
 }
 
 /// The reference of a library material.
@@ -296,18 +380,24 @@ pub fn reference(library: Library, kind: MaterialType, id: &str) -> String {
     format!("{}/{}/{id}", library.key(), kind.key())
 }
 
-/// The Default library, in the order the dialog lists it: the built-in
-/// fluids, then the Default solids in table order.
+/// The Default library, in the order the dialog lists it: the Default
+/// fluids group by group, then the Default solids in table order.
 pub fn default_library() -> &'static [Material] {
     static DEFAULT: std::sync::OnceLock<Vec<Material>> = std::sync::OnceLock::new();
     DEFAULT.get_or_init(|| {
         let mut out = Vec::new();
-        for (id, name) in FLUIDS {
-            let definition = crate::materials::builtin(id).expect("built-in fluid");
+        // The Default fluids group by group (docs/materials/default-fluids.md).
+        let fluids = crate::default_fluids::GROUPS.iter().flat_map(|group| {
+            crate::default_fluids::fluids()
+                .iter()
+                .filter(move |fluid| fluid.group == *group)
+        });
+        for fluid in fluids {
+            let definition = crate::materials::builtin(&fluid.id).expect("built-in fluid");
             out.push(Material {
-                reference: reference(Library::Default, MaterialType::Fluid, id),
+                reference: reference(Library::Default, MaterialType::Fluid, &fluid.id),
                 library: Library::Default,
-                name: name.into(),
+                name: fluid.name.clone(),
                 data: MaterialData::Fluid(definition),
             });
         }
@@ -557,7 +647,7 @@ impl StudyMaterials {
         }
         self.local
             .entry(material.reference.clone())
-            .or_insert_with(|| material.clone());
+            .or_insert_with(|| material.local_copy());
         self.drop_unused();
         Assigned { also }
     }
@@ -608,7 +698,7 @@ impl StudyMaterials {
                 let copy = LocalCopy {
                     library: m.library,
                     name: m.name.clone(),
-                    data: m.data.clone(),
+                    data: m.local_copy().data,
                 };
                 (r.clone(), serde_json::to_value(copy).unwrap_or(Value::Null))
             })
@@ -656,7 +746,8 @@ impl StudyMaterials {
                     library: copy.library,
                     name: copy.name,
                     data: copy.data,
-                };
+                }
+                .local_copy();
                 if material.check() {
                     out.local.insert(reference.clone(), material);
                 }

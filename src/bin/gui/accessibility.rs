@@ -301,6 +301,31 @@ pub(super) fn unit_combo(
     combo_box(ui, combo, name, current, items)
 }
 
+/// [`combo`] with its items in groups, each under its group's name (an
+/// empty name: no heading). The names are not items: arrow keys and Tab pass
+/// over them, so each item has its group's name as its accessible
+/// description. The list is taller than a plain combo's, so most groups show
+/// without scrolling. Returns whether the choice changed and the combo
+/// button's id.
+pub(super) fn grouped_combo(
+    ui: &mut egui::Ui,
+    label: &str,
+    current: &mut String,
+    groups: &[(&str, Vec<String>)],
+) -> (bool, egui::Id) {
+    let mut items = Vec::new();
+    let mut headings = Vec::new();
+    for (group, names) in groups {
+        headings.push((items.len(), *group));
+        items.extend(names.iter().cloned());
+    }
+    let combo = egui::ComboBox::from_label(label).height(GROUPED_COMBO_HEIGHT);
+    combo_box_with_headings(ui, combo, label, current, &items, &headings)
+}
+
+/// The most a [`grouped_combo`]'s open list takes before it scrolls.
+const GROUPED_COMBO_HEIGHT: f32 = 480.0;
+
 fn combo_box(
     ui: &mut egui::Ui,
     combo: egui::ComboBox,
@@ -308,11 +333,53 @@ fn combo_box(
     current: &mut String,
     items: &[String],
 ) -> (bool, egui::Id) {
+    combo_box_with_headings(ui, combo, label, current, items, &[])
+}
+
+/// [`combo_box`], with `headings`: (index of the first item under it, text;
+/// empty: no heading). Each item under a heading has it as its description.
+fn combo_box_with_headings(
+    ui: &mut egui::Ui,
+    combo: egui::ComboBox,
+    label: &str,
+    current: &mut String,
+    items: &[String],
+    headings: &[(usize, &str)],
+) -> (bool, egui::Id) {
     let mut changed = false;
     let mut item_focus = None;
+    let scrolled = ui.scope_id().with(("fluidcraft-combo-scrolled", label));
     let inner = combo.selected_text(current.as_str()).show_ui(ui, |ui| {
-        for item in items {
+        // A grouped list is long: on opening, scroll the current choice
+        // into view once.
+        let scroll = !headings.is_empty()
+            && ui.ctx().data_mut(|d| {
+                let first = d.get_temp::<bool>(scrolled).is_none();
+                d.insert_temp(scrolled, true);
+                first
+            });
+        let mut group = None;
+        for (index, item) in items.iter().enumerate() {
+            for (_, heading) in headings.iter().filter(|(at, _)| *at == index) {
+                group = (!heading.is_empty()).then_some(*heading);
+                if group.is_none() {
+                    continue;
+                }
+                if index > 0 {
+                    ui.separator();
+                }
+                ui.label(egui::RichText::new(*heading).strong());
+            }
             let response = ui.selectable_value(current, item.clone(), item);
+            // Arrow keys pass over the headings, so a screen reader hears
+            // each item's group in its description.
+            if let Some(group) = group {
+                ui.ctx()
+                    .accesskit_node_builder(response.id, |node| node.set_description(group));
+            }
+            if scroll && item == current {
+                response.scroll_to_me(Some(egui::Align::Center));
+            }
             if response.has_focus() {
                 item_focus = Some(response.id);
             }
@@ -323,6 +390,10 @@ fn combo_box(
         }
     });
     let id = inner.response.id;
+    if inner.inner.is_none() && !headings.is_empty() {
+        // Closed: the next opening scrolls again.
+        ui.ctx().data_mut(|d| d.remove::<bool>(scrolled));
+    }
     // Orca on the pinned AT-SPI bridge speaks a combo box's name but not its
     // value, so the name carries the selection too.
     // TODO: drop the value from the name once the pinned AccessKit AT-SPI
@@ -1670,5 +1741,65 @@ mod tests {
                 vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
             );
         }
+    }
+
+    #[test]
+    fn a_grouped_list_gives_each_item_its_group_as_description() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let groups = [
+            ("Gas", vec!["Dry air".to_owned(), "Nitrogen".to_owned()]),
+            ("", vec!["My fluid".to_owned()]),
+            ("Molten salt", vec!["Solar salt".to_owned()]),
+        ];
+        let mut current = "Nitrogen".to_owned();
+        let mut run = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    grouped_combo(ui, "Name", &mut current, &groups);
+                },
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+        let tree = run(vec![]);
+        let (_, combo) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Name: Nitrogen"))
+            .unwrap();
+        let bounds = combo.bounds().unwrap();
+        let at = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let click = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(vec![egui::Event::PointerMoved(at), click(true)]);
+        run(vec![click(false)]);
+        let tree = run(vec![]);
+        let description = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label) && n.role() != egui::accesskit::Role::Label)
+                .unwrap_or_else(|| panic!("{label} listed"))
+                .1
+                .description()
+                .map(str::to_owned)
+        };
+        assert_eq!(description("Dry air").as_deref(), Some("Gas"));
+        assert_eq!(description("Nitrogen").as_deref(), Some("Gas"));
+        // An unnamed group has no heading, and does not keep the one above.
+        assert_eq!(description("My fluid"), None);
+        assert_eq!(description("Solar salt").as_deref(), Some("Molten salt"));
     }
 }

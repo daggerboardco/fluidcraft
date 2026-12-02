@@ -4,6 +4,26 @@
   "composition": "Na",
   "source": "CoolProp 7.2.0 (98b3523d5daa98454618d381d2ae53f7471d216b); INCOMP::LiqNa; https://github.com/CoolProp/CoolProp/tree/v7.2.0; conservative single-phase envelope; sodium phase bounds: https://webbook.nist.gov/cgi/cbook.cgi?ID=C7440235&Units=SI&Mask=4",
   "redistribution": "Generated using MIT-licensed CoolProp; see LICENSES/CoolProp.txt",
+  "sources": [
+    {
+      "property": "density",
+      "key": "Fink-ANL-1995",
+      "short": "Fink and Leibowitz (1995)",
+      "citation": "J. K. Fink and L. Leibowitz (1995). Thermodynamic and Transport Properties of Sodium Liquid and Vapor. Report ANL/RE-95/2, Argonne National Laboratory.",
+      "doi": "10.2172/94649",
+      "url": "https://www.osti.gov/biblio/94649",
+      "note": "CoolProp records no reference for INCOMP::LiqNa; its data matches this report's recommended values"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Fink-ANL-1995",
+      "short": "Fink and Leibowitz (1995)",
+      "citation": "J. K. Fink and L. Leibowitz (1995). Thermodynamic and Transport Properties of Sodium Liquid and Vapor. Report ANL/RE-95/2, Argonne National Laboratory.",
+      "doi": "10.2172/94649",
+      "url": "https://www.osti.gov/biblio/94649",
+      "note": "CoolProp records no reference for INCOMP::LiqNa; its data matches this report's recommended values"
+    }
+  ],
   "phase": "liquid",
   "pressure_pa": 101325.0,
   "single_phase_min_k": 370.96,

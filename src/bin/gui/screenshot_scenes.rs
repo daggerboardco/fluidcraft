@@ -334,6 +334,17 @@ fn screenshot_scenes() {
     app.open_material_dialog(vec!["body".into()], None);
     Shot::new().save(&mut app, &dir, "10-edit-material-fluid");
 
+    // Its open Name list: the Default fluids under their groups' names (#66).
+    let mut shot = Shot::new();
+    let mut app = pipe_on(fixtures, PHYSICS, "10b-edit-material-fluid-list");
+    app.open_material_dialog(vec!["body".into()], None);
+    // The modal's first frame only sizes it.
+    for _ in 0..3 {
+        shot.frame(&mut app, vec![]);
+    }
+    shot.click(&mut app, "Name: Water");
+    shot.save(&mut app, &dir, "10b-edit-material-fluid-list");
+
     let mut app = external_on(fixtures, PHYSICS, "11-edit-material-solid");
     app.open_material_dialog(vec!["body".into()], None);
     if let Some(dialog) = app.material_dialog.as_mut() {

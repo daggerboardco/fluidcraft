@@ -58,7 +58,8 @@ pub enum Command {
         initial: Option<Box<crate::initial::Initial>>,
         /// Output path for the new OpenFOAM case.
         path: std::path::PathBuf,
-        /// Built-in fluid: water, dry_air or liquid_sodium.
+        /// Built-in fluid: a Default library id (data/fluids/library.json),
+        /// such as water, dry_air or ethylene_glycol_50.
         #[arg(long, requires = "temperature_k", conflicts_with = "fluid_file")]
         fluid: Option<String>,
         /// Sourced JSON fluid definition (temperature required).

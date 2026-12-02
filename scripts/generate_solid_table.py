@@ -1,9 +1,11 @@
 """Generate data/solids/default-solids.json from docs/materials/default-solids.md.
 
 The document's "First version" table is the agreed list of Default solids. Each
-value is copied exactly as the table gives it, with the key letter of its source
-and any words around it; a cell with no value ("—") stays empty (null). Nothing is
-filled in from elsewhere.
+value is copied exactly as the table gives it, with the key of its source and any
+words around it; a cell with no value ("—") stays empty (null). Nothing is filled
+in from elsewhere. Every value also gets the link to its source: the source's link,
+or, where that link names an item ("{item}", as Wikidata's does), the item the
+value's cell gives after the key ("(D Q758)").
 
     python3 scripts/generate_solid_table.py          # write the JSON file
     python3 scripts/generate_solid_table.py --check  # fail if it is out of date
@@ -18,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs/materials/default-solids.md"
 OUT = ROOT / "data/solids/default-solids.json"
 TABLE_HEADING = "## First version"
-SOURCES_HEADER = ["Key", "Source", "Licence"]
+SOURCES_HEADER = ["Key", "Upstream source", "Link", "Licence"]
+ITEM = "{item}"
 TABLE_HEADER = ["#", "Solid", "Group", "Grade", "ρ", "k", "cp", "Notes"]
 EMPTY = "—"
 # A number, then optional words, then "(key[, more])" at the end of the cell.
@@ -67,9 +70,13 @@ def value(cell, keys):
     if not match:
         raise ValueError(f"unreadable value: {cell!r}")
     parts = [p.strip() for p in match["paren"].split(",")]
-    source, rest = parts[0], parts[1:]
+    source, _, item = parts[0].partition(" ")
+    rest = parts[1:]
     if source not in keys:
         raise ValueError(f"unknown source key {source!r} in {cell!r}")
+    link = keys[source]["link"]
+    if (ITEM in link) != bool(item) or " " in item:
+        raise ValueError(f"source {source} needs {'an' if ITEM in link else 'no'} item: {cell!r}")
     check = "check" in rest
     notes = [p for p in rest if p != "check"]
     words = match["words"].strip().lstrip(",").strip()
@@ -80,6 +87,8 @@ def value(cell, keys):
         "source_note": ", ".join(notes),
         "check": check,
         "text": cell,
+        "item": item,
+        "url": link.replace(ITEM, item),
     }
 
 
@@ -95,7 +104,10 @@ def generate(text):
     sources = next((rows for _, rows in found if rows[0] == SOURCES_HEADER), None)
     if sources is None:
         raise ValueError("the source key table is missing")
-    keys = {row[0]: {"source": row[1], "licence": row[2]} for row in sources[2:]}
+    keys = {row[0]: {"source": row[1], "link": row[2], "licence": row[3]} for row in sources[2:]}
+    for key, source in keys.items():
+        if not re.fullmatch(r"https://\S+", source["link"]):
+            raise ValueError(f"source {key} needs an https link, not {source['link']!r}")
     table = next(
         (rows for heading, rows in found if heading.startswith(TABLE_HEADING)), None
     )

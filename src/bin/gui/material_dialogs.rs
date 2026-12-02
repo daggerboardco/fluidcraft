@@ -190,7 +190,7 @@ pub(super) fn summary_lines(
 }
 
 /// A Default solid's value as its table writes it, with its unit, its
-/// words and its source: "121 W/(m·K) at 25 °C (source H)".
+/// words and its source: "121 W/(m·K) at 25 °C (source H694)".
 fn solid_value(v: &library::SolidValue, unit: &str) -> String {
     let number: String = v
         .text
@@ -546,11 +546,9 @@ impl Workspace {
             }
         };
         let library = shared.map_or(Library::Default, |m| m.library);
-        let chosen = shared.map(|m| m.reference.clone()).or_else(|| {
-            library::materials(library, kind)
-                .first()
-                .map(|m| m.reference.clone())
-        });
+        let chosen = shared
+            .map(|m| m.reference.clone())
+            .or_else(|| library::first_choice(library, kind));
         self.material_dialog = Some(MaterialDialog {
             bodies,
             library,
@@ -784,9 +782,7 @@ impl Workspace {
             if changed {
                 if let Some(library) = Library::ALL.into_iter().find(|l| l.name() == name) {
                     dialog.library = library;
-                    dialog.chosen = library::materials(library, dialog.kind)
-                        .first()
-                        .map(|m| m.reference.clone());
+                    dialog.chosen = library::first_choice(library, dialog.kind);
                 }
             }
             let kinds: Vec<String> = MaterialType::ALL
@@ -798,9 +794,7 @@ impl Workspace {
             if changed {
                 if let Some(kind) = MaterialType::ALL.into_iter().find(|k| k.name() == kind) {
                     dialog.kind = kind;
-                    dialog.chosen = library::materials(dialog.library, kind)
-                        .first()
-                        .map(|m| m.reference.clone());
+                    dialog.chosen = library::first_choice(dialog.library, kind);
                 }
             }
             let mut stops = vec![library_combo, type_combo];
@@ -811,10 +805,22 @@ impl Workspace {
                 };
                 accessibility::status(ui, text);
             } else {
-                let names: Vec<String> = choices.iter().map(|m| m.name.clone()).collect();
                 let mut name = chosen.as_ref().map(|m| m.name.clone()).unwrap_or_default();
-                let (changed, name_combo) =
-                    accessibility::combo_with_id(ui, "Name", &mut name, &names);
+                let groups = library::grouped(&choices);
+                let (changed, name_combo) = if groups.iter().any(|(g, _)| g.is_some()) {
+                    // The Default fluids under their groups' names (#66).
+                    let groups: Vec<(&str, Vec<String>)> = groups
+                        .into_iter()
+                        .map(|(group, list)| {
+                            let names = list.iter().map(|m| m.name.clone()).collect();
+                            (group.unwrap_or_default(), names)
+                        })
+                        .collect();
+                    accessibility::grouped_combo(ui, "Name", &mut name, &groups)
+                } else {
+                    let names: Vec<String> = choices.iter().map(|m| m.name.clone()).collect();
+                    accessibility::combo_with_id(ui, "Name", &mut name, &names)
+                };
                 if changed {
                     dialog.chosen = choices
                         .iter()
@@ -1137,7 +1143,7 @@ mod tests {
         let al = solid("aluminium-7075-t6");
         assert_eq!(
             solid_value(al.conductivity_w_m_k.as_ref().unwrap(), "W/(m·K)"),
-            "121 W/(m·K) at 25 °C (source H)"
+            "121 W/(m·K) at 25 °C (source H694)"
         );
         let foam = solid("polyurethane-foam-rigid");
         assert_eq!(

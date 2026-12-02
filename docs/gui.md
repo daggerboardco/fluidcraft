@@ -111,6 +111,12 @@ on the body that holds it (the fluid region, or the flow box in External flow) a
 temperature as the Environment's; documents still save the older `fluid` and
 `temperature` entries for earlier versions.
 
+The Edit material dialog's Name list gives the Default fluids
+(docs/materials/default-fluids.md) under their group names: Gas, Water and solutions,
+Molten salt, Liquid metal, Fuel and solvent (#66). Each fluid has its group as its
+accessible description, since the arrow keys pass over the names. It offers Water first
+and opens scrolled to the current fluid.
+
 Documents saved before this order open on the stage that took over their settings
 (Domain and Materials open Physics, Boundaries opens Boundary conditions); their setup
 data is unchanged. Documents now save `study_stage` with the stage marks, and still

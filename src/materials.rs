@@ -18,11 +18,58 @@ pub struct Definition {
     pub composition: String,
     pub source: String,
     pub redistribution: String,
+    /// The primary literature behind each property (docs/materials); a
+    /// Default fluid cites at least one for density and one for viscosity.
+    /// Absent in user definitions and in Local copies saved before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
     pub phase: String,
     pub pressure_pa: f64,
     pub single_phase_min_k: f64,
     pub single_phase_max_k: f64,
     pub samples: Vec<Sample>,
+}
+
+/// One upstream source of a material property: the publication its value
+/// comes from, as the Default library records it for each fluid and solid.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    /// The property it gives: "density", "dynamic_viscosity",
+    /// "thermal_conductivity" or "specific_heat".
+    pub property: String,
+    /// Its key: a BibTeX key of CoolProp's library for fluids, the source
+    /// letter of docs/materials/default-solids.md for solids.
+    pub key: String,
+    /// Short form, "Wagner and Pruß (2002)".
+    pub short: String,
+    /// The full citation, as plain text.
+    pub citation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doi: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// How the value relates to the source ("G-10 data"), where it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The terms the value is used under, where the library records them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licence: Option<String>,
+}
+
+impl Source {
+    /// Every text field, for length checks.
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        [&self.property, &self.key, &self.short, &self.citation]
+            .into_iter()
+            .map(String::as_str)
+            .chain(
+                [&self.doi, &self.url, &self.note, &self.licence]
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            )
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -229,12 +276,10 @@ pub fn case_files(snapshot: &Snapshot) -> Result<[(&'static str, String); 2]> {
     ])
 }
 
+/// A fluid of the Default library by id (see [`crate::default_fluids`]).
 pub fn builtin(name: &str) -> Result<Definition> {
-    let data = match name {
-        "water" => include_str!("../data/fluids/water.json"),
-        "dry_air" => include_str!("../data/fluids/dry_air.json"),
-        "liquid_sodium" => include_str!("../data/fluids/liquid_sodium.json"),
-        _ => anyhow::bail!("unknown fluid; available: water, dry_air, liquid_sodium"),
+    let Some(data) = crate::default_fluids::table(name) else {
+        anyhow::bail!("unknown fluid; available: {}", crate::default_fluids::ids());
     };
     Ok(serde_json::from_str(data)?)
 }
@@ -249,6 +294,7 @@ mod tests {
             composition: "test".into(),
             source: "synthetic, not a physical fluid".into(),
             redistribution: "CC0".into(),
+            sources: Vec::new(),
             phase: "liquid".into(),
             pressure_pa: 101325.0,
             single_phase_min_k: 270.0,

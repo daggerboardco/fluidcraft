@@ -1,0 +1,273 @@
+{
+  "schema_version": 1,
+  "id": "natural_gas",
+  "composition": "CoolProp typical natural gas: mole fractions methane 0.95123, CO2 0.02555, ethane 0.01835, propane 0.00238, nitrogen 0.00089, n-hexane 0.00079, isobutane 0.0004, n-butane 0.00016, isopentane 0.00014, n-pentane 0.00011; viscosity from CoolProp's approximate mixing rule",
+  "source": "CoolProp 7.2.0 (98b3523d5daa98454618d381d2ae53f7471d216b); HEOS::TypicalNaturalGas.mix; https://github.com/CoolProp/CoolProp/tree/v7.2.0; gas from the 1-atm dew point (CoolProp) up to 500 K, the lowest upper limit of its components' models (isopentane)",
+  "redistribution": "Generated using MIT-licensed CoolProp; see LICENSES/CoolProp.txt",
+  "sources": [
+    {
+      "property": "density",
+      "key": "Setzmann-JPCRD-1991",
+      "short": "Setzmann and Wagner (1991)",
+      "citation": "U. Setzmann and W. Wagner (1991). A New Equation of State and Tables of Thermodynamic Properties for Methane Covering the Range from the Melting Line to 625 K at Pressures up to 1000 MPa. J. Phys. Chem. Ref. Data 20, 1061–1151.",
+      "doi": "10.1063/1.555898"
+    },
+    {
+      "property": "density",
+      "key": "Span-JPCRD-2000",
+      "short": "Span et al. (2000)",
+      "citation": "Roland Span, Eric W. Lemmon, Richard T. Jacobsen, Wolfgang Wagner and Akimichi Yokozeki (2000). A Reference Equation of State for the Thermodynamic Properties of Nitrogen for Temperatures from 63.151 to 1000 K and Pressures to 2200 MPa. J. Phys. Chem. Ref. Data 29, 1361–1433.",
+      "doi": "10.1063/1.1349047"
+    },
+    {
+      "property": "density",
+      "key": "Span-JPCRD-1996",
+      "short": "Span and Wagner (1996)",
+      "citation": "R. Span and W. Wagner (1996). A New Equation of State for Carbon Dioxide Covering the Fluid Region from the Triple Point Temperature to 1100 K at Pressures up to 800 MPa. J. Phys. Chem. Ref. Data 25, 1509–1596.",
+      "doi": "10.1063/1.555991"
+    },
+    {
+      "property": "density",
+      "key": "Buecker-JPCRD-2006",
+      "short": "Buecker and Wagner (2006a)",
+      "citation": "D. Buecker and W. Wagner (2006). A Reference Equation of State for the Thermodynamic Properties of Ethane for Temperatures from the Melting Line to 675 K and Pressures up to 900 MPa. J. Phys. Chem. Ref. Data 35, 205–266.",
+      "doi": "10.1063/1.1859286"
+    },
+    {
+      "property": "density",
+      "key": "Lemmon-JCED-2009",
+      "short": "Lemmon et al. (2009)",
+      "citation": "Eric W. Lemmon, Mark O. McLinden and Wolfgang Wagner (2009). Thermodynamic Properties of Propane. III. A Reference Equation of State for Temperatures from the Melting Line to 650 K and Pressures up to 1000 MPa. J. Chem. Eng. Data 54, 3141–3180.",
+      "doi": "10.1021/je900217v"
+    },
+    {
+      "property": "density",
+      "key": "Buecker-JPCRD-2006B",
+      "short": "Buecker and Wagner (2006b)",
+      "citation": "D. Buecker and W. Wagner (2006). Reference Equations of State for the Thermodynamic Properties of Fluid Phase n-Butane and Isobutane. J. Phys. Chem. Ref. Data 35, 929–1019.",
+      "doi": "10.1063/1.1901687"
+    },
+    {
+      "property": "density",
+      "key": "Lemmon-JCED-2006",
+      "short": "Lemmon and Span (2006)",
+      "citation": "E.W. Lemmon and R. Span (2006). Short Fundamental Equations of State for 20 Industrial Fluids. J. Chem. Eng. Data 51, 785–850.",
+      "doi": "10.1021/je050186n"
+    },
+    {
+      "property": "density",
+      "key": "Thol-FPE-2019-alkanes-pentane",
+      "short": "Thol et al. (2019b)",
+      "citation": "M. Thol, T. Uhde, E.W. Lemmon and R. Span (2019). Fundamental Equations of State for Hydrocarbons. Part I. n-Pentane. Fluid Phase Equilib.",
+      "url": "https://github.com/CoolProp/CoolProp/blob/v7.2.0/CoolPropBibTeXLibrary.bib#L3257",
+      "note": "no DOI found; the link is CoolProp's entry, which gives no volume or pages"
+    },
+    {
+      "property": "density",
+      "key": "Thol-FPE-2019-alkanes-hexane",
+      "short": "Thol et al. (2019a)",
+      "citation": "M. Thol, Y. Wang, E.W. Lemmon and R. Span (2019). Fundamental Equations of State for Hydrocarbons. Part II. n-Hexane. Fluid Phase Equilib.",
+      "url": "https://github.com/CoolProp/CoolProp/blob/v7.2.0/CoolPropBibTeXLibrary.bib#L3264",
+      "note": "no DOI found; the link is CoolProp's entry, which gives no volume or pages"
+    },
+    {
+      "property": "density",
+      "key": "Kunz-JCED-2012",
+      "short": "Kunz and Wagner (2012)",
+      "citation": "O. Kunz and W. Wagner (2012). The GERG-2008 Wide-Range Equation of State for Natural Gases and Other Mixtures: An Expansion of GERG-2004. J. Chem. Eng. Data 57, 3032–3091.",
+      "doi": "10.1021/je300655b",
+      "note": "binary-pair parameters of CoolProp's mixture model, which combines the components' equations of state"
+    },
+    {
+      "property": "density",
+      "key": "Gernert-Thesis-2013",
+      "short": "Gernert (2013)",
+      "citation": "Georg Johannes Gernert (2013). A New Helmholtz Energy Model for Humid Gases and CCS Mixtures. Dissertation, Ruhr-Universität Bochum.",
+      "url": "https://hss-opus.ub.ruhr-uni-bochum.de/opus4/frontdoor/index/index/docId/3673",
+      "note": "binary-pair parameters of CoolProp's mixture model, which combines the components' equations of state"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "QuinonesCisneros-JPCB-2006",
+      "short": "Quiñones-Cisneros and Deiters (2006)",
+      "citation": "Sergio E. Quiñones-Cisneros and Ulrich K. Deiters (2006). Generalization of the Friction Theory for Viscosity Modeling. J. Phys. Chem. B 110, 12820–12834.",
+      "doi": "10.1021/jp0618577",
+      "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Lemmon-IJT-2004",
+      "short": "Lemmon and Jacobsen (2004)",
+      "citation": "E. W. Lemmon and R. T Jacobsen (2004). Viscosity and Thermal Conductivity Equations for Nitrogen, Oxygen, Argon, and Air. Int. J. Thermophys. 25, 21–69.",
+      "doi": "10.1023/B:IJOT.0000022327.04529.f3",
+      "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Laesecke-JPCRD-2017-CO2",
+      "short": "Laesecke and Muzny (2017)",
+      "citation": "A. Laesecke and C. D. Muzny (2017). Reference Correlation for the Viscosity of Carbon Dioxide. Journal of Physical and Chemical Reference Data 46.",
+      "doi": "10.1063/1.4977429",
+      "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Friend-JPCRD-1991",
+      "short": "Friend et al. (1991)",
+      "citation": "Daniel G. Friend, Hepburn Ingham and James F. Ely (1991). Thermophysical Properties of Ethane. J. Phys. Chem. Ref. Data 20, 275–347.",
+      "doi": "10.1063/1.555881",
+      "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Vogel-JPCRD-1998",
+      "short": "Vogel et al. (1998)",
+      "citation": "E. Vogel, C. Küchenmeister, E. Bich and A. Laesecke (1998). Reference Correlation of the Viscosity of Propane. J. Phys. Chem. Ref. Data 27, 947–970.",
+      "doi": "10.1063/1.556025",
+      "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Vogel-IJT-2000",
+      "short": "Vogel et al. (2000)",
+      "citation": "E. Vogel, C. Kuechenmeister and E. Bich (2000). Viscosity Correlation for Isobutane over Wide Ranges of the Fluid Region. Int. J. Thermophys 21, 343–356.",
+      "doi": "10.1023/A:1006623310780",
+      "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Vogel-HTHP-1999",
+      "short": "Vogel et al. (1999)",
+      "citation": "E. Vogel, C. Kuechenmeister and E. Bich (1999). Viscosity for n-Butane in the Fluid Region. High Temp. - High Pressures 31, 173–186.",
+      "doi": "10.1068/htrt154",
+      "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Chung-IECR-1988",
+      "short": "Chung et al. (1988)",
+      "citation": "Chung, Ting Horng, Ajlan, Mohammad, Lee, Lloyd L and Starling, Kenneth E (1988). Generalized multiparameter correlation for nonpolar and polar fluid transport properties. Ind. Eng. Chem. Res. 27, 671–679.",
+      "doi": "10.1021/ie00076a024",
+      "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+    },
+    {
+      "property": "dynamic_viscosity",
+      "key": "Michailidou-JPCRD-2013-Hexane",
+      "short": "Michailidou et al. (2013)",
+      "citation": "E. K. Michailidou, M. J. Assael, M. L. Huber and R. A. Perkins (2013). Reference Correlation of the Viscosity of n-Hexane from the Triple Point to 600 K and up to 100 MPa. J. Phys. Chem. Ref. Data 42, 033104:1–12.",
+      "doi": "10.1063/1.4818980",
+      "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+    }
+  ],
+  "phase": "gas",
+  "pressure_pa": 101325.0,
+  "single_phase_min_k": 213.12,
+  "single_phase_max_k": 500.0,
+  "samples": [
+    {
+      "temperature_k": 218.15,
+      "density_kg_m3": 0.9651360104043468,
+      "dynamic_viscosity_pa_s": 8.525546006423297e-06
+    },
+    {
+      "temperature_k": 223.15,
+      "density_kg_m3": 0.9431736415172766,
+      "dynamic_viscosity_pa_s": 8.703706363538776e-06
+    },
+    {
+      "temperature_k": 233.15,
+      "density_kg_m3": 0.9021508998658164,
+      "dynamic_viscosity_pa_s": 9.055898815663628e-06
+    },
+    {
+      "temperature_k": 243.15,
+      "density_kg_m3": 0.8645840893883545,
+      "dynamic_viscosity_pa_s": 9.402847075156121e-06
+    },
+    {
+      "temperature_k": 253.15,
+      "density_kg_m3": 0.8300492884330127,
+      "dynamic_viscosity_pa_s": 9.74483010046193e-06
+    },
+    {
+      "temperature_k": 263.15,
+      "density_kg_m3": 0.7981900136196761,
+      "dynamic_viscosity_pa_s": 1.008209586648294e-05
+    },
+    {
+      "temperature_k": 273.15,
+      "density_kg_m3": 0.7687041535470802,
+      "dynamic_viscosity_pa_s": 1.0414867187265004e-05
+    },
+    {
+      "temperature_k": 283.15,
+      "density_kg_m3": 0.7413338668665963,
+      "dynamic_viscosity_pa_s": 1.074334605638031e-05
+    },
+    {
+      "temperature_k": 293.15,
+      "density_kg_m3": 0.7158576781948941,
+      "dynamic_viscosity_pa_s": 1.1067716943654414e-05
+    },
+    {
+      "temperature_k": 303.15,
+      "density_kg_m3": 0.6920842268848324,
+      "dynamic_viscosity_pa_s": 1.1388149341612605e-05
+    },
+    {
+      "temperature_k": 313.15,
+      "density_kg_m3": 0.66984727426537,
+      "dynamic_viscosity_pa_s": 1.170480752894865e-05
+    },
+    {
+      "temperature_k": 333.15,
+      "density_kg_m3": 0.629420142862126,
+      "dynamic_viscosity_pa_s": 1.2327366062106636e-05
+    },
+    {
+      "temperature_k": 353.15,
+      "density_kg_m3": 0.5936135820666878,
+      "dynamic_viscosity_pa_s": 1.2936419460670494e-05
+    },
+    {
+      "temperature_k": 373.15,
+      "density_kg_m3": 0.56167518111814,
+      "dynamic_viscosity_pa_s": 1.3532885195843637e-05
+    },
+    {
+      "temperature_k": 393.15,
+      "density_kg_m3": 0.5330081185427702,
+      "dynamic_viscosity_pa_s": 1.4117574551221172e-05
+    },
+    {
+      "temperature_k": 413.15,
+      "density_kg_m3": 0.5071327659427284,
+      "dynamic_viscosity_pa_s": 1.4691210761227e-05
+    },
+    {
+      "temperature_k": 433.15,
+      "density_kg_m3": 0.48365917080221305,
+      "dynamic_viscosity_pa_s": 1.5254442994197269e-05
+    },
+    {
+      "temperature_k": 453.15,
+      "density_kg_m3": 0.4622669708969145,
+      "dynamic_viscosity_pa_s": 1.580785733006091e-05
+    },
+    {
+      "temperature_k": 473.15,
+      "density_kg_m3": 0.44269049186246084,
+      "dynamic_viscosity_pa_s": 1.635198552606962e-05
+    },
+    {
+      "temperature_k": 493.15,
+      "density_kg_m3": 0.42470752723075667,
+      "dynamic_viscosity_pa_s": 1.688731213223509e-05
+    },
+    {
+      "temperature_k": 498.15,
+      "density_kg_m3": 0.4204381577494844,
+      "dynamic_viscosity_pa_s": 1.701982130874897e-05
+    }
+  ]
+}

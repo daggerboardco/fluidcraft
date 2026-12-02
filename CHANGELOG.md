@@ -165,6 +165,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file has changed since its preview was kept, so it is previewed again."). A save
   (Save, Save As, the capture before a run and recovery snapshots) keeps the preview and
   its record only when the source it writes is the one the record names.
+- The Default fluid library's tables (part of #66, docs/materials/default-fluids.md): 22
+  more fluids beside water, dry air and liquid sodium, generated with CoolProp 7.2.0 and
+  listed in `data/fluids/library.json`. Gas: nitrogen, oxygen, carbon dioxide, helium,
+  hydrogen, argon, methane, superheated steam, propane, ammonia and a typical natural gas.
+  Water and solutions: sea water, ethylene glycol–water and propylene glycol–water at 30 %
+  and 50 %, glycerol–water 50 %. Molten salt: solar salt. Fuel and solvent: ethanol,
+  methanol, n-heptane and n-dodecane (stand-ins for gasoline and for diesel and jet fuel).
+  Each table's range was checked at both ends and corrected in the document where the
+  fluid changes phase at 1 atm or CoolProp's model ends; the step keeps linear
+  interpolation within 0.5 % of CoolProp. All 25 are in the Default library: the Edit
+  material dialog's Name list shows the fluids under their groups' names (Gas, Water and
+  solutions, Molten salt, Liquid metal, Fuel and solvent), gives each fluid its group as its
+  accessible description, still offers Water first, and the open list scrolls to the current
+  fluid. `--fluid` accepts every id. Tests check the glycol and glycerol solutions against
+  independent reference values at two temperatures each; propylene glycol–water 50 % runs
+  about 10–20 % high in viscosity below −10 °C, as the document notes.
+  Acetone moved to the missing list: CoolProp's only acetone viscosity is about 20 % off.
+  The generic mineral oils are still to come. Screenshot scene: the open Name list.
 - Units (#148, docs/adr/0007, docs/adr/0016, docs/units.md). Each study has a **Unit
   system**: mm (the default), cm, metre, foot, inch with °F or inch with °C, saved with
   the study and shown beside Geometry in the Design study tree. Right-click Geometry →

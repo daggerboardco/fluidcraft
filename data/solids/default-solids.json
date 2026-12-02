@@ -5,35 +5,58 @@
   "temperature_note": "Constant properties at about 20 °C, SI units.",
   "sources": {
     "M": {
-      "source": "MIL-HDBK-5J, *Metallic Materials and Elements for Aerospace Vehicle Structures* (2003), Distribution Statement A",
+      "source": "MIL-HDBK-5J, *Metallic Materials and Elements for Aerospace Vehicle Structures*, US Department of Defense (31 January 2003), Distribution Statement A",
+      "link": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/",
       "licence": "US government work, public release"
     },
     "N": {
-      "source": "NIST Cryogenic Materials Properties, https://trc.nist.gov/cryogenics/materials/materialproperties.htm (fits evaluated at 293 K)",
+      "source": "NIST Cryogenic Materials Properties, NIST Boulder (fits evaluated at 293 K); the link is its index page, which lists each material's page",
+      "link": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm",
       "licence": "US government work (NIST non-SRD data); ship NIST's public-domain notice"
     },
     "W": {
-      "source": "*Wood Handbook*, FPL-GTR-190, ch. 4, USDA Forest Products Laboratory (2010)",
+      "source": "S. V. Glass and S. L. Zelinka, \"Moisture Relations and Physical Properties of Wood\", ch. 4 of *Wood Handbook*, FPL-GTR-190, USDA Forest Products Laboratory (2010)",
+      "link": "https://research.fs.usda.gov/download/treesearch/37428.pdf",
       "licence": "US government work"
     },
-    "H": {
-      "source": "US military handbooks: MIL-HDBK-694A *Aluminum and Aluminum Alloys*; MIL-HDBK-698A *Copper and Copper Alloys* (1971); MIL-HDBK-722 *Glass* (1969); MIL-HDBK-700A *Plastics* (1975)",
-      "licence": "US government works"
+    "H694": {
+      "source": "MIL-HDBK-694A(MR), *Aluminum and Aluminum Alloys*, US Army Materials Research Agency (15 December 1966), Table VI",
+      "link": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_694A_2073/",
+      "licence": "US government work, public release (Notice 2, 1994)"
+    },
+    "H698": {
+      "source": "MIL-HDBK-698A, *Copper and Copper Alloys*, US Department of Defense (1 June 1971), Tables VI and XV",
+      "link": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/",
+      "licence": "US government work"
+    },
+    "H722": {
+      "source": "MIL-HDBK-722(MR), *Glass*, US Department of Defense (1 August 1969), Tables IV and V",
+      "link": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL-HDBK-722_9508/",
+      "licence": "US government work, public release (Notice 1, 2013)"
+    },
+    "H700": {
+      "source": "MIL-HDBK-700A, *Plastics*, Army Materials and Mechanics Research Center (17 March 1975), Table IV",
+      "link": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL_HDBK_700A_1835/",
+      "licence": "US government work"
     },
     "Z": {
-      "source": "NISTIR 5632, Hubbell & Seltzer (1995), Table 1 (element densities)",
+      "source": "J. H. Hubbell and S. M. Seltzer, *Tables of X-Ray Mass Attenuation Coefficients and Mass Energy-Absorption Coefficients*, NISTIR 5632, NIST (1995), Table 1 (element densities)",
+      "link": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir5632.pdf",
       "licence": "US government work (NIST non-SRD)"
     },
     "F": {
-      "source": "Lyon & Janssens, *Polymer Flammability*, DOT/FAA/AR-05/14, FAA (2005), Table A-3 (values at 295 K)",
+      "source": "R. E. Lyon and M. L. Janssens, *Polymer Flammability*, DOT/FAA/AR-05/14, FAA Office of Aviation Research (2005), Table A-3 (values at 295 K)",
+      "link": "https://www.fire.tc.faa.gov/pdf/05-14.pdf",
       "licence": "US government report; its table compiles values from other publications, so values are used singly, each cited"
     },
     "B": {
-      "source": "Peacock, Davis & Lee, NBSIR 88-3752, NBS (1988), Table 2",
+      "source": "R. D. Peacock, S. Davis and B. T. Lee, *An Experimental Data Set for the Accuracy Assessment of Room Fire Models*, NBSIR 88-3752, NBS (1988), Table 2",
+      "link": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir88-3752.pdf",
       "licence": "US government report; values cited there to other publications, used singly"
     },
     "D": {
-      "source": "Wikidata (density P2054, thermal conductivity P2068, specific heat P2056)",
+      "source": "Wikidata, the item's density (P2054), thermal conductivity (P2068) or specific heat (P2056); the cell gives the item after the key",
+      "link": "https://www.wikidata.org/wiki/{item}",
       "licence": "CC0; **check** = no federal or primary reference behind the Wikidata value (a reference to another wiki or a commercial handbook does not count), cross-check before release"
     }
   },
@@ -50,7 +73,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2713 (M)"
+        "text": "2713 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "conductivity_w_m_k": {
         "value": 154,
@@ -58,7 +83,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "154 (N)"
+        "text": "154 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 943,
@@ -66,7 +93,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "943 (N)"
+        "text": "943 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "notes": "",
       "check": false
@@ -83,7 +112,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2699 (Z)"
+        "text": "2699 (Z)",
+        "item": "",
+        "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir5632.pdf"
       },
       "conductivity_w_m_k": {
         "value": 212,
@@ -91,7 +122,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "212 (N)"
+        "text": "212 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 897,
@@ -99,7 +132,9 @@
         "qualifier": "",
         "source_note": "",
         "check": true,
-        "text": "897 (D, check)"
+        "text": "897 (D Q663, check)",
+        "item": "Q663",
+        "url": "https://www.wikidata.org/wiki/Q663"
       },
       "notes": "ρ and cp are for pure Al",
       "check": true
@@ -116,15 +151,19 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2796 (M)"
+        "text": "2796 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "conductivity_w_m_k": {
         "value": 121,
-        "source": "H",
+        "source": "H694",
         "qualifier": "at 25 °C",
         "source_note": "",
         "check": false,
-        "text": "121 at 25 °C (H)"
+        "text": "121 at 25 °C (H694)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_694A_2073/"
       },
       "specific_heat_j_kg_k": null,
       "notes": "",
@@ -142,7 +181,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "7861 (M)"
+        "text": "7861 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "conductivity_w_m_k": {
         "value": 51.9,
@@ -150,7 +191,9 @@
         "qualifier": "at 0 °C",
         "source_note": "",
         "check": false,
-        "text": "51.9 at 0 °C (M)"
+        "text": "51.9 at 0 °C (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "specific_heat_j_kg_k": {
         "value": 486,
@@ -158,7 +201,9 @@
         "qualifier": "50–100 °C mean",
         "source_note": "",
         "check": false,
-        "text": "486, 50–100 °C mean (M)"
+        "text": "486, 50–100 °C mean (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "notes": "",
       "check": false
@@ -175,7 +220,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "7916 (M)"
+        "text": "7916 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "conductivity_w_m_k": {
         "value": 15.1,
@@ -183,7 +230,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "15.1 (N)"
+        "text": "15.1 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 471,
@@ -191,7 +240,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "471 (N)"
+        "text": "471 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "notes": "",
       "check": false
@@ -208,7 +259,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "7916 (M)"
+        "text": "7916 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "conductivity_w_m_k": {
         "value": 15.1,
@@ -216,7 +269,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "15.1 (N)"
+        "text": "15.1 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 485,
@@ -224,7 +279,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "485 (N)"
+        "text": "485 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "notes": "",
       "check": false
@@ -237,11 +294,13 @@
       "grade": "C10100/C10200",
       "density_kg_m3": {
         "value": 8941,
-        "source": "H",
+        "source": "H698",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "8941 (H)"
+        "text": "8941 (H698)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/"
       },
       "conductivity_w_m_k": {
         "value": 397,
@@ -249,7 +308,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "397 (N)"
+        "text": "397 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 389,
@@ -257,7 +318,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "389 (N)"
+        "text": "389 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "notes": "Also used for PCB copper",
       "check": false
@@ -274,7 +337,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "4429 (M)"
+        "text": "4429 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "conductivity_w_m_k": {
         "value": 7.4,
@@ -282,7 +347,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "7.4 (N)"
+        "text": "7.4 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": null,
       "notes": "cp only as a curve in M",
@@ -300,7 +367,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "8221 (M)"
+        "text": "8221 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "conductivity_w_m_k": {
         "value": 9.7,
@@ -308,7 +377,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "9.7 (N)"
+        "text": "9.7 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": null,
       "notes": "k slightly extrapolated from data to 293 K",
@@ -326,7 +397,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1769 (M)"
+        "text": "1769 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "conductivity_w_m_k": null,
       "specific_heat_j_kg_k": null,
@@ -345,7 +418,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "11350 (Z)"
+        "text": "11350 (Z)",
+        "item": "",
+        "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir5632.pdf"
       },
       "conductivity_w_m_k": {
         "value": 35.4,
@@ -353,7 +428,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "35.4 (N)"
+        "text": "35.4 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 131,
@@ -361,7 +438,9 @@
         "qualifier": "",
         "source_note": "",
         "check": true,
-        "text": "131 (D, check)"
+        "text": "131 (D Q708, check)",
+        "item": "Q708",
+        "url": "https://www.wikidata.org/wiki/Q708"
       },
       "notes": "",
       "check": true
@@ -378,7 +457,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2150 (F)"
+        "text": "2150 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.273,
@@ -386,7 +467,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.273 (N)"
+        "text": "0.273 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 1016,
@@ -394,7 +477,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1016 (N)"
+        "text": "1016 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "notes": "",
       "check": false
@@ -411,7 +496,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1200 (F)"
+        "text": "1200 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.2,
@@ -419,7 +506,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.20 (F)"
+        "text": "0.20 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1220,
@@ -427,7 +516,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1220 (F)"
+        "text": "1220 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "",
       "check": false
@@ -444,7 +535,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1415 (F)"
+        "text": "1415 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.19,
@@ -452,7 +545,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.19 (F)"
+        "text": "0.19 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 980,
@@ -460,7 +555,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "980 (F)"
+        "text": "980 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "",
       "check": false
@@ -477,7 +574,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1175 (F)"
+        "text": "1175 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.2,
@@ -485,7 +584,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.20 (F)"
+        "text": "0.20 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1400,
@@ -493,7 +594,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1400 (F)"
+        "text": "1400 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "",
       "check": false
@@ -510,7 +613,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "880 (F)"
+        "text": "880 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.15,
@@ -518,7 +623,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.15 (F)"
+        "text": "0.15 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1880,
@@ -526,7 +633,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1880 (F)"
+        "text": "1880 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "",
       "check": false
@@ -543,7 +652,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "959 (F)"
+        "text": "959 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.43,
@@ -551,7 +662,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.43 (F)"
+        "text": "0.43 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 2000,
@@ -559,7 +672,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2000 (F)"
+        "text": "2000 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "",
       "check": false
@@ -576,7 +691,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "32 (N)"
+        "text": "32 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "conductivity_w_m_k": {
         "value": 0.039,
@@ -584,7 +701,9 @@
         "qualifier": "CO2-blown",
         "source_note": "",
         "check": false,
-        "text": "0.039, CO2-blown (N)"
+        "text": "0.039, CO2-blown (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 1512,
@@ -592,7 +711,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1512 (N)"
+        "text": "1512 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "notes": "k depends on blowing gas and ageing",
       "check": false
@@ -609,7 +730,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2330 (Z)"
+        "text": "2330 (Z)",
+        "item": "",
+        "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir5632.pdf"
       },
       "conductivity_w_m_k": {
         "value": 150,
@@ -617,7 +740,9 @@
         "qualifier": "",
         "source_note": "",
         "check": true,
-        "text": "150 (D, check)"
+        "text": "150 (D Q670, check)",
+        "item": "Q670",
+        "url": "https://www.wikidata.org/wiki/Q670"
       },
       "specific_heat_j_kg_k": {
         "value": 703,
@@ -625,7 +750,9 @@
         "qualifier": "",
         "source_note": "",
         "check": true,
-        "text": "703 (D, check)"
+        "text": "703 (D Q670, check)",
+        "item": "Q670",
+        "url": "https://www.wikidata.org/wiki/Q670"
       },
       "notes": "",
       "check": true
@@ -638,11 +765,13 @@
       "grade": "= Copper, oxygen-free",
       "density_kg_m3": {
         "value": 8941,
-        "source": "H",
+        "source": "H698",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "8941 (H)"
+        "text": "8941 (H698)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/"
       },
       "conductivity_w_m_k": {
         "value": 397,
@@ -650,7 +779,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "397 (N)"
+        "text": "397 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 389,
@@ -658,7 +789,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "389 (N)"
+        "text": "389 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "notes": "For explicitly modelled traces and planes",
       "check": false
@@ -671,27 +804,33 @@
       "grade": "low expansion",
       "density_kg_m3": {
         "value": 2230,
-        "source": "H",
+        "source": "H722",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2230 (H)"
+        "text": "2230 (H722)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL-HDBK-722_9508/"
       },
       "conductivity_w_m_k": {
         "value": 1.19,
-        "source": "H",
+        "source": "H722",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1.19 (H)"
+        "text": "1.19 (H722)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL-HDBK-722_9508/"
       },
       "specific_heat_j_kg_k": {
         "value": 741,
-        "source": "H",
+        "source": "H722",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "741 (H)"
+        "text": "741 (H722)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL-HDBK-722_9508/"
       },
       "notes": "20 °C values interpolated from H's 0 and 200 °C data",
       "check": false
@@ -708,7 +847,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "605 (W)"
+        "text": "605 (W)",
+        "item": "",
+        "url": "https://research.fs.usda.gov/download/treesearch/37428.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.15,
@@ -716,7 +857,9 @@
         "qualifier": "across grain, ≈ 0.27 along grain",
         "source_note": "",
         "check": false,
-        "text": "0.15 across grain, ≈ 0.27 along grain (W)"
+        "text": "0.15 across grain, ≈ 0.27 along grain (W)",
+        "item": "",
+        "url": "https://research.fs.usda.gov/download/treesearch/37428.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1620,
@@ -724,7 +867,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1620 (W)"
+        "text": "1620 (W)",
+        "item": "",
+        "url": "https://research.fs.usda.gov/download/treesearch/37428.pdf"
       },
       "notes": "Conducts differently along and across the grain",
       "check": false
@@ -741,7 +886,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "728 (W)"
+        "text": "728 (W)",
+        "item": "",
+        "url": "https://research.fs.usda.gov/download/treesearch/37428.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.18,
@@ -749,7 +896,9 @@
         "qualifier": "across grain, ≈ 0.32 along grain",
         "source_note": "",
         "check": false,
-        "text": "0.18 across grain, ≈ 0.32 along grain (W)"
+        "text": "0.18 across grain, ≈ 0.32 along grain (W)",
+        "item": "",
+        "url": "https://research.fs.usda.gov/download/treesearch/37428.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1620,
@@ -757,7 +906,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1620 (W)"
+        "text": "1620 (W)",
+        "item": "",
+        "url": "https://research.fs.usda.gov/download/treesearch/37428.pdf"
       },
       "notes": "As above",
       "check": false
@@ -770,19 +921,23 @@
       "grade": "UNS A96063",
       "density_kg_m3": {
         "value": 2713,
-        "source": "H",
+        "source": "H694",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2713 (H)"
+        "text": "2713 (H694)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_694A_2073/"
       },
       "conductivity_w_m_k": {
         "value": 201,
-        "source": "H",
+        "source": "H694",
         "qualifier": "at 25 °C",
         "source_note": "",
         "check": false,
-        "text": "201 at 25 °C (H)"
+        "text": "201 at 25 °C (H694)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_694A_2073/"
       },
       "specific_heat_j_kg_k": null,
       "notes": "",
@@ -800,7 +955,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "7133 (Z)"
+        "text": "7133 (Z)",
+        "item": "",
+        "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir5632.pdf"
       },
       "conductivity_w_m_k": {
         "value": 120,
@@ -808,7 +965,9 @@
         "qualifier": "",
         "source_note": "",
         "check": true,
-        "text": "120 (D, check)"
+        "text": "120 (D Q758, check)",
+        "item": "Q758",
+        "url": "https://www.wikidata.org/wiki/Q758"
       },
       "specific_heat_j_kg_k": {
         "value": 388,
@@ -816,7 +975,9 @@
         "qualifier": "",
         "source_note": "",
         "check": true,
-        "text": "388 (D, check)"
+        "text": "388 (D Q758, check)",
+        "item": "Q758",
+        "url": "https://www.wikidata.org/wiki/Q758"
       },
       "notes": "",
       "check": true
@@ -829,19 +990,23 @@
       "grade": "C26000",
       "density_kg_m3": {
         "value": 8525,
-        "source": "H",
+        "source": "H698",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "8525 (H)"
+        "text": "8525 (H698)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/"
       },
       "conductivity_w_m_k": {
         "value": 121,
-        "source": "H",
+        "source": "H698",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "121 (H)"
+        "text": "121 (H698)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/"
       },
       "specific_heat_j_kg_k": null,
       "notes": "",
@@ -855,19 +1020,23 @@
       "grade": "C51000, wrought",
       "density_kg_m3": {
         "value": 8858,
-        "source": "H",
+        "source": "H698",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "8858 (H)"
+        "text": "8858 (H698)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/"
       },
       "conductivity_w_m_k": {
         "value": 69.2,
-        "source": "H",
+        "source": "H698",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "69.2 (H)"
+        "text": "69.2 (H698)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/"
       },
       "specific_heat_j_kg_k": null,
       "notes": "",
@@ -881,19 +1050,23 @@
       "grade": "C90300, cast",
       "density_kg_m3": {
         "value": 8802,
-        "source": "H",
+        "source": "H698",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "8802 (H)"
+        "text": "8802 (H698)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/"
       },
       "conductivity_w_m_k": {
         "value": 74.8,
-        "source": "H",
+        "source": "H698",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "74.8 (H)"
+        "text": "74.8 (H698)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/"
       },
       "specific_heat_j_kg_k": null,
       "notes": "",
@@ -911,7 +1084,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "8332 (M)"
+        "text": "8332 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "conductivity_w_m_k": {
         "value": 86.5,
@@ -919,7 +1094,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "86.5 (M)"
+        "text": "86.5 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "specific_heat_j_kg_k": {
         "value": 377,
@@ -927,7 +1104,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "377 (M)"
+        "text": "377 (M)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/"
       },
       "notes": "",
       "check": false
@@ -940,27 +1119,33 @@
       "grade": "window/container",
       "density_kg_m3": {
         "value": 2480,
-        "source": "H",
+        "source": "H722",
         "qualifier": "",
         "source_note": "range 2460–2490",
         "check": false,
-        "text": "2480 (H, range 2460–2490)"
+        "text": "2480 (H722, range 2460–2490)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL-HDBK-722_9508/"
       },
       "conductivity_w_m_k": {
         "value": 1.03,
-        "source": "H",
+        "source": "H722",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1.03 (H)"
+        "text": "1.03 (H722)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL-HDBK-722_9508/"
       },
       "specific_heat_j_kg_k": {
         "value": 783,
-        "source": "H",
+        "source": "H722",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "783 (H)"
+        "text": "783 (H722)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL-HDBK-722_9508/"
       },
       "notes": "20 °C values interpolated",
       "check": false
@@ -973,27 +1158,33 @@
       "grade": "",
       "density_kg_m3": {
         "value": 2200,
-        "source": "H",
+        "source": "H722",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2200 (H)"
+        "text": "2200 (H722)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL-HDBK-722_9508/"
       },
       "conductivity_w_m_k": {
         "value": 1.49,
-        "source": "H",
+        "source": "H722",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1.49 (H)"
+        "text": "1.49 (H722)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL-HDBK-722_9508/"
       },
       "specific_heat_j_kg_k": {
         "value": 699,
-        "source": "H",
+        "source": "H722",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "699 (H)"
+        "text": "699 (H722)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL-HDBK-722_9508/"
       },
       "notes": "20 °C values interpolated",
       "check": false
@@ -1010,7 +1201,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1050 (F)"
+        "text": "1050 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.26,
@@ -1018,7 +1211,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.26 (F)"
+        "text": "0.26 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1500,
@@ -1026,7 +1221,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1500 (F)"
+        "text": "1500 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "",
       "check": false
@@ -1043,7 +1240,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1420 (F)"
+        "text": "1420 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.23,
@@ -1051,7 +1250,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.23 (F)"
+        "text": "0.23 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1370,
@@ -1059,7 +1260,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1370 (F)"
+        "text": "1370 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "Homopolymer or copolymer not stated",
       "check": false
@@ -1076,7 +1279,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1310 (F)"
+        "text": "1310 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.2,
@@ -1084,7 +1289,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.20 (F)"
+        "text": "0.20 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1700,
@@ -1092,7 +1299,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1700 (F)"
+        "text": "1700 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "",
       "check": false
@@ -1109,7 +1318,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1130 (F)"
+        "text": "1130 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.24,
@@ -1117,7 +1328,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.24 (F)"
+        "text": "0.24 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1550,
@@ -1125,7 +1338,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1550 (F)"
+        "text": "1550 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "Moisture state not stated; N's generic nylon gives k 0.338",
       "check": false
@@ -1142,7 +1357,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1140 (F)"
+        "text": "1140 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.23,
@@ -1150,7 +1367,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.23 (F)"
+        "text": "0.23 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1570,
@@ -1158,7 +1377,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1570 (F)"
+        "text": "1570 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "As above",
       "check": false
@@ -1175,7 +1396,9 @@
         "qualifier": "",
         "source_note": "generic polyimide",
         "check": false,
-        "text": "1395 (F, generic polyimide)"
+        "text": "1395 (F, generic polyimide)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.191,
@@ -1183,7 +1406,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.191 (N)"
+        "text": "0.191 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 747,
@@ -1191,7 +1416,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "747 (N)"
+        "text": "747 (N)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "notes": "",
       "check": false
@@ -1208,7 +1435,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "930 (F)"
+        "text": "930 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.2,
@@ -1216,7 +1445,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.20 (F)"
+        "text": "0.20 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 2000,
@@ -1224,7 +1455,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2000 (F)"
+        "text": "2000 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "Filled commercial parts are denser",
       "check": false
@@ -1241,7 +1474,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "970 (F)"
+        "text": "970 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.23,
@@ -1249,7 +1484,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.23 (F)"
+        "text": "0.23 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1590,
@@ -1257,7 +1494,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1590 (F)"
+        "text": "1590 (F)",
+        "item": "",
+        "url": "https://www.fire.tc.faa.gov/pdf/05-14.pdf"
       },
       "notes": "Filled commercial grades are denser",
       "check": false
@@ -1274,7 +1513,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "2280 (B)"
+        "text": "2280 (B)",
+        "item": "",
+        "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir88-3752.pdf"
       },
       "conductivity_w_m_k": {
         "value": 1.8,
@@ -1282,7 +1523,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1.8 (B)"
+        "text": "1.8 (B)",
+        "item": "",
+        "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir88-3752.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1040,
@@ -1290,7 +1533,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1040 (B)"
+        "text": "1040 (B)",
+        "item": "",
+        "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir88-3752.pdf"
       },
       "notes": "",
       "check": false
@@ -1307,7 +1552,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "930 (B)"
+        "text": "930 (B)",
+        "item": "",
+        "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir88-3752.pdf"
       },
       "conductivity_w_m_k": {
         "value": 0.17,
@@ -1315,7 +1562,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "0.17 (B)"
+        "text": "0.17 (B)",
+        "item": "",
+        "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir88-3752.pdf"
       },
       "specific_heat_j_kg_k": {
         "value": 1090,
@@ -1323,7 +1572,9 @@
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1090 (B)"
+        "text": "1090 (B)",
+        "item": "",
+        "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir88-3752.pdf"
       },
       "notes": "Type X and lightweight boards differ",
       "check": false
@@ -1336,11 +1587,13 @@
       "grade": "G-10/FR-4",
       "density_kg_m3": {
         "value": 1820,
-        "source": "H",
+        "source": "H700",
         "qualifier": "",
         "source_note": "",
         "check": false,
-        "text": "1820 (H)"
+        "text": "1820 (H700)",
+        "item": "",
+        "url": "https://everyspec.com/MIL-HDBK/MIL-HDBK-0700-0799/MIL_HDBK_700A_1835/"
       },
       "conductivity_w_m_k": {
         "value": 0.6,
@@ -1348,7 +1601,9 @@
         "qualifier": "through the board, 0.85 in-plane",
         "source_note": "G-10 data",
         "check": false,
-        "text": "0.60 through the board, 0.85 in-plane (N, G-10 data)"
+        "text": "0.60 through the board, 0.85 in-plane (N, G-10 data)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "specific_heat_j_kg_k": {
         "value": 977,
@@ -1356,7 +1611,9 @@
         "qualifier": "",
         "source_note": "G-10 data",
         "check": false,
-        "text": "977 (N, G-10 data)"
+        "text": "977 (N, G-10 data)",
+        "item": "",
+        "url": "https://trc.nist.gov/cryogenics/materials/materialproperties.htm"
       },
       "notes": "Uses the through-board value until direction-dependent conductivity exists",
       "check": false

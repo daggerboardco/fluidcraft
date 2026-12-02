@@ -7,7 +7,7 @@ use super::super::study_tree::Branch;
 use super::*;
 use crate::geometry_import::gui_tests::step_pipe;
 use crate::stage_layout_tests::{
-    context, focus_label, frame_at, key, labels, tab_to_at, tree_row_to, SIZES,
+    click_named, context, focus_label, frame_at, key, labels, tab_to_at, tree_row_to, SIZES,
 };
 use egui::accesskit::Role;
 
@@ -731,5 +731,162 @@ impl Workspace {
         frame_at(self, ctx, size, vec![]);
         frame_at(self, ctx, size, vec![]);
         assert!(!self.study_tree.material_rows.is_empty(), "{size:?}");
+    }
+}
+
+/// Open the Edit material dialog's Name list by keyboard and let it scroll
+/// to the current choice; the screen reader's tree of the last frame.
+fn open_name_list(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    name: &str,
+) -> egui::FullOutput {
+    assert!(
+        tab_in_dialog(app, ctx, size, &format!("Name: {name}")),
+        "{size:?}: Name: {name} in the dialog"
+    );
+    frame_at(app, ctx, size, vec![key(egui::Key::Enter, NONE)]);
+    for _ in 0..30 {
+        frame_at(app, ctx, size, vec![]);
+    }
+    frame_at(app, ctx, size, vec![])
+}
+
+/// The open list's item `name` shows inside the window in `output` (not
+/// the Design study tree's row of that name).
+fn shown_inside(output: &egui::FullOutput, size: egui::Vec2, name: &str) -> bool {
+    let ppp = f64::from(output.pixels_per_point);
+    let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+    tree.nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some(name) && n.role() != Role::TreeItem)
+        .filter_map(|(_, n)| n.bounds())
+        .any(|b| b.y0 >= 0. && b.y1 / ppp <= f64::from(size.y))
+}
+
+/// The Default fluids in Edit material's open Name list: every one under
+/// its group's name (Gas, Water and solutions, Molten salt, Liquid metal,
+/// Fuel and solvent), the current one inside the window, and the keyboard
+/// picks one from another group as the named command Edit material (#66).
+#[test]
+fn the_name_list_shows_the_default_fluids_under_their_groups() {
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, root) = external_pipe("materials-fluid-groups");
+        app.give_water();
+        app.navigate(Route::Setup(PHYSICS));
+        frame_at(&mut app, &ctx, size, vec![]);
+        app.open_material_dialog(vec!["flow_box".into()], None);
+        let output = open_name_list(&mut app, &ctx, size, "Water");
+        // The headings and fluids, top to bottom.
+        let expected: Vec<String> = fluidcraft::default_fluids::GROUPS
+            .iter()
+            .flat_map(|group| {
+                std::iter::once(group.to_string()).chain(
+                    fluidcraft::default_fluids::fluids()
+                        .iter()
+                        .filter(move |f| f.group == *group)
+                        .map(|f| f.name.clone()),
+                )
+            })
+            .collect();
+        assert_eq!(expected.len(), 5 + 25);
+        let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+        let mut shown: Vec<(f64, String)> = tree
+            .nodes
+            .iter()
+            // Not the Design study tree's "Water" row behind the dialog.
+            .filter(|(_, n)| !matches!(n.role(), Role::TextRun | Role::TreeItem))
+            .filter_map(|(_, n)| {
+                let text = n.label().or(n.value())?;
+                expected.iter().find(|e| **e == text)?;
+                Some((n.bounds()?.y0, text.to_owned()))
+            })
+            .collect();
+        shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let shown: Vec<String> = shown.into_iter().map(|(_, t)| t).collect();
+        assert_eq!(shown, expected, "{size:?}");
+        assert!(shown_inside(&output, size, "Water"), "{size:?}: Water");
+        // Arrow keys pass over the headings, so each fluid carries its group
+        // as its description for a screen reader; the headings carry none.
+        for fluid in fluidcraft::default_fluids::fluids() {
+            let node = tree
+                .nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| {
+                    !matches!(n.role(), Role::TextRun | Role::TreeItem)
+                        && n.label() == Some(fluid.name.as_str())
+                })
+                .unwrap_or_else(|| panic!("{size:?}: {}", fluid.name));
+            assert_eq!(
+                node.description(),
+                Some(fluid.group.as_str()),
+                "{size:?}: {}",
+                fluid.name
+            );
+        }
+        for group in fluidcraft::default_fluids::GROUPS {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .filter(|(_, n)| n.label() == Some(group))
+                    .all(|(_, n)| n.description().is_none()),
+                "{size:?}: heading {group}"
+            );
+        }
+        // Down from Water to ethylene glycol 50 %, which is heard with its
+        // group.
+        let target = "Ethylene glycol–water 50 %";
+        let found = (0..30).any(|_| {
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::ArrowDown, NONE)]);
+            let output = frame_at(&mut app, &ctx, size, vec![]);
+            let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+            let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+            focused.is_some_and(|(_, n)| {
+                n.label() == Some(target) && n.description() == Some("Water and solutions")
+            })
+        });
+        assert!(found, "{size:?}: {target} by keyboard, with its group");
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        press_in_dialog(&mut app, &ctx, size, "Apply");
+        assert_eq!(
+            app.materials.reference_of("flow_box"),
+            Some("default/fluid/ethylene_glycol_50"),
+            "{size:?}"
+        );
+        assert_eq!(app.history.undo_name(), Some(commands::EDIT_MATERIAL));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// The Name list opened by pointer scrolls to the current fluid, even the
+/// last one, so it shows inside the window (#66).
+#[test]
+fn the_open_name_list_shows_the_current_fluid() {
+    let last = "n-Dodecane (diesel and jet fuel stand-in)";
+    for size in SIZES {
+        // A fresh context: the list is left open at the end.
+        let ctx = context();
+        let (mut app, root) = external_pipe("materials-fluid-scroll");
+        app.navigate(Route::Setup(PHYSICS));
+        frame_at(&mut app, &ctx, size, vec![]);
+        app.apply_material(&["flow_box".into()], "default/fluid/n_dodecane");
+        app.open_material_dialog(vec!["flow_box".into()], None);
+        frame_at(&mut app, &ctx, size, vec![]);
+        // By pointer: the keyboard route scrolls to the focused item anyway.
+        let combo = format!("Name: {last}");
+        assert!(
+            click_named(&mut app, &ctx, size, &combo),
+            "{size:?}: {combo}"
+        );
+        for _ in 0..30 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        assert!(shown_inside(&output, size, last), "{size:?}: {last}");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

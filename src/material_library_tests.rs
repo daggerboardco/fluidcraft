@@ -9,13 +9,32 @@ fn default(kind: MaterialType, id: &str) -> Material {
 }
 
 #[test]
-fn the_default_library_has_the_built_in_fluids_and_42_solids() {
+fn the_default_library_has_the_default_fluids_by_group_and_42_solids() {
     let fluids = materials(Library::Default, MaterialType::Fluid);
-    let names: Vec<&str> = fluids.iter().map(|m| m.name.as_str()).collect();
-    assert_eq!(names, ["Water", "Dry air", "Liquid sodium"]);
-    assert_eq!(fluids[0].reference, "default/fluid/water");
+    // Every Default fluid (#66), group by group.
+    assert_eq!(fluids.len(), crate::default_fluids::fluids().len());
+    assert_eq!(fluids.len(), 25);
+    let groups: Vec<Option<&str>> = grouped(&fluids).into_iter().map(|(g, _)| g).collect();
+    let expected: Vec<Option<&str>> = crate::default_fluids::GROUPS.map(Some).to_vec();
+    assert_eq!(groups, expected);
+    let water = default(MaterialType::Fluid, "water");
+    assert_eq!(water.name, "Water");
+    assert_eq!(group(&water), Some("Water and solutions"));
+    assert_eq!(
+        group(&default(MaterialType::Fluid, "n_dodecane")),
+        Some("Fuel and solvent")
+    );
+    assert_eq!(fluid_name("dry_air"), "Dry air");
+    // Edit material still offers Water first.
+    assert_eq!(
+        first_choice(Library::Default, MaterialType::Fluid).as_deref(),
+        Some("default/fluid/water")
+    );
     let solids = materials(Library::Default, MaterialType::Solid);
     assert_eq!(solids.len(), 42);
+    // Solids have no fluid group: one run, no heading.
+    assert_eq!(grouped(&solids).len(), 1);
+    assert_eq!(grouped(&solids)[0].0, None);
     let aluminium = &solids[0];
     assert_eq!(aluminium.reference, "default/solid/aluminium-6061-t6");
     assert_eq!(aluminium.name, "Aluminium 6061-T6");
@@ -26,6 +45,39 @@ fn the_default_library_has_the_built_in_fluids_and_42_solids() {
     assert_eq!(
         solid.sources.keys().map(String::as_str).collect::<Vec<_>>(),
         ["M", "N"]
+    );
+    // Every value links to its source: the source's link, or the item
+    // its cell names (docs/materials/default-solids.md).
+    for material in materials(Library::Default, MaterialType::Solid) {
+        let solid = material.solid().unwrap();
+        let values = [
+            Some(&solid.density_kg_m3),
+            solid.conductivity_w_m_k.as_ref(),
+            solid.specific_heat_j_kg_k.as_ref(),
+        ];
+        for v in values.into_iter().flatten() {
+            let source = &solid.sources[&v.source];
+            assert!(!source.source.trim().is_empty(), "{}: {}", solid.id, v.text);
+            assert!(
+                source.link.starts_with("https://"),
+                "{}: {}",
+                solid.id,
+                v.text
+            );
+            assert!(
+                v.url.starts_with("https://") && !v.url.contains('{'),
+                "{}: {} links to {}",
+                solid.id,
+                v.text,
+                v.url
+            );
+        }
+    }
+    let silicon = default(MaterialType::Solid, "silicon");
+    let silicon = silicon.solid().unwrap();
+    assert_eq!(
+        silicon.conductivity_w_m_k.as_ref().unwrap().url,
+        "https://www.wikidata.org/wiki/Q670"
     );
     // Gaps stay empty: magnesium alloy has density only.
     let magnesium = default(MaterialType::Solid, "magnesium-alloy-az31b");
@@ -300,4 +352,175 @@ fn the_whole_models_material_becomes_each_bodys() {
     assert!(full.migrate_key("body", &two));
     assert_eq!(full.assignments().count(), MAX_ASSIGNMENTS);
     assert_eq!(full.reference_of("body"), None);
+}
+
+#[test]
+fn a_solid_saved_before_source_links_still_loads() {
+    let lead = default(MaterialType::Solid, "lead");
+    let mut value = serde_json::to_value(lead.solid().unwrap()).unwrap();
+    // As a Local copy written before values and sources had links.
+    for (_, source) in value["sources"].as_object_mut().unwrap() {
+        source.as_object_mut().unwrap().remove("link");
+    }
+    for property in [
+        "density_kg_m3",
+        "conductivity_w_m_k",
+        "specific_heat_j_kg_k",
+    ] {
+        let v = value[property].as_object_mut().unwrap();
+        v.remove("item");
+        v.remove("url");
+    }
+    let old: Solid = serde_json::from_value(value).unwrap();
+    assert_eq!(old.density_kg_m3.url, "");
+    assert_eq!(old.specific_heat_j_kg_k.as_ref().unwrap().item, "");
+    let copy = Material {
+        data: MaterialData::Solid(Box::new(old)),
+        ..lead.clone()
+    };
+    assert!(copy.check());
+}
+
+#[test]
+fn a_fluid_with_too_many_sources_fails_the_check() {
+    let mut water = default(MaterialType::Fluid, "water");
+    let MaterialData::Fluid(definition) = &mut water.data else {
+        panic!("water is a fluid")
+    };
+    assert!(!definition.sources.is_empty());
+    let first = definition.sources[0].clone();
+    definition.sources = vec![first; 65];
+    assert!(!water.check());
+}
+
+/// The Local copy format of the build before the Default library recorded
+/// sources and links (master before #66): every struct refuses unknown
+/// fields, so a copy carrying `sources`, `item`, `url` or `link` would be
+/// dropped there and its bodies opened Unassigned.
+mod before_sources {
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    pub struct Sample {
+        temperature_k: f64,
+        density_kg_m3: f64,
+        dynamic_viscosity_pa_s: f64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    pub struct Definition {
+        schema_version: u32,
+        id: String,
+        composition: String,
+        source: String,
+        redistribution: String,
+        phase: String,
+        pressure_pa: f64,
+        single_phase_min_k: f64,
+        single_phase_max_k: f64,
+        samples: Vec<Sample>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    pub struct SolidValue {
+        value: f64,
+        source: String,
+        qualifier: String,
+        source_note: String,
+        check: bool,
+        text: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    pub struct SolidSource {
+        source: String,
+        licence: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    pub struct Solid {
+        number: u32,
+        id: String,
+        name: String,
+        group: String,
+        grade: String,
+        density_kg_m3: SolidValue,
+        conductivity_w_m_k: Option<SolidValue>,
+        specific_heat_j_kg_k: Option<SolidValue>,
+        notes: String,
+        check: bool,
+        #[serde(default)]
+        sources: BTreeMap<String, SolidSource>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "type", content = "data", rename_all = "snake_case")]
+    #[allow(dead_code)]
+    pub enum MaterialData {
+        Fluid(Definition),
+        Solid(Box<Solid>),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    pub struct LocalCopy {
+        library: String,
+        name: String,
+        #[serde(flatten)]
+        data: MaterialData,
+    }
+}
+
+/// A study saved by this build opens in the build before sources were
+/// recorded: every Default material's Local copy reads with that build's
+/// format. Its citations are looked up in the library by reference
+/// instead of being saved.
+#[test]
+fn local_copies_saved_now_open_in_the_build_before_sources() {
+    for material in default_library() {
+        let mut study = StudyMaterials::default();
+        study.assign(&keys(&["body"]), material);
+        let value = study.value();
+        let copy = &value["local"][&material.reference];
+        assert!(copy.is_object(), "{}", material.reference);
+        if let Err(e) = serde_json::from_value::<before_sources::LocalCopy>(copy.clone()) {
+            panic!(
+                "{} does not open in the older build: {e}\n{copy}",
+                material.reference
+            );
+        }
+        // What the study holds is what it saved: no citations either way.
+        let held = study.local(&material.reference).unwrap();
+        match &held.data {
+            MaterialData::Fluid(d) => assert!(d.sources.is_empty()),
+            MaterialData::Solid(s) => {
+                assert!(s.sources.values().all(|source| source.link.is_empty()));
+                for v in [&s.density_kg_m3]
+                    .into_iter()
+                    .chain(&s.conductivity_w_m_k)
+                    .chain(&s.specific_heat_j_kg_k)
+                {
+                    assert!(v.url.is_empty() && v.item.is_empty());
+                }
+            }
+        }
+        // The library still has them, found by the copy's reference.
+        let library = lookup(&held.reference).unwrap();
+        match &library.data {
+            MaterialData::Fluid(d) => assert!(!d.sources.is_empty()),
+            MaterialData::Solid(s) => assert!(!s.density_kg_m3.url.is_empty()),
+        }
+    }
 }

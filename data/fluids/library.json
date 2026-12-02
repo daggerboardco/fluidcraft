@@ -1,0 +1,997 @@
+{
+  "schema_version": 1,
+  "pressure_pa": 101325.0,
+  "max_midpoint_error": 0.005,
+  "fluids": [
+    {
+      "id": "dry_air",
+      "name": "Dry air",
+      "group": "Gas",
+      "source": "HEOS::Air",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Lemmon-JPCRD-2000",
+          "short": "Lemmon et al. (2000)",
+          "citation": "Eric W. Lemmon, Richard T. Jacobsen, Steven G. Penoncello and Daniel G. Friend (2000). Thermodynamic Properties of Air and Mixtures of Nitrogen, Argon, and Oxygen from 60 to 2000 K at Pressures to 2000 MPa. J. Phys. Chem. Ref. Data 29, 331–385.",
+          "doi": "10.1063/1.1285884"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Lemmon-IJT-2004",
+          "short": "Lemmon and Jacobsen (2004)",
+          "citation": "E. W. Lemmon and R. T Jacobsen (2004). Viscosity and Thermal Conductivity Equations for Nitrogen, Oxygen, Argon, and Air. Int. J. Thermophys. 25, 21–69.",
+          "doi": "10.1023/B:IJOT.0000022327.04529.f3"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 250.0,
+      "single_phase_max_k": 380.0,
+      "first_k": 253.15,
+      "last_k": 373.15,
+      "min_step_k": 1.0,
+      "max_step_k": 1.0,
+      "max_midpoint_error_density": 3.936321429273397e-06,
+      "max_midpoint_error_viscosity": 6.210663889760101e-07
+    },
+    {
+      "id": "nitrogen",
+      "name": "Nitrogen",
+      "group": "Gas",
+      "source": "HEOS::Nitrogen",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Span-JPCRD-2000",
+          "short": "Span et al. (2000)",
+          "citation": "Roland Span, Eric W. Lemmon, Richard T. Jacobsen, Wolfgang Wagner and Akimichi Yokozeki (2000). A Reference Equation of State for the Thermodynamic Properties of Nitrogen for Temperatures from 63.151 to 1000 K and Pressures to 2200 MPa. J. Phys. Chem. Ref. Data 29, 1361–1433.",
+          "doi": "10.1063/1.1349047"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Lemmon-IJT-2004",
+          "short": "Lemmon and Jacobsen (2004)",
+          "citation": "E. W. Lemmon and R. T Jacobsen (2004). Viscosity and Thermal Conductivity Equations for Nitrogen, Oxygen, Argon, and Air. Int. J. Thermophys. 25, 21–69.",
+          "doi": "10.1023/B:IJOT.0000022327.04529.f3"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 77.36,
+      "single_phase_max_k": 2000.0,
+      "first_k": 83.15,
+      "last_k": 1273.15,
+      "min_step_k": 2.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.0009645455618038298,
+      "max_midpoint_error_viscosity": 0.0001576687702919221
+    },
+    {
+      "id": "oxygen",
+      "name": "Oxygen",
+      "group": "Gas",
+      "source": "HEOS::Oxygen",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Schmidt-FPE-1985",
+          "short": "Schmidt and Wagner (1985)",
+          "citation": "Schmidt, R. and Wagner, W. (1985). A New Form of the Equation of State for Pure Substances and its Application to Oxygen. Fluid Phase Equilib. 19, 175–200.",
+          "doi": "10.1016/0378-3812(85)87016-3"
+        },
+        {
+          "property": "density",
+          "key": "Stewart-JPCRD-1991",
+          "short": "Stewart et al. (1991)",
+          "citation": "Richard B. Stewart, Richard T. Jacobsen and W. Wagner (1991). Thermodynamic Properties of Oxygen from the Triple Point to 300 K with Pressures to 80 MPa. J. Phys. Chem. Ref. Data 20, 917–1021.",
+          "doi": "10.1063/1.555897"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Lemmon-IJT-2004",
+          "short": "Lemmon and Jacobsen (2004)",
+          "citation": "E. W. Lemmon and R. T Jacobsen (2004). Viscosity and Thermal Conductivity Equations for Nitrogen, Oxygen, Argon, and Air. Int. J. Thermophys. 25, 21–69.",
+          "doi": "10.1023/B:IJOT.0000022327.04529.f3"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 90.19,
+      "single_phase_max_k": 2000.0,
+      "first_k": 96.15,
+      "last_k": 1273.15,
+      "min_step_k": 2.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.0009658735873177715,
+      "max_midpoint_error_viscosity": 0.0001557304515089476
+    },
+    {
+      "id": "carbon_dioxide",
+      "name": "Carbon dioxide (gas)",
+      "group": "Gas",
+      "source": "HEOS::CarbonDioxide",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Span-JPCRD-1996",
+          "short": "Span and Wagner (1996)",
+          "citation": "R. Span and W. Wagner (1996). A New Equation of State for Carbon Dioxide Covering the Fluid Region from the Triple Point Temperature to 1100 K at Pressures up to 800 MPa. J. Phys. Chem. Ref. Data 25, 1509–1596.",
+          "doi": "10.1063/1.555991"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Laesecke-JPCRD-2017-CO2",
+          "short": "Laesecke and Muzny (2017)",
+          "citation": "A. Laesecke and C. D. Muzny (2017). Reference Correlation for the Viscosity of Carbon Dioxide. Journal of Physical and Chemical Reference Data 46.",
+          "doi": "10.1063/1.4977429"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 216.59,
+      "single_phase_max_k": 2000.0,
+      "first_k": 218.15,
+      "last_k": 1273.15,
+      "min_step_k": 5.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.0009971166866147069,
+      "max_midpoint_error_viscosity": 9.410271780976759e-05
+    },
+    {
+      "id": "helium",
+      "name": "Helium",
+      "group": "Gas",
+      "source": "HEOS::Helium",
+      "sources": [
+        {
+          "property": "density",
+          "key": "OrtizVega-JPCRD-2019",
+          "short": "Ortiz-Vega et al. (2019)",
+          "citation": "D. O. Ortiz-Vega, K. R. Hall, J. C. Holste, V. D. Arp, A. H. Harvey and E. W. Lemmon (2019). Equation of state for Helium-4.",
+          "doi": "10.6028/NIST.IR.8474",
+          "note": "unpublished when CoolProp took its coefficients; documented in D. O. Ortiz Vega, K. R. Hall, J. C. Holste, A. H. Harvey and E. W. Lemmon (2023), An Equation of State for the Thermodynamic Properties of Helium, NIST IR 8474"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Arp-NIST-1998",
+          "short": "Arp et al. (1998)",
+          "citation": "V.D. Arp, R.D. McCarty and D.G Friend (1998). Thermophysical Properties of Helium-4 from 0.8 to 1500 K with Pressures to 2000 MPa - NIST Technical Note 1334 (revised). NIST.",
+          "doi": "10.6028/NIST.TN.1334"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 4.23,
+      "single_phase_max_k": 2000.0,
+      "first_k": 103.15,
+      "last_k": 1273.15,
+      "min_step_k": 5.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.0009988512743708826,
+      "max_midpoint_error_viscosity": 9.550477927792681e-05
+    },
+    {
+      "id": "hydrogen",
+      "name": "Hydrogen",
+      "group": "Gas",
+      "source": "HEOS::Hydrogen",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Leachman-JPCRD-2009",
+          "short": "Leachman et al. (2009)",
+          "citation": "J.W. Leachman, R.T. Jacobsen, S.G. Penoncello and E.W. Lemmon (2009). Fundamental Equations of State for Parahydrogen, Normal Hydrogen, and Orthohydrogen. J. Phys. Chem. Ref. Data 38, 721–748.",
+          "doi": "10.1063/1.3160306"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Muzny-JCED-2013",
+          "short": "Muzny et al. (2013)",
+          "citation": "Chris D. Muzny, Marcia L. Huber and Andrei F. Kazakov (2013). Correlation for the Viscosity of Normal Hydrogen Obtained from Symbolic Regression. J. Chem. Eng. Data.",
+          "doi": "10.1021/je301273j"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 20.37,
+      "single_phase_max_k": 1000.0,
+      "first_k": 26.15,
+      "last_k": 973.15,
+      "min_step_k": 1.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.0009812242011047207,
+      "max_midpoint_error_viscosity": 0.00014621927303038658
+    },
+    {
+      "id": "argon",
+      "name": "Argon",
+      "group": "Gas",
+      "source": "HEOS::Argon",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Tegeler-JPCRD-1999",
+          "short": "Tegeler et al. (1999)",
+          "citation": "Ch. Tegeler, R. Span and W. Wagner (1999). A New Equation of State for Argon Covering the Fluid Region for Temperatures From the Melting Line to 700 K at Pressures up to 1000 MPa. J. Phys. Chem. Ref. Data 28, 779–850.",
+          "doi": "10.1063/1.556037"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Lemmon-IJT-2004",
+          "short": "Lemmon and Jacobsen (2004)",
+          "citation": "E. W. Lemmon and R. T Jacobsen (2004). Viscosity and Thermal Conductivity Equations for Nitrogen, Oxygen, Argon, and Air. Int. J. Thermophys. 25, 21–69.",
+          "doi": "10.1023/B:IJOT.0000022327.04529.f3"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 87.31,
+      "single_phase_max_k": 2000.0,
+      "first_k": 93.15,
+      "last_k": 1273.15,
+      "min_step_k": 5.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.0009655979346536555,
+      "max_midpoint_error_viscosity": 0.00014968888674326108
+    },
+    {
+      "id": "methane",
+      "name": "Methane",
+      "group": "Gas",
+      "source": "HEOS::Methane",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Setzmann-JPCRD-1991",
+          "short": "Setzmann and Wagner (1991)",
+          "citation": "U. Setzmann and W. Wagner (1991). A New Equation of State and Tables of Thermodynamic Properties for Methane Covering the Range from the Melting Line to 625 K at Pressures up to 1000 MPa. J. Phys. Chem. Ref. Data 20, 1061–1151.",
+          "doi": "10.1063/1.555898"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "QuinonesCisneros-JPCB-2006",
+          "short": "Quiñones-Cisneros and Deiters (2006)",
+          "citation": "Sergio E. Quiñones-Cisneros and Ulrich K. Deiters (2006). Generalization of the Friction Theory for Viscosity Modeling. J. Phys. Chem. B 110, 12820–12834.",
+          "doi": "10.1021/jp0618577"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 111.67,
+      "single_phase_max_k": 625.0,
+      "first_k": 117.15,
+      "last_k": 623.15,
+      "min_step_k": 5.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.00097284961570601,
+      "max_midpoint_error_viscosity": 0.00021698917946489442
+    },
+    {
+      "id": "steam",
+      "name": "Steam (superheated)",
+      "group": "Gas",
+      "source": "HEOS::Water",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Wagner-JPCRD-2002",
+          "short": "Wagner and Pruß (2002)",
+          "citation": "W. Wagner and A. Pruß (2002). The IAPWS Formulation 1995 for the Thermodynamic Properties of Ordinary Water Substance for General and Scientific Use. J. Phys. Chem. Ref. Data 31, 387–535.",
+          "doi": "10.1063/1.1461829"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Huber-JPCRD-2009",
+          "short": "Huber et al. (2009)",
+          "citation": "M.L. Huber, R.A. Perkins, A. Laesecke, D.G. Friend, J.V. Sengers, M.J Assael, I.M. Metaxa, E. Vogel, R. Mareš and K. Miyagawa (2009). New International Formulation for the Viscosity of H2O. J. Phys. Chem. Ref. Data 38, 101–125.",
+          "doi": "10.1063/1.3088050"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 373.13,
+      "single_phase_max_k": 2000.0,
+      "first_k": 378.15,
+      "last_k": 973.15,
+      "min_step_k": 15.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.0007543777429296216,
+      "max_midpoint_error_viscosity": 9.124494173537162e-05
+    },
+    {
+      "id": "propane",
+      "name": "Propane (gas)",
+      "group": "Gas",
+      "source": "HEOS::n-Propane",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Lemmon-JCED-2009",
+          "short": "Lemmon et al. (2009)",
+          "citation": "Eric W. Lemmon, Mark O. McLinden and Wolfgang Wagner (2009). Thermodynamic Properties of Propane. III. A Reference Equation of State for Temperatures from the Melting Line to 650 K and Pressures up to 1000 MPa. J. Chem. Eng. Data 54, 3141–3180.",
+          "doi": "10.1021/je900217v"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Vogel-JPCRD-1998",
+          "short": "Vogel et al. (1998)",
+          "citation": "E. Vogel, C. Küchenmeister, E. Bich and A. Laesecke (1998). Reference Correlation of the Viscosity of Propane. J. Phys. Chem. Ref. Data 27, 947–970.",
+          "doi": "10.1063/1.556025"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 231.04,
+      "single_phase_max_k": 650.0,
+      "first_k": 236.15,
+      "last_k": 623.15,
+      "min_step_k": 7.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.000938289100762124,
+      "max_midpoint_error_viscosity": 7.253901776154876e-05
+    },
+    {
+      "id": "ammonia",
+      "name": "Ammonia (gas)",
+      "group": "Gas",
+      "source": "HEOS::Ammonia",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Gao-JPCRD-2020",
+          "short": "Gao et al. (2023)",
+          "citation": "K. Gao, J. Wu, I. H. Bell, A. H. Harvey and E. W. Lemmon (2023). A Reference Equation of State with an Associating Term for the Thermodynamic Properties of Ammonia. J. Phys. Chem. Ref. Data 52, 013102.",
+          "doi": "10.1063/5.0128269",
+          "note": "CoolProp cites this equation as a 2020 preprint (Gao, Wu, Bell and Lemmon); this is the published paper"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Fenghour-JPCRD-1995",
+          "short": "Fenghour et al. (1995)",
+          "citation": "A. Fenghour, W.A. Wakeham, V. Vesovic, J.T.R. Watson, J. Millat and E. Vogel (1995). The Viscosity of Ammonia. J. Phys. Chem. Ref. Data 24, 1649–1667.",
+          "doi": "10.1063/1.555961"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 239.84,
+      "single_phase_max_k": 725.0,
+      "first_k": 245.15,
+      "last_k": 673.15,
+      "min_step_k": 8.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.0009202121595905499,
+      "max_midpoint_error_viscosity": 0.00010041338997224104
+    },
+    {
+      "id": "natural_gas",
+      "name": "Natural gas (typical)",
+      "group": "Gas",
+      "source": "HEOS::TypicalNaturalGas.mix",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Setzmann-JPCRD-1991",
+          "short": "Setzmann and Wagner (1991)",
+          "citation": "U. Setzmann and W. Wagner (1991). A New Equation of State and Tables of Thermodynamic Properties for Methane Covering the Range from the Melting Line to 625 K at Pressures up to 1000 MPa. J. Phys. Chem. Ref. Data 20, 1061–1151.",
+          "doi": "10.1063/1.555898"
+        },
+        {
+          "property": "density",
+          "key": "Span-JPCRD-2000",
+          "short": "Span et al. (2000)",
+          "citation": "Roland Span, Eric W. Lemmon, Richard T. Jacobsen, Wolfgang Wagner and Akimichi Yokozeki (2000). A Reference Equation of State for the Thermodynamic Properties of Nitrogen for Temperatures from 63.151 to 1000 K and Pressures to 2200 MPa. J. Phys. Chem. Ref. Data 29, 1361–1433.",
+          "doi": "10.1063/1.1349047"
+        },
+        {
+          "property": "density",
+          "key": "Span-JPCRD-1996",
+          "short": "Span and Wagner (1996)",
+          "citation": "R. Span and W. Wagner (1996). A New Equation of State for Carbon Dioxide Covering the Fluid Region from the Triple Point Temperature to 1100 K at Pressures up to 800 MPa. J. Phys. Chem. Ref. Data 25, 1509–1596.",
+          "doi": "10.1063/1.555991"
+        },
+        {
+          "property": "density",
+          "key": "Buecker-JPCRD-2006",
+          "short": "Buecker and Wagner (2006a)",
+          "citation": "D. Buecker and W. Wagner (2006). A Reference Equation of State for the Thermodynamic Properties of Ethane for Temperatures from the Melting Line to 675 K and Pressures up to 900 MPa. J. Phys. Chem. Ref. Data 35, 205–266.",
+          "doi": "10.1063/1.1859286"
+        },
+        {
+          "property": "density",
+          "key": "Lemmon-JCED-2009",
+          "short": "Lemmon et al. (2009)",
+          "citation": "Eric W. Lemmon, Mark O. McLinden and Wolfgang Wagner (2009). Thermodynamic Properties of Propane. III. A Reference Equation of State for Temperatures from the Melting Line to 650 K and Pressures up to 1000 MPa. J. Chem. Eng. Data 54, 3141–3180.",
+          "doi": "10.1021/je900217v"
+        },
+        {
+          "property": "density",
+          "key": "Buecker-JPCRD-2006B",
+          "short": "Buecker and Wagner (2006b)",
+          "citation": "D. Buecker and W. Wagner (2006). Reference Equations of State for the Thermodynamic Properties of Fluid Phase n-Butane and Isobutane. J. Phys. Chem. Ref. Data 35, 929–1019.",
+          "doi": "10.1063/1.1901687"
+        },
+        {
+          "property": "density",
+          "key": "Lemmon-JCED-2006",
+          "short": "Lemmon and Span (2006)",
+          "citation": "E.W. Lemmon and R. Span (2006). Short Fundamental Equations of State for 20 Industrial Fluids. J. Chem. Eng. Data 51, 785–850.",
+          "doi": "10.1021/je050186n"
+        },
+        {
+          "property": "density",
+          "key": "Thol-FPE-2019-alkanes-pentane",
+          "short": "Thol et al. (2019b)",
+          "citation": "M. Thol, T. Uhde, E.W. Lemmon and R. Span (2019). Fundamental Equations of State for Hydrocarbons. Part I. n-Pentane. Fluid Phase Equilib.",
+          "url": "https://github.com/CoolProp/CoolProp/blob/v7.2.0/CoolPropBibTeXLibrary.bib#L3257",
+          "note": "no DOI found; the link is CoolProp's entry, which gives no volume or pages"
+        },
+        {
+          "property": "density",
+          "key": "Thol-FPE-2019-alkanes-hexane",
+          "short": "Thol et al. (2019a)",
+          "citation": "M. Thol, Y. Wang, E.W. Lemmon and R. Span (2019). Fundamental Equations of State for Hydrocarbons. Part II. n-Hexane. Fluid Phase Equilib.",
+          "url": "https://github.com/CoolProp/CoolProp/blob/v7.2.0/CoolPropBibTeXLibrary.bib#L3264",
+          "note": "no DOI found; the link is CoolProp's entry, which gives no volume or pages"
+        },
+        {
+          "property": "density",
+          "key": "Kunz-JCED-2012",
+          "short": "Kunz and Wagner (2012)",
+          "citation": "O. Kunz and W. Wagner (2012). The GERG-2008 Wide-Range Equation of State for Natural Gases and Other Mixtures: An Expansion of GERG-2004. J. Chem. Eng. Data 57, 3032–3091.",
+          "doi": "10.1021/je300655b",
+          "note": "binary-pair parameters of CoolProp's mixture model, which combines the components' equations of state"
+        },
+        {
+          "property": "density",
+          "key": "Gernert-Thesis-2013",
+          "short": "Gernert (2013)",
+          "citation": "Georg Johannes Gernert (2013). A New Helmholtz Energy Model for Humid Gases and CCS Mixtures. Dissertation, Ruhr-Universität Bochum.",
+          "url": "https://hss-opus.ub.ruhr-uni-bochum.de/opus4/frontdoor/index/index/docId/3673",
+          "note": "binary-pair parameters of CoolProp's mixture model, which combines the components' equations of state"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "QuinonesCisneros-JPCB-2006",
+          "short": "Quiñones-Cisneros and Deiters (2006)",
+          "citation": "Sergio E. Quiñones-Cisneros and Ulrich K. Deiters (2006). Generalization of the Friction Theory for Viscosity Modeling. J. Phys. Chem. B 110, 12820–12834.",
+          "doi": "10.1021/jp0618577",
+          "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Lemmon-IJT-2004",
+          "short": "Lemmon and Jacobsen (2004)",
+          "citation": "E. W. Lemmon and R. T Jacobsen (2004). Viscosity and Thermal Conductivity Equations for Nitrogen, Oxygen, Argon, and Air. Int. J. Thermophys. 25, 21–69.",
+          "doi": "10.1023/B:IJOT.0000022327.04529.f3",
+          "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Laesecke-JPCRD-2017-CO2",
+          "short": "Laesecke and Muzny (2017)",
+          "citation": "A. Laesecke and C. D. Muzny (2017). Reference Correlation for the Viscosity of Carbon Dioxide. Journal of Physical and Chemical Reference Data 46.",
+          "doi": "10.1063/1.4977429",
+          "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Friend-JPCRD-1991",
+          "short": "Friend et al. (1991)",
+          "citation": "Daniel G. Friend, Hepburn Ingham and James F. Ely (1991). Thermophysical Properties of Ethane. J. Phys. Chem. Ref. Data 20, 275–347.",
+          "doi": "10.1063/1.555881",
+          "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Vogel-JPCRD-1998",
+          "short": "Vogel et al. (1998)",
+          "citation": "E. Vogel, C. Küchenmeister, E. Bich and A. Laesecke (1998). Reference Correlation of the Viscosity of Propane. J. Phys. Chem. Ref. Data 27, 947–970.",
+          "doi": "10.1063/1.556025",
+          "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Vogel-IJT-2000",
+          "short": "Vogel et al. (2000)",
+          "citation": "E. Vogel, C. Kuechenmeister and E. Bich (2000). Viscosity Correlation for Isobutane over Wide Ranges of the Fluid Region. Int. J. Thermophys 21, 343–356.",
+          "doi": "10.1023/A:1006623310780",
+          "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Vogel-HTHP-1999",
+          "short": "Vogel et al. (1999)",
+          "citation": "E. Vogel, C. Kuechenmeister and E. Bich (1999). Viscosity for n-Butane in the Fluid Region. High Temp. - High Pressures 31, 173–186.",
+          "doi": "10.1068/htrt154",
+          "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Chung-IECR-1988",
+          "short": "Chung et al. (1988)",
+          "citation": "Chung, Ting Horng, Ajlan, Mohammad, Lee, Lloyd L and Starling, Kenneth E (1988). Generalized multiparameter correlation for nonpolar and polar fluid transport properties. Ind. Eng. Chem. Res. 27, 671–679.",
+          "doi": "10.1021/ie00076a024",
+          "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Michailidou-JPCRD-2013-Hexane",
+          "short": "Michailidou et al. (2013)",
+          "citation": "E. K. Michailidou, M. J. Assael, M. L. Huber and R. A. Perkins (2013). Reference Correlation of the Viscosity of n-Hexane from the Triple Point to 600 K and up to 100 MPa. J. Phys. Chem. Ref. Data 42, 033104:1–12.",
+          "doi": "10.1063/1.4818980",
+          "note": "CoolProp's approximate mixing rule: the mole-fraction-weighted mean of the logarithms of the components' viscosities"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "gas",
+      "single_phase_min_k": 213.12,
+      "single_phase_max_k": 500.0,
+      "first_k": 218.15,
+      "last_k": 498.15,
+      "min_step_k": 5.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 0.0009738443436867314,
+      "max_midpoint_error_viscosity": 0.00014563673635905607
+    },
+    {
+      "id": "water",
+      "name": "Water",
+      "group": "Water and solutions",
+      "source": "HEOS::Water",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Wagner-JPCRD-2002",
+          "short": "Wagner and Pruß (2002)",
+          "citation": "W. Wagner and A. Pruß (2002). The IAPWS Formulation 1995 for the Thermodynamic Properties of Ordinary Water Substance for General and Scientific Use. J. Phys. Chem. Ref. Data 31, 387–535.",
+          "doi": "10.1063/1.1461829"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Huber-JPCRD-2009",
+          "short": "Huber et al. (2009)",
+          "citation": "M.L. Huber, R.A. Perkins, A. Laesecke, D.G. Friend, J.V. Sengers, M.J Assael, I.M. Metaxa, E. Vogel, R. Mareš and K. Miyagawa (2009). New International Formulation for the Viscosity of H2O. J. Phys. Chem. Ref. Data 38, 101–125.",
+          "doi": "10.1063/1.3088050"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 273.16,
+      "single_phase_max_k": 373.0,
+      "first_k": 278.15,
+      "last_k": 368.15,
+      "min_step_k": 1.0,
+      "max_step_k": 1.0,
+      "max_midpoint_error_density": 1.9024960767431587e-06,
+      "max_midpoint_error_viscosity": 0.0001957099309632589
+    },
+    {
+      "id": "sea_water",
+      "name": "Sea water (35 g/kg)",
+      "group": "Water and solutions",
+      "source": "INCOMP::MITSW[0.035]",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Sharqawy2010",
+          "short": "Sharqawy et al. (2010)",
+          "citation": "Mostafa H. Sharqawy, John H. Lienhard V and Syed M. Zubair (2010). Thermophysical properties of seawater: A review of existing correlations and data. Desalination and Water Treatment 16, 354–380.",
+          "doi": "10.5004/dwt.2010.1079"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Sharqawy2010",
+          "short": "Sharqawy et al. (2010)",
+          "citation": "Mostafa H. Sharqawy, John H. Lienhard V and Syed M. Zubair (2010). Thermophysical properties of seawater: A review of existing correlations and data. Desalination and Water Treatment 16, 354–380.",
+          "doi": "10.5004/dwt.2010.1079"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 271.23,
+      "single_phase_max_k": 373.12,
+      "first_k": 277.15,
+      "last_k": 368.15,
+      "min_step_k": 1.0,
+      "max_step_k": 5.0,
+      "max_midpoint_error_density": 1.5403892930100633e-05,
+      "max_midpoint_error_viscosity": 0.0009475402409981538
+    },
+    {
+      "id": "ethylene_glycol_30",
+      "name": "Ethylene glycol–water 30 %",
+      "group": "Water and solutions",
+      "source": "INCOMP::MEG[0.3]",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Melinder2010",
+          "short": "Melinder (2010)",
+          "citation": "Åke Melinder (2010). Properties of Secondary Working Fluids for Indirect Systems. IIF-IIR Publishing.",
+          "url": "https://doi.org/10.1016/j.ijrefrig.2010.07.014",
+          "note": "the book has no DOI; the link is the author's paper introducing it, Int. J. Refrig. 33 (2010) 1506–1512"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Melinder2010",
+          "short": "Melinder (2010)",
+          "citation": "Åke Melinder (2010). Properties of Secondary Working Fluids for Indirect Systems. IIF-IIR Publishing.",
+          "url": "https://doi.org/10.1016/j.ijrefrig.2010.07.014",
+          "note": "the book has no DOI; the link is the author's paper introducing it, Int. J. Refrig. 33 (2010) 1506–1512"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 258.58,
+      "single_phase_max_k": 373.12,
+      "first_k": 264.15,
+      "last_k": 368.15,
+      "min_step_k": 1.0,
+      "max_step_k": 5.0,
+      "max_midpoint_error_density": 1.2561764481265976e-05,
+      "max_midpoint_error_viscosity": 0.0009856162473849822
+    },
+    {
+      "id": "ethylene_glycol_50",
+      "name": "Ethylene glycol–water 50 %",
+      "group": "Water and solutions",
+      "source": "INCOMP::MEG[0.5]",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Melinder2010",
+          "short": "Melinder (2010)",
+          "citation": "Åke Melinder (2010). Properties of Secondary Working Fluids for Indirect Systems. IIF-IIR Publishing.",
+          "url": "https://doi.org/10.1016/j.ijrefrig.2010.07.014",
+          "note": "the book has no DOI; the link is the author's paper introducing it, Int. J. Refrig. 33 (2010) 1506–1512"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Melinder2010",
+          "short": "Melinder (2010)",
+          "citation": "Åke Melinder (2010). Properties of Secondary Working Fluids for Indirect Systems. IIF-IIR Publishing.",
+          "url": "https://doi.org/10.1016/j.ijrefrig.2010.07.014",
+          "note": "the book has no DOI; the link is the author's paper introducing it, Int. J. Refrig. 33 (2010) 1506–1512"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 237.17,
+      "single_phase_max_k": 373.12,
+      "first_k": 243.15,
+      "last_k": 368.15,
+      "min_step_k": 1.0,
+      "max_step_k": 5.0,
+      "max_midpoint_error_density": 5.806344397897621e-06,
+      "max_midpoint_error_viscosity": 0.00099036080230788
+    },
+    {
+      "id": "propylene_glycol_30",
+      "name": "Propylene glycol–water 30 %",
+      "group": "Water and solutions",
+      "source": "INCOMP::MPG[0.3]",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Melinder2010",
+          "short": "Melinder (2010)",
+          "citation": "Åke Melinder (2010). Properties of Secondary Working Fluids for Indirect Systems. IIF-IIR Publishing.",
+          "url": "https://doi.org/10.1016/j.ijrefrig.2010.07.014",
+          "note": "the book has no DOI; the link is the author's paper introducing it, Int. J. Refrig. 33 (2010) 1506–1512"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Melinder2010",
+          "short": "Melinder (2010)",
+          "citation": "Åke Melinder (2010). Properties of Secondary Working Fluids for Indirect Systems. IIF-IIR Publishing.",
+          "url": "https://doi.org/10.1016/j.ijrefrig.2010.07.014",
+          "note": "the book has no DOI; the link is the author's paper introducing it, Int. J. Refrig. 33 (2010) 1506–1512"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 260.37,
+      "single_phase_max_k": 373.12,
+      "first_k": 266.15,
+      "last_k": 368.15,
+      "min_step_k": 1.0,
+      "max_step_k": 5.0,
+      "max_midpoint_error_density": 4.160564983089986e-06,
+      "max_midpoint_error_viscosity": 0.0009675870286708813
+    },
+    {
+      "id": "propylene_glycol_50",
+      "name": "Propylene glycol–water 50 %",
+      "group": "Water and solutions",
+      "source": "INCOMP::MPG[0.5]",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Melinder2010",
+          "short": "Melinder (2010)",
+          "citation": "Åke Melinder (2010). Properties of Secondary Working Fluids for Indirect Systems. IIF-IIR Publishing.",
+          "url": "https://doi.org/10.1016/j.ijrefrig.2010.07.014",
+          "note": "the book has no DOI; the link is the author's paper introducing it, Int. J. Refrig. 33 (2010) 1506–1512"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Melinder2010",
+          "short": "Melinder (2010)",
+          "citation": "Åke Melinder (2010). Properties of Secondary Working Fluids for Indirect Systems. IIF-IIR Publishing.",
+          "url": "https://doi.org/10.1016/j.ijrefrig.2010.07.014",
+          "note": "the book has no DOI; the link is the author's paper introducing it, Int. J. Refrig. 33 (2010) 1506–1512"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 240.97,
+      "single_phase_max_k": 373.12,
+      "first_k": 246.15,
+      "last_k": 368.15,
+      "min_step_k": 1.0,
+      "max_step_k": 4.0,
+      "max_midpoint_error_density": 1.7005147895946942e-06,
+      "max_midpoint_error_viscosity": 0.0012577016245272675
+    },
+    {
+      "id": "glycerol_50",
+      "name": "Glycerol–water 50 %",
+      "group": "Water and solutions",
+      "source": "INCOMP::MGL[0.5]",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Melinder2010",
+          "short": "Melinder (2010)",
+          "citation": "Åke Melinder (2010). Properties of Secondary Working Fluids for Indirect Systems. IIF-IIR Publishing.",
+          "url": "https://doi.org/10.1016/j.ijrefrig.2010.07.014",
+          "note": "the book has no DOI; the link is the author's paper introducing it, Int. J. Refrig. 33 (2010) 1506–1512"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Melinder2010",
+          "short": "Melinder (2010)",
+          "citation": "Åke Melinder (2010). Properties of Secondary Working Fluids for Indirect Systems. IIF-IIR Publishing.",
+          "url": "https://doi.org/10.1016/j.ijrefrig.2010.07.014",
+          "note": "the book has no DOI; the link is the author's paper introducing it, Int. J. Refrig. 33 (2010) 1506–1512"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 249.97,
+      "single_phase_max_k": 373.12,
+      "first_k": 255.15,
+      "last_k": 313.15,
+      "min_step_k": 1.0,
+      "max_step_k": 2.0,
+      "max_midpoint_error_density": 1.0303029514020204e-06,
+      "max_midpoint_error_viscosity": 0.0009675935103751253
+    },
+    {
+      "id": "solar_salt",
+      "name": "Solar salt (60 % NaNO3, 40 % KNO3)",
+      "group": "Molten salt",
+      "source": "INCOMP::NaK",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Zavoico2001",
+          "short": "Zavoico (2001)",
+          "citation": "Alexis B. Zavoico (2001). Solar Power Tower Design Basis Document. Sandia National Laboratories.",
+          "doi": "10.2172/786629",
+          "url": "http://prod.sandia.gov/techlib/access-control.cgi/2001/012100.pdf"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Zavoico2001",
+          "short": "Zavoico (2001)",
+          "citation": "Alexis B. Zavoico (2001). Solar Power Tower Design Basis Document. Sandia National Laboratories.",
+          "doi": "10.2172/786629",
+          "url": "http://prod.sandia.gov/techlib/access-control.cgi/2001/012100.pdf"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 511.15,
+      "single_phase_max_k": 873.15,
+      "first_k": 573.15,
+      "last_k": 868.15,
+      "min_step_k": 5.0,
+      "max_step_k": 20.0,
+      "max_midpoint_error_density": 1.2238471975457358e-16,
+      "max_midpoint_error_viscosity": 0.0008528033876784404
+    },
+    {
+      "id": "liquid_sodium",
+      "name": "Liquid sodium",
+      "group": "Liquid metal",
+      "source": "INCOMP::LiqNa",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Fink-ANL-1995",
+          "short": "Fink and Leibowitz (1995)",
+          "citation": "J. K. Fink and L. Leibowitz (1995). Thermodynamic and Transport Properties of Sodium Liquid and Vapor. Report ANL/RE-95/2, Argonne National Laboratory.",
+          "doi": "10.2172/94649",
+          "url": "https://www.osti.gov/biblio/94649",
+          "note": "CoolProp records no reference for INCOMP::LiqNa; its data matches this report's recommended values"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Fink-ANL-1995",
+          "short": "Fink and Leibowitz (1995)",
+          "citation": "J. K. Fink and L. Leibowitz (1995). Thermodynamic and Transport Properties of Sodium Liquid and Vapor. Report ANL/RE-95/2, Argonne National Laboratory.",
+          "doi": "10.2172/94649",
+          "url": "https://www.osti.gov/biblio/94649",
+          "note": "CoolProp records no reference for INCOMP::LiqNa; its data matches this report's recommended values"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 370.96,
+      "single_phase_max_k": 1156.0,
+      "first_k": 400.0,
+      "last_k": 1000.0,
+      "min_step_k": 1.0,
+      "max_step_k": 1.0,
+      "max_midpoint_error_density": 2.9660801963456844e-08,
+      "max_midpoint_error_viscosity": 3.445144375656808e-06
+    },
+    {
+      "id": "ethanol",
+      "name": "Ethanol",
+      "group": "Fuel and solvent",
+      "source": "HEOS::Ethanol",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Schroeder-JPCRD-2014",
+          "short": "Schroeder et al. (2014)",
+          "citation": "Schroeder, J. A., Penoncello, S. G. and Schroeder, J. S. (2014). A Fundamental Equation of State for Ethanol. J. Phys. Chem. Ref. Data 43, 043102.",
+          "doi": "10.1063/1.4895394"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Kiselev-IECR-2005",
+          "short": "Kiselev et al. (2005)",
+          "citation": "S. B. Kiselev, J. F. Ely, I. M. Abdulagatov and M. L. Huber (2005). Generalized SAFT-DFT/DMT Model for the Thermodynamic, Interfacial, and Transport Properties of Associating Fluids: Application for n-Alkanols. Ind. Eng. Chem. Res. 44, 6916–6927.",
+          "doi": "10.1021/ie050010e"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 159.1,
+      "single_phase_max_k": 351.57,
+      "first_k": 164.15,
+      "last_k": 346.15,
+      "min_step_k": 1.0,
+      "max_step_k": 5.0,
+      "max_midpoint_error_density": 1.4379361939929871e-05,
+      "max_midpoint_error_viscosity": 0.0009749321879983313
+    },
+    {
+      "id": "methanol",
+      "name": "Methanol",
+      "group": "Fuel and solvent",
+      "source": "HEOS::Methanol",
+      "sources": [
+        {
+          "property": "density",
+          "key": "deReuck-BOOK-1993",
+          "short": "de Reuck and Craven (1993)",
+          "citation": "K. M. de Reuck and R. J. B. Craven (1993). Methanol: International Thermodynamic Tables of the Fluid State - 12. Blackwell Scientific Publications, Oxford, United Kingdom.",
+          "url": "https://openlibrary.org/books/OL16520121M",
+          "note": "ISBN 0-632-03455-6, IUPAC Chemical Data Series 38"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Xiang-JPCRD-2006",
+          "short": "Xiang et al. (2006)",
+          "citation": "Hong Wei Xiang, Arno Laesecke and Marcia L. Huber (2006). A New Reference Correlation for the Viscosity of Methanol. J. Phys. Chem. Ref. Data 35, 1597–1:24.",
+          "doi": "10.1063/1.2360605"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 175.61,
+      "single_phase_max_k": 337.63,
+      "first_k": 181.15,
+      "last_k": 332.15,
+      "min_step_k": 1.0,
+      "max_step_k": 5.0,
+      "max_midpoint_error_density": 8.137016385896056e-06,
+      "max_midpoint_error_viscosity": 0.0009710324357267263
+    },
+    {
+      "id": "n_heptane",
+      "name": "n-Heptane (gasoline stand-in)",
+      "group": "Fuel and solvent",
+      "source": "HEOS::n-Heptane",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Span-IJT-2003B",
+          "short": "Span and Wagner (2003)",
+          "citation": "R. Span and W. Wagner (2003). Equations of State for Technical Applications. II. Results for Nonpolar Fluids. Int. J. Thermophys. 24, 41–109.",
+          "doi": "10.1023/A:1022310214958"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Michailidou-JPCRD-2014-Heptane",
+          "short": "Michailidou et al. (2014)",
+          "citation": "E. K. Michailidou, M. J. Assael, M. L. Huber, I. M. Abdulagatov and R. A. Perkins (2014). Reference Correlation of the Viscosity of n-Heptane from the Triple Point to 600 K and up to 248 MPa. J. Phys. Chem. Ref. Data 43, 023103.",
+          "doi": "10.1063/1.4875930"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 182.55,
+      "single_phase_max_k": 371.53,
+      "first_k": 188.15,
+      "last_k": 366.15,
+      "min_step_k": 1.0,
+      "max_step_k": 8.0,
+      "max_midpoint_error_density": 2.8429903943947603e-05,
+      "max_midpoint_error_viscosity": 0.000979163096566089
+    },
+    {
+      "id": "n_dodecane",
+      "name": "n-Dodecane (diesel and jet fuel stand-in)",
+      "group": "Fuel and solvent",
+      "source": "HEOS::n-Dodecane",
+      "sources": [
+        {
+          "property": "density",
+          "key": "Lemmon-EF-2004",
+          "short": "Lemmon and Huber (2004)",
+          "citation": "Eric W. Lemmon and Marcia L. Huber (2004). Thermodynamic Properties of n-Dodecane. Energy & Fuels 18, 960–967.",
+          "doi": "10.1021/ef0341062"
+        },
+        {
+          "property": "dynamic_viscosity",
+          "key": "Huber-EF-2004",
+          "short": "Huber et al. (2004)",
+          "citation": "Marcia L. Huber, Arno Laesecke and Richard Perkins (2004). Transport Properties of n-Dodecane. Energy & Fuels 18, 968–975.",
+          "doi": "10.1021/ef034109e"
+        }
+      ],
+      "coolprop_version": "7.2.0",
+      "coolprop_revision": "98b3523d5daa98454618d381d2ae53f7471d216b",
+      "phase": "liquid",
+      "single_phase_min_k": 263.6,
+      "single_phase_max_k": 489.44,
+      "first_k": 269.15,
+      "last_k": 484.15,
+      "min_step_k": 1.0,
+      "max_step_k": 11.0,
+      "max_midpoint_error_density": 6.450744461153988e-05,
+      "max_midpoint_error_viscosity": 0.000978934133392776
+    }
+  ]
+}
