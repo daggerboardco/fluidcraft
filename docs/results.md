@@ -21,6 +21,15 @@ after successful execution (including parallel reconstruction), and failed on ca
 execution errors. Failed records do not expose potentially private error text. Interrupted
 runs remain incomplete. A new run replaces the latest report, not an immutable run archive.
 
+Each solve also records which OpenFOAM it runs with in `fluidcraft-openfoam.json` (#71):
+`{"format": 1, "version": "14", "distribution": "openfoam.org"}`. It is written under the
+case lock after the report says running and before the solver starts: the version the
+tools report, and the distribution the installation names in its `etc/bashrc` (absent
+when it names none). When the version can't be found, an older record is removed so the
+case never names an OpenFOAM it didn't run with. The Solve branch shows it ("Last solve
+ran with openfoam.org OpenFOAM 14"). The record is read only as a regular file of at most
+64 KiB; a link or anything else is ignored.
+
 An exclusive .fluidcraft-run.lock prevents cooperating Fluidcraft writers from overlapping.
 It records its owner (process id, start time and boot) and why it is held: a mutation or
 a document capture. Reports use a same-directory temporary file and rename so readers never

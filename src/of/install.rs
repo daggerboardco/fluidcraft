@@ -127,6 +127,34 @@ pub fn parse_bashrc(text: &str) -> (Distribution, Option<String>) {
     (distribution, version)
 }
 
+/// The OpenFOAM a case was solved with, as recorded in the case.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RanWith {
+    /// The version the tools report: "14", "dev", "v2412".
+    pub version: String,
+    /// "openfoam.org" or "openfoam.com", as the installation names itself
+    /// ([`detected_distribution`]); `None` when it doesn't say.
+    #[serde(default)]
+    pub distribution: Option<String>,
+}
+
+impl RanWith {
+    pub fn new(version: String, distribution: Option<Distribution>) -> Self {
+        Self {
+            version,
+            distribution: distribution.map(|d| d.label().to_owned()),
+        }
+    }
+
+    /// "openfoam.org OpenFOAM 14".
+    pub fn describe(&self) -> String {
+        match &self.distribution {
+            Some(distribution) => format!("{distribution} OpenFOAM {}", self.version),
+            None => format!("OpenFOAM {} (distribution not detected)", self.version),
+        }
+    }
+}
+
 /// Where [`detected_distribution`] found the distribution.
 pub const DETECTED_FROM: &str = "the website named in its etc/bashrc";
 

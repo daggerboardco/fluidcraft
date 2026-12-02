@@ -839,6 +839,16 @@ impl Workspace {
         self.open_preferences_at(PAGE_GENERAL);
     }
 
+    /// Preferences → OpenFOAM with these installations found (screenshots).
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn open_openfoam_preferences_with(
+        &mut self,
+        installs: Vec<fluidcraft::of::install::InstallInfo>,
+    ) {
+        self.open_preferences_at(PAGE_OPENFOAM);
+        self.prefs_dialog.installs = Pending::Ready(installs);
+    }
+
     pub(super) fn open_preferences_at(&mut self, page: usize) {
         let dialog = &mut self.prefs_dialog;
         dialog.state.open_at(page, PAGES.len());

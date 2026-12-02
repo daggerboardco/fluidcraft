@@ -1444,6 +1444,9 @@ impl Workspace {
                     self.ranks
                 ));
                 ui.label(format!("OpenFOAM: {}", self.openfoam_install().describe()));
+                if let Some(ran) = self.last_solve_openfoam() {
+                    ui.label(ran);
+                }
                 if let Some(solved) = self.solved_summary() {
                     accessibility::status(ui, &solved);
                 }

@@ -102,6 +102,28 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// "Last solve ran with openfoam.org OpenFOAM 14", from the record the
+    /// case's last solve left (#71).
+    pub(crate) fn last_solve_openfoam(&self) -> Option<String> {
+        if self.case.is_empty() {
+            return None;
+        }
+        let ran = fluidcraft::reports::ran_with(Path::new(&self.case))?;
+        Some(format!("Last solve ran with {}", ran.describe()))
+    }
+}
+
+/// How an installed version stands with this Fluidcraft, for its row in
+/// Installed versions.
+pub(super) fn support_tag(info: &InstallInfo) -> &'static str {
+    match info.support() {
+        Support::Supported => "verified with Fluidcraft",
+        Support::NotVerified(_) => "not yet verified with Fluidcraft",
+        Support::Unsupported(_) => "not supported",
+    }
+}
+
 fn support_text(info: &InstallInfo) -> (String, bool) {
     match info.support() {
         Support::Supported => (
@@ -192,7 +214,7 @@ pub(super) fn page(ui: &mut egui::Ui, app: &mut Workspace) {
                 }
             }
         });
-        kit::settings_section(ui, "found", "Installations found on this computer", |ui| {
+        kit::settings_section(ui, "found", "Installed versions", |ui| {
             let mut chosen = None;
             let mut again = false;
             let failure = app.prefs_dialog.installs.failure().map(str::to_owned);
@@ -213,12 +235,18 @@ pub(super) fn page(ui: &mut egui::Ui, app: &mut Workspace) {
                     "None found in /opt, /usr/lib/openfoam or your home folder.",
                 ),
                 Some(found) => {
+                    note(
+                        ui,
+                        "Use this makes an installation the default for meshing and solving. A release newer than the verified one may work, but stays marked until Fluidcraft has been tested with it.",
+                    );
                     for (index, info) in found.iter().enumerate() {
                         let current = app.prefs.openfoam_bashrc == info.bashrc.to_string_lossy();
-                        let label = format!("{} in {}", info.name(), info.root.display());
+                        let tag = support_tag(info);
+                        let label = format!("{} in {} ({tag})", info.name(), info.root.display());
                         kit::row(ui, &info.name(), |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(info.root.display().to_string());
+                                ui.weak(tag);
                                 let button = ui.add_enabled_ui(!current, |ui| {
                                     kit::button(
                                         ui,
