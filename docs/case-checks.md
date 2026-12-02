@@ -109,21 +109,44 @@ Preferences → Security → **Signing** (all off by default): **Sign cases when
 **Signing key** (the secret keys GnuPG lists; Refresh looks again) and the **Trusted keys**
 (full fingerprints; typed and added with Trust, removed with Forget).
 
-On Save, GnuPG signs a manifest of the case folder: the SHA-256 of every file a run reads
-(the same files the check reads, whatever their size) and every link there. Three files are
-written at the top of the case folder: `fluidcraft-signature.manifest`,
+On Save, GnuPG signs a manifest of the case folder: every folder, every file with its
+SHA-256 and every link with its target, whatever OpenFOAM might read (the mesh, every time
+folder, `dynamicCode`, logs, scripts, hidden files; all of it, not only what the check
+reads). Only the three signature files are left out: `fluidcraft-signature.manifest`,
 `fluidcraft-signature.sig` (detached signature) and `fluidcraft-signature.key` (the
-signer's public key). Fluidcraft never reads or exports a secret key; GnuPG may ask for the
-passphrase or a smartcard PIN through its own pinentry. A signature file that is a link is
-refused, never followed.
+signer's public key), written at the top of the case folder. Each name in the manifest is
+written byte for byte with every character but letters, digits and `._-/+,=@~` as `%XX`, so
+each line reads back one way only. The manifest also holds the case's identity (random,
+made when the case is first signed and kept when it is signed again) and the time it was
+signed; the question shows the date. Fluidcraft never reads or exports a secret key; GnuPG
+may ask for the passphrase or a smartcard PIN through its own pinentry. A signature file
+that is a link is refused, never followed.
 
-When the check finds code, the signature is verified: the manifest must match the files
-now, and GnuPG checks the signature with only the case's public key in a throwaway keyring.
-It counts only when the signing key's fingerprint (or its primary key's) is a trusted key;
-the name on a key is not proof. With **Run code in cases** set to Always, code in a case
-signed by a trusted key runs without asking. In every other case the question says what the
-signature showed: signed by a trusted key, signed by a key not trusted (with its
+A signature never vouches for code nobody looked at. Sign cases when saving signs a case
+with code only when that code (and any file the check could not read) was allowed in the
+case question this session, with its file unchanged since; otherwise the status says
+"Saved, but the case was not signed" and names the file. A case holding `dynamicCode` is
+never signed: delete it (OpenFOAM builds it again) and save again. Since a run adds files
+(logs, times, `postProcessing`), a case changes when it is solved; save again to sign it as
+it is now.
+
+When the check finds code, the signature is verified: the files must match the manifest now,
+and GnuPG checks the signature with only the case's public key in a throwaway keyring. It
+counts only when the signing key's fingerprint (or its primary key's) is a trusted key; the
+name on a key is not proof. With **Run code in cases** set to Always, code in a case signed by
+a trusted key runs without asking. In every other case the question says what the signature
+showed: signed on a date by a trusted key, signed by a key not trusted (with its
 fingerprint), changed since it was signed, or not usable.
+
+### What a signature can't do
+
+- **Replay**: an older signed copy of a case, with files exactly as they were then, still
+  verifies. If you signed a version you no longer trust, the date in the question is how to
+  tell; Fluidcraft does not remember which versions it has seen.
+- **Revocation**: the key in the case can't say it was revoked. Fluidcraft also looks the
+  signing key up in your own GnuPG keyring, and refuses the signature when the key or the
+  signing subkey is revoked there; import the revocation (from the signer or a key server)
+  for that to work. Forget removes a key from the trusted keys at once.
 
 ## Limits
 

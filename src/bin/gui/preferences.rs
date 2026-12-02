@@ -693,6 +693,10 @@ pub(super) struct Dialog {
     /// The fingerprint typed to trust, and why it was refused.
     trust_typed: String,
     trust_note: Option<String>,
+    /// What the user allowed in the case question this session, per case
+    /// folder ([`fluidcraft::signing::review_keys`]): signing on Save
+    /// covers code only when it was allowed here first.
+    pub(super) reviewed: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
 }
 
 impl Default for Dialog {
@@ -721,6 +725,7 @@ impl Default for Dialog {
             signing: None,
             trust_typed: String::new(),
             trust_note: None,
+            reviewed: Default::default(),
         }
     }
 }

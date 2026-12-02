@@ -51,7 +51,7 @@ fn checked_case(command: &Command) -> Option<PathBuf> {
 }
 
 /// The libraries the installation at `root` ships, read once per root.
-fn installed_libraries(root: &Path) -> std::collections::BTreeSet<String> {
+pub(super) fn installed_libraries(root: &Path) -> std::collections::BTreeSet<String> {
     type Cache = Option<(PathBuf, std::collections::BTreeSet<String>)>;
     static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(None);
     if let Ok(cache) = CACHE.lock() {
@@ -79,7 +79,7 @@ fn place(file: &Path, line: usize) -> String {
 
 impl Workspace {
     /// The OpenFOAM installation folder operations use, for its libraries.
-    fn openfoam_root(&self) -> Option<PathBuf> {
+    pub(super) fn openfoam_root(&self) -> Option<PathBuf> {
         match self.openfoam_install().bashrc() {
             Some(bashrc) => bashrc.parent()?.parent().map(Path::to_path_buf),
             None => std::env::var_os(fluidcraft::launch::PROJECT_DIR_VAR).map(PathBuf::from),
@@ -313,6 +313,15 @@ impl Workspace {
                     "Not started: this case's code or files outside it were not allowed".into();
             }
             Some(always) => {
+                // What was shown and allowed, for signing on Save (#120).
+                if let Some(case) = checked_case(&prompt.command) {
+                    let keys = signing::review_keys(&case, &prompt.decision);
+                    self.prefs_dialog
+                        .reviewed
+                        .entry(case_scan::normalize(&case))
+                        .or_default()
+                        .extend(keys);
+                }
                 if always {
                     for folder in folders {
                         let folder = folder.to_string_lossy().into_owned();

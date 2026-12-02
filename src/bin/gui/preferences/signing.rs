@@ -35,14 +35,30 @@ impl Workspace {
         if !std::fs::symlink_metadata(&case).is_ok_and(|m| m.is_dir()) {
             return;
         }
+        // Code in the case is signed only when the user allowed it in the
+        // case question first: a signature never vouches for code nobody
+        // looked at.
+        let installed = self
+            .openfoam_root()
+            .map(|root| super::case_check::installed_libraries(&root))
+            .unwrap_or_default();
+        let approved = self
+            .prefs_dialog
+            .reviewed
+            .get(&fluidcraft::case_scan::normalize(&case))
+            .cloned()
+            .unwrap_or_default();
         let (sender, receiver) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("case-signing".into())
             .spawn(move || {
-                let result = match Gpg::find() {
-                    Some(gpg) => gpg.sign_case(&case, &key),
-                    None => Err("GnuPG was not found".into()),
-                };
+                let result =
+                    signing::signable(&case, &installed, &approved).and_then(
+                        |()| match Gpg::find() {
+                            Some(gpg) => gpg.sign_case(&case, &key),
+                            None => Err("GnuPG was not found".into()),
+                        },
+                    );
                 let _ = sender.send(result);
             });
         match spawned {
@@ -115,7 +131,7 @@ pub(super) fn section(ui: &mut egui::Ui, app: &mut Workspace) {
         setting::sign_on_save(app, ui);
         note(
             ui,
-            "On Save, GnuPG signs a list of the case's files (the ones a run reads) with the key below. Fluidcraft never sees the secret key; GnuPG may ask for its passphrase or PIN.",
+            "On Save, GnuPG signs a list of every file in the case folder with the key below, once any code in it was allowed in the case question. Fluidcraft never sees the secret key; GnuPG may ask for its passphrase or PIN.",
         );
         let found = app.prefs_dialog.secret_keys.poll().cloned();
         let failure = app.prefs_dialog.secret_keys.failure().map(str::to_owned);
