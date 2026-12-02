@@ -2567,12 +2567,20 @@ mod gui_tests {
     }
 
     /// A case signed with a new key in a throwaway keyring, and that key's
-    /// fingerprint; `None` where GnuPG is not installed.
+    /// fingerprint. Without GnuPG the test fails; `None` only when
+    /// `FLUIDCRAFT_SKIP_GPG_TESTS` is set on purpose.
     fn signed_case(code: &str) -> Option<(tempfile::TempDir, tempfile::TempDir, String)> {
-        let program = ["/usr/bin/gpg", "/usr/local/bin/gpg"]
+        let Some(program) = ["/usr/bin/gpg", "/usr/local/bin/gpg"]
             .into_iter()
-            .find(|p| Path::new(p).is_file())?;
-        let home = tempfile::tempdir().unwrap();
+            .find(|p| Path::new(p).is_file())
+        else {
+            assert!(
+                std::env::var_os("FLUIDCRAFT_SKIP_GPG_TESTS").is_some(),
+                "GnuPG is needed for the signing tests: install it, or set FLUIDCRAFT_SKIP_GPG_TESTS=1 to skip them on purpose"
+            );
+            return None;
+        };
+        let home = crate::test_dirs::tempdir().unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2593,7 +2601,9 @@ mod gui_tests {
             .status()
             .ok()?;
         assert!(made.success());
-        let gpg = fluidcraft::signing::Gpg::find()?.with_home(home.path());
+        let gpg = fluidcraft::signing::Gpg::find()
+            .expect("GnuPG runs")
+            .with_home(home.path());
         let key = gpg.secret_keys().unwrap()[0].fingerprint.clone();
         let (case, _) = case_with(&[("0/U", code)]);
         gpg.sign_case(case.path(), &key).unwrap();
@@ -2609,7 +2619,6 @@ mod gui_tests {
     fn code_in_a_case_signed_by_a_trusted_key_runs_under_always() {
         use fluidcraft::case_scan::CodePolicy;
         let Some((case, _home, key)) = signed_case("inlet { type codedFixedValue; }\n") else {
-            eprintln!("GnuPG not installed: skipped");
             return;
         };
         let mut app = without_environment_question();
@@ -2623,11 +2632,13 @@ mod gui_tests {
             .unwrap()
             .signature
             .clone();
-        assert_eq!(
-            signature,
-            Some(format!(
-                "This case is signed by a key you have not said to trust ({key}). Add it in Preferences → Security only if you know whose it is."
-            ))
+        let signature = signature.unwrap();
+        assert!(
+            signature.starts_with("This case was signed on 20")
+                && signature.ends_with(&format!(
+                    "by a key you have not said to trust ({key}). Add it in Preferences → Security only if you know whose it is."
+                )),
+            "{signature}"
         );
         app.prefs_dialog.case_check = None;
         app.prefs.trusted_keys = vec![key.clone()];
@@ -2638,9 +2649,18 @@ mod gui_tests {
         // Ask still asks, and says the case is signed.
         app.prefs.run_code_in_cases = CodePolicy::Ask;
         assert!(app.allow_case_for(mesh(case.path())).is_none());
-        assert_eq!(
-            app.prefs_dialog.case_check.take().unwrap().signature,
-            Some(format!("This case is signed by a key you trust ({key})."))
+        let signature = app
+            .prefs_dialog
+            .case_check
+            .take()
+            .unwrap()
+            .signature
+            .unwrap();
+        assert!(
+            signature.ends_with(&format!(
+                "by a key you trust ({key}). An older signed copy of a case also verifies: check the date."
+            )),
+            "{signature}"
         );
         // Changed after signing: asked again.
         app.prefs.run_code_in_cases = CodePolicy::Always;
@@ -2655,6 +2675,51 @@ mod gui_tests {
                 .as_deref(),
             Some("This case's files changed since it was signed.")
         );
+    }
+
+    #[test]
+    fn sign_on_save_signs_code_only_after_it_was_allowed() {
+        let ctx = context();
+        let (_case, at) = case_with(&[("0/U", "inlet { type codedFixedValue; }\n")]);
+        let mut app = without_environment_question();
+        app.case = at.to_string_lossy().into_owned();
+        app.prefs.sign_on_save = true;
+        app.prefs.signing_key = "0000000000000000000000000000000000000000".into();
+        let signed = |app: &mut Workspace| {
+            app.sign_after_save();
+            app.prefs_dialog
+                .signing
+                .take()
+                .expect("signing started")
+                .recv()
+                .unwrap()
+        };
+        let refused = signed(&mut app).unwrap_err();
+        assert!(
+            refused.starts_with("it holds code you have not allowed (0/U, line 1)"),
+            "{refused}"
+        );
+        // Allow once in the case question records what was shown.
+        frame(&mut app, &ctx, vec![]);
+        app.launch_command(mesh(&at));
+        assert!(app.case_check_pending());
+        frame(&mut app, &ctx, vec![]);
+        settled(&mut app, &ctx);
+        tab_to(&mut app, &ctx, "Allow once");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(!app.case_check_pending());
+        let after = signed(&mut app);
+        assert!(
+            !after
+                .as_ref()
+                .is_err_and(|e| e.starts_with("it holds code you have not allowed")),
+            "{after:?}"
+        );
+        // Changed since it was allowed: refused again.
+        std::fs::write(at.join("0/U"), "inlet { type codedMixed; }\n").unwrap();
+        assert!(signed(&mut app)
+            .unwrap_err()
+            .starts_with("it holds code you have not allowed"));
     }
 
     #[test]

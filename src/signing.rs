@@ -1,5 +1,6 @@
-//! Signed cases (#120): GnuPG signs a manifest of the files a run reads, and
-//! a case opened later is checked against it.
+//! Signed cases (#120): GnuPG signs a manifest of every file in the case
+//! folder, with the case's identity and the time, and a case opened later
+//! is checked against it.
 //!
 //! Fluidcraft never touches secret keys. It asks GnuPG for a detached
 //! signature over the manifest and for the signer's public key, and keeps
@@ -12,6 +13,7 @@
 //! format, signing with `--status-fd`) follow SolidCraft's
 //! `crates/engine/src/gpg.rs` (revision a7468ec, MIT OR Apache-2.0, The
 //! SolidCraft Authors), adapted to case folders.
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -48,9 +50,9 @@ pub enum CaseSignature {
     /// No signature in the case.
     Unsigned,
     /// Signed by a key the user trusts, and the files are as signed.
-    Trusted { fingerprint: String },
+    Trusted { fingerprint: String, stamp: Stamp },
     /// A good signature by a key the user has not said to trust.
-    Untrusted { fingerprint: String },
+    Untrusted { fingerprint: String, stamp: Stamp },
     /// The files changed since the case was signed.
     Changed,
     /// The signature is damaged, made by another key, or can't be checked.
@@ -62,11 +64,13 @@ impl CaseSignature {
     pub fn describe(&self) -> String {
         match self {
             Self::Unsigned => "This case is not signed.".into(),
-            Self::Trusted { fingerprint } => {
-                format!("This case is signed by a key you trust ({fingerprint}).")
-            }
-            Self::Untrusted { fingerprint } => format!(
-                "This case is signed by a key you have not said to trust ({fingerprint}). Add it in Preferences → Security only if you know whose it is."
+            Self::Trusted { fingerprint, stamp } => format!(
+                "This case was signed on {} by a key you trust ({fingerprint}). An older signed copy of a case also verifies: check the date.",
+                stamp.date()
+            ),
+            Self::Untrusted { fingerprint, stamp } => format!(
+                "This case was signed on {} by a key you have not said to trust ({fingerprint}). Add it in Preferences → Security only if you know whose it is.",
+                stamp.date()
             ),
             Self::Changed => "This case's files changed since it was signed.".into(),
             Self::Invalid(why) => format!("This case's signature can't be used: {why}."),
@@ -82,54 +86,292 @@ pub fn fingerprint(text: &str) -> Option<String> {
         .then(|| hex.to_ascii_uppercase())
 }
 
-/// The manifest of `case`: the SHA-256 of every file a run reads and every
-/// link there, sorted, one per line. Two cases with the same files have the
-/// same manifest.
-pub fn manifest(case: &Path) -> Result<Vec<u8>, String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let (files, walked) = crate::case_scan::run_files(case).map_err(|e| e.to_string())?;
-    if let Some((folder, why)) = walked.unchecked.first() {
-        return Err(format!("{} could not be read ({why})", folder.display()));
-    }
-    let mut out = String::from("fluidcraft case manifest 1\n");
-    for file in files {
-        let relative = file.strip_prefix(case).unwrap_or(&file);
-        let mut hasher = Sha256::new();
-        let mut reader = std::fs::File::open(&file)
-            .map_err(|e| format!("{} could not be read: {e}", relative.display()))?;
-        let mut buffer = vec![0u8; 1 << 16];
-        loop {
-            let n = reader
-                .read(&mut buffer)
-                .map_err(|e| format!("{} could not be read: {e}", relative.display()))?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buffer[..n]);
-        }
-        let hash: String = hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        out.push_str(&format!("file {hash} {}\n", escape(relative)));
-    }
-    for (link, target) in walked.links {
-        out.push_str(&format!(
-            "link {} -> {}\n",
-            escape(&link),
-            escape(Path::new(&target))
-        ));
-    }
-    Ok(out.into_bytes())
+/// First line of a manifest.
+const MANIFEST_HEADER: &str = "fluidcraft case manifest 2";
+/// Deepest folder walked for a manifest.
+const MAX_MANIFEST_DEPTH: usize = 64;
+/// Most entries in a manifest.
+const MAX_MANIFEST_ENTRIES: usize = 2_000_000;
+
+/// Who a manifest is for and when it was signed. Both are inside the
+/// signed text, so they can't be changed without breaking the signature.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// A random identity made when the case was first signed and kept when
+    /// it is signed again.
+    pub case: String,
+    /// When it was signed, in seconds since 1970 (UTC).
+    pub signed: u64,
 }
 
-/// A path on one manifest line: newlines and backslashes escaped.
-fn escape(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('\n', "\\n")
+impl Stamp {
+    /// A new identity, signed now.
+    pub fn new() -> Self {
+        use std::hash::{BuildHasher, Hasher};
+        let mut id = String::new();
+        for _ in 0..2 {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos()),
+            );
+            id.push_str(&format!("{:016x}", hasher.finish()));
+        }
+        Self {
+            case: id,
+            signed: now(),
+        }
+    }
+
+    /// The date it was signed, as `YYYY-MM-DD` (UTC).
+    pub fn date(&self) -> String {
+        let days = (self.signed / 86_400) as i64;
+        // Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        format!("{year:04}-{month:02}-{day:02}")
+    }
+}
+
+impl Default for Stamp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The manifest of `case` with `stamp`: its header, then every entry of the
+/// case folder ([`entries`]).
+pub fn manifest(case: &Path, stamp: &Stamp) -> Result<Vec<u8>, String> {
+    let mut out = format!(
+        "{MANIFEST_HEADER}\ncase {}\nsigned {}\n",
+        encode(stamp.case.as_bytes()),
+        stamp.signed
+    )
+    .into_bytes();
+    out.extend_from_slice(&entries(case)?);
+    Ok(out)
+}
+
+/// A manifest's stamp and entries; `None` when it is not one.
+pub fn parse_manifest(text: &[u8]) -> Option<(Stamp, &[u8])> {
+    let mut rest = text;
+    let mut line = || {
+        let end = rest.iter().position(|b| *b == b'\n')?;
+        let (line, tail) = rest.split_at(end);
+        rest = &tail[1..];
+        std::str::from_utf8(line).ok()
+    };
+    if line()? != MANIFEST_HEADER {
+        return None;
+    }
+    let case = line()?.strip_prefix("case ")?.to_owned();
+    let signed = line()?.strip_prefix("signed ")?.parse().ok()?;
+    Some((Stamp { case, signed }, rest))
+}
+
+/// Whether `relative` (from the case folder) is one of the signature's own
+/// files, which the manifest can't include.
+fn own_file(relative: &Path) -> bool {
+    let name = relative.to_string_lossy();
+    [MANIFEST, SIGNATURE, PUBLIC_KEY]
+        .iter()
+        .any(|own| name == *own || name == format!(".{own}.tmp"))
+}
+
+/// Every entry of the case folder, whatever OpenFOAM might read: each
+/// folder, each file with its SHA-256 (mesh, every time, `dynamicCode`,
+/// logs, hidden files, all of it) and each link with its target, sorted,
+/// one per line. Only the signature's own three files are left out.
+/// Anything else (a pipe, a device) or a folder past the limits can't be
+/// signed. Two folders with the same entries have the same lines.
+pub fn entries(case: &Path) -> Result<Vec<u8>, String> {
+    let meta = std::fs::symlink_metadata(case).map_err(|e| e.to_string())?;
+    if !meta.is_dir() {
+        return Err(format!("{} is not a folder", case.display()));
+    }
+    let mut lines: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut stack = vec![(case.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let read = std::fs::read_dir(&dir).map_err(|e| {
+            format!(
+                "{} could not be read: {e}",
+                dir.strip_prefix(case).unwrap_or(&dir).display()
+            )
+        })?;
+        for entry in read {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            let relative = path.strip_prefix(case).unwrap_or(&path).to_path_buf();
+            if own_file(&relative) {
+                continue;
+            }
+            if lines.len() >= MAX_MANIFEST_ENTRIES {
+                return Err("the case holds more files than can be signed".into());
+            }
+            let name = encode(&path_bytes(&relative));
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            let line = if kind.is_symlink() {
+                let target = std::fs::read_link(&path).map_err(|e| e.to_string())?;
+                format!("link {name} {}\n", encode(&path_bytes(&target)))
+            } else if kind.is_dir() {
+                if depth + 1 > MAX_MANIFEST_DEPTH {
+                    return Err(format!("{} is too deep to sign", relative.display()));
+                }
+                stack.push((path.clone(), depth + 1));
+                format!("folder {name}\n")
+            } else if kind.is_file() {
+                format!("file {} {name}\n", sha256(&path, &relative)?)
+            } else {
+                return Err(format!(
+                    "{} is not a file, folder or link, so it can't be signed",
+                    relative.display()
+                ));
+            };
+            lines.push((path_bytes(&relative), line.into_bytes()));
+        }
+    }
+    lines.sort();
+    Ok(lines.into_iter().flat_map(|(_, line)| line).collect())
+}
+
+fn sha256(path: &Path, relative: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut hasher = Sha256::new();
+    let mut reader = std::fs::File::open(path)
+        .map_err(|e| format!("{} could not be read: {e}", relative.display()))?;
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let n = reader
+            .read(&mut buffer)
+            .map_err(|e| format!("{} could not be read: {e}", relative.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// A path's bytes as stored (on Unix, exactly; elsewhere, as UTF-8).
+fn path_bytes(path: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        path.to_string_lossy().replace('\\', "/").into_bytes()
+    }
+}
+
+/// One manifest field: every byte but letters, digits and `._-/+,=@~` as
+/// `%XX`, so a field never holds a space, a line break or a `%` of its own
+/// and each line reads back one way only.
+pub fn encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for b in bytes {
+        if b.is_ascii_alphanumeric() || b"._-/+,=@~".contains(b) {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// What a signature must not cover without the user having looked at it:
+/// every piece of code, file not checked and `dynamicCode` folder the case
+/// check would ask about, each tied to the file's contents now. Allow once
+/// in the case question records these keys; signing then needs every key
+/// of the case to have been allowed, so a signature never vouches for code
+/// nobody reviewed.
+pub fn review_keys(case: &Path, decision: &crate::case_scan::Decision) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    for code in &decision.ask_code {
+        let hash = sha256(&case.join(&code.file), &code.file).unwrap_or_default();
+        keys.insert(format!("code {} {hash}", encode(&path_bytes(&code.file))));
+    }
+    for (file, why) in &decision.unchecked {
+        let target = std::fs::read_link(case.join(file))
+            .map(|t| encode(&path_bytes(&t)))
+            .unwrap_or_default();
+        keys.insert(format!(
+            "unchecked {} {} {target}",
+            encode(&path_bytes(file)),
+            encode(why.as_bytes())
+        ));
+    }
+    for folder in &decision.prebuilt {
+        keys.insert(format!("prebuilt {}", encode(&path_bytes(folder))));
+    }
+    keys
+}
+
+/// Whether `case` may be signed: no `dynamicCode` (compiled code nobody
+/// can review: delete it, OpenFOAM builds it again), and every piece of
+/// code and file not checked allowed in the case question first
+/// (`approved`, from [`review_keys`]). `installed`: the installation's own
+/// libraries, which need no review.
+pub fn signable(
+    case: &Path,
+    installed: &BTreeSet<String>,
+    approved: &BTreeSet<String>,
+) -> Result<(), String> {
+    use crate::case_scan::{self, CodePolicy, Origin, OutsidePolicy};
+    let scan = case_scan::scan(case).map_err(|e| e.to_string())?;
+    let decision = case_scan::decide(
+        &scan,
+        CodePolicy::Ask,
+        OutsidePolicy::Allow,
+        &[],
+        Origin::default(),
+        installed,
+    );
+    if let Some(folder) = decision.prebuilt.first() {
+        return Err(format!(
+            "{} holds compiled code nobody can review; delete it (OpenFOAM builds it again) and save again",
+            folder.display()
+        ));
+    }
+    let keys = review_keys(case, &decision);
+    if keys.is_subset(approved) {
+        return Ok(());
+    }
+    let place = decision
+        .ask_code
+        .iter()
+        .map(|c| format!("{}, line {}", c.file.display(), c.line))
+        .chain(
+            decision
+                .unchecked
+                .iter()
+                .map(|(f, _)| f.display().to_string()),
+        )
+        .next()
+        .unwrap_or_default();
+    Err(format!(
+        "it holds code you have not allowed ({place}). Mesh or Solve it with Run code in cases set to Ask, allow it, then save again"
+    ))
 }
 
 impl Gpg {
@@ -138,13 +380,15 @@ impl Gpg {
     /// have the shell's `PATH`); only absolute `PATH` entries are used.
     pub fn find() -> Option<Self> {
         candidates().into_iter().find_map(|program| {
-            Command::new(&program)
+            let mut command = Command::new(&program);
+            command
                 .arg("--version")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
+                .stderr(Stdio::null());
+            crate::run_log::output(&mut command)
                 .ok()?
+                .status
                 .success()
                 .then_some(Self {
                     program,
@@ -175,7 +419,14 @@ impl Gpg {
     /// ask for a passphrase or PIN through its pinentry, so this blocks; call
     /// it off the window thread. Returns the signing key's fingerprint.
     pub fn sign_case(&self, case: &Path, key: &str) -> Result<String, String> {
-        let manifest = manifest(case)?;
+        // Signed again: the same identity, the new time.
+        let mut stamp = Stamp::new();
+        if let Ok(Some(old)) = read_limited(&case.join(MANIFEST), MAX_MANIFEST_BYTES) {
+            if let Some((old, _)) = parse_manifest(&old) {
+                stamp.case = old.case;
+            }
+        }
+        let manifest = manifest(case, &stamp)?;
         let dir = PrivateDir::new()?;
         let manifest_path = dir.0.join("manifest");
         let signature_path = dir.0.join("manifest.sig");
@@ -234,14 +485,24 @@ impl Gpg {
             }
             _ => return CaseSignature::Invalid("its signature files are incomplete".into()),
         };
-        match manifest(case) {
-            Ok(now) if now == manifest_file => {}
+        let Some((stamp, signed_entries)) = parse_manifest(&manifest_file) else {
+            return CaseSignature::Invalid("its manifest is not one Fluidcraft can read".into());
+        };
+        match entries(case) {
+            Ok(now) if now == signed_entries => {}
             Ok(_) => return CaseSignature::Changed,
             Err(why) => return CaseSignature::Invalid(why),
         }
         match self.check_signature(&manifest_file, &signature, &public) {
             Err(why) => CaseSignature::Invalid(why),
             Ok((signing, primary)) => {
+                // The key in the case can't say it was revoked; the user's
+                // own keyring can, once the revocation was imported there.
+                if self.revoked(&[&signing, &primary]) {
+                    return CaseSignature::Invalid(
+                        "the signing key is revoked in your GnuPG keyring".into(),
+                    );
+                }
                 let trusted_key = trusted
                     .iter()
                     .filter_map(|t| fingerprint(t))
@@ -249,14 +510,27 @@ impl Gpg {
                 if trusted_key {
                     CaseSignature::Trusted {
                         fingerprint: primary,
+                        stamp,
                     }
                 } else {
                     CaseSignature::Untrusted {
                         fingerprint: primary,
+                        stamp,
                     }
                 }
             }
         }
+    }
+
+    /// Whether the user's keyring holds any of `fingerprints` as a revoked
+    /// key or subkey. A key the keyring doesn't hold is not known revoked.
+    fn revoked(&self, fingerprints: &[&str]) -> bool {
+        fingerprints.iter().any(|fpr| {
+            self.run(None, &["--batch", "--with-colons", "--list-keys", fpr])
+                .ok()
+                .filter(|o| o.status.success())
+                .is_some_and(|o| revoked_in_listing(&String::from_utf8_lossy(&o.stdout), fpr))
+        })
     }
 
     /// Check `signature` over `manifest` with only `public` in a throwaway
@@ -336,24 +610,29 @@ impl Gpg {
         if let Some(home) = throwaway.or(self.home.as_deref()) {
             command.arg("--homedir").arg(home);
         }
-        let output = command
+        command
             .args(arguments)
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
+            .stderr(Stdio::piped());
+        let output = crate::run_log::output(&mut command)
             .map_err(|e| format!("GnuPG could not be started: {e}"));
         if let Some(home) = throwaway {
             // The throwaway keyring's agent, if GnuPG started one.
-            let _ = Command::new(self.program.with_file_name("gpgconf"))
+            let mut gpgconf = Command::new(self.program.with_file_name("gpgconf"));
+            gpgconf
                 .arg("--homedir")
                 .arg(home)
                 .args(["--kill", "all"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+                .stderr(Stdio::null());
+            if let Ok((mut child, record)) = crate::run_log::spawn(&mut gpgconf) {
+                if let Ok(status) = child.wait() {
+                    record.end(&status);
+                }
+            }
         }
         output
     }
@@ -378,6 +657,28 @@ fn status_field(status: &[u8], keyword: &str, index: usize) -> Option<String> {
         fields.get(index)
     };
     field.and_then(|f| fingerprint(f))
+}
+
+/// Whether `gpg --with-colons --list-keys` output marks the key or subkey
+/// `fingerprint` revoked (validity `r` on its `pub` or `sub` line).
+pub fn revoked_in_listing(listing: &str, fingerprint: &str) -> bool {
+    let mut validity = "";
+    for line in listing.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        match fields.first().copied() {
+            Some("pub" | "sub") => validity = fields.get(1).copied().unwrap_or(""),
+            Some("fpr")
+                if validity == "r"
+                    && fields
+                        .get(9)
+                        .is_some_and(|f| f.eq_ignore_ascii_case(fingerprint)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// GnuPG's status and log as a sentence a user can act on.
@@ -553,6 +854,8 @@ struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     fn new() -> Result<Self, String> {
+        // The app's own working folder, not a test folder (see clippy.toml).
+        #[allow(clippy::disallowed_methods)]
         let dir = tempfile::Builder::new()
             .prefix("fluidcraft-gpg-")
             .tempdir()
