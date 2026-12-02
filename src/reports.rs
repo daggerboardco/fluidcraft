@@ -65,12 +65,13 @@ fn record_ran_with(case: &Path, ran_with: Option<&of::install::RanWith>) -> Resu
         format: 1,
         ran_with: ran_with.clone(),
     })?;
-    let temp = case.join(".fluidcraft-openfoam.tmp");
+    clear_stale_temporary_records(case);
+    let temp = case.join(format!(".fluidcraft-openfoam.{}.tmp", std::process::id()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temp)
-        .context("cannot create the temporary OpenFOAM record; inspect the stale temporary file")?;
+        .context("cannot create the temporary OpenFOAM record")?;
     let result = (|| -> Result<()> {
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -82,6 +83,53 @@ fn record_ran_with(case: &Path, ran_with: Option<&of::install::RanWith>) -> Resu
         let _ = std::fs::remove_file(&temp);
     }
     result.context("cannot record which OpenFOAM the case runs with")
+}
+
+/// Removes temporary OpenFOAM records left by a writer that is no longer
+/// running (`.fluidcraft-openfoam.<process id>.tmp`), and the unnamed one
+/// older versions wrote. Only plain files: a link is never followed or
+/// removed. A running writer's file is kept.
+fn clear_stale_temporary_records(case: &Path) {
+    let Ok(entries) = std::fs::read_dir(case) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(middle) = name
+            .strip_prefix(".fluidcraft-openfoam")
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+        else {
+            continue;
+        };
+        let stale = match middle {
+            "" => true,
+            _ => middle
+                .strip_prefix('.')
+                .and_then(|pid| pid.parse::<u32>().ok())
+                .is_some_and(|pid| !process_running(pid)),
+        };
+        if stale && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether process `pid` exists (when that can't be told: yes).
+fn process_running(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return true;
+        };
+        // SAFETY: signal 0 only checks that the process exists.
+        let result = unsafe { libc::kill(pid, 0) };
+        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
 }
 
 /// [`of::ran_with`] for a solve about to start: cancellation and uncertain
@@ -2141,7 +2189,10 @@ mod openfoam_record_tests {
             json,
             serde_json::json!({"format": 1, "version": "14", "distribution": "openfoam.org"})
         );
-        assert!(!case.path().join(".fluidcraft-openfoam.tmp").exists());
+        assert!(!case
+            .path()
+            .join(format!(".fluidcraft-openfoam.{}.tmp", std::process::id()))
+            .exists());
         // Replaced by the next solve's OpenFOAM.
         let unknown = RanWith::new("15".into(), None);
         record_ran_with(case.path(), Some(&unknown))?;
@@ -2191,15 +2242,39 @@ mod openfoam_record_tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_stale_temporary_record_stops_the_write_and_is_kept() -> anyhow::Result<()> {
+    fn a_stale_temporary_record_is_cleared_once_its_writer_is_gone() -> anyhow::Result<()> {
         let case = crate::test_dirs::tempdir()?;
-        let temp = case.path().join(".fluidcraft-openfoam.tmp");
-        std::fs::write(&temp, "someone else's")?;
+        // A writer that has exited, and one from before temporary records
+        // named their writer: both are left over, so they are cleared.
+        let mut child = std::process::Command::new("true").spawn()?;
+        let gone = child.id();
+        child.wait()?;
+        let stale = case.path().join(format!(".fluidcraft-openfoam.{gone}.tmp"));
+        let old = case.path().join(".fluidcraft-openfoam.tmp");
+        std::fs::write(&stale, "left over")?;
+        std::fs::write(&old, "left over")?;
+        // A writer still running (process 1 always is) keeps its file, and
+        // does not block this one.
+        let live = case.path().join(".fluidcraft-openfoam.1.tmp");
+        std::fs::write(&live, "in progress")?;
         let org = crate::of::install::RanWith::new("14".into(), None);
-        assert!(record_ran_with(case.path(), Some(&org)).is_err());
-        assert_eq!(std::fs::read_to_string(&temp)?, "someone else's");
-        assert_eq!(ran_with(case.path()), None);
+        record_ran_with(case.path(), Some(&org))?;
+        assert_eq!(ran_with(case.path()), Some(org));
+        assert!(!stale.exists() && !old.exists());
+        assert_eq!(std::fs::read_to_string(&live)?, "in progress");
+        // A link in a temporary record's place is never followed or removed.
+        let target = case.path().join("target");
+        std::fs::write(&target, "keep")?;
+        let link = case.path().join(format!(".fluidcraft-openfoam.{gone}.tmp"));
+        std::os::unix::fs::symlink(&target, &link)?;
+        record_ran_with(
+            case.path(),
+            Some(&crate::of::install::RanWith::new("14".into(), None)),
+        )?;
+        assert!(std::fs::symlink_metadata(&link)?.file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target)?, "keep");
         Ok(())
     }
 
