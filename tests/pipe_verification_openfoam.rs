@@ -95,6 +95,7 @@ fn pipe(speed: f64, wall_layers: u32, momentum: Momentum) -> InternalFlow {
             ("outlet".into(), Boundary::pressure(0.)),
             ("wall".into(), Boundary::Wall {}),
         ]),
+        ..InternalFlow::default()
     }
 }
 
