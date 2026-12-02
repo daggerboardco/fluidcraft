@@ -1521,11 +1521,53 @@ fn fields(
     Ok((u, p))
 }
 
+/// Inlet turbulence (docs/adr/0011): k = ½ (I U)², as established CFD tools
+/// define a turbulence intensity I of the speed U, and omega = √k / (Cμ^¼ L)
+/// for a length scale L. Returns (k, omega).
+pub fn inlet_turbulence(intensity: f64, speed: f64, length: f64) -> (f64, f64) {
+    let k = 0.5 * (intensity * speed).powi(2);
+    (k, k.sqrt() / (C_MU.powf(0.25) * length))
+}
+
+/// The fastest inflow of the fluid region, with its mean speed: a velocity
+/// into the fluid, or a flow rate over its area. None without inflow.
+fn fastest_inflow<'a>(
+    surface: &'a FluidRegion,
+    flow: &InternalFlow,
+    density_kg_m3: Option<f64>,
+) -> Option<(&'a Region, f64)> {
+    surface
+        .regions
+        .iter()
+        .filter_map(|r| {
+            let boundary = flow.boundaries.get(&r.name)?;
+            let area = r.area();
+            let q = volume_flow(boundary, area, density_kg_m3, &r.name).ok()??;
+            (area > 0.).then_some((r, q / area))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .filter(|(_, speed)| *speed > 0.)
+}
+
+/// The estimated Reynolds number U D / ν at the fastest inflow, with D its
+/// hydraulic diameter (a hint for laminar or turbulent, ADR 0013); None
+/// without inflow or a kinematic viscosity. `surface` is in metres.
+pub fn estimated_reynolds(
+    surface: &FluidRegion,
+    flow: &InternalFlow,
+    density_kg_m3: Option<f64>,
+    kinematic_viscosity_m2_s: f64,
+) -> Option<f64> {
+    let (inlet, speed) = fastest_inflow(surface, flow, density_kg_m3)?;
+    (kinematic_viscosity_m2_s > 0.)
+        .then(|| speed * hydraulic_diameter(inlet) / kinematic_viscosity_m2_s)
+}
+
 /// `0/k`, `0/omega` and `0/nut` for k-omega SST, or `None` for laminar flow.
-/// The initial and inflow values come from the fastest velocity inlet:
-/// k = 1.5 (I U)², omega = √k / (Cμ^¼ L). Inlets use the intensity and
-/// mixing-length conditions, outlets inletOutlet, walls y+-insensitive wall
-/// functions (continuous Spalding nut with blended omega).
+/// The initial and inflow values come from the fastest inflow
+/// ([`inlet_turbulence`]): fixed at inlets, inletOutlet at pressure
+/// openings; walls use y+-insensitive wall functions (continuous Spalding
+/// nut with blended omega).
 fn turbulence_fields(
     surface: &FluidRegion,
     flow: &InternalFlow,
@@ -1540,29 +1582,14 @@ fn turbulence_fields(
     };
     // The fastest inflow (velocity, or flow rate over its area) sets the
     // inflow turbulence.
-    let inlet = surface
-        .regions
-        .iter()
-        .filter_map(|r| {
-            let boundary = flow.boundaries.get(&r.name)?;
-            let area: f64 = r
-                .triangles
-                .iter()
-                .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
-                .sum();
-            let q = volume_flow(boundary, area, density_kg_m3, &r.name).ok()??;
-            (area > 0.).then_some((r, q / area))
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1));
-    let Some((inlet, speed)) = inlet.filter(|(_, speed)| *speed > 0.) else {
+    let Some((inlet, speed)) = fastest_inflow(surface, flow, density_kg_m3) else {
         bail!(
             "k-omega SST needs flow coming in (a velocity or flow rate) for its inflow turbulence"
         );
     };
     let length =
         mixing_length.unwrap_or_else(|| MIXING_LENGTH_FRACTION * hydraulic_diameter(inlet));
-    let k0 = 1.5 * (intensity * speed).powi(2);
-    let omega0 = k0.sqrt() / (C_MU.powf(0.25) * length);
+    let (k0, omega0) = inlet_turbulence(intensity, speed, length);
     let start = |object: &str, dimensions: &str, value: f64| {
         format!("FoamFile {{ version 2.0; format ascii; class volScalarField; object {object}; }}\ndimensions {dimensions};\ninternalField uniform {value:e};\nboundaryField\n{{\n")
     };
@@ -1573,9 +1600,12 @@ fn turbulence_fields(
         let name = &region.name;
         let boundary = &flow.boundaries[name];
         match boundary {
+            // Fixed inflow values (ADR 0011).
             b if b.is_inflow() => {
-                k.push_str(&format!("{name} {{ type turbulentKineticEnergy; intensity {intensity}; value uniform {k0:e}; }}\n"));
-                omega.push_str(&format!("{name} {{ type turbulentOmega; mixingLength {length}; value uniform {omega0:e}; }}\n"));
+                k.push_str(&format!("{name} {{ type fixedValue; value uniform {k0:e}; }}\n"));
+                omega.push_str(&format!(
+                    "{name} {{ type fixedValue; value uniform {omega0:e}; }}\n"
+                ));
                 nut.push_str(&format!("{name} {{ type calculated; value uniform 0; }}\n"));
             }
             Boundary::VelocityInlet { .. }
@@ -3354,8 +3384,16 @@ mod review_tests {
                 .unwrap_or_else(|| panic!("no {patch} in {field}"))
                 .to_string()
         };
-        let k0 = 1.5 * (intensity * speed).powi(2);
+        // ADR 0011: k = ½ (I U)², as established CFD tools define it.
+        let k0 = 0.5 * (intensity * speed).powi(2);
         let omega0 = k0.sqrt() / (0.09_f64.powf(0.25) * length);
+        assert_eq!(inlet_turbulence(intensity, speed, length), (k0, omega0));
+        // Re = U D / ν at the inlet: 4A/P of a 16-sided 10 m inlet.
+        let surface = cylinder(5., 20., 16);
+        let diameter = 10. * (std::f64::consts::PI / 16.).cos();
+        let re = estimated_reynolds(&surface, &flow, None, 1e-6).unwrap();
+        assert!((re / (speed * diameter / 1e-6) - 1.).abs() < 1e-9, "{re}");
+        assert!(estimated_reynolds(&surface, &flow, None, 0.).is_none());
         assert!(
             t.k.contains(&format!("internalField uniform {k0:e};")),
             "{}",
@@ -3367,8 +3405,15 @@ mod review_tests {
             "{}",
             t.omega
         );
-        assert!(entry(&t.k, "inlet").contains("type turbulentKineticEnergy; intensity 0.05;"));
-        assert!(entry(&t.omega, "inlet").contains("type turbulentOmega; mixingLength 0.7;"));
+        // Fixed inflow values at a velocity or flow-rate inlet (ADR 0011).
+        assert_eq!(
+            entry(&t.k, "inlet"),
+            format!("inlet {{ type fixedValue; value uniform {k0:e}; }}")
+        );
+        assert_eq!(
+            entry(&t.omega, "inlet"),
+            format!("inlet {{ type fixedValue; value uniform {omega0:e}; }}")
+        );
         assert!(entry(&t.k, "outlet").contains("type inletOutlet;"));
         assert!(entry(&t.omega, "outlet").contains("type inletOutlet;"));
         assert!(entry(&t.k, "wall").contains("type kqRWallFunction;"));
@@ -3432,7 +3477,7 @@ mod review_tests {
         // A 16-sided inlet's 4A/P is 2 r cos(π/16).
         let polygon = 0.07 * 10. * (std::f64::consts::PI / 16.).cos();
         assert!((length - polygon).abs() < 1e-9, "{length}");
-        let k0 = 1.5 * (0.05_f64 * 0.1).powi(2);
+        let k0 = 0.5 * (0.05_f64 * 0.1).powi(2);
         let omega0 = k0.sqrt() / (0.09_f64.powf(0.25) * length);
         let t = prepared.turbulence.unwrap();
         let after = |key: &str| -> f64 {
@@ -3444,11 +3489,17 @@ mod review_tests {
             "{}",
             t.omega
         );
-        assert!(
-            (after("mixingLength") / length - 1.).abs() < 1e-9,
-            "{}",
-            t.omega
-        );
+        // The inlet's fixed omega comes from that length too.
+        let inlet_omega = t.omega.lines().find(|l| l.starts_with("inlet {")).unwrap();
+        let value: f64 = inlet_omega
+            .split("uniform ")
+            .nth(1)
+            .and_then(|v| v.split(';').next())
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!((value / omega0 - 1.).abs() < 1e-9, "{inlet_omega}");
     }
 
     #[test]

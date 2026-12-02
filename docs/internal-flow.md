@@ -106,11 +106,14 @@ internal flow):
   inflow turbulence.
 
 k-omega SST adds `0/k`, `0/omega` and `0/nut`. Initial and inflow values come from
-the fastest velocity inlet U: k = 1.5 (I U)², omega = √k / (Cμ^¼ L), Cμ = 0.09.
+the fastest inflow U (a velocity, or a flow rate over its area): k = ½ (I U)², as
+established CFD tools define a turbulence intensity (docs/adr/0011; OpenFOAM's own
+intensity inlet uses 1.5 (I U)², three times higher), omega = √k / (Cμ^¼ L),
+Cμ = 0.09. They are fixed at the inlets.
 
 | Region | k | omega | nut |
 |---|---|---|---|
-| velocity or flow rate into the fluid | `turbulentKineticEnergy` (intensity I) | `turbulentOmega` (mixing length L) | calculated |
+| velocity or flow rate into the fluid | fixedValue k | fixedValue omega | calculated |
 | pressure, or a reversed velocity or flow rate | inletOutlet (k inflow value) | inletOutlet (omega inflow value) | calculated |
 | slip | zeroGradient | zeroGradient | calculated |
 | wall | `kqRWallFunction` | `omegaWallFunction`, `blended true` | `nutUSpaldingWallFunction` |
