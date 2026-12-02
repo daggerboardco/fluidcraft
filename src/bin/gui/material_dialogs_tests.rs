@@ -243,6 +243,8 @@ fn solve_is_blocked_while_a_body_is_unassigned_with_a_link_to_fix_it() {
     for size in SIZES {
         let (mut app, root) = external_pipe("materials-solve");
         app.navigate(Route::Setup(SOLVE));
+        // The needs are links in the Solve dialog (#153).
+        app.open_solve_dialog(crate::solve_dialog::SolveTab::Control, None);
         let needs = app.solve_needs();
         let texts: Vec<&str> = needs.iter().map(|n| n.text.as_str()).collect();
         assert!(
@@ -262,7 +264,7 @@ fn solve_is_blocked_while_a_body_is_unassigned_with_a_link_to_fix_it() {
                 n.role() == Role::Link && n.label() == Some("Materials: assign a material to Body.")
             })
             .is_some();
-        assert!(link, "{size:?}: the need is a link on the Solve panel");
+        assert!(link, "{size:?}: the need is a link in the Solve dialog");
         // The keyboard route to the link: Tab to it, Enter.
         assert!(
             tab_to_at(
@@ -317,12 +319,9 @@ fn an_environment_outside_the_fluid_data_warns_without_blocking() {
         app.documents.last_recovery = Some(std::time::Instant::now());
         app.give_water();
         app.navigate(Route::Setup(PHYSICS));
+        // From the Materials menu (#153: no Materials panel).
+        app.open_environment_dialog(None);
         frame_at(&mut app, &ctx, size, vec![]);
-        assert!(
-            tab_to_at(&mut app, &ctx, size, EDIT_ENVIRONMENT_ITEM),
-            "{size:?}"
-        );
-        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
         frame_at(&mut app, &ctx, size, vec![]);
         let out = frame_at(&mut app, &ctx, size, vec![]);
         let names = labels(out);
@@ -355,17 +354,25 @@ fn an_environment_outside_the_fluid_data_warns_without_blocking() {
         press_in_dialog(&mut app, &ctx, size, "Close");
         assert!(app.environment_dialog.is_none());
         assert_eq!(app.material_warning().as_deref(), Some(warning));
-        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
-        assert!(names.iter().any(|n| n == warning), "{size:?}: on Materials");
+        assert!(
+            app.branch_description(Branch::Materials)
+                .contains("outside its data"),
+            "{size:?}: on Materials"
+        );
         assert!(!app.solve_needs().iter().any(|n| n.stage == Some(PHYSICS)));
         assert_eq!(
             app.branch_settings(Branch::Materials),
             "Water · 100 °C · outside its data"
         );
         app.navigate(Route::Setup(SOLVE));
+        app.open_solve_dialog(crate::solve_dialog::SolveTab::Control, None);
         frame_at(&mut app, &ctx, size, vec![]);
         let names = labels(frame_at(&mut app, &ctx, size, vec![]));
-        assert!(names.iter().any(|n| n == warning), "{size:?}: on Solve");
+        assert!(
+            names.iter().any(|n| n == warning),
+            "{size:?}: in the Solve dialog"
+        );
+        app.solve_dialog = None;
         // Case creation is not blocked, and writes the nearest end.
         assert_eq!(app.creation_blocker(), None);
         let Command::New { material, .. } = app.create_command() else {
@@ -538,13 +545,11 @@ fn the_dialogs_are_keyboard_and_screen_reader_routes() {
             "one command"
         );
         press_in_dialog(&mut app, &ctx, size, "Close");
-        // Edit scenario environment from the panel's button: Escape
-        // returns focus to it.
-        assert!(
-            tab_to_at(&mut app, &ctx, size, EDIT_ENVIRONMENT_ITEM),
-            "{size:?}"
-        );
-        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+        // Edit scenario environment from the Materials row: Escape returns
+        // focus to it.
+        let row = app.row_widget(Branch::Materials.id());
+        app.open_environment_dialog(row);
+        frame_at(&mut app, &ctx, size, vec![]);
         let t = tree(frame_at(&mut app, &ctx, size, vec![]));
         assert!(t.nodes.iter().any(|(_, n)| {
             n.role() == Role::Dialog && n.label() == Some("Edit scenario environment")
@@ -560,7 +565,7 @@ fn the_dialogs_are_keyboard_and_screen_reader_routes() {
         assert!(app.environment_dialog.is_none());
         assert_eq!(
             focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
-            Some(EDIT_ENVIRONMENT_ITEM),
+            Some("Materials"),
             "{size:?}"
         );
         let _ = std::fs::remove_dir_all(root);
@@ -596,12 +601,11 @@ fn the_materials_branch_menu_opens_with_the_keyboard() {
                 "{size:?}: focus on the first item"
             );
             assert!(app.material_dialog.is_none(), "{size:?}: no dialog yet");
-            // The Materials panel has a button of each name too: the menu
-            // adds one more of each.
+            // The menu holds one of each (#153: no Materials panel).
             let count = |names: &[String], item: &str| names.iter().filter(|n| *n == item).count();
             let names = labels(frame_at(&mut app, &ctx, size, vec![]));
             for item in [EDIT_MATERIAL_ITEM, EDIT_ENVIRONMENT_ITEM] {
-                assert_eq!(count(&names, item), 2, "{size:?}: {item} in {names:?}");
+                assert_eq!(count(&names, item), 1, "{size:?}: {item} in {names:?}");
             }
             // Escape closes the menu; focus returns to the row.
             frame_at(&mut app, &ctx, size, vec![key(egui::Key::Escape, NONE)]);
@@ -613,7 +617,7 @@ fn the_materials_branch_menu_opens_with_the_keyboard() {
             for item in [EDIT_MATERIAL_ITEM, EDIT_ENVIRONMENT_ITEM] {
                 assert_eq!(
                     count(&names, item),
-                    1,
+                    0,
                     "{size:?}: the menu is gone: {names:?}"
                 );
             }

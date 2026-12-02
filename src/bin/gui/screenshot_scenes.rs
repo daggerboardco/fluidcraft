@@ -607,6 +607,8 @@ fn screenshot_scenes() {
     // which lists the keys.
     let mut shot = Shot::new();
     let mut app = pipe_on(fixtures, SOLVE, "30-ranks-stepped");
+    // Ranks is in the Solve dialog's Control tab (#153).
+    app.open_solve_dialog(super::solve_dialog::SolveTab::Control, None);
     shot.tab_to(&mut app, "Ranks");
     let up = crate::stage_layout_tests::key(egui::Key::ArrowUp, egui::Modifiers::NONE);
     for _ in 0..2 {
@@ -658,4 +660,18 @@ fn screenshot_scenes() {
         dialog.adjustment = 0.5;
     }
     Shot::new().save(&mut app, &dir, "35-mesh-sizes-dialog");
+
+    // The Solve dialog (#153): Physics with k-omega SST, the Reynolds
+    // number and the inlet turbulence; then Control.
+    let mut app = pipe_on(fixtures, SOLVE, "36-solve-dialog-physics");
+    app.apply_material(&["body".into()], "default/fluid/water");
+    if let Some(flow) = app.domain.setup.internal.as_mut() {
+        flow.momentum = fluidcraft::internal_flow::Momentum::SST_DEFAULT;
+    }
+    app.open_solve_dialog(super::solve_dialog::SolveTab::Physics, None);
+    Shot::new().save(&mut app, &dir, "36-solve-dialog-physics");
+    let mut app = pipe_on(fixtures, SOLVE, "37-solve-dialog-control");
+    app.apply_material(&["body".into()], "default/fluid/water");
+    app.open_solve_dialog(super::solve_dialog::SolveTab::Control, None);
+    Shot::new().save(&mut app, &dir, "37-solve-dialog-control");
 }

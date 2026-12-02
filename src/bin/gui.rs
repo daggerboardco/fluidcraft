@@ -46,6 +46,8 @@ mod ribbon;
 mod screenshot_scenes;
 #[path = "gui/simulations.rs"]
 mod simulations;
+#[path = "gui/solve_dialog.rs"]
+mod solve_dialog;
 #[path = "gui/spin.rs"]
 mod spin;
 #[cfg(all(test, feature = "gui-tests"))]
@@ -556,6 +558,8 @@ struct Workspace {
     boundary_dialog: Option<boundary_conditions::BoundaryDialog>,
     /// The Mesh sizes dialog, while open (#152).
     mesh_dialog: Option<mesh_sizes::MeshDialog>,
+    /// The Solve dialog, while open (#153).
+    solve_dialog: Option<solve_dialog::SolveDialog>,
     ranks: usize,
     status: String,
     detail: String,
@@ -689,6 +693,7 @@ impl Default for Workspace {
             material_editor: None,
             boundary_dialog: None,
             mesh_dialog: None,
+            solve_dialog: None,
             ranks: 1,
             job: None,
             status: "Choose geometry or a template to begin".into(),
@@ -870,7 +875,7 @@ impl Workspace {
         })
     }
     /// The case's latest saved results, when it has been solved.
-    fn solved_summary(&self) -> Option<String> {
+    pub(crate) fn solved_summary(&self) -> Option<String> {
         let times = fluidcraft::fields::times(std::path::Path::new(&self.case)).ok()?;
         let last = times
             .last()
@@ -1411,62 +1416,14 @@ impl Workspace {
         match self.stage {
             // No task pane: see `render_panels`.
             GEOMETRY => {}
-            PHYSICS => self.physics_stage(ui),
+            // No task pane: Edit material… and the Solve dialog (#153).
+            PHYSICS => {}
             // No task pane: see `render_panels` (#150).
             BOUNDARY_CONDITIONS => {}
             // No task pane: the Mesh branch's menu and Mesh sizes… (#152).
             MESH => {}
-            SOLVE => {
-                self.ranks_field(ui);
-                let ready = std::path::Path::new(&self.case)
-                    .join("constant/polyMesh/boundary")
-                    .is_file()
-                    && std::path::Path::new(&self.case)
-                        .join("system/controlDict")
-                        .is_file();
-                ui.label(format!(
-                    "foamRun on CPU (OpenFOAM Foundation 14) · {} ranks",
-                    self.ranks
-                ));
-                ui.label(format!("OpenFOAM: {}", self.openfoam_install().describe()));
-                if let Some(solved) = self.solved_summary() {
-                    accessibility::status(ui, &solved);
-                }
-                let summary_available = self.start_summary_ui(ui);
-                // The toolbar's needs: both ways to start agree. A body with
-                // no material is a link that opens Edit material for it.
-                let needs = self.solve_needs();
-                for need in &needs {
-                    if need.material.is_some() {
-                        let link = ui.link(&need.text);
-                        if link.clicked() {
-                            self.follow_need(need, Some(link.id));
-                        }
-                    } else {
-                        ui.label(&need.text);
-                    }
-                }
-                // A fluid's data not reaching the Environment: said, never
-                // blocking.
-                if let Some(warning) = self.material_warning() {
-                    accessibility::status(ui, &warning);
-                }
-                ui.label(if ready {
-                    "A completed run is not verified or validated; mesh quality is not certified."
-                } else {
-                    "Generate the mesh in Mesh first."
-                });
-                if ui
-                    .add_enabled(
-                        ready && summary_available && needs.is_empty(),
-                        egui::Button::new("Start simulation"),
-                    )
-                    .clicked()
-                {
-                    self.commit_drafts();
-                    self.start(self.solve_command());
-                }
-            }
+            // No task pane: the Solve dialog (#153).
+            SOLVE => {}
             _ => {
                 if ui
                     .add_enabled(
@@ -1874,6 +1831,7 @@ impl Workspace {
         self.initial_dialog(ctx);
         self.boundary_dialog(ctx);
         self.mesh_dialog(ctx);
+        self.solve_dialog(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {
@@ -1948,14 +1906,16 @@ impl Workspace {
                     });
             });
         self.study_tree_panel(root);
-        // Geometry (#147), Boundary conditions (#150) and Mesh (#152) have
-        // no task pane:
+        // Geometry (#147), Materials and Solve (#153), Boundary conditions
+        // (#150) and Mesh (#152) have no task pane:
         // their actions are in their menus, on the Ribbon and in the 3D view.
         let no_pane = matches!(
             self.selected_branch(),
             study_tree::Branch::Geometry
+                | study_tree::Branch::Materials
                 | study_tree::Branch::BoundaryConditions
                 | study_tree::Branch::Mesh
+                | study_tree::Branch::Solve
         );
         if self.menu_bar.task_pane && !no_pane {
             egui::Panel::right("task")

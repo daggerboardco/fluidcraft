@@ -1031,9 +1031,6 @@ fn the_tree_is_walked_with_the_arrow_keys_and_enter_opens_a_branch() {
         );
         frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(app.route(), Route::Setup(SOLVE), "{size:?}");
-        assert!(labels(frame_at(&mut app, &ctx, size, vec![]))
-            .iter()
-            .any(|l| l == "Start simulation"));
         // Focus stays on the row, so the walk goes on from it.
         assert_eq!(
             focused_node(frame_at(&mut app, &ctx, size, vec![]))
@@ -2179,6 +2176,14 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                     tool.label
                 );
                 app.mesh_dialog = None;
+                // Solve opens the Solve dialog, as its right-click does (#153).
+                assert_eq!(
+                    app.solve_dialog.is_some(),
+                    tool.label == "Solve",
+                    "{size:?}: {}",
+                    tool.label
+                );
+                app.solve_dialog = None;
             }
         }
         assert_eq!(app.ribbon.tab, ribbon::Tab::Results, "no results: stays");

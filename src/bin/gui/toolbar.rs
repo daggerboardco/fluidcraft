@@ -717,6 +717,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _case, ctx) = ready_case(dir.path());
         app.navigate(Route::Setup(SOLVE));
+        app.open_solve_dialog(crate::solve_dialog::SolveTab::Control, None);
         app.marks.mesh_stale = true;
         let mut start = None;
         for _ in 0..3 {
@@ -753,6 +754,7 @@ mod tests {
         let ctx = context();
         let mut app = blocked();
         app.navigate(Route::Setup(SOLVE));
+        app.open_solve_dialog(crate::solve_dialog::SolveTab::Control, None);
         assert!(super::super::stage_layout_tests::tab_to(
             &mut app, &ctx, "Ranks"
         ));

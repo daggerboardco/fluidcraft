@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The Materials and Solve task pane panels (#153): the flow type, momentum model and
+  inlet turbulence, Ranks, the OpenFOAM in use, the case configuration and Start
+  simulation are in the Solve dialog; the materials in use are in the Design study tree
+  and Edit material…. The task pane is left with Results' slice controls (#134 stays open
+  for those, with #156).
 - The Mesh task pane panel (#152): the cell size, wall layers and Generate mesh are in
   the Mesh branch's menu and the Mesh sizes dialog.
 - The Boundary conditions task pane panel and the separate region naming (#150): the
@@ -39,6 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Solve dialog (#153, docs/adr/0013): right-click Solve → **Solve settings…** (or the
+  Ribbon's Solve). **Physics**: the flow type, Laminar or k-omega SST with the estimated
+  Reynolds number as a hint, and the inlet turbulence (intensity and length scale).
+  **Control**: Ranks, the run length, the OpenFOAM in use and the case configuration.
+  What Solve needs is listed as links; **Start simulation** is the toolbar's Solve (F8).
+  Steady runs, the save interval, Continue from, the convergence setting, meshing before
+  a solve and the y+ report come later (#201).
 - Mesh sizes (#152, #135, docs/adr/0012). Right-click Mesh (or Shift+F10; the Ribbon's
   Mesh and Autosize): **Mesh sizes…**, **Autosize**, **Generate mesh** and **Remove all**.
   The **Mesh sizes** dialog lists each surface with its size in the study's length unit:
@@ -400,6 +412,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Inlet turbulence follows docs/adr/0011 (#153): k = ½ (I U)² (was 1.5 (I U)², OpenFOAM's
+  own definition, three times higher), with k and omega fixed at velocity and flow-rate
+  inlets (was OpenFOAM's intensity and mixing-length inlet conditions). A 5 % intensity now
+  means what users of established CFD tools expect. Checked in OpenFOAM 14 (an SST run
+  keeps the inlet values as set).
 - A pressure condition's velocity is now `pressureInletOutletVelocity` (docs/adr/0010),
   instead of `inletOutlet` with zero inflow: flow may cross a Static pressure surface
   either way. Types read "Velocity" and "Pressure" (were "Velocity inlet" and "Pressure

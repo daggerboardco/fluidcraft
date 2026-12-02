@@ -443,6 +443,9 @@ impl Workspace {
         if branch == Branch::Mesh {
             return self.existing_mesh_summary().into_iter().collect();
         }
+        if branch == Branch::Solve {
+            return self.solved_summary().into_iter().collect();
+        }
         if branch == Branch::BoundaryConditions {
             return self
                 .boundary_warnings()
@@ -779,6 +782,12 @@ impl Workspace {
                     let back = self.row_widget(Branch::Mesh.id());
                     self.mesh_action(&action, back);
                 }
+                Some(Target::Branch(Branch::Solve))
+                    if action == super::solve_dialog::SOLVE_SETTINGS =>
+                {
+                    let back = self.row_widget(Branch::Solve.id());
+                    self.open_solve_dialog(Default::default(), back);
+                }
                 Some(Target::Branch(Branch::InitialConditions))
                     if action == "initial_condition" =>
                 {
@@ -868,7 +877,7 @@ impl Workspace {
     }
 
     /// The widget of the tree row `id` as last drawn.
-    fn row_widget(&self, id: u64) -> Option<egui::Id> {
+    pub(super) fn row_widget(&self, id: u64) -> Option<egui::Id> {
         self.study_tree
             .rows
             .iter()
@@ -1186,6 +1195,9 @@ impl Workspace {
         // The Mesh branch's menu (#152).
         let mesh_menu = self.mesh_menu_items();
         let mesh_menu_fn = move || mesh_menu.clone();
+        // The Solve branch's menu (#153).
+        let solve_menu = self.solve_menu_items();
+        let solve_menu_fn = move || solve_menu.clone();
         let condition_menu_fns: Vec<Box<dyn Fn() -> Vec<kit::menu::Item>>> = conditions
             .iter()
             .map(|row| {
@@ -1282,6 +1294,9 @@ impl Workspace {
                                         }
                                         Branch::Mesh => {
                                             kit::browser::NodeMenu::Items(&mesh_menu_fn)
+                                        }
+                                        Branch::Solve => {
+                                            kit::browser::NodeMenu::Items(&solve_menu_fn)
                                         }
                                         _ => kit::browser::NodeMenu::None,
                                     },
@@ -1652,6 +1667,19 @@ impl Workspace {
                     });
                     if menu {
                         self.open_initial_dialog(None, Some(widget));
+                    }
+                }
+                // Shift+F10 or the Menu key on Solve: its menu (#153).
+                let on_solve = self
+                    .study_tree
+                    .rows
+                    .iter()
+                    .find(|r| Some(r.widget) == focused && r.id == Branch::Solve.id())
+                    .cloned();
+                if let Some(row) = on_solve {
+                    if menu_key(ui) {
+                        let items = self.solve_menu_items();
+                        self.open_key_menu(&row, "Solve", items);
                     }
                 }
                 // Shift+F10 or the Menu key on Mesh: its menu (#152).

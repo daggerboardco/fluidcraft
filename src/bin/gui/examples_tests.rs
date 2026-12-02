@@ -490,8 +490,8 @@ fn assert_every_stage(app: &mut Workspace, ctx: &egui::Context, e: &Expected) {
         assert!(about.contains(region), "{region} in {about}");
         has(GEOMETRY, &format!("| {region} |"));
     }
-    has(PHYSICS, "Flow type: Internal flow");
-    has(PHYSICS, "Water (Fluid): Fluid region");
+    // Materials has no task pane (#153): the tree lists the fluid.
+    has(PHYSICS, "| Water |");
     // Each condition is a row under Boundary conditions (#150).
     has(BOUNDARY_CONDITIONS, "| inlet · Velocity |");
     // Mesh has no task pane (#152): its row's description says the mesh.
@@ -500,7 +500,12 @@ fn assert_every_stage(app: &mut Workspace, ctx: &egui::Context, e: &Expected) {
         mesh.contains(&format!("Existing mesh: {} cells", e.cells)),
         "{mesh}"
     );
-    has(SOLVE, &format!("Solved: saved results at time {}", e.time));
+    // Solve has no task pane (#153): its row's description says the run.
+    let solve = app.branch_description(super::study_tree::Branch::Solve);
+    assert!(
+        solve.contains(&format!("Solved: saved results at time {}", e.time)),
+        "{solve}"
+    );
     // Opening changes nothing on disk, so nothing asks to rerun: every
     // stage is complete.
     app.recheck_disk();

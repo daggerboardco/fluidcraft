@@ -771,14 +771,14 @@ mod tests {
             ..Default::default()
         };
         app.domain.enabled = true;
-        // (Mesh's fields are in Mesh sizes…, #152: mesh_sizes_tests.)
-        for (stage, label) in [
-            (PHYSICS, "Flow type"),
-            (PHYSICS, "Edit material…"),
-            (PHYSICS, "Edit scenario environment…"),
-            (SOLVE, "Ranks"),
+        // (Mesh's fields are in Mesh sizes…, #152; the flow type and Ranks
+        // in the Solve dialog, #153; the materials in Edit material….)
+        for (tab, label) in [
+            (crate::solve_dialog::SolveTab::Physics, "Flow type"),
+            (crate::solve_dialog::SolveTab::Control, "Ranks"),
         ] {
-            app.stage = stage;
+            app.stage = SOLVE;
+            app.open_solve_dialog(tab, None);
             frame(&mut app, &ctx, vec![]);
             let output = frame(&mut app, &ctx, vec![]);
             let tree = output.platform_output.accesskit_update.unwrap();
@@ -1482,41 +1482,6 @@ mod tests {
                 }
             }
         }
-        assert!(bad.is_empty(), "{}", bad.join("\n"));
-    }
-    #[test]
-    fn tab_scrolls_task_pane_controls_into_view() {
-        let ctx = kit::test_support::context();
-        ctx.enable_accesskit();
-        let mut bad = Vec::new();
-        let mut sections = 0;
-        for stage in 0..STAGES.len() {
-            let mut app = Workspace::default();
-            app.navigate(Route::Setup(stage));
-            frame(&mut app, &ctx, vec![]);
-            for _ in 0..70 {
-                frame(
-                    &mut app,
-                    &ctx,
-                    vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
-                );
-                frame(&mut app, &ctx, vec![]);
-                let tree = frame(&mut app, &ctx, vec![])
-                    .platform_output
-                    .accesskit_update
-                    .unwrap();
-                let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
-                let Some(b) = node.bounds() else { continue };
-                // Task pane: right of its splitter, above the bottom workflow panel.
-                if b.x0 >= 924.0 && b.y0 >= 240.0 {
-                    sections += usize::from(node.label().is_some_and(|l| l.contains(" — ")));
-                    if b.y1 > 722.0 {
-                        bad.push(format!("stage {stage}: {:?} {b:?}", node.label()));
-                    }
-                }
-            }
-        }
-        assert!(sections >= 5, "dictionary sections reached: {sections}");
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
     #[test]

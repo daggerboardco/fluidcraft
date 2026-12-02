@@ -1,0 +1,201 @@
+//! The Solve dialog (#153): its keyboard and screen-reader route at
+//! 900×600 and 1280×800, the Reynolds number hint, the inlet turbulence
+//! controls, and Materials and Solve without a task pane.
+use super::super::study_tree::Branch;
+use super::*;
+use crate::geometry_import::gui_tests::step_pipe;
+use crate::stage_layout_tests::{context, focus_label, frame_at, key, labels, tree_row_to, SIZES};
+use egui::accesskit::Role;
+use fluidcraft::internal_flow::{Boundary, Momentum};
+
+const NONE: egui::Modifiers = egui::Modifiers::NONE;
+
+/// The STEP pipe (10 mm across) with Internal flow and water, on Solve.
+fn pipe(name: &str) -> (Workspace, std::path::PathBuf) {
+    let (mut app, root) = step_pipe(name);
+    app.domain.set_internal(true);
+    app.apply_material(&["body".into()], "default/fluid/water");
+    app.navigate(Route::Setup(SOLVE));
+    app.history.clear();
+    (app, root)
+}
+
+/// Shift+F10 (or the Menu key) on the Solve row opens its menu; Solve
+/// settings… opens the dialog, named "Solve", focus on its Physics tab;
+/// the Physics and Control tabs hold their named controls; Escape closes
+/// it and focus returns to the row.
+#[test]
+fn the_solve_row_is_a_keyboard_and_screen_reader_route() {
+    let ctx = context();
+    for size in SIZES {
+        for menu_key in [
+            key(egui::Key::F10, egui::Modifiers::SHIFT),
+            key(egui::Key::Menu, NONE),
+        ] {
+            let (mut app, root) = pipe("solve-keys");
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert!(tree_row_to(&mut app, &ctx, size, "Solve"), "{size:?}");
+            frame_at(&mut app, &ctx, size, vec![menu_key.clone()]);
+            let mut opened = false;
+            for _ in 0..8 {
+                let f = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+                if f.as_deref() == Some(SOLVE_SETTINGS_ITEM) {
+                    frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+                    opened = true;
+                    break;
+                }
+            }
+            assert!(opened, "{size:?}: the menu's item has focus");
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert!(app.solve_dialog.is_some(), "{size:?}: opened");
+            frame_at(&mut app, &ctx, size, vec![]);
+            let out = frame_at(&mut app, &ctx, size, vec![]);
+            let t = out.platform_output.accesskit_update.clone().unwrap();
+            assert!(
+                t.nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == Role::Dialog && n.label() == Some(TITLE)),
+                "{size:?}: the dialog is named"
+            );
+            assert!(
+                t.nodes.iter().any(|(_, n)| n.role() == Role::Tab
+                    && n.label() == Some("Physics")
+                    && n.is_selected() == Some(true)),
+                "{size:?}: the Physics tab, selected"
+            );
+            let mut focus = None;
+            for _ in 0..4 {
+                focus = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+            }
+            assert_eq!(focus.as_deref(), Some("Physics"), "{size:?}");
+            let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+            for name in [
+                "Flow type: Internal flow",
+                "Momentum model: Laminar",
+                "Close",
+            ] {
+                assert!(
+                    names.iter().any(|n| n == name),
+                    "{size:?}: {name} in {names:?}"
+                );
+            }
+            // Enter on the Control tab: Ranks and the OpenFOAM in use.
+            let mut on_control = false;
+            for _ in 0..4 {
+                frame_at(&mut app, &ctx, size, vec![key(egui::Key::Tab, NONE)]);
+                if focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref() == Some("Control")
+                {
+                    frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+                    on_control = true;
+                    break;
+                }
+            }
+            assert!(on_control, "{size:?}: Tab reaches the Control tab");
+            frame_at(&mut app, &ctx, size, vec![]);
+            let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+            assert!(names.iter().any(|n| n == "Ranks"), "{size:?}: {names:?}");
+            assert!(
+                names.iter().any(|n| n.starts_with("OpenFOAM: ")),
+                "{size:?}: {names:?}"
+            );
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Escape, NONE)]);
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert!(app.solve_dialog.is_none(), "{size:?}: closed");
+            let mut focus = None;
+            for _ in 0..4 {
+                focus = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+            }
+            assert_eq!(
+                focus.as_deref(),
+                Some("Solve"),
+                "{size:?}: focus returns to the row"
+            );
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+}
+
+/// The estimated Reynolds number U D / ν at the fastest inlet: laminar at
+/// the pipe example's 0.1 m/s in water (about 1,000), a hint to choose
+/// k-omega SST at 1 m/s.
+#[test]
+fn the_physics_tab_estimates_the_reynolds_number() {
+    let (mut app, root) = pipe("solve-reynolds");
+    app.open_solve_dialog(SolveTab::Physics, None);
+    let dialog = app.solve_dialog.clone().unwrap();
+    let line = app.reynolds_line(&dialog);
+    assert!(line.starts_with("Estimated Reynolds number: "), "{line}");
+    let re: f64 = line
+        .trim_start_matches("Estimated Reynolds number: ")
+        .split(' ')
+        .next()
+        .unwrap()
+        .replace(',', "")
+        .parse()
+        .unwrap();
+    assert!((900.0..1100.0).contains(&re), "{line}");
+    assert!(line.contains("laminar below about 2,300"), "{line}");
+    if let Some(flow) = app.domain.setup.internal.as_mut() {
+        flow.boundaries
+            .insert("inlet".into(), Boundary::velocity(1.0));
+    }
+    let line = app.reynolds_line(&dialog);
+    assert!(line.contains("consider k-omega SST"), "{line}");
+    // No fluid: said, not guessed.
+    app.materials = Default::default();
+    assert_eq!(
+        app.reynolds_line(&dialog),
+        "Estimated Reynolds number: assign a fluid in Materials first."
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// With k-omega SST the Physics tab holds the inlet turbulence: intensity
+/// and the length scale (automatic from the inlet, or typed).
+#[test]
+fn the_physics_tab_holds_the_inlet_turbulence_for_sst() {
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, root) = pipe("solve-sst");
+        if let Some(flow) = app.domain.setup.internal.as_mut() {
+            flow.momentum = Momentum::SST_DEFAULT;
+        }
+        app.open_solve_dialog(SolveTab::Physics, None);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        for name in [
+            "Momentum model: k-omega SST (RAS)",
+            "Inlet turbulence intensity [%]",
+            "Mixing length from the inlet (0.07 × hydraulic diameter)",
+        ] {
+            assert!(
+                names.iter().any(|n| n == name),
+                "{size:?}: {name} in {names:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// Materials and Solve have no task pane: their controls are in Edit
+/// material… and the Solve dialog.
+#[test]
+fn materials_and_solve_have_no_task_pane() {
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, root) = pipe("solve-no-pane");
+        app.menu_bar.task_pane = true;
+        for branch in [Branch::Materials, Branch::Solve] {
+            app.select_branch(branch);
+            frame_at(&mut app, &ctx, size, vec![]);
+            let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+            for gone in ["Flow type: Internal flow", "Start simulation", "Ranks"] {
+                assert!(
+                    !names.iter().any(|n| n == gone),
+                    "{size:?} {branch:?}: {gone}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

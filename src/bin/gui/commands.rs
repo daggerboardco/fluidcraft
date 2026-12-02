@@ -832,7 +832,8 @@ impl Workspace {
     /// [`Self::commit_drafts`] runs. Each step of Up, Down, Page Up, Page
     /// Down or the screen reader's Increment and Decrement is one command,
     /// recorded at once (#77).
-    pub(super) fn ranks_field(&mut self, ui: &mut super::egui::Ui) {
+    /// The Ranks field; returns its id.
+    pub(super) fn ranks_field(&mut self, ui: &mut super::egui::Ui) -> super::egui::Id {
         let steps = super::spin::take_steps(ui, ui.next_auto_id());
         if steps != 0 {
             let now = self.history.ranks_draft.unwrap_or(self.ranks) as f64;
@@ -858,6 +859,7 @@ impl Workspace {
         if !editing {
             self.commit_drafts();
         }
+        response.id
     }
 }
 

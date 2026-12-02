@@ -52,12 +52,15 @@ fn length<'a>(
 
 impl FieldUnits {
     /// Draw `spec` over `si` in its unit and note a unit chosen for it.
-    fn value(&mut self, ui: &mut egui::Ui, spec: &Spec<'_>, si: &mut f64) {
+    /// Returns its controls' ids (the value, then its unit selector).
+    fn value(&mut self, ui: &mut egui::Ui, spec: &Spec<'_>, si: &mut f64) -> Vec<egui::Id> {
         let unit = self.unit(spec.key, spec.quantity);
-        if let Some(chosen) = unit_fields::value(ui, spec, unit, si) {
+        let (chosen, ids) = unit_fields::value_with_ids(ui, spec, unit, si);
+        if let Some(chosen) = chosen {
             self.chosen
                 .push((spec.key.to_owned(), spec.quantity, chosen));
         }
+        ids
     }
     /// Draw `spec` over three values and note a unit chosen for it.
     fn vector(&mut self, ui: &mut egui::Ui, spec: &Spec<'_>, values: &mut [f64; 3]) {
@@ -265,9 +268,12 @@ impl Editor {
     /// imported geometry's regions, if it has named ones.
     /// Physics stage, internal flow: the momentum model and, for k-omega
     /// SST, its inlet turbulence inputs.
-    pub fn momentum_settings(&mut self, ui: &mut egui::Ui) {
-        if let Some(flow) = &mut self.setup.internal {
-            momentum(ui, flow, &mut self.units);
+    /// The momentum model and inlet turbulence (the Solve dialog's
+    /// Physics tab). Returns the controls' ids, in Tab order.
+    pub fn momentum_settings(&mut self, ui: &mut egui::Ui) -> Vec<egui::Id> {
+        match &mut self.setup.internal {
+            Some(flow) => momentum(ui, flow, &mut self.units),
+            None => Vec::new(),
         }
     }
     pub fn set_internal(&mut self, internal: bool) {
@@ -287,17 +293,18 @@ impl Editor {
     }
 }
 /// Momentum model choice and, for k-omega SST, its inlet turbulence inputs.
-fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) {
+fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) -> Vec<egui::Id> {
     let laminar = Momentum::default().label();
     let sst = Momentum::SST_DEFAULT.label();
     let mut current = flow.momentum.label().to_string();
-    if super::accessibility::combo(
+    let (changed, id) = super::accessibility::combo_with_id(
         ui,
         "Momentum model",
         &mut current,
         &[laminar, sst].map(String::from),
-    ) && current != flow.momentum.label()
-    {
+    );
+    let mut ids = vec![id];
+    if changed && current != flow.momentum.label() {
         flow.momentum = if current == sst {
             Momentum::SST_DEFAULT
         } else {
@@ -309,7 +316,7 @@ fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) 
         mixing_length,
     } = &mut flow.momentum
     {
-        units.value(
+        ids.extend(units.value(
             ui,
             &Spec {
                 name: "Inlet turbulence intensity",
@@ -320,21 +327,20 @@ fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) 
                 precision: 1e-4,
             },
             turbulence_intensity,
-        );
+        ));
         let mut automatic = mixing_length.is_none();
-        if ui
-            .checkbox(
-                &mut automatic,
-                "Mixing length from the inlet (0.07 × hydraulic diameter)",
-            )
-            .changed()
-        {
+        let check = ui.checkbox(
+            &mut automatic,
+            "Mixing length from the inlet (0.07 × hydraulic diameter)",
+        );
+        ids.push(check.id);
+        if check.changed() {
             // A typed length starts at a neutral 1 mm to edit; the automatic
             // length comes from the inlet's 4A/P when the case is created.
             *mixing_length = (!automatic).then_some(0.001);
         }
         if let Some(value) = mixing_length {
-            units.value(
+            ids.extend(units.value(
                 ui,
                 &Spec {
                     quantity: Quantity::TurbulenceLengthScale,
@@ -347,10 +353,11 @@ fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) 
                     )
                 },
                 value,
-            );
+            ));
         }
-        ui.label("Walls use y+-insensitive wall functions (Spalding nut with blended omega), valid from the viscous sublayer to the log layer; more wall layers make the first cell finer.");
+        ui.label("Inlet turbulence: k = ½ (I U)², omega from the length (docs/adr/0011), fixed at the inlets. Walls use y+-insensitive wall functions (Spalding nut with blended omega), valid from the viscous sublayer to the log layer; more wall layers make the first cell finer.");
     }
+    ids
 }
 
 /// A volume flow rate starts at 0.1 L/s.
@@ -380,7 +387,9 @@ mod tests {
                 events,
                 ..Default::default()
             },
-            |ui| editor.momentum_settings(ui),
+            |ui| {
+                editor.momentum_settings(ui);
+            },
         );
         out.textures_delta.clear();
         out.platform_output.accesskit_update.unwrap()
@@ -506,7 +515,9 @@ mod tests {
                             0 => {
                                 editor.flow_box(ui, None);
                             }
-                            _ => editor.momentum_settings(ui),
+                            _ => {
+                                editor.momentum_settings(ui);
+                            }
                         },
                     );
                     out.textures_delta.clear();

@@ -1512,10 +1512,10 @@ mod gui_tests {
             materials: fluidcraft::material_library::StudyMaterials::at(293.15),
             ..Default::default()
         };
-        // The Materials panel says the Environment in the setup units.
-        until(&mut app, &ctx, "setup in °C", |names| {
-            names.iter().any(|n| n == "Environment: 101325 Pa, 20 °C.")
-        });
+        // The Environment is said in the setup units (#153: on the Materials
+        // row and in Edit scenario environment; the panel is gone).
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.environment_temperature_text(293.15), "20 °C");
         app.open_preferences_at(PAGE_UNITS);
         until(&mut app, &ctx, "the Units page", |names| {
             names.iter().any(|n| n == "Startup length units: mm")
@@ -1532,17 +1532,15 @@ mod gui_tests {
             Some(&Unit::Fahrenheit)
         );
         assert!(app.prefs.result_units.is_empty(), "results keep theirs");
-        until(&mut app, &ctx, "the field follows to °F", |names| {
-            names.iter().any(|n| n == "Environment: 101325 Pa, 68 °F.")
-        });
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.environment_temperature_text(293.15), "68 °F");
         assert_eq!(
             app.materials.environment.temperature_k, 293.15,
             "the case keeps kelvin"
         );
         kit::prefs_window::press(&mut app, PAGES, B::Cancel).unwrap();
-        until(&mut app, &ctx, "back to °C", |names| {
-            names.iter().any(|n| n == "Environment: 101325 Pa, 20 °C.")
-        });
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.environment_temperature_text(293.15), "20 °C");
         assert!(app.prefs.setup_units.is_empty());
     }
 

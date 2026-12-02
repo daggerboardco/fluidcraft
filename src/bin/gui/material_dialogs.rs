@@ -927,60 +927,6 @@ impl Workspace {
         ]
     }
 
-    /// The Materials panel: the flow type, then a read-only summary (the
-    /// materials in use, the Environment and the fluid's properties) and
-    /// the two dialogs' buttons.
-    pub(super) fn materials_summary(&mut self, ui: &mut egui::Ui) {
-        let unit = self.temperature_unit();
-        let in_use = self.materials_in_use();
-        ui.label("Materials in use:");
-        if in_use.materials.is_empty() && in_use.unassigned.is_empty() {
-            ui.label("No bodies yet: import a model in Geometry.");
-        }
-        let labels = |bodies: &[(String, String)]| {
-            bodies
-                .iter()
-                .map(|(_, l)| l.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        for (_, name, kind, bodies) in &in_use.materials {
-            ui.label(format!("{name} ({}): {}", kind.name(), labels(bodies)));
-        }
-        if !in_use.unassigned.is_empty() {
-            ui.label(format!("{UNASSIGNED}: {}", labels(&in_use.unassigned)));
-        }
-        ui.label(self.describe_environment());
-        if let Some(warning) = self.material_warning() {
-            accessibility::status(ui, &warning);
-        }
-        let button = ui.button(EDIT_MATERIAL_ITEM);
-        if button.clicked() {
-            self.open_material_dialog(Vec::new(), Some(button.id));
-        }
-        let button = ui.button(EDIT_ENVIRONMENT_ITEM);
-        if button.clicked() {
-            self.open_environment_dialog(Some(button.id));
-        }
-        if let Some(fluid) = self.materials.scenario_fluid().cloned() {
-            ui.separator();
-            ui.label("The fluid:");
-            for line in summary_lines(&fluid, self.materials.environment.temperature_k, unit) {
-                ui.label(line);
-            }
-            if let Some(definition) = fluid.fluid() {
-                let details = ui.collapsing("Details", |ui| {
-                    ui.label("Model: isothermal Newtonian; properties interpolated linearly between tabulated samples; outside the data, the nearest end of the data is used.");
-                    ui.label(format!("Source: {}", definition.source));
-                    ui.label(format!("Licence: {}", definition.redistribution));
-                    ui.label("This study keeps its own Local copy of the material.");
-                });
-                accessibility::disclosure_state(ui, &details);
-            }
-        }
-        ui.label("Isothermal properties: heat transfer is not solved.");
-    }
-
     /// The Edit material dialog, while it is open.
     pub(super) fn material_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.material_dialog.clone() else {

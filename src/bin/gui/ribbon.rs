@@ -211,6 +211,11 @@ impl Workspace {
             if branch == Branch::Mesh && self.selected_branch() == Branch::Mesh {
                 self.open_mesh_dialog(Some(button));
             }
+            // Solve opens the Solve dialog, as the branch's right-click does
+            // (#153).
+            if branch == Branch::Solve && self.selected_branch() == Branch::Solve {
+                self.open_solve_dialog(Default::default(), Some(button));
+            }
         }
         match run {
             Some((Branch::Mesh, action)) => {

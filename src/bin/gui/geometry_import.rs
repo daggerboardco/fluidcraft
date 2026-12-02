@@ -2479,6 +2479,8 @@ pub(super) mod gui_tests {
             fluidcraft::launch::Install::Preferred("/opt/openfoam14/etc/bashrc".into())
         );
         app.navigate(Route::Setup(4));
+        // The OpenFOAM in use is named in the Solve dialog (#153).
+        app.open_solve_dialog(crate::solve_dialog::SolveTab::Control, None);
         let ctx = context();
         frame(&mut app, &ctx, vec![]);
         let names = labels(frame(&mut app, &ctx, vec![]));
@@ -2672,6 +2674,8 @@ pub(super) mod gui_tests {
         let mut app = Workspace::default();
         app.prefs.openfoam_bashrc = "/opt/openfoam14/etc/bashrc".into();
         app.navigate(Route::Setup(4));
+        // The OpenFOAM in use is named in the Solve dialog (#153).
+        app.open_solve_dialog(crate::solve_dialog::SolveTab::Control, None);
         let ctx = context();
         for _ in 0..5 {
             frame(&mut app, &ctx, vec![]);

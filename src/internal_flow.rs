@@ -1602,7 +1602,9 @@ fn turbulence_fields(
         match boundary {
             // Fixed inflow values (ADR 0011).
             b if b.is_inflow() => {
-                k.push_str(&format!("{name} {{ type fixedValue; value uniform {k0:e}; }}\n"));
+                k.push_str(&format!(
+                    "{name} {{ type fixedValue; value uniform {k0:e}; }}\n"
+                ));
                 omega.push_str(&format!(
                     "{name} {{ type fixedValue; value uniform {omega0:e}; }}\n"
                 ));

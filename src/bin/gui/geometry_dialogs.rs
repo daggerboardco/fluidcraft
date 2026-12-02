@@ -1118,7 +1118,8 @@ mod tests {
     }
 
     /// #147: Geometry selected shows no task pane at either size: the 3D
-    /// view takes its room, wider than on Materials.
+    /// view takes its room, wider than on Initial conditions (which still
+    /// has one).
     #[test]
     fn geometry_has_no_task_pane_and_the_view_takes_its_room() {
         for size in SIZES {
@@ -1136,7 +1137,10 @@ mod tests {
             assert!(!shown
                 .iter()
                 .any(|l| l == "Import geometry…" || l == "Change length units…"));
-            let (materials, _) = width(&mut app, super::super::study_tree::Branch::Materials);
+            let (materials, _) = width(
+                &mut app,
+                super::super::study_tree::Branch::InitialConditions,
+            );
             let (geometry, materials) = (geometry.unwrap(), materials.unwrap());
             assert!(
                 geometry > materials + 100.0,

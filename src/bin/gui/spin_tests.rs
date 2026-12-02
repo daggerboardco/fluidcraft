@@ -125,6 +125,7 @@ fn arrow_keys_step_ranks_and_each_step_is_a_named_command() {
             ..Default::default()
         };
         app.navigate(Route::Setup(SOLVE));
+        app.open_solve_dialog(crate::solve_dialog::SolveTab::Control, None);
         frame_at(&mut app, &ctx, size, vec![]);
         assert!(tab_to_at(&mut app, &ctx, size, "Ranks"), "{size:?}");
         let before = view_and_tree(&app);
@@ -401,10 +402,11 @@ fn no_accessibility_id_changes_kind_between_setup_branches() {
                     ));
                 }
             }
-            // Ranks on Solve (the boundary values are in the Boundary
-            // condition dialog since #150, the mesh's in Mesh sizes… since
-            // #152).
-            assert!(!spins.is_empty(), "{size:?}: {spins:?}");
+            // No branch draws a spin button outside a dialog any more (the
+            // boundary values are in the Boundary condition dialog since
+            // #150, the mesh's in Mesh sizes… since #152, Ranks in the
+            // Solve dialog since #153); the kinds are still checked.
+            let _ = &spins;
             // No node, of any kind, changes kind from one branch to another.
             for (id, kinds) in &seen {
                 assert!(

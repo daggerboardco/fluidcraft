@@ -185,30 +185,6 @@ fn a_tree_material_is_undone_and_redone_from_the_edit_menu_and_keys() {
 }
 
 #[test]
-fn the_materials_panel_opens_edit_material_and_apply_is_one_command() {
-    let ctx = context();
-    for size in SIZES {
-        let mut app = Workspace::default();
-        app.navigate(Route::Setup(PHYSICS));
-        frame_at(&mut app, &ctx, size, vec![]);
-        assert!(
-            tab_to_at(&mut app, &ctx, size, material_dialogs::EDIT_MATERIAL_ITEM),
-            "{size:?}"
-        );
-        frame_at(
-            &mut app,
-            &ctx,
-            size,
-            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-        );
-        assert!(app.material_dialog.is_some(), "{size:?}");
-        assign_in_dialog(&mut app, &ctx, size, "Dry air");
-        assert_eq!(app.scenario_fluid_id(), Some("dry_air"), "{size:?}");
-        assert_eq!(app.history.undo_names(), [EDIT_MATERIAL]);
-    }
-}
-
-#[test]
 fn undo_and_redo_restore_what_save_writes_and_save_keeps_the_history() -> anyhow::Result<()> {
     let (mut app, root) = internal_pipe("command-save");
     let path = root.join("study.flc");
@@ -270,6 +246,7 @@ fn dragging_ranks_records_one_command_when_released() {
     for size in SIZES {
         let mut app = Workspace::default();
         app.navigate(Route::Setup(SOLVE));
+        app.open_solve_dialog(crate::solve_dialog::SolveTab::Control, None);
         frame_at(&mut app, &ctx, size, vec![]);
         let from = node_centre(frame_at(&mut app, &ctx, size, vec![]), "Ranks");
         let path: Vec<_> = (1..=10).map(|i| from + vec2(i as f32 * 8., 0.)).collect();
@@ -307,12 +284,22 @@ fn the_edit_menu_names_undo_after_a_ranks_change() {
     }
 }
 
-/// Type `text` into the Solve stage's Ranks field at `size`; the value is
+/// Type `text` into the Solve dialog's Ranks field at `size`; the value is
 /// held as a draft while the field keeps focus.
 fn type_ranks(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, text: &str) {
     app.navigate(Route::Setup(SOLVE));
+    // Ranks is on the Solve dialog's Control tab (#153).
+    app.open_solve_dialog(crate::solve_dialog::SolveTab::Control, None);
     frame_at(app, ctx, size, vec![]);
     assert!(tab_to_at(app, ctx, size, "Ranks"), "{size:?}: Ranks");
+    // The dialog moves focus itself, so the old value is not selected:
+    // clear it first (see #200).
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![key(egui::Key::Backspace, egui::Modifiers::NONE)],
+    );
     frame_at(app, ctx, size, vec![egui::Event::Text(text.into())]);
     frame_at(app, ctx, size, vec![]);
     assert!(ctx.text_edit_focused(), "{size:?}: still typing");

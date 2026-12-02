@@ -169,12 +169,6 @@ pub(super) fn selector_with_id(
     (chosen, Some(id))
 }
 
-/// A labelled value field with its unit selector, on one wrapping row.
-/// Returns a unit chosen this frame.
-pub(super) fn value(ui: &mut egui::Ui, spec: &Spec<'_>, unit: Unit, si: &mut f64) -> Option<Unit> {
-    value_with_ids(ui, spec, unit, si).0
-}
-
 /// [`value`], also returning the ids of its controls in Tab order: the
 /// number, then the unit selector.
 pub(super) fn value_with_ids(
