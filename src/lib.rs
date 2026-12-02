@@ -26,6 +26,7 @@ pub mod internal_flow;
 pub mod launch;
 pub mod material_library;
 pub mod materials;
+pub mod mesh_sizing;
 pub mod meshing;
 pub mod my_materials;
 pub mod of;

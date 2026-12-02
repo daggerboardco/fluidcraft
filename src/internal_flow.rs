@@ -506,6 +506,16 @@ pub struct Region {
     pub triangles: Vec<Triangle>,
 }
 
+impl Region {
+    /// Its area, in the square of its length unit.
+    pub fn area(&self) -> f64 {
+        self.triangles
+            .iter()
+            .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
+            .sum()
+    }
+}
+
 /// A Fluid region surface: closed, made of named regions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FluidRegion {
@@ -939,7 +949,7 @@ fn best_candidate(candidates: &[(Vec3, f64)], cell: f64) -> Result<Vec3> {
 }
 
 /// Hydraulic diameter 4A/P of a planar region, P from the region's boundary edges.
-fn hydraulic_diameter(region: &Region) -> f64 {
+pub(crate) fn hydraulic_diameter(region: &Region) -> f64 {
     let mut edges: HashMap<([u64; 3], [u64; 3]), (usize, f64)> = HashMap::new();
     let key = |v: Vec3| v.map(|c| (c + 0.).to_bits());
     let mut area = 0.;
