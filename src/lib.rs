@@ -16,6 +16,7 @@ mod foam;
 pub mod geometry;
 pub mod geometry_preview;
 pub mod geometry_tree;
+pub mod grid_convergence;
 pub mod hardware;
 pub mod history;
 pub mod initial;
