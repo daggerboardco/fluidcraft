@@ -49,12 +49,26 @@ impl Initial {
 /// What the case writers need to write `0/U` and `0/p`: the fluid's density
 /// (pressures are entered in Pa and written as p/ρ) and the initial
 /// conditions.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FieldInputs {
     /// The Scenario fluid's density in kg/m³; `None` with no fluid, when
     /// only 0 Pa pressures can be written.
     pub density_kg_m3: Option<f64>,
     pub initial: Initial,
+    /// The Environment's absolute pressure in Pa, that gage pressures are
+    /// relative to: an absolute boundary pressure is written less it
+    /// (#150).
+    pub environment_pressure_pa: f64,
+}
+
+impl Default for FieldInputs {
+    fn default() -> Self {
+        Self {
+            density_kg_m3: None,
+            initial: Initial::default(),
+            environment_pressure_pa: crate::material_library::DEFAULT_PRESSURE_PA,
+        }
+    }
 }
 
 impl FieldInputs {
@@ -135,6 +149,7 @@ mod tests {
                 velocity: [0.5, 0.0, -0.25],
                 pressure_pa: 2500.0,
             },
+            ..FieldInputs::default()
         };
         let (u, p) = inputs.apply(U, P).unwrap();
         assert!(

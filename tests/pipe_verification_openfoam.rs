@@ -86,11 +86,8 @@ fn pipe(speed: f64, wall_layers: u32, momentum: Momentum) -> InternalFlow {
         wall_layers,
         momentum,
         boundaries: BTreeMap::from([
-            ("inlet".into(), Boundary::VelocityInlet { speed }),
-            (
-                "outlet".into(),
-                Boundary::PressureOutlet { pressure_pa: 0. },
-            ),
+            ("inlet".into(), Boundary::velocity(speed)),
+            ("outlet".into(), Boundary::pressure(0.)),
             ("wall".into(), Boundary::Wall {}),
         ]),
     }

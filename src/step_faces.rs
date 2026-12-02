@@ -1074,11 +1074,11 @@ pub(crate) mod tests {
         flow.assign_regions(&surface.region_names());
         flow.boundaries.insert(
             "intake".into(),
-            crate::internal_flow::Boundary::VelocityInlet { speed: 0.1 },
+            crate::internal_flow::Boundary::velocity(0.1),
         );
         flow.boundaries.insert(
             "exhaust".into(),
-            crate::internal_flow::Boundary::PressureOutlet { pressure_pa: 0. },
+            crate::internal_flow::Boundary::pressure(0.),
         );
         let reparsed = FluidRegion::parse(&surface.to_ascii()).unwrap();
         crate::internal_flow::prepare(

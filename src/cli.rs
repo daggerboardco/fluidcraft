@@ -56,6 +56,10 @@ pub enum Command {
         /// p/ρ like the outlet pressure). Default: at rest at 0 Pa.
         #[arg(long, value_parser = parse_initial)]
         initial: Option<Box<crate::initial::Initial>>,
+        /// The Environment's absolute pressure in Pa (#150): an absolute
+        /// boundary pressure is written less it. Default 101325.
+        #[arg(long, value_parser = parse_environment_pressure)]
+        environment_pressure_pa: Option<f64>,
         /// Output path for the new OpenFOAM case.
         path: std::path::PathBuf,
         /// Built-in fluid: a Default library id (data/fluids/library.json),
@@ -333,6 +337,15 @@ fn parse_domain(text: &str) -> std::result::Result<Box<SetupJson>, String> {
     Ok(Box::new(json))
 }
 
+fn parse_environment_pressure(text: &str) -> std::result::Result<f64, String> {
+    let value: f64 = text.parse().map_err(|e| format!("{e}"))?;
+    if value.is_finite() && value > 0.0 && value <= crate::material_library::MAX_PRESSURE_PA {
+        Ok(value)
+    } else {
+        Err("the Environment pressure must be above 0 Pa".into())
+    }
+}
+
 fn parse_initial(text: &str) -> std::result::Result<Box<crate::initial::Initial>, String> {
     unique_keys(text)?;
     let initial: crate::initial::Initial = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -374,6 +387,7 @@ pub async fn run(args: Args) -> Result<()> {
             domain,
             internal_flow,
             initial,
+            environment_pressure_pa,
             path,
             overwrite,
             geometry,
@@ -479,6 +493,8 @@ pub async fn run(args: Args) -> Result<()> {
                     crate::initial::FieldInputs {
                         density_kg_m3: Some(density),
                         initial: initial.map(|i| *i).unwrap_or_default(),
+                        environment_pressure_pa: environment_pressure_pa
+                            .unwrap_or(crate::material_library::DEFAULT_PRESSURE_PA),
                     },
                 ),
             )
@@ -953,6 +969,7 @@ mod internal_flow_tests {
             domain: None,
             internal_flow: None,
             initial: None,
+            environment_pressure_pa: None,
             path,
             fluid: fluid.clone(),
             fluid_file: None,

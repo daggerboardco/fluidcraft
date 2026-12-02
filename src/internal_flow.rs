@@ -39,29 +39,118 @@ pub const FLOW_THROUGHS: f64 = 3.;
 /// Background cells of padding around the region on every side.
 const MARGIN_CELLS: f64 = 3.;
 
-/// Boundary type of one region.
+/// How a velocity or volume flow rate is spread over its surface
+/// (CONTEXT.md **Boundary condition**, docs/adr/0010).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    /// The same normal velocity on every face.
+    #[default]
+    Constant,
+    /// The value is the mean over the surface, spread as a developed
+    /// boundary-layer profile (laminar or turbulent with the momentum
+    /// model). Flat surfaces only.
+    FullyDeveloped,
+}
+
+/// Boundary condition of one region (docs/adr/0010). Velocity and flow-rate
+/// values are positive into the fluid; `reverse` makes the flow leave.
+/// Pressures are in Pa (`crate::pressure`). Saved forms from before #150
+/// (`velocity_inlet` with only a speed, `pressure_outlet` with only a
+/// pressure) read as Constant, into the fluid, and Gage Static.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Boundary {
-    /// Fixed velocity of `speed` m/s along the region's inward normal; zeroGradient p.
-    VelocityInlet { speed: f64 },
-    /// zeroGradient U; a fixed static gage pressure in Pa, relative to the
-    /// Environment pressure, written to `0/p` as p/ρ ([`crate::pressure`]).
-    /// Older saved forms held the kinematic value as `pressure`.
-    PressureOutlet { pressure_pa: f64 },
+    /// Velocity: `speed` m/s normal to the region; zeroGradient p.
+    VelocityInlet {
+        speed: f64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        profile: Profile,
+        #[serde(default, skip_serializing_if = "is_default")]
+        reverse: bool,
+    },
+    /// Volume flow rate in m³/s through the region; zeroGradient p.
+    VolumeFlowRate {
+        volume_flow_m3_s: f64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        profile: Profile,
+        #[serde(default, skip_serializing_if = "is_default")]
+        reverse: bool,
+    },
+    /// Mass flow rate in kg/s, written as the volume flow m/ρ with the
+    /// fluid's density; zeroGradient p.
+    MassFlowRate {
+        mass_flow_kg_s: f64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        reverse: bool,
+    },
+    /// Pressure in Pa: gage (relative to the Environment pressure) or
+    /// `absolute`; Static (fixed p, `pressureInletOutletVelocity`) or
+    /// `total` (`totalPressure`: still fluid outside, for openings).
+    PressureOutlet {
+        pressure_pa: f64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        absolute: bool,
+        #[serde(default, skip_serializing_if = "is_default")]
+        total: bool,
+    },
+    /// Slip/Symmetry: slip U, zeroGradient p; no value.
+    Slip {},
     /// No-slip wall: noSlip U, zeroGradient p. A struct variant, so unknown
     /// fields are rejected like the others'.
     Wall {},
 }
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 impl Boundary {
+    /// A constant velocity of `speed` m/s into the fluid.
+    pub fn velocity(speed: f64) -> Self {
+        Self::VelocityInlet {
+            speed,
+            profile: Profile::Constant,
+            reverse: false,
+        }
+    }
+    /// A static gage pressure of `pressure_pa`.
+    pub fn pressure(pressure_pa: f64) -> Self {
+        Self::PressureOutlet {
+            pressure_pa,
+            absolute: false,
+            total: false,
+        }
+    }
     /// User-facing name of the boundary type.
     pub fn label(&self) -> &'static str {
         match self {
-            Self::VelocityInlet { .. } => "Velocity inlet",
-            Self::PressureOutlet { .. } => "Pressure outlet",
+            Self::VelocityInlet { .. } => "Velocity",
+            Self::VolumeFlowRate { .. } => "Volume flow rate",
+            Self::MassFlowRate { .. } => "Mass flow rate",
+            Self::PressureOutlet { .. } => "Pressure",
+            Self::Slip {} => "Slip/Symmetry",
             Self::Wall {} => "No-slip wall",
         }
+    }
+    /// A velocity or flow rate (either way).
+    pub fn is_flow(&self) -> bool {
+        matches!(
+            self,
+            Self::VelocityInlet { .. } | Self::VolumeFlowRate { .. } | Self::MassFlowRate { .. }
+        )
+    }
+    /// A velocity or flow rate into the fluid.
+    pub fn is_inflow(&self) -> bool {
+        match self {
+            Self::VelocityInlet { reverse, .. }
+            | Self::VolumeFlowRate { reverse, .. }
+            | Self::MassFlowRate { reverse, .. } => !reverse,
+            _ => false,
+        }
+    }
+    pub fn is_pressure(&self) -> bool {
+        matches!(self, Self::PressureOutlet { .. })
     }
     fn patch_type(&self) -> &'static str {
         match self {
@@ -70,6 +159,12 @@ impl Boundary {
         }
     }
 }
+
+/// Why Solve is blocked: a fluid body with flow coming in has no pressure
+/// condition (docs/adr/0010).
+pub const NO_PRESSURE: &str = "Boundary conditions: the fluid region has flow coming in but no pressure condition. Add one where the flow leaves.";
+/// The warning for a fluid body with no flow condition at all.
+pub const CLOSED_BOX: &str = "Boundary conditions: the fluid region has no velocity, flow rate or pressure condition, so the fluid can only move inside it (a closed box).";
 
 /// Momentum transport model of an internal-flow case.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,11 +275,8 @@ impl Default for InternalFlow {
             wall_layers: 3,
             momentum: Momentum::Laminar {},
             boundaries: BTreeMap::from([
-                ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
-                (
-                    "outlet".into(),
-                    Boundary::PressureOutlet { pressure_pa: 0. },
-                ),
+                ("inlet".into(), Boundary::velocity(0.1)),
+                ("outlet".into(), Boundary::pressure(0.)),
                 ("wall".into(), Boundary::Wall {}),
             ]),
         }
@@ -248,30 +340,59 @@ impl InternalFlow {
         for (name, boundary) in &self.boundaries {
             validate_region_name(name)?;
             match boundary {
-                Boundary::VelocityInlet { speed } => ensure!(
+                Boundary::VelocityInlet { speed, .. } => ensure!(
                     speed.is_finite() && *speed > 0.,
-                    "Velocity inlet `{name}` needs a positive speed in m/s"
+                    "Velocity `{name}` needs a speed above 0 m/s (Reverse makes the flow leave)"
                 ),
-                Boundary::PressureOutlet { pressure_pa } => ensure!(
-                    pressure_pa.is_finite(),
-                    "Pressure outlet `{name}` needs a finite pressure in Pa"
+                Boundary::VolumeFlowRate {
+                    volume_flow_m3_s, ..
+                } => ensure!(
+                    volume_flow_m3_s.is_finite() && *volume_flow_m3_s > 0.,
+                    "Volume flow rate `{name}` needs a flow above 0 m³/s (Reverse makes the flow leave)"
                 ),
-                Boundary::Wall {} => {}
+                Boundary::MassFlowRate { mass_flow_kg_s, .. } => ensure!(
+                    mass_flow_kg_s.is_finite() && *mass_flow_kg_s > 0.,
+                    "Mass flow rate `{name}` needs a flow above 0 kg/s (Reverse makes the flow leave)"
+                ),
+                Boundary::PressureOutlet {
+                    pressure_pa,
+                    absolute,
+                    ..
+                } => {
+                    ensure!(
+                        pressure_pa.is_finite(),
+                        "Pressure `{name}` needs a finite pressure in Pa"
+                    );
+                    ensure!(
+                        !absolute || *pressure_pa > 0.,
+                        "Pressure `{name}`: an absolute pressure must be above 0 Pa"
+                    );
+                }
+                Boundary::Slip {} | Boundary::Wall {} => {}
             }
         }
-        ensure!(
-            self.boundaries
-                .values()
-                .any(|b| matches!(b, Boundary::VelocityInlet { .. })),
-            "Internal flow needs at least one velocity inlet"
-        );
-        ensure!(
-            self.boundaries
-                .values()
-                .any(|b| matches!(b, Boundary::PressureOutlet { .. })),
-            "Internal flow needs at least one pressure outlet"
-        );
+        // docs/adr/0010: an inflow needs somewhere for the fluid to go.
+        let inflow = self.boundaries.values().any(Boundary::is_inflow);
+        let pressure = self.boundaries.values().any(Boundary::is_pressure);
+        ensure!(!inflow || pressure, "{NO_PRESSURE}");
         Ok(())
+    }
+
+    /// What Solve warns about without blocking: a fluid region with no
+    /// flow condition at all (docs/adr/0010).
+    pub fn warnings(&self) -> Vec<&'static str> {
+        let flows = (self.boundaries.values()).any(|b| b.is_flow() || b.is_pressure());
+        if flows {
+            Vec::new()
+        } else {
+            vec![CLOSED_BOX]
+        }
+    }
+
+    /// No condition fixes the pressure level (a closed box, or flow
+    /// conditions only): the solver needs a reference point.
+    pub fn needs_pressure_reference(&self) -> bool {
+        !self.boundaries.values().any(Boundary::is_pressure)
     }
 
     /// Check that the assignments and the surface's regions match one to one.
@@ -328,9 +449,9 @@ pub fn guess_boundary(name: &str) -> Boundary {
         .collect();
     let has = |stem: &str, word: &str| lower.contains(stem) || words.contains(&word);
     if has("outlet", "out") || lower.contains("outflow") {
-        Boundary::PressureOutlet { pressure_pa: 0. }
+        Boundary::pressure(0.)
     } else if has("inlet", "in") || lower.contains("inflow") {
-        Boundary::VelocityInlet { speed: 0.1 }
+        Boundary::velocity(0.1)
     } else {
         Boundary::Wall {}
     }
@@ -839,21 +960,39 @@ fn check_resolution(surface: &FluidRegion, flow: &InternalFlow) -> Result<()> {
 
 /// One flow-through time V / Q, with Q the total velocity-inlet flow rate.
 pub fn flow_through_time(surface: &FluidRegion, flow: &InternalFlow) -> f64 {
+    flow_through_time_with(surface, flow, None)
+}
+
+/// [`flow_through_time`] with the fluid's density, for a mass flow rate.
+/// With no flow coming in (pressure openings or a closed box) it is the
+/// time to cross the region at 1 m/s: its volume's cube root.
+pub fn flow_through_time_with(
+    surface: &FluidRegion,
+    flow: &InternalFlow,
+    density_kg_m3: Option<f64>,
+) -> f64 {
     let rate: f64 = surface
         .regions
         .iter()
-        .filter_map(|r| match flow.boundaries.get(&r.name) {
-            Some(Boundary::VelocityInlet { speed }) => Some(
-                speed
-                    * r.triangles
-                        .iter()
-                        .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
-                        .sum::<f64>(),
-            ),
-            _ => None,
+        .filter_map(|r| {
+            let boundary = flow.boundaries.get(&r.name)?;
+            let area: f64 = r
+                .triangles
+                .iter()
+                .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
+                .sum();
+            volume_flow(boundary, area, density_kg_m3, &r.name)
+                .ok()
+                .flatten()
         })
+        .filter(|q| *q > 0.)
         .sum();
-    surface.signed_volume().abs() / rate
+    let volume = surface.signed_volume().abs();
+    if rate > 0. {
+        volume / rate
+    } else {
+        volume.cbrt()
+    }
 }
 
 /// The 0-files of a RAS model.
@@ -905,10 +1044,10 @@ pub fn prepare(
     let grid = Grid::around(&surface.bounds(), flow.cell_size)?;
     check_resolution(&surface, flow)?;
     let inside = inside_point(&surface, flow, &grid)?;
-    let (u, p) = fields(&surface, flow, outward, inputs.density_kg_m3)?;
+    let (u, p) = fields(&surface, flow, outward, inputs)?;
     let (u, p) = inputs.apply(&u, &p)?;
-    let turbulence = turbulence_fields(&surface, flow)?;
-    let through = flow_through_time(&surface, flow);
+    let turbulence = turbulence_fields(&surface, flow, inputs.density_kg_m3)?;
+    let through = flow_through_time_with(&surface, flow, inputs.density_kg_m3);
     Ok(Prepared {
         surface: surface.to_ascii(),
         block_mesh_dict: block_mesh_dict(&grid),
@@ -918,7 +1057,10 @@ pub fn prepare(
         momentum_transport: momentum_transport(&flow.momentum),
         turbulence,
         fv_schemes: fv_schemes(&flow.momentum),
-        fv_solution: fv_solution(&flow.momentum),
+        fv_solution: fv_solution(
+            &flow.momentum,
+            flow.needs_pressure_reference().then_some(inside),
+        ),
         control_dict: control_dict(through, &flow.momentum),
         flow_through: through,
         inside_point: inside,
@@ -1017,57 +1159,151 @@ pub fn snappy_hex_mesh_dict(flow: &InternalFlow, inside: Vec3) -> String {
     s
 }
 
-/// 0/U and 0/p: one entry per region from its boundary type, plus the empty
-/// background patch. Inlet velocity points along the inlet's inward normal.
+/// The area of `region`, and its summed normal (length = area when flat).
+fn area_and_normal(surface: &FluidRegion, region: &Region, outward: f64) -> (f64, Vec3) {
+    let area: f64 = region
+        .triangles
+        .iter()
+        .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
+        .sum();
+    (area, surface.region_normal(region, outward))
+}
+
+/// The volume flow (m³/s, into the fluid) a flow condition gives, or `None`
+/// for any other condition. A mass flow needs the fluid's density.
+fn volume_flow(
+    boundary: &Boundary,
+    area: f64,
+    density_kg_m3: Option<f64>,
+    name: &str,
+) -> Result<Option<f64>> {
+    let (q, reverse) = match boundary {
+        Boundary::VelocityInlet { speed, reverse, .. } => (speed * area, *reverse),
+        Boundary::VolumeFlowRate {
+            volume_flow_m3_s,
+            reverse,
+            ..
+        } => (*volume_flow_m3_s, *reverse),
+        Boundary::MassFlowRate {
+            mass_flow_kg_s,
+            reverse,
+        } => {
+            let rho = density_kg_m3.with_context(|| {
+                format!("Mass flow rate `{name}`: assign a fluid in Materials first; the mass flow is written with the fluid's density.")
+            })?;
+            (mass_flow_kg_s / rho, *reverse)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(if reverse { -q } else { q }))
+}
+
+/// 0/U and 0/p: one entry per region from its boundary condition, plus the
+/// empty background patch (docs/adr/0010). A constant velocity is fixed
+/// along the region's normal (into the fluid, or out with Reverse); flow
+/// rates and fully developed velocities use `flowRateInletVelocity`
+/// (positive into the fluid, with a laminar or turbulent boundary-layer
+/// profile when fully developed); a Static pressure is a fixed p with
+/// `pressureInletOutletVelocity`, a Total one `totalPressure`.
 fn fields(
     surface: &FluidRegion,
     flow: &InternalFlow,
     outward: f64,
-    density_kg_m3: Option<f64>,
+    inputs: &crate::initial::FieldInputs,
 ) -> Result<(String, String)> {
+    let density_kg_m3 = inputs.density_kg_m3;
     let mut u = String::from(
         "FoamFile { version 2.0; format ascii; class volVectorField; object U; }\ndimensions [0 1 -1 0 0 0 0];\ninternalField uniform (0 0 0);\nboundaryField\n{\n",
     );
     let mut p = String::from(
         "FoamFile { version 2.0; format ascii; class volScalarField; object p; }\ndimensions [0 2 -2 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n",
     );
+    let developed = if flow.momentum.is_laminar() {
+        "laminarBL"
+    } else {
+        "turbulentBL"
+    };
     for region in &surface.regions {
-        match &flow.boundaries[&region.name] {
-            Boundary::VelocityInlet { speed } => {
-                let sum = surface.region_normal(region, outward);
-                let area: f64 = region
-                    .triangles
-                    .iter()
-                    .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
-                    .sum();
+        let name = &region.name;
+        let boundary = &flow.boundaries[name];
+        let (area, normal) = area_and_normal(surface, region, outward);
+        let flat = area > 0. && norm(normal) >= 0.99 * area;
+        let developed_profile = matches!(
+            boundary,
+            Boundary::VelocityInlet {
+                profile: Profile::FullyDeveloped,
+                ..
+            } | Boundary::VolumeFlowRate {
+                profile: Profile::FullyDeveloped,
+                ..
+            }
+        );
+        ensure!(
+            !developed_profile || flat,
+            "`{name}` must be flat for a Fully developed profile"
+        );
+        match boundary {
+            Boundary::VelocityInlet {
+                speed,
+                profile: Profile::Constant,
+                reverse,
+            } => {
                 ensure!(
-                    area > 0. && norm(sum) >= 0.99 * area,
-                    "Velocity inlet `{}` must be flat: a fixed velocity is applied along one normal",
-                    region.name
+                    flat,
+                    "Velocity `{name}` must be flat: a constant velocity is applied along one normal; use a Volume flow rate on a curved surface"
                 );
-                let v = scale(normalize(sum), -speed);
+                let into = if *reverse { *speed } else { -speed };
+                let v = scale(normalize(normal), into);
                 let v = format!("({} {} {})", tidy(v[0]), tidy(v[1]), tidy(v[2]));
                 u.push_str(&format!(
-                    "{} {{ type fixedValue; value uniform {v}; }}\n",
-                    region.name
+                    "{name} {{ type fixedValue; value uniform {v}; }}\n"
                 ));
-                p.push_str(&format!("{} {{ type zeroGradient; }}\n", region.name));
+                p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
             }
-            Boundary::PressureOutlet { pressure_pa } => {
-                let pressure = crate::pressure::written(*pressure_pa, density_kg_m3)?;
-                // zeroGradient for outflow, zero velocity where flow would enter.
+            Boundary::VelocityInlet { speed, reverse, .. } => {
+                let mean = if *reverse { -speed } else { *speed };
+                u.push_str(&format!("{name} {{ type flowRateInletVelocity; meanVelocity {mean}; profile {developed}; value uniform (0 0 0); }}\n"));
+                p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
+            }
+            Boundary::VolumeFlowRate { .. } | Boundary::MassFlowRate { .. } => {
+                let q = volume_flow(boundary, area, density_kg_m3, name)?.expect("a flow rate");
+                let profile = if developed_profile {
+                    format!(" profile {developed};")
+                } else {
+                    String::new()
+                };
+                u.push_str(&format!("{name} {{ type flowRateInletVelocity; volumetricFlowRate {q:e};{profile} value uniform (0 0 0); }}\n"));
+                p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
+            }
+            Boundary::PressureOutlet {
+                pressure_pa,
+                absolute,
+                total,
+            } => {
+                let gage = if *absolute {
+                    pressure_pa - inputs.environment_pressure_pa
+                } else {
+                    *pressure_pa
+                };
+                let pressure = crate::pressure::written(gage, density_kg_m3)?;
                 u.push_str(&format!(
-                    "{} {{ type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }}\n",
-                    region.name
+                    "{name} {{ type pressureInletOutletVelocity; value uniform (0 0 0); }}\n"
                 ));
-                p.push_str(&format!(
-                    "{} {{ type fixedValue; value uniform {pressure}; }}\n",
-                    region.name
-                ));
+                if *total {
+                    p.push_str(&format!("{name} {{ type totalPressure; p0 uniform {pressure}; value uniform {pressure}; }}\n"));
+                } else {
+                    p.push_str(&format!(
+                        "{name} {{ type fixedValue; value uniform {pressure}; }}\n"
+                    ));
+                }
+            }
+            Boundary::Slip {} => {
+                u.push_str(&format!("{name} {{ type slip; }}\n"));
+                p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
             }
             Boundary::Wall {} => {
-                u.push_str(&format!("{} {{ type noSlip; }}\n", region.name));
-                p.push_str(&format!("{} {{ type zeroGradient; }}\n", region.name));
+                u.push_str(&format!("{name} {{ type noSlip; }}\n"));
+                p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
             }
         }
     }
@@ -1086,6 +1322,7 @@ fn fields(
 fn turbulence_fields(
     surface: &FluidRegion,
     flow: &InternalFlow,
+    density_kg_m3: Option<f64>,
 ) -> Result<Option<TurbulenceFields>> {
     let Momentum::KOmegaSst {
         turbulence_intensity: intensity,
@@ -1094,17 +1331,26 @@ fn turbulence_fields(
     else {
         return Ok(None);
     };
-    // The fastest velocity inlet sets the inflow turbulence.
+    // The fastest inflow (velocity, or flow rate over its area) sets the
+    // inflow turbulence.
     let inlet = surface
         .regions
         .iter()
-        .filter_map(|r| match flow.boundaries.get(&r.name) {
-            Some(Boundary::VelocityInlet { speed }) => Some((r, *speed)),
-            _ => None,
+        .filter_map(|r| {
+            let boundary = flow.boundaries.get(&r.name)?;
+            let area: f64 = r
+                .triangles
+                .iter()
+                .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
+                .sum();
+            let q = volume_flow(boundary, area, density_kg_m3, &r.name).ok()??;
+            (area > 0.).then_some((r, q / area))
         })
         .max_by(|a, b| a.1.total_cmp(&b.1));
     let Some((inlet, speed)) = inlet.filter(|(_, speed)| *speed > 0.) else {
-        bail!("k-omega SST needs a velocity inlet with a positive speed for its inflow turbulence");
+        bail!(
+            "k-omega SST needs flow coming in (a velocity or flow rate) for its inflow turbulence"
+        );
     };
     let length =
         mixing_length.unwrap_or_else(|| MIXING_LENGTH_FRACTION * hydraulic_diameter(inlet));
@@ -1118,15 +1364,25 @@ fn turbulence_fields(
     let mut nut = start("nut", "[0 2 -1 0 0 0 0]", 0.);
     for region in &surface.regions {
         let name = &region.name;
-        match &flow.boundaries[name] {
-            Boundary::VelocityInlet { .. } => {
+        let boundary = &flow.boundaries[name];
+        match boundary {
+            b if b.is_inflow() => {
                 k.push_str(&format!("{name} {{ type turbulentKineticEnergy; intensity {intensity}; value uniform {k0:e}; }}\n"));
                 omega.push_str(&format!("{name} {{ type turbulentOmega; mixingLength {length}; value uniform {omega0:e}; }}\n"));
                 nut.push_str(&format!("{name} {{ type calculated; value uniform 0; }}\n"));
             }
-            Boundary::PressureOutlet { .. } => {
+            Boundary::VelocityInlet { .. }
+            | Boundary::VolumeFlowRate { .. }
+            | Boundary::MassFlowRate { .. }
+            | Boundary::PressureOutlet { .. } => {
                 k.push_str(&format!("{name} {{ type inletOutlet; inletValue uniform {k0:e}; value uniform {k0:e}; }}\n"));
                 omega.push_str(&format!("{name} {{ type inletOutlet; inletValue uniform {omega0:e}; value uniform {omega0:e}; }}\n"));
+                nut.push_str(&format!("{name} {{ type calculated; value uniform 0; }}\n"));
+            }
+            Boundary::Slip {} => {
+                for field in [&mut k, &mut omega] {
+                    field.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
+                }
                 nut.push_str(&format!("{name} {{ type calculated; value uniform 0; }}\n"));
             }
             Boundary::Wall {} => {
@@ -1179,8 +1435,17 @@ fn fv_schemes(momentum: &Momentum) -> String {
 }
 
 /// The shared PIMPLE fvSolution; k and omega share the velocity solver.
-fn fv_solution(momentum: &Momentum) -> String {
-    let s = crate::of::FV_SOLUTION.to_string();
+/// With no pressure condition the pressure level is fixed at 0 at
+/// `reference`, a point inside the fluid.
+fn fv_solution(momentum: &Momentum, reference: Option<Vec3>) -> String {
+    let mut s = crate::of::FV_SOLUTION.to_string();
+    if let Some([x, y, z]) = reference {
+        assert!(s.contains("PIMPLE\n{\n"));
+        s = s.replace(
+            "PIMPLE\n{\n",
+            &format!("PIMPLE\n{{\n    pRefPoint ({x:.9e} {y:.9e} {z:.9e});\n    pRefValue 0;\n"),
+        );
+    }
     if momentum.is_laminar() {
         return s;
     }
@@ -1635,35 +1900,29 @@ mod tests {
     #[test]
     fn region_names_guess_their_boundary_type() {
         for (name, expected) in [
-            ("inlet", "Velocity inlet"),
-            ("Inlet_1", "Velocity inlet"),
-            ("pipe_in", "Velocity inlet"),
-            ("inflow", "Velocity inlet"),
-            ("outlet", "Pressure outlet"),
-            ("OUTLET2", "Pressure outlet"),
-            ("main_out", "Pressure outlet"),
-            ("outflow", "Pressure outlet"),
+            ("inlet", "Velocity"),
+            ("Inlet_1", "Velocity"),
+            ("pipe_in", "Velocity"),
+            ("inflow", "Velocity"),
+            ("outlet", "Pressure"),
+            ("OUTLET2", "Pressure"),
+            ("main_out", "Pressure"),
+            ("outflow", "Pressure"),
             ("wall", "No-slip wall"),
             ("inner_wall", "No-slip wall"),
             ("bore", "No-slip wall"),
         ] {
             assert_eq!(guess_boundary(name).label(), expected, "{name}");
         }
-        assert_eq!(
-            guess_boundary("inlet"),
-            Boundary::VelocityInlet { speed: 0.1 }
-        );
-        assert_eq!(
-            guess_boundary("outlet"),
-            Boundary::PressureOutlet { pressure_pa: 0. }
-        );
+        assert_eq!(guess_boundary("inlet"), Boundary::velocity(0.1));
+        assert_eq!(guess_boundary("outlet"), Boundary::pressure(0.));
     }
 
     #[test]
     fn imported_regions_fill_the_table_and_keep_edits() {
         let mut flow = InternalFlow {
             boundaries: BTreeMap::from([
-                ("inlet".into(), Boundary::VelocityInlet { speed: 0.4 }),
+                ("inlet".into(), Boundary::velocity(0.4)),
                 ("stale".into(), Boundary::Wall {}),
             ]),
             ..Default::default()
@@ -1676,11 +1935,8 @@ mod tests {
             flow.boundaries,
             BTreeMap::from([
                 // An edited region keeps its type and value.
-                ("inlet".into(), Boundary::VelocityInlet { speed: 0.4 }),
-                (
-                    "outlet".into(),
-                    Boundary::PressureOutlet { pressure_pa: 0. }
-                ),
+                ("inlet".into(), Boundary::velocity(0.4)),
+                ("outlet".into(), Boundary::pressure(0.)),
                 ("wall".into(), Boundary::Wall {}),
             ])
         );
@@ -1779,33 +2035,24 @@ mod tests {
             (|f| f.wall_layers = 11, "10 wall layers"),
             (
                 |f| {
-                    f.boundaries
-                        .insert("inlet".into(), Boundary::VelocityInlet { speed: -1. });
+                    f.boundaries.insert("inlet".into(), Boundary::velocity(-1.));
                 },
-                "positive speed",
+                "speed above 0",
             ),
             (
                 |f| {
-                    f.boundaries.insert(
-                        "outlet".into(),
-                        Boundary::PressureOutlet {
-                            pressure_pa: f64::INFINITY,
-                        },
-                    );
+                    f.boundaries
+                        .insert("outlet".into(), Boundary::pressure(f64::INFINITY));
                 },
                 "finite pressure in Pa",
             ),
-            (
-                |f| {
-                    f.boundaries.insert("inlet".into(), Boundary::Wall {});
-                },
-                "at least one velocity inlet",
-            ),
+            // docs/adr/0010: flow coming in needs a pressure condition (a
+            // closed box, with no flow condition at all, is allowed).
             (
                 |f| {
                     f.boundaries.insert("outlet".into(), Boundary::Wall {});
                 },
-                "at least one pressure outlet",
+                "no pressure condition",
             ),
             (
                 |f| {
@@ -1900,6 +2147,191 @@ mod tests {
         assert!(!snappy.contains("nSurfaceLayers"));
     }
 
+    /// #150: each condition type and option writes the OpenFOAM entries
+    /// docs/adr/0010 names (flowRateInletVelocity and totalPressure as the
+    /// local OpenFOAM 14 source defines them).
+    #[test]
+    fn every_condition_type_writes_its_openfoam_entries() {
+        let surface = cylinder(5., 20., 16);
+        let inputs = crate::initial::FieldInputs::with_density(1000.);
+        let written = |inlet: Boundary, outlet: Boundary| {
+            let mut flow = InternalFlow {
+                cell_size: 1.,
+                ..Default::default()
+            };
+            flow.boundaries.insert("inlet".into(), inlet);
+            flow.boundaries.insert("outlet".into(), outlet);
+            prepare(&surface, 1., &flow, &inputs).map(|p| (p.u, p.p, p.fv_solution))
+        };
+        let pressure = Boundary::pressure(0.);
+        // Reverse: the constant velocity points out of the fluid.
+        let (u, ..) = written(
+            Boundary::VelocityInlet {
+                speed: 0.25,
+                profile: Profile::Constant,
+                reverse: true,
+            },
+            pressure.clone(),
+        )
+        .unwrap();
+        assert!(
+            u.contains("inlet { type fixedValue; value uniform (0 0 -0.25); }"),
+            "{u}"
+        );
+        // Fully developed: the mean, with the laminar profile.
+        let (u, ..) = written(
+            Boundary::VelocityInlet {
+                speed: 0.25,
+                profile: Profile::FullyDeveloped,
+                reverse: false,
+            },
+            pressure.clone(),
+        )
+        .unwrap();
+        assert!(u.contains("inlet { type flowRateInletVelocity; meanVelocity 0.25; profile laminarBL; value uniform (0 0 0); }"), "{u}");
+        // Volume flow, reversed: negative (positive is into the fluid).
+        let (u, ..) = written(
+            Boundary::VolumeFlowRate {
+                volume_flow_m3_s: 2e-3,
+                profile: Profile::Constant,
+                reverse: true,
+            },
+            pressure.clone(),
+        )
+        .unwrap();
+        assert!(u.contains("inlet { type flowRateInletVelocity; volumetricFlowRate -2e-3; value uniform (0 0 0); }"), "{u}");
+        // Mass flow: m/ρ, and it needs the fluid.
+        let mass = Boundary::MassFlowRate {
+            mass_flow_kg_s: 3.0,
+            reverse: false,
+        };
+        let (u, ..) = written(mass.clone(), pressure.clone()).unwrap();
+        assert!(u.contains("volumetricFlowRate 3e-3;"), "{u}");
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            ..Default::default()
+        };
+        flow.boundaries.insert("inlet".into(), mass);
+        let error = prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("assign a fluid"), "{error}");
+        // Total pressure, absolute: less the Environment, over ρ.
+        let total = Boundary::PressureOutlet {
+            pressure_pa: 101_325.0 + 500.0,
+            absolute: true,
+            total: true,
+        };
+        let (u, p, _) = written(Boundary::Slip {}, total).unwrap();
+        assert!(
+            p.contains("outlet { type totalPressure; p0 uniform 0.5; value uniform 0.5; }"),
+            "{p}"
+        );
+        assert!(
+            u.contains("outlet { type pressureInletOutletVelocity; value uniform (0 0 0); }"),
+            "{u}"
+        );
+        assert!(u.contains("inlet { type slip; }"), "{u}");
+        // A fully developed profile needs a flat surface.
+        let mut curved = InternalFlow {
+            cell_size: 1.,
+            ..Default::default()
+        };
+        curved.boundaries.insert(
+            "wall".into(),
+            Boundary::VolumeFlowRate {
+                volume_flow_m3_s: 1e-3,
+                profile: Profile::FullyDeveloped,
+                reverse: false,
+            },
+        );
+        let error = prepare(&surface, 1., &curved, &inputs)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("must be flat for a Fully developed"),
+            "{error}"
+        );
+    }
+
+    /// #150, docs/adr/0010: flow coming in without a pressure condition is
+    /// refused; a closed box only warns and gets a pressure reference.
+    #[test]
+    fn an_inflow_needs_a_pressure_and_a_closed_box_only_warns() {
+        let surface = cylinder(5., 20., 16);
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            ..Default::default()
+        };
+        flow.boundaries.insert("outlet".into(), Boundary::Wall {});
+        let error = flow.validate().unwrap_err().to_string();
+        assert_eq!(error, NO_PRESSURE);
+        // Reversed, the velocity takes flow out: no inflow, no pressure
+        // needed (a reference point instead).
+        flow.boundaries.insert(
+            "inlet".into(),
+            Boundary::VelocityInlet {
+                speed: 0.1,
+                profile: Profile::Constant,
+                reverse: true,
+            },
+        );
+        flow.validate().unwrap();
+        assert!(flow.warnings().is_empty());
+        // Closed: walls and slip only.
+        flow.boundaries.insert("inlet".into(), Boundary::Slip {});
+        assert_eq!(flow.warnings(), vec![CLOSED_BOX]);
+        let prepared =
+            prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default()).unwrap();
+        assert!(
+            prepared.fv_solution.contains("pRefPoint ("),
+            "{}",
+            prepared.fv_solution
+        );
+        assert!(prepared.fv_solution.contains("pRefValue 0;"));
+        // With no flow coming in the run lasts a crossing at 1 m/s.
+        let volume = surface.signed_volume().abs();
+        assert!((prepared.flow_through - volume.cbrt()).abs() < 1e-12);
+        // A pressure fixes the level: no reference.
+        flow.boundaries
+            .insert("outlet".into(), Boundary::pressure(0.));
+        let prepared =
+            prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default()).unwrap();
+        assert!(!prepared.fv_solution.contains("pRefPoint"));
+    }
+
+    /// Conditions saved before #150 read as Constant, into the fluid, Gage
+    /// Static; new options are written only when set.
+    #[test]
+    fn conditions_saved_before_read_with_the_defaults() {
+        let old = r#"{"type":"velocity_inlet","speed":0.2}"#;
+        assert_eq!(
+            serde_json::from_str::<Boundary>(old).unwrap(),
+            Boundary::velocity(0.2)
+        );
+        let old = r#"{"type":"pressure_outlet","pressure_pa":5}"#;
+        assert_eq!(
+            serde_json::from_str::<Boundary>(old).unwrap(),
+            Boundary::pressure(5.)
+        );
+        assert_eq!(
+            serde_json::to_string(&Boundary::velocity(0.2)).unwrap(),
+            r#"{"type":"velocity_inlet","speed":0.2}"#
+        );
+        let total: Boundary =
+            serde_json::from_str(r#"{"type":"pressure_outlet","pressure_pa":0,"total":true}"#)
+                .unwrap();
+        assert!(matches!(
+            total,
+            Boundary::PressureOutlet {
+                total: true,
+                absolute: false,
+                ..
+            }
+        ));
+        assert!(serde_json::from_str::<Boundary>(r#"{"type":"slip","speed":1}"#).is_err());
+    }
+
     #[test]
     fn boundary_types_set_velocity_and_pressure() {
         let surface = cylinder(5., 20., 16);
@@ -1908,11 +2340,9 @@ mod tests {
             ..Default::default()
         };
         flow.boundaries
-            .insert("inlet".into(), Boundary::VelocityInlet { speed: 0.25 });
-        flow.boundaries.insert(
-            "outlet".into(),
-            Boundary::PressureOutlet { pressure_pa: 2.5 },
-        );
+            .insert("inlet".into(), Boundary::velocity(0.25));
+        flow.boundaries
+            .insert("outlet".into(), Boundary::pressure(2.5));
         // 2.5 Pa in a fluid of 1000 kg/m³ is 0.0025 m²/s² in 0/p; without a
         // fluid a non-zero pressure is refused.
         let error = prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default())
@@ -1932,9 +2362,10 @@ mod tests {
             "{}",
             p.u
         );
-        assert!(p.u.contains(
-            "outlet { type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }"
-        ));
+        // A Static pressure: pressureInletOutletVelocity (docs/adr/0010).
+        assert!(p
+            .u
+            .contains("outlet { type pressureInletOutletVelocity; value uniform (0 0 0); }"));
         assert!(p.u.contains("wall { type noSlip; }"));
         assert!(p.u.contains("background { type noSlip; }"));
         assert!(p.p.contains("inlet { type zeroGradient; }"));
@@ -1965,7 +2396,7 @@ mod tests {
         let mut curved = flow.clone();
         curved
             .boundaries
-            .insert("wall".into(), Boundary::VelocityInlet { speed: 0.1 });
+            .insert("wall".into(), Boundary::velocity(0.1));
         let error = prepare(
             &surface,
             1.,
@@ -2044,8 +2475,8 @@ mod tests {
         let flow = InternalFlow {
             cell_size: 1.,
             boundaries: BTreeMap::from([
-                ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
-                ("wall".into(), Boundary::PressureOutlet { pressure_pa: 0. }),
+                ("inlet".into(), Boundary::velocity(0.1)),
+                ("wall".into(), Boundary::pressure(0.)),
             ]),
             ..Default::default()
         };
@@ -2247,9 +2678,8 @@ mod review_tests {
             (end / (3. * through) - 1.).abs() < 1e-3,
             "endTime {end} vs {through}"
         );
-        assert!(read("0/U").contains(
-            "outlet { type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }"
-        ));
+        assert!(read("0/U")
+            .contains("outlet { type pressureInletOutletVelocity; value uniform (0 0 0); }"));
         let snappy = read("system/snappyHexMeshDict");
         assert!(snappy.contains("#includeEtc \"caseDicts/mesh/generation/meshQualityDict\""));
         assert!(!snappy.contains("maxNonOrtho"));
@@ -2429,7 +2859,7 @@ mod review_tests {
             ..Default::default()
         };
         flow.boundaries
-            .insert("inlet".into(), Boundary::VelocityInlet { speed });
+            .insert("inlet".into(), Boundary::velocity(speed));
         let prepared = prepare(
             &cylinder(5., 20., 16),
             1.,
@@ -2562,7 +2992,7 @@ mod review_tests {
             ..Default::default()
         };
         flow.boundaries.insert("inlet".into(), Boundary::Wall {});
-        let err = turbulence_fields(&surface, &flow).unwrap_err();
-        assert!(err.to_string().contains("velocity inlet"), "{err}");
+        let err = turbulence_fields(&surface, &flow, None).unwrap_err();
+        assert!(err.to_string().contains("flow coming in"), "{err}");
     }
 }
