@@ -107,7 +107,8 @@ pub fn support(distribution: Distribution, version: Option<&str>) -> Support {
     }
 }
 
-/// The distribution and `WM_PROJECT_VERSION` a bashrc sets, read as text.
+/// The distribution a bashrc names ([`site_distribution`]) and the
+/// `WM_PROJECT_VERSION` it sets, read as text.
 pub fn parse_bashrc(text: &str) -> (Distribution, Option<String>) {
     let version = text.lines().find_map(|line| {
         let line = line.trim();
@@ -120,22 +121,9 @@ pub fn parse_bashrc(text: &str) -> (Distribution, Option<String>) {
         // `${WM_PROJECT_VERSION:-…}` and other expansions are not a version.
         (!value.is_empty() && !value.contains('$')).then(|| value.to_owned())
     });
-    let lower = text.to_ascii_lowercase();
-    let dated = version.as_deref().is_some_and(|v| {
-        v.strip_prefix('v')
-            .is_some_and(|d| d.len() == 4 && d.chars().all(|c| c.is_ascii_digit()))
-    });
-    let distribution = if lower.contains("openfoam.com") || dated {
-        Distribution::DotCom
-    } else if lower.contains("openfoam.org")
-        || version
-            .as_deref()
-            .is_some_and(|v| v == "dev" || v.chars().all(|c| c.is_ascii_digit()))
-    {
-        Distribution::Foundation
-    } else {
-        Distribution::Unknown
-    };
+    // The website the installation names, never a guess from the version
+    // number: the same reading About uses ([`detected_distribution`]).
+    let distribution = site_distribution(text).unwrap_or(Distribution::Unknown);
     (distribution, version)
 }
 
@@ -346,7 +334,8 @@ mod tests {
         );
         assert_eq!(
             parse_bashrc("WM_PROJECT_VERSION=\"dev\" # comment\n"),
-            (Distribution::Foundation, Some("dev".into()))
+            (Distribution::Unknown, Some("dev".into())),
+            "no website named: the version alone says nothing"
         );
         assert_eq!(
             parse_bashrc("export WM_PROJECT_VERSION=${X:-1}\n"),
@@ -355,12 +344,16 @@ mod tests {
     }
 
     #[test]
-    fn a_dated_version_is_openfoam_com_even_without_its_website() {
+    fn a_version_alone_names_no_distribution() {
+        // One reading of the installation: the website its bashrc names, as
+        // About and the installation list both show.
         let v2406 = "#!/bin/sh\nexport WM_PROJECT=OpenFOAM\nexport WM_PROJECT_VERSION=v2406\n";
         assert_eq!(
             parse_bashrc(v2406),
-            (Distribution::DotCom, Some("v2406".into()))
+            (Distribution::Unknown, Some("v2406".into()))
         );
+        let both = "# www.openfoam.com (formerly openfoam.org)\nexport WM_PROJECT_VERSION=v2406\n";
+        assert_eq!(parse_bashrc(both).0, site_distribution(both).unwrap());
         assert_eq!(
             parse_bashrc("export WM_PROJECT_VERSION=v24\n"),
             (Distribution::Unknown, Some("v24".into())),
