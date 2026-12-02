@@ -290,3 +290,68 @@ async fn boundary_conditions_drive_the_flow_as_set() {
         );
     }
 }
+
+/// k-omega SST with ADR 0011's inlet turbulence (#153): foamRun accepts the
+/// fixed inlet k and omega, keeps them at k = ½ (I U)² and omega =
+/// √k / (Cμ^¼ L), and the run stays finite.
+#[tokio::test]
+#[ignore = "requires OpenFOAM 14 tools on PATH"]
+async fn sst_inlet_turbulence_is_fixed_as_adr_0011_defines_it() {
+    use fluidcraft::internal_flow::{inlet_turbulence, Boundary, Momentum};
+    let dir = tempfile::tempdir().unwrap();
+    let surface = fixtures::cylinder(5., 30., 48);
+    let stl = dir.path().join("fluid.stl");
+    std::fs::write(&stl, surface.to_ascii()).unwrap();
+    let (speed, intensity, length) = (0.5, 0.05, 0.0007);
+    let mut flow = InternalFlow {
+        cell_size: 0.001,
+        wall_layers: 0,
+        momentum: Momentum::KOmegaSst {
+            turbulence_intensity: intensity,
+            mixing_length: Some(length),
+        },
+        ..Default::default()
+    };
+    flow.boundaries
+        .insert("inlet".into(), Boundary::velocity(speed));
+    let case = dir.path().join("sst");
+    mesh(&case, &stl, flow).await;
+    let control = case.join("system/controlDict");
+    for (entry, value) in [("endTime", "0.02"), ("writeInterval", "0.02")] {
+        tool(
+            &case,
+            "foamDictionary",
+            &[control.to_str().unwrap(), "-entry", entry, "-set", value],
+        );
+    }
+    let run = of::solve_parallel(&case, "foamRun", 1).await.unwrap();
+    assert!(run.max_final_residual().is_some_and(f64::is_finite));
+    let (k0, omega0) = inlet_turbulence(intensity, speed, length);
+    // The last written time's inlet values are still the fixed ones.
+    let last = std::fs::read_dir(&case)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<f64>().ok())
+        .fold(0.0, f64::max);
+    assert!(last > 0.0, "no time written");
+    let time = case.join(format!("{last}"));
+    for (field, want) in [("k", k0), ("omega", omega0)] {
+        let value = tool(
+            &case,
+            "foamDictionary",
+            &[
+                time.join(field).to_str().unwrap(),
+                "-entry",
+                "boundaryField/inlet/value",
+                "-value",
+            ],
+        );
+        let got: f64 = value
+            .trim()
+            .trim_start_matches("uniform")
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("{field}: {value}"));
+        println!("inlet {field}: {got:e} (ADR 0011: {want:e})");
+        assert!((got / want - 1.).abs() < 1e-5, "{field} {got} vs {want}");
+    }
+}
