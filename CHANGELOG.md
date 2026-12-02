@@ -33,6 +33,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Initial conditions (#151, CONTEXT.md **Initial condition**). A fluid starts at rest at
+  0 Pa, so a new study solves without opening anything; the Initial conditions branch
+  says **Defaults**, or how many values are set ("1 condition"). Right-click a fluid body
+  in Geometry or the Initial conditions branch, or the Ribbon's **Initial Conditions**
+  (now enabled) → **Initial condition…** opens a dialog with the fluid's starting
+  **Velocity** (x, y, z, with a unit selector) and **Gage pressure** (static, relative to
+  the Environment pressure, with a unit selector), **Reset to defaults**, **Apply** and
+  **Close**. Apply is the named command Edit initial condition (Undo and Redo); units
+  chosen in the dialog take effect only with Apply. Until a case can be written per
+  body, the dialog sets one initial condition for every fluid body (it says so, and
+  its title names them all). The
+  values are saved in the document (`initial_conditions`) and written as the
+  `internalField` of the case's `0/U` and `0/p` (the pressure divided by the fluid's
+  density, like an outlet pressure; `fluidcraft::initial`). The case has one fluid
+  region: fluid bodies that start differently (only a document saved before the
+  condition was shared) are reported on the branch and stop the case being written. A
+  saved entry that cannot be read (unknown fields, a value that is not a number) is
+  kept as saved and written back, the open status says so, and while a fluid body's
+  entry cannot be read the case is not written; Apply replaces it. The command line takes them as `--initial`
+  (`{"velocity":[…],"pressure_pa":…}`). A solid body has no initial condition and says
+  so.
 - Outlet gage pressure (#171, docs/units.md). Every outlet pressure (the flow box outlet
   of External flow and each Internal flow pressure outlet) is entered as a static gage
   pressure, relative to the Environment pressure, in a value field with its own unit
@@ -261,6 +282,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- External flow cases start at rest (#151): `0/U`'s internal field is now (0 0 0), the
+  default initial condition, instead of the inlet velocity. Set **Initial condition…**
+  on the flow box to start from a moving fluid.
 - Outlet pressures are no longer kinematic (m²/s²) in the setup (#171). A document saved
   before, and a case's `fluidcraft-domain.json`, are read in Pa: the older value times the
   density of the fluid it was written for (the Scenario fluid at its Environment; with

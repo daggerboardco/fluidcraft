@@ -431,4 +431,24 @@ fn screenshot_scenes() {
     let mut shot = Shot::new();
     let mut app = results_of(&mut shot, fixtures, Some(water.density_kg_m3));
     shot.save(&mut app, &dir, "24-results-gage-pressure");
+
+    // Initial conditions (#151): the branch with a velocity set on the
+    // flow box, then its dialog.
+    for (name, dialog) in [
+        ("25-initial-conditions", false),
+        ("26-initial-condition-dialog", true),
+    ] {
+        let mut app = external_on(fixtures, PHYSICS, name);
+        app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+        app.apply_material(&["flow_box".into()], "default/fluid/water");
+        app.apply_initial(fluidcraft::initial::Initial {
+            velocity: [0.25, 0.0, 0.0],
+            pressure_pa: 0.0,
+        });
+        app.select_branch(super::study_tree::Branch::InitialConditions);
+        if dialog {
+            app.open_initial_dialog(None, None);
+        }
+        Shot::new().save(&mut app, &dir, name);
+    }
 }

@@ -540,6 +540,7 @@ impl Workspace {
                 "fluid":self.materials.legacy_fluid_id(),
                 "temperature":self.materials.environment.temperature_k,
                 "materials": self.materials.value(),
+                "initial_conditions": super::initial_conditions::value(&self.initial_conditions),
                 "ranks":self.ranks,
                 "unit_system": self.unit_system,
                 "field_units": self.field_units,
@@ -642,6 +643,10 @@ impl Workspace {
         self.materials = stored_materials;
         self.material_dialog = None;
         self.environment_dialog = None;
+        // Each fluid body's starting values (#151); none saved: the defaults.
+        let stored_initial = super::initial_conditions::load(&setup["initial_conditions"]);
+        self.initial_conditions = stored_initial;
+        self.initial_dialog = None;
         let default_ranks = if new_case {
             self.prefs.solver_cores() as u64
         } else {
@@ -1464,6 +1469,10 @@ impl Workspace {
         }
         .into();
         if let Some(notice) = notice {
+            self.status = format!("{} {notice}", self.status);
+        }
+        // Saved initial conditions that could not be read are kept (#151).
+        if let Some(notice) = self.initial_unreadable_notice() {
             self.status = format!("{} {notice}", self.status);
         }
     }

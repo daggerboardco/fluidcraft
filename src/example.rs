@@ -512,7 +512,7 @@ async fn create_case(
             add_layers: false,
         }),
         Some(&setup),
-        Some(definition.density()?),
+        &crate::initial::FieldInputs::with_density(definition.density()?),
     )
     .await
     .with_context(|| format!("creating the case of `{}`", variant.name))?;

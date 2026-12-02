@@ -429,7 +429,7 @@ impl Workspace {
                 },
                 _ => "Flow box".into(),
             },
-            Branch::InitialConditions => "At rest · 0 Pa".into(),
+            Branch::InitialConditions => self.initial_settings(),
             Branch::Mesh => match &self.domain.setup.internal {
                 Some(flow) if internal => format!("Cell size {}", length.format(flow.cell_size, 2)),
                 _ => "Flow box mesh".into(),
@@ -484,7 +484,10 @@ impl Workspace {
     // being Mesh's step: give Mesh its tick then and let Solve be Next.
     pub(super) fn branch_marks(&self) -> Marks {
         let mut marks = Branch::ALL.map(|branch| match branch {
-            Branch::InitialConditions => Mark::Done,
+            Branch::InitialConditions => match self.initial_needs() {
+                Some(why) => Mark::Needs(why),
+                None => Mark::Done,
+            },
             _ => match branch.panel().map(|stage| self.stage_state(stage)) {
                 Some(stages::State::Complete) => Mark::Done,
                 Some(stages::State::Missing(_)) if branch == Branch::Results => {
@@ -591,9 +594,7 @@ impl Workspace {
             Branch::Scenario => {
                 "The Scenario holds the materials, boundary conditions, initial conditions, mesh, solve and results. Choose one of its rows."
             }
-            _ => {
-                "The fluid starts at rest at 0 Pa. Editing initial conditions comes in a later version."
-            }
+            _ => "The fluid's starting velocity and pressure, one for every fluid body.",
         };
         ui.label(settings);
         ui.label(text);
@@ -758,6 +759,12 @@ impl Workspace {
                     self.open_material_row_dialog(id);
                 }
                 Some(Target::Branch(Branch::Materials)) => self.materials_branch_action(&action),
+                Some(Target::Branch(Branch::InitialConditions))
+                    if action == "initial_condition" =>
+                {
+                    let back = self.row_widget(Branch::InitialConditions.id());
+                    self.open_initial_dialog(None, back);
+                }
                 Some(Target::Branch(Branch::Geometry)) => {
                     let back = self.geometry_menu_return();
                     self.geometry_action(ctx, &action, params.as_ref(), back);
@@ -1115,6 +1122,9 @@ impl Workspace {
         // The Materials branch's menu, and each of its rows': Edit material….
         let materials_menu = self.materials_menu_items();
         let materials_menu_fn = move || materials_menu.clone();
+        // The Initial conditions branch's menu: Initial condition….
+        let initial_menu = self.initial_menu_items();
+        let initial_menu_fn = move || initial_menu.clone();
         let material_row_menu_fn = || {
             vec![kit::menu::Item::action(
                 "edit_material",
@@ -1220,6 +1230,9 @@ impl Workspace {
                                         }
                                         Branch::Materials => {
                                             kit::browser::NodeMenu::Items(&materials_menu_fn)
+                                        }
+                                        Branch::InitialConditions => {
+                                            kit::browser::NodeMenu::Items(&initial_menu_fn)
                                         }
                                         _ => kit::browser::NodeMenu::None,
                                     },
@@ -1534,6 +1547,24 @@ impl Workspace {
                     }
                 }
                 self.materials_keyboard_menu(ui);
+                // Shift+F10 or the Menu key on Initial conditions: its one
+                // menu item, Initial condition… (#151).
+                let on_initial = self
+                    .study_tree
+                    .rows
+                    .iter()
+                    .find(|r| Some(r.widget) == focused)
+                    .filter(|r| r.id == Branch::InitialConditions.id())
+                    .map(|r| r.widget);
+                if let Some(widget) = on_initial {
+                    let menu = ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+                            || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+                    });
+                    if menu {
+                        self.open_initial_dialog(None, Some(widget));
+                    }
+                }
                 if let Some(index) = on_piece {
                     if menu_key(ui) {
                         let row = self

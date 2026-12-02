@@ -91,19 +91,9 @@ fn drag<'a>(spec: &Spec<'_>, unit: Unit, si: &'a mut f64) -> egui::DragValue<'a>
 }
 
 /// The unit selector of a field named `name`: the units its quantity
-/// offers. Returns a different unit chosen this frame. A quantity with one
+/// offers. Returns a different unit chosen this frame, and the selector's id when
+/// it is a control (for a dialog's contained Tab order). A quantity with one
 /// unit shows its symbol instead.
-pub(super) fn selector(
-    ui: &mut egui::Ui,
-    name: &str,
-    quantity: Quantity,
-    unit: Unit,
-) -> Option<Unit> {
-    selector_with_id(ui, name, quantity, unit).0
-}
-
-/// [`selector`], also returning the selector's id when it is a control
-/// (for a dialog's contained Tab order).
 pub(super) fn selector_with_id(
     ui: &mut egui::Ui,
     name: &str,
@@ -167,16 +157,31 @@ pub(super) fn vector(
     unit: Unit,
     values: &mut [f64; 3],
 ) -> Option<Unit> {
+    vector_with_ids(ui, spec, unit, values).0
+}
+
+/// [`vector`], also returning the ids of its controls in Tab order: x, y,
+/// z, then the unit selector.
+pub(super) fn vector_with_ids(
+    ui: &mut egui::Ui,
+    spec: &Spec<'_>,
+    unit: Unit,
+    values: &mut [f64; 3],
+) -> (Option<Unit>, Vec<egui::Id>) {
     ui.label(spec.name);
     let label = spec.label(unit);
     ui.horizontal_wrapped(|ui| {
+        let mut ids = Vec::new();
         for (axis, value) in ["x: ", "y: ", "z: "].into_iter().zip(values) {
             let response = ui.add(drag(spec, unit, value).prefix(axis));
             let name = format!("{label} {axis}");
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_label(name));
+            ids.push(response.id);
         }
-        selector(ui, spec.name, spec.quantity, unit)
+        let (chosen, selector) = selector_with_id(ui, spec.name, spec.quantity, unit);
+        ids.extend(selector);
+        (chosen, ids)
     })
     .inner
 }
@@ -210,6 +215,13 @@ impl Workspace {
                 start: 0.0,
             })
             .collect();
+        // Each fluid body's initial pressure (#151).
+        fields.extend(self.fluid_body_keys().into_iter().map(|body| PhaseField {
+            value: self.initial_of(&body).pressure_pa,
+            key: super::initial_conditions::pressure_key(&body),
+            quantity: Quantity::Pressure,
+            start: 0.0,
+        }));
         fields.push(PhaseField {
             key: super::material_dialogs::PRESSURE.key.to_owned(),
             quantity: Quantity::Pressure,

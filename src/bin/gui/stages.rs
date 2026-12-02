@@ -296,6 +296,7 @@ impl Workspace {
                     s.density_kg_m3,
                     s.dynamic_viscosity_pa_s,
                 )),
+                "initial": self.case_initial().ok(),
             })
             .to_string(),
             regions: serde_json::json!({
@@ -464,7 +465,9 @@ impl Workspace {
         } else {
             None
         };
+        let initial = self.case_initial().map_err(|why| anyhow::anyhow!(why))?;
         Ok(OwnedSettings {
+            initial,
             setup: self.domain.selected(),
             layers: self.layers && !internal,
             material,
@@ -543,6 +546,7 @@ struct OwnedSettings {
     layers: bool,
     material: Option<fluidcraft::materials::Snapshot>,
     surface: Option<(std::path::PathBuf, f64)>,
+    initial: fluidcraft::initial::Initial,
 }
 
 impl OwnedSettings {
@@ -554,6 +558,7 @@ impl OwnedSettings {
                 layers: self.layers,
                 material: self.material.as_ref(),
                 surface: self.surface.as_ref().map(|(p, s)| (p.as_path(), *s)),
+                initial: self.initial,
             },
         )
     }
@@ -612,7 +617,7 @@ pub(super) mod tests {
                 false,
                 Some(profile),
                 Some(&setup),
-                None,
+                &fluidcraft::initial::FieldInputs::default(),
             ))
             .unwrap();
         let water = fluidcraft::materials::builtin("water").unwrap();

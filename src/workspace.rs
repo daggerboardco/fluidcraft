@@ -227,6 +227,7 @@ mod tests {
         let mut job = super::Job::start(crate::cli::Command::New {
             domain: None,
             internal_flow: None,
+            initial: None,
             path: case.clone(),
             fluid: None,
             fluid_file: None,

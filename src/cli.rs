@@ -50,6 +50,12 @@ pub enum Command {
         /// m²/s², is still taken and written as given).
         #[arg(long, value_parser = parse_internal_flow, conflicts_with_all = ["domain", "layers"], requires = "geometry")]
         internal_flow: Option<Box<SetupJson>>,
+        /// Initial conditions as JSON (#151), e.g.
+        /// {"velocity":[0.1,0,0],"pressure_pa":0}: the fluid's starting
+        /// velocity (m/s) and static gage pressure (Pa, written to 0/p as
+        /// p/ρ like the outlet pressure). Default: at rest at 0 Pa.
+        #[arg(long, value_parser = parse_initial)]
+        initial: Option<Box<crate::initial::Initial>>,
         /// Output path for the new OpenFOAM case.
         path: std::path::PathBuf,
         /// Built-in fluid: water, dry_air or liquid_sodium.
@@ -326,6 +332,13 @@ fn parse_domain(text: &str) -> std::result::Result<Box<SetupJson>, String> {
     Ok(Box::new(json))
 }
 
+fn parse_initial(text: &str) -> std::result::Result<Box<crate::initial::Initial>, String> {
+    unique_keys(text)?;
+    let initial: crate::initial::Initial = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    initial.validate().map_err(|e| e.to_string())?;
+    Ok(Box::new(initial))
+}
+
 fn parse_internal_flow(text: &str) -> std::result::Result<Box<SetupJson>, String> {
     unique_keys(text)?;
     let json = SetupJson(serde_json::from_str(text).map_err(|e| e.to_string())?);
@@ -359,6 +372,7 @@ pub async fn run(args: Args) -> Result<()> {
         Command::New {
             domain,
             internal_flow,
+            initial,
             path,
             overwrite,
             geometry,
@@ -459,7 +473,13 @@ pub async fn run(args: Args) -> Result<()> {
                 scale,
                 layers,
                 solidcraft,
-                domain.as_ref().map(|d| (d, density)),
+                (
+                    domain.as_ref(),
+                    crate::initial::FieldInputs {
+                        density_kg_m3: Some(density),
+                        initial: initial.map(|i| *i).unwrap_or_default(),
+                    },
+                ),
             )
             .await;
             lock.retain_on_uncertain_cleanup(&result);
@@ -594,10 +614,10 @@ async fn new(
     scale: f32,
     layers: bool,
     solidcraft: Option<std::path::PathBuf>,
-    // The explicit setup and the density its outlet pressures are written with.
-    domain: Option<(&crate::domain::Setup, f64)>,
+    // The explicit setup; the density pressures are written with and the
+    // initial conditions.
+    (domain, inputs): (Option<&crate::domain::Setup>, crate::initial::FieldInputs),
 ) -> Result<()> {
-    let (domain, density_kg_m3) = (domain.map(|d| d.0), domain.map(|d| d.1));
     match geometry {
         Some(input) => {
             let profile = of::GeometryProfile {
@@ -607,8 +627,7 @@ async fn new(
                 solidcraft,
             };
             let geometry_path = profile.input.display().to_string();
-            of::create_case_with_setup(&path, overwrite, Some(profile), domain, density_kg_m3)
-                .await?;
+            of::create_case_with_setup(&path, overwrite, Some(profile), domain, &inputs).await?;
             println!(
                 "Created OpenFOAM case with geometry {} at {}",
                 geometry_path,
@@ -616,7 +635,7 @@ async fn new(
             );
         }
         None => {
-            of::create_case_with_setup(&path, overwrite, None, domain, density_kg_m3).await?;
+            of::create_case_with_setup(&path, overwrite, None, domain, &inputs).await?;
             println!("Created OpenFOAM case at {}", path.display());
         }
     }
@@ -824,6 +843,19 @@ mod internal_flow_tests {
         assert!(error.contains("assigned twice"), "{error}");
     }
 
+    /// #151: `--initial` takes the fluid's starting velocity and gage
+    /// pressure; unknown or repeated keys are refused.
+    #[test]
+    fn initial_conditions_are_read_strictly() {
+        let initial = super::parse_initial(r#"{"velocity":[0.1,0,0],"pressure_pa":5}"#).unwrap();
+        assert_eq!(initial.velocity, [0.1, 0.0, 0.0]);
+        assert_eq!(initial.pressure_pa, 5.0);
+        assert!(super::parse_initial(r#"{"temperature":300}"#).is_err());
+        let error = super::parse_initial(r#"{"pressure_pa":1,"pressure_pa":2}"#).unwrap_err();
+        assert!(error.contains("assigned twice"), "{error}");
+        assert!(super::parse_initial(r#"{"velocity":[1e999,0,0]}"#).is_err());
+    }
+
     /// #171: `outlet_pressure_pa` is a static gage pressure written as p/ρ
     /// with the fluid's density; an older kinematic `outlet_pressure` keeps
     /// its meaning and is written as given.
@@ -919,6 +951,7 @@ mod internal_flow_tests {
         let command = |fluid: Option<String>, path: std::path::PathBuf| Command::New {
             domain: None,
             internal_flow: None,
+            initial: None,
             path,
             fluid: fluid.clone(),
             fluid_file: None,

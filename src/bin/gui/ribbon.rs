@@ -79,10 +79,7 @@ pub(super) const SETUP: [Tool; 7] = [
     ),
     tool("Materials", Branch::Materials),
     tool("Boundary Conditions", Branch::BoundaryConditions),
-    later(
-        "Initial Conditions",
-        "The fluid starts at rest at 0 Pa; editing initial conditions comes in a later version",
-    ),
+    tool("Initial Conditions", Branch::InitialConditions),
     tool("Mesh", Branch::Mesh),
     tool("Solve", Branch::Solve),
 ];
@@ -196,6 +193,13 @@ impl Workspace {
             // on the Materials branch does.
             if branch == Branch::Materials && self.selected_branch() == Branch::Materials {
                 self.open_material_dialog(Vec::new(), Some(button));
+            }
+            // Initial Conditions opens Initial condition… for the fluid
+            // body, as the branch's right-click does (#151).
+            if branch == Branch::InitialConditions
+                && self.selected_branch() == Branch::InitialConditions
+            {
+                self.open_initial_dialog(None, Some(button));
             }
         }
         if let Some(action) = run {

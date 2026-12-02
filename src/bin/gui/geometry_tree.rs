@@ -7,9 +7,10 @@
 //! right-click menu (Show or Hide, and Edit material…) from the keyboard
 //! (#147). The hidden set is saved with the document view.
 //!
-//! Materials (#133, #149): a piece that takes a material has one menu item,
+//! Materials (#133, #149): a piece that takes a material has the menu item
 //! Edit material…, which opens the Edit material dialog for it; the menu
-//! never lists the materials themselves.
+//! never lists the materials themselves. It also has Initial condition…
+//! (#151), for a fluid body.
 use super::*;
 use fluidcraft::geometry_tree::{self as tree, Key, Piece};
 use kit::menu::Item;
@@ -24,8 +25,8 @@ pub(super) struct GeometryTree {
     pub(super) rows: Vec<(Rect, u32, String)>,
 }
 
-/// A row's context menu: Show or Hide, then Edit material… for a piece
-/// that takes a material.
+/// A row's context menu: Show or Hide, then Edit material… and Initial
+/// condition… for a piece that takes a material.
 pub(super) fn menu_items(piece: &Piece, visible: bool) -> Vec<Item> {
     let mut items = vec![if visible {
         Item::action("hide", &format!("Hide {}", piece.label), "")
@@ -37,6 +38,11 @@ pub(super) fn menu_items(piece: &Piece, visible: bool) -> Vec<Item> {
         items.push(Item::action(
             "edit_material",
             material_dialogs::EDIT_MATERIAL_ITEM,
+            "",
+        ));
+        items.push(Item::action(
+            "initial_condition",
+            initial_conditions::INITIAL_CONDITION_ITEM,
             "",
         ));
     }
@@ -91,7 +97,7 @@ impl Workspace {
             (None, _) => String::new(),
         };
         let menu = if piece.kind.material().is_some() {
-            "Shift+F10 for Show and Edit material"
+            "Shift+F10 for Show, Edit material and Initial condition"
         } else {
             "Shift+F10 for Show"
         };
@@ -209,6 +215,15 @@ impl Workspace {
                         .find(|r| r.id == study_tree::child_id(GEOMETRY, index))
                         .map(|r| r.widget);
                     self.open_material_dialog(vec![piece.key.text()], back);
+                }
+                "initial_condition" => {
+                    let back = self
+                        .study_tree
+                        .rows
+                        .iter()
+                        .find(|r| r.id == study_tree::child_id(GEOMETRY, index))
+                        .map(|r| r.widget);
+                    self.open_initial_dialog(Some(piece.key.text()), back);
                 }
                 _ => {}
             },

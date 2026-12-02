@@ -20,6 +20,8 @@ mod geometry_import;
 mod geometry_tree;
 #[path = "gui/home.rs"]
 mod home;
+#[path = "gui/initial_conditions.rs"]
+mod initial_conditions;
 #[path = "gui/material_dialogs.rs"]
 mod material_dialogs;
 #[path = "gui/menu_bar.rs"]
@@ -83,10 +85,11 @@ const NO_GEOMETRY_HINT: &str =
     "No geometry yet. Import geometry from the Ribbon or by right-clicking Geometry.";
 /// What the 3D view shows (and says) while the imported model is read.
 const MODEL_LOADING: &str = "Loading the model…";
-/// Why the case is not created while an outlet has a pressure but the
-/// Scenario has no fluid: 0/p takes the pressure divided by its density.
+/// Why the case is not created while an outlet or an initial condition has
+/// a pressure but the Scenario has no fluid: 0/p takes the pressure divided
+/// by its density.
 const NO_FLUID_FOR_PRESSURE: &str =
-    "Materials: assign a fluid. The outlet pressure is written to the case with the fluid's density.";
+    "Materials: assign a fluid. Pressures are written to the case with the fluid's density.";
 /// What the 3D view shows (and says) when the imported model has no
 /// current preview, for example after its scale changed.
 const MODEL_NOT_PREVIEWED: &str =
@@ -529,6 +532,11 @@ struct Workspace {
     material_dialog: Option<material_dialogs::MaterialDialog>,
     /// The Edit scenario environment dialog, while it is open.
     environment_dialog: Option<material_dialogs::EnvironmentDialog>,
+    /// Each fluid body's starting velocity and pressure (#151), off the
+    /// defaults only. Changed only by Edit initial condition.
+    initial_conditions: initial_conditions::Conditions,
+    /// The Initial condition dialog, while it is open.
+    initial_dialog: Option<initial_conditions::InitialDialog>,
     ranks: usize,
     status: String,
     detail: String,
@@ -658,6 +666,8 @@ impl Default for Workspace {
             materials: Default::default(),
             material_dialog: None,
             environment_dialog: None,
+            initial_conditions: Default::default(),
+            initial_dialog: None,
             ranks: 1,
             job: None,
             status: "Choose geometry or a template to begin".into(),
@@ -1222,6 +1232,9 @@ impl Workspace {
                 .selected()
                 .map(|setup| Box::new((&setup).into())),
             internal_flow: None,
+            // The fluid's starting values (#151); a disagreement between
+            // fluid bodies blocks creation first.
+            initial: self.case_initial().ok().map(Box::new),
             path: self.case.clone().into(),
             fluid: None,
             fluid_file: None,
@@ -1343,7 +1356,9 @@ impl Workspace {
             // 0/p takes the pressure as p/ρ (#171); 0 Pa needs no density.
             Some(NO_FLUID_FOR_PRESSURE.into())
         } else {
-            None
+            // Fluid bodies that start differently, or an initial pressure
+            // without a fluid (#151).
+            self.initial_needs().map(Into::into)
         }
     }
     // The selected branch's panel under its heading. Branches are chosen in
@@ -1354,6 +1369,9 @@ impl Workspace {
         ui.separator();
         if branch.panel().is_none() {
             self.branch_placeholder(ui, branch);
+            if branch == study_tree::Branch::InitialConditions {
+                self.initial_conditions_pane(ui);
+            }
             return;
         }
         self.geometry_review_ui(ui);
@@ -1837,6 +1855,7 @@ impl Workspace {
         self.environment_dialog(ctx);
         self.unit_dialog_ui(ctx);
         self.geometry_dialog_ui(ctx);
+        self.initial_dialog(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {

@@ -40,6 +40,8 @@ use fluidcraft::units::{Quantity, Resize, Unit, UnitSystem};
 pub(super) const EDIT_MATERIAL: &str = "Edit material";
 /// The name of a change of the Scenario's Environment.
 pub(super) const EDIT_ENVIRONMENT: &str = "Edit scenario environment";
+/// The name of a change of a fluid body's initial condition (#151).
+pub(super) const EDIT_INITIAL: &str = "Edit initial condition";
 /// The name of a change to the settings on the Solve stage.
 pub(super) const EDIT_SOLVE_SETTINGS: &str = "Edit solve settings";
 /// The name of a change of the study's Unit system.
@@ -69,6 +71,8 @@ pub(super) enum Change {
     /// The Scenario's materials (assignments, Local copies and
     /// Environment), whole: one command covers every body it changed.
     Materials(Box<fluidcraft::material_library::StudyMaterials>),
+    /// Each fluid body's starting values, whole (#151).
+    Initial(Box<super::initial_conditions::Conditions>),
     /// Solve stage: the number of parallel ranks.
     Ranks(usize),
     /// The study's Unit system and, for a resize, the factor every length
@@ -337,6 +341,7 @@ impl Workspace {
         match like {
             Change::Materials(_) => Change::Materials(Box::new(self.materials.clone())),
             Change::Ranks(_) => Change::Ranks(self.ranks),
+            Change::Initial(_) => Change::Initial(Box::new(self.initial_conditions.clone())),
             Change::LengthUnits(_) => Change::LengthUnits(Box::new(LengthUnits {
                 system: self.unit_system,
                 factor: 1.0,
@@ -568,6 +573,7 @@ impl Workspace {
         match to {
             Change::Materials(materials) => self.materials = (**materials).clone(),
             Change::Ranks(ranks) => self.ranks = (*ranks).max(1),
+            Change::Initial(conditions) => self.initial_conditions = (**conditions).clone(),
             Change::LengthUnits(units) => {
                 self.unit_system = units.system;
                 // Keeping the size changes no length.
@@ -687,6 +693,7 @@ impl Workspace {
         match change {
             Change::Materials(materials) => self.describe_materials(materials),
             Change::Ranks(ranks) => format!("Ranks: {ranks}."),
+            Change::Initial(conditions) => self.describe_initial(conditions),
             Change::LengthUnits(units) => format!("Length units: {}.", units.system.label()),
             Change::FieldUnit { key, unit } => {
                 let unit = unit.or_else(|| self.field_units.get(key).copied());
@@ -1279,12 +1286,17 @@ mod tests {
 
     /// Document replacement loads these; it is not a setup change. A new
     /// model's first preview gives its faces the guessed names.
-    const ALLOWED: [(&str, &str); 25] = [
+    const ALLOWED: [(&str, &str); 27] = [
         ("documents.rs", "self.materials = stored_materials"),
         // An older document's whole-model material, once the model reads
         // as several bodies (#147): document loading, not a setup change.
         ("home.rs", "self.materials.migrate_key("),
         ("commands.rs", "self.materials = state.materials.clone()"),
+        ("documents.rs", "self.initial_conditions = stored_initial"),
+        (
+            "commands.rs",
+            "Change::Initial(conditions) => self.initial_conditions = (**conditions).clone()",
+        ),
         ("documents.rs", "self.ranks = setup[\"ranks\"]"),
         ("documents.rs", "self.unit_system = stored_system"),
         ("documents.rs", "self.field_units = stored_units"),
@@ -1319,7 +1331,20 @@ mod tests {
         ("simulations.rs", "self.scale = scale;"),
     ];
     /// The spellings of a direct write to a converted setting.
-    const WRITES: [&str; 26] = [
+    const WRITES: [&str; 39] = [
+        "self.initial_conditions =",
+        "&mut self.initial_conditions",
+        "self.initial_conditions.insert",
+        "self.initial_conditions.set.insert",
+        "self.initial_conditions.set.remove",
+        "self.initial_conditions.set.clear",
+        "self.initial_conditions.set.get_mut",
+        "self.initial_conditions.unreadable.insert",
+        "self.initial_conditions.unreadable.remove",
+        "self.initial_conditions.unreadable.clear",
+        "self.initial_conditions.unreadable.get_mut",
+        "self.initial_conditions.set =",
+        "self.initial_conditions.unreadable =",
         "self.unit_system =",
         "&mut self.unit_system",
         "self.field_units =",
@@ -1507,6 +1532,32 @@ mod tests {
         assert!(
             found.is_empty(),
             "setup changes outside commands: {found:#?}"
+        );
+    }
+
+    /// The initial conditions' two maps (#151 review): a write to either
+    /// outside a command is a bypass; reading them is not.
+    #[test]
+    fn the_bypass_check_sees_a_write_to_the_initial_conditions_maps() {
+        let source = r#"impl Workspace {
+    fn set(&mut self, key: String, initial: Initial) {
+        self.initial_conditions.set.insert(key.clone(), initial);
+        self.initial_conditions.unreadable.remove(&key);
+        if let Some(i) = self.initial_conditions.set.get_mut(&key) { *i = initial; }
+        self.initial_conditions.unreadable.clear();
+        let kept = self.initial_conditions.unreadable.get(&key).is_some();
+        let set = self.initial_conditions.set.contains_key(&key);
+    }
+}
+"#;
+        assert_eq!(
+            bypasses(&[("physics.rs".into(), source.into())]),
+            [
+                "physics.rs: self.initial_conditions.set.insert(key.clone(), initial);",
+                "physics.rs: self.initial_conditions.unreadable.remove(&key);",
+                "physics.rs: if let Some(i) = self.initial_conditions.set.get_mut(&key) { *i = initial; }",
+                "physics.rs: self.initial_conditions.unreadable.clear();",
+            ]
         );
     }
 

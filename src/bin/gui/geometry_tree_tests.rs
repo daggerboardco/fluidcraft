@@ -107,7 +107,7 @@ fn the_tree_lists_the_pieces_of_each_geometry_under_geometry() {
         assert!(row(&app, "wall").left() >= row(&app, "Fluid region").left() - 0.5);
         assert_eq!(
             description(out, "Fluid region"),
-            "Shown. Fluid region. Material: Unassigned. Shift+F10 for Show and Edit material."
+            "Shown. Fluid region. Material: Unassigned. Shift+F10 for Show, Edit material and Initial condition."
         );
         let out = frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(
@@ -121,7 +121,7 @@ fn the_tree_lists_the_pieces_of_each_geometry_under_geometry() {
         assert_eq!(row_names(&app), ["Body"], "{size:?}");
         assert_eq!(
             description(out, "Body"),
-            "Shown. Solid body. Material: Unassigned. Shift+F10 for Show and Edit material."
+            "Shown. Solid body. Material: Unassigned. Shift+F10 for Show, Edit material and Initial condition."
         );
         // No geometry: no rows.
         app.geometry.clear();
@@ -255,7 +255,11 @@ fn every_piece_that_takes_a_material_has_edit_material_and_regions_do_not() {
     let fluid = &pieces[0];
     let items = geometry_tree::menu_items(fluid, true);
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(ids, ["hide", "-", "edit_material"], "{ids:?}");
+    assert_eq!(
+        ids,
+        ["hide", "-", "edit_material", "initial_condition"],
+        "{ids:?}"
+    );
     let wall = pieces.iter().find(|p| p.label == "wall").unwrap();
     let items = geometry_tree::menu_items(wall, true);
     assert!(!items.iter().any(|i| i.id == "edit_material"));

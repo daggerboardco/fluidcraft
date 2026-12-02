@@ -61,9 +61,15 @@ async fn mesh(case: &Path, stl: &Path, flow: InternalFlow) -> Mesh {
         solidcraft: None,
         add_layers: false,
     };
-    of::create_case_with_setup(case, false, Some(profile), Some(&setup), None)
-        .await
-        .unwrap();
+    of::create_case_with_setup(
+        case,
+        false,
+        Some(profile),
+        Some(&setup),
+        &fluidcraft::initial::FieldInputs::default(),
+    )
+    .await
+    .unwrap();
     of::mesh(case).await.unwrap();
     let boundary = std::fs::read_to_string(case.join("constant/polyMesh/boundary")).unwrap();
     for (patch, kind) in [("inlet", "patch"), ("outlet", "patch"), ("wall", "wall")] {

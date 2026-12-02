@@ -1048,7 +1048,7 @@ pub(super) struct MaterialRow {
 
 /// Tab and Shift+Tab this frame, taken from egui so the modal's own cycle
 /// owns them.
-fn modal_tab(ctx: &egui::Context) -> (bool, bool) {
+pub(super) fn modal_tab(ctx: &egui::Context) -> (bool, bool) {
     let reverse = ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
     let tab = reverse || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
     if tab {
@@ -1059,7 +1059,13 @@ fn modal_tab(ctx: &egui::Context) -> (bool, bool) {
 
 /// Move focus along `stops`: the first on the dialog's first frame, the
 /// next or previous on Tab or Shift+Tab, wrapping.
-fn cycle_focus(ui: &egui::Ui, stops: &[egui::Id], first: bool, tab: bool, reverse: bool) {
+pub(super) fn cycle_focus(
+    ui: &egui::Ui,
+    stops: &[egui::Id],
+    first: bool,
+    tab: bool,
+    reverse: bool,
+) {
     if stops.is_empty() {
         return;
     }

@@ -17,6 +17,7 @@ pub mod geometry_preview;
 pub mod geometry_tree;
 pub mod hardware;
 pub mod history;
+pub mod initial;
 pub mod internal_flow;
 pub mod launch;
 pub mod material_library;

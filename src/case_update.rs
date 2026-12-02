@@ -16,6 +16,8 @@ pub struct CaseSettings<'a> {
     /// Internal flow: a named-region STL (and its unit scale) that replaces
     /// the case's fluid region, after its boundary regions were renamed.
     pub surface: Option<(&'a Path, f64)>,
+    /// The fluid's starting velocity and pressure (#151).
+    pub initial: crate::initial::Initial,
 }
 
 /// What [`update_case`] did.
@@ -224,7 +226,10 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
     // Outlet pressures are in Pa; 0/p takes them as p/ρ with the fluid's
     // density, the one its transport properties are written with. Without a
     // fluid only 0 Pa can be written (#171).
-    let density = settings.material.map(|m| m.density_kg_m3);
+    let inputs = crate::initial::FieldInputs {
+        density_kg_m3: settings.material.map(|m| m.density_kg_m3),
+        initial: settings.initial,
+    };
     match settings
         .setup
         .and_then(|s| s.internal.as_ref().map(|f| (s, f)))
@@ -243,7 +248,7 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
                     (crate::internal_flow::FluidRegion::read(&path)?, 1.)
                 }
             };
-            let prepared = crate::internal_flow::prepare(&surface.0, surface.1, flow, density)?;
+            let prepared = crate::internal_flow::prepare(&surface.0, surface.1, flow, &inputs)?;
             files.extend([
                 (
                     format!("constant/geometry/{}", crate::internal_flow::SURFACE_FILE),
@@ -286,7 +291,7 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
             let [u, p, nut, nu_tilda] = crate::of::external_fields(
                 part.as_ref().map(|(stem, _)| stem.as_str()),
                 settings.setup,
-                density,
+                &inputs,
             )?;
             files.extend([
                 ("system/blockMeshDict".into(), block),
@@ -376,9 +381,15 @@ mod tests {
             add_layers: false,
         };
         let case = dir.join("case");
-        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup), None)
-            .await
-            .unwrap();
+        crate::of::create_case_with_setup(
+            &case,
+            false,
+            Some(profile),
+            Some(&setup),
+            &crate::initial::FieldInputs::default(),
+        )
+        .await
+        .unwrap();
         crate::materials::write_case(&case, &water(293.15)).unwrap();
         (case, setup)
     }
@@ -392,6 +403,7 @@ mod tests {
             layers: false,
             material: Some(material),
             surface: None,
+            initial: Default::default(),
         }
     }
 
@@ -408,9 +420,15 @@ mod tests {
             let case = dir
                 .path()
                 .join(format!("box-{}", u8::from(explicit.is_some())));
-            crate::of::create_case_with_setup(&case, false, None, explicit.as_ref(), None)
-                .await
-                .unwrap();
+            crate::of::create_case_with_setup(
+                &case,
+                false,
+                None,
+                explicit.as_ref(),
+                &crate::initial::FieldInputs::default(),
+            )
+            .await
+            .unwrap();
             crate::materials::write_case(&case, &material).unwrap();
             let update = update_case(&case, &settings(explicit.as_ref(), &material)).unwrap();
             assert_eq!(update.changed, Vec::<String>::new());
@@ -435,13 +453,35 @@ mod tests {
             solidcraft: None,
             add_layers: false,
         };
-        crate::of::create_case_with_setup(&case, false, Some(profile), None, None)
-            .await
-            .unwrap();
+        crate::of::create_case_with_setup(
+            &case,
+            false,
+            Some(profile),
+            None,
+            &crate::initial::FieldInputs::default(),
+        )
+        .await
+        .unwrap();
         let material = water(293.15);
         crate::materials::write_case(&case, &material).unwrap();
         let update = update_case(&case, &settings(None, &material)).unwrap();
         assert_eq!(update.changed, Vec::<String>::new());
+        // A set initial velocity (#151) rewrites 0/U alone; the
+        // mesh stays current.
+        let moving = CaseSettings {
+            initial: crate::initial::Initial {
+                velocity: [0.3, 0.0, 0.0],
+                pressure_pa: 0.0,
+            },
+            ..settings(None, &material)
+        };
+        let update = update_case(&case, &moving).unwrap();
+        assert_eq!(update.changed, ["0/U"]);
+        assert!(!update.mesh_changed);
+        assert!(std::fs::read_to_string(case.join("0/U"))
+            .unwrap()
+            .contains("internalField uniform (0.3 0 0);"));
+        update_case(&case, &settings(None, &material)).unwrap();
         let layers = CaseSettings {
             layers: true,
             ..settings(None, &material)

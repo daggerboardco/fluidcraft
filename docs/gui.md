@@ -156,8 +156,9 @@ Geometry (and Geometry pieces) and Scenario 1 with Materials, Boundary condition
 Initial conditions, Mesh, Solve and Results (and its slices); each branch shows its main
 settings inline (the unit and model beside Geometry, the fluid and Environment
 temperature beside Materials, or how many bodies have no material, …) and a tick or what it needs, and the first unfinished branch is marked
-Next. Selecting a branch opens its panel; the Note, Design, Scenario and Initial
-conditions have no panel yet and say what they hold. The tree takes focus and is walked
+Next. Selecting a branch opens its panel; the Note, Design and Scenario have no panel
+yet and say what they hold, and Initial conditions lists what is set with an
+**Initial condition…** button (#151). The tree takes focus and is walked
 with the arrow keys; Enter opens a row. The Ribbon has a Setup tab (Geometry, Materials,
 Boundary Conditions, Initial Conditions, Mesh, Solve) and a Results tab (Global, Planes,
 Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its tree row,

@@ -2146,7 +2146,10 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                     app.geometry_pick = None;
                 }
                 assert_eq!(app.selected_branch(), branch, "{size:?}: {}", tool.label);
-                assert_eq!(app.route(), Route::Setup(branch.panel().unwrap()));
+                // Initial conditions has no panel: its pane is the branch's.
+                if let Some(panel) = branch.panel() {
+                    assert_eq!(app.route(), Route::Setup(panel));
+                }
                 // Materials also opens Edit material, as its right-click does.
                 assert_eq!(
                     app.material_dialog.is_some(),
@@ -2155,6 +2158,17 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                     tool.label
                 );
                 app.material_dialog = None;
+                // Initial Conditions opens its dialog for the fluid body; with
+                // no fluid yet it says why instead (#151).
+                if branch == Branch::InitialConditions {
+                    assert!(
+                        app.initial_dialog.is_some()
+                            || app.status == initial_conditions::NEEDS_FLUID_BODY,
+                        "{size:?}: {}",
+                        app.status
+                    );
+                }
+                app.initial_dialog = None;
             }
         }
         assert_eq!(app.ribbon.tab, ribbon::Tab::Results, "no results: stays");

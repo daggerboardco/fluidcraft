@@ -889,13 +889,14 @@ pub struct Prepared {
 }
 
 /// Validate and generate an internal-flow case from a surface in its own
-/// units. Outlet pressures (Pa) are written to `0/p` as p/ρ with the fluid's
-/// density `density_kg_m3`; without one only 0 Pa can be written.
+/// units. Outlet and initial pressures (Pa) are written to `0/p` as p/ρ with
+/// the fluid's density in `inputs`; without one only 0 Pa can be written.
+/// The initial conditions are the `internalField`s of `0/U` and `0/p`.
 pub fn prepare(
     surface: &FluidRegion,
     unit_scale: f64,
     flow: &InternalFlow,
-    density_kg_m3: Option<f64>,
+    inputs: &crate::initial::FieldInputs,
 ) -> Result<Prepared> {
     flow.validate()?;
     flow.validate_regions(surface)?;
@@ -904,7 +905,8 @@ pub fn prepare(
     let grid = Grid::around(&surface.bounds(), flow.cell_size)?;
     check_resolution(&surface, flow)?;
     let inside = inside_point(&surface, flow, &grid)?;
-    let (u, p) = fields(&surface, flow, outward, density_kg_m3)?;
+    let (u, p) = fields(&surface, flow, outward, inputs.density_kg_m3)?;
+    let (u, p) = inputs.apply(&u, &p)?;
     let turbulence = turbulence_fields(&surface, flow)?;
     let through = flow_through_time(&surface, flow);
     Ok(Prepared {
@@ -1817,7 +1819,7 @@ mod tests {
             edit(&mut f);
             let error = f.validate().unwrap_err().to_string();
             assert!(error.contains(message), "{message}: {error}");
-            assert!(prepare(&surface, 1., &f, None).is_err());
+            assert!(prepare(&surface, 1., &f, &crate::initial::FieldInputs::default()).is_err());
         }
     }
 
@@ -1847,7 +1849,8 @@ mod tests {
             cell_size: 1.,
             ..Default::default()
         };
-        let prepared = prepare(&surface, 1., &flow, None).unwrap();
+        let prepared =
+            prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default()).unwrap();
         let snappy = &prepared.snappy_hex_mesh_dict;
         for (name, kind) in [("inlet", "patch"), ("outlet", "patch"), ("wall", "wall")] {
             let block = snappy
@@ -1885,9 +1888,14 @@ mod tests {
             wall_layers: 0,
             ..flow
         };
-        let snappy = prepare(&surface, 1., &no_layers, None)
-            .unwrap()
-            .snappy_hex_mesh_dict;
+        let snappy = prepare(
+            &surface,
+            1.,
+            &no_layers,
+            &crate::initial::FieldInputs::default(),
+        )
+        .unwrap()
+        .snappy_hex_mesh_dict;
         assert!(snappy.contains("addLayers       off;"));
         assert!(!snappy.contains("nSurfaceLayers"));
     }
@@ -1907,9 +1915,17 @@ mod tests {
         );
         // 2.5 Pa in a fluid of 1000 kg/m³ is 0.0025 m²/s² in 0/p; without a
         // fluid a non-zero pressure is refused.
-        let error = prepare(&surface, 1., &flow, None).unwrap_err().to_string();
+        let error = prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default())
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("Assign a fluid"), "{error}");
-        let p = prepare(&surface, 1., &flow, Some(1000.)).unwrap();
+        let p = prepare(
+            &surface,
+            1.,
+            &flow,
+            &crate::initial::FieldInputs::with_density(1000.),
+        )
+        .unwrap();
         // The inlet cap is at z=0, so its inward normal is +z.
         assert!(
             p.u.contains("inlet { type fixedValue; value uniform (0 0 0.25); }"),
@@ -1936,7 +1952,13 @@ mod tests {
                 t.swap(1, 2);
             }
         }
-        let p = prepare(&flipped, 1., &flow, Some(1000.)).unwrap();
+        let p = prepare(
+            &flipped,
+            1.,
+            &flow,
+            &crate::initial::FieldInputs::with_density(1000.),
+        )
+        .unwrap();
         assert!(p.u.contains("value uniform (0 0 0.25);"), "{}", p.u);
 
         // A fixed inlet velocity needs one normal: a curved region is refused.
@@ -1944,10 +1966,15 @@ mod tests {
         curved
             .boundaries
             .insert("wall".into(), Boundary::VelocityInlet { speed: 0.1 });
-        let error = prepare(&surface, 1., &curved, Some(1000.))
-            .err()
-            .unwrap()
-            .to_string();
+        let error = prepare(
+            &surface,
+            1.,
+            &curved,
+            &crate::initial::FieldInputs::with_density(1000.),
+        )
+        .err()
+        .unwrap()
+        .to_string();
         assert!(error.contains("`wall` must be flat"), "{error}");
     }
 
@@ -1974,7 +2001,7 @@ mod tests {
         assert!(p[2] > 0. && p[2] < 5. && p[0].hypot(p[1]) < 5.);
         let again = grid.cell_centre(p);
         assert!((0..3).all(|i| (again[i] - p[i]).abs() < 1e-9));
-        let snappy = prepare(&surface, 1., &flow, None)
+        let snappy = prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default())
             .unwrap()
             .snappy_hex_mesh_dict;
         assert!(snappy.contains(&format!(
@@ -1990,15 +2017,23 @@ mod tests {
             cell_size: 0.001,
             ..Default::default()
         };
-        let p = prepare(&surface, 0.001, &flow, None).unwrap();
+        let p = prepare(
+            &surface,
+            0.001,
+            &flow,
+            &crate::initial::FieldInputs::default(),
+        )
+        .unwrap();
         let mm = surface.signed_volume();
         assert!((p.volume - mm * 1e-9).abs() < 1e-12 * mm);
         // 10 mm + 3 cells of margin each side at 1 mm = 16 cells across.
         assert_eq!(p.grid.cells[0], 16);
         assert_eq!(p.grid.cells[2], 26);
         assert!(p.inside_point[2] > 0. && p.inside_point[2] < 0.005);
-        assert!(prepare(&surface, 0., &flow, None).is_err());
-        let error = prepare(&surface, 1., &flow, None).unwrap_err().to_string();
+        assert!(prepare(&surface, 0., &flow, &crate::initial::FieldInputs::default()).is_err());
+        let error = prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default())
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("background cells"), "{error}");
     }
 
@@ -2014,7 +2049,9 @@ mod tests {
             ]),
             ..Default::default()
         };
-        let error = prepare(&open, 1., &flow, None).unwrap_err().to_string();
+        let error = prepare(&open, 1., &flow, &crate::initial::FieldInputs::default())
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("not closed"), "{error}");
         let mut mixed = cylinder(5., 20., 16);
         for t in &mut mixed.regions[0].triangles {
@@ -2027,7 +2064,7 @@ mod tests {
                 cell_size: 1.,
                 ..Default::default()
             },
-            None,
+            &crate::initial::FieldInputs::default(),
         )
         .unwrap_err()
         .to_string();
@@ -2070,13 +2107,25 @@ mod review_tests {
         let duct = cuboid([0.; 3], [20., 10., 1.]);
         let error = format!(
             "{:#}",
-            prepare(&duct, 1., &duct_flow(0.5), None).unwrap_err()
+            prepare(
+                &duct,
+                1.,
+                &duct_flow(0.5),
+                &crate::initial::FieldInputs::default()
+            )
+            .unwrap_err()
         );
         assert!(
             error.contains("too coarse") && error.contains("inlet"),
             "{error}"
         );
-        prepare(&duct, 1., &duct_flow(0.45), None).unwrap();
+        prepare(
+            &duct,
+            1.,
+            &duct_flow(0.45),
+            &crate::initial::FieldInputs::default(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2135,7 +2184,16 @@ mod review_tests {
                     .map(|t| t.map(|v| [v[0] + 30., v[1], v[2]])),
             );
         }
-        let error = format!("{:#}", prepare(&two, 1., &duct_flow(1.), None).unwrap_err());
+        let error = format!(
+            "{:#}",
+            prepare(
+                &two,
+                1.,
+                &duct_flow(1.),
+                &crate::initial::FieldInputs::default()
+            )
+            .unwrap_err()
+        );
         assert!(error.contains("2 disjoint shells"), "{error}");
     }
 
@@ -2156,9 +2214,15 @@ mod review_tests {
             add_layers: false,
         };
         let case = dir.path().join("case");
-        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup), None)
-            .await
-            .unwrap();
+        crate::of::create_case_with_setup(
+            &case,
+            false,
+            Some(profile),
+            Some(&setup),
+            &crate::initial::FieldInputs::default(),
+        )
+        .await
+        .unwrap();
         let read = |p: &str| std::fs::read_to_string(case.join(p)).unwrap();
         assert!(read("system/fvSchemes").contains("div(phi,U)      Gauss linearUpwind grad(U);"));
         assert!(!read("system/fvSchemes").contains("bounded"));
@@ -2338,7 +2402,13 @@ mod review_tests {
             cell_size: 1.,
             ..Default::default()
         };
-        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow, None).unwrap();
+        let prepared = prepare(
+            &cylinder(5., 20., 16),
+            1.,
+            &flow,
+            &crate::initial::FieldInputs::default(),
+        )
+        .unwrap();
         assert!(prepared
             .momentum_transport
             .contains("simulationType laminar;"));
@@ -2360,7 +2430,13 @@ mod review_tests {
         };
         flow.boundaries
             .insert("inlet".into(), Boundary::VelocityInlet { speed });
-        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow, None).unwrap();
+        let prepared = prepare(
+            &cylinder(5., 20., 16),
+            1.,
+            &flow,
+            &crate::initial::FieldInputs::default(),
+        )
+        .unwrap();
         let transport = &prepared.momentum_transport;
         assert!(transport.contains("simulationType RAS;"), "{transport}");
         assert!(
@@ -2423,7 +2499,13 @@ mod review_tests {
             cell_size: 1.,
             ..Default::default()
         };
-        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow, None).unwrap();
+        let prepared = prepare(
+            &cylinder(5., 20., 16),
+            1.,
+            &flow,
+            &crate::initial::FieldInputs::default(),
+        )
+        .unwrap();
         assert!(!prepared.control_dict.contains("yPlus"));
         assert!(!prepared.fv_schemes.contains("wallDist"));
     }
@@ -2440,7 +2522,8 @@ mod review_tests {
             ..Default::default()
         };
         flow.validate().unwrap();
-        let prepared = prepare(&surface, 1., &flow, None).unwrap();
+        let prepared =
+            prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default()).unwrap();
         let inlet = surface.regions.iter().find(|r| r.name == "inlet").unwrap();
         let length = 0.07 * hydraulic_diameter(inlet);
         // A 16-sided inlet's 4A/P is 2 r cos(π/16).

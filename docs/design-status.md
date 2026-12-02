@@ -13,7 +13,7 @@ Last updated: 2026-12-01.
 | Geometry: import geometry; geometry tools (void fill, external volume); void fill makes a real solid with the SolidCraft modelling core | CONTEXT.md (Import geometry, Geometry tools, Void fill, External volume); ADR 0005 |
 | Materials: material library (Default, My Materials, Local copy), material properties, environment (101 325 Pa, 20 °C) | CONTEXT.md (Material library, Material property, Environment, Body material); ADR 0009 |
 | Default fluids (36) and solids (42), each value with its source | [materials/default-fluids.md](materials/default-fluids.md), [materials/default-solids.md](materials/default-solids.md) |
-| Initial conditions | CONTEXT.md (Initial condition) |
+| Initial conditions | CONTEXT.md (Initial condition). Implemented (#151): defaults, the Initial condition… dialog (one condition for every fluid body), written as the case's internal fields |
 | Boundary conditions: five first-version types, automatic walls, fully developed means the mean, block on inflow without pressure, closed-box and velocity-and-pressure warnings, display | CONTEXT.md (Boundary condition); ADR 0010 |
 | Mesh: mesh sizing, Autosize, Mesh Sizes dialog and its defaults, size adjustment, wall layers | CONTEXT.md (Mesh sizing, Autosize, Mesh Sizes dialog, Size adjustment, Wall layers); ADR 0012 |
 | Solve: Solve dialog (Physics and Control), steady or transient, k-omega SST, inlet turbulence | CONTEXT.md (Solve dialog, Steady state / Transient, Inlet turbulence); ADR 0011, ADR 0013 |

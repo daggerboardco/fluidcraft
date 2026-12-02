@@ -299,9 +299,15 @@ mod tests {
             fluid_point: [2.05; 3],
             ..Default::default()
         };
-        crate::of::create_case_with_setup(&case, false, None, Some(&setup), None)
-            .await
-            .unwrap();
+        crate::of::create_case_with_setup(
+            &case,
+            false,
+            None,
+            Some(&setup),
+            &crate::initial::FieldInputs::default(),
+        )
+        .await
+        .unwrap();
         let text = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
         assert!(text.contains("min (2 2 2);"));
         assert!(text.contains("max (3 3 3);"));
@@ -350,15 +356,21 @@ STL
             false,
             Some(profile.clone()),
             Some(&setup),
-            None
+            &crate::initial::FieldInputs::default()
         )
         .await
         .is_err());
         assert!(!case.exists());
         setup.fluid_point = [0.05; 3];
-        crate::of::create_case_with_setup(&case, false, Some(profile), Some(&setup), None)
-            .await
-            .unwrap();
+        crate::of::create_case_with_setup(
+            &case,
+            false,
+            Some(profile),
+            Some(&setup),
+            &crate::initial::FieldInputs::default(),
+        )
+        .await
+        .unwrap();
         assert!(case.join("constant/geometry/part.stl").exists());
         assert!(case.join("fluidcraft-domain.json").exists());
     }
@@ -372,12 +384,35 @@ STL
             outlet_pressure_pa: 2000.,
             ..Default::default()
         };
-        crate::of::create_case_with_setup(&root, false, None, Some(&setup), Some(1000.))
-            .await
-            .unwrap();
+        crate::of::create_case_with_setup(
+            &root,
+            false,
+            None,
+            Some(&setup),
+            &crate::initial::FieldInputs::with_density(1000.),
+        )
+        .await
+        .unwrap();
         let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
         assert!(read("system/blockMeshDict").contains("(20 10 10)"));
-        assert!(read("0/U").contains("uniform (0.25 0.01 0)"));
+        // The inlet gets the velocity; the fluid starts at rest (the
+        // default initial condition), so the internal field is zero.
+        let line = |file: &str, start: &str| {
+            read(file)
+                .lines()
+                .find(|l| l.starts_with(start))
+                .unwrap_or_else(|| panic!("{file}: no {start} line"))
+                .to_owned()
+        };
+        assert_eq!(
+            line("0/U", "internalField"),
+            "internalField uniform (0 0 0);"
+        );
+        assert_eq!(
+            line("0/U", "inlet"),
+            "inlet { type fixedValue; value uniform (0.25 0.01 0); }"
+        );
+        assert_eq!(line("0/p", "internalField"), "internalField uniform 0;");
         assert!(read("0/p").contains("value uniform 2;"));
         assert_eq!(
             serde_json::from_str::<Setup>(&read("fluidcraft-domain.json")).unwrap(),
@@ -389,19 +424,27 @@ STL
         }
         let before = read("0/U");
         assert!(crate::of::create_case(&root, true).await.is_err());
-        assert!(
-            crate::of::create_case_with_setup(&root, true, None, Some(&setup), None)
-                .await
-                .is_err()
-        );
+        assert!(crate::of::create_case_with_setup(
+            &root,
+            true,
+            None,
+            Some(&setup),
+            &crate::initial::FieldInputs::default()
+        )
+        .await
+        .is_err());
         assert_eq!(before, read("0/U"));
         let mut invalid = setup.clone();
         invalid.cell_size = f64::NAN;
-        assert!(
-            crate::of::create_case_with_setup(&root, true, None, Some(&invalid), None)
-                .await
-                .is_err()
-        );
+        assert!(crate::of::create_case_with_setup(
+            &root,
+            true,
+            None,
+            Some(&invalid),
+            &crate::initial::FieldInputs::default()
+        )
+        .await
+        .is_err());
         assert_eq!(before, read("0/U"));
         let config = crate::meshing::MeshingConfig::default();
         let dict = crate::meshing::generate_snappy_hex_mesh_dict_at(
