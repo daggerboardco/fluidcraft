@@ -38,8 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them, why the operation ended, "Finished with N warnings"; Copy, Clear, Show details) and
   **Convergence plot** (the initial residual of each solved quantity per iteration, live;
   Quantity, Start and End iteration, Log scale for one quantity, Table, Save (CSV)). A solve
-  is called converged only when every residual is below 1e-4; when the residuals stop
-  falling above that, Messages warns that it has not converged.
+  is called converged only by the case's own criterion (`residualControl` in
+  `system/fvSolution`); without one, no verdict is given. A continued solve numbers its
+  iterations on from where it starts; Save (CSV) writes through a temporary file.
 
 - Initial conditions (#151, CONTEXT.md **Initial condition**). A fluid starts at rest at
   0 Pa, so a new study solves without opening anything; the Initial conditions branch

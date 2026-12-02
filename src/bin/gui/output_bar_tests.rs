@@ -35,9 +35,11 @@ fn steps_are_said_in_plain_words() {
 }
 
 #[test]
-fn a_solve_ends_with_why_and_a_run_that_stopped_moving_warns() {
+fn a_solve_ends_with_why_and_the_case_s_own_convergence_verdict() {
+    let case = tempfile::tempdir().unwrap();
     let mut app = Workspace {
         operation: Some(Operation::Solve),
+        case: case.path().to_string_lossy().into_owned(),
         ..Default::default()
     };
     app.output_started(Some(Operation::Solve));
@@ -46,28 +48,50 @@ fn a_solve_ends_with_why_and_a_run_that_stopped_moving_warns() {
         "{:?}",
         app.output.messages
     );
-    // Level at 1e-2: nothing moves, so not converged.
-    app.output.history = history(200, |i| 1e-2 * (1.0 + 0.02 * (i % 2) as f64));
+    // No residualControl in the case: residuals, but no verdict, however
+    // small they get.
+    app.output.history = history(80, |i| 10f64.powf(-(i as f64) / 10.0));
     app.output_finished(&Ok(()));
-    let last = &app.output.messages[app.output.messages.len() - 2];
-    assert_eq!(last.kind, Kind::Warning);
-    assert!(last.text.contains("has not converged"), "{}", last.text);
-    assert_eq!(last.link, Some(SOLVE), "links to the branch that fixes it");
-    assert_eq!(
-        app.output.messages.last().unwrap().text,
-        "Finished with 1 warning."
+    let last = app.output.messages.last().unwrap();
+    assert!(
+        last.text
+            .starts_with("Solve finished. The case sets no convergence criterion"),
+        "{}",
+        last.text
     );
-    // Falling below the tolerance: converged.
+    assert!(!app
+        .output
+        .messages
+        .iter()
+        .any(|m| m.text.contains("converged by")));
+    // The case's own criterion decides.
+    std::fs::create_dir(case.path().join("system")).unwrap();
+    std::fs::write(
+        case.path().join("system/fvSolution"),
+        "SIMPLE { residualControl { Ux 1e-3; p 1e-3; } }\n",
+    )
+    .unwrap();
     app.output.messages.clear();
     app.output_started(Some(Operation::Solve));
     app.output.history = history(80, |i| 10f64.powf(-(i as f64) / 10.0));
     app.output_finished(&Ok(()));
-    assert!(app
-        .output
-        .messages
-        .iter()
-        .any(|m| m.text.starts_with("Solve finished: converged")));
-    assert!(!app.output.messages.iter().any(|m| m.kind == Kind::Warning));
+    assert!(app.output.messages.iter().any(|m| m
+        .text
+        .starts_with("Solve finished: converged by the case's own criterion")));
+    app.output.messages.clear();
+    app.output_started(Some(Operation::Solve));
+    app.output.history = history(80, |_| 1e-2);
+    app.output_finished(&Ok(()));
+    assert!(
+        app.output
+            .messages
+            .last()
+            .unwrap()
+            .text
+            .contains("has not converged by that criterion"),
+        "{:?}",
+        app.output.messages
+    );
     // Stopped and failed.
     app.output_finished(&Err(JobFailure::Cancelled));
     assert_eq!(
@@ -183,6 +207,26 @@ fn the_plot_offers_log_scale_only_for_one_quantity_and_saves_csv() {
         "iteration,Ux,p\n49,2.040816326530612e-2,1.020408163265306e-2\n50,2e-2,1e-2\n"
     );
     assert!(app.status.starts_with("Convergence table saved to "));
+    // Written through a temporary file: nothing else is left beside it.
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["convergence.csv"]);
+    // A save that can't finish leaves the old file as it was.
+    let folder = dir.path().join("readonly");
+    std::fs::create_dir(&folder).unwrap();
+    let kept = folder.join("kept.csv");
+    std::fs::write(&kept, "old").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        app.save_csv(&kept);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(app.status.starts_with("Could not save"), "{}", app.status);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "old");
+    }
     #[cfg(unix)]
     {
         let target = dir.path().join("elsewhere");

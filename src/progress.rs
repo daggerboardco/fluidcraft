@@ -29,8 +29,10 @@ pub struct Progress {
     /// The last [`TAIL_LINES`] complete lines of output.
     pub tail: VecDeque<String>,
     /// Every initial residual of the solve so far, for the convergence
-    /// plot: (iteration, field, value). The iteration counts `Time = `
-    /// lines; at most [`MAX_HISTORY`] points are kept.
+    /// plot: (iteration, field, value). The iteration is the solver's
+    /// `Time = ` when it is a whole number past the last one (a steady
+    /// solve, continued or not), otherwise the count of `Time = ` lines; at
+    /// most [`MAX_HISTORY`] points are kept.
     pub history: Vec<(usize, String, f64)>,
     /// Iterations seen (`Time = ` lines).
     pub iterations: usize,
@@ -94,7 +96,19 @@ impl Progress {
         }
         if let Some(time) = trimmed.strip_prefix("Time = ") {
             self.time = Some(time.trim().to_string());
-            self.iterations += 1;
+            // A steady solve's time is its iteration: continued from
+            // iteration 100, the next is 101. Times that are not whole
+            // numbers (or go back) are counted instead.
+            self.iterations = match time.trim().parse::<f64>() {
+                Ok(t)
+                    if t.fract() == 0.0
+                        && (1.0..1e15).contains(&t)
+                        && t as usize > self.iterations =>
+                {
+                    t as usize
+                }
+                _ => self.iterations + 1,
+            };
         }
         // "smoothSolver:  Solving for Ux, Initial residual = 0.01, Final residual = …"
         if let Some((_, rest)) = trimmed.split_once("Solving for ") {
@@ -541,5 +555,30 @@ mod history_tests {
         );
         // The latest values (the status line) are unchanged.
         assert_eq!(p.residuals[1], ("p".to_owned(), "0.4".to_owned()));
+    }
+
+    #[test]
+    fn a_continued_solve_counts_on_from_where_it_starts() {
+        // Continue from the results at iteration 100: the next is 101.
+        let mut p = Progress::default();
+        p.feed(
+            b"Time = 101
+smoothSolver:  Solving for Ux, Initial residual = 0.1, Final residual = 1e-3, No Iterations 2
+Time = 102
+smoothSolver:  Solving for Ux, Initial residual = 0.05, Final residual = 1e-3, No Iterations 2
+",
+        );
+        let iterations: Vec<usize> = p.history.iter().map(|h| h.0).collect();
+        assert_eq!(iterations, [101, 102]);
+        // Times that are not whole numbers (a transient run) are counted.
+        let mut t = Progress::default();
+        t.feed(
+            b"Time = 0.5
+Time = 1
+Time = 1.5
+Time = 2
+",
+        );
+        assert_eq!(t.iterations, 4);
     }
 }

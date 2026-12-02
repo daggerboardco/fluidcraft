@@ -208,8 +208,12 @@ impl Workspace {
         self.output_follow();
         let solve = self.operation == Some(Operation::Solve);
         match result {
-            Err(JobFailure::Cancelled) => self.output.push(Kind::Info, "Stopped by the user.", None),
-            Err(error) => self.output.push(Kind::Error, format!("Failed: {error}"), None),
+            Err(JobFailure::Cancelled) => {
+                self.output.push(Kind::Info, "Stopped by the user.", None)
+            }
+            Err(error) => self
+                .output
+                .push(Kind::Error, format!("Failed: {error}"), None),
             Ok(()) if !solve => {
                 let what = match self.operation {
                     Some(Operation::Mesh) => "Mesh ready.",
@@ -218,27 +222,31 @@ impl Workspace {
                 };
                 self.output.push(Kind::Info, what, None);
             }
-            Ok(()) => match convergence::verdict(&self.output.series()) {
-                Verdict::Converged => self.output.push(
-                    Kind::Info,
-                    format!(
-                        "Solve finished: converged (every residual below {:e}).",
-                        convergence::TOLERANCE
+            Ok(()) => {
+                // The case's own criterion, never one of Fluidcraft's.
+                let criteria = std::fs::read_to_string(
+                    std::path::Path::new(&self.case).join("system/fvSolution"),
+                )
+                .ok()
+                .and_then(|text| convergence::residual_control(&text));
+                match convergence::verdict(&self.output.series(), criteria.as_ref()) {
+                    Verdict::Converged => self.output.push(
+                        Kind::Info,
+                        "Solve finished: converged by the case's own criterion (residualControl in system/fvSolution).",
+                        None,
                     ),
-                    None,
-                ),
-                Verdict::Stalled => self.output.push(
-                    Kind::Warning,
-                    "The residuals stopped falling before they were small enough: the run has not converged. Check the mesh and the boundary conditions, or solve longer.",
-                    Some(SOLVE),
-                ),
-                Verdict::Moving => self.output.push(
-                    Kind::Info,
-                    "Solve finished at its iteration limit while the residuals were still changing; it has not converged yet.",
-                    None,
-                ),
-                Verdict::TooShort => self.output.push(Kind::Info, "Solve finished.", None),
-            },
+                    Verdict::NotConverged => self.output.push(
+                        Kind::Info,
+                        "Solve finished before the residuals met the case's residualControl (system/fvSolution): it has not converged by that criterion.",
+                        None,
+                    ),
+                    Verdict::NoCriterion => self.output.push(
+                        Kind::Info,
+                        "Solve finished. The case sets no convergence criterion (residualControl in system/fvSolution) for what it solves, so no converged verdict is given: judge the residuals in the plot.",
+                        None,
+                    ),
+                }
+            }
         }
         let warnings = self.output.warnings;
         if result.is_ok() && warnings > 0 {
@@ -510,12 +518,37 @@ impl Workspace {
                 path.display()
             )
         } else {
-            match std::fs::write(path, text) {
+            match write_replacing(path, text.as_bytes()) {
                 Ok(()) => format!("Convergence table saved to {}", path.display()),
                 Err(error) => format!("Could not save {}: {error}", path.display()),
             }
         };
     }
+}
+
+/// Write `bytes` to `path` through a new temporary file beside it, renamed
+/// over `path` only once it is complete: a failed save leaves the old file
+/// as it was.
+pub(super) fn write_replacing(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("no file name"))?
+        .to_string_lossy();
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// What the plot shows, for a screen reader: each quantity's first and last

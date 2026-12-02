@@ -609,8 +609,8 @@ fn screenshot_scenes() {
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);
     shot.save(&mut app, &dir, "31-keyboard-shortcuts");
 
-    // The Output bar (#155): Messages after a solve that stopped moving, and
-    // the convergence plot of a run that converged. Numbered after the
+    // The Output bar (#155): Messages after a solve that converged by the
+    // case's residualControl, and the convergence plot of that run. Numbered after the
     // scenes of other open pull requests.
     use output_bar::{Kind, Tab};
     let shot = Shot::new();
@@ -620,8 +620,7 @@ fn screenshot_scenes() {
         (Kind::Info, "Splitting the case for a parallel solve…", None),
         (Kind::Info, "Solving on 4 ranks…", None),
         (Kind::Info, "Joining the parallel results…", None),
-        (Kind::Warning, "The residuals stopped falling before they were small enough: the run has not converged. Check the mesh and the boundary conditions, or solve longer.", Some(SOLVE)),
-        (Kind::Info, "Finished with 1 warning.", None),
+        (Kind::Info, "Solve finished: converged by the case's own criterion (residualControl in system/fvSolution).", None),
     ] {
         app.output.push(kind, text, link);
     }
