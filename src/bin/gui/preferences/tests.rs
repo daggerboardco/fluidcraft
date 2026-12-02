@@ -1301,6 +1301,49 @@ mod gui_tests {
         assert_eq!(app.ranks, 2);
     }
 
+    /// Up and Down on Cores to use for solving set the setting, as typing
+    /// does, within its range (#77).
+    #[test]
+    fn arrow_keys_step_the_cores_to_use_for_solving() {
+        for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
+            let ctx = context();
+            let mut app = Workspace::default();
+            app.prefs.default_ranks = 2;
+            frame_at(&mut app, &ctx, vec![], size);
+            open(&mut app, &ctx);
+            app.prefs_dialog.state.section = PAGE_HARDWARE;
+            until(&mut app, &ctx, "cores", |names| {
+                names.iter().any(|n| n == "Cores to use for solving")
+            });
+            let name = |tree: &egui::accesskit::TreeUpdate| {
+                focused(tree).and_then(|n| n.label().map(str::to_owned))
+            };
+            let reached = (0..80).any(|_| {
+                let tab = key(egui::Key::Tab, egui::Modifiers::NONE);
+                frame_at(&mut app, &ctx, vec![tab], size);
+                let tree = frame_at(&mut app, &ctx, vec![], size);
+                name(&tree).as_deref() == Some("Cores to use for solving")
+            });
+            assert!(reached, "{size:?}: Cores to use for solving by Tab");
+            for want in [1, 1] {
+                frame_at(
+                    &mut app,
+                    &ctx,
+                    vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+                    size,
+                );
+                assert_eq!(app.prefs.default_ranks, want, "{size:?}");
+            }
+            frame_at(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::ArrowUp, egui::Modifiers::NONE)],
+                size,
+            );
+            assert_eq!(app.prefs.default_ranks, 2, "{size:?}");
+        }
+    }
+
     #[test]
     fn browse_to_an_installation_shows_its_version_and_support() -> anyhow::Result<()> {
         let ctx = context();

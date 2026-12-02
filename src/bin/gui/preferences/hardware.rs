@@ -145,8 +145,8 @@ pub(super) fn page(ui: &mut egui::Ui, app: &mut Workspace) {
                     };
                     let most =
                         fluidcraft::hardware::solver_cores_limit(threads, cores, *RANKS.end());
-                    let response = kit::settings_whole_number(ui, &mut cores, 1..=most);
-                    named(ui, &response, "Cores to use for solving");
+                    let response =
+                        whole_number(ui, "Cores to use for solving", &mut cores, 1..=most);
                     if response.changed() && !automatic {
                         app.prefs.default_ranks = cores.max(1);
                     }

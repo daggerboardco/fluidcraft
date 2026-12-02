@@ -27,6 +27,7 @@ Omitted because no backend exists yet: a user guide entry in Help. Shortcuts are
 | Ribbon | Setup and Results tabs (tab list named "Ribbon"), then named buttons; each opens the same panel as its tree row, tools not built yet are disabled with a tooltip |
 | New case dialog: model, name, location | Dialog role, initial focus on Cancel, Tab cycles Model (optional) → Choose model… → Name → Location → Browse… → Cancel → Start new case (after the flow type radio buttons on a new case); named text fields; Choose model… and Browse… hold focus while their chooser runs |
 | Materials, Environment, ranks, layers | Edit material… and Edit scenario environment… dialogs ([Materials](#materials)); named numeric fields, combo and checkbox; keyboard-expandable advanced sections |
+| Number fields (spin buttons) | Every number field is a spin button with its value (Preferences, Ranks, Wall layers, the outlet kinematic pressure and each value field with a unit selector). With focus on it, Up and Down step it by its step (a whole number by one; a value field by its step in its own unit, 0.1 °C or 0.1 °F for the temperature, 0.01 m/s or 10 mm/s for an inlet speed), Page Up and Page Down by ten steps, and the screen reader's Increment and Decrement by one step; it never goes past either end of its range, and a saved value already past one is never moved further out. The new value is published at once, so the reader speaks it; focus stays on the field, and the keys never reach the 3D view or the Design study tree (#77). Each step on Ranks is the named command Edit solve settings, recorded at once (Ctrl+Z in the field undoes typing, as in any text field; after Tab, Edit → Undo takes back one step); in a dialog (Edit scenario environment) the steps change the dialog's value and Apply records them as one command, as it does a typed value. Typing still works: the field is in edit mode while it has focus. Each Setup branch's task pane has ids of its own, so a number field never reuses the accessibility object of a button or label another branch drew in its place (a screen reader keeps the kind of object it first saw under an id and would read no value). Help → Keyboard shortcuts lists the keys |
 | Preview, create, mesh, solve, inspect | Named task-pane buttons; existing readiness/worker guards. The toolbar's Solve, F8, and F7 with the Solve branch selected, run the same guarded solve only when every stage is ready (see Solve below); nothing starts a solver on its own |
 | Tool check, load surface, help, diagnostics | Case and Help menus; Results task pane for read-only inspection |
 | Visibility, Fit, six axis snaps | View → Camera and surface: Show surface checkbox, Fit view and View ±X/±Y/±Z buttons, on the view shown (the field view on Results); the focused view's Home key fits. The toolbar has no view buttons (#131) |
@@ -411,9 +412,28 @@ Executable: debug `fluidcraft-gui` built from commit `f7fd81b` (SHA256 `ca915234
 
 ### Known residuals (Preferences)
 
-- Up and Down did not change a focused spin button natively (the value stayed at 12); values can be typed after Enter. The offscreen tests set values directly.
 - On opening, Orca reads the dialog's static text along with the dialog name before the focused Theme combo box.
 - System theme follows the desktop only where the platform reports a theme; on the X11 test display it reports none, so the current theme is kept.
+
+## Spin button native record
+
+Executable: debug `fluidcraft-gui` built from commit `c1e4c42` (SHA256 `fc3fe69bb2d2429a76248985c0bb9baef48f48b87c5436bea7f0b5b5198a6bf1`). Same environment and method as the view focus ring record: isolated Xvfb X11 display with Openbox, private D-Bus session, AT-SPI2 2.62.2, Orca 51.2 with fresh default settings, home and config directories pointed at fresh folders, keys synthesized through AT-SPI, no pointer input, speech read from Orca's debug output, the value read through the AT-SPI Value interface; runs were sequential. Ranks: a 40 mm cube STL written by the script (not in the repository), opened through New from template → Box baseline (which starts at 15 ranks), then the Solve row of the Design study tree by Down and Enter, then Tab. Scripted keyboard and reader-output evidence only, not audible listening or acceptance by a screen-reader user.
+
+| Row | 900×600 | 1280×800 |
+|---|---|---|
+| Preferences → "Number of recent files" (spin button) by Tab: Up, Up, Down, Page Up, Page Down give 13, 14, 13, 23, 13; focus stays; Orca speaks each new value ("13"); OK saves 13 | Pass (17 checks) | Pass (17 checks) |
+| Solve → Ranks (spin button, AT-SPI Value interface present) by Tab: Up, Up, Down, Page Up, Page Down, Down give 16, 17, 16, 26, 16, 15; focus stays; Orca speaks each new value; the 3D view's picture is unchanged (screenshots before and after) | Pass | Pass |
+| Up on Ranks, Tab away, Ctrl+Z: Ranks back by one step; "Undo Edit solve settings. Ranks: 15." spoken | Pass (24 checks with the row above) | Pass (24 checks) |
+
+Controls: the same scripts on the build before the fix. On commit `003d31d` (the Preferences number already stepped there, through the kit's whole-number field) the Preferences run passed Up and Down but Page Up and Page Down left 13; the Ranks run failed every step at both sizes (Ranks stayed at 15, nothing was spoken, its AT-SPI object had no Value interface, and Ctrl+Z had nothing to undo). On commit `f7fd81b`, the build of the Preferences record above, Up and Down left "Number of recent files" at 12 (900×600), as that record found.
+
+Offscreen regressions (`gui-tests`, 900×600 and 1280×800): `up_and_down_step_a_preferences_number_and_page_keys_step_ten`, `arrow_keys_step_the_cores_to_use_for_solving`, `arrow_keys_step_ranks_and_each_step_is_a_named_command`, `arrow_keys_step_a_unit_field_by_its_step_in_its_unit`, `arrow_keys_in_the_environment_dialog_step_its_value_and_apply_is_one_command`, `arrow_keys_step_wall_layers_within_its_range` and `no_accessibility_id_changes_kind_between_setup_branches`, `keyboard_shortcuts_list_the_number_field_keys_and_fit`; the camera, the page shown and the tree's selection are checked unchanged after the keys.
+
+### Known residuals (spin buttons)
+
+- Not checked natively: the value fields with a unit selector, Wall layers and the Edit scenario environment dialog (offscreen tests cover them).
+- Help → Keyboard shortcuts at 900×600: the keys column starts past the middle of the window (the longest action sets the column), so the longer key texts, the new number field row's among them, run past the right edge. This was already so for the surface camera row; the list is not in a scroll area and has no wrapping.
+- egui's automatic ids go by position. The task pane now has ids per branch, and the regression checks that no node changes kind between the Setup branches; other panes that change their content (dialogs, Results) were not checked for this.
 
 ## View focus ring native record
 

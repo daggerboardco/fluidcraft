@@ -42,6 +42,11 @@ mod ribbon;
 mod screenshot_scenes;
 #[path = "gui/simulations.rs"]
 mod simulations;
+#[path = "gui/spin.rs"]
+mod spin;
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "gui/spin_tests.rs"]
+mod spin_tests;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/stage_layout_tests.rs"]
 mod stage_layout_tests;
@@ -1965,7 +1970,18 @@ impl Workspace {
                 .show(root, |ui| {
                     // Reveal keyboard focus at once rather than animating towards it.
                     egui::ScrollArea::vertical().animated(false).show(ui, |ui| {
-                        ui.add_enabled_ui(self.case_editable(), |ui| self.editor(ui));
+                        // Each branch's panel has ids of its own: egui's
+                        // automatic ids go by position, so a control would
+                        // otherwise take the id, and the accessibility
+                        // object, of whatever another branch drew in its
+                        // place, and a screen reader keeps the kind of
+                        // object it first saw under an id (Ranks read as
+                        // the Geometry panel's Import geometry… button, with
+                        // no value to speak, #77).
+                        let branch = self.selected_branch();
+                        ui.push_id(("task pane", branch), |ui| {
+                            ui.add_enabled_ui(self.case_editable(), |ui| self.editor(ui));
+                        });
                         self.task_focus = accessibility::reveal_new_focus(ui, self.task_focus);
                     });
                 });

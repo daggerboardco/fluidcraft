@@ -403,11 +403,13 @@ impl Workspace {
                                 *value = known.then_some(start);
                             }
                             if let Some(v) = value {
-                                let response = ui.add(
-                                    egui::DragValue::new(v)
-                                        .range(0.0..=f64::MAX)
-                                        .speed(0.1)
-                                        .suffix(format!(" {unit}")),
+                                // Up, Down and the Page keys step it (#77).
+                                let response = super::spin::number_with_suffix(
+                                    ui,
+                                    v,
+                                    Some(0.0..=f64::MAX),
+                                    0.1,
+                                    &format!(" {unit}"),
                                 );
                                 let label = format!("{name} [{unit}]");
                                 ui.ctx().accesskit_node_builder(response.id, |n| n.set_label(label));

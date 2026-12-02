@@ -297,13 +297,7 @@ impl Editor {
                 ),
                 &mut flow.cell_size,
             );
-            number(
-                ui,
-                "Wall layers",
-                egui::DragValue::new(&mut flow.wall_layers)
-                    .range(0..=10)
-                    .clamp_existing_to_range(false),
-            );
+            number(ui, "Wall layers", &mut flow.wall_layers, Some(0..=10), 1.0);
             return;
         }
         if self.enabled {
@@ -423,11 +417,18 @@ fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) 
     }
 }
 
-/// Labelled numeric field: the label is drawn and is the field's accessible name.
-fn number(ui: &mut egui::Ui, label: &str, value: egui::DragValue<'_>) {
+/// Labelled numeric field: the label is drawn and is the field's accessible
+/// name. Up and Down step it by `step` within `range` (#77, `spin`).
+fn number<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut T,
+    range: Option<std::ops::RangeInclusive<T>>,
+    step: f64,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.label(label);
-        let response = ui.add(value);
+        let response = super::spin::number(ui, value, range, step);
         let name = label.to_owned();
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_label(name));

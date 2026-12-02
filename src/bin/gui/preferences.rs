@@ -1018,6 +1018,33 @@ fn footer_enter(ctx: &egui::Context) -> Option<kit::prefs_window::Button> {
     Some(button)
 }
 
+/// The kit's whole-number setting over `value` in `range`, named `name`,
+/// with the keys of a spin button (#77, `spin`): Up and Down step it by
+/// one, Page Up and Page Down by ten. The kit draws the field inside its
+/// row, so the id it had last frame names it; a step marks the response
+/// changed, as a typed value does.
+fn whole_number<T: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut T,
+    range: std::ops::RangeInclusive<T>,
+) -> egui::Response {
+    let key = egui::Id::unique(("preferences spin button", name));
+    let steps = spin::take_steps_for(ui, key);
+    let now = value.to_f64();
+    if steps != 0 {
+        let limits = range.start().to_f64()..=range.end().to_f64();
+        *value = T::from_f64(spin::stepped(now, steps, 1.0, 0, Some(&limits)));
+    }
+    let mut response = kit::settings_whole_number(ui, value, range);
+    spin::drawn(ui, key, response.id);
+    named(ui, &response, name);
+    if value.to_f64() != now {
+        response.mark_changed();
+    }
+    response
+}
+
 /// Give a control its accessible name, as a reader announces it.
 fn named(ui: &egui::Ui, response: &egui::Response, name: &str) {
     ui.ctx()

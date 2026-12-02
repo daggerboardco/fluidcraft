@@ -10,8 +10,10 @@
 //! Keyboard and screen reader: the number is a Tab stop named
 //! "Name [unit]" with its value, and the selector the next Tab stop, named
 //! "Name unit: symbol"; Enter or Space opens it, the arrow keys walk the
-//! units and Enter chooses one (#65).
-use super::{accessibility, egui, kit, Workspace};
+//! units and Enter chooses one (#65). Up and Down step the number by the
+//! field's step in its unit, Page Up and Page Down by ten steps, within its
+//! range (#77, `spin`).
+use super::{accessibility, egui, kit, spin, Workspace};
 use fluidcraft::units::{Quantity, Unit, Units};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
@@ -57,6 +59,36 @@ impl Spec<'_> {
             "" => self.name.to_owned(),
             symbol => format!("{} [{symbol}]", self.name),
         }
+    }
+}
+
+/// The keys of the number `id` of `spec` in `unit` ([`spin`]): `si` moved
+/// by the field's step in `unit`, rounded to the digits it shows, within
+/// the range.
+fn step_keys(ui: &egui::Ui, id: egui::Id, spec: &Spec<'_>, unit: Unit, si: &mut f64) {
+    let steps = spin::take_steps(ui, id);
+    if steps == 0 {
+        return;
+    }
+    let step = unit.step(spec.speed);
+    let decimals = unit
+        .decimals_for_step(spec.precision)
+        .max(spin::decimals(step));
+    let range = spec.range.as_ref().map(|range| {
+        let (a, b) = (unit.from_si(*range.start()), unit.from_si(*range.end()));
+        a.min(b)..=a.max(b)
+    });
+    let now = unit.from_si(*si);
+    let next = spin::stepped(now, steps, step, decimals, range.as_ref());
+    if next == now {
+        return;
+    }
+    let mut value = unit.to_si(next);
+    if let Some(range) = &spec.range {
+        value = value.clamp(*range.start(), *range.end());
+    }
+    if value.is_finite() {
+        *si = value;
     }
 }
 
@@ -153,6 +185,7 @@ pub(super) fn value_with_ids(
 ) -> (Option<Unit>, Vec<egui::Id>) {
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(spec.name);
+        step_keys(ui, ui.next_auto_id(), spec, unit, si);
         let response = ui.add(drag(spec, unit, si)).labelled_by(label.id);
         let name = spec.label(unit);
         ui.ctx()
@@ -189,6 +222,7 @@ pub(super) fn vector_with_ids(
     ui.horizontal_wrapped(|ui| {
         let mut ids = Vec::new();
         for (axis, value) in ["x: ", "y: ", "z: "].into_iter().zip(values) {
+            step_keys(ui, ui.next_auto_id(), spec, unit, value);
             let response = ui.add(drag(spec, unit, value).prefix(axis));
             let name = format!("{label} {axis}");
             ui.ctx()

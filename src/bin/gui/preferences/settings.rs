@@ -71,9 +71,7 @@ macro_rules! preference_settings {
     };
     (@control $app:ident, $ui:ident, $field:ident, number($label:literal, $help:literal, $range:expr)) => {
         kit::settings_row_help($ui, $label, $help, |ui| {
-            let response = kit::settings_whole_number(ui, &mut $app.prefs.$field, $range);
-            named(ui, &response, $label);
-            response
+            whole_number(ui, $label, &mut $app.prefs.$field, $range)
         })
     };
 }

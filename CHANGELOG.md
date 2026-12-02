@@ -486,6 +486,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file states. Since that rule follows the converter version it was measured with
   (0.52.0), importing such a file with another version, or one whose version cannot be
   read, says to check the model's dimensions.
+
+- Up and Down step a focused number field (spin button) everywhere (#77): Preferences,
+  Ranks, Wall layers, the outlet kinematic pressure, every value field with a unit
+  selector, and a solid's Thermal conductivity and Specific heat in the Material Editor.
+  A field steps by its step (a whole number by one; a value field by its step
+  in its own unit, 0.1 °C or 0.1 °F, 0.01 m/s or 10 mm/s), Page Up and Page Down by ten
+  steps, and the screen reader's Increment and Decrement by one step, never past either
+  end of its range. Before, Up and Down did nothing on a whole-number field such as Ranks,
+  because the step was rounded away, and a step could go past the range for a frame. The
+  keys stay on the field: the 3D view does not orbit and the Design study tree does not
+  move. Each step on Ranks is the named command Edit solve settings and can be undone; in
+  Edit scenario environment, Apply records the steps as one command. A screen reader now
+  speaks the new value on Ranks and the other Setup number fields too: each branch's task
+  pane has ids of its own, so a field no longer takes over the accessibility object of a
+  button or label another branch drew in its place. Help → Keyboard shortcuts lists the keys.
+
 - No focus border when a 3D view is clicked (#131). The Setup view and the Results field
   view drew their white focus border whenever they had keyboard focus, so a click or drag
   showed it. Now a click or a drag with any button focuses the view without the border,

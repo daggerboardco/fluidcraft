@@ -98,7 +98,7 @@ impl Default for State {
 }
 
 /// Shortcut text shown in the menus and in Help → Keyboard shortcuts.
-pub(super) const SHORTCUTS: [(&str, &str); 19] = [
+pub(super) const SHORTCUTS: [(&str, &str); 20] = [
     ("New", "Ctrl+N"),
     ("Open document", "Ctrl+O"),
     ("Save", "Ctrl+S"),
@@ -129,6 +129,10 @@ pub(super) const SHORTCUTS: [(&str, &str); 19] = [
     ("Move focus", "Tab, Shift+Tab"),
     ("Activate", "Enter, Space"),
     ("Close a menu or dialog", "Escape"),
+    (
+        "Focused number field",
+        "Up, Down step it; Page Up, Page Down by ten steps",
+    ),
     (
         "Focused surface camera",
         "Arrows orbit, Shift+arrows pan, Plus/Minus zoom, Home fits",

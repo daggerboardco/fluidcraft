@@ -62,6 +62,8 @@ const KEPT_MODELS: usize = 4;
 /// Why Change length units is not offered.
 pub(super) const LENGTH_UNITS_LOCKED: &str =
     "Length units are locked: a Scenario of this study has results. Values can still be shown in other units from each field's unit selector.";
+/// The Ranks field's range.
+const RANKS: std::ops::RangeInclusive<usize> = 1..=256;
 /// Commands kept for Undo; the oldest is dropped beyond this.
 const DEPTH: usize = 100;
 
@@ -808,12 +810,24 @@ impl Workspace {
 
     /// The Solve stage's Ranks field. The value is a draft while it is
     /// dragged or typed in; the command is recorded when the edit ends or
-    /// [`Self::commit_drafts`] runs. Each arrow-key step is one command.
+    /// [`Self::commit_drafts`] runs. Each step of Up, Down, Page Up, Page
+    /// Down or the screen reader's Increment and Decrement is one command,
+    /// recorded at once (#77).
     pub(super) fn ranks_field(&mut self, ui: &mut super::egui::Ui) {
+        let steps = super::spin::take_steps(ui, ui.next_auto_id());
+        if steps != 0 {
+            let now = self.history.ranks_draft.unwrap_or(self.ranks) as f64;
+            let range = *RANKS.start() as f64..=*RANKS.end() as f64;
+            let next = super::spin::stepped(now, steps, 1.0, 0, Some(&range));
+            if next != now {
+                self.history.ranks_draft = Some(next as usize);
+                self.commit_drafts();
+            }
+        }
         let mut shown = self.history.ranks_draft.unwrap_or(self.ranks);
         let response = ui.add(
             super::egui::DragValue::new(&mut shown)
-                .range(1..=256)
+                .range(RANKS)
                 .prefix("Ranks: "),
         );
         ui.ctx()

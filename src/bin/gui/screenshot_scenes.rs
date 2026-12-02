@@ -590,4 +590,22 @@ fn screenshot_scenes() {
     }
     Shot::new().save(&mut app, &dir, "29-edit-material-library-version");
     fluidcraft::material_library::set_my_materials(Vec::new());
+
+    // Up and Down on a focused spin button (#77): Ranks on Solve stepped
+    // from 1 to 3, with focus still on it; then Help → Keyboard shortcuts,
+    // which lists the keys.
+    let mut shot = Shot::new();
+    let mut app = pipe_on(fixtures, SOLVE, "30-ranks-stepped");
+    shot.tab_to(&mut app, "Ranks");
+    let up = crate::stage_layout_tests::key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    for _ in 0..2 {
+        shot.frame(&mut app, vec![up.clone()]);
+    }
+    assert_eq!(app.ranks, 3, "Up twice steps Ranks to 3");
+    shot.save(&mut app, &dir, "30-ranks-stepped");
+
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "31-keyboard-shortcuts");
+    app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);
+    shot.save(&mut app, &dir, "31-keyboard-shortcuts");
 }
