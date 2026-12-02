@@ -60,5 +60,6 @@ mod test_scripts;
 pub mod units;
 pub mod update;
 pub mod video;
+pub mod wall_forces;
 pub mod wall_layers;
 pub mod workspace;
