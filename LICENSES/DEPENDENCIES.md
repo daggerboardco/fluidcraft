@@ -91,6 +91,13 @@ back/skip/start-over, and the problems shown rather than swallowed) follows
 SolidCraft's calibration window, presented in Fluidcraft's own dialog and
 preferences framework.
 
+## Code adapted from SolidCraft
+
+`src/signing.rs` (GnuPG calls for signed cases, #120) follows SolidCraft's
+`crates/engine/src/gpg.rs` at revision a7468ec4fd83c877b003b993fa6f9e9302fc58fc, licensed
+MIT OR Apache-2.0 (the SolidCraft workspace manifest); Fluidcraft uses it under Apache-2.0.
+`src/bin/gui/preferences/settings.rs` follows its `crates/ui-egui/src/prefs.rs` the same way.
+
 ## Native application folder picker (`gui` feature)
 
 `rfd` 0.17.2 is MIT licensed (verified exact-version registry manifest and LICENSE).

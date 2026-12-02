@@ -40,6 +40,7 @@ pub mod reports;
 pub mod run_control;
 pub mod run_log;
 pub mod section;
+pub mod signing;
 pub mod slices;
 pub mod solve_settings;
 pub mod solver_setup;

@@ -4,6 +4,7 @@
 //! [`fluidcraft::case_scan`]; nothing in the case is run to check it.
 use super::*;
 use fluidcraft::case_scan::{self, CodePolicy, Decision, OutsidePolicy};
+use fluidcraft::signing;
 
 /// Most items of each kind listed in the question.
 const LISTED: usize = 8;
@@ -16,6 +17,8 @@ pub(super) const MAX_CREATED: usize = 1000;
 pub(crate) struct CasePrompt {
     command: Command,
     decision: Decision,
+    /// What the case's signature says, when it has one.
+    pub(super) signature: Option<String>,
     focused: bool,
     return_to: Option<egui::Id>,
 }
@@ -135,18 +138,32 @@ impl Workspace {
             .iter()
             .map(PathBuf::from)
             .collect();
-        let decision = case_scan::decide(
-            &scan,
-            self.prefs.run_code_in_cases,
-            self.prefs.outside_case_files,
-            &allowed,
-            case_scan::Origin {
-                created: self.case_created_here(&case),
-                // Signed cases come with #120.
-                signed: false,
-            },
-            &installed,
-        );
+        let decide = |signed| {
+            case_scan::decide(
+                &scan,
+                self.prefs.run_code_in_cases,
+                self.prefs.outside_case_files,
+                &allowed,
+                case_scan::Origin {
+                    created: self.case_created_here(&case),
+                    signed,
+                },
+                &installed,
+            )
+        };
+        let mut decision = decide(false);
+        // A signature only matters when code would be asked about (#120).
+        let signature = if decision.ask_code.is_empty()
+            && decision.unchecked.is_empty()
+            && decision.prebuilt.is_empty()
+        {
+            None
+        } else {
+            self.case_signature(&case)
+        };
+        if matches!(signature, Some(signing::CaseSignature::Trusted { .. })) {
+            decision = decide(true);
+        }
         if decision.run() {
             return Some(command);
         }
@@ -168,6 +185,7 @@ impl Workspace {
         self.prefs_dialog.case_check = Some(CasePrompt {
             command,
             decision,
+            signature: signature.map(|s| s.describe()),
             focused: false,
             return_to: self.commands_focus,
         });
@@ -246,6 +264,9 @@ impl Workspace {
                 for folder in &folders {
                     ui.monospace(folder.display().to_string());
                 }
+            }
+            if let Some(signature) = &prompt.signature {
+                ui.label(signature);
             }
             ui.label("Run it only if you trust where the case came from. What is asked is set in Preferences → Security.");
             ui.horizontal(|ui| {
@@ -337,7 +358,7 @@ pub(super) fn sections(ui: &mut egui::Ui, app: &mut Workspace) {
         app.prefs.run_code_in_cases = CODE_OPTIONS[selected.min(2)].0;
         note(
             ui,
-            "Before meshing or solving, Fluidcraft checks every file in the case for code OpenFOAM compiles and runs (#codeStream, #calc, code blocks, code entries, coded boundary conditions and functions, systemCall, directives it does not know) and for libraries it loads other than the installation's own, named without a folder. Ask shows each piece with its file. Allow for cases I created runs it in the folders New case made on this computer and asks for any other. A case from elsewhere always asks, and code compiled by an earlier run (dynamicCode) is refused when code would be asked about.",
+            "Before meshing or solving, Fluidcraft checks every file in the case for code OpenFOAM compiles and runs (#codeStream, #calc, code blocks, code entries, coded boundary conditions and functions, systemCall, directives it does not know) and for libraries it loads other than the installation's own, named without a folder. Ask shows each piece with its file. Allow for cases I created runs it in the folders New case made on this computer and asks for any other. Always also runs it in cases signed by a key you trust (Signing, below); an unsigned case from elsewhere always asks, and code compiled by an earlier run (dynamicCode) is refused when code would be asked about.",
         );
     });
     kit::settings_section(
