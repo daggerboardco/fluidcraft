@@ -5,38 +5,84 @@ files, loads shared libraries a case names, runs shell commands from a function 
 reads files a case points to anywhere on the computer. A case from someone else can
 therefore run code on this computer as soon as it is meshed or solved. Before Mesh and
 Solve, Fluidcraft checks the case and asks first (#118, #119). Nothing in the case is run
-to check it.
+to check it. The rule throughout: anything that could be code counts as code, and is asked
+about; the check never guesses that something is harmless.
 
-## What is checked
+## What is read
 
-The files a run reads: `system`, `constant` (not the mesh's points, faces and cells, nor
-surfaces in `triSurface`, `geometry` or `extendedFeatureEdgeMesh`), the `0` folder and the
-latest time folder (`startFrom latestTime`), also in `processor*` folders. Files at the top
-of the case (`Allrun`, `Allclean`: Fluidcraft never runs them), `*.orig` copies, `log.*`
-files, `postProcessing`, `dynamicCode` and earlier time folders are not read by a run and
-are not checked. Comments are ignored. A file over 64 MiB, an unreadable file and anything
-past 20 000 files is listed as not checked; since it could hold code, it is asked about
-whenever code would be.
+Every file in the case folder, at any depth up to 16 folders: files at the top, hidden files,
+`*.orig` copies, every time folder, the mesh (`polyMesh/*`), `postProcessing`, surfaces
+(`triSurface`, `geometry`), `processor*` folders. Compressed files (`*.gz`, which OpenFOAM
+reads in place of the plain file) are read uncompressed.
 
-**Code** (Preferences → Security, Run code in cases):
+Three kinds of file are read only when a case file `#include`s them, since OpenFOAM reads
+them as nothing else: `log.*` files, scripts (files starting with `#!`, such as `Allrun`;
+Fluidcraft never runs them) and binary surfaces or pictures (`.stl`, `.obj`, `.vtk`, `.vtp`,
+`.vtu`, `.vtm`, `.ply`, `.glb`, `.png`, `.jpg`, `.gif`, `.bmp`, `.pdf`, `.step` and the like
+holding a zero byte).
+
+Files are split into tokens with OpenFOAM's own rules: `//` and `/* … */` comments, strings in
+`"…"` where `\"` is a quote inside the string and `\\` an escaped backslash, `#{ … #}` code
+blocks, `#directives` and `$macros` only at the start of a token, keywords and values across
+lines and next to brackets (`{type coded;}`).
+
+**Links** inside the case are never followed. Each one is listed as a file not checked (what
+it leads to could hold code); one that points out of the case folder also counts as a file
+outside the case.
+
+**dynamicCode**: a `dynamicCode` folder holding anything is code compiled by an earlier run.
+OpenFOAM loads it instead of compiling the source again, so the source the question would
+show is not what runs. Whenever code would be asked about, Mesh and Solve are refused with a
+status naming the folder; delete it and try again. Where code runs without asking (Allow for
+cases I created, in a case made here), it is part of the same trust and is not refused.
+
+A file over 256 MiB, an unreadable file, anything that is not a plain file or folder,
+anything past 100 000 files, 4 GiB in all or 16 folders deep is listed as not checked; since
+it could hold code, it is asked about whenever code would be.
+
+## Code
+
+Preferences → Security, Run code in cases.
 
 | Found | Why it matters |
 |---|---|
 | `#codeStream`, `#calc` | compiled and run while the file is read |
+| any other directive except `#include`, `#includeIfPresent`, `#sinclude`, `#includeEtc`, `#includeFunc`, `#includeModel`, `#includeConstraint`, `#remove`, `#inputMode`, `#merge`, `#overwrite`, `#default`, `#warn`, `#error`, `#else`, `#endif`, `#neg` (so `#if`, `#ifeq`, `#elif` and directives Fluidcraft does not know) | may compile or run code |
 | a `#{ … #}` block | C++ compiled and run by OpenFOAM |
-| `type coded…` (codedFixedValue, codedMixed, coded function objects and fvModels) | compiles and runs the code in its entries |
-| `type systemCall` | runs shell commands |
-| `libs (…)` | loads shared libraries; not asked about when every library named on the line is one of the OpenFOAM installation's own (under `platforms/*/lib`) |
+| `code`, or `code` followed by a capital (`codeInclude`, `codeOptions`, `codeLibs`, `codeExecute`, …), quoted or not, anywhere | C++ compiled and run |
+| any value starting `coded` (`codedFixedValue`, `codedMixed`, `coded` function objects, fvModels and Function1s), anywhere | compiles and runs the code in its entries |
+| `systemCall`, anywhere | runs shell commands |
+| `type` set through a macro (`type $kind;`, `type $:a.b;`) | what it selects can't be told without running OpenFOAM |
+| `libs`, `functionObjectLibs`, `codeLibs` (any keyword ending `Libs`), quoted or not, anywhere | loads shared libraries |
+| a quoted pattern keyword (`".*"`, `"li.*"`, `"(a\|b)"`) whose value is not a dictionary or a number | it also sets any `libs`, `type` or `code` entry it matches |
+| `#includeFunc`, `#includeModel` or `#includeConstraint` whose arguments mention `libs`, `type`, `code`, `systemCall`, `$` or `#` | its arguments are added to the function's entries |
 
-**Outside the case folder** (Preferences → Security, Case files outside this case folder):
-`#include`, `#includeIfPresent` and `#sinclude` targets, quoted file names (`file
-"/data/profile.csv"`), `#includeEtc` targets with `..` or an absolute path, and links inside
-the case whose target is outside it. A relative path is worked out from the folder of the
-file it is written in, as OpenFOAM does; `$FOAM_CASE` is the case folder; a path through
-another variable or `~` can't be told and counts as outside. Links are never followed.
+`libs` is not asked about only when it is a plain list of bare library names (no `/`, `\`,
+`$`, `~`, `<` or `..`) and each is one of the OpenFOAM installation's own (a `*.so` under
+`platforms/*/lib`). A library named with a folder is loaded from that folder (OpenFOAM runs in
+the case folder), whatever its name, so it always asks; so does a list through a macro.
 
-Fluidcraft's own cases pass without a question: they use `#includeEtc
-"caseDicts/…"` (an installation file) and `#includeFunc` (a function object by name).
+## Outside the case folder
+
+Preferences → Security, Case files outside this case folder.
+
+- `#include`, `#includeIfPresent` and `#sinclude` targets, quoted or not, worked out from the
+  folder of the file they are written in, as OpenFOAM does. A target inside the case is read
+  (even a log, script or binary file, see above).
+- Any other quoted string that looks like a path (holds `/`, starts with `~`, `$` or `<`, or is
+  `..`), such as `file "/data/profile.csv"`: worked out from the case folder, where OpenFOAM
+  runs, and from the folder of its file; either leaving the case counts.
+- `#includeEtc` targets that are absolute or use `..`, `$`, `~` or `<`.
+- `#includeFunc` names with a folder in them, and path-like strings in their arguments.
+- Links whose target is outside the case.
+
+`$FOAM_CASE`, `${FOAM_CASE}` and `<case>` are the case folder and `<constant>` and `<system>`
+its folders, only as a whole name followed by `/` or nothing: `$FOAM_CASEX` is another
+variable. A path through any other variable, `~` or tag can't be told and counts as outside.
+
+Fluidcraft's own cases pass without a question: they use `#includeEtc "caseDicts/…"` (an
+installation file), `#includeFunc` by name, and only numbers or dictionaries after pattern
+keywords.
 
 ## Settings
 
@@ -45,19 +91,29 @@ Fluidcraft's own cases pass without a question: they use `#includeEtc
   at most 1000); Always also runs it in signed cases once signing exists (#120). A case from
   elsewhere that is not signed always asks.
 - **Case files outside this case folder**: Ask (default), Only allowed folders (anything
-  else is refused, with a status naming the file and what to do), Allow. Always allow in
-  the question adds the folders the case reads from; Forget removes one. Only absolute
-  folders count.
+  else is refused, with a status naming the file and what to do), Allow. Forget removes an
+  allowed folder. Only absolute folders count.
 
-Neither setting is part of a profile. The question offers Allow once, Always allow these
-folders (when only files outside the case were found) and Cancel.
+The question offers Allow once, Always allow these folders and Cancel. Always allow these
+folders is offered only when only files outside the case were found and each leads into a
+known folder; the question lists exactly the folders it adds (the folder each file is in, or
+the folder a link points to). It is never offered for the root folder, the home folder or a
+folder holding the home folder.
+
+Neither setting is part of a profile.
 
 ## Limits
 
 - The check reads the case as it is when Mesh or Solve starts; it is not a sandbox. A
   library from the installation can still be told by a case to do anything it supports.
-- A `libs` list spread over several lines is always asked about.
-- Opening a case does not check it; the check happens before the first run.
+- "Cases I created" is trust by place: Fluidcraft remembers the folders New case made, not
+  what is in them. Whatever is in such a folder when it runs counts as created here, even if
+  it was replaced since (by unpacking another case over it, for example). Keep Ask if other
+  people or programs can write to your case folders.
+- Opening a case does not check it; the check happens before each run.
 - Files OpenFOAM reads from the user's own settings (`~/.OpenFOAM`) or the installation are
   not case files and are not checked here; the OpenFOAM environment file has its own
   question.
+- A binary surface or picture is read only when a case file includes it. A function object
+  that reads a dictionary from a file name it is given would read a file the check skipped
+  as binary; such names are still checked for leaving the case.
