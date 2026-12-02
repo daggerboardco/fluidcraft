@@ -1406,7 +1406,13 @@ impl Workspace {
         let groups: [&[Row]; 3] = [
             &[
                 ("home:start-nav", "Start page", "", true, HomeAction::Start),
-                ("home:new-nav", "New", "Ctrl+N", true, HomeAction::New),
+                (
+                    "home:new-nav",
+                    "New",
+                    menu_bar::shortcut(M::New),
+                    true,
+                    HomeAction::New,
+                ),
                 (
                     "home:templates-nav",
                     "New from template",
@@ -1417,7 +1423,7 @@ impl Workspace {
                 (
                     "home:open-nav",
                     "Open document…",
-                    "Ctrl+O",
+                    menu_bar::shortcut(M::Open),
                     true,
                     HomeAction::Open,
                 ),
@@ -1440,14 +1446,14 @@ impl Workspace {
                 (
                     "home:save-nav",
                     "Save",
-                    "Ctrl+S",
+                    menu_bar::shortcut(M::Save),
                     self.file_save_enabled(),
                     HomeAction::Menu(M::Save),
                 ),
                 (
                     "home:save-as-nav",
                     "Save As…",
-                    "Ctrl+Shift+S",
+                    menu_bar::shortcut(M::SaveAs),
                     self.file_save_as_enabled(),
                     HomeAction::Menu(M::SaveAs),
                 ),
@@ -1465,7 +1471,7 @@ impl Workspace {
                 (
                     "home:shortcuts-nav",
                     "Keyboard shortcuts",
-                    "F1",
+                    menu_bar::shortcut(M::Shortcuts),
                     true,
                     HomeAction::Menu(M::Shortcuts),
                 ),

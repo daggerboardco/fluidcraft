@@ -139,7 +139,7 @@ pub(super) const SHORTCUTS: [(&str, &str); 20] = [
     ),
 ];
 
-fn shortcut(command: MenuCommand) -> &'static str {
+pub(super) fn shortcut(command: MenuCommand) -> &'static str {
     match command {
         MenuCommand::New => "Ctrl+N",
         MenuCommand::Open => "Ctrl+O",

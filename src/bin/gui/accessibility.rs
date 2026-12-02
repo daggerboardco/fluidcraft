@@ -1621,6 +1621,29 @@ mod tests {
             ]
         );
         let enabled = |name: &str| rows.iter().find(|(n, _)| n == name).unwrap().1;
+        // Shortcuts come from the menu bar's table, so the two can't differ.
+        let shortcuts: Vec<(String, String)> = app
+            .start_rail()
+            .into_iter()
+            .filter_map(|item| match item {
+                kit::start_page::RailItem::Entry(e) if !e.shortcut.is_empty() => {
+                    Some((e.label.to_string(), e.shortcut.to_string()))
+                }
+                _ => None,
+            })
+            .collect();
+        use menu_bar::MenuCommand as M;
+        let expected: Vec<(String, String)> = [
+            ("New", M::New),
+            ("Open document…", M::Open),
+            ("Save", M::Save),
+            ("Save As…", M::SaveAs),
+            ("Keyboard shortcuts", M::Shortcuts),
+        ]
+        .into_iter()
+        .map(|(label, command)| (label.to_owned(), menu_bar::shortcut(command).to_owned()))
+        .collect();
+        assert_eq!(shortcuts, expected);
         assert!(!enabled("Export"), "Export waits for #115");
         assert_eq!(enabled("Save"), app.file_save_enabled());
         assert_eq!(enabled("Save As…"), app.file_save_as_enabled());
