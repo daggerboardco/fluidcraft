@@ -47,6 +47,16 @@ async fn autosize_on_the_pipe_example_meshes_with_three_wall_layers() {
         .autosized(&surface, MILLIMETRE)
         .unwrap();
     assert_eq!(flow.wall_layers, 3);
+    // The openings' 10 mm over 20 is the background; the wall's own size
+    // (its thickness 4 V / A over 20) is in the same halving step, so the
+    // bend is not meshed coarser than the openings.
+    assert!(
+        (flow.cell_size / MILLIMETRE - 0.498).abs() < 0.001,
+        "{}",
+        flow.cell_size
+    );
+    assert_eq!(flow.surface_level("wall"), 0);
+    assert!(flow.sizes["wall"] <= flow.cell_size, "{:?}", flow.sizes);
     println!(
         "Autosize: cell size {:.4} mm; sizes {:?} (mm); about {:.0} cells",
         flow.cell_size / MILLIMETRE,

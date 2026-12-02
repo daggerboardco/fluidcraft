@@ -37,7 +37,10 @@ const MAX_CELL_PER_DIAMETER: f64 = 0.25;
 /// Flow-through times the generated run covers (endTime).
 pub const FLOW_THROUGHS: f64 = 3.;
 /// Background cells of padding around the region on every side.
-const MARGIN_CELLS: f64 = 3.;
+pub(crate) const MARGIN_CELLS: f64 = 3.;
+/// The largest model the cell guard takes at face value: beyond 100 m
+/// across, a model was most likely read at the wrong unit scale.
+const PLAUSIBLE_EXTENT: f64 = 100.;
 
 /// How a velocity or volume flow rate is spread over its surface
 /// (CONTEXT.md **Boundary condition**, docs/adr/0010).
@@ -255,8 +258,10 @@ pub const MIXING_LENGTH_FRACTION: f64 = 0.07;
 const C_MU: f64 = 0.09;
 
 /// Internal-flow settings: the mesh size and a boundary type per region.
+/// Read through [`StoredInternalFlow`], which reads settings saved before
+/// mesh sizing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "StoredInternalFlow")]
 pub struct InternalFlow {
     /// Background cell edge length in metres (after the unit scale).
     pub cell_size: f64,
@@ -264,9 +269,9 @@ pub struct InternalFlow {
     pub wall_layers: u32,
     /// The mesh size of each surface (region) in metres, from **Autosize**
     /// and Size adjustments (`crate::mesh_sizing`); `cell_size` is then the
-    /// largest. Empty: not sized, every surface at `cell_size` (documents
-    /// saved before mesh sizing).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// largest. Empty: not sized (new, or Remove all), so Generate mesh and
+    /// Solve run Autosize first. Always written, even empty: settings
+    /// without it were saved before mesh sizing (see [`StoredInternalFlow`]).
     pub sizes: BTreeMap<String, f64>,
     /// **Mesh sizing**'s type: Manual (sizes typed per surface) rather than
     /// Automatic (Autosize and Size adjustments). How the sizes were set;
@@ -292,6 +297,54 @@ pub struct InternalFlow {
     /// named twice is rejected rather than silently keeping the last one.
     #[serde(deserialize_with = "unique_regions")]
     pub boundaries: BTreeMap<String, Boundary>,
+}
+
+/// [`InternalFlow`] as stored. Settings saved before mesh sizing have no
+/// `sizes`: their user chose one `cell_size` for the whole model, so they
+/// read as Manual sizes, that size on every surface, and Generate mesh and
+/// Solve don't Autosize over it. Settings with `sizes` (even empty, after
+/// Remove all) read as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredInternalFlow {
+    cell_size: f64,
+    wall_layers: u32,
+    #[serde(default)]
+    sizes: Option<BTreeMap<String, f64>>,
+    #[serde(default)]
+    manual_sizes: bool,
+    #[serde(default = "default_layer_factor")]
+    layer_factor: f64,
+    #[serde(default)]
+    layer_gradation: Option<f64>,
+    #[serde(default)]
+    momentum: Momentum,
+    #[serde(deserialize_with = "unique_regions")]
+    boundaries: BTreeMap<String, Boundary>,
+}
+
+impl From<StoredInternalFlow> for InternalFlow {
+    fn from(stored: StoredInternalFlow) -> Self {
+        let (sizes, manual_sizes) = match stored.sizes {
+            Some(sizes) => (sizes, stored.manual_sizes),
+            None => (
+                (stored.boundaries.keys())
+                    .map(|name| (name.clone(), stored.cell_size))
+                    .collect(),
+                true,
+            ),
+        };
+        Self {
+            cell_size: stored.cell_size,
+            wall_layers: stored.wall_layers,
+            sizes,
+            manual_sizes,
+            layer_factor: stored.layer_factor,
+            layer_gradation: stored.layer_gradation,
+            momentum: stored.momentum,
+            boundaries: stored.boundaries,
+        }
+    }
 }
 
 /// Wall layers' default Layer factor (ADR 0012).
@@ -982,14 +1035,25 @@ impl Grid {
         let origin = bounds.min.map(|v| v - margin);
         let mut cells = [0u64; 3];
         let mut total = 1.;
+        let extent = (0..3)
+            .map(|i| bounds.max[i] - bounds.min[i])
+            .fold(0., f64::max);
         for (i, count) in cells.iter_mut().enumerate() {
             // Tolerate rounding so an exact multiple of the cell size stays exact.
             let n = ((bounds.max[i] - bounds.min[i] + 2. * margin) / cell - 1e-9).ceil();
             total *= n;
-            ensure!(
-                n.is_finite() && total <= MAX_CELLS as f64,
-                "Cell size {cell} m gives more than {MAX_CELLS} background cells; check the unit scale or use larger cells"
-            );
+            if !(n.is_finite() && total <= MAX_CELLS as f64) {
+                // Only a model far larger than a CFD part suggests a wrong
+                // unit scale; otherwise the cells are simply too small.
+                let scale = if extent > PLAUSIBLE_EXTENT {
+                    format!("; the model is {extent} m across: check the unit scale")
+                } else {
+                    String::new()
+                };
+                bail!(
+                    "Cell size {cell} m gives more than {MAX_CELLS} background cells in a model {extent} m across: use larger cells or a coarser Size adjustment{scale}"
+                );
+            }
             *count = n as u64;
         }
         Ok(Self {
@@ -2702,28 +2766,103 @@ mod tests {
         assert_eq!(none.first_layer_height(0.001), 0.);
     }
 
+    /// Settings saved before mesh sizing (no `sizes`, as the shipped pipe
+    /// example and its variants are) chose one cell size: they read as
+    /// Manual sizes, that size on every surface, so Generate mesh and Solve
+    /// don't Autosize over it. Sizes removed with Remove all stay removed.
     #[test]
-    fn settings_saved_before_mesh_sizing_read_as_unsized_with_the_default_layers() {
+    fn settings_saved_before_mesh_sizing_read_as_manual_uniform_sizes() {
         let old = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":1.0},"outlet":{"type":"pressure_outlet","pressure_pa":0.0},"wall":{"type":"wall"}}}"#;
         let flow: InternalFlow = serde_json::from_str(old).unwrap();
-        assert!(flow.sizes.is_empty());
+        assert_eq!(
+            flow.sizes,
+            BTreeMap::from([
+                ("inlet".into(), 0.001),
+                ("outlet".into(), 0.001),
+                ("wall".into(), 0.001)
+            ])
+        );
+        assert!(flow.manual_sizes);
+        assert_eq!(flow.cell_size, 0.001);
         assert_eq!(flow.layer_factor, DEFAULT_LAYER_FACTOR);
         assert_eq!(flow.layer_gradation, None);
         assert_eq!(flow.surface_size("wall"), 0.001);
-        // Unsized settings are written as before.
-        assert_eq!(serde_json::to_string(&flow).unwrap(), old);
+        assert_eq!(flow.surface_level("inlet"), 0);
         // Sized settings round-trip.
         let sized = InternalFlow {
             sizes: BTreeMap::from([("wall".into(), 0.0005)]),
+            manual_sizes: false,
             layer_factor: 0.3,
             layer_gradation: Some(1.15),
-            ..flow
+            ..flow.clone()
         };
         let json = serde_json::to_string(&sized).unwrap();
         assert_eq!(serde_json::from_str::<InternalFlow>(&json).unwrap(), sized);
+        // Not sized (Remove all) is written as such and read back not_sized,
+        // so Autosize still runs first.
+        let not_sized = InternalFlow {
+            sizes: BTreeMap::new(),
+            manual_sizes: false,
+            ..flow
+        };
+        let json = serde_json::to_string(&not_sized).unwrap();
+        assert!(json.contains(r#""sizes":{}"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<InternalFlow>(&json).unwrap(),
+            not_sized
+        );
+        // Unknown fields are still refused.
+        assert!(serde_json::from_str::<InternalFlow>(
+            &json.replace("{\"cell_size\"", "{\"x\":1,\"cell_size\"")
+        )
+        .is_err());
         // Change length units → resize scales the sizes with the cell size.
         let resized = sized.scaled(25.4);
         assert_eq!(resized.sizes["wall"], 0.0005 * 25.4);
+    }
+
+    /// The pipe example as shipped (no sizes) reads as Manual 0.5 mm on
+    /// every surface, in the base run and each variant.
+    #[test]
+    fn the_shipped_pipe_example_reads_its_cell_size_as_manual_sizes() {
+        let text = include_str!("../examples/pipe/example.json");
+        let example: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut runs = vec![example["base"]["internal"].clone()];
+        runs.extend(
+            (example["variants"].as_array().unwrap().iter()).map(|v| v["internal"].clone()),
+        );
+        assert_eq!(runs.len(), 3);
+        for run in runs {
+            let flow: InternalFlow = serde_json::from_value(run).unwrap();
+            assert!(flow.manual_sizes);
+            assert_eq!(flow.sizes.len(), 3);
+            assert!(
+                flow.sizes.values().all(|s| *s == 0.0005),
+                "{:?}",
+                flow.sizes
+            );
+        }
+    }
+
+    /// The background-cell guard says what to change: larger cells; the
+    /// unit scale only when the model is implausibly large for one.
+    #[test]
+    fn the_cell_guard_names_the_unit_scale_only_for_an_implausible_model() {
+        let metre = BoundingBox {
+            min: [0.; 3],
+            max: [1.; 3],
+        };
+        let error = Grid::around(&metre, 0.0005).unwrap_err().to_string();
+        assert!(!error.contains("unit scale"), "{error}");
+        assert!(error.contains("use larger cells"), "{error}");
+        // A 1 m part read in millimetres as metres: 1 km across.
+        let kilometre = BoundingBox {
+            min: [0.; 3],
+            max: [1000.; 3],
+        };
+        let error = Grid::around(&kilometre, 0.5).unwrap_err().to_string();
+        assert!(error.contains("check the unit scale"), "{error}");
+        assert!(Grid::around(&metre, 0.05).is_ok());
     }
 
     #[test]
