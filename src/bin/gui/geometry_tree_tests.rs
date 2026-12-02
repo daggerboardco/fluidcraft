@@ -70,21 +70,6 @@ fn click(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, at: egui::P
     );
 }
 
-fn tab_to(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, target: &str) -> bool {
-    for _ in 0..200 {
-        frame_at(
-            app,
-            ctx,
-            size,
-            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
-        );
-        if focus_label(frame_at(app, ctx, size, vec![])).as_deref() == Some(target) {
-            return true;
-        }
-    }
-    false
-}
-
 fn drawn_faces(app: &Workspace) -> std::collections::BTreeSet<u32> {
     let cache = app.face_cache.as_ref().expect("faces drawn");
     cache
@@ -283,13 +268,23 @@ fn every_piece_that_takes_a_material_has_edit_material_and_regions_do_not() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// #147, #65/#74: Enter selects a piece; Shift+F10 or the Menu key on its
+/// row opens its right-click menu from the keyboard (Show or Hide, and
+/// Material), walked with the arrow keys; Escape closes it back to the row.
 #[test]
-fn rows_are_selected_by_keyboard_and_the_task_pane_shows_and_hides() {
+fn rows_are_selected_by_keyboard_and_their_menu_shows_hides_and_sets_material() {
     let ctx = context();
     let none = egui::Modifiers::NONE;
     for size in SIZES {
         let (mut app, root) = internal_pipe("tree-keys");
         frame_at(&mut app, &ctx, size, vec![]);
+        let focus = |app: &mut Workspace| {
+            let mut label = None;
+            for _ in 0..3 {
+                label = focus_label(frame_at(app, &ctx, size, vec![]));
+            }
+            label
+        };
         // Tab to the wall row, Enter selects it.
         assert!(tree_row_to(&mut app, &ctx, size, "wall"), "{size:?}");
         frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, none)]);
@@ -304,16 +299,23 @@ fn rows_are_selected_by_keyboard_and_the_task_pane_shows_and_hides() {
             "{}",
             app.status
         );
-        // Show wall in the task pane is the keyboard eye.
-        assert!(tab_to(&mut app, &ctx, size, "Show wall"), "{size:?}");
-        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Space, none)]);
-        frame_at(&mut app, &ctx, size, vec![]);
+        // Shift+F10: its menu, on Hide wall; Enter hides it and focus goes
+        // back to the row.
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::F10, egui::Modifiers::SHIFT)],
+        );
+        assert_eq!(focus(&mut app).as_deref(), Some("Hide wall"), "{size:?}");
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, none)]);
         assert!(app
             .geometry_tree
             .hidden
             .is_hidden(&Key::Region("wall".into())));
         assert_eq!(app.status, "wall hidden");
-        // Shift+F10 on the fluid region row: its Edit material… button.
+        assert_eq!(focus(&mut app).as_deref(), Some("wall"), "{size:?}");
+        // Shift+F10 on the fluid region row: Hide, then Edit material….
         assert!(
             tree_row_to(&mut app, &ctx, size, "Fluid region"),
             "{size:?}"
@@ -324,45 +326,33 @@ fn rows_are_selected_by_keyboard_and_the_task_pane_shows_and_hides() {
             size,
             vec![key(egui::Key::F10, egui::Modifiers::SHIFT)],
         );
-        frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(app.geometry_tree.selected, Some(Key::Body));
         assert_eq!(
-            focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
+            focus(&mut app).as_deref(),
+            Some("Hide Fluid region"),
+            "{size:?}"
+        );
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::ArrowDown, none)]);
+        assert_eq!(
+            focus(&mut app).as_deref(),
             Some(crate::material_dialogs::EDIT_MATERIAL_ITEM),
             "{size:?}"
         );
-        // The Menu key on a region row goes to its Show control.
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, none)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let dialog = app.material_dialog.as_ref().expect("Edit material open");
+        assert_eq!(dialog.bodies, ["body"], "{size:?}");
+        app.material_dialog = None;
+        // The Menu key on a region row; Escape closes it back to the row.
         assert!(tree_row_to(&mut app, &ctx, size, "inlet"), "{size:?}");
         frame_at(&mut app, &ctx, size, vec![key(egui::Key::Menu, none)]);
-        frame_at(&mut app, &ctx, size, vec![]);
-        assert_eq!(
-            focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
-            Some("Show inlet"),
-            "{size:?}"
-        );
+        assert_eq!(focus(&mut app).as_deref(), Some("Hide inlet"), "{size:?}");
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Escape, none)]);
+        assert_eq!(focus(&mut app).as_deref(), Some("inlet"), "{size:?}");
+        assert!(app.study_tree.key_menu.is_none());
+        assert!(app.piece_visible(&Key::Region("inlet".into())));
         let _ = std::fs::remove_dir_all(root);
     }
-}
-
-#[test]
-fn the_selected_piece_line_does_not_repeat_a_label_that_names_its_kind() {
-    let (mut app, root) = internal_pipe("tree-selected-text");
-    let pieces = app.geometry_pieces();
-    assert_eq!(
-        geometry_tree::selected_text(&pieces[0]),
-        "Selected piece: Fluid region"
-    );
-    assert_eq!(
-        geometry_tree::selected_text(&pieces[3]),
-        "Selected piece: wall (Boundary region)"
-    );
-    app.domain.set_internal(false);
-    let body = app.geometry_pieces().remove(0);
-    assert_eq!(
-        geometry_tree::selected_text(&body),
-        "Selected piece: Body (Solid body)"
-    );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// Hiding is per model: another import, New or Close leaves nothing hidden
@@ -451,4 +441,258 @@ fn stale_hidden_keys_are_pruned_only_once_the_regions_are_known() {
         .hidden
         .is_hidden(&Key::Region("wall".into())));
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// A geometry piece with pieces in it (the fluid region and its boundary
+/// regions) opens and closes: Left on a region goes to the fluid region,
+/// Left there closes it and Left again goes to Geometry; Right opens it.
+#[test]
+fn nested_geometry_pieces_fold_and_left_goes_to_the_parent_piece() {
+    use crate::study_tree::{child_id, Branch};
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, _root) = internal_pipe("tree-fold");
+        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(row_names(&app), ["Fluid region", "outlet", "inlet", "wall"]);
+        let index = |app: &Workspace, name: &str| {
+            app.geometry_tree
+                .rows
+                .iter()
+                .find(|(_, _, n)| n == name)
+                .map(|(_, id, _)| *id)
+                .unwrap_or_else(|| panic!("row {name}"))
+        };
+        let fluid = child_id(GEOMETRY, index(&app, "Fluid region"));
+        let wall = child_id(GEOMETRY, index(&app, "wall"));
+        let focused = |app: &Workspace| {
+            let widget = ctx.memory(|m| m.focused());
+            app.study_tree
+                .rows
+                .iter()
+                .find(|r| Some(r.widget) == widget)
+                .map(|r| r.id)
+        };
+        let press = |app: &mut Workspace, pressed: egui::Key| {
+            frame_at(app, &ctx, size, vec![key(pressed, egui::Modifiers::NONE)]);
+            frame_at(app, &ctx, size, vec![]);
+            frame_at(app, &ctx, size, vec![]);
+        };
+        let wall_row = app.study_tree.rows.iter().find(|r| r.id == wall).unwrap();
+        assert_eq!(wall_row.parent, Some(fluid), "{size:?}");
+        let widget = wall_row.widget;
+        ctx.memory_mut(|m| m.request_focus(widget));
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(focused(&app), Some(wall), "{size:?}");
+        press(&mut app, egui::Key::ArrowLeft);
+        assert_eq!(
+            focused(&app),
+            Some(fluid),
+            "{size:?}: Left goes to the parent piece"
+        );
+        let fluid_row = app.study_tree.rows.iter().find(|r| r.id == fluid).unwrap();
+        assert_eq!(fluid_row.fold, Some(true), "{size:?}");
+        press(&mut app, egui::Key::ArrowLeft);
+        assert_eq!(row_names(&app), ["Fluid region"], "{size:?}: closed");
+        assert_eq!(focused(&app), Some(fluid), "{size:?}");
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let node = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Fluid region"))
+            .unwrap();
+        assert_eq!(node.1.is_expanded(), Some(false), "{size:?}");
+        press(&mut app, egui::Key::ArrowLeft);
+        assert_eq!(focused(&app), Some(Branch::Geometry.id()), "{size:?}");
+        press(&mut app, egui::Key::ArrowRight);
+        assert_eq!(focused(&app), Some(fluid), "{size:?}");
+        press(&mut app, egui::Key::ArrowRight);
+        assert_eq!(
+            row_names(&app),
+            ["Fluid region", "outlet", "inlet", "wall"],
+            "{size:?}: open again"
+        );
+    }
+}
+
+/// #147: a STEP model of two bodies (two pipes side by side) lists each as
+/// a Geometry piece with its eye; hiding one leaves its faces out of the 3D
+/// view and picking, and the hidden set is saved with the document.
+#[test]
+fn each_body_of_a_step_model_is_a_piece_that_hides_its_own_faces() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_bodies(dir.path());
+    let labels: Vec<String> = app
+        .geometry_pieces()
+        .iter()
+        .map(|p| p.label.clone())
+        .collect();
+    assert_eq!(labels, ["Body 1", "Body 2"]);
+    let ctx = context();
+    for size in SIZES {
+        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(row_names(&app), ["Body 1", "Body 2"], "{size:?}");
+    }
+    app.set_piece_visible(&Key::Part(2), false);
+    assert_eq!(app.status, "Body 2 hidden");
+    assert_eq!(
+        app.shown_faces(),
+        [true, true, true, true, false, false, false, false]
+    );
+    // Its faces are not drawn for picking, and the model is not hidden.
+    assert!(!app.body_hidden());
+    app.set_piece_visible(&Key::Part(1), false);
+    assert!(app.body_hidden(), "every body hidden is the model hidden");
+    app.set_piece_visible(&Key::Part(1), true);
+    // Saved and reopened: the hidden body stays hidden, its faces too.
+    let path = dir.path().join("bodies.flc");
+    app.save_document(path.clone()).unwrap();
+    crate::home::tests::drain(&mut app);
+    let mut reopened = Workspace::default();
+    reopened.open_document(path, false).unwrap();
+    reopened.auto_load_results(&egui::Context::default());
+    assert!(reopened.job.is_none(), "no tool runs on open");
+    crate::home::tests::drain(&mut reopened);
+    assert!(!reopened.piece_visible(&Key::Part(2)));
+    assert_eq!(
+        reopened.shown_faces(),
+        [true, true, true, true, false, false, false, false]
+    );
+}
+
+/// Review of #147, finding 5: a document saved before bodies were pieces
+/// hid a model of several bodies with the whole-model key `body`. Once the
+/// model reads as several bodies, that key becomes every body's, so the
+/// model stays hidden and each body can be shown again from its row.
+#[test]
+fn a_hidden_model_from_before_bodies_were_pieces_hides_every_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_bodies(dir.path());
+    app.geometry_tree.hidden = fluidcraft::geometry_tree::Hidden::from_value(
+        &serde_json::json!({"version": 1, "hidden": ["body"]}),
+    );
+    let path = dir.path().join("older.flc");
+    app.save_document(path.clone()).unwrap();
+    crate::home::tests::drain(&mut app);
+    let mut reopened = Workspace::default();
+    reopened.open_document(path, false).unwrap();
+    reopened.auto_load_results(&egui::Context::default());
+    crate::home::tests::drain(&mut reopened);
+    assert!(reopened.preview_ready(), "{}", reopened.status);
+    assert!(!reopened.piece_visible(&Key::Part(1)));
+    assert!(!reopened.piece_visible(&Key::Part(2)));
+    assert!(reopened.piece_visible(&Key::Body), "no key without a row");
+    assert!(reopened.body_hidden());
+    assert_eq!(reopened.shown_faces(), [false; 8]);
+    reopened.set_piece_visible(&Key::Part(1), true);
+    assert_eq!(
+        reopened.shown_faces(),
+        [true, true, true, true, false, false, false, false]
+    );
+}
+
+/// #147 with #149: a document saved before bodies were pieces assigned
+/// the whole model's material to `body`. Reopened, once its model reads as
+/// two bodies, each body has that material (none is left Unassigned), and
+/// saving again keeps them.
+#[test]
+fn the_material_of_a_model_from_before_bodies_were_pieces_is_each_bodys() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_bodies(dir.path());
+    let steel = fluidcraft::material_library::lookup("default/solid/stainless-steel-304").unwrap();
+    app.materials = Default::default();
+    app.materials.assign(&[Key::Body.text()], &steel);
+    let path = dir.path().join("older-material.flc");
+    app.save_document(path.clone()).unwrap();
+    crate::home::tests::drain(&mut app);
+    let mut reopened = Workspace::default();
+    reopened.open_document(path.clone(), false).unwrap();
+    reopened.auto_load_results(&egui::Context::default());
+    crate::home::tests::drain(&mut reopened);
+    assert!(reopened.preview_ready(), "{}", reopened.status);
+    for body in [Key::Part(1), Key::Part(2)] {
+        assert_eq!(
+            reopened.materials.reference_of(&body.text()),
+            Some("default/solid/stainless-steel-304"),
+            "{body:?}"
+        );
+    }
+    assert_eq!(reopened.materials.reference_of(&Key::Body.text()), None);
+    let pieces = reopened.geometry_pieces();
+    assert!(pieces
+        .iter()
+        .all(|p| reopened.piece_material(p).as_deref() == Some("Stainless steel 304")));
+    reopened.save_document(path.clone()).unwrap();
+    crate::home::tests::drain(&mut reopened);
+    let mut again = Workspace::default();
+    again.open_document(path, false).unwrap();
+    assert_eq!(
+        again.materials.reference_of(&Key::Part(2).text()),
+        Some("default/solid/stainless-steel-304")
+    );
+}
+
+/// Review of #147 (round 2), finding 6: an older document whose hidden
+/// list is full keeps the whole model hidden (no body is shown by a half
+/// migration); showing a body drops the keys of pieces no longer there,
+/// which makes room, and shows that body alone.
+#[test]
+fn a_hidden_model_with_a_full_hidden_list_stays_hidden_whole() {
+    use fluidcraft::geometry_tree::{Hidden, MAX_HIDDEN};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_bodies(dir.path());
+    let mut hidden = Hidden::default();
+    assert!(hidden.set_visible(&Key::Body, false));
+    for n in 0..MAX_HIDDEN - 1 {
+        assert!(hidden.set_visible(&Key::Region(format!("gone {n}")), false));
+    }
+    app.geometry_tree.hidden = hidden;
+    let path = dir.path().join("full.flc");
+    app.save_document(path.clone()).unwrap();
+    crate::home::tests::drain(&mut app);
+    let mut reopened = Workspace::default();
+    reopened.open_document(path, false).unwrap();
+    reopened.auto_load_results(&egui::Context::default());
+    crate::home::tests::drain(&mut reopened);
+    assert!(reopened.preview_ready(), "{}", reopened.status);
+    assert!(!reopened.piece_visible(&Key::Part(1)));
+    assert!(!reopened.piece_visible(&Key::Part(2)));
+    assert!(reopened.body_hidden());
+    assert_eq!(reopened.shown_faces(), [false; 8]);
+    reopened.set_piece_visible(&Key::Part(1), true);
+    assert_eq!(reopened.status, "Body 1 shown");
+    assert_eq!(
+        reopened.shown_faces(),
+        [true, true, true, true, false, false, false, false]
+    );
+    assert!(!reopened.piece_visible(&Key::Part(2)));
+}
+
+/// A STEP model of two pipes side by side, previewed, on Geometry.
+fn two_bodies(dir: &std::path::Path) -> Workspace {
+    use fluidcraft::step_faces::FaceGroup;
+    let one = crate::geometry_import::gui_tests::step_faces_text();
+    let surface = fluidcraft::internal_flow::FluidRegion::parse(&one).unwrap();
+    let mut faces = fluidcraft::step_faces::faces_of(&surface);
+    let moved: Vec<FaceGroup> = faces
+        .iter()
+        .map(|f| FaceGroup {
+            triangles: f
+                .triangles
+                .iter()
+                .map(|t| t.map(|v| [v[0] + 20., v[1], v[2]]))
+                .collect(),
+        })
+        .collect();
+    faces.extend(moved);
+    let text = fluidcraft::step_faces::tagged_surface(&faces).to_ascii();
+    let (mut app, _root) = crate::home::tests::fixture_in(dir, "two-bodies", &text, 0.001);
+    app.case = dir.join("case").to_string_lossy().into_owned();
+    app.finish_preview(true);
+    crate::home::tests::drain(&mut app);
+    assert!(app.preview_ready(), "{}", app.status);
+    app.navigate(Route::Setup(GEOMETRY));
+    app
 }

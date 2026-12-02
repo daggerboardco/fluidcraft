@@ -32,6 +32,26 @@ fn choose(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, target: &s
     settled(app, ctx, size);
 }
 
+/// Open the focused Geometry row's menu with `key` (Shift+F10 or the Menu
+/// key), walk down to `item` and choose it (#147).
+fn menu_item(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    key: (egui::Key, egui::Modifiers),
+    item: &str,
+) {
+    press(app, ctx, size, key.0, key.1);
+    let found = (0..20).any(|_| {
+        settled(app, ctx, size).as_deref() == Some(item) || {
+            press(app, ctx, size, egui::Key::ArrowDown, egui::Modifiers::NONE);
+            false
+        }
+    });
+    assert!(found, "{size:?}: {item} in the Geometry menu");
+    press(app, ctx, size, egui::Key::Enter, egui::Modifiers::NONE);
+}
+
 fn geometry_app() -> Workspace {
     Workspace {
         home_page: false,
@@ -62,15 +82,22 @@ fn change_length_units_by_keyboard_from_the_geometry_branch() {
             .unwrap();
         assert!(description.starts_with("mm"), "{size:?}: {description}");
         assert!(
-            description.contains("Shift+F10 to change length units"),
+            description.contains("Shift+F10 for Import geometry, Name faces, Change length units"),
             "{size:?}: {description}"
         );
-        // Shift+F10 opens the dialog with focus on its unit choice.
-        press(&mut app, &ctx, size, egui::Key::F10, egui::Modifiers::SHIFT);
+        // Shift+F10 opens the Geometry menu (#147); its Change length
+        // units to cm opens the dialog with focus on its unit choice.
+        menu_item(
+            &mut app,
+            &ctx,
+            size,
+            (egui::Key::F10, egui::Modifiers::SHIFT),
+            "Change length units to cm",
+        );
         assert!(app.length_units.is_some(), "{size:?}");
         assert_eq!(
             settled(&mut app, &ctx, size).as_deref(),
-            Some("Change length units to: mm"),
+            Some("Change length units to: cm"),
             "{size:?}"
         );
         let names = labels(frame_at(&mut app, &ctx, size, vec![]));
@@ -139,10 +166,16 @@ fn change_length_units_by_keyboard_from_the_geometry_branch() {
             "Undo Change length units"
         );
         // Escape closes it without a change, focus back on the branch.
-        press(&mut app, &ctx, size, egui::Key::Menu, egui::Modifiers::NONE);
+        menu_item(
+            &mut app,
+            &ctx,
+            size,
+            (egui::Key::Menu, egui::Modifiers::NONE),
+            "Change length units to cm",
+        );
         assert!(
             app.length_units.is_some(),
-            "{size:?}: the Menu key opens it"
+            "{size:?}: the Menu key's menu opens it"
         );
         settled(&mut app, &ctx, size);
         press(

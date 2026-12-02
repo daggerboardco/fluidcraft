@@ -188,6 +188,67 @@ pub fn tagged_surface(faces: &[FaceGroup]) -> FluidRegion {
     }
 }
 
+/// Which body each face belongs to (#147), numbered from 0 in face order:
+/// faces that share a vertex are one body. The converter tessellates the
+/// edges two faces share once, so their vertices coincide; positions are
+/// compared after rounding to a millionth of the model's size, so a value
+/// written and read back as text still meets its neighbour. A face with no
+/// triangles touches nothing: it is counted with the first body rather
+/// than making a body of its own.
+pub fn bodies_of(faces: &[FaceGroup]) -> Vec<usize> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for v in faces.iter().flat_map(|f| f.triangles.iter().flatten()) {
+        for i in 0..3 {
+            lo[i] = lo[i].min(v[i]);
+            hi[i] = hi[i].max(v[i]);
+        }
+    }
+    let size = (0..3).map(|i| hi[i] - lo[i]).fold(0., f64::max);
+    let step = if size > 0. && size.is_finite() {
+        size * 1e-6
+    } else {
+        1.
+    };
+    let key = |v: &Vec3| v.map(|c| (c / step).round() as i64);
+    // Union-find over faces, joined through the first face seen at each
+    // rounded vertex.
+    let mut parent: Vec<usize> = (0..faces.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut seen: std::collections::HashMap<[i64; 3], usize> = Default::default();
+    for (index, face) in faces.iter().enumerate() {
+        for v in face.triangles.iter().flatten() {
+            let other = *seen.entry(key(v)).or_insert(index);
+            let (a, b) = (root(&mut parent, index), root(&mut parent, other));
+            if a != b {
+                parent[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut number: std::collections::HashMap<usize, usize> = Default::default();
+    (0..faces.len())
+        .map(|i| {
+            if faces[i].triangles.is_empty() {
+                return 0;
+            }
+            let r = root(&mut parent, i);
+            let next = number.len();
+            *number.entry(r).or_insert(next)
+        })
+        .collect()
+}
+
+/// How many bodies [`bodies_of`] found.
+pub fn body_count(bodies: &[usize]) -> usize {
+    bodies.iter().max().map_or(0, |b| b + 1)
+}
+
 /// Starting names for the faces: open-end caps are the inlet and the outlet,
 /// everything else is wall.
 ///
@@ -654,6 +715,48 @@ pub(crate) mod tests {
             }
         }
         faces
+    }
+
+    #[test]
+    fn faces_that_share_a_vertex_are_one_body_and_apart_are_another() {
+        let mut faces = cylinder_faces();
+        assert_eq!(bodies_of(&faces), [0, 0, 0, 0], "one cylinder");
+        // A second cylinder beside it: its faces are a second body, and
+        // bodies are numbered in face order.
+        let moved: Vec<FaceGroup> = cylinder_faces()
+            .into_iter()
+            .map(|f| FaceGroup {
+                triangles: f
+                    .triangles
+                    .iter()
+                    .map(|t| t.map(|v| [v[0] + 20., v[1], v[2]]))
+                    .collect(),
+            })
+            .collect();
+        faces.insert(1, moved[2].clone());
+        faces.extend(moved.iter().cloned());
+        assert_eq!(bodies_of(&faces), [0, 1, 0, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(body_count(&bodies_of(&faces)), 2);
+        assert_eq!(body_count(&[]), 0);
+        // A face with no triangles makes no body of its own (review of
+        // #147, finding 11): it is counted with the first body, never a
+        // panic, so a degenerate face adds no "Body N" piece.
+        let empty = vec![
+            FaceGroup {
+                triangles: Vec::new()
+            };
+            2
+        ];
+        assert_eq!(bodies_of(&empty), [0, 0]);
+        let mut one = cylinder_faces();
+        one.insert(
+            1,
+            FaceGroup {
+                triangles: Vec::new(),
+            },
+        );
+        assert_eq!(bodies_of(&one), [0, 0, 0, 0, 0]);
+        assert_eq!(body_count(&bodies_of(&one)), 1);
     }
 
     #[test]

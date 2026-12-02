@@ -2,8 +2,8 @@
 //! to boundary regions (#98). Faces are drawn in their region's colour with a
 //! legend; hover highlights a face, a click selects it, Shift or Ctrl+click
 //! adds or removes one, and a click on empty space clears the selection. The
-//! selection is shared with the face list on the task pane, which is the
-//! keyboard and screen-reader route to the same actions.
+//! selection is shared with the face list of Geometry → Name faces… (#147),
+//! which is the keyboard and screen-reader route to the same actions.
 //!
 //! The faces are drawn through a CPU depth buffer
 //! ([`fluidcraft::face_raster`]) that keeps the nearest face per pixel, and a
@@ -307,21 +307,22 @@ impl Workspace {
             self.status = "No faces selected: click faces in the 3D view or tick them in the face list, then assign them.".into();
             return false;
         }
-        match step_faces::assign(&mut self.face_names, &self.face_selection, name) {
+        let mut names = self.face_names.clone();
+        match step_faces::assign(&mut names, &self.face_selection, name) {
             Ok(count) => {
+                let mut choices = self.face_name_choices.clone();
                 if !geometry_import::FACE_NAMES.contains(&name)
-                    && !self.face_name_choices.iter().any(|c| c == name)
+                    && !choices.iter().any(|c| c == name)
                 {
-                    self.face_name_choices.push(name.to_string());
+                    choices.push(name.to_string());
                 }
-                let regions = self.face_regions();
-                self.domain.import_regions(&regions);
+                // The named command Name faces; the regions follow.
+                self.name_faces(names, choices);
                 self.status = format!(
                     "{} assigned to {name}; boundary regions: {}",
                     faces_count(count),
-                    regions.join(", ")
+                    self.face_regions().join(", ")
                 );
-                self.regions = Some(regions);
                 true
             }
             Err(error) => {

@@ -144,7 +144,7 @@ impl Workspace {
             home::ViewSurface::Faces(faces) => {
                 let legend = if self.pickable_faces().is_some() {
                     format!(
-                        "Faces coloured by boundary region: {}. Click a face to select it, Shift or Ctrl+click adds; right-click, Shift+F10 or the Menu key opens the assignment menu. By keyboard, tick faces in the face list on the task pane and assign them there, or with Shift+F10 here. ",
+                        "Faces coloured by boundary region: {}. Click a face to select it, Shift or Ctrl+click adds; right-click, Shift+F10 or the Menu key opens the assignment menu. By keyboard, tick faces in the face list of Name faces… (Shift+F10 on the Geometry row) and assign them there, or with Shift+F10 here. ",
                         regions()
                     )
                 } else {

@@ -482,12 +482,13 @@ fn assert_every_stage(app: &mut Workspace, ctx: &egui::Context, e: &Expected) {
             seen[stage]
         );
     };
-    // An STL lists its regions; a STEP model each face with its region.
-    if !seen[GEOMETRY].contains(&format!("Boundary regions: {}", e.regions.join(", "))) {
-        for region in e.regions {
-            has(GEOMETRY, &format!(": {region} |"));
-        }
-        has(GEOMETRY, "Region for face 1: ");
+    // Geometry has no task pane (#147): its row says the model's regions,
+    // and each region is a Geometry piece under it.
+    let about = app.branch_description(super::study_tree::Branch::Geometry);
+    assert!(about.contains("Boundary regions: "), "{about}");
+    for region in e.regions {
+        assert!(about.contains(region), "{region} in {about}");
+        has(GEOMETRY, &format!("| {region} |"));
     }
     has(PHYSICS, "Flow type: Internal flow");
     has(PHYSICS, "Water (Fluid): Fluid region");

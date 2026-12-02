@@ -52,6 +52,10 @@ pub(super) enum ViewSurface<'a> {
     Said(String),
 }
 
+/// Said when a kept face-tagged preview is not used because the model
+/// file has changed in place since it was made.
+pub(super) const MODEL_FILE_CHANGED: &str =
+    "The model file has changed since its preview was kept, so it is previewed again.";
 // Exact retained bytes are a collision-free content fingerprint. Both converter
 // invocations consume the private read-only snapshot, never reopen the original.
 pub(super) struct PreviewSource {
@@ -167,14 +171,26 @@ pub(super) fn read_display_surface_within(
             StepFaces {
                 summaries: faces.iter().map(|f| f.summary()).collect(),
                 guess: fluidcraft::step_faces::guess_names(&faces),
+                bodies: fluidcraft::step_faces::bodies_of(&faces),
                 faces: std::sync::Arc::new(faces),
             }
         });
+    let tagged = faces.as_ref().map(|_| std::sync::Arc::from(bytes));
     Ok(ReadSurface {
         surface,
         faces,
         drawn,
+        tagged,
+        record: None,
+        stale: false,
     })
+}
+/// A STEP model's face-tagged preview as the document keeps it (#147):
+/// the converter's surface and which source it was made from.
+#[derive(Clone, PartialEq)]
+pub(super) struct StoredPreview {
+    pub(super) record: fluidcraft::geometry_preview::Record,
+    pub(super) bytes: std::sync::Arc<[u8]>,
 }
 /// A read preview: the surface and, for a STEP model, its faces.
 pub(super) struct ReadSurface {
@@ -182,6 +198,14 @@ pub(super) struct ReadSurface {
     pub(super) faces: Option<StepFaces>,
     /// Small enough to draw in the viewport.
     pub(super) drawn: bool,
+    /// A STEP model's face-tagged surface as read, kept in the document.
+    pub(super) tagged: Option<std::sync::Arc<[u8]>>,
+    /// The record of `tagged`: which source bytes it was made from. Worked
+    /// out by the reader, off the UI thread, as it hashes the source.
+    pub(super) record: Option<fluidcraft::geometry_preview::Record>,
+    /// A kept preview was read for a source it was not made from (the
+    /// model file changed in place since): it must not be shown.
+    pub(super) stale: bool,
 }
 /// The faces of a previewed STEP model, what the Geometry stage lists of
 /// each, and the converter-independent first guess at their names.
@@ -190,9 +214,11 @@ pub(super) struct StepFaces {
     pub(super) faces: std::sync::Arc<Vec<fluidcraft::step_faces::FaceGroup>>,
     pub(super) summaries: Vec<fluidcraft::step_faces::FaceSummary>,
     pub(super) guess: Vec<String>,
+    /// The body of each face (#147): faces that touch are one body.
+    pub(super) bodies: Vec<usize>,
 }
 // Fixed-memory exact comparison detects same-size, same-mtime replacement.
-fn source_matches(path: &str, expected: &[u8]) -> bool {
+pub(super) fn source_matches(path: &str, expected: &[u8]) -> bool {
     use std::io::Read;
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
@@ -221,6 +247,21 @@ impl Workspace {
             self.preview_mesh = None;
         }
         fresh
+    }
+    /// The bytes last read from the current model file, if its preview
+    /// snapshot is of it.
+    pub(super) fn preview_source_bytes(&self) -> Option<std::sync::Arc<[u8]>> {
+        self.preview_source
+            .as_ref()
+            .filter(|source| source.original == self.geometry)
+            .map(|source| source.bytes.clone())
+    }
+    /// The model file was found to hold other bytes than its preview's
+    /// snapshot (changed in place since it was read).
+    pub(super) fn preview_source_changed(&self) -> bool {
+        self.preview_source
+            .as_ref()
+            .is_some_and(|s| s.original == self.geometry && !s.fresh)
     }
     pub(super) fn preview_ready(&self) -> bool {
         self.preview_mesh.is_some()
@@ -334,7 +375,11 @@ impl Workspace {
     }
     /// Whether the imported model's body is hidden in the tree (#107).
     pub(super) fn body_hidden(&self) -> bool {
-        !self.piece_visible(&fluidcraft::geometry_tree::Key::Body)
+        use fluidcraft::geometry_tree::Key;
+        match self.body_count() {
+            n if n > 1 => (1..=n as u32).all(|b| !self.piece_visible(&Key::Part(b))),
+            _ => !self.piece_visible(&Key::Body),
+        }
     }
     /// Why the imported model has no current preview: it is being read,
     /// its last preview failed, or it is not previewed (for example since
@@ -366,8 +411,66 @@ impl Workspace {
         }
     }
     pub(super) fn preview_geometry(&mut self) {
-        if !self.case_editable() {
+        let Some((kind, root, staged)) = self.stage_source() else {
             return;
+        };
+        if kind == fluidcraft::geometry::SourceKind::Stl {
+            // An STL needs no conversion: read the snapshot in model units.
+            self.status = "Reading imported geometry…".into();
+            self.read_surface_background(staged, true, self.scale, None);
+            return;
+        }
+        // A STEP model is split into its faces, which the user names.
+        let out = root.join("faces.stl");
+        self.start(Command::Geometry {
+            command: fluidcraft::cli::GeometryCommand::Faces {
+                input: staged,
+                out: out.clone(),
+                solidcraft: None,
+            },
+        });
+        if self.job.is_some() || self.documents.persisting() {
+            self.preview_file = Some(out);
+        }
+    }
+    /// Show a STEP model from its face-tagged preview `stored`, kept in the
+    /// document or from its last preview, with no tool run (#147): at the
+    /// current scale, so a change of the model's unit needs no converter.
+    /// Only for the bytes it was made from: the reader checks the file's
+    /// bytes as copied now against its record, and a model file changed in
+    /// place since is previewed again instead (review of #147, round 2).
+    /// A model that is not STEP is previewed as usual.
+    pub(super) fn restore_preview(&mut self, stored: StoredPreview) {
+        let Some((kind, root, _)) = self.stage_source() else {
+            return;
+        };
+        if kind != fluidcraft::geometry::SourceKind::Step {
+            self.status = "Reading imported geometry…".into();
+            let staged = self.preview_source.as_ref().map(|s| s.staged.clone());
+            if let Some(staged) = staged {
+                self.read_surface_background(staged, true, self.scale, None);
+            }
+            return;
+        }
+        let path = root.join("faces.stl");
+        if let Err(error) = std::fs::write(&path, &stored.bytes) {
+            self.status = format!("Cannot read the stored preview: {error}");
+            return;
+        }
+        self.status = "Reading imported geometry…".into();
+        self.read_surface_background(path, true, self.scale, Some(stored.record.source));
+    }
+    /// Copy the model into a private read-only snapshot for its preview and
+    /// case creation: its kind, the snapshot's folder and the snapshot.
+    fn stage_source(
+        &mut self,
+    ) -> Option<(
+        fluidcraft::geometry::SourceKind,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    )> {
+        if !self.case_editable() {
+            return None;
         }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
@@ -388,7 +491,7 @@ impl Workspace {
             Err(error) => {
                 self.preview_failed = Some((self.geometry.clone(), self.scale.to_bits()));
                 self.status = format!("Cannot import: {error}");
-                return;
+                return None;
             }
         };
         // Case creation reads this snapshot; its extension says how.
@@ -412,12 +515,14 @@ impl Workspace {
                     "Cannot copy the geometry for its preview: {error}; retained {}",
                     root.display()
                 );
-                return;
+                return None;
             }
         };
         self.preview_mesh = None;
         self.regions = None;
         self.step_faces = None;
+        self.preview_store = None;
+        self.source_digest = None;
         self.preview_source = Some(PreviewSource {
             original: self.geometry.clone(),
             scale: self.scale.to_bits(),
@@ -429,24 +534,7 @@ impl Workspace {
             staged: staged.clone(),
             successful: false,
         });
-        if kind == fluidcraft::geometry::SourceKind::Stl {
-            // An STL needs no conversion: read the snapshot in model units.
-            self.status = "Reading imported geometry…".into();
-            self.read_surface_background(staged, true, self.scale);
-            return;
-        }
-        // A STEP model is split into its faces, which the user names.
-        let out = root.join("faces.stl");
-        self.start(Command::Geometry {
-            command: fluidcraft::cli::GeometryCommand::Faces {
-                input: staged,
-                out: out.clone(),
-                solidcraft: None,
-            },
-        });
-        if self.job.is_some() || self.documents.persisting() {
-            self.preview_file = Some(out);
-        }
+        Some((kind, root, staged))
     }
     pub(super) fn finish_preview(&mut self, success: bool) {
         let Some(path) = self.preview_file.take() else {
@@ -460,13 +548,19 @@ impl Workspace {
             return;
         }
         // The face-tagged surface is in model units, as an imported STL.
-        self.read_surface_background(path, true, self.scale);
+        self.read_surface_background(path, true, self.scale, None);
     }
+    /// Read the surface at `path` on a worker. For a preview, the worker
+    /// checks the model file still holds the snapshot's bytes and works out
+    /// the face-tagged preview's record from them; `kept` is the source
+    /// digest of a kept preview being shown again, which must be the
+    /// snapshot's (else the read is `stale`).
     pub(super) fn read_surface_background(
         &mut self,
         path: std::path::PathBuf,
         preview: bool,
         scale: f32,
+        kept: Option<String>,
     ) {
         let step = fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
             .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Step);
@@ -498,14 +592,27 @@ impl Workspace {
                         );
                         path
                     };
-                    let mesh = read_display_surface(&path, scale, preview && step)?;
+                    let mut read = read_display_surface(&path, scale, preview && step)?;
                     if let Some((original, bytes)) = source {
                         anyhow::ensure!(
                             source_matches(&original, &bytes),
                             "Source changed — preview again"
                         );
+                        if read.tagged.is_some() || kept.is_some() {
+                            let source = fluidcraft::geometry_preview::digest(&bytes);
+                            read.stale = kept.is_some_and(|kept| kept != source);
+                            read.record = read.tagged.as_ref().map(|tagged| {
+                                fluidcraft::geometry_preview::Record {
+                                    source,
+                                    preview: fluidcraft::geometry_preview::digest(tagged),
+                                }
+                            });
+                        }
+                    } else if kept.is_some() {
+                        // No snapshot to check a kept preview against.
+                        read.stale = true;
                     }
-                    Ok(mesh)
+                    Ok(read)
                 })()
                 .map_err(|e| format!("{e}; staging retained"));
                 let _ = send.send(result);
@@ -549,10 +656,23 @@ impl Workspace {
                         "Generated surface read (not a volume mesh): select Mesh to see it.".into();
                 }
             }
+            Ok(read) if read.stale => {
+                // The kept preview is of bytes the model file no longer
+                // holds: never shown or kept as the new file's. The model
+                // is previewed again, as one never previewed is.
+                self.preview_store = None;
+                self.opened_preview = None;
+                self.source_digest = None;
+                self.preview_geometry();
+                self.status = format!("{MODEL_FILE_CHANGED} {}", self.status);
+            }
             Ok(ReadSurface {
                 mut surface,
                 faces,
                 drawn,
+                tagged,
+                record,
+                ..
             }) => {
                 let step =
                     fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
@@ -583,7 +703,33 @@ impl Workspace {
                             faces.summaries.iter().map(|f| f.fingerprint()).collect();
                         let count = faces.faces.len();
                         self.step_faces = Some(faces);
+                        // An older document's hidden model is every body,
+                        // and so is its material (#149).
+                        let bodies = self.body_count();
+                        self.geometry_tree.hidden.migrate_model_key(bodies);
+                        if bodies > 1 {
+                            use fluidcraft::geometry_tree::Key;
+                            let parts: Vec<String> =
+                                (1..=bodies as u32).map(|n| Key::Part(n).text()).collect();
+                            self.materials.migrate_key(&Key::Body.text(), &parts);
+                        }
+                        // Kept in the document with the source it shows:
+                        // the snapshot read from the model file.
+                        // The record was worked out by the reader.
+                        self.preview_store = tagged
+                            .zip(record)
+                            .map(|(bytes, record)| StoredPreview { record, bytes });
+                        self.source_digest = self
+                            .preview_store
+                            .as_ref()
+                            .zip(self.preview_source.as_ref())
+                            .map(|(stored, source)| {
+                                (source.original.clone(), stored.record.source.clone())
+                            });
                         self.face_selection.clear();
+                        // Redo of the Import geometry that brought this
+                        // model shows it from this preview.
+                        self.settle_import();
                         let regions = self.face_regions();
                         self.domain.import_regions(&regions);
                         self.status = format!(
@@ -601,6 +747,7 @@ impl Workspace {
                         // A STEP model whose faces could not be told apart
                         // is one surface; its solid name is the converter's.
                         self.step_faces = None;
+                        self.preview_store = None;
                         if step {
                             surface.regions.clear();
                         }
@@ -616,6 +763,11 @@ impl Workspace {
                         };
                         self.regions = Some(surface.regions);
                     }
+                }
+                // Put back from the copy kept when it was replaced: said with
+                // what was read, so the reading does not hide it.
+                if self.model_is_kept_copy() {
+                    self.status = format!("{} {}", self.status, super::commands::KEPT_COPY_USED);
                 }
                 self.refresh_preview();
             }
@@ -731,8 +883,7 @@ impl Workspace {
                 self.case.clear();
                 self.geometry.clear();
                 self.mesh = None;
-                self.preview_source = None;
-                self.preview_mesh = None;
+                self.forget_model_preview();
                 self.apply_setup_value(&serde_json::Value::Null, true);
                 let name = study.name.clone();
                 self.set_case(path, Some((study, root)));
@@ -766,11 +917,15 @@ impl Workspace {
         self.pending_location.clear();
         self.finish_selection_prompt();
     }
-    fn finish_selection_prompt(&mut self) {
+    pub(super) fn finish_selection_prompt(&mut self) {
         self.confirmation_focus = None;
         self.selection_focus = None;
         self.documents.selection_prompt_focused = false;
-        self.restore_commands_focus = 2;
+        // The model chosen here may have opened the Import geometry dialog:
+        // it holds focus, and gives it back to the menu bar when it closes.
+        if self.unit_dialog.is_none() {
+            self.restore_commands_focus = 2;
+        }
     }
     // Why the dialog's study cannot be created: a model that is not a STEP
     // or STL file, a name that cannot be a folder, or a Study folder that
@@ -867,6 +1022,7 @@ impl Workspace {
         };
         let case = study.case_folder(&root).to_string_lossy().into_owned();
         self.geometry.clear();
+        self.forget_model_preview();
         // Both starts load their setup: the Box baseline template's setup is
         // the default setup (the engine's box baseline), as is a new case's.
         self.apply_setup_value(&serde_json::Value::Null, true);
@@ -874,8 +1030,6 @@ impl Workspace {
         self.set_case(case, Some((study, root)));
         self.marks = Default::default();
         self.settle_case_files();
-        self.preview_source = None;
-        self.preview_mesh = None;
         self.mesh = None;
         self.detail.clear();
         self.study_tree = Default::default();
@@ -1251,9 +1405,27 @@ endsolid test
         preview: &str,
         scale: f32,
     ) -> (Workspace, std::path::PathBuf) {
+        fixture_with_model(parent, name, preview, scale, false)
+    }
+    /// As [`fixture_in`]; `apart`: the model file is in a folder of its
+    /// own beside the snapshot's, so it outlives the snapshot when a new
+    /// preview replaces it, as a user's file does.
+    pub(in super::super) fn fixture_with_model(
+        parent: &std::path::Path,
+        name: &str,
+        preview: &str,
+        scale: f32,
+        apart: bool,
+    ) -> (Workspace, std::path::PathBuf) {
         let root = parent.join(format!("preview-regression-{}-{name}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
-        let original = root.join("original.step");
+        let original = if apart {
+            let model = parent.join(format!("model-{}-{name}", std::process::id()));
+            std::fs::create_dir(&model).unwrap();
+            model.join("original.step")
+        } else {
+            root.join("original.step")
+        };
         let staged = root.join("source.step");
         std::fs::write(&original, b"original").unwrap();
         std::fs::write(&staged, b"original").unwrap();
@@ -1512,7 +1684,7 @@ endsolid test
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
-    fn wait_for_source_check(app: &mut Workspace) {
+    pub(in super::super) fn wait_for_source_check(app: &mut Workspace) {
         app.preview_source.as_mut().unwrap().checked =
             std::time::Instant::now() - std::time::Duration::from_secs(1);
         app.refresh_preview();

@@ -12,6 +12,8 @@ mod examples;
 mod face_picking;
 #[path = "gui/fields.rs"]
 mod fields;
+#[path = "gui/geometry_dialogs.rs"]
+mod geometry_dialogs;
 #[path = "gui/geometry_import.rs"]
 mod geometry_import;
 #[path = "gui/geometry_tree.rs"]
@@ -84,7 +86,7 @@ const MODEL_LOADING: &str = "Loading the model…";
 /// What the 3D view shows (and says) when the imported model has no
 /// current preview, for example after its scale changed.
 const MODEL_NOT_PREVIEWED: &str =
-    "The model is not previewed: select Geometry and choose Preview geometry and dimensions.";
+    "The model is not previewed: right-click Geometry and choose Preview geometry.";
 /// What the 3D view shows (and says) when the model's body is hidden.
 const MODEL_HIDDEN: &str = "The model is hidden: show it from Geometry in the Design study tree.";
 /// The compass circle's radius, as the kit draws it: a press inside drags.
@@ -435,6 +437,19 @@ struct Workspace {
     regions: Option<Vec<String>>,
     // The faces of a previewed STEP model; each is named a boundary region.
     step_faces: Option<home::StepFaces>,
+    // The current STEP model's face-tagged preview, kept in the document so
+    // a reopened study lists its faces with no tool run (#147).
+    preview_store: Option<home::StoredPreview>,
+    // A stored preview read from an opened document, waiting to be shown.
+    opened_preview: Option<home::StoredPreview>,
+    // The model file the stored preview belongs to and the SHA-256 of the
+    // bytes read from it: a preview is kept only while its record names
+    // this source and the model is still this file (#147).
+    source_digest: Option<(String, String)>,
+    // The Import geometry or Model unit dialog, while open (#147).
+    unit_dialog: Option<geometry_dialogs::UnitDialog>,
+    // Name faces…, External volume… or the geometry review, while open.
+    geometry_dialog: Option<geometry_dialogs::OpenDialog>,
     // One region name per STEP face, saved with the setup.
     face_names: Vec<String>,
     // Area and centre of each named face, saved with the names: names apply
@@ -534,6 +549,8 @@ struct Workspace {
     closing: bool,
     recovery: Option<String>,
     folder_dialog: rfd::AsyncFileDialog,
+    // Import geometry's file chooser (native in the app; tests answer it).
+    geometry_chooser: geometry_import::FileChooser,
     folder_pick: Option<std::sync::mpsc::Receiver<Result<Option<std::path::PathBuf>, String>>>,
     prefs: preferences::Preferences,
     prefs_store: preferences::Store,
@@ -591,6 +608,11 @@ impl Default for Workspace {
             preview_read: None,
             regions: None,
             step_faces: None,
+            preview_store: None,
+            opened_preview: None,
+            source_digest: None,
+            unit_dialog: None,
+            geometry_dialog: None,
             face_names: Vec::new(),
             face_fingerprints: Vec::new(),
             face_name_choices: Vec::new(),
@@ -649,6 +671,13 @@ impl Default for Workspace {
             closing: false,
             recovery: None,
             folder_dialog: rfd::AsyncFileDialog::new(),
+            // Tests never open a native window: their chooser is cancelled
+            // unless a test gives its own answer.
+            geometry_chooser: if cfg!(test) {
+                std::sync::Arc::new(|_| Ok(None))
+            } else {
+                geometry_import::native_chooser()
+            },
             folder_pick: None,
             prefs: Default::default(),
             prefs_store: preferences::Store::Memory,
@@ -751,7 +780,9 @@ impl Workspace {
         // field loads once it is done.
         if self.auto_preview && self.case_editable() && !self.documents.persisting() {
             self.auto_preview = false;
-            if !self.geometry.is_empty() {
+            if let Some(stored) = self.opened_preview.take() {
+                self.restore_preview(stored);
+            } else if !self.geometry.is_empty() {
                 self.preview_geometry();
             }
             return;
@@ -1243,6 +1274,7 @@ impl Workspace {
             std::path::Path::new(&self.case).join("constant/geometry"),
             false,
             1.0,
+            None,
         );
     }
     fn inspect(&mut self) {
@@ -1311,36 +1343,8 @@ impl Workspace {
         self.geometry_review_ui(ui);
         self.stage_notice(ui);
         match self.stage {
-            GEOMETRY => {
-                self.geometry_stage(ui);
-                if !self.domain.internal() {
-                    ui.separator();
-                    let bounds = self.preview_bounds();
-                    self.domain.flow_box(ui, bounds);
-                }
-                ui.separator();
-                let blocker = self.creation_blocker();
-                let created = self.case_created();
-                ui.label(match (&blocker, created) {
-                    (_, true) => "The case files exist. Changes anywhere in the Design study tree update them at once.",
-                    (Some(blocker), false) => blocker.as_str(),
-                    (None, false) => {
-                        "Ready to create the case. Existing directories are never overwritten."
-                    }
-                });
-                if ui
-                    .add_enabled(
-                        blocker.is_none() && !created,
-                        egui::Button::new("Create independent case"),
-                    )
-                    .clicked()
-                {
-                    self.start(self.create_command());
-                }
-                if ui.button("Load generated surface").clicked() {
-                    self.load_surface();
-                }
-            }
+            // No task pane: see `render_panels`.
+            GEOMETRY => {}
             PHYSICS => self.physics_stage(ui),
             BOUNDARY_CONDITIONS => {
                 let bounds = self.preview_bounds();
@@ -1523,11 +1527,30 @@ impl Workspace {
         self.viewport_accessibility(ui, &response);
         self.face_toolbar_over(ui, rect, compass_rect);
         let hint = face_picking::viewport_hint(ui, rect, hint);
+        let hint_width = hint.size().x;
         ui.painter().with_clip_rect(rect).galley(
             rect.left_bottom() + vec2(12.0, -12.0 - hint.size().y),
             hint,
             t.text_dim,
         );
+        // Geometry shows the model's dimensions, bottom right (#147: what
+        // the Geometry task pane showed), where the hint leaves room.
+        if self.selected_branch() == study_tree::Branch::Geometry {
+            if let Some(text) = self.model_dimensions() {
+                let room = rect.width() - hint_width - 48.0;
+                let galley = ui.painter().layout(
+                    text,
+                    egui::FontId::proportional(13.0),
+                    t.text_dim,
+                    room.max(120.0),
+                );
+                ui.painter().with_clip_rect(rect).galley(
+                    rect.right_bottom() - vec2(12.0, 12.0) - galley.size(),
+                    galley,
+                    t.text_dim,
+                );
+            }
+        }
     }
 }
 impl Workspace {
@@ -1796,6 +1819,8 @@ impl Workspace {
         self.length_units_dialog(ctx);
         self.material_dialog(ctx);
         self.environment_dialog(ctx);
+        self.unit_dialog_ui(ctx);
+        self.geometry_dialog_ui(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {
@@ -1870,7 +1895,9 @@ impl Workspace {
                     });
             });
         self.study_tree_panel(root);
-        if self.menu_bar.task_pane {
+        // Geometry has no task pane (#147): its actions are in its menu,
+        // on the Ribbon and in the 3D view.
+        if self.menu_bar.task_pane && self.selected_branch() != study_tree::Branch::Geometry {
             egui::Panel::right("task")
                 .default_size(290.0)
                 .show(root, |ui| {

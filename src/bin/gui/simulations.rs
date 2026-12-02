@@ -630,6 +630,10 @@ impl Workspace {
                 if let Some(root) = source_root {
                     self.simulations.sources.insert(id, root);
                 }
+                if self.geometry != geometry {
+                    // Another model: nothing read from the last one stays.
+                    self.forget_model_preview();
+                }
                 self.geometry = geometry;
                 self.settle_legacy_units();
                 self.preview_source = None;

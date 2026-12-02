@@ -137,14 +137,16 @@ impl Editor {
         !self.enabled || self.setup.validate(solid).is_ok()
     }
     /// Geometry stage, External flow: the Flow box around the part.
-    pub fn flow_box(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) {
+    /// The flow box's controls; returns its first control, where a dialog
+    /// holding them puts focus first.
+    pub fn flow_box(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) -> egui::Id {
         ui.label("Flow box");
-        ui.checkbox(&mut self.enabled, "Set the flow box");
+        let first = ui.checkbox(&mut self.enabled, "Set the flow box").id;
         if !self.enabled {
             ui.label(
                 "The baseline box: inlet at x-min, outlet at x-max, walls on the other faces.",
             );
-            return;
+            return first;
         }
         ui.label("Fluid region: the entire box, or the exterior of the case's one solid if it has geometry.");
         let units = &mut self.units;
@@ -179,6 +181,7 @@ impl Editor {
             }
         }
         self.problem(ui, solid);
+        first
     }
 
     /// Boundary conditions stage: the condition on each region named on the
@@ -716,7 +719,9 @@ mod tests {
                             ..Default::default()
                         },
                         |ui| match stage {
-                            0 => editor.flow_box(ui, None),
+                            0 => {
+                                editor.flow_box(ui, None);
+                            }
                             1 => editor.mesh_settings(ui, &mut false, false),
                             _ => editor.momentum_settings(ui),
                         },

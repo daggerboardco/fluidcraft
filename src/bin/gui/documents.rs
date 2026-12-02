@@ -160,6 +160,78 @@ pub(super) fn replace_source(
     }
     Ok(())
 }
+/// Keep the STEP model's face-tagged preview in the document (#147), or
+/// remove the one kept when there is none.
+/// It goes in only with the source it was made from: the source asset
+/// just written must hash to its record, else (the model file was changed
+/// in place since its preview) neither the preview nor its record is kept.
+/// Runs on the persistence worker: it hashes the source.
+pub(super) fn replace_preview(
+    doc: &mut Document,
+    preview: Option<&super::home::StoredPreview>,
+) -> anyhow::Result<()> {
+    use fluidcraft::geometry_preview::{ASSET, VIEW_KEY};
+    let preview =
+        preview.filter(|stored| source_digest(doc).is_some_and(|d| d == stored.record.source));
+    match preview {
+        Some(stored) => doc.add_reader(ASSET, AssetKind::View, &stored.bytes[..]),
+        None => {
+            doc.delete_asset(ASSET);
+            if !doc.manifest().view[VIEW_KEY].is_null() {
+                let mut view = doc.manifest().view.clone();
+                if let Some(view) = view.as_object_mut() {
+                    view.remove(VIEW_KEY);
+                }
+                doc.set_view(view);
+            }
+            Ok(())
+        }
+    }
+}
+/// The digest of the source asset `doc` holds, as a preview record keeps it.
+fn source_digest(doc: &Document) -> Option<String> {
+    let (name, _) = stored_source(&doc.manifest().assets, "source/")?;
+    let mut hasher = fluidcraft::geometry_preview::Hasher::default();
+    doc.read_asset(&name, &mut hasher).ok()?;
+    Some(hasher.finish())
+}
+/// The face-tagged preview kept in `doc` for the source file `source`, if
+/// its record says it was made from that file and it is unchanged (#147).
+/// Read on the open worker, never on the UI thread: it hashes the source.
+fn stored_preview(doc: &Document, source: &std::path::Path) -> Option<super::home::StoredPreview> {
+    stored_preview_within(doc, source, fluidcraft::step_faces::FACE_FILE_LIMIT)
+}
+/// As [`stored_preview`], with a preview asset over `limit` bytes not read.
+pub(super) fn stored_preview_within(
+    doc: &Document,
+    source: &std::path::Path,
+    limit: u64,
+) -> Option<super::home::StoredPreview> {
+    use fluidcraft::geometry_preview::{Record, ASSET, VIEW_KEY};
+    let step = fluidcraft::geometry::SourceKind::of(source)
+        .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Step);
+    let record = Record::from_value(&doc.manifest().view[VIEW_KEY])?;
+    let asset = doc.manifest().assets.get(ASSET)?;
+    if !step || asset.bytes > limit {
+        return None;
+    }
+    let mut preview = Vec::new();
+    doc.read_asset(ASSET, &mut preview).ok()?;
+    let source = std::fs::read(source).ok()?;
+    record
+        .matches(&source, &preview)
+        .then(|| super::home::StoredPreview {
+            record,
+            bytes: std::sync::Arc::from(preview),
+        })
+}
+/// The source file an opened document's stored source was read to.
+fn opened_source(directory: &std::path::Path) -> Option<PathBuf> {
+    SOURCE_EXTENSIONS
+        .map(|extension| directory.join(format!("source.{extension}")))
+        .into_iter()
+        .find(|path| path.is_file())
+}
 /// The source stored under `prefix`: its asset name and file extension.
 pub(super) fn stored_source<V>(
     assets: &std::collections::BTreeMap<String, V>,
@@ -183,6 +255,10 @@ struct OpenedDocument {
     study: Option<(fluidcraft::study::Study, PathBuf)>,
     /// Said in the status once opened: a recovery without its Study folder.
     notice: Option<String>,
+    /// The model file the document opens on, and the face-tagged preview
+    /// it keeps for that file, read and checked here, off the UI thread.
+    model: String,
+    preview: Option<super::home::StoredPreview>,
 }
 impl OpenedDocument {
     /// `self_contained`: a downloaded example, opened as an unsaved copy
@@ -278,6 +354,14 @@ impl OpenedDocument {
                 std::fs::File::create(source_directory.path().join(format!("source.{extension}")))?,
             )?;
         }
+        // The model is the selected Scenario's, else the stored source.
+        let model = match simulations.selected_geometry() {
+            Some(geometry) => geometry.to_owned(),
+            None => opened_source(source_directory.path())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
+        let preview = stored_preview(&document, std::path::Path::new(&model));
         Ok(Self {
             case,
             simulations,
@@ -286,6 +370,8 @@ impl OpenedDocument {
             source_directory,
             study,
             notice,
+            model,
+            preview,
         })
     }
 }
@@ -344,6 +430,19 @@ pub(super) struct Documents {
     pub(super) capture_failed: bool,
 }
 impl Documents {
+    /// The open document's private folder, removed when the document is
+    /// closed or replaced: its stored source, and models Undo put back.
+    /// Whether `folder` is the open document's private folder.
+    pub(super) fn is_private_folder(&self, folder: Option<&std::path::Path>) -> bool {
+        let own = self.source_directory.as_ref().map(|d| d.path());
+        folder.is_some() && folder == own
+    }
+    pub(super) fn private_folder(&mut self) -> anyhow::Result<std::path::PathBuf> {
+        if self.source_directory.is_none() {
+            self.source_directory = Some(tempfile::tempdir()?);
+        }
+        Ok(self.source_directory.as_ref().unwrap().path().to_owned())
+    }
     pub(super) fn action_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -443,7 +542,7 @@ impl Workspace {
         )
     }
     fn view_value(&self) -> serde_json::Value {
-        merge_metadata(
+        let mut view = merge_metadata(
             &self.documents.view_metadata,
             &self.documents.view_baseline,
             serde_json::json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,"pan":[self.pan.x,self.pan.y],"visible":self.visible,
@@ -451,7 +550,23 @@ impl Workspace {
                 "slices": self.fields.slices.value(),
                 "result_units": self.fields.legend_units,
                 "geometry": self.geometry_tree.hidden.value()}),
-        )
+        );
+        // The record goes with the preview it describes, and only with it:
+        // an opened record that is not used is dropped with its asset.
+        if let Some(view) = view.as_object_mut() {
+            match self.kept_store() {
+                Some(stored) => {
+                    view.insert(
+                        fluidcraft::geometry_preview::VIEW_KEY.into(),
+                        stored.record.value(),
+                    );
+                }
+                None => {
+                    view.remove(fluidcraft::geometry_preview::VIEW_KEY);
+                }
+            }
+        }
+        view
     }
     /// `new_case`: an empty setup for a new or closed document starts from the
     /// app-wide rank default; a stored setup without ranks keeps 1.
@@ -576,6 +691,39 @@ impl Workspace {
             baseline.insert("unit_system".into(), serde_json::json!(stored_system));
         }
     }
+    /// The face-tagged preview the document keeps (#147): the current
+    /// model's, or the opened document's own while it is not shown yet.
+    /// None unless its record names the source last read from the current
+    /// model file: a preview never outlives its model into another
+    /// document, whichever path replaced the model. None as well once the
+    /// file is found to hold other bytes than those last read from it (it
+    /// was changed in place); a save also checks the source it writes
+    /// against the record ([`replace_preview`]).
+    pub(super) fn kept_store(&self) -> Option<&super::home::StoredPreview> {
+        let stored = self
+            .preview_store
+            .as_ref()
+            .or(self.opened_preview.as_ref())?;
+        let (file, digest) = self.source_digest.as_ref()?;
+        let changed = self.preview_source_changed();
+        (*file == self.geometry && !file.is_empty() && *digest == stored.record.source && !changed)
+            .then_some(stored)
+    }
+    pub(super) fn kept_preview(&self) -> Option<super::home::StoredPreview> {
+        self.kept_store().cloned()
+    }
+    /// Forget the model's preview and all read from it: its snapshot, mesh,
+    /// faces, regions and the stored preview with its source digest. Every
+    /// path that clears or replaces the model calls it (#147).
+    pub(super) fn forget_model_preview(&mut self) {
+        self.preview_source = None;
+        self.preview_mesh = None;
+        self.step_faces = None;
+        self.regions = None;
+        self.preview_store = None;
+        self.opened_preview = None;
+        self.source_digest = None;
+    }
     pub(super) fn sync_document(&mut self, capture: bool) -> anyhow::Result<()> {
         anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
         if self.documents.document.is_none() {
@@ -583,6 +731,7 @@ impl Workspace {
         }
         let setup = self.setup_value();
         let view = self.view_value();
+        let kept = self.kept_preview();
         let inputs = (self.case.clone(), self.geometry.clone());
         let changed = self.documents.observed_inputs.as_ref() != Some(&inputs);
         self.documents.observed_inputs = Some(inputs);
@@ -599,6 +748,7 @@ impl Workspace {
                     document_case::capture(doc, std::path::Path::new(&self.case))?;
                 }
                 replace_source(doc, "source/", &self.geometry)?;
+                replace_preview(doc, kept.as_ref())?;
                 Ok(())
             })?;
         }
@@ -615,6 +765,7 @@ impl Workspace {
         let case = self.case.clone();
         // Capture the actual selected geometry, not a stale preview snapshot.
         let geometry = self.geometry.clone();
+        let preview = self.kept_preview();
         let document = self.documents.document.take().unwrap();
         self.documents.worker = Some(PersistenceWorker::spawn(
             document,
@@ -626,6 +777,7 @@ impl Workspace {
                         document_case::capture(doc, std::path::Path::new(&case))?;
                     }
                     replace_source(doc, "source/", &geometry)?;
+                    replace_preview(doc, preview.as_ref())?;
                     Ok(())
                 })
             },
@@ -845,6 +997,7 @@ impl Workspace {
         let capture = self.job.is_none();
         let case = self.case.clone();
         let geometry = self.geometry.clone();
+        let preview = self.kept_preview();
         let scenario_paths = self.simulations.case_paths.clone();
         let geometry_paths = self.simulations.geometry_paths.clone();
         let destination = path.clone();
@@ -918,6 +1071,7 @@ impl Workspace {
                             }
                         }
                         replace_source(doc, "source/", &geometry)?;
+                        replace_preview(doc, preview.as_ref())?;
                         Ok(())
                     })?;
                 } else if in_study && !snapshot {
@@ -1204,6 +1358,8 @@ impl Workspace {
             source_directory,
             study,
             notice,
+            model,
+            preview,
         } = opened;
         // Consume the template marker in private staging, never in the original.
         let template =
@@ -1218,11 +1374,16 @@ impl Workspace {
         let setup = doc.manifest().setup.clone();
         let view = doc.manifest().view.clone();
         self.documents.view_metadata = view.clone();
-        let source = SOURCE_EXTENSIONS
-            .map(|extension| source_directory.path().join(format!("source.{extension}")))
-            .into_iter()
-            .find(|path| path.is_file())
-            .unwrap_or_default();
+        // Another document: nothing read from the last model stays. The
+        // model is set before the setup, as an older setup's unit needs it.
+        self.forget_model_preview();
+        self.geometry = model;
+        // A STEP model's faces come back from the preview kept with it; an
+        // STL is read again. Neither runs a tool (#147).
+        if let Some(stored) = preview {
+            self.source_digest = Some((self.geometry.clone(), stored.record.source.clone()));
+            self.opened_preview = Some(stored);
+        }
         self.apply_setup_value(&setup, false);
         self.yaw = view["yaw"].as_f64().unwrap_or(0.65);
         self.pitch = view["pitch"].as_f64().unwrap_or(0.45);
@@ -1249,15 +1410,8 @@ impl Workspace {
         self.documents.view_baseline = serde_json::Value::Null;
         self.documents.view_baseline = self.view_value();
         self.case = case;
-        self.geometry = if let Some(geometry) = simulations.selected_geometry() {
-            geometry.to_owned()
-        } else if source.is_file() {
-            source.to_string_lossy().into_owned()
-        } else {
-            String::new()
-        };
-        self.preview_source = None;
-        self.preview_mesh = None;
+        let stl = fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
+            .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Stl);
         self.mesh = None;
         self.detail.clear();
         self.documents.capture_failed = false;
@@ -1278,7 +1432,7 @@ impl Workspace {
         }
         self.home_page = false;
         self.auto_results = example && self.stage == super::RESULTS;
-        self.auto_preview = example;
+        self.auto_preview = example || self.opened_preview.is_some() || stl;
         self.status = if example {
             "Opened the example as an unsaved copy at Results; loading the base run's saved field. Save chooses a new destination"
         } else if template {
@@ -1329,7 +1483,7 @@ impl Workspace {
             self.request_document_action(Action::Selection, ctx);
         }
     }
-    fn perform_document_action(&mut self, action: Action, ctx: &egui::Context) {
+    pub(super) fn perform_document_action(&mut self, action: Action, ctx: &egui::Context) {
         self.documents.prompt_focused = false;
         self.restore_commands_focus = 2;
         match action {
@@ -1374,8 +1528,7 @@ impl Workspace {
                 self.case.clear();
                 self.geometry.clear();
                 self.mesh = None;
-                self.preview_source = None;
-                self.preview_mesh = None;
+                self.forget_model_preview();
                 self.apply_setup_value(&serde_json::Value::Null, true);
                 self.home_page = true;
                 self.home_section = if matches!(action, Action::New) {
@@ -2175,6 +2328,40 @@ mod tests {
         gui_frame(&mut app, ctx, vec![]);
         anyhow::ensure!(app.documents.recovering(), "the snapshot started");
         Ok(app)
+    }
+    /// Review of #147 (round 2): a recovery snapshot written after the
+    /// model file was overwritten in place keeps the new bytes as the
+    /// source, and no face-tagged preview or record of the old file.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn a_recovery_snapshot_keeps_no_preview_of_a_model_changed_in_place() -> anyhow::Result<()> {
+        use fluidcraft::geometry_preview::{ASSET, VIEW_KEY};
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let dir = tempfile::tempdir()?;
+        let (mut app, _root) =
+            crate::geometry_import::gui_tests::step_pipe_in(dir.path(), "recovery-in-place");
+        app.sync_document(false)?;
+        std::fs::write(&app.geometry, b"another model, same path")?;
+        let snapshot = dir.path().join("background.flc");
+        app.documents.recovery_path = Some(snapshot.clone());
+        app.documents.last_recovery = Some(Instant::now());
+        app.navigate(Route::Setup(5));
+        gui_frame(&mut app, &ctx, vec![]);
+        app.documents.last_recovery = Some(Instant::now() - Duration::from_secs(31));
+        gui_frame(&mut app, &ctx, vec![]);
+        anyhow::ensure!(app.documents.recovering(), "the snapshot started");
+        crate::home::tests::drain(&mut app);
+        let saved = Document::open(&snapshot, Default::default())?;
+        assert!(!saved.manifest().assets.contains_key(ASSET));
+        assert!(saved.manifest().view[VIEW_KEY].is_null());
+        let name = stored_source(&saved.manifest().assets, "source/")
+            .unwrap()
+            .0;
+        let mut bytes = Vec::new();
+        saved.read_asset(&name, &mut bytes)?;
+        assert_eq!(bytes, b"another model, same path");
+        Ok(())
     }
     #[cfg(feature = "gui-tests")]
     fn wait_for_worker(app: &Workspace) {

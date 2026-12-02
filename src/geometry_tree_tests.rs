@@ -18,6 +18,7 @@ fn internal_flow_lists_the_fluid_region_and_its_boundary_regions_under_it() {
         geometry: true,
         internal: true,
         regions: &regions,
+        bodies: 1,
         flow_box: false,
     });
     assert_eq!(
@@ -40,6 +41,7 @@ fn external_flow_lists_a_solid_body_and_no_regions() {
         geometry: true,
         internal: false,
         regions: &regions,
+        bodies: 1,
         flow_box: false,
     });
     assert_eq!(labels(&tree), [("Body", Kind::SolidBody, 1)]);
@@ -181,4 +183,159 @@ fn keys_parse_back_from_their_text() {
     }
     assert_eq!(Key::parse("region:"), None);
     assert_eq!(Key::parse("Body"), None);
+}
+
+#[test]
+fn a_model_of_several_bodies_lists_each_body_as_a_piece() {
+    // External flow: one row per body, numbered in face order.
+    let tree = pieces(Source {
+        geometry: true,
+        bodies: 3,
+        ..Default::default()
+    });
+    assert_eq!(
+        labels(&tree),
+        [
+            ("Body 1", Kind::SolidBody, 1),
+            ("Body 2", Kind::SolidBody, 1),
+            ("Body 3", Kind::SolidBody, 1),
+        ]
+    );
+    assert_eq!(tree[1].key, Key::Part(2));
+    // Internal flow: each body is fluid, and the boundary regions follow
+    // the bodies at the same level (a region may span bodies).
+    let regions = names(&["inlet", "wall"]);
+    let tree = pieces(Source {
+        geometry: true,
+        internal: true,
+        regions: &regions,
+        bodies: 2,
+        flow_box: false,
+    });
+    assert_eq!(
+        labels(&tree),
+        [
+            ("Body 1", Kind::FluidRegion, 1),
+            ("Body 2", Kind::FluidRegion, 1),
+            ("inlet", Kind::BoundaryRegion, 1),
+            ("wall", Kind::BoundaryRegion, 1),
+        ]
+    );
+    // One body (or a count not known yet) is the single piece it always was.
+    for bodies in [0, 1] {
+        let tree = pieces(Source {
+            geometry: true,
+            bodies,
+            ..Default::default()
+        });
+        assert_eq!(labels(&tree), [("Body", Kind::SolidBody, 1)], "{bodies}");
+    }
+}
+
+#[test]
+fn hiding_a_body_hides_only_its_faces() {
+    let faces = names(&["inlet", "wall", "wall", "outlet"]);
+    let bodies = [0, 0, 1, 1];
+    let mut hidden = Hidden::default();
+    assert!(hidden.set_visible(&Key::Part(2), false));
+    assert_eq!(
+        hidden.face_visibility_of_bodies(true, &faces, &bodies),
+        [true, true, false, false]
+    );
+    // A region hidden as well hides its faces in the shown body.
+    assert!(hidden.set_visible(&Key::Region("wall".into()), false));
+    assert_eq!(
+        hidden.face_visibility_of_bodies(true, &faces, &bodies),
+        [true, false, false, false]
+    );
+    // The whole-model key, until it is migrated, hides every body of a
+    // model of several bodies, and each body's row says so.
+    let mut hidden = Hidden::default();
+    assert!(hidden.set_visible(&Key::Body, false));
+    assert_eq!(
+        hidden.face_visibility_of_bodies(false, &faces, &bodies),
+        [false; 4]
+    );
+    assert!(hidden.is_hidden(&Key::Part(1)));
+    assert_eq!(
+        hidden.face_visibility_of_bodies(false, &faces, &[0; 4]),
+        [false; 4]
+    );
+    // Once the model reads as several bodies, the whole-model key of an
+    // older document becomes every body's (review of #147, finding 5).
+    hidden.migrate_model_key(2);
+    assert!(!hidden.is_hidden(&Key::Body));
+    assert!(hidden.is_hidden(&Key::Part(1)) && hidden.is_hidden(&Key::Part(2)));
+    assert_eq!(
+        hidden.face_visibility_of_bodies(false, &faces, &bodies),
+        [false; 4]
+    );
+    // One body keeps the model's own key; without it nothing changes.
+    let mut one = Hidden::default();
+    assert!(one.set_visible(&Key::Body, false));
+    one.migrate_model_key(1);
+    assert!(one.is_hidden(&Key::Body) && one.len() == 1);
+    let mut none = Hidden::default();
+    none.migrate_model_key(3);
+    assert!(none.is_empty());
+}
+
+#[test]
+fn body_keys_parse_back_and_reject_nonsense() {
+    for key in [Key::Part(1), Key::Part(42)] {
+        assert_eq!(Key::parse(&key.text()), Some(key));
+    }
+    assert_eq!(Key::Part(3).text(), "body:3");
+    for bad in ["body:0", "body:", "body:-1", "body:x", "body:99999999999"] {
+        assert_eq!(Key::parse(bad), None, "{bad}");
+    }
+}
+
+/// Review of #147 (round 2), finding 6: the whole-model key of an older
+/// document is migrated whole or not at all. With no room in the hidden
+/// list for every body's key, it stays and still hides every body; no body
+/// is shown by a half migration, and none can be shown on its own until
+/// there is room. Pruning keeps it while the model has several bodies.
+#[test]
+fn an_older_hidden_model_is_migrated_whole_or_not_at_all() {
+    use crate::geometry_tree::MAX_HIDDEN;
+    let faces = names(&["a", "b", "c"]);
+    let bodies = [0, 1, 2];
+    let mut full = Hidden::default();
+    assert!(full.set_visible(&Key::Body, false));
+    // Room for one more key only: three bodies need two more than the
+    // model's one.
+    for n in 0..MAX_HIDDEN - 2 {
+        assert!(full.set_visible(&Key::Region(format!("r{n}")), false));
+    }
+    assert_eq!(full.len(), MAX_HIDDEN - 1);
+    full.migrate_model_key(3);
+    assert!(full.is_hidden(&Key::Body), "kept: not every body fits");
+    assert_eq!(full.len(), MAX_HIDDEN - 1);
+    assert_eq!(
+        full.face_visibility_of_bodies(false, &faces, &bodies),
+        [false; 3],
+        "every body stays hidden"
+    );
+    assert!((1..=3).all(|b| full.is_hidden(&Key::Part(b))));
+    // A body cannot be shown on its own while the model's key holds it.
+    assert!(!full.set_visible(&Key::Part(2), true));
+    assert!(full.is_hidden(&Key::Part(2)));
+    // Pruning to the current pieces keeps the model's key.
+    let mut current: Vec<Key> = (1..=3).map(Key::Part).collect();
+    current.extend((0..MAX_HIDDEN - 2).map(|n| Key::Region(format!("r{n}"))));
+    full.prune(&current);
+    assert!(full.is_hidden(&Key::Body));
+    // With room again (two regions shown), it becomes every body's key.
+    assert!(full.set_visible(&Key::Region("r0".into()), true));
+    assert!(full.set_visible(&Key::Region("r1".into()), true));
+    full.migrate_model_key(3);
+    assert!(!full.0.contains(&Key::Body));
+    assert!((1..=3).all(|b| full.0.contains(&Key::Part(b))));
+    assert_eq!(full.len(), MAX_HIDDEN - 1);
+    assert!(full.set_visible(&Key::Part(2), true));
+    assert_eq!(
+        full.face_visibility_of_bodies(false, &faces, &bodies),
+        [false, true, false]
+    );
 }

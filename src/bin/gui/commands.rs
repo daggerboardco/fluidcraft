@@ -7,8 +7,22 @@
 //! materials of the Scenario (Edit material, which assigns a material to
 //! bodies and keeps the study's Local copies, and Edit scenario
 //! environment, #149), the Solve stage's settings,
-//! the study's **Unit system** (Change length units, #148) and the unit
-//! each value field shows (Change unit).
+//! the study's **Unit system** (Change length units, #148), the unit
+//! each value field shows (Change unit), and on Geometry (#147) the
+//! model's unit (Change model unit), the region of each STEP face (Name
+//! faces, Add region name) and the model itself (Import geometry).
+//!
+//! Import geometry keeps what it replaced so that Undo puts it back
+//! exactly: the file, its unit, the face names, the hidden pieces, each
+//! body's material (#149), and the
+//! bytes last read from the file and its face-tagged preview, shared with
+//! the preview rather than copied. A STEP model is shown again from that
+//! preview with no tool run; a file changed or removed since is put back
+//! from the kept bytes as a private copy. Only the last
+//! [`KEPT_MODELS`] Import geometry commands keep those bytes, so the
+//! history holds at most that many replaced models in memory; an older
+//! one puts back the file as it is now, and a STEP model is then
+//! previewed on request.
 //!
 //! Solving, meshing and saving are actions, not commands. The history
 //! survives Save; Open, recovery, New, Close and switching scenario from
@@ -32,6 +46,17 @@ pub(super) const EDIT_SOLVE_SETTINGS: &str = "Edit solve settings";
 pub(super) const CHANGE_LENGTH_UNITS: &str = "Change length units";
 /// The name of a change of one value field's unit.
 pub(super) const CHANGE_UNIT: &str = "Change unit";
+/// The name of Model unit…'s change of the model's unit (#147).
+pub(super) const CHANGE_MODEL_UNIT: &str = "Change model unit";
+/// The name of assigning STEP faces to a region or renaming one (#147).
+pub(super) const NAME_FACES: &str = "Name faces";
+/// The name of adding a region name offered for every face (#147).
+pub(super) const ADD_REGION_NAME: &str = "Add region name";
+/// The name of importing a model in place of the current one (#147).
+pub(super) const IMPORT_GEOMETRY: &str = "Import geometry";
+/// Import geometry commands, newest first, that keep the bytes of the
+/// model they replaced and of its preview (see the module documentation).
+const KEPT_MODELS: usize = 4;
 /// Why Change length units is not offered.
 pub(super) const LENGTH_UNITS_LOCKED: &str =
     "Length units are locked: a Scenario of this study has results. Values can still be shown in other units from each field's unit selector.";
@@ -51,6 +76,99 @@ pub(super) enum Change {
     LengthUnits(Box<LengthUnits>),
     /// One value field's own unit, or `None` for its default.
     FieldUnit { key: String, unit: Option<Unit> },
+    /// The model's metres per file unit (Model unit…).
+    ModelScale(f32),
+    /// The region name of each STEP face and the names offered for them.
+    FaceNames(FaceNaming),
+    /// The model itself (Import geometry).
+    Model(Box<ModelState>),
+}
+
+/// The names of a STEP model's faces.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FaceNaming {
+    pub(super) names: Vec<String>,
+    /// Region names added for later, in the order of their colours.
+    pub(super) choices: Vec<String>,
+}
+
+/// Said when Undo or Redo of Import geometry puts back a model whose file
+/// has changed since: the study uses a private copy of the file as it was.
+pub(super) const KEPT_COPY_USED: &str = "The model file has changed since, so the copy kept when it was replaced is used; later changes to the file are not followed.";
+
+/// The private copy a kept model was put back from, shared by every clone
+/// of its [`ModelState`] so that each Undo of it reuses one copy. It says
+/// nothing of the model: two states compare equal whatever it holds.
+#[derive(Clone, Default)]
+pub(super) struct PrivateCopy(std::sync::Arc<std::sync::Mutex<Option<String>>>);
+
+impl PartialEq for PrivateCopy {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl PrivateCopy {
+    fn get(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|copy| copy.clone())
+    }
+    fn set(&self, path: &str) {
+        if let Ok(mut copy) = self.0.lock() {
+            *copy = Some(path.to_owned());
+        }
+    }
+}
+
+/// The start of the name of a private copy's folder.
+const RESTORED: &str = "restored-";
+
+/// The model of the study as Import geometry replaces it.
+#[derive(Clone, PartialEq)]
+pub(super) struct ModelState {
+    /// The model file; empty for none.
+    pub(super) geometry: String,
+    /// Which import this is (see [`StudyLengths::model`]).
+    pub(super) model: u64,
+    pub(super) scale: f32,
+    /// The bytes last read from the file, to put back a file changed or
+    /// removed since; shared with the preview's snapshot.
+    pub(super) source: Option<std::sync::Arc<[u8]>>,
+    /// A STEP model's face-tagged preview, to show it with no tool run.
+    pub(super) preview: Option<super::home::StoredPreview>,
+    pub(super) names: Vec<String>,
+    pub(super) fingerprints: Vec<fluidcraft::step_faces::FaceFingerprint>,
+    pub(super) hidden: fluidcraft::geometry_tree::Hidden,
+    /// Each body's material (#149): a model read as several bodies moves
+    /// the whole model's material to them, which Undo puts back.
+    pub(super) materials: fluidcraft::material_library::StudyMaterials,
+    /// Where `source` was last put back as a private copy.
+    pub(super) copy: PrivateCopy,
+}
+
+impl std::fmt::Debug for ModelState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelState")
+            .field("geometry", &self.geometry)
+            .field("model", &self.model)
+            .field("scale", &self.scale)
+            .field("source_bytes", &self.source.as_ref().map(|s| s.len()))
+            .field(
+                "preview_bytes",
+                &self.preview.as_ref().map(|p| p.bytes.len()),
+            )
+            .field("names", &self.names)
+            .field("hidden", &self.hidden)
+            .field("materials", &self.materials)
+            .finish()
+    }
+}
+
+impl ModelState {
+    /// Forget the kept bytes: the file is put back as it is now.
+    fn drop_bytes(&mut self) {
+        self.source = None;
+        self.preview = None;
+    }
 }
 
 /// One end of Change length units. Undo and Redo apply the change to the
@@ -173,6 +291,27 @@ impl History {
     pub(super) fn undo_names(&self) -> Vec<&'static str> {
         self.undo.iter().map(|c| c.name).collect()
     }
+    /// Keep the bytes of replaced models in the newest [`KEPT_MODELS`]
+    /// Import geometry commands only (see the module documentation).
+    fn bound_kept_models(&mut self) {
+        let models = (self.redo.iter_mut().rev())
+            .chain(self.undo.iter_mut().rev())
+            .filter(|c| matches!(c.before, Change::Model(_)));
+        for command in models.skip(KEPT_MODELS) {
+            for change in [&mut command.before, &mut command.after] {
+                if let Change::Model(state) = change {
+                    state.drop_bytes();
+                }
+            }
+        }
+    }
+    /// How many commands keep a replaced model's bytes (tests).
+    #[cfg(test)]
+    pub(super) fn kept_models(&self) -> usize {
+        (self.undo.iter().chain(&self.redo))
+            .filter(|c| matches!(&c.before, Change::Model(s) if s.source.is_some() || s.preview.is_some()))
+            .count()
+    }
 }
 
 /// Undo's menu text: "Undo Edit material", or "Undo" when there is nothing.
@@ -204,6 +343,154 @@ impl Workspace {
                 key: key.clone(),
                 unit: self.field_units.get(key).copied(),
             },
+            Change::ModelScale(_) => Change::ModelScale(self.scale),
+            Change::FaceNames(_) => Change::FaceNames(FaceNaming {
+                names: self.face_names.clone(),
+                choices: self.face_name_choices.clone(),
+            }),
+            Change::Model(_) => Change::Model(Box::new(self.model_state())),
+        }
+    }
+
+    /// The model as Import geometry keeps it.
+    fn model_state(&self) -> ModelState {
+        ModelState {
+            geometry: self.geometry.clone(),
+            model: self.geometry_imports,
+            scale: self.scale,
+            source: self.preview_source_bytes(),
+            preview: self.kept_store().cloned(),
+            names: self.face_names.clone(),
+            fingerprints: self.face_fingerprints.clone(),
+            hidden: self.geometry_tree.hidden.clone(),
+            materials: self.materials.clone(),
+            copy: PrivateCopy::default(),
+        }
+    }
+
+    /// Put back the model `state`: a file changed or removed since is put
+    /// back from its kept bytes as a private copy (one per kept model,
+    /// whatever the number of Undo and Redo), and a STEP model is shown
+    /// from its kept preview with no tool run. An STL is read again; a STEP
+    /// model with no kept preview is previewed on request.
+    fn put_model(&mut self, state: &ModelState) {
+        let geometry = match &state.source {
+            Some(bytes) if !super::home::source_matches(&state.geometry, bytes) => {
+                let made = state
+                    .copy
+                    .get()
+                    .filter(|copy| super::home::source_matches(copy, bytes));
+                match made.map_or_else(|| self.private_copy(&state.geometry, bytes), Ok) {
+                    Ok(copy) => {
+                        state.copy.set(&copy);
+                        copy
+                    }
+                    Err(error) => {
+                        self.detail = format!("The replaced model was not put back: {error}");
+                        state.geometry.clone()
+                    }
+                }
+            }
+            _ => state.geometry.clone(),
+        };
+        self.forget_model_preview();
+        self.geometry = geometry;
+        self.geometry_imports = state.model;
+        self.scale = state.scale;
+        self.face_names = state.names.clone();
+        self.face_fingerprints = state.fingerprints.clone();
+        self.face_selection.clear();
+        self.geometry_tree.hidden = state.hidden.clone();
+        self.geometry_tree.selected = None;
+        self.materials = state.materials.clone();
+        if self.geometry.is_empty() {
+            return;
+        }
+        let stl = fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
+            .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Stl);
+        match &state.preview {
+            Some(stored) => self.restore_preview(stored.clone()),
+            None if stl => self.preview_geometry(),
+            None => {}
+        }
+    }
+
+    /// The model is a private copy Undo or Redo of Import geometry put
+    /// back (see [`KEPT_COPY_USED`]).
+    pub(super) fn model_is_kept_copy(&self) -> bool {
+        let folder = std::path::Path::new(&self.geometry).parent();
+        folder.is_some_and(|folder| {
+            folder
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(RESTORED))
+                && self.documents.is_private_folder(folder.parent())
+        })
+    }
+
+    /// Write `bytes` as a private, read-only copy named as `original`, in
+    /// the open document's private folder.
+    fn private_copy(&mut self, original: &str, bytes: &[u8]) -> anyhow::Result<String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let folder = self.documents.private_folder()?.join(format!(
+            "{RESTORED}{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&folder)?;
+        let name = std::path::Path::new(original)
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("the model has no file name"))?;
+        let copy = folder.join(name);
+        std::fs::write(&copy, bytes)?;
+        let mut permissions = std::fs::metadata(&copy)?.permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&copy, permissions)?;
+        copy.into_os_string()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("the private folder is not valid UTF-8"))
+    }
+
+    /// Import geometry: make `path` the model in `scale` (the current one
+    /// when `None`) and preview it, as a named command that keeps the
+    /// model it replaces.
+    pub(super) fn import_model_command(&mut self, path: String, scale: Option<f32>) {
+        let before = self.model_state();
+        if let Some(scale) = scale {
+            self.scale = scale;
+        }
+        self.import_model(path);
+        let after = self.model_state();
+        self.record(
+            IMPORT_GEOMETRY,
+            Change::Model(Box::new(before)),
+            Change::Model(Box::new(after)),
+        );
+    }
+
+    /// The preview of an imported model is read: Redo of its Import
+    /// geometry shows it from it too, with the names it was given.
+    pub(super) fn settle_import(&mut self) {
+        let state = self.model_state();
+        for command in self.history.undo.iter_mut().rev() {
+            if let Change::Model(after) = &mut command.after {
+                if after.model == state.model && after.geometry == state.geometry {
+                    if after.preview.is_none() && after.source.is_some() {
+                        after.preview = state.preview.clone();
+                        after.names = state.names.clone();
+                        after.fingerprints = state.fingerprints.clone();
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Read the model again at its current scale: a STEP model from its
+    /// kept face-tagged preview with no tool run while the file still holds
+    /// the bytes it was made from, else as a preview.
+    pub(super) fn read_model_again(&mut self) {
+        match self.kept_store().cloned() {
+            Some(stored) => self.restore_preview(stored),
+            None => self.preview_geometry(),
         }
     }
 
@@ -262,9 +549,10 @@ impl Workspace {
                 slice.offset = exact.map_or(offset * factor, |(_, o)| *o);
             }
         }
-        // A resized model is previewed again at its new size.
+        // A resized model is read again at its new size, a STEP model from
+        // its kept preview.
         if rescaled && !self.geometry.is_empty() {
-            self.preview_geometry();
+            self.read_model_again();
         }
     }
 
@@ -287,6 +575,20 @@ impl Workspace {
                     None => self.field_units.remove(key),
                 };
             }
+            Change::ModelScale(scale) => {
+                self.scale = *scale;
+                if !self.geometry.is_empty() {
+                    self.read_model_again();
+                }
+            }
+            Change::FaceNames(naming) => {
+                self.face_names = naming.names.clone();
+                self.face_name_choices = naming.choices.clone();
+                let regions = self.face_regions();
+                self.domain.import_regions(&regions);
+                self.regions = Some(regions);
+            }
+            Change::Model(state) => self.put_model(state),
         }
     }
 
@@ -314,6 +616,7 @@ impl Workspace {
             self.history.undo.pop_front();
         }
         self.history.redo.clear();
+        self.history.bound_kept_models();
     }
 
     /// Record a pending edit (the Ranks value being typed or dragged) as its
@@ -378,6 +681,24 @@ impl Workspace {
                     None => "Unit: the default.".into(),
                 }
             }
+            Change::ModelScale(scale) => format!(
+                "Model unit: {}.",
+                super::geometry_import::units_for(*scale)
+                    .map_or_else(|| format!("×{scale}"), |(_, symbol, _)| symbol.into())
+            ),
+            Change::FaceNames(naming) => {
+                match fluidcraft::step_faces::region_names(&naming.names) {
+                    regions if regions.is_empty() => "No faces named.".into(),
+                    regions => format!("Boundary regions: {}.", regions.join(", ")),
+                }
+            }
+            Change::Model(state) => match std::path::Path::new(&state.geometry).file_name() {
+                Some(name) if self.model_is_kept_copy() => {
+                    format!("Model: {}. {KEPT_COPY_USED}", name.to_string_lossy())
+                }
+                Some(name) => format!("Model: {}.", name.to_string_lossy()),
+                None => "No model.".into(),
+            },
         }
     }
 
@@ -829,9 +1150,14 @@ mod tests {
         assert_eq!(app.history.undo.len(), DEPTH);
     }
 
-    /// Document replacement loads these; it is not a setup change.
-    const ALLOWED: [(&str, &str); 9] = [
+    /// Document replacement loads these; it is not a setup change. A new
+    /// model's first preview gives its faces the guessed names.
+    const ALLOWED: [(&str, &str); 25] = [
         ("documents.rs", "self.materials = stored_materials"),
+        // An older document's whole-model material, once the model reads
+        // as several bodies (#147): document loading, not a setup change.
+        ("home.rs", "self.materials.migrate_key("),
+        ("commands.rs", "self.materials = state.materials.clone()"),
         ("documents.rs", "self.ranks = setup[\"ranks\"]"),
         ("documents.rs", "self.unit_system = stored_system"),
         ("documents.rs", "self.field_units = stored_units"),
@@ -846,9 +1172,27 @@ mod tests {
             "Change::Ranks(ranks) => self.ranks = (*ranks).max(1)",
         ),
         ("commands.rs", "Some(unit) => self.field_units.insert"),
+        ("documents.rs", "self.scale = setup[\"scale\"]"),
+        ("documents.rs", "self.face_names = setup[\"face_names\"]"),
+        ("documents.rs", "self.face_name_choices = match setup"),
+        ("documents.rs", "self.face_name_choices.clear()"),
+        ("home.rs", "self.face_names = faces.guess.clone()"),
+        ("geometry_import.rs", "self.face_names.clear()"),
+        ("commands.rs", "self.scale = to.scale"),
+        ("commands.rs", "self.scale = *scale"),
+        ("commands.rs", "self.scale = state.scale"),
+        ("commands.rs", "self.scale = scale;"),
+        ("commands.rs", "self.face_names = state.names.clone()"),
+        ("commands.rs", "self.face_names = naming.names.clone()"),
+        (
+            "commands.rs",
+            "self.face_name_choices = naming.choices.clone()",
+        ),
+        // A test-only stand-in for a scenario's geometry replacement.
+        ("simulations.rs", "self.scale = scale;"),
     ];
     /// The spellings of a direct write to a converted setting.
-    const WRITES: [&str; 15] = [
+    const WRITES: [&str; 26] = [
         "self.unit_system =",
         "&mut self.unit_system",
         "self.field_units =",
@@ -864,6 +1208,17 @@ mod tests {
         ".ranks=",
         "&mut self.ranks",
         "&mut self.materials.environment",
+        "self.materials.migrate",
+        "self.scale =",
+        "&mut self.scale",
+        "self.face_names =",
+        "self.face_names[",
+        "self.face_names.clear",
+        "&mut self.face_names",
+        "face_name_choices.push",
+        "self.face_name_choices =",
+        "self.face_name_choices.clear",
+        "&mut self.face_name_choices",
     ];
 
     /// The production code of a source file: every line except the test

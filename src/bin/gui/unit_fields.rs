@@ -205,9 +205,8 @@ impl Workspace {
     }
 }
 
-/// The Change length units dialog, opened from the Geometry branch
-/// (right-click → Change length units to, or Shift+F10 on its row) or the
-/// Geometry task pane's Change length units… button.
+/// The Change length units dialog, opened from the Geometry branch's menu
+/// (right-click → Change length units to, or Shift+F10 on its row).
 #[derive(Clone, Debug)]
 pub(super) struct LengthUnitsDialog {
     /// The system to change to.
@@ -270,10 +269,10 @@ impl Workspace {
         });
     }
 
-    /// The Geometry branch's right-click menu: Change length units to: and
-    /// each system; the current one, or all of them once a Scenario has
-    /// results, offered but not available, saying why.
-    pub(super) fn geometry_menu_items(&self) -> Vec<kit::menu::Item> {
+    /// The Geometry branch's menu entries Change length units to: each
+    /// system; the current one, or all of them once a Scenario has results,
+    /// offered but not available, saying why.
+    pub(super) fn length_units_items(&self) -> Vec<kit::menu::Item> {
         use kit::menu::Item;
         let locked = self.length_units_locked();
         // Each row names the action: a screen reader reads a menu item on
@@ -424,7 +423,7 @@ mod tests {
     #[test]
     fn the_geometry_menu_offers_every_system_and_says_why_one_is_not_available() {
         let mut app = Workspace::default();
-        let items = app.geometry_menu_items();
+        let items = app.length_units_items();
         // Each row names the action, as a screen reader reads it alone.
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
@@ -441,7 +440,7 @@ mod tests {
         assert!(!items[0].enabled && items[1..].iter().all(|i| i.enabled));
         // Once a Scenario has results, every choice is off and says why.
         app.disk.study_results = true;
-        let items = app.geometry_menu_items();
+        let items = app.length_units_items();
         assert!(items
             .iter()
             .all(|i| !i.enabled && i.tip.as_deref() == Some(crate::commands::LENGTH_UNITS_LOCKED)));

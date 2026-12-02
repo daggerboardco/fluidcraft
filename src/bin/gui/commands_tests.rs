@@ -3,7 +3,7 @@
 //! command per committed edit, at both window sizes.
 use super::super::*;
 use super::{Change, EDIT_MATERIAL, EDIT_SOLVE_SETTINGS};
-use crate::geometry_import::gui_tests::{click_at, node_centre, step_pipe};
+use crate::geometry_import::gui_tests::{click_at, node_centre, step_model, step_pipe};
 use crate::material_dialogs::gui_tests::assign_in_dialog;
 use crate::stage_layout_tests::{context, drag, frame_at, key, press, tab_to_at, SIZES};
 use fluidcraft::geometry_tree::MaterialClass;
@@ -457,4 +457,384 @@ fn switching_scenario_from_simulation_history_clears_the_history() -> anyhow::Re
     assert_eq!(app.history.undo_name(), None);
     assert_eq!(app.history.redo_name(), None);
     Ok(())
+}
+
+/// Review of #147, finding 2 (docs/adr/0015): Model unit… is the named
+/// command Change model unit. Apply, Undo and Redo each put the model at
+/// its size from the kept face-tagged preview, with no tool run; an
+/// earlier, unrelated command stays under it in the history.
+#[test]
+fn the_model_unit_is_a_named_command_undone_in_order() {
+    let (mut app, root) = step_model("model-unit-command");
+    let size = |app: &Workspace| {
+        let (lo, hi) = app.preview_mesh.as_ref().unwrap().bounding_box();
+        hi[2] - lo[2]
+    };
+    assert!((size(&app) - 0.03).abs() < 1e-6);
+    assert!(app.execute(EDIT_SOLVE_SETTINGS, Change::Ranks(3)));
+    app.open_model_unit(None);
+    app.unit_dialog.as_mut().unwrap().scale = 0.01;
+    app.accept_unit_dialog();
+    assert!(app.job.is_none(), "no converter: {}", app.status);
+    crate::home::tests::drain(&mut app);
+    assert_eq!(app.scale, 0.01);
+    assert!((size(&app) - 0.3).abs() < 1e-5);
+    assert_eq!(
+        app.history.undo_names(),
+        [EDIT_SOLVE_SETTINGS, super::CHANGE_MODEL_UNIT]
+    );
+    assert_eq!(super::undo_label(&app.history), "Undo Change model unit");
+    app.undo();
+    assert!(app.job.is_none(), "no converter: {}", app.status);
+    assert_eq!(app.status, "Undo Change model unit. Model unit: mm.");
+    crate::home::tests::drain(&mut app);
+    assert_eq!(app.scale, 0.001);
+    assert!(app.preview_ready(), "{}", app.status);
+    assert!((size(&app) - 0.03).abs() < 1e-6);
+    assert_eq!(app.ranks, 3, "the earlier command is not undone");
+    assert_eq!(super::redo_label(&app.history), "Redo Change model unit");
+    app.redo();
+    assert!(app.job.is_none());
+    crate::home::tests::drain(&mut app);
+    assert_eq!(app.scale, 0.01);
+    assert!((size(&app) - 0.3).abs() < 1e-5);
+    app.undo();
+    crate::home::tests::drain(&mut app);
+    app.undo();
+    assert_eq!((app.ranks, app.scale), (1, 0.001));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Naming faces (assigning the selection to a region, or renaming one
+/// face) is the named command Name faces; adding a region name is Add
+/// region name. Undo puts back the names and the boundary regions they
+/// make, and leaves an earlier command alone; Redo applies them again.
+#[test]
+fn naming_faces_is_a_named_command_undone_in_order() {
+    let (mut app, root) = internal_pipe("name-faces-command");
+    let names = app.face_names.clone();
+    let regions = app.regions.clone();
+    assert!(app.execute(EDIT_SOLVE_SETTINGS, Change::Ranks(3)));
+    app.face_selection.toggle(2);
+    assert!(app.assign_selected_faces("bore"));
+    assert_eq!(app.face_names[2], "bore");
+    assert!(app.regions.as_ref().unwrap().contains(&"bore".to_owned()));
+    assert_eq!(super::undo_label(&app.history), "Undo Name faces");
+    app.set_face_name(3, "bend");
+    assert_eq!(
+        app.history.undo_names(),
+        [EDIT_SOLVE_SETTINGS, super::NAME_FACES, super::NAME_FACES]
+    );
+    app.undo();
+    assert_eq!(app.face_names[3], names[3]);
+    assert_eq!(app.face_names[2], "bore");
+    app.undo();
+    assert_eq!(app.face_names, names);
+    assert_eq!(app.regions, regions, "the regions follow the names");
+    assert!(!app.face_name_choices.contains(&"bore".to_owned()));
+    assert_eq!(app.ranks, 3, "the earlier command is not undone");
+    app.redo();
+    assert_eq!(app.face_names[2], "bore");
+    assert!(app.regions.as_ref().unwrap().contains(&"bore".to_owned()));
+    app.redo();
+    assert_eq!(app.face_names[3], "bend");
+    // A region name added for later is its own command.
+    app.new_face_name = "tee".into();
+    assert!(app.add_region_name("tee"));
+    assert_eq!(super::undo_label(&app.history), "Undo Add region name");
+    app.undo();
+    assert!(!app.face_name_choices.contains(&"tee".to_owned()));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Import geometry is the named command of that name. Undo puts back the
+/// model it replaced exactly (file, unit, faces and their names, pieces and
+/// the hidden set) from the kept preview with no tool run, even when the
+/// replaced file has since changed on disk; Redo imports again.
+#[test]
+fn import_geometry_is_a_named_command_that_undo_puts_back_exactly() {
+    use fluidcraft::geometry_tree::Key;
+    let (mut app, dir) = step_model("import-command");
+    app.domain.enabled = true;
+    app.domain.set_internal(true);
+    let root = dir.path().to_owned();
+    app.face_selection.toggle(2);
+    assert!(app.assign_selected_faces("bore"));
+    app.set_piece_visible(&Key::Region("bore".into()), false);
+    let before = (
+        app.geometry.clone(),
+        app.scale,
+        app.face_names.clone(),
+        app.face_fingerprints.clone(),
+        app.geometry_tree.hidden.clone(),
+        app.regions.clone(),
+        app.geometry_pieces().len(),
+    );
+    // The model's material (#149), as the document would have it.
+    let water = fluidcraft::material_library::lookup("default/fluid/water").unwrap();
+    app.materials.assign(&[Key::Body.text()], &water);
+    let materials = app.materials.clone();
+    assert!(app.execute(EDIT_SOLVE_SETTINGS, Change::Ranks(3)));
+    let stl = root.join("pipe.stl");
+    std::fs::write(
+        &stl,
+        fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32).to_ascii(),
+    )
+    .unwrap();
+    app.finish_geometry_pick(Ok(Some(stl.clone())));
+    app.unit_dialog.as_mut().unwrap().scale = 0.01;
+    app.accept_import();
+    crate::home::tests::drain(&mut app);
+    assert_eq!(app.geometry, stl.to_string_lossy());
+    assert!(app.preview_ready() && app.step_faces.is_none());
+    assert_eq!(app.scale, 0.01);
+    assert_eq!(
+        app.history.undo_names(),
+        [
+            super::NAME_FACES,
+            EDIT_SOLVE_SETTINGS,
+            super::IMPORT_GEOMETRY
+        ]
+    );
+    assert_eq!(super::undo_label(&app.history), "Undo Import geometry");
+    // The new model reads as two bodies: the whole model's material moves
+    // to them, as loading its preview does.
+    let parts = [Key::Part(1).text(), Key::Part(2).text()];
+    assert!(app.materials.migrate_key(&Key::Body.text(), &parts));
+    // The replaced file changes on disk: Undo still puts back the model
+    // that was imported.
+    std::fs::write(&before.0, b"changed since").unwrap();
+    app.undo();
+    assert!(app.job.is_none(), "no converter: {}", app.status);
+    // It is put back from the copy kept when it was replaced, and the
+    // status and the Geometry row say so.
+    assert_eq!(
+        app.status,
+        format!(
+            "Undo Import geometry. Model: original.step. {}",
+            super::KEPT_COPY_USED
+        )
+    );
+    crate::home::tests::drain(&mut app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    assert!(
+        app.status.ends_with(super::KEPT_COPY_USED),
+        "{}",
+        app.status
+    );
+    assert!(app
+        .branch_about(crate::study_tree::Branch::Geometry)
+        .contains(&super::KEPT_COPY_USED.to_owned()));
+    assert_ne!(app.geometry, before.0.as_str(), "a private copy");
+    assert_eq!(std::fs::read(&app.geometry).unwrap(), b"original");
+    let now = (
+        before.0.clone(),
+        app.scale,
+        app.face_names.clone(),
+        app.face_fingerprints.clone(),
+        app.geometry_tree.hidden.clone(),
+        app.regions.clone(),
+        app.geometry_pieces().len(),
+    );
+    assert_eq!(now, before);
+    assert_eq!(app.step_faces.as_ref().map(|f| f.faces.len()), Some(4));
+    assert!(!app.piece_visible(&Key::Region("bore".into())));
+    assert_eq!(app.materials, materials, "each body's material is back");
+    assert_eq!(app.ranks, 3, "the earlier command is not undone");
+    assert_eq!(super::redo_label(&app.history), "Redo Import geometry");
+    app.redo();
+    crate::home::tests::drain(&mut app);
+    assert_eq!(app.geometry, stl.to_string_lossy());
+    assert_eq!(app.scale, 0.01);
+    assert!(
+        app.preview_ready() && app.step_faces.is_none(),
+        "{}",
+        app.status
+    );
+    assert!(app.piece_visible(&Key::Region("bore".into())));
+    app.undo();
+    crate::home::tests::drain(&mut app);
+    app.undo();
+    assert_eq!(app.ranks, 1);
+    assert_eq!(super::undo_label(&app.history), "Undo Name faces");
+}
+
+/// Review of #147, finding 8: Undo and Redo of a resizing Change length
+/// units read a STEP model again from its kept preview: no tool runs.
+#[test]
+fn undoing_a_resize_of_a_step_model_runs_no_tool() {
+    use fluidcraft::units::{Resize, UnitSystem};
+    let (mut app, root) = step_model("resize-step");
+    assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+    assert!(app.job.is_none(), "{}", app.status);
+    crate::home::tests::drain(&mut app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    for step in ["undo", "redo"] {
+        if step == "undo" {
+            app.undo();
+        } else {
+            app.redo();
+        }
+        assert!(app.job.is_none(), "{step}: {}", app.status);
+        crate::home::tests::drain(&mut app);
+        assert!(app.preview_ready(), "{step}: {} {}", app.status, app.detail);
+        assert_eq!(app.step_faces.as_ref().map(|f| f.faces.len()), Some(4));
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Only the newest Import geometry commands keep the bytes of the model
+/// they replaced, so the history holds a bounded number of models; an
+/// older one still puts back its file, unit and names.
+#[test]
+fn only_the_newest_imports_keep_the_replaced_model_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = Workspace {
+        case: dir.path().join("case").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let mut files = Vec::new();
+    for n in 0..7 {
+        let stl = dir.path().join(format!("pipe-{n}.stl"));
+        std::fs::write(
+            &stl,
+            fluidcraft::internal_flow::fixtures::cylinder(5., 30. + f64::from(n), 8).to_ascii(),
+        )
+        .unwrap();
+        app.finish_geometry_pick(Ok(Some(stl.clone())));
+        app.accept_import();
+        crate::home::tests::drain(&mut app);
+        files.push(stl);
+    }
+    assert_eq!(app.history.undo_names().len(), 7);
+    assert_eq!(app.history.kept_models(), 4);
+    for n in (0..6).rev() {
+        app.undo();
+        crate::home::tests::drain(&mut app);
+        assert_eq!(app.geometry, files[n].to_string_lossy(), "{n}");
+        assert!(app.preview_ready(), "{n}: {}", app.status);
+    }
+    app.undo();
+    assert!(app.geometry.is_empty());
+    assert_eq!(
+        app.history.kept_models(),
+        4,
+        "the redo stack is bounded too"
+    );
+}
+
+/// Wait for the preview reader without running a started tool.
+fn read_preview(app: &mut Workspace) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while app.preview_read.is_some() {
+        app.poll_preview();
+        assert!(std::time::Instant::now() < deadline, "reader timeout");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Whether a saved document keeps a preview asset, and a preview record.
+fn saved_preview(path: &std::path::Path) -> (bool, bool) {
+    use fluidcraft::geometry_preview::{ASSET, VIEW_KEY};
+    let saved = fluidcraft::document::Document::open(path, Default::default()).unwrap();
+    (
+        saved.manifest().assets.contains_key(ASSET),
+        !saved.manifest().view[VIEW_KEY].is_null(),
+    )
+}
+
+/// Review of #147 (round 2), finding 1: the STEP file is overwritten in
+/// place after its preview. Model unit… → Apply, and Undo of a resizing
+/// Change length units, must not show the kept preview of the old file as
+/// the new one's: the model is previewed again (the converter starts),
+/// and a Save keeps no preview or record for the new file.
+#[test]
+fn a_kept_preview_is_not_used_for_a_model_file_changed_in_place() {
+    use fluidcraft::units::{Resize, UnitSystem};
+    for how in ["Model unit", "Undo resize"] {
+        let (mut app, dir) = step_model("changed-in-place");
+        if how == "Undo resize" {
+            assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+            crate::home::tests::drain(&mut app);
+            assert!(app.preview_ready(), "{how}: {}", app.status);
+        }
+        std::fs::write(&app.geometry, b"another model, same path").unwrap();
+        if how == "Model unit" {
+            app.open_model_unit(None);
+            app.unit_dialog.as_mut().unwrap().scale = 0.01;
+            app.accept_unit_dialog();
+        } else {
+            app.undo();
+        }
+        read_preview(&mut app);
+        assert!(
+            app.step_faces.is_none(),
+            "{how}: the old faces are shown: {}",
+            app.status
+        );
+        assert!(app.kept_store().is_none(), "{how}");
+        // The converter is asked for (it runs once the document capture
+        // it waits for is written).
+        assert!(
+            app.preview_file.is_some(),
+            "{how}: previewed again: {}",
+            app.status
+        );
+        assert!(app.status.starts_with(crate::home::MODEL_FILE_CHANGED));
+        crate::home::tests::drain(&mut app);
+        assert!(app.step_faces.is_none(), "{how}: {}", app.status);
+        let path = dir.path().join("changed.flc");
+        app.save_document(path.clone()).unwrap();
+        crate::home::tests::drain(&mut app);
+        assert_eq!(saved_preview(&path), (false, false), "{how}");
+    }
+}
+
+/// Review of #147 (round 2), finding 3: Undo and Redo of an Import
+/// geometry whose replaced file has changed since, again and again, make
+/// one private copy of the kept bytes, not one per Undo; with the file
+/// back as it was, Undo puts back the file itself and says nothing more.
+#[test]
+fn repeated_undo_of_an_import_keeps_one_private_copy() {
+    let (mut app, dir) = step_model("one-copy");
+    let original = app.geometry.clone();
+    let stl = dir.path().join("pipe.stl");
+    std::fs::write(
+        &stl,
+        fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32).to_ascii(),
+    )
+    .unwrap();
+    app.import_model_command(stl.to_string_lossy().into_owned(), Some(0.001));
+    crate::home::tests::drain(&mut app);
+    std::fs::write(&original, b"changed since").unwrap();
+    let mut copies = Vec::new();
+    for _ in 0..5 {
+        app.undo();
+        crate::home::tests::drain(&mut app);
+        assert!(app.preview_ready(), "{}", app.status);
+        copies.push(app.geometry.clone());
+        app.redo();
+        crate::home::tests::drain(&mut app);
+        assert_eq!(app.geometry, stl.to_string_lossy());
+    }
+    assert_ne!(copies[0], original);
+    assert!(copies.iter().all(|c| *c == copies[0]), "{copies:?}");
+    let folder = app.documents.private_folder().unwrap();
+    let restored = std::fs::read_dir(&folder)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("restored-"))
+        .count();
+    assert_eq!(restored, 1);
+    // The file as it was: the file itself, and no word of a copy.
+    std::fs::write(&original, b"original").unwrap();
+    app.undo();
+    assert_eq!(app.geometry, original);
+    assert_eq!(app.status, "Undo Import geometry. Model: original.step.");
+    crate::home::tests::drain(&mut app);
+    assert!(
+        !app.status.contains(super::KEPT_COPY_USED),
+        "{}",
+        app.status
+    );
 }

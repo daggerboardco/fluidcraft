@@ -1,6 +1,7 @@
-//! Geometry stage: Import geometry… (STEP or STL) into the current case, the
+//! Geometry: Import geometry… (STEP or STL) into the current case, the
 //! length unit of its file, its dimensions in the study's length unit and
-//! its boundary regions (#87, #148).
+//! its boundary regions (#87, #148). The Geometry branch has no task pane
+//! (#147): its actions are in its menu ([`super::geometry_dialogs`]).
 use super::*;
 use fluidcraft::geometry::SourceKind;
 use fluidcraft::units::LengthUnit;
@@ -110,6 +111,28 @@ pub(super) fn face_short_text(
     format!("Face {}, {kind}, {area} {}²", index + 1, unit.symbol())
 }
 
+/// The chooser Import geometry asks for its file, run on a worker: the
+/// native one in the app. Tests put their own in its place, so the real
+/// path through [`Workspace::import_geometry`] runs with no native window.
+pub(super) type FileChooser = std::sync::Arc<
+    dyn Fn(rfd::AsyncFileDialog) -> Result<Option<std::path::PathBuf>, String> + Send + Sync,
+>;
+
+/// The native file chooser.
+pub(super) fn native_chooser() -> FileChooser {
+    std::sync::Arc::new(|dialog: rfd::AsyncFileDialog| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map(|runtime| {
+                runtime
+                    .block_on(dialog.pick_file())
+                    .map(|file| file.path().to_owned())
+            })
+            .map_err(|error| error.to_string())
+    })
+}
+
 impl Workspace {
     /// The boundary regions of a STEP model's named faces: each name once,
     /// in the order of its first face.
@@ -117,20 +140,56 @@ impl Workspace {
         fluidcraft::step_faces::region_names(&self.face_names)
     }
 
-    /// Name face `index`; faces with the same name form one region.
+    /// Name face `index`; faces with the same name form one region. The
+    /// named command Name faces.
     pub(super) fn set_face_name(&mut self, index: usize, name: &str) {
         if self.face_names.get(index).is_none_or(|n| n == name) {
             return;
         }
-        self.face_names[index] = name.to_string();
-        let regions = self.face_regions();
-        self.domain.import_regions(&regions);
+        let mut names = self.face_names.clone();
+        names[index] = name.to_string();
+        self.name_faces(names, self.face_name_choices.clone());
         self.status = format!(
             "Face {} is now {name}; boundary regions: {}",
             index + 1,
-            regions.join(", ")
+            self.face_regions().join(", ")
         );
-        self.regions = Some(regions);
+    }
+
+    /// The named command Name faces: `names` for the faces and `choices`
+    /// offered for them; the boundary regions follow.
+    pub(super) fn name_faces(&mut self, names: Vec<String>, choices: Vec<String>) -> bool {
+        self.execute(
+            super::commands::NAME_FACES,
+            super::commands::Change::FaceNames(super::commands::FaceNaming { names, choices }),
+        )
+    }
+
+    /// The named command Add region name: offer `name` for every face.
+    /// False, with the reason said, when it is not a valid region name or
+    /// is offered already.
+    pub(super) fn add_region_name(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if let Err(error) = fluidcraft::internal_flow::validate_region_name(name) {
+            self.status = error.to_string();
+            return false;
+        }
+        if self.face_choices().iter().any(|c| c == name) {
+            self.status = format!("Region name {name} is already offered for every face");
+            return false;
+        }
+        let mut choices = self.face_name_choices.clone();
+        choices.push(name.to_string());
+        self.execute(
+            super::commands::ADD_REGION_NAME,
+            super::commands::Change::FaceNames(super::commands::FaceNaming {
+                names: self.face_names.clone(),
+                choices,
+            }),
+        );
+        self.new_face_name.clear();
+        self.status = format!("Region name {name} added: choose it for a face above");
+        true
     }
 
     /// Write the named faces, merged by name, as a named-region STL beside
@@ -153,14 +212,13 @@ impl Workspace {
         Ok(path)
     }
 
-    /// The faces of a STEP model, each with its region name: the accessible
-    /// alternative to picking in the 3D view. A ticked row is a selected
-    /// face, so the list and the view show one selection.
-    fn faces_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(faces) = self.step_faces.clone() else {
-            return;
-        };
-        ui.separator();
+    /// The faces of a STEP model, each with its region name (Geometry →
+    /// Name faces…): the accessible alternative to picking in the 3D view.
+    /// A ticked row is a selected face, so the list and the view show one
+    /// selection. Returns the first face's control, where focus goes first.
+    pub(super) fn faces_ui(&mut self, ui: &mut egui::Ui) -> Option<egui::Id> {
+        let faces = self.step_faces.clone()?;
+        let mut first = None;
         ui.label(format!(
             "Faces: {}. Click faces in the 3D view or tick them here, then assign them to a region; faces with the same name form one region. The colours show the guess: open-end flat faces as inlet (the lower one) and outlet, the rest as wall.",
             faces.faces.len()
@@ -180,6 +238,7 @@ impl Workspace {
                 ui.painter().rect_filled(swatch, 2, colour);
                 let mut selected = self.face_selection.contains(index);
                 let row = ui.checkbox(&mut selected, &short);
+                first.get_or_insert(row.id);
                 ui.ctx()
                     .accesskit_node_builder(row.id, |node| node.set_description(details.clone()));
                 if row.hovered() || row.has_focus() {
@@ -250,25 +309,15 @@ impl Workspace {
                 .add_enabled(!name.is_empty(), egui::Button::new("Add region name"))
                 .clicked();
             if (add || entered) && !name.is_empty() {
-                match fluidcraft::internal_flow::validate_region_name(&name) {
-                    Ok(()) if choices.contains(&name) => {
-                        self.status =
-                            format!("Region name {name} is already offered for every face");
-                    }
-                    Ok(()) => {
-                        self.face_name_choices.push(name.clone());
-                        self.new_face_name.clear();
-                        self.status =
-                            format!("Region name {name} added: choose it for a face above");
-                    }
-                    Err(error) => self.status = error.to_string(),
-                }
+                self.add_region_name(&name);
                 self.focus_new_face_name = true;
             }
         });
+        first
     }
 
-    /// Geometry stage → Import geometry…: choose a STEP or STL file.
+    /// Import geometry… (the Geometry menu or the Ribbon):
+    /// choose a STEP or STL file.
     pub(super) fn import_geometry(&mut self, ctx: &egui::Context) {
         if !self.case_editable() {
             return;
@@ -288,21 +337,13 @@ impl Workspace {
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
+        let chooser = self.geometry_chooser.clone();
         match std::thread::Builder::new()
             .name("geometry-picker".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map(|runtime| {
-                            runtime
-                                .block_on(dialog.pick_file())
-                                .map(|file| file.path().to_owned())
-                        })
-                        .map_err(|error| error.to_string())
-                }))
-                .unwrap_or_else(|_| Err("native chooser failed".into()));
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| chooser(dialog)))
+                        .unwrap_or_else(|_| Err("native chooser failed".into()));
                 let _ = sender.send(result);
                 ctx.request_repaint();
             }) {
@@ -364,12 +405,25 @@ impl Workspace {
             self.status = "This path is not valid UTF-8; the geometry was not changed.".into();
             return;
         };
-        if self.geometry.is_empty() {
-            // A first import asks for the file's unit starting at the
-            // study's length unit (CONTEXT.md, Import geometry); a
-            // replacement keeps the file's unit.
-            self.scale = snap_scale(self.length_unit().metres());
+        // An STL has no unit: the Import geometry dialog asks it, with the
+        // size it gives, before the model is imported (#147).
+        if SourceKind::of(std::path::Path::new(&path)).is_ok_and(|k| k == SourceKind::Stl) {
+            self.open_import_unit(path);
+            return;
         }
+        // A first STEP import starts at the study's length unit
+        // (CONTEXT.md, Import geometry); a replacement keeps the file's
+        // unit.
+        let scale = self
+            .geometry
+            .is_empty()
+            .then(|| snap_scale(self.length_unit().metres()));
+        self.import_model_command(path, scale);
+    }
+
+    /// Make `path` the study's model, in the current scale, and preview it.
+    /// Called by the command Import geometry, which records it.
+    pub(super) fn import_model(&mut self, path: String) {
         self.geometry = path;
         self.geometry_imports += 1;
         self.regions = None;
@@ -387,87 +441,20 @@ impl Workspace {
         self.unit_system.length()
     }
 
-    /// Model units: changing them previews the geometry again at the new scale.
-    fn units_ui(&mut self, ui: &mut egui::Ui) {
-        let mut items: Vec<String> = UNITS.iter().map(|(l, _, _)| l.to_string()).collect();
-        let mut current = match units_for(self.scale) {
-            Some((label, _, _)) => label.to_string(),
-            None => {
-                let custom = format!("Custom scale ×{}", self.scale);
-                items.push(custom.clone());
-                custom
-            }
-        };
-        if accessibility::combo(ui, "Model units", &mut current, &items) {
-            if let Some((_, _, scale)) = UNITS.iter().find(|(l, _, _)| *l == current) {
-                if scale.to_bits() != self.scale.to_bits() {
-                    self.scale = *scale;
-                    if !self.geometry.is_empty() {
-                        self.preview_geometry();
-                    }
-                }
-            }
-        }
+    /// The previewed model's dimensions in the study's length unit.
+    pub(super) fn model_dimensions(&self) -> Option<String> {
+        let mesh = self
+            .preview_mesh
+            .as_ref()
+            .filter(|_| self.preview_ready())?;
+        let (lo, hi) = mesh.bounding_box();
+        Some(dimensions_text(
+            std::array::from_fn(|i| hi[i] - lo[i]),
+            self.length_unit(),
+        ))
     }
 
-    pub(super) fn geometry_stage(&mut self, ui: &mut egui::Ui) {
-        // The study's Unit system, and the keyboard route to the Geometry
-        // branch's right-click Change length units to (#148).
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Unit system: {}", self.unit_system.label()));
-            let button = ui.button("Change length units…");
-            if button.clicked() {
-                self.open_length_units(self.unit_system, Some(button.id));
-            }
-        });
-        ui.label("Import a STEP model or an STL surface into this case. For internal flow, name the faces of a STEP model as boundary regions (for example inlet, outlet, wall), or import an STL with one named solid per region.");
-        if ui.button("Import geometry…").clicked() {
-            self.import_geometry(ui.ctx());
-        }
-        if self.geometry.is_empty() {
-            ui.label("No geometry: the case is a generated box (External flow).");
-            return;
-        }
-        let name = std::path::Path::new(&self.geometry)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        ui.label(format!("Geometry: {name}"));
-        self.units_ui(ui);
-        if let (true, Some(mesh)) = (self.preview_ready(), &self.preview_mesh) {
-            let (lo, hi) = mesh.bounding_box();
-            ui.label(dimensions_text(
-                std::array::from_fn(|i| hi[i] - lo[i]),
-                self.length_unit(),
-            ));
-        } else if self.preview_read.is_some() || self.job.is_some() {
-            ui.label("Reading the geometry…");
-        }
-        if let Some(reason) = self.preview_left_out() {
-            ui.label(reason);
-        }
-        match &self.regions {
-            Some(regions) if !regions.is_empty() => {
-                ui.label(format!(
-                    "Boundary regions: {}. For Internal flow (set in Materials), set each region's condition in Boundary conditions.",
-                    regions.join(", ")
-                ));
-            }
-            Some(_) => {
-                ui.label(self.unnamed_regions_text());
-            }
-            None => {}
-        }
-        if ui.button("Preview geometry and dimensions").clicked() {
-            self.preview_geometry();
-        }
-        self.geometry_piece_controls(ui);
-        if self.preview_ready() {
-            self.faces_ui(ui);
-        }
-    }
-
-    fn unnamed_regions_text(&self) -> &'static str {
+    pub(super) fn unnamed_regions_text(&self) -> &'static str {
         match SourceKind::of(std::path::Path::new(&self.geometry)) {
             Ok(SourceKind::Step) => "Boundary regions: none. The faces of this STEP model could not be told apart, so it is one surface. Internal flow needs named regions (for example inlet, outlet, wall). External flow uses the surface as a wall.",
             _ => "Boundary regions: none named. This STL is one surface. Internal flow needs an ASCII STL with one named solid per region (for example inlet, outlet, wall). External flow uses the surface as a wall.",
@@ -592,6 +579,7 @@ pub(super) mod gui_tests {
     fn named_region_stl_imports_in_millimetres_with_its_regions() {
         let (_dir, stl, mut app) = pipe();
         app.finish_geometry_pick(Ok(Some(stl.clone())));
+        app.accept_import();
         assert_eq!(app.scale, DEFAULT_SCALE, "a first import is in millimetres");
         assert!(app.job.is_none(), "an STL needs no converter");
         drain(&mut app);
@@ -609,9 +597,16 @@ pub(super) mod gui_tests {
         // The snapshot keeps the extension that case creation reads.
         let staged = &app.preview_source.as_ref().unwrap().staged;
         assert_eq!(staged.extension().unwrap(), "stl");
-        // A replacement keeps the chosen units.
+        // A replacement asks again, starting at the study's length unit;
+        // the unit chosen is the model's.
         app.scale = 0.0254;
         app.finish_geometry_pick(Ok(Some(stl)));
+        assert_eq!(
+            app.unit_dialog.as_ref().map(|d| d.scale),
+            Some(DEFAULT_SCALE)
+        );
+        app.unit_dialog.as_mut().unwrap().scale = 0.0254;
+        app.accept_import();
         drain(&mut app);
         assert_eq!(app.scale, 0.0254);
         assert!((size(&app)[2] - 0.762).abs() < 1e-4);
@@ -626,10 +621,11 @@ pub(super) mod gui_tests {
     }
 
     #[test]
-    fn undoing_a_resize_leaves_a_model_imported_since_at_its_size() {
+    fn undo_puts_back_a_model_imported_after_a_resize_then_undoes_the_resize() {
         use fluidcraft::units::{Resize, UnitSystem};
         let (_dir, stl, mut app) = pipe();
         app.finish_geometry_pick(Ok(Some(stl.clone())));
+        app.accept_import();
         drain(&mut app);
         assert_eq!(app.scale, 0.001);
         assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
@@ -637,14 +633,20 @@ pub(super) mod gui_tests {
         assert_eq!(app.scale, 0.0254);
         // The same file imported again keeps the file's unit, inch.
         app.finish_geometry_pick(Ok(Some(stl)));
+        app.accept_import();
         drain(&mut app);
         assert_eq!(app.scale, 0.0254);
         let size_now = size(&app);
+        // Import geometry is a command (#147): Undo first puts back the
+        // model it replaced, at its size, then undoes the resize.
+        app.undo();
+        drain(&mut app);
+        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
+        assert_eq!((app.scale, size(&app)), (0.0254, size_now));
         app.undo();
         drain(&mut app);
         assert_eq!(app.unit_system, UnitSystem::Millimetre);
-        assert_eq!(app.scale, 0.0254, "the model imported since is not resized");
-        assert_eq!(size(&app), size_now);
+        assert_eq!(app.scale, 0.001);
         app.redo();
         drain(&mut app);
         assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
@@ -652,23 +654,28 @@ pub(super) mod gui_tests {
     }
 
     #[test]
-    fn redoing_a_resize_leaves_a_model_imported_since_at_its_size() {
+    fn a_resize_is_not_redone_over_a_model_imported_since() {
         use fluidcraft::units::{Resize, UnitSystem};
         let (_dir, stl, mut app) = pipe();
         app.finish_geometry_pick(Ok(Some(stl.clone())));
+        app.accept_import();
         drain(&mut app);
         assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
         drain(&mut app);
         app.undo();
         drain(&mut app);
         assert_eq!(app.scale, 0.001);
-        // Imported again in mm, the scale the undone resize started from.
+        // Imported again in mm, the scale the undone resize started from:
+        // Import geometry is a command (#147), so the resize cannot be
+        // redone over it.
         app.finish_geometry_pick(Ok(Some(stl)));
+        app.accept_import();
         drain(&mut app);
         assert_eq!(app.scale, 0.001);
+        assert_eq!(app.history.redo_name(), None);
         app.redo();
         drain(&mut app);
-        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
+        assert_eq!(app.unit_system, UnitSystem::Millimetre);
         assert_eq!(app.scale, 0.001, "the model imported since is not resized");
     }
 
@@ -677,6 +684,7 @@ pub(super) mod gui_tests {
         let (_dir, stl, mut app) = pipe();
         app.domain.enabled = true;
         app.finish_geometry_pick(Ok(Some(stl)));
+        app.accept_import();
         drain(&mut app);
         app.domain.set_internal(true);
         let flow = app.domain.setup.internal.clone().unwrap();
@@ -723,6 +731,7 @@ pub(super) mod gui_tests {
         let blocker = app.creation_blocker().unwrap();
         assert!(blocker.contains("Import geometry…"), "{blocker}");
         app.finish_geometry_pick(Ok(Some(stl)));
+        app.accept_import();
         drain(&mut app);
         assert_eq!(app.creation_blocker(), None);
         // The fluid region's fluid, from its Local copy, goes into the case.
@@ -764,7 +773,7 @@ pub(super) mod gui_tests {
     /// millimetres, as a B-rep has it: two flat caps and the side in two
     /// halves. The outlet cap (z = 30) comes first, so the guess must come
     /// from the geometry, not the order.
-    fn step_faces_text() -> String {
+    pub(in super::super) fn step_faces_text() -> String {
         use fluidcraft::step_faces::FaceGroup;
         let surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32);
         let mut faces = vec![
@@ -795,8 +804,28 @@ pub(super) mod gui_tests {
         parent: &std::path::Path,
         name: &str,
     ) -> (Workspace, std::path::PathBuf) {
-        let (mut app, root) =
-            super::super::home::tests::fixture_in(parent, name, &step_faces_text(), DEFAULT_SCALE);
+        step_pipe_with(parent, name, false)
+    }
+    /// As [`step_pipe`], with the model file in a folder of its own that
+    /// outlives the preview's snapshot (a user's file): for tests that
+    /// read the model again. The returned folder holds both.
+    pub(in super::super) fn step_model(name: &str) -> (Workspace, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = step_pipe_with(dir.path(), name, true);
+        (app, dir)
+    }
+    fn step_pipe_with(
+        parent: &std::path::Path,
+        name: &str,
+        apart: bool,
+    ) -> (Workspace, std::path::PathBuf) {
+        let (mut app, root) = super::super::home::tests::fixture_with_model(
+            parent,
+            name,
+            &step_faces_text(),
+            DEFAULT_SCALE,
+            apart,
+        );
         app.case = root.join("case").to_string_lossy().into_owned();
         app.finish_preview(true);
         drain(&mut app);
@@ -1066,7 +1095,8 @@ pub(super) mod gui_tests {
             )),
             "{description:?}"
         );
-        // View → list: a clicked face is ticked in the list.
+        // View → list: a clicked face is ticked in the list, which is in
+        // Geometry → Name faces… (#147).
         let cap = face_point(&app, 0);
         click_at(
             &mut app,
@@ -1076,6 +1106,8 @@ pub(super) mod gui_tests {
             egui::PointerButton::Primary,
             none,
         );
+        app.open_geometry_dialog(super::super::geometry_dialogs::GeometryDialog::Faces, None);
+        frame(&mut app, &ctx, vec![]);
         assert_eq!(
             ticked(frame(&mut app, &ctx, vec![]), "Face 1, planar, "),
             Some(true)
@@ -1554,7 +1586,9 @@ pub(super) mod gui_tests {
         let (mut app, root) = step_pipe("face-hidpi");
         app.navigate(Route::Setup(0));
         let ctx = context();
-        let size = SIZES[0];
+        // A view under 1024 points wide, so twice its width is within the
+        // test context's largest texture (Geometry's view is wide: #147).
+        let size = SIZES[1];
         settle(&mut app, &ctx, size);
         let before = app.face_cache.as_ref().unwrap().rasterized;
         ctx.set_pixels_per_point(2.0);
@@ -1864,15 +1898,24 @@ pub(super) mod gui_tests {
         app.navigate(Route::Setup(0));
         assert!(app.display_mesh().is_none(), "drawn anyway");
         let ctx = context();
+        // The 3D view says why; Name faces… still lists the faces (#147).
+        app.open_geometry_dialog(super::super::geometry_dialogs::GeometryDialog::Faces, None);
         for size in SIZES {
             frame_at(&mut app, &ctx, size, vec![]);
-            let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+            let output = frame_at(&mut app, &ctx, size, vec![]);
+            let tree = output.platform_output.accesskit_update.clone().unwrap();
+            let description = tree.nodes.iter().find_map(|(_, node)| {
+                (node.label() == Some("Surface camera"))
+                    .then(|| node.description().map(String::from))
+                    .flatten()
+            });
             assert!(
-                names
-                    .iter()
-                    .any(|n| n.starts_with("3D preview left out: the model has ")),
-                "{size:?}: {names:?}"
+                description
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("3D preview left out: the model has ")),
+                "{size:?}: {description:?}"
             );
+            let names = labels(output);
             assert!(
                 names.iter().any(|n| n == "Region for face 1: outlet"),
                 "{size:?}: {names:?}"
@@ -1884,6 +1927,7 @@ pub(super) mod gui_tests {
         let (mut app, root) = step_pipe("step-face-names");
         assert_eq!(app.face_names, ["outlet", "inlet", "wall", "wall"]);
         app.navigate(Route::Setup(0));
+        app.open_geometry_dialog(super::super::geometry_dialogs::GeometryDialog::Faces, None);
         let ctx = context();
         for size in SIZES {
             frame_at(&mut app, &ctx, size, vec![]);
@@ -2049,17 +2093,23 @@ pub(super) mod gui_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// #147: Geometry has no task pane. Its row says the model's unit
+    /// system, file, dimensions and regions; the 3D view describes it in
+    /// the study's length unit; and its menu, by keyboard, reaches Model
+    /// unit…, whose choice previews the model again at that size.
     #[test]
-    fn geometry_stage_controls_are_named_and_keyboard_reachable_at_both_sizes() {
+    fn geometry_is_described_by_its_row_and_view_and_walked_by_its_menu_at_both_sizes() {
+        use super::super::geometry_dialogs::{MODEL_UNIT_FIELD, MODEL_UNIT_ITEM};
+        use super::super::stage_layout_tests::{press, tree_row_to};
+        use super::super::study_tree::Branch;
         let (_dir, stl, mut app) = pipe();
         app.finish_geometry_pick(Ok(Some(stl)));
+        app.accept_import();
         drain(&mut app);
         app.navigate(Route::Setup(0));
         let ctx = context();
         for size in SIZES {
             frame_at(&mut app, &ctx, size, vec![]);
-            // The 3D view's accessible description gives the dimensions in
-            // the model unit too, never in metres.
             let tree = frame_at(&mut app, &ctx, size, vec![])
                 .platform_output
                 .accesskit_update
@@ -2069,6 +2119,7 @@ pub(super) mod gui_tests {
                 .iter()
                 .filter_map(|(_, n)| n.description())
                 .collect();
+            // The 3D view: dimensions in the study's unit, never metres.
             assert!(
                 descriptions
                     .iter()
@@ -2084,77 +2135,100 @@ pub(super) mod gui_tests {
                 !names.iter().any(|n| n.contains("[m]") || n.contains(" m)")),
                 "{size:?}: a metre label with a mm model: {names:?}"
             );
-            for expected in [
+            // No task pane: none of its controls is drawn.
+            for gone in [
                 "Import geometry…",
-                "Geometry: fluid.stl",
-                "Model units: Millimetres (mm)",
-                "Dimensions: 10.00 × 10.00 × 30.00 mm",
+                "Change length units…",
+                "Preview geometry and dimensions",
             ] {
                 assert!(
-                    names.iter().any(|n| n == expected),
-                    "{size:?}: {expected} in {names:?}"
+                    !names.iter().any(|n| n == gone),
+                    "{size:?}: {gone} in {names:?}"
                 );
             }
             assert!(
-                names
-                    .iter()
-                    .any(|n| n.starts_with("Boundary regions: pipe_in, main_out, bore.")),
+                !names.iter().any(|n| n.starts_with("Model units")),
                 "{names:?}"
             );
         }
-        // Keyboard: Tab reaches Import geometry… and the units combo, and a
-        // keyboard choice of units previews the geometry again at that scale.
-        assert!(tab_to(&mut app, &ctx, "Import geometry…"));
-        assert!(tab_to(&mut app, &ctx, "Model units: Millimetres (mm)"));
-        frame(
-            &mut app,
-            &ctx,
-            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-        );
-        frame(&mut app, &ctx, vec![]);
-        for _ in 0..2 {
-            frame(
+        let about = app.branch_description(Branch::Geometry);
+        for expected in [
+            "mm · fluid.stl",
+            "Dimensions: 10.00 × 10.00 × 30.00 mm",
+            "Boundary regions: pipe_in, main_out, bore",
+        ] {
+            assert!(about.contains(expected), "{expected} in {about}");
+        }
+        // Keyboard: the Geometry row's menu (Shift+F10), Model unit…, cm.
+        for size in SIZES {
+            assert!(tree_row_to(&mut app, &ctx, size, "Geometry"), "{size:?}");
+            press(&mut app, &ctx, size, egui::Key::F10, egui::Modifiers::SHIFT);
+            frame_at(&mut app, &ctx, size, vec![]);
+            let focus = |app: &mut Workspace| focus_label(frame_at(app, &ctx, size, vec![]));
+            assert_eq!(
+                focus(&mut app).as_deref(),
+                Some("Import geometry…"),
+                "{size:?}"
+            );
+            press(
                 &mut app,
                 &ctx,
-                vec![key(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+                size,
+                egui::Key::ArrowDown,
+                egui::Modifiers::NONE,
             );
+            assert_eq!(
+                focus(&mut app).as_deref(),
+                Some(MODEL_UNIT_ITEM),
+                "{size:?}"
+            );
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert!(app.unit_dialog.is_some(), "{size:?}: {}", app.status);
+            frame_at(&mut app, &ctx, size, vec![]);
+            let unit = focus(&mut app).unwrap_or_default();
+            assert!(unit.starts_with(MODEL_UNIT_FIELD), "{size:?}: {unit}");
+            // The dialog shows the size the chosen unit gives.
+            app.unit_dialog.as_mut().unwrap().scale = 0.01;
+            let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+            assert!(
+                names
+                    .iter()
+                    .any(|n| n == "Dimensions: 100.00 × 100.00 × 300.00 mm"),
+                "{size:?}: {names:?}"
+            );
+            assert!(super::super::stage_layout_tests::tab_to_at(
+                &mut app, &ctx, size, "Apply"
+            ));
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert!(app.unit_dialog.is_none());
+            assert_eq!(app.scale, 0.01);
+            drain(&mut app);
+            let (lo, hi) = app.preview_mesh.as_ref().unwrap().bounding_box();
+            assert!((hi[2] - lo[2] - 0.3).abs() < 1e-5);
+            assert!(app
+                .branch_description(Branch::Geometry)
+                .contains("Dimensions: 100.00 × 100.00 × 300.00 mm"));
+            // Focus is back on the Geometry row.
+            let mut landed = None;
+            for _ in 0..5 {
+                landed = focus(&mut app);
+            }
+            assert_eq!(landed.as_deref(), Some("Geometry"), "{size:?}");
+            app.set_model_scale(DEFAULT_SCALE);
+            drain(&mut app);
         }
-        frame(
-            &mut app,
-            &ctx,
-            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-        );
-        frame(&mut app, &ctx, vec![]);
-        assert_ne!(
-            app.scale, DEFAULT_SCALE,
-            "a keyboard choice changed the units"
-        );
-        drain(&mut app);
-        let label = focus_label(frame(&mut app, &ctx, vec![])).unwrap();
-        assert!(label.starts_with("Model units: "), "{label}");
-        let (_, unit, scale) = units_for(app.scale).unwrap();
-        assert!((size(&app)[2] - 30. * scale).abs() < 1e-5, "{unit}");
-        let names = labels(frame(&mut app, &ctx, vec![]));
-        // The dimensions are in the study's length unit, not the file's,
-        // with no metre duplicate (#148).
-        let unit = app.length_unit();
-        assert_eq!(unit, fluidcraft::units::LengthUnit::Millimetre);
-        let digits = unit.decimals();
-        let shown = |v: f64| unit.from_metres(v * f64::from(scale));
-        let expected = format!(
-            "Dimensions: {:.digits$} × {:.digits$} × {:.digits$} {}",
-            shown(10.),
-            shown(10.),
-            shown(30.),
-            unit.symbol()
-        );
-        assert!(names.contains(&expected), "{expected} in {names:?}");
-        assert!(
-            !names
-                .iter()
-                .any(|n| n.starts_with("Dimensions:") && n.contains('(')),
-            "{names:?}"
-        );
     }
 
     #[test]
@@ -2166,7 +2240,8 @@ pub(super) mod gui_tests {
         };
         app.navigate(Route::Setup(0));
         frame(&mut app, &ctx, vec![]);
-        assert!(tab_to(&mut app, &ctx, "Import geometry…"));
+        // The Ribbon's Import geometry (the Geometry menu's runs the same).
+        assert!(tab_to(&mut app, &ctx, "Import geometry"));
         // Stand in for the native chooser that Enter starts on this control.
         let (sender, receiver) = std::sync::mpsc::channel();
         app.geometry_pick = Some(receiver);
@@ -2180,7 +2255,7 @@ pub(super) mod gui_tests {
         for _ in 0..4 {
             label = focus_label(frame(&mut app, &ctx, vec![]));
         }
-        assert_eq!(label.as_deref(), Some("Import geometry…"));
+        assert_eq!(label.as_deref(), Some("Import geometry"));
         assert!(
             app.geometry.is_empty(),
             "a cancelled chooser changes nothing"
@@ -2191,6 +2266,7 @@ pub(super) mod gui_tests {
     fn internal_flow_boundaries_say_where_the_regions_came_from() {
         let (_dir, stl, mut app) = pipe();
         app.finish_geometry_pick(Ok(Some(stl)));
+        app.accept_import();
         drain(&mut app);
         app.domain.enabled = true;
         app.domain.set_internal(true);
@@ -2225,6 +2301,7 @@ pub(super) mod gui_tests {
     fn an_imported_stl_survives_save_and_reopen() {
         let (dir, stl, mut app) = pipe();
         app.finish_geometry_pick(Ok(Some(stl)));
+        app.accept_import();
         drain(&mut app);
         assert!(app.preview_ready(), "{}", app.status);
         let path = dir.path().join("pipe.flc");
@@ -2243,6 +2320,428 @@ pub(super) mod gui_tests {
             reopened.status,
             reopened.detail
         );
+        assert_eq!(
+            reopened.regions.as_deref(),
+            Some(&REGIONS.map(String::from)[..])
+        );
+    }
+
+    /// Review of #147, finding 10: Import geometry runs its real path: the
+    /// chooser on its worker (here a test's in place of the native one),
+    /// then the chosen STL's unit dialog; a cancelled choice changes
+    /// nothing and a failed one says so.
+    #[test]
+    fn import_geometry_asks_the_chooser_on_its_worker_and_takes_its_answer() {
+        let (_dir, stl, mut app) = pipe();
+        let ctx = egui::Context::default();
+        let wait = |app: &mut Workspace| {
+            for _ in 0..2000 {
+                app.poll_geometry_pick();
+                if app.geometry_pick.is_none() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("the chooser never answered");
+        };
+        let answer = stl.clone();
+        app.geometry_chooser = std::sync::Arc::new(move |_| Ok(Some(answer.clone())));
+        app.import_geometry(&ctx);
+        assert!(app.geometry_pick.is_some(), "the chooser runs on a worker");
+        assert!(!app.case_editable(), "the chooser is a worker lock");
+        wait(&mut app);
+        let dialog = app.unit_dialog.as_ref().expect("an STL asks its unit");
+        assert_eq!(dialog.path, stl.to_string_lossy());
+        app.unit_dialog = None;
+        app.geometry_chooser = std::sync::Arc::new(|_| Ok(None));
+        app.import_geometry(&ctx);
+        wait(&mut app);
+        assert!(app.unit_dialog.is_none() && app.geometry.is_empty());
+        app.geometry_chooser = std::sync::Arc::new(|_| Err("no portal".into()));
+        app.import_geometry(&ctx);
+        wait(&mut app);
+        assert_eq!(
+            app.status,
+            "File chooser unavailable: no portal. Retry Import geometry…."
+        );
+        app.geometry_chooser = std::sync::Arc::new(|_| panic!("chooser crashed"));
+        app.import_geometry(&ctx);
+        wait(&mut app);
+        assert!(
+            app.status.contains("native chooser failed"),
+            "{}",
+            app.status
+        );
+    }
+
+    /// Save `app` to `path` and open it again in a new Workspace, then let
+    /// the opened document settle as a frame would: no tool runs.
+    fn save_and_reopen(app: &mut Workspace, path: &std::path::Path) -> Workspace {
+        app.save_document(path.to_path_buf()).unwrap();
+        drain(app);
+        assert!(path.is_file(), "{}", app.status);
+        let mut reopened = Workspace::default();
+        reopened.open_document(path.to_path_buf(), false).unwrap();
+        reopened.auto_load_results(&egui::Context::default());
+        assert!(
+            reopened.job.is_none(),
+            "opening runs no tool: {}",
+            reopened.status
+        );
+        drain(&mut reopened);
+        reopened
+    }
+
+    /// Rewrite the saved document's manifest at `path`.
+    fn rewrite_manifest(path: &std::path::Path, change: impl Fn(&mut serde_json::Value)) {
+        let db = rusqlite::Connection::open(path).unwrap();
+        let bytes: Vec<u8> = db
+            .query_row("SELECT data FROM manifest", [], |r| r.get(0))
+            .unwrap();
+        let mut metadata: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        change(&mut metadata);
+        db.execute(
+            "UPDATE manifest SET data=?1",
+            [serde_json::to_vec(&metadata).unwrap()],
+        )
+        .unwrap();
+    }
+
+    /// #147, #129: a reopened STEP study lists its faces, their regions and
+    /// its Geometry pieces from the face-tagged preview kept in the
+    /// document, with no tool run; the hidden set comes back too.
+    #[test]
+    fn a_reopened_step_study_lists_its_faces_and_pieces_with_no_tool_run() {
+        use fluidcraft::geometry_tree::Key;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _root) = step_pipe_in(dir.path(), "reopen-faces");
+        app.domain.enabled = true;
+        app.domain.set_internal(true);
+        app.face_selection.toggle(2);
+        assert!(app.assign_selected_faces("bore"));
+        app.set_piece_visible(&Key::Region("bore".into()), false);
+        let names = app.face_names.clone();
+        let path = dir.path().join("faces.flc");
+        let reopened = save_and_reopen(&mut app, &path);
+        let saved = fluidcraft::document::Document::open(&path, Default::default()).unwrap();
+        assert!(saved
+            .manifest()
+            .assets
+            .contains_key(fluidcraft::geometry_preview::ASSET));
+        assert!(fluidcraft::geometry_preview::Record::from_value(
+            &saved.manifest().view[fluidcraft::geometry_preview::VIEW_KEY]
+        )
+        .is_some());
+        assert!(
+            reopened.preview_ready(),
+            "{} {}",
+            reopened.status,
+            reopened.detail
+        );
+        assert_eq!(reopened.step_faces.as_ref().map(|f| f.faces.len()), Some(4));
+        assert_eq!(reopened.face_names, names);
+        assert!(reopened
+            .geometry_pieces()
+            .iter()
+            .any(|p| p.key == Key::Region("bore".into())));
+        assert!(!reopened.piece_visible(&Key::Region("bore".into())));
+        assert_eq!(
+            reopened.shown_faces().iter().filter(|s| !**s).count(),
+            1,
+            "the hidden region's face stays out of the view and picking"
+        );
+        // Saved again and reopened, it is still there (the preview is kept).
+        let mut reopened = reopened;
+        let again = save_and_reopen(&mut reopened, &path);
+        assert_eq!(again.step_faces.as_ref().map(|f| f.faces.len()), Some(4));
+    }
+
+    /// A document saved before #147 has no preview: it opens as it did,
+    /// runs nothing and asks for a preview; a preview whose source or bytes
+    /// no longer match the record is not used.
+    #[test]
+    fn an_older_or_mismatched_step_document_opens_and_runs_no_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _root) = step_pipe_in(dir.path(), "older-faces");
+        let path = dir.path().join("older.flc");
+        app.save_document(path.clone()).unwrap();
+        drain(&mut app);
+        let pristine = std::fs::read(&path).unwrap();
+        let older = |m: &mut serde_json::Value| {
+            m["assets"]
+                .as_object_mut()
+                .unwrap()
+                .remove(fluidcraft::geometry_preview::ASSET);
+            m["view"]
+                .as_object_mut()
+                .unwrap()
+                .remove(fluidcraft::geometry_preview::VIEW_KEY);
+        };
+        let mismatched = |m: &mut serde_json::Value| {
+            m["view"][fluidcraft::geometry_preview::VIEW_KEY]["source"] =
+                serde_json::json!("0".repeat(64));
+        };
+        let variants: [&dyn Fn(&mut serde_json::Value); 2] = [&older, &mismatched];
+        for change in variants {
+            std::fs::write(&path, &pristine).unwrap();
+            rewrite_manifest(&path, change);
+            let mut reopened = Workspace::default();
+            reopened.open_document(path.clone(), false).unwrap();
+            reopened.auto_load_results(&egui::Context::default());
+            assert!(reopened.job.is_none(), "{}", reopened.status);
+            drain(&mut reopened);
+            assert!(!reopened.preview_ready(), "{path:?}");
+            assert!(reopened.step_faces.is_none());
+            assert!(reopened.geometry.ends_with(".step"));
+            assert!(
+                matches!(
+                    reopened.view_surface(),
+                    super::super::home::ViewSurface::Said(text) if text == crate::MODEL_NOT_PREVIEWED
+                ),
+                "{path:?}"
+            );
+            // Saved again, it keeps no preview that does not match.
+            reopened.save_document(path.clone()).unwrap();
+            drain(&mut reopened);
+            let saved = fluidcraft::document::Document::open(&path, Default::default()).unwrap();
+            assert!(!saved
+                .manifest()
+                .assets
+                .contains_key(fluidcraft::geometry_preview::ASSET));
+        }
+    }
+
+    /// The saved document at `path`: whether it keeps a face-tagged preview
+    /// asset, and whether its view has a preview record.
+    fn saved_preview(path: &std::path::Path) -> (bool, bool) {
+        use fluidcraft::geometry_preview::{ASSET, VIEW_KEY};
+        let saved = fluidcraft::document::Document::open(path, Default::default()).unwrap();
+        (
+            saved.manifest().assets.contains_key(ASSET),
+            !saved.manifest().view[VIEW_KEY].is_null(),
+        )
+    }
+
+    /// Review of #147, finding 1: a STEP study's face-tagged preview never
+    /// reaches another document. Close, New, a new study without a model
+    /// and a study opened without a saved document each leave it behind,
+    /// so the next Save keeps no `preview/faces.stl` and no record.
+    #[test]
+    fn a_closed_or_replaced_step_study_leaves_no_preview_in_the_next_document() {
+        use super::super::documents::Action;
+        let ctx = egui::Context::default();
+        for how in ["Close", "New", "New case", "Open study"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, _root) = step_pipe_in(dir.path(), "leak");
+            // The STEP study itself keeps its preview.
+            let own = dir.path().join("own.flc");
+            app.save_document(own.clone()).unwrap();
+            drain(&mut app);
+            assert_eq!(saved_preview(&own), (true, true), "{how}");
+            let path = match how {
+                "Close" | "New" => {
+                    let action = if how == "Close" {
+                        Action::CloseDocument
+                    } else {
+                        Action::New
+                    };
+                    app.perform_document_action(action, &ctx);
+                    dir.path().join("unrelated.flc")
+                }
+                "New case" => {
+                    app.start_new_study(super::super::home::NewStudy {
+                        model: String::new(),
+                        name: "Other".into(),
+                        location: dir.path().to_string_lossy().into_owned(),
+                    });
+                    dir.path().join("Other/Other.flc")
+                }
+                _ => {
+                    let (study, root) =
+                        fluidcraft::study::Study::create(dir.path(), "Bare").unwrap();
+                    let case = study.case_folder(&root);
+                    std::fs::create_dir_all(&case).unwrap();
+                    app.open_recent_study(case.to_string_lossy().into_owned());
+                    assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+                    root.join("Bare.flc")
+                }
+            };
+            assert!(app.geometry.is_empty(), "{how}: {}", app.geometry);
+            app.save_document(path.clone()).unwrap();
+            drain(&mut app);
+            assert!(
+                app.documents.error.is_empty(),
+                "{how}: {}",
+                app.documents.error
+            );
+            assert_eq!(saved_preview(&path), (false, false), "{how}");
+        }
+    }
+
+    /// The preview is kept only for the model it was made from: with the
+    /// model replaced behind it (no preview run since), Save keeps none.
+    #[test]
+    fn a_preview_is_kept_only_for_the_source_it_was_made_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, root) = step_pipe_in(dir.path(), "other-source");
+        let other = root.join("other.step");
+        std::fs::write(&other, b"another model").unwrap();
+        app.geometry = other.to_string_lossy().into_owned();
+        let path = dir.path().join("other.flc");
+        app.save_document(path.clone()).unwrap();
+        drain(&mut app);
+        assert_eq!(saved_preview(&path), (false, false));
+    }
+
+    /// Review of #147 (round 2), finding 4: the model file is overwritten
+    /// in place (same path) after its preview, and nothing is previewed
+    /// since. Save keeps the new bytes as the source and neither the old
+    /// face-tagged preview nor its record; so does a capture.
+    #[test]
+    fn a_model_file_changed_in_place_saves_no_preview() {
+        use fluidcraft::document::Document;
+        for how in ["Save", "Capture", "Checked"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, _root) = step_pipe_in(dir.path(), "in-place");
+            assert!(app.kept_store().is_some(), "{how}");
+            std::fs::write(&app.geometry, b"another model, same path").unwrap();
+            // Once the file's check finds the change, nothing keeps the
+            // preview; before it, the save checks the source it writes.
+            if how == "Checked" {
+                super::super::home::tests::wait_for_source_check(&mut app);
+                assert!(app.kept_store().is_none());
+            }
+            let path = dir.path().join("in-place.flc");
+            if how != "Capture" {
+                app.save_document(path.clone()).unwrap();
+                drain(&mut app);
+            } else {
+                app.sync_document(true).unwrap();
+                let doc = app.documents.document.as_mut().unwrap();
+                doc.save(&path).unwrap();
+            }
+            assert_eq!(saved_preview(&path), (false, false), "{how}");
+            let saved = Document::open(&path, Default::default()).unwrap();
+            let name = super::super::documents::stored_source(&saved.manifest().assets, "source/")
+                .unwrap()
+                .0;
+            let mut bytes = Vec::new();
+            saved.read_asset(&name, &mut bytes).unwrap();
+            assert_eq!(bytes, b"another model, same path", "{how}");
+        }
+    }
+
+    /// Review of #147, finding 6: a stored preview that is damaged, missing
+    /// or too large is not used. Opening runs no tool and shows the model
+    /// as not previewed; the next Save drops the asset and leaves the
+    /// source byte-identical.
+    #[test]
+    fn a_damaged_missing_or_oversized_stored_preview_is_not_used() {
+        use fluidcraft::document::{AssetKind, Document};
+        use fluidcraft::geometry_preview::{Record, ASSET, VIEW_KEY};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _root) = step_pipe_in(dir.path(), "damaged");
+        let path = dir.path().join("damaged.flc");
+        app.save_document(path.clone()).unwrap();
+        drain(&mut app);
+        let pristine = std::fs::read(&path).unwrap();
+        let read = |name: &str| {
+            let doc = Document::open(&path, Default::default()).unwrap();
+            let mut bytes = Vec::new();
+            doc.read_asset(name, &mut bytes).unwrap();
+            bytes
+        };
+        let source_name = super::super::documents::stored_source(
+            &Document::open(&path, Default::default())
+                .unwrap()
+                .manifest()
+                .assets,
+            "source/",
+        )
+        .unwrap()
+        .0;
+        let source = read(&source_name);
+        let preview = read(ASSET);
+        // Replace the preview asset with `bytes`; `rehash` writes a record
+        // that matches them (self-consistent damage), else the record stays.
+        let damage = |bytes: Option<&[u8]>, rehash: bool| {
+            std::fs::write(&path, &pristine).unwrap();
+            let mut doc = Document::open(&path, Default::default()).unwrap();
+            match bytes {
+                Some(bytes) => doc.add_reader(ASSET, AssetKind::View, bytes).unwrap(),
+                None => assert!(doc.delete_asset(ASSET)),
+            }
+            if let (Some(bytes), true) = (bytes, rehash) {
+                let mut view = doc.manifest().view.clone();
+                view[VIEW_KEY] = Record::of(&source, bytes).value();
+                doc.set_view(view);
+            }
+            doc.save(&path).unwrap();
+        };
+        let truncated = &preview[..preview.len() / 2];
+        let changed = preview
+            .iter()
+            .map(|b| b.to_ascii_uppercase())
+            .collect::<Vec<_>>();
+        let cases: [(&str, Option<&[u8]>, bool); 6] = [
+            ("changed bytes, record unchanged", Some(&changed), false),
+            ("empty, record matching", Some(b""), true),
+            ("truncated, record matching", Some(truncated), true),
+            (
+                "garbage, record matching",
+                Some(b"\x00\xffnot an stl\x01"),
+                true,
+            ),
+            ("84 zero bytes, record matching", Some(&[0; 84]), true),
+            ("record with no asset", None, false),
+        ];
+        for (case, bytes, rehash) in cases {
+            damage(bytes, rehash);
+            let mut reopened = Workspace::default();
+            reopened.open_document(path.clone(), false).unwrap();
+            reopened.auto_load_results(&egui::Context::default());
+            assert!(reopened.job.is_none(), "{case}: {}", reopened.status);
+            drain(&mut reopened);
+            assert!(reopened.step_faces.is_none(), "{case}");
+            assert!(!reopened.preview_ready(), "{case}");
+            reopened.save_document(path.clone()).unwrap();
+            drain(&mut reopened);
+            assert_eq!(saved_preview(&path), (false, false), "{case}");
+            assert_eq!(
+                read(&source_name),
+                source,
+                "{case}: the source is untouched"
+            );
+        }
+        // An asset over the face file limit is not read at all.
+        std::fs::write(&path, &pristine).unwrap();
+        let doc = Document::open(&path, Default::default()).unwrap();
+        let geometry = dir.path().join("source.step");
+        std::fs::write(&geometry, &source).unwrap();
+        assert!(super::super::documents::stored_preview_within(
+            &doc,
+            &geometry,
+            preview.len() as u64
+        )
+        .is_some());
+        assert!(super::super::documents::stored_preview_within(
+            &doc,
+            &geometry,
+            preview.len() as u64 - 1
+        )
+        .is_none());
+    }
+
+    /// A reopened STL study is read again at once: reading a file runs no
+    /// tool.
+    #[test]
+    fn a_reopened_stl_study_shows_its_model_and_regions_at_once() {
+        let (dir, stl, mut app) = pipe();
+        app.finish_geometry_pick(Ok(Some(stl)));
+        app.accept_import();
+        drain(&mut app);
+        let reopened = save_and_reopen(&mut app, &dir.path().join("stl.flc"));
+        assert!(reopened.preview_ready(), "{}", reopened.status);
         assert_eq!(
             reopened.regions.as_deref(),
             Some(&REGIONS.map(String::from)[..])
@@ -2537,6 +3036,7 @@ pub(super) mod gui_tests {
             app.prefs.default_ranks = ranks;
             app.ranks = ranks;
             app.finish_geometry_pick(Ok(Some(stl)));
+            app.accept_import();
             drain(&mut app);
             assert_eq!(
                 app.regions.as_ref().map(Vec::len),

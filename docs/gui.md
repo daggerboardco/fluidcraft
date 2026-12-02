@@ -131,9 +131,12 @@ one the study opens empty. The setup pages show "Study folder: …" once, in the
 area. Save writes the `.flc` document for its Study folder (the save chooser starts in the
 Study folder, named after the study) and keeps the case in its Case folder; see
 [native documents](native-documents.md#design-study-and-study-folder). There is no
-separate start from STEP: the dialog's model uses Import geometry. Geometry is imported into a case on the Geometry stage: Import geometry…
-takes a STEP model or an STL surface, in millimetres unless another unit is chosen,
-and previews it at once. Every length the app shows or takes (dimensions, Flow box
+separate start from STEP: the dialog's model uses Import geometry. Geometry is imported
+with right-click Geometry → Import geometry… (or the Ribbon's Import geometry), which takes
+a STEP model or an STL surface (#147). A first STEP model starts at the study's length
+unit, a replacement keeps the model's unit, and it is previewed at once (Model unit…
+changes it later). An STL has no unit: the Import geometry dialog asks it first, starting
+at the study's length unit, and shows the size it gives before Import. Every length the app shows or takes (dimensions, Flow box
 envelope and fluid point, cell sizes, inlet mixing length, slice offsets and
 summaries) is in those model units, labelled with the unit ("Background cell size
 [mm]"), never with a metre duplicate; with no geometry lengths are in millimetres.
@@ -146,8 +149,9 @@ request with progress and Cancel, checked against the pinned SHA-256, then open 
 Results with the base run's field loaded on Slice 1 and every branch of the Design study tree ticked ([examples](examples.md#in-the-app)).
 
 A setup page is the Ribbon under the menu bar, the Design study tree on the left, the
-viewport, the task pane on the right (the selected branch's panel under its heading) and
-a status area below (#146, docs/adr/0004). The tree holds a Note, Design 1 with its
+viewport, the task pane on the right (the selected branch's panel under its heading;
+Geometry has none, #147: right-click it for Import geometry…, Model unit…, Name faces…
+and its other actions) and a status area below (#146, docs/adr/0004). The tree holds a Note, Design 1 with its
 Geometry (and Geometry pieces) and Scenario 1 with Materials, Boundary conditions,
 Initial conditions, Mesh, Solve and Results (and its slices); each branch shows its main
 settings inline (the unit and model beside Geometry, the fluid and Environment

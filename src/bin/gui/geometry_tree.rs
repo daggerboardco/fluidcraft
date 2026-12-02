@@ -3,10 +3,9 @@
 //! regions, each with a show/hide eye, and a right-click Material menu.
 //!
 //! The eye is pointer-only in the kit. The keyboard route: Tab to a piece's
-//! row and Enter selects it, and the Geometry task pane then offers Show and
-//! Edit material… for the selected piece; Shift+F10 or the Menu key on the
-//! row selects it and takes focus to its Edit material… button (Show for a
-//! boundary region). The hidden set is saved with the document view.
+//! row, and Shift+F10 or the Menu key on it selects it and opens its
+//! right-click menu (Show or Hide, and Edit material…) from the keyboard
+//! (#147). The hidden set is saved with the document view.
 //!
 //! Materials (#133, #149): a piece that takes a material has one menu item,
 //! Edit material…, which opens the Edit material dialog for it; the menu
@@ -21,21 +20,8 @@ use kit::menu::Item;
 pub(super) struct GeometryTree {
     pub(super) hidden: tree::Hidden,
     pub(super) selected: Option<Key>,
-    /// Shift+F10 on a row: focus the selected piece's first control.
-    pub(super) focus_controls: bool,
     /// The rows drawn last frame: rect, piece index and label.
     pub(super) rows: Vec<(Rect, u32, String)>,
-}
-
-/// The task pane's line for the selected piece: its label, and its kind
-/// unless the label already says it ("Fluid region", not "Fluid region
-/// (Fluid region)").
-pub(super) fn selected_text(piece: &Piece) -> String {
-    if piece.label == piece.kind.words() {
-        format!("Selected piece: {}", piece.label)
-    } else {
-        format!("Selected piece: {} ({})", piece.label, piece.kind.words())
-    }
 }
 
 /// A row's context menu: Show or Hide, then Edit material… for a piece
@@ -65,9 +51,18 @@ impl Workspace {
             geometry: !self.geometry.trim().is_empty(),
             internal: self.domain.internal(),
             regions,
+            bodies: self.body_count(),
             // The flow box (#101) is not built yet.
             flow_box: false,
         })
+    }
+
+    /// How many bodies the model has (#147): a STEP model's, from its
+    /// faces; an STL, or a model not read yet, is one.
+    pub(super) fn body_count(&self) -> usize {
+        self.step_faces
+            .as_ref()
+            .map_or(1, |f| fluidcraft::step_faces::body_count(&f.bodies).max(1))
     }
 
     pub(super) fn piece_visible(&self, key: &Key) -> bool {
@@ -115,11 +110,22 @@ impl Workspace {
             let current: Vec<Key> = self.geometry_pieces().into_iter().map(|p| p.key).collect();
             self.geometry_tree.hidden.prune(&current);
         }
+        // An older document's whole-model key becomes every body's once
+        // there is room (pruning may have just made it).
+        let bodies = self.body_count();
+        self.geometry_tree.hidden.migrate_model_key(bodies);
         if !self.geometry_tree.hidden.set_visible(key, visible) {
-            self.status = format!(
-                "{} cannot be hidden: too many pieces are hidden; show one first.",
-                piece.label
-            );
+            self.status = if visible {
+                format!(
+                    "{} cannot be shown on its own: too many pieces are hidden; show one first.",
+                    piece.label
+                )
+            } else {
+                format!(
+                    "{} cannot be hidden: too many pieces are hidden; show one first.",
+                    piece.label
+                )
+            };
             return;
         }
         // Hidden faces leave the selection and cannot be picked.
@@ -155,10 +161,16 @@ impl Workspace {
     /// no name (names from another model) is shown unless the body is
     /// hidden.
     pub(super) fn shown_faces(&self) -> Vec<bool> {
-        let mut shown = self
-            .geometry_tree
-            .hidden
-            .face_visibility(self.domain.internal(), &self.face_names);
+        let bodies = self
+            .step_faces
+            .as_ref()
+            .map(|f| f.bodies.clone())
+            .unwrap_or_default();
+        let mut shown = self.geometry_tree.hidden.face_visibility_of_bodies(
+            self.domain.internal(),
+            &self.face_names,
+            &bodies,
+        );
         if let Some(faces) = &self.step_faces {
             shown.resize(faces.faces.len(), self.piece_visible(&Key::Body));
         }
@@ -200,48 +212,6 @@ impl Workspace {
                 }
                 _ => {}
             },
-            GeometryEvent::Keyboard => {
-                self.select_piece(&piece.key);
-                self.geometry_tree.focus_controls = true;
-            }
-        }
-    }
-
-    /// The selected piece's controls on the Geometry task pane: the
-    /// keyboard route to Show and Edit material….
-    pub(super) fn geometry_piece_controls(&mut self, ui: &mut egui::Ui) {
-        let pieces = self.geometry_pieces();
-        let Some(piece) = self
-            .geometry_tree
-            .selected
-            .as_ref()
-            .and_then(|key| pieces.iter().find(|p| &p.key == key))
-            .cloned()
-        else {
-            return;
-        };
-        let focus = std::mem::take(&mut self.geometry_tree.focus_controls);
-        ui.separator();
-        ui.label(selected_text(&piece));
-        let mut visible = self.piece_visible(&piece.key);
-        let show = ui.checkbox(&mut visible, format!("Show {}", piece.label));
-        if show.changed() {
-            self.set_piece_visible(&piece.key, visible);
-        }
-        let mut first = show.id;
-        if piece.kind.material().is_some() {
-            let material = self
-                .piece_material(&piece)
-                .unwrap_or_else(|| material_dialogs::UNASSIGNED.into());
-            ui.label(format!("Material of {}: {material}", piece.label));
-            let button = ui.button(material_dialogs::EDIT_MATERIAL_ITEM);
-            first = button.id;
-            if button.clicked() {
-                self.open_material_dialog(vec![piece.key.text()], Some(button.id));
-            }
-        }
-        if focus {
-            ui.memory_mut(|m| m.request_focus(first));
         }
     }
 }
@@ -251,7 +221,6 @@ pub(super) enum GeometryEvent {
     Select,
     Visible(bool),
     Menu { action: String },
-    Keyboard,
 }
 
 #[cfg(all(test, feature = "gui-tests"))]

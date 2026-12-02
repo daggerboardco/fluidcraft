@@ -290,17 +290,33 @@ fn the_model_has_the_same_size_and_place_on_geometry_and_other_branches() {
             texts.iter().any(|t| t == "Assign custom"),
             "{size:?}: no face toolbar on Geometry"
         );
+        // Geometry has no task pane (#147), so its view is wider than the
+        // other branches': the model keeps its orientation and its size and
+        // place relative to the view (the same framing, zoom and pan).
+        let framing = |rect: Rect, camera: fluidcraft::face_raster::Camera| {
+            let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
+            let round = |v: f64| (v * 1e6).round();
+            (
+                camera.right.map(round),
+                camera.up.map(round),
+                camera.back.map(round),
+                camera.centre.map(round),
+                round(camera.origin[0] / w),
+                round(camera.origin[1] / h),
+                round(camera.scale / w.min(h)),
+            )
+        };
         let cache = app.face_cache.as_ref().expect("faces drawn on Geometry");
-        let geometry = (cache.rect, cache.camera);
+        let geometry = framing(cache.rect, cache.camera);
         for branch in BRANCHES {
             app.select_branch(branch);
             frame_at(&mut app, &ctx, size, vec![]);
             frame_at(&mut app, &ctx, size, vec![]);
             let cache = app.face_cache.as_ref().expect("faces drawn");
             assert_eq!(
-                (cache.rect, cache.camera),
+                framing(cache.rect, cache.camera),
                 geometry,
-                "{size:?} {branch:?}: the model has another size or place than on Geometry"
+                "{size:?} {branch:?}: the model is framed otherwise than on Geometry"
             );
         }
     }

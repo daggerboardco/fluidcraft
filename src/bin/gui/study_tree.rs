@@ -6,13 +6,17 @@
 //! line saying what it needs; the first unfinished one is marked Next
 //! (**Next step**, docs/adr/0014). Selecting a branch opens the existing panel
 //! for its area in the task pane; later slices replace those panels with
-//! right-click actions and short dialogs.
+//! right-click actions and short dialogs. Geometry has none (#147): its
+//! right-click menu holds its actions.
 //!
 //! The tree is one Tab stop (roving focus): Tab enters it at the selected
 //! row (or the first), and the next Tab leaves it. Up and Down walk its rows,
 //! Right opens a branch or geometry piece (or goes to its first row), Left
 //! closes it (or goes to its parent), Home and End go to the first and last
-//! row, and Enter or Space opens the row.
+//! row, and Enter or Space opens the row. Shift+F10 or the Menu key on a row
+//! with a right-click menu (Geometry and its pieces) opens the same menu:
+//! Up and Down walk it, Enter chooses, Escape closes it and focus returns
+//! to the row.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -182,13 +186,15 @@ pub(super) struct Marks {
     pub(super) next: Option<Branch>,
 }
 
-/// A branch row's description: its settings, its completion and whether it
-/// is the Next step.
-fn describe(settings: &str, marks: &Marks, branch: Branch) -> String {
+/// A branch row's description: its settings, what it holds (`about`: the
+/// model's dimensions and regions for Geometry), its completion and whether
+/// it is the Next step.
+fn describe(settings: &str, about: &[String], marks: &Marks, branch: Branch) -> String {
     let mut parts = Vec::new();
     if !settings.is_empty() {
         parts.push(settings.to_owned());
     }
+    parts.extend(about.iter().cloned());
     match &marks.marks[branch as usize] {
         Mark::Done => parts.push("Done".into()),
         Mark::Needs(why) => parts.push(format!("Needs: {why}")),
@@ -198,7 +204,10 @@ fn describe(settings: &str, marks: &Marks, branch: Branch) -> String {
         parts.push("Next step".into());
     }
     if branch == Branch::Geometry {
-        parts.push("Shift+F10 to change length units".into());
+        parts.push(
+            "Shift+F10 for Import geometry, Name faces, Change length units and its other actions"
+                .into(),
+        );
     }
     // A needs line ends in its own full stop: one between parts, not two.
     parts
@@ -292,6 +301,8 @@ pub(super) struct State {
     pub(super) material_rows: Vec<material_dialogs::MaterialRow>,
     /// The Materials branch's menu, opened with Shift+F10 or the Menu key.
     materials_menu: Option<KeyboardMenu>,
+    /// A row's menu opened by Shift+F10 or the Menu key.
+    pub(super) key_menu: Option<KeyMenu>,
 }
 
 /// A branch's right-click menu opened with the keyboard, below its row.
@@ -302,6 +313,27 @@ struct KeyboardMenu {
     focus_first: bool,
     /// Its items as last drawn.
     items: Vec<egui::Id>,
+}
+
+/// A row's right-click menu opened from the keyboard: the same entries,
+/// as a list of menu items under the row.
+#[derive(Clone)]
+pub(super) struct KeyMenu {
+    /// The row's id, which the chosen entry is for.
+    pub(super) row: u64,
+    /// The row's widget, where focus returns.
+    pub(super) widget: egui::Id,
+    pub(super) name: String,
+    pub(super) at: egui::Pos2,
+    pub(super) items: Vec<kit::menu::Item>,
+    /// Frames left to put focus on the first entry: a new area is laid out
+    /// unseen on its first frame, so focus is asked for until it lands.
+    first: u8,
+}
+
+/// The accessible name of a row's keyboard menu.
+pub(super) fn menu_name(row: &str) -> String {
+    format!("{row} actions")
 }
 
 /// What one branch row shows, worked out before the rows are drawn.
@@ -346,6 +378,15 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Where focus goes when a Geometry dialog closes: the Geometry row.
+    pub(super) fn geometry_menu_return(&self) -> Option<egui::Id> {
+        self.study_tree
+            .rows
+            .iter()
+            .find(|r| r.id == Branch::Geometry.id())
+            .map(|r| r.widget)
     }
 
     /// The name a branch row shows: the Design's and Scenario's own names.
@@ -405,6 +446,30 @@ impl Workspace {
         }
     }
 
+    /// What a branch row's description says it holds beyond its settings:
+    /// for Geometry, the model's dimensions in the study's length unit and
+    /// its boundary regions (what the Geometry task pane showed, #147).
+    pub(super) fn branch_about(&self, branch: Branch) -> Vec<String> {
+        if branch != Branch::Geometry || self.geometry.trim().is_empty() {
+            return Vec::new();
+        }
+        let mut about = Vec::new();
+        if let Some(dimensions) = self.model_dimensions() {
+            about.push(dimensions);
+        }
+        if self.model_is_kept_copy() {
+            about.push(commands::KEPT_COPY_USED.into());
+        }
+        match &self.regions {
+            Some(regions) if !regions.is_empty() => {
+                about.push(format!("Boundary regions: {}", regions.join(", ")))
+            }
+            Some(_) => about.push(self.unnamed_regions_text().into()),
+            None => {}
+        }
+        about
+    }
+
     /// Every branch's completion, worked out once: each panel's own check
     /// (the one Solve's readiness list uses), a tick for Initial conditions
     /// (their defaults are a complete start), and a tick on the Design or
@@ -454,8 +519,13 @@ impl Workspace {
                 Some(_) => {}
             }
         }
+        // What still blocks creating the case is Geometry's to say: it has no
+        // task pane to say it (#147).
         if marks[Branch::Geometry as usize] == Mark::Done && !self.disk.created {
-            marks[Branch::Geometry as usize] = Mark::Needs(stages::CREATE_CASE.into());
+            marks[Branch::Geometry as usize] = Mark::Needs(
+                self.creation_blocker()
+                    .unwrap_or_else(|| stages::CREATE_CASE.into()),
+            );
         }
         let done = |marks: &[Mark; 10], branches: &[Branch]| {
             branches.iter().all(|b| marks[*b as usize] == Mark::Done)
@@ -488,7 +558,12 @@ impl Workspace {
     /// its completion and whether it is the Next step.
     #[cfg(all(test, feature = "gui-tests"))]
     pub(super) fn branch_description(&self, branch: Branch) -> String {
-        describe(&self.branch_settings(branch), &self.branch_marks(), branch)
+        describe(
+            &self.branch_settings(branch),
+            &self.branch_about(branch),
+            &self.branch_marks(),
+            branch,
+        )
     }
 
     /// The task pane for a branch with no panel of its own yet, with the
@@ -639,7 +714,7 @@ impl Workspace {
     }
 
     /// A row's click, eye, fold or menu entry.
-    fn study_tree_event(&mut self, event: kit::browser::Event) {
+    fn study_tree_event(&mut self, ctx: &egui::Context, event: kit::browser::Event) {
         use geometry_tree::GeometryEvent;
         use kit::browser::Event;
         match event {
@@ -683,20 +758,9 @@ impl Workspace {
                     self.open_material_row_dialog(id);
                 }
                 Some(Target::Branch(Branch::Materials)) => self.materials_branch_action(&action),
-                Some(Target::Branch(Branch::Geometry)) if action == "length_units" => {
-                    let system = params
-                        .as_ref()
-                        .map(|p| serde_json::from_value(p["system"].clone()))
-                        .unwrap_or(Ok(self.unit_system));
-                    if let Ok(system) = system {
-                        let back = self
-                            .study_tree
-                            .rows
-                            .iter()
-                            .find(|r| r.id == Branch::Geometry.id())
-                            .map(|r| r.widget);
-                        self.open_length_units(system, back);
-                    }
+                Some(Target::Branch(Branch::Geometry)) => {
+                    let back = self.geometry_menu_return();
+                    self.geometry_action(ctx, &action, params.as_ref(), back);
                 }
                 _ => {}
             },
@@ -815,6 +879,152 @@ impl Workspace {
         self.open_material_dialog(bodies, back);
     }
 
+    /// Open `row`'s menu from the keyboard, under the row, with focus on
+    /// its first entry that can be chosen.
+    fn open_key_menu(&mut self, row: &TreeRow, name: &str, items: Vec<kit::menu::Item>) {
+        self.study_tree.key_menu = Some(KeyMenu {
+            row: row.id,
+            widget: row.widget,
+            name: menu_name(name),
+            at: row.rect.left_bottom() + vec2(24.0, 2.0),
+            items,
+            first: 4,
+        });
+    }
+
+    /// The keyboard-opened menu, while open: Up and Down (or Tab and
+    /// Shift+Tab) walk its entries, Enter or Space chooses one, Escape or a
+    /// click elsewhere closes it; focus then goes back to its row, unless
+    /// the entry opened a dialog. A dimmed entry is walked too: it is said
+    /// to be unavailable with its reason, and choosing it says the reason
+    /// and runs nothing (the menu pattern keeps unavailable items in reach).
+    fn key_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut menu) = self.study_tree.key_menu.take() else {
+            return;
+        };
+        let focused = ctx.memory(|m| m.focused());
+        let mut chosen = None;
+        let mut refused = None;
+        let mut ids: Vec<egui::Id> = Vec::new();
+        let area = egui::Area::new(egui::Id::unique(("tree-key-menu", menu.row)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(menu.at)
+            .constrain(true)
+            .show(ctx, |ui| {
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                    n.set_role(egui::accesskit::Role::Menu);
+                    n.set_label(menu.name.clone());
+                });
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(220.0);
+                    for item in &menu.items {
+                        if item.is_sep() {
+                            ui.separator();
+                            continue;
+                        }
+                        if item.is_heading() {
+                            ui.label(egui::RichText::new(&item.label).strong());
+                            continue;
+                        }
+                        // A dimmed entry keeps its focus and keys: it is
+                        // drawn weak and said to be disabled.
+                        let text = egui::RichText::new(&item.label);
+                        let text = if item.enabled {
+                            text
+                        } else {
+                            text.color(ui.visuals().weak_text_color())
+                        };
+                        let response = ui.add(egui::Button::new(text).frame(false));
+                        let (tip, enabled) = (item.tip.clone(), item.enabled);
+                        ui.ctx().accesskit_node_builder(response.id, |n| {
+                            n.set_role(egui::accesskit::Role::MenuItem);
+                            if !enabled {
+                                n.set_disabled();
+                            }
+                            if let Some(tip) = &tip {
+                                n.set_description(tip.clone());
+                            }
+                        });
+                        let response = match &item.tip {
+                            Some(tip) => response.on_hover_text(tip),
+                            None => response,
+                        };
+                        ids.push(response.id);
+                        if response.clicked() {
+                            if item.enabled {
+                                chosen = Some(item.clone());
+                            } else {
+                                refused = Some(item.clone());
+                            }
+                        }
+                    }
+                });
+            });
+        // The arrows and Tab walk the menu, not egui's spatial focus.
+        for id in &ids {
+            ctx.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    *id,
+                    egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    },
+                )
+            });
+        }
+        let inside = focused.and_then(|f| ids.iter().position(|id| *id == f));
+        let take = |key: egui::Key, modifiers: egui::Modifiers| {
+            inside.is_some() && ctx.input_mut(|i| i.consume_key(modifiers, key))
+        };
+        let none = egui::Modifiers::NONE;
+        let escape = take(egui::Key::Escape, none);
+        let n = ids.len();
+        let step = if take(egui::Key::ArrowDown, none) || take(egui::Key::Tab, none) {
+            Some(1)
+        } else if take(egui::Key::ArrowUp, none) || take(egui::Key::Tab, egui::Modifiers::SHIFT) {
+            Some(n.saturating_sub(1))
+        } else {
+            None
+        };
+        let first = menu.first > 0 && inside.is_none();
+        if first {
+            menu.first -= 1;
+            if let Some(id) = ids.first() {
+                ctx.memory_mut(|m| m.request_focus(*id));
+            }
+            ctx.request_repaint();
+        } else {
+            menu.first = 0;
+            if let (Some(at), Some(step)) = (inside, step) {
+                ctx.memory_mut(|m| m.request_focus(ids[(at + step) % n]));
+            }
+        }
+        if let Some(item) = refused {
+            let why = item.tip.as_deref().unwrap_or("not now");
+            self.announce(&format!("{} is unavailable: {why}", item.label));
+        }
+        let elsewhere = area.response.clicked_elsewhere();
+        // Focus taken away: a click on another control.
+        let left = !first && focused.is_some() && inside.is_none() && focused != Some(menu.widget);
+        if let Some(item) = chosen {
+            ctx.memory_mut(|m| m.request_focus(menu.widget));
+            self.study_tree_event(
+                ctx,
+                kit::browser::Event::Action {
+                    id: menu.row,
+                    action: item.id,
+                    params: item.params,
+                },
+            );
+        } else if escape || n == 0 {
+            ctx.memory_mut(|m| m.request_focus(menu.widget));
+        } else if !(elsewhere || left) {
+            self.study_tree.key_menu = Some(menu);
+        }
+    }
+
     /// The tree's panel on the left of the setup pages.
     pub(super) fn study_tree_panel(&mut self, root: &mut egui::Ui) {
         self.study_tree_keys(root.ctx());
@@ -831,7 +1041,7 @@ impl Workspace {
                 let settings = self.branch_settings(branch);
                 BranchView {
                     name: self.branch_name(branch),
-                    description: describe(&settings, &marks, branch),
+                    description: describe(&settings, &self.branch_about(branch), &marks, branch),
                     settings,
                     mark: marks.marks[branch as usize].clone(),
                     next: next == Some(branch),
@@ -1258,8 +1468,8 @@ impl Workspace {
                     })
                     .collect();
                 self.study_tree.rows = drawn.into_iter().map(|(row, _, _)| row).collect();
-                // Shift+F10 or the Menu key on a focused geometry row: select
-                // it and go to its controls in the task pane.
+                // Shift+F10 or the Menu key on a focused geometry row or the
+                // Geometry branch: the row's menu, from the keyboard.
                 let focused = ctx.memory(|m| m.focused());
                 let on_piece = self
                     .study_tree
@@ -1273,22 +1483,23 @@ impl Workspace {
                         }) => Some(id),
                         _ => None,
                     });
-                // Shift+F10 or the Menu key on the Geometry branch: its
-                // menu's Change length units to, as a dialog.
                 let on_geometry_row = self
                     .study_tree
                     .rows
                     .iter()
                     .find(|r| Some(r.widget) == focused)
                     .filter(|r| r.id == Branch::Geometry.id())
-                    .map(|r| r.widget);
-                if let Some(widget) = on_geometry_row {
-                    let menu = ui.input_mut(|i| {
+                    .cloned();
+                let menu_key = |ui: &mut egui::Ui| {
+                    ui.input_mut(|i| {
                         i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
                             || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
-                    });
-                    if menu {
-                        self.open_length_units(self.unit_system, Some(widget));
+                    })
+                };
+                if let Some(row) = on_geometry_row {
+                    if menu_key(ui) {
+                        let items = self.geometry_menu_items();
+                        self.open_key_menu(&row, "Geometry", items);
                     }
                 }
                 // Shift+F10 or the Menu key on the Materials branch: its
@@ -1324,19 +1535,25 @@ impl Workspace {
                 }
                 self.materials_keyboard_menu(ui);
                 if let Some(index) = on_piece {
-                    let menu = ui.input_mut(|i| {
-                        i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
-                            || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
-                    });
-                    if menu {
-                        self.navigate(Route::Setup(GEOMETRY));
-                        if self.stage == GEOMETRY {
-                            self.geometry_row_event(index, geometry_tree::GeometryEvent::Keyboard);
+                    if menu_key(ui) {
+                        let row = self
+                            .study_tree
+                            .rows
+                            .iter()
+                            .find(|r| Some(r.widget) == focused)
+                            .cloned();
+                        let piece = pieces.get(index as usize).cloned();
+                        if let (Some(row), Some(piece)) = (row, piece) {
+                            self.select_piece(&piece.key);
+                            let items =
+                                geometry_tree::menu_items(&piece, self.piece_visible(&piece.key));
+                            self.open_key_menu(&row, &piece.label, items);
                         }
                     }
                 }
+                self.key_menu_ui(&ctx);
                 for event in output.events {
-                    self.study_tree_event(event);
+                    self.study_tree_event(&ctx, event);
                 }
             });
     }

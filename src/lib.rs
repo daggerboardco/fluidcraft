@@ -13,6 +13,7 @@ pub mod fields;
 pub mod flow_metrics;
 mod foam;
 pub mod geometry;
+pub mod geometry_preview;
 pub mod geometry_tree;
 pub mod hardware;
 pub mod history;

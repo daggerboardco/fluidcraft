@@ -45,6 +45,11 @@ impl Shot {
 
     /// Clicks the right-most node named `name`, as the pointer would.
     fn click(&mut self, app: &mut Workspace, name: &str) {
+        self.click_with(app, name, egui::PointerButton::Primary);
+    }
+
+    /// Clicks the right-most node named `name` with `button`.
+    fn click_with(&mut self, app: &mut Workspace, name: &str, button: egui::PointerButton) {
         let output = self.frame(app, vec![]);
         let ppp = f64::from(output.pixels_per_point);
         let tree = output.platform_output.accesskit_update.expect("accesskit");
@@ -61,13 +66,18 @@ impl Shot {
                 )
             })
             .unwrap_or_else(|| panic!("no node named {name}"));
+        self.click_at(app, at, button);
+    }
+
+    /// Clicks at `at` with `button`, as the pointer would.
+    fn click_at(&mut self, app: &mut Workspace, at: egui::Pos2, button: egui::PointerButton) {
         self.frame(app, vec![egui::Event::PointerMoved(at)]);
         for pressed in [true, false] {
             self.frame(
                 app,
                 vec![egui::Event::PointerButton {
                     pos: at,
-                    button: egui::PointerButton::Primary,
+                    button,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
                 }],
@@ -94,7 +104,7 @@ impl Shot {
     }
 
     /// A primary click at `at`, then the pointer leaves the window.
-    fn click_at(&mut self, app: &mut Workspace, at: egui::Pos2) {
+    fn click_and_leave(&mut self, app: &mut Workspace, at: egui::Pos2) {
         self.frame(app, vec![egui::Event::PointerMoved(at)]);
         for pressed in [true, false] {
             self.frame(
@@ -250,6 +260,43 @@ fn screenshot_scenes() {
         Shot::new().save(&mut app, &dir, name);
     }
 
+    // Geometry (#147): its right-click menu, which holds what its task pane
+    // had; the STL import's unit with the size it gives; and its pieces,
+    // one hidden.
+    let mut shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "03a-geometry-menu");
+    shot.frame(&mut app, vec![]);
+    shot.frame(&mut app, vec![]);
+    let row = app
+        .branch_rect(crate::study_tree::Branch::Geometry)
+        .left_center()
+        + vec2(40.0, 0.0);
+    shot.click_at(&mut app, row, egui::PointerButton::Secondary);
+    shot.save(&mut app, &dir, "03a-geometry-menu");
+
+    let shot = Shot::new();
+    let stl = fixtures.join("pipe.stl");
+    std::fs::write(
+        &stl,
+        fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32).to_ascii(),
+    )
+    .unwrap();
+    let mut app = Workspace {
+        case: fixtures.join("stl-case").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    app.navigate(Route::Setup(GEOMETRY));
+    app.finish_geometry_pick(Ok(Some(stl)));
+    app.unit_dialog.as_mut().expect("the unit dialog").wait();
+    shot.save(&mut app, &dir, "03b-stl-import-unit");
+
+    let mut app = pipe_on(fixtures, GEOMETRY, "03c-geometry-pieces");
+    app.set_piece_visible(
+        &fluidcraft::geometry_tree::Key::Region("wall".into()),
+        false,
+    );
+    Shot::new().save(&mut app, &dir, "03c-geometry-pieces-one-hidden");
+
     let mut shot = Shot::new();
     let mut app = results(&mut shot, fixtures);
     shot.save(&mut app, &dir, "07-results-slice");
@@ -314,7 +361,7 @@ fn screenshot_scenes() {
             shot.tab_to(&mut app, "Surface camera");
         } else {
             let view = shot.bounds(&mut app, "Surface camera");
-            shot.click_at(&mut app, view.right_bottom() - vec2(60.0, 60.0));
+            shot.click_and_leave(&mut app, view.right_bottom() - vec2(60.0, 60.0));
         }
         shot.save(&mut app, &dir, name);
     }
@@ -328,7 +375,7 @@ fn screenshot_scenes() {
             shot.tab_to(&mut app, "Field section view");
         } else {
             let view = shot.bounds(&mut app, "Field section view");
-            shot.click_at(&mut app, view.right_bottom() - vec2(60.0, 60.0));
+            shot.click_and_leave(&mut app, view.right_bottom() - vec2(60.0, 60.0));
         }
         shot.save(&mut app, &dir, name);
     }

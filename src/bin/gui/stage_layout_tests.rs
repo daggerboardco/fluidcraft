@@ -1149,13 +1149,14 @@ fn step_entry_points_are_gone() {
         app.navigate(route);
         frame(&mut app, &ctx, vec![]);
         let names = labels(frame(&mut app, &ctx, vec![]));
-        let geometry_stage = route == Route::Setup(0);
-        if geometry_stage {
-            assert!(names.iter().any(|n| n == "Import geometry…"), "{names:?}");
+        // Setup pages offer Import geometry on the Ribbon (#147).
+        let setup = matches!(route, Route::Setup(_));
+        if setup {
+            assert!(names.iter().any(|n| n == "Import geometry"), "{names:?}");
         }
         for removed in STEP_ENTRY
             .into_iter()
-            .filter(|n| !geometry_stage || !matches!(*n, "STEP" | "Import geometry"))
+            .filter(|n| !setup || !matches!(*n, "STEP" | "Import geometry"))
         {
             assert!(
                 !names.iter().any(|n| n.contains(removed)),
@@ -1628,12 +1629,12 @@ fn invalid_document_scale_names_the_document() {
     };
     app.navigate(Route::Setup(0));
     frame(&mut app, &ctx, vec![]);
-    let names = labels(frame(&mut app, &ctx, vec![]));
+    frame(&mut app, &ctx, vec![]);
+    // Geometry's row says it (#147: Geometry has no task pane).
+    let about = app.branch_description(Branch::Geometry);
     assert!(
-        names
-            .iter()
-            .any(|n| n == "This document's geometry scale is invalid."),
-        "{names:?}"
+        about.contains("Needs: This document's geometry scale is invalid"),
+        "{about}"
     );
 }
 
@@ -2074,6 +2075,15 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
     for size in SIZES {
         let ctx = context();
         let mut app = Workspace::default();
+        // Counts the file chooser's openings (answered as cancelled).
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        app.geometry_chooser = std::sync::Arc::new({
+            let asked = asked.clone();
+            move |_| {
+                asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(None)
+            }
+        });
         app.navigate(Route::Setup(GEOMETRY));
         frame_at(&mut app, &ctx, size, vec![]);
         let tree = tree_of(frame_at(&mut app, &ctx, size, vec![]));
@@ -2124,6 +2134,17 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                     "{}",
                     tool.label
                 );
+                if tool.action.is_some() {
+                    // Import geometry runs the Geometry menu's action: the
+                    // file chooser opens, over Geometry.
+                    let opened = (0..2000).any(|_| {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        asked.load(std::sync::atomic::Ordering::SeqCst) > 0
+                    });
+                    assert!(opened, "{}", tool.label);
+                    asked.store(0, std::sync::atomic::Ordering::SeqCst);
+                    app.geometry_pick = None;
+                }
                 assert_eq!(app.selected_branch(), branch, "{size:?}: {}", tool.label);
                 assert_eq!(app.route(), Route::Setup(branch.panel().unwrap()));
                 // Materials also opens Edit material, as its right-click does.
@@ -2248,6 +2269,19 @@ fn new_case_dialog_keyboard_route_creates_the_study_at_both_sizes() {
                 "{names:?}"
             );
             if with_model {
+                // An STL asks its unit first (#147): its size is read, then
+                // Tab reaches Import, which accepts the study's unit.
+                assert!(app.unit_dialog.is_some(), "{size:?}: {}", app.status);
+                let read = (0..400).any(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    labels(step(&mut app, vec![]))
+                        .iter()
+                        .any(|n| n.starts_with("Dimensions: "))
+                });
+                assert!(read, "{size:?}: the model's size is shown");
+                assert!((0..4).any(|_| tab(&mut app).as_deref() == Some("Import")));
+                step(&mut app, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+                step(&mut app, vec![]);
                 assert_eq!(
                     app.geometry,
                     model.to_string_lossy(),

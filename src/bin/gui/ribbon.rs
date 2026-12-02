@@ -1,6 +1,7 @@
 //! The Ribbon (#146, CONTEXT.md): the tool strip under the menu bar, with a
 //! Setup and a Results tab. Each button opens the same panel as the matching
-//! row of the Design study tree; tools not built yet are shown greyed out
+//! row of the Design study tree, or runs the same action as its right-click
+//! menu (Import geometry, #147); tools not built yet are shown greyed out
 //! with a tooltip saying so. The tab switches to Results on its own once the
 //! case has results. The Ribbon holds tools, not navigation: the tree is
 //! where the study is walked (docs/adr/0004).
@@ -29,12 +30,16 @@ impl Tab {
 }
 
 /// One Ribbon button: the tree row it opens, or None while its tool is not
-/// built (greyed out), with what the tooltip says then.
+/// built (greyed out), with what the tooltip says then; or the tree row
+/// whose menu action it runs (`action`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Tool {
     pub(super) label: &'static str,
     pub(super) opens: Option<Branch>,
     pub(super) later: &'static str,
+    /// The action of `opens`'s right-click menu the button runs, if it
+    /// runs one rather than selecting the row.
+    pub(super) action: Option<&'static str>,
 }
 
 const fn tool(label: &'static str, opens: Branch) -> Tool {
@@ -42,6 +47,16 @@ const fn tool(label: &'static str, opens: Branch) -> Tool {
         label,
         opens: Some(opens),
         later: "",
+        action: None,
+    }
+}
+
+const fn action(label: &'static str, row: Branch, action: &'static str) -> Tool {
+    Tool {
+        label,
+        opens: Some(row),
+        later: "",
+        action: Some(action),
     }
 }
 
@@ -50,12 +65,18 @@ const fn later(label: &'static str, later: &'static str) -> Tool {
         label,
         opens: None,
         later,
+        action: None,
     }
 }
 
-/// The Setup tab, in study order.
-pub(super) const SETUP: [Tool; 6] = [
+/// The Setup tab, in study order; Import geometry beside Geometry.
+pub(super) const SETUP: [Tool; 7] = [
     tool("Geometry", Branch::Geometry),
+    action(
+        "Import geometry",
+        Branch::Geometry,
+        super::geometry_dialogs::action::IMPORT,
+    ),
     tool("Materials", Branch::Materials),
     tool("Boundary Conditions", Branch::BoundaryConditions),
     later(
@@ -76,7 +97,7 @@ pub(super) const RESULTS_TOOLS: [Tool; 6] = [
     later("Summary", LATER),
 ];
 
-pub(super) fn tools(tab: Tab) -> &'static [Tool; 6] {
+pub(super) fn tools(tab: Tab) -> &'static [Tool] {
     match tab {
         Tab::Setup => &SETUP,
         Tab::Results => &RESULTS_TOOLS,
@@ -102,6 +123,7 @@ impl Workspace {
         let enabled = self.navigation_enabled();
         let selected = self.selected_branch();
         let mut chosen = None;
+        let mut run = None;
         ui.horizontal(|ui| {
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -130,24 +152,41 @@ impl Workspace {
             );
             ui.separator();
             for tool in tools(self.ribbon.tab) {
-                let on = tool.opens.is_some_and(|b| b == selected);
+                let on = tool.action.is_none() && tool.opens.is_some_and(|b| b == selected);
                 let response = ui.add_enabled(
                     enabled && tool.opens.is_some(),
                     egui::Button::selectable(on, tool.label),
                 );
-                let response = match tool.opens {
-                    Some(branch) => response.on_hover_text(format!("Open {}", branch.title())),
-                    None => response.on_disabled_hover_text(tool.later),
+                let response = match (tool.opens, tool.action) {
+                    (Some(branch), Some(_)) => response.on_hover_text(format!(
+                        "{}… (also right-click {})",
+                        tool.label,
+                        branch.title()
+                    )),
+                    (Some(branch), None) => {
+                        response.on_hover_text(format!("Open {}", branch.title()))
+                    }
+                    (None, _) => response.on_disabled_hover_text(tool.later),
                 };
-                let description = match tool.opens {
-                    Some(branch) => format!("Opens {} in the Design study tree", branch.title()),
-                    None => tool.later.to_owned(),
+                let description = match (tool.opens, tool.action) {
+                    (Some(branch), Some(_)) => format!(
+                        "The same as right-click {} → {}…",
+                        branch.title(),
+                        tool.label
+                    ),
+                    (Some(branch), None) => {
+                        format!("Opens {} in the Design study tree", branch.title())
+                    }
+                    (None, _) => tool.later.to_owned(),
                 };
                 ui.ctx().accesskit_node_builder(response.id, |n| {
                     n.set_description(description);
                 });
                 if response.clicked() {
-                    chosen = tool.opens.map(|branch| (branch, response.id));
+                    match tool.action {
+                        Some(action) => run = Some(action),
+                        None => chosen = tool.opens.map(|branch| (branch, response.id)),
+                    }
                 }
             }
         });
@@ -158,6 +197,12 @@ impl Workspace {
             if branch == Branch::Materials && self.selected_branch() == Branch::Materials {
                 self.open_material_dialog(Vec::new(), Some(button));
             }
+        }
+        if let Some(action) = run {
+            // As the menu runs it; focus returns to the Geometry row.
+            self.select_branch(Branch::Geometry);
+            let back = self.geometry_menu_return();
+            self.geometry_action(ui.ctx(), action, None, back);
         }
     }
 }
@@ -173,6 +218,7 @@ mod tests {
             names(Tab::Setup),
             [
                 "Geometry",
+                "Import geometry",
                 "Materials",
                 "Boundary Conditions",
                 "Initial Conditions",

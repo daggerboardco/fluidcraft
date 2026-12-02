@@ -256,3 +256,48 @@ fn outside_its_data_a_fluid_names_its_range_and_the_end_used() {
         .outside_data(400.0)
         .is_none());
 }
+
+/// #147 with #149: a study saved before bodies were pieces assigned the
+/// whole model's material to `body`. Once the model reads as several
+/// bodies that key has no row: its material goes to each body that has
+/// none (a body's own assignment is kept), and the key goes. All or
+/// nothing: with no room for every body, nothing changes.
+#[test]
+fn the_whole_models_material_becomes_each_bodys() {
+    let water = default(MaterialType::Fluid, "water");
+    let steel = default(MaterialType::Solid, "stainless-steel-304");
+    let bodies = keys(&["body:1", "body:2", "body:3"]);
+    let mut study = StudyMaterials::default();
+    study.assign(&keys(&["body"]), &water);
+    study.assign(&keys(&["body:2"]), &steel);
+    assert!(study.migrate_key("body", &bodies));
+    assert_eq!(study.reference_of("body"), None);
+    assert_eq!(study.reference_of("body:1"), Some("default/fluid/water"));
+    assert_eq!(
+        study.reference_of("body:2"),
+        Some("default/solid/stainless-steel-304")
+    );
+    assert_eq!(study.reference_of("body:3"), Some("default/fluid/water"));
+    assert!(study.local("default/fluid/water").is_some());
+    // Nothing to move: no change.
+    let before = study.clone();
+    assert!(!study.migrate_key("body", &bodies));
+    assert!(!study.migrate_key("body", &[]));
+    assert_eq!(study, before);
+    // No room for every body: the whole model keeps its material.
+    let mut full = StudyMaterials::default();
+    full.assign(&keys(&["body"]), &steel);
+    let others: Vec<String> = (0..MAX_ASSIGNMENTS - 2)
+        .map(|n| format!("other {n}"))
+        .collect();
+    full.assign(&others, &steel);
+    assert_eq!(full.assignments().count(), MAX_ASSIGNMENTS - 1);
+    let before = full.clone();
+    assert!(!full.migrate_key("body", &bodies));
+    assert_eq!(full, before);
+    // Room for exactly every body.
+    let two = keys(&["body:1", "body:2"]);
+    assert!(full.migrate_key("body", &two));
+    assert_eq!(full.assignments().count(), MAX_ASSIGNMENTS);
+    assert_eq!(full.reference_of("body"), None);
+}

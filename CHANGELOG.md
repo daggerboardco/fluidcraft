@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The Geometry task pane panel (#147, docs/adr/0004). Selecting Geometry gives the 3D
+  view its room. Everything it held has a home: the unit system and model file are on
+  the Geometry row (inline), the dimensions and boundary regions in its description and
+  the dimensions at the bottom right of the 3D view; what blocks creating the case is the
+  row's needs line; Change length units…, Import geometry…, the model's unit (Model
+  unit…), Preview geometry, the face list (Name faces…), the flow box for External flow
+  (External volume…), Create independent case and the geometry review (Review geometry
+  assignments…, while one is pending) are in the Geometry row's right-click menu; a
+  selected piece's Show and Material are in the piece row's menu; Load generated surface
+  stays in the Case menu.
 - The Stage list, its View → Stage list entry and the Case menu's stage items (#146):
   the Design study tree and the Ribbon replace them.
 - The view buttons on the toolbar over the viewport (#131): the four orbit buttons, Zoom
@@ -61,11 +71,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environment, bodies under their materials with the coloured model, Solve held back by
   an Unassigned body, and the outside-data warning.
 
+- Geometry branch (#147, #129): right-click Geometry in the Design study tree, or press
+  Shift+F10 or the Menu key on its row, for Import geometry…, Model unit…, Preview
+  geometry, Name faces…, External volume… (External flow), Create independent case,
+  Review geometry assignments… (while a review is pending) and Change length units to
+  each system; an action that cannot run now is dimmed with its reason, and by keyboard
+  the arrow keys still reach it: it is said to be unavailable with its reason, and Enter
+  on it says the reason and runs nothing. External volume… opens on its first control.
+  Model unit…, naming faces (Name faces, and Add region name) and Import geometry are
+  named commands (docs/adr/0015): Edit → Undo names them ("Undo Import geometry") and
+  Undo puts back what they replaced, in order with the other commands. Undo of Import
+  geometry puts back the replaced model exactly (file, unit, face names, hidden pieces,
+  each body's material and, from its kept preview, its faces with no tool run); a file
+  changed or removed since is put back from the bytes last read from it, as one private
+  read-only copy however often it is undone, and the status and the Geometry row say
+  that the kept copy is used and later changes to the file are not followed. Only the
+  four newest Import geometry commands keep those bytes in memory (an older one puts back
+  the file as it is now). The Ribbon's
+  Setup tab has Import geometry beside Geometry. A STEP model keeps its faces selectable
+  in the 3D view. An STL import asks its unit in a short dialog, starting at the study's
+  length unit, and shows the size it gives before Import; Cancel leaves the study as it
+  was. Each body of a STEP model is a Geometry piece with its show/hide eye (faces that
+  touch are one body); hiding one leaves its faces out of the 3D view and of picking, and
+  the hidden set is saved. Shift+F10 or the Menu key on a piece row opens its menu (Show
+  or Hide, Edit material…) from the keyboard; the arrow keys walk a keyboard-opened menu and
+  Escape returns to the row.
+- A reopened study shows its model with no tool run (#147, #129): the STEP model's
+  face-tagged preview is kept in the document (the asset `preview/faces.stl` and a view
+  record of the digests of its source and of itself) and used only while both match; an
+  STL is read again. The preview is kept only with the model it was made from: New,
+  Close, a new study, a study opened without a document and a scenario of another model
+  leave it behind, so it never reaches another document; a damaged, missing or oversized
+  stored preview is not used and is dropped at the next save. Documents saved before
+  this open as they did and are previewed on request; one that hid a model of several
+  bodies hides each body, and the material it gave the model (`body`) becomes each
+  body's (`body:N`) unless that body has its own. Either migration happens whole or not
+  at all: with no room for every body under the limits, the model's key stays and still
+  hides, or gives its material to, every body. The document format is unchanged (no schema bump): the preview
+  is an added `View` asset and view key, which earlier versions keep when they save the
+  document; if the model is replaced in an earlier version, the record no longer
+  matches, and this version ignores the preview and drops it at its next save. An
+  earlier version keeps the hidden bodies (`body:N`) of an unchanged hidden set and
+  drops them if its hidden set is changed there.
+  Changing a STEP model's unit (Model unit…, and Undo or Redo of a resizing Change length
+  units) reads the kept preview again instead of running the converter, but only while
+  the model file holds the bytes the preview was made from: the reader checks them, off
+  the UI thread, and a file overwritten in place since is previewed again ("The model
+  file has changed since its preview was kept, so it is previewed again."). A save
+  (Save, Save As, the capture before a run and recovery snapshots) keeps the preview and
+  its record only when the source it writes is the one the record names.
 - Units (#148, docs/adr/0007, docs/adr/0016, docs/units.md). Each study has a **Unit
   system**: mm (the default), cm, metre, foot, inch with °F or inch with °C, saved with
   the study and shown beside Geometry in the Design study tree. Right-click Geometry →
-  Change length units to (or Shift+F10 on the row, or Change length units… in the Geometry
-  panel) opens a dialog that either keeps the model's size and converts the numbers (1 m
+  Change length units to (or, by keyboard, the same item of the row's menu opened with
+  Shift+F10) opens a dialog that either keeps the model's size and converts the numbers (1 m
   becomes 1000 mm) or keeps the numbers and resizes the model with every length of the
   study (the setup, the internal-flow settings kept while External flow is selected and
   the slice offsets). It is a named command (Undo Change length units: an edit made after
@@ -88,7 +147,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   factors, a space before every unit and no automatic switching of units.
 
 - Undo and Redo of setup changes (#145, docs/adr/0015). Every material assignment (the
-  fluid region's material from the tree, the Geometry panel or Materials) and every
+  fluid region's material from the tree or Materials) and every
   change to the Solve settings is a named command. Edit → Undo
   and Redo (Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z) are named after the command, for example
   "Undo Edit material", and are disabled when there is nothing to undo or redo. Undo

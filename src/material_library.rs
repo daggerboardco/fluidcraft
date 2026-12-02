@@ -562,6 +562,37 @@ impl StudyMaterials {
         Assigned { also }
     }
 
+    /// Move the material of body `from` to the bodies `to` that have none
+    /// (a body's own assignment is kept), and forget `from`: a study saved
+    /// before bodies were pieces (#147) assigned the whole model's
+    /// material to `body`, which has no row once the model reads as
+    /// several bodies. All or nothing: false, changing nothing, when
+    /// `from` has no material, `to` is empty or not every body fits under
+    /// [`MAX_ASSIGNMENTS`].
+    pub fn migrate_key(&mut self, from: &str, to: &[String]) -> bool {
+        let Some(reference) = self.assignments.get(from).cloned() else {
+            return false;
+        };
+        let added = to
+            .iter()
+            .filter(|k| !self.assignments.contains_key(k.as_str()))
+            .count();
+        let fits = to
+            .iter()
+            .all(|k| !k.is_empty() && k.chars().count() <= MAX_KEY);
+        if to.is_empty() || !fits || self.assignments.len() - 1 + added > MAX_ASSIGNMENTS {
+            return false;
+        }
+        self.assignments.remove(from);
+        for key in to {
+            self.assignments
+                .entry(key.clone())
+                .or_insert_with(|| reference.clone());
+        }
+        self.drop_unused();
+        true
+    }
+
     /// Forget Local copies no assignment uses.
     fn drop_unused(&mut self) {
         let used: std::collections::BTreeSet<&String> = self.assignments.values().collect();

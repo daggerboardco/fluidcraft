@@ -23,6 +23,9 @@ pub enum Key {
     /// The imported model: the fluid region (internal flow) or the solid
     /// body the flow goes around (external flow).
     Body,
+    /// One body of a model of several bodies (#147), numbered from 1 in
+    /// face order.
+    Part(u32),
     /// The generated box around a body (#101).
     FlowBox,
     /// A boundary region of the fluid region, by name.
@@ -30,10 +33,11 @@ pub enum Key {
 }
 
 impl Key {
-    /// The saved text: `body`, `flow_box` or `region:<name>`.
+    /// The saved text: `body`, `body:<n>`, `flow_box` or `region:<name>`.
     pub fn text(&self) -> String {
         match self {
             Key::Body => "body".into(),
+            Key::Part(n) => format!("body:{n}"),
             Key::FlowBox => "flow_box".into(),
             Key::Region(name) => format!("region:{name}"),
         }
@@ -46,6 +50,11 @@ impl Key {
         match text {
             "body" => Some(Key::Body),
             "flow_box" => Some(Key::FlowBox),
+            _ if text.starts_with("body:") => text["body:".len()..]
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n >= 1 && text["body:".len()..].bytes().all(|b| b.is_ascii_digit()))
+                .map(Key::Part),
             _ => text
                 .strip_prefix("region:")
                 .filter(|name| !name.is_empty())
@@ -109,6 +118,9 @@ pub struct Source<'a> {
     pub internal: bool,
     /// The fluid region's boundary regions, in order.
     pub regions: &'a [String],
+    /// How many bodies the model has; 0 or 1 lists the one model piece
+    /// (an STL, or a model not read yet), more lists one piece per body.
+    pub bodies: usize,
     /// A flow box surrounds the body (#101; not built yet).
     pub flow_box: bool,
 }
@@ -116,7 +128,32 @@ pub struct Source<'a> {
 /// The pieces, in tree order.
 pub fn pieces(source: Source<'_>) -> Vec<Piece> {
     let mut out = Vec::new();
-    if source.geometry {
+    if source.geometry && source.bodies > 1 {
+        let kind = if source.internal {
+            Kind::FluidRegion
+        } else {
+            Kind::SolidBody
+        };
+        for n in 1..=source.bodies {
+            out.push(Piece {
+                key: Key::Part(n as u32),
+                label: format!("Body {n}"),
+                kind,
+                depth: 1,
+            });
+        }
+        // A boundary region may span bodies: it sits beside them.
+        if source.internal {
+            for name in source.regions {
+                out.push(Piece {
+                    key: Key::Region(name.clone()),
+                    label: name.clone(),
+                    kind: Kind::BoundaryRegion,
+                    depth: 1,
+                });
+            }
+        }
+    } else if source.geometry {
         if source.internal {
             out.push(Piece {
                 key: Key::Body,
@@ -157,8 +194,11 @@ pub fn pieces(source: Source<'_>) -> Vec<Piece> {
 pub struct Hidden(BTreeSet<Key>);
 
 impl Hidden {
+    /// Whether `key` is hidden. A body of a model of several bodies is
+    /// also hidden while the whole model's key is held (see
+    /// [`Self::migrate_model_key`]).
     pub fn is_hidden(&self, key: &Key) -> bool {
-        self.0.contains(key)
+        self.0.contains(key) || matches!(key, Key::Part(_)) && self.0.contains(&Key::Body)
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -167,13 +207,15 @@ impl Hidden {
         self.0.len()
     }
     /// Show or hide `key`. False when the piece cannot be hidden: the list
-    /// is full or the key too long to save.
+    /// is full or the key too long to save; or when a body cannot be shown
+    /// on its own because the whole model's key still hides it (the list
+    /// had no room for every body's key, see [`Self::migrate_model_key`]).
     pub fn set_visible(&mut self, key: &Key, visible: bool) -> bool {
         if visible {
             self.0.remove(key);
-            return true;
+            return !self.is_hidden(key);
         }
-        if self.0.contains(key) {
+        if self.is_hidden(key) {
             return true;
         }
         if self.0.len() >= MAX_HIDDEN || key.text().chars().count() > MAX_KEY {
@@ -185,19 +227,61 @@ impl Hidden {
     /// Forget hidden keys that name none of `current` (pieces of an earlier
     /// model or renamed regions), so only current pieces count toward
     /// [`MAX_HIDDEN`]. Call only once the pieces are known (the preview is
-    /// ready); before that every saved key is kept.
+    /// ready); before that every saved key is kept. The whole model's key
+    /// is kept while it still hides the bodies of a model of several.
     pub fn prune(&mut self, current: &[Key]) {
-        self.0.retain(|key| current.contains(key));
+        let bodies = current.iter().any(|k| matches!(k, Key::Part(_)));
+        self.0
+            .retain(|key| current.contains(key) || bodies && *key == Key::Body);
+    }
+    /// A document saved before bodies were pieces (#147) hid the whole
+    /// model with [`Key::Body`]. Once the model reads as `bodies` bodies
+    /// and that is more than one, the key has no row: it becomes every
+    /// body's key, so the model stays hidden and each body can be shown
+    /// from its own row. With one body the model's key is kept. All or
+    /// nothing: when the list has no room for every body's key, the
+    /// model's key stays and hides every body until there is room.
+    pub fn migrate_model_key(&mut self, bodies: usize) {
+        if bodies < 2 || !self.0.contains(&Key::Body) {
+            return;
+        }
+        let parts: Vec<Key> = (1..=bodies as u32).map(Key::Part).collect();
+        let added = parts.iter().filter(|k| !self.0.contains(k)).count();
+        if self.0.len() - 1 + added > MAX_HIDDEN {
+            return;
+        }
+        self.0.remove(&Key::Body);
+        self.0.extend(parts);
     }
     /// Which faces are drawn and picked: none while the body is hidden;
     /// with internal flow, none of a hidden boundary region.
     pub fn face_visibility(&self, internal: bool, face_names: &[String]) -> Vec<bool> {
-        if self.is_hidden(&Key::Body) {
-            return vec![false; face_names.len()];
-        }
+        self.face_visibility_of_bodies(internal, face_names, &vec![0; face_names.len()])
+    }
+    /// [`Self::face_visibility`] for a model whose face `i` belongs to body
+    /// `bodies[i]` (see [`crate::step_faces::bodies_of`]): a hidden body
+    /// hides its faces. With one body, the model's own key hides it all;
+    /// with several, each body has its own key, and the model's key (held
+    /// only while the list has no room for every body's) hides them all.
+    pub fn face_visibility_of_bodies(
+        &self,
+        internal: bool,
+        face_names: &[String],
+        bodies: &[usize],
+    ) -> Vec<bool> {
+        let several = bodies.iter().any(|b| *b > 0);
         face_names
             .iter()
-            .map(|name| !(internal && self.0.contains(&Key::Region(name.clone()))))
+            .enumerate()
+            .map(|(face, name)| {
+                let body = bodies.get(face).copied().unwrap_or(0);
+                let body_hidden = if several {
+                    self.is_hidden(&Key::Part(body as u32 + 1))
+                } else {
+                    self.0.contains(&Key::Body)
+                };
+                !(body_hidden || internal && self.0.contains(&Key::Region(name.clone())))
+            })
             .collect()
     }
     /// The saved form, under the document view's `geometry` entry.
