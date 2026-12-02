@@ -150,6 +150,13 @@ impl Workspace {
         if decision.run() {
             return Some(command);
         }
+        if let Some(prebuilt) = decision.prebuilt.first() {
+            self.status = format!(
+                "Not started: {} holds code compiled by an earlier run, which OpenFOAM would load instead of the source it can show. Delete that folder from the case and try again.",
+                prebuilt.display()
+            );
+            return None;
+        }
         if let Some(refused) = decision.refused.first() {
             self.status = format!(
                 "Not started: {} reads {}, which is outside this case folder and outside the allowed folders. Add its folder in Preferences → Security, or copy the file into the case.",
@@ -177,16 +184,23 @@ impl Workspace {
         };
         let title = "Check this case before it runs";
         let decision = &prompt.decision;
-        let folders: Vec<PathBuf> = decision
+        let per_reference: Vec<PathBuf> = decision
             .ask_outside
             .iter()
             .filter_map(case_scan::folder_to_allow)
             .collect();
-        // Always allow only when it answers everything that was asked.
+        // Always allow only when it answers everything that was asked, and
+        // adds exactly the folders it names.
         let always = !decision.ask_outside.is_empty()
-            && folders.len() == decision.ask_outside.len()
+            && per_reference.len() == decision.ask_outside.len()
             && decision.ask_code.is_empty()
             && decision.unchecked.is_empty();
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for folder in per_reference {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
         let mut answer = None;
         let mut buttons = Vec::new();
         let mut cancel_id = None;
@@ -227,6 +241,12 @@ impl Workspace {
                     }
                 }
             });
+            if always {
+                ui.label("Always allow these folders adds exactly these folders to Preferences → Security:");
+                for folder in &folders {
+                    ui.monospace(folder.display().to_string());
+                }
+            }
             ui.label("Run it only if you trust where the case came from. What is asked is set in Preferences → Security.");
             ui.horizontal(|ui| {
                 let once = kit::button(ui, "Allow once", kit::Button::Normal);
@@ -317,7 +337,7 @@ pub(super) fn sections(ui: &mut egui::Ui, app: &mut Workspace) {
         app.prefs.run_code_in_cases = CODE_OPTIONS[selected.min(2)].0;
         note(
             ui,
-            "Before meshing or solving, Fluidcraft checks the case for code OpenFOAM compiles and runs (#codeStream, #calc, code blocks, coded boundary conditions and functions, systemCall) and for libraries it loads other than the installation's own. Ask shows each piece with its file. Allow for cases I created runs it in cases New case made on this computer and asks for any other. A case from elsewhere always asks.",
+            "Before meshing or solving, Fluidcraft checks every file in the case for code OpenFOAM compiles and runs (#codeStream, #calc, code blocks, code entries, coded boundary conditions and functions, systemCall, directives it does not know) and for libraries it loads other than the installation's own, named without a folder. Ask shows each piece with its file. Allow for cases I created runs it in the folders New case made on this computer and asks for any other. A case from elsewhere always asks, and code compiled by an earlier run (dynamicCode) is refused when code would be asked about.",
         );
     });
     kit::settings_section(

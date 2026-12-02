@@ -2377,6 +2377,21 @@ mod gui_tests {
     }
 
     #[test]
+    fn compiled_code_from_an_earlier_run_is_refused_with_what_to_do() {
+        let (_case, at) = case_with(&[
+            ("0/U", "inlet { type codedFixedValue; code #{ #}; }\n"),
+            ("dynamicCode/ramp/libramp.so", "\u{7f}ELF"),
+        ]);
+        let mut app = without_environment_question();
+        assert!(app.allow_case_for(mesh(&at)).is_none());
+        assert!(!app.case_check_pending(), "refused, not asked");
+        assert_eq!(
+            app.status,
+            "Not started: dynamicCode holds code compiled by an earlier run, which OpenFOAM would load instead of the source it can show. Delete that folder from the case and try again."
+        );
+    }
+
+    #[test]
     fn a_clean_case_or_another_operation_is_not_held() {
         let (_case, at) = case_with(&[("system/controlDict", "application foamRun;\n")]);
         let mut app = without_environment_question();
@@ -2406,6 +2421,19 @@ mod gui_tests {
                     "system/controlDict, line 1: {}/settings",
                     shared.path().display()
                 )),
+            "{names:?}"
+        );
+        // The dialog names the folder the button adds.
+        assert!(
+            names
+                .iter()
+                .any(|n| n == "Always allow these folders adds exactly these folders to Preferences → Security:"),
+            "{names:?}"
+        );
+        assert!(
+            names
+                .iter()
+                .any(|n| n == &shared.path().display().to_string()),
             "{names:?}"
         );
         settled(&mut app, &ctx);
