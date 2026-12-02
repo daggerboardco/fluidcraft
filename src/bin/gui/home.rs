@@ -704,6 +704,11 @@ impl Workspace {
                     fluidcraft::geometry::pieces(&surface.mesh)
                 };
                 self.preview_mesh = Some(surface.mesh);
+                if !step {
+                    // An STL of several shells: an older document's whole
+                    // model keys become each shell's, as a STEP model's do.
+                    self.migrate_body_keys();
+                }
                 self.preview_drawn = drawn;
                 if let Some(source) = &mut self.preview_source {
                     source.successful = true;
@@ -730,15 +735,8 @@ impl Workspace {
                         let count = faces.faces.len();
                         self.step_faces = Some(faces);
                         // An older document's hidden model is every body,
-                        // and so is its material (#149).
-                        let bodies = self.body_count();
-                        self.geometry_tree.hidden.migrate_model_key(bodies);
-                        if bodies > 1 {
-                            use fluidcraft::geometry_tree::Key;
-                            let parts: Vec<String> =
-                                (1..=bodies as u32).map(|n| Key::Part(n).text()).collect();
-                            self.materials.migrate_key(&Key::Body.text(), &parts);
-                        }
+                        // and so are its material (#149) and starting values.
+                        self.migrate_body_keys();
                         // Kept in the document with the source it shows:
                         // the snapshot read from the model file.
                         // The record was worked out by the reader.

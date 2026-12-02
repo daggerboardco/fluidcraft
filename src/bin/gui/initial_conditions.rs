@@ -46,6 +46,38 @@ pub(super) struct Conditions {
 }
 
 impl Conditions {
+    /// Move body `from`'s starting values (readable or kept unreadable) to
+    /// the bodies `to` that have none of their own, and forget `from`: a
+    /// study saved before a model's bodies were pieces (#147, an STL's
+    /// shells #177) set the whole model's values under `body`, which has
+    /// no row once the model reads as several bodies. False when `from`
+    /// has none or `to` is empty.
+    pub(super) fn migrate_key(&mut self, from: &str, to: &[String]) -> bool {
+        if to.is_empty() {
+            return false;
+        }
+        let mut moved = false;
+        if let Some(initial) = self.set.remove(from) {
+            for key in to {
+                if !self.unreadable.contains_key(key) {
+                    self.set.entry(key.clone()).or_insert(initial);
+                }
+            }
+            moved = true;
+        }
+        if let Some(entry) = self.unreadable.remove(from) {
+            for key in to {
+                if !self.set.contains_key(key) {
+                    self.unreadable
+                        .entry(key.clone())
+                        .or_insert_with(|| entry.clone());
+                }
+            }
+            moved = true;
+        }
+        moved
+    }
+
     /// Every body at the defaults, and nothing unreadable kept.
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {

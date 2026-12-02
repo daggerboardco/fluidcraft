@@ -64,12 +64,13 @@ impl StlMesh {
     }
 }
 
-/// The connected shells of a triangle surface (#177): triangles that share
-/// an edge (both its vertices, matched to a millionth of the surface's size)
-/// are one shell; touching at a vertex alone does not join. Returns each
-/// triangle's shell, numbered from 0 in the order of each shell's first
-/// triangle.
-pub fn shells(mesh: &StlMesh) -> Vec<usize> {
+/// A vertex matched to a millionth of the surface's size.
+type VertexKey = [i64; 3];
+
+/// Each triangle's three edges, each as its two vertices in order, the
+/// vertices matched to a millionth of the surface's size (#177): the one
+/// edge rule [`shells`] and [`pieces`] share.
+fn edges(mesh: &StlMesh) -> impl Iterator<Item = (usize, (VertexKey, VertexKey))> + '_ {
     let (lo, hi) = mesh.bounding_box();
     let size = (0..3).map(|i| hi[i] - lo[i]).fold(0.0_f32, f32::max);
     let step = if size > 0.0 && size.is_finite() {
@@ -77,7 +78,26 @@ pub fn shells(mesh: &StlMesh) -> Vec<usize> {
     } else {
         1.0
     };
-    let key = |v: [f32; 3]| v.map(|c| (f64::from(c) / step).round() as i64);
+    let key = move |v: [f32; 3]| v.map(|c| (f64::from(c) / step).round() as i64);
+    mesh.triangles.iter().enumerate().flat_map(move |(i, t)| {
+        let v = [key(t.v0), key(t.v1), key(t.v2)];
+        [(0, 1), (1, 2), (2, 0)].map(|(a, b)| {
+            let edge = if v[a] <= v[b] {
+                (v[a], v[b])
+            } else {
+                (v[b], v[a])
+            };
+            (i, edge)
+        })
+    })
+}
+
+/// The connected shells of a triangle surface (#177): triangles that share
+/// an edge (both its vertices, matched to a millionth of the surface's size)
+/// are one shell; touching at a vertex alone does not join. Returns each
+/// triangle's shell, numbered from 0 in the order of each shell's first
+/// triangle.
+pub fn shells(mesh: &StlMesh) -> Vec<usize> {
     let mut parent: Vec<usize> = (0..mesh.triangles.len()).collect();
     fn root(parent: &mut [usize], mut i: usize) -> usize {
         while parent[i] != i {
@@ -87,19 +107,11 @@ pub fn shells(mesh: &StlMesh) -> Vec<usize> {
         i
     }
     let mut first = std::collections::HashMap::new();
-    for (i, t) in mesh.triangles.iter().enumerate() {
-        let v = [key(t.v0), key(t.v1), key(t.v2)];
-        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-            let edge = if v[a] <= v[b] {
-                (v[a], v[b])
-            } else {
-                (v[b], v[a])
-            };
-            let other = *first.entry(edge).or_insert(i);
-            let (x, y) = (root(&mut parent, i), root(&mut parent, other));
-            if x != y {
-                parent[x.max(y)] = x.min(y);
-            }
+    for (i, edge) in edges(mesh) {
+        let other = *first.entry(edge).or_insert(i);
+        let (x, y) = (root(&mut parent, i), root(&mut parent, other));
+        if x != y {
+            parent[x.max(y)] = x.min(y);
         }
     }
     let mut number = std::collections::HashMap::new();
@@ -117,29 +129,12 @@ pub fn shells(mesh: &StlMesh) -> Vec<usize> {
 /// piece, as a surface that is not closed does not say where its bodies
 /// are.
 pub fn pieces(mesh: &StlMesh) -> Vec<usize> {
-    let shells = shells(mesh);
-    let (lo, hi) = mesh.bounding_box();
-    let size = (0..3).map(|i| hi[i] - lo[i]).fold(0.0_f32, f32::max);
-    let step = if size > 0.0 && size.is_finite() {
-        f64::from(size) * 1e-6
-    } else {
-        1.0
-    };
-    let key = |v: [f32; 3]| v.map(|c| (f64::from(c) / step).round() as i64);
     let mut uses = std::collections::HashMap::new();
-    for t in &mesh.triangles {
-        let v = [key(t.v0), key(t.v1), key(t.v2)];
-        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-            let edge = if v[a] <= v[b] {
-                (v[a], v[b])
-            } else {
-                (v[b], v[a])
-            };
-            *uses.entry(edge).or_insert(0u32) += 1;
-        }
+    for (_, edge) in edges(mesh) {
+        *uses.entry(edge).or_insert(0u32) += 1;
     }
     if uses.values().all(|n| *n == 2) {
-        shells
+        shells(mesh)
     } else {
         vec![0; mesh.triangles.len()]
     }

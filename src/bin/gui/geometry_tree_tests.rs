@@ -701,14 +701,9 @@ fn two_bodies(dir: &std::path::Path) -> Workspace {
     app
 }
 
-/// #177: an STL of two separate closed shells lists two Geometry pieces,
-/// each with its own eye; a hidden shell is left out of the wireframe, and
-/// the hidden set is saved and reopened per piece.
-#[test]
-fn an_stl_of_two_shells_lists_two_pieces_hidden_per_piece() {
-    use crate::home::tests::drain;
-    let dir = tempfile::tempdir().unwrap();
-    let stl = dir.path().join("two.stl");
+/// An STL of two separate closed shells, in `dir`, imported and previewed.
+fn two_shells(dir: &std::path::Path) -> Workspace {
+    let stl = dir.join("two.stl");
     let mut surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 16);
     let mut second = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 16);
     for region in &mut second.regions {
@@ -722,13 +717,83 @@ fn an_stl_of_two_shells_lists_two_pieces_hidden_per_piece() {
     surface.regions.extend(second.regions);
     std::fs::write(&stl, surface.to_ascii()).unwrap();
     let mut app = Workspace {
-        case: dir.path().join("case").to_string_lossy().into_owned(),
+        case: dir.join("case").to_string_lossy().into_owned(),
         ..Default::default()
     };
     app.finish_geometry_pick(Ok(Some(stl)));
     app.accept_import();
-    drain(&mut app);
+    crate::home::tests::drain(&mut app);
     assert!(app.preview_ready(), "{}", app.status);
+    app
+}
+
+/// Review of #207: a study saved before an STL's shells were pieces kept
+/// the whole model's hidden key, material and initial condition under
+/// `body`. Reopened, once the STL reads as two shells, each body has them
+/// (as a STEP model's do): hidden, the material and the starting values,
+/// and no `body` key is left without a row.
+#[test]
+fn an_older_study_of_an_stl_of_two_shells_gives_each_body_its_settings() {
+    use crate::home::tests::drain;
+    use fluidcraft::initial::Initial;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_shells(dir.path());
+    let water = fluidcraft::material_library::lookup("default/fluid/water").unwrap();
+    app.materials = Default::default();
+    app.materials.assign(&[Key::Body.text()], &water);
+    app.geometry_tree.hidden = fluidcraft::geometry_tree::Hidden::from_value(
+        &serde_json::json!({"version": 1, "hidden": ["body"]}),
+    );
+    let moving = Initial {
+        velocity: [0.0, 0.0, 0.25],
+        pressure_pa: 12.0,
+    };
+    app.initial_conditions.set.clear();
+    app.initial_conditions.set.insert(Key::Body.text(), moving);
+    let path = dir.path().join("older-stl.flc");
+    app.save_document(path.clone()).unwrap();
+    drain(&mut app);
+    let mut reopened = Workspace::default();
+    reopened.open_document(path.clone(), false).unwrap();
+    reopened.preview_geometry();
+    drain(&mut reopened);
+    assert!(reopened.preview_ready(), "{}", reopened.status);
+    assert_eq!(reopened.body_count(), 2);
+    for body in [Key::Part(1), Key::Part(2)] {
+        assert_eq!(
+            reopened.materials.reference_of(&body.text()),
+            Some("default/fluid/water"),
+            "{body:?}"
+        );
+        assert!(!reopened.piece_visible(&body), "{body:?} hidden");
+        assert_eq!(reopened.initial_of(&body.text()), moving, "{body:?}");
+    }
+    assert_eq!(reopened.materials.reference_of(&Key::Body.text()), None);
+    assert!(!reopened
+        .initial_conditions
+        .set
+        .contains_key(&Key::Body.text()));
+    assert!(reopened.piece_visible(&Key::Body), "no key without a row");
+    // Saved again, the bodies keep them.
+    reopened.save_document(path.clone()).unwrap();
+    drain(&mut reopened);
+    let mut again = Workspace::default();
+    again.open_document(path, false).unwrap();
+    assert_eq!(again.initial_of(&Key::Part(2).text()), moving);
+    assert_eq!(
+        again.materials.reference_of(&Key::Part(2).text()),
+        Some("default/fluid/water")
+    );
+}
+
+/// #177: an STL of two separate closed shells lists two Geometry pieces,
+/// each with its own eye; a hidden shell is left out of the wireframe, and
+/// the hidden set is saved and reopened per piece.
+#[test]
+fn an_stl_of_two_shells_lists_two_pieces_hidden_per_piece() {
+    use crate::home::tests::drain;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_shells(dir.path());
     app.domain.enabled = true;
     app.domain.set_internal(false);
     assert_eq!(app.body_count(), 2);

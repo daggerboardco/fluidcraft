@@ -38,7 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   join) when every shell is closed (an open surface stays one piece), each a row "Body 1",
   "Body 2", … with its own eye, material and hidden state,
   saved and reopened per piece. A hidden shell is left out of the wireframe, and each
-  shell is drawn in its material's colour.
+  shell is drawn in its material's colour. A study saved before keeps the whole model's
+  hidden state, material and initial condition: each shell gets them, as a STEP model's
+  bodies do.
 - Initial conditions (#151, CONTEXT.md **Initial condition**). A fluid starts at rest at
   0 Pa, so a new study solves without opening anything; the Initial conditions branch
   says **Defaults**, or how many values are set ("1 condition"). Right-click a fluid body

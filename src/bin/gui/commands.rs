@@ -1300,11 +1300,12 @@ mod tests {
 
     /// Document replacement loads these; it is not a setup change. A new
     /// model's first preview gives its faces the guessed names.
-    const ALLOWED: [(&str, &str); 28] = [
+    const ALLOWED: [(&str, &str); 29] = [
         ("documents.rs", "self.materials = stored_materials"),
         // An older document's whole-model material, once the model reads
         // as several bodies (#147): document loading, not a setup change.
-        ("home.rs", "self.materials.migrate_key("),
+        ("geometry_tree.rs", "self.materials.migrate_key("),
+        ("geometry_tree.rs", "self.initial_conditions.migrate_key("),
         ("commands.rs", "self.materials = state.materials.clone()"),
         ("documents.rs", "self.initial_conditions = stored_initial"),
         (
@@ -1347,7 +1348,7 @@ mod tests {
         ("simulations.rs", "self.scale = scale;"),
     ];
     /// The spellings of a direct write to a converted setting.
-    const WRITES: [&str; 39] = [
+    const WRITES: [&str; 40] = [
         "self.initial_conditions =",
         "&mut self.initial_conditions",
         "self.initial_conditions.insert",
@@ -1377,6 +1378,7 @@ mod tests {
         "&mut self.ranks",
         "&mut self.materials.environment",
         "self.materials.migrate",
+        "self.initial_conditions.migrate",
         "self.scale =",
         "&mut self.scale",
         "self.face_names =",
