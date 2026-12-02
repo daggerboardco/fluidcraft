@@ -267,7 +267,7 @@ impl Editor {
                 ),
                 &mut flow.cell_size,
             );
-            number(ui, "Wall layers", &mut flow.wall_layers, Some(0..=10), 1.0);
+            number(ui, "Wall layers", &mut flow.wall_layers, Some(0..=fluidcraft::internal_flow::MAX_WALL_LAYERS), 1.0);
             return;
         }
         if self.enabled {
@@ -774,7 +774,7 @@ mod tests {
             false,
             vec![
                 ("Internal-flow cell size [mm]", Some(1e-2), Some(1e2)),
-                ("Wall layers", Some(0.), Some(10.)),
+                ("Wall layers", Some(0.), Some(20.)),
             ],
         )] {
             frame(&ctx, &mut editor, boundaries, vec![]);

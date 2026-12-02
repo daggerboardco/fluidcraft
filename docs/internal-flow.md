@@ -334,7 +334,7 @@ wall layers. Boundary conditions shows the region → boundary type list for the
 named on the Geometry stage: for each region its type and its speed or pressure,
 stacked so the list fits a narrow task pane. Regions are named, added and renamed on
 the Geometry stage only. Visible field
-labels are the accessible names; cell size (1e-5 to 0.1 m), wall layers (0 to 10) and
+labels are the accessible names; cell size (1e-5 to 0.1 m), wall layers (0 to 20) and
 inlet speed (1e-4 to 100 m/s) publish their ranges. Settings are saved with the
 document: documents written by this version carry `internal` in their domain setup
 (`null` for External flow). Switching back to External flow keeps the internal

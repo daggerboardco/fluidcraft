@@ -102,6 +102,7 @@ async fn mesh(case: &Path, stl: &Path, flow: InternalFlow) -> Meshed {
             add_layers: false,
         }),
         Some(&setup),
+        None,
     )
     .await
     .unwrap();
