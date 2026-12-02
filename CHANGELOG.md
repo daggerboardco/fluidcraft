@@ -33,6 +33,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Boundary condition types and options (#150, docs/adr/0010), in the case writer and the
+  Boundary conditions table: **Velocity** (Constant or Fully developed, Reverse), **Volume
+  flow rate** (Constant or Fully developed, Reverse), **Mass flow rate** (Reverse; written as
+  the volume flow with the fluid's density), **Pressure** (Gage or Absolute; Static or
+  Total) and **Slip/Symmetry**, besides the No-slip wall. Values are positive into the
+  fluid. Fully developed is the mean over a flat surface with OpenFOAM's laminar or
+  turbulent boundary-layer profile (`flowRateInletVelocity`); a Total pressure is
+  `totalPressure`, an opening to still surroundings. Flow coming in without a pressure
+  condition is refused with "Boundary conditions: the fluid region has flow coming in but
+  no pressure condition. Add one where the flow leaves."; a region with no flow condition
+  (a closed box) is allowed, with a pressure reference point inside the fluid. Volume flow
+  fields keep their unit when the fluid changes (#174). Checked in OpenFOAM 14: a velocity
+  in and a Static pressure out carry the set flow; Reverse with a Total pressure opening
+  draws it in through the opening. The command line takes the Environment pressure as
+  `--environment-pressure-pa` for absolute pressures.
 - Initial conditions (#151, CONTEXT.md **Initial condition**). A fluid starts at rest at
   0 Pa, so a new study solves without opening anything; the Initial conditions branch
   says **Defaults**, or how many values are set ("1 condition"). Right-click a fluid body
@@ -348,6 +363,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A pressure condition's velocity is now `pressureInletOutletVelocity` (docs/adr/0010),
+  instead of `inletOutlet` with zero inflow: flow may cross a Static pressure surface
+  either way. Types read "Velocity" and "Pressure" (were "Velocity inlet" and "Pressure
+  outlet"); the velocity field is "Velocity for <region>". Internal flow no longer needs a
+  velocity inlet: pressure openings alone, or a closed box, are allowed.
 - External flow cases start at rest (#151): `0/U`'s internal field is now (0 0 0), the
   default initial condition, instead of the inlet velocity. Set **Initial condition…**
   on the flow box to start from a moving fluid.
