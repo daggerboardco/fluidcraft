@@ -66,8 +66,8 @@ its boundary regions and, for External flow, holds the External volume. Boundary
 sets the condition on each region named on Geometry; for External flow the 3D view draws
 the External volume's six faces over the model, coloured by condition type with a legend
 (Internal flow's conditions are coloured by their names, from the same colours), and a
-click on a face selects it and its row (#184). Mesh holds the cell size and wall
-layers. The old Domain and Materials stages are retired.
+click on a face selects it and its row (#184). Mesh has no task pane: its menu
+and the Ribbon hold Mesh sizes…, Autosize, Generate mesh and Remove all (#29). The old Domain and Materials stages are retired.
 
 The Design study tree shows each branch's state: a tick when done, or a line saying
 what it needs, including Review (a flow-type change affects Geometry and Boundary

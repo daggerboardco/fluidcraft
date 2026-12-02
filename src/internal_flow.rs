@@ -268,6 +268,11 @@ pub struct InternalFlow {
     /// saved before mesh sizing).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sizes: BTreeMap<String, f64>,
+    /// **Mesh sizing**'s type: Manual (sizes typed per surface) rather than
+    /// Automatic (Autosize and Size adjustments). How the sizes were set;
+    /// the mesh depends on the sizes alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_sizes: bool,
     /// Wall layers' Layer factor: the height of the whole stack of layers
     /// as a fraction of the local cell size (ADR 0012: 0.45).
     #[serde(
@@ -346,6 +351,7 @@ impl Default for InternalFlow {
             cell_size: 0.0005,
             wall_layers: 3,
             sizes: BTreeMap::new(),
+            manual_sizes: false,
             layer_factor: DEFAULT_LAYER_FACTOR,
             layer_gradation: None,
             momentum: Momentum::Laminar {},

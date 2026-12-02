@@ -33,7 +33,11 @@ transport properties come from that fluid, never the historical air defaults.
   and is refused.
 - `sizes`: the mesh size of each surface (region) in metres, from **Autosize** and
   Size adjustments (ADR 0012); `cell_size` is then the largest. Absent: every surface
-  at `cell_size`. A size for a region the STL does not have is refused.
+  at `cell_size`. A size for a region the STL does not have is refused. Sizes follow
+  their faces when a boundary condition renames them, and a region the model no longer
+  has loses its size.
+- `manual_sizes`: `true` when the sizes were typed (Mesh sizes… → Manual); saved only
+  when true. The mesh depends on the sizes alone.
 - `wall_layers`: prism layers on every wall region, 0–20. Default 3.
 - `layer_factor`: Wall layers' Layer factor, the height of the whole stack as a
   fraction of the local cell size, 0.01–1.2. Default 0.45 (saved only when changed).
@@ -308,7 +312,8 @@ The whole workflow runs in the app:
 4. Geometry → **Create independent case**. Creation is blocked, with the reason,
    while the geometry is missing, unpreviewed, has no named regions (an unnamed STL
    is one surface) or does not match the table.
-5. Mesh → **Generate mesh**, then Solve → **Start simulation** on the case's rank
+5. Right-click Mesh → **Generate mesh** (it runs **Autosize** first when no size is
+   set; Mesh sizes… adjusts the sizes and wall layers), then Solve → **Start simulation** on the case's rank
    count (Preferences → Hardware seeds it; more than one rank runs under MPI). Each
    tool is announced as it starts; the status area shows the solver time, the latest
    initial residuals and the last output lines, and Cancel operation stops it.
@@ -347,8 +352,8 @@ The guess is only a starting point. With Internal flow, Create independent case
 merges the faces by name into a named-region STL and creates the case exactly as from
 a named-region STL; External flow still converts the model to one wall surface.
 
-Physics → Flow type selects External or Internal flow; Mesh holds the cell size and
-wall layers. Boundary conditions shows the region → boundary type list for the regions
+Physics → Flow type selects External or Internal flow; Mesh sizes… (right-click Mesh)
+holds the surface sizes and wall layers. Boundary conditions shows the region → boundary type list for the regions
 named on the Geometry stage: for each region its type and its speed or pressure,
 stacked so the list fits a narrow task pane. Regions are named, added and renamed on
 the Geometry stage only. Visible field

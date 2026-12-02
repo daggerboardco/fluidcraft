@@ -12,7 +12,9 @@
 //! (Change unit), and on Geometry (#147) the model's unit (Change model
 //! unit, which can resize the setup's lengths with the model) and the
 //! model itself (Import geometry); on Boundary conditions (#150) each condition with the STEP
-//! faces it names (Boundary condition, Remove boundary condition).
+//! faces it names (Boundary condition, Remove boundary condition); on Mesh
+//! (#29) the mesh sizes and wall layers (Edit mesh sizes, Autosize,
+//! Remove all mesh sizes).
 //!
 //! Import geometry keeps what it replaced so that Undo puts it back
 //! exactly: the file, its unit, the face names, the hidden pieces, each
@@ -63,6 +65,12 @@ pub(super) const IMPORT_GEOMETRY: &str = "Import geometry";
 pub(super) const BOUNDARY_CONDITION: &str = "Boundary condition";
 /// The name of removing a boundary condition: its faces become walls.
 pub(super) const REMOVE_BOUNDARY_CONDITION: &str = "Remove boundary condition";
+/// The name of Mesh sizes…'s Apply (#152).
+pub(super) const EDIT_MESH_SIZES: &str = "Edit mesh sizes";
+/// The name of Autosize (#152).
+pub(super) const AUTOSIZE: &str = "Autosize";
+/// The name of the Mesh branch's Remove all (#152).
+pub(super) const REMOVE_ALL_SIZES: &str = "Remove all mesh sizes";
 /// Import geometry commands, newest first, that keep the bytes of the
 /// model they replaced and of its preview (see the module documentation).
 const KEPT_MODELS: usize = 4;
@@ -98,6 +106,8 @@ pub(super) enum Change {
     Model(Box<ModelState>),
     /// Every boundary condition, whole (#150).
     Boundaries(Box<super::boundary_conditions::BoundaryState>),
+    /// Every mesh setting of the Mesh branch, whole (#152).
+    Mesh(Box<super::mesh_sizes::MeshState>),
     /// Several values changed by one command, written in order and undone
     /// together: Edit material with the units it keeps (#174).
     Several(Vec<Change>),
@@ -404,6 +414,7 @@ impl Workspace {
             }),
             Change::Model(_) => Change::Model(Box::new(self.model_state())),
             Change::Boundaries(_) => Change::Boundaries(Box::new(self.boundary_state())),
+            Change::Mesh(_) => Change::Mesh(Box::new(self.mesh_state())),
             Change::Several(changes) => {
                 Change::Several(changes.iter().map(|c| self.current(c)).collect())
             }
@@ -743,6 +754,7 @@ impl Workspace {
                 }
             }
             Change::Boundaries(state) => self.put_boundaries(state),
+            Change::Mesh(state) => self.put_mesh(state),
             Change::Several(changes) => {
                 let Change::Several(from) = from else {
                     unreachable!("both ends of a command are the same kind")
@@ -864,6 +876,7 @@ impl Workspace {
                 None => "No model.".into(),
             },
             Change::Boundaries(state) => self.describe_boundaries(state),
+            Change::Mesh(state) => self.describe_mesh(state),
             // The first change is what the command is named after; the
             // units it keeps go with it unannounced.
             Change::Several(changes) => changes

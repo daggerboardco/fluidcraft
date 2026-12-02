@@ -36,6 +36,8 @@ mod material_dialogs;
 mod material_editor;
 #[path = "gui/menu_bar.rs"]
 mod menu_bar;
+#[path = "gui/mesh_sizes.rs"]
+mod mesh_sizes;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/model_view_tests.rs"]
 mod model_view_tests;
@@ -653,6 +655,8 @@ struct Workspace {
     /// The External volume face whose row was selected last (#182), for
     /// Boundary condition… on the branch and the Ribbon.
     selected_face: Option<fluidcraft::domain::Face>,
+    /// The Mesh sizes dialog, while open (#29).
+    mesh_dialog: Option<mesh_sizes::MeshDialog>,
     ranks: usize,
     status: String,
     detail: String,
@@ -803,6 +807,7 @@ impl Default for Workspace {
             material_editor: None,
             boundary_dialog: None,
             selected_face: None,
+            mesh_dialog: None,
             ranks: 1,
             job: None,
             status: "Choose geometry or a template to begin".into(),
@@ -955,7 +960,7 @@ impl Workspace {
         }
     }
     /// The case's existing volume mesh, with its size once Results has read it.
-    fn existing_mesh_summary(&self) -> Option<String> {
+    pub(crate) fn existing_mesh_summary(&self) -> Option<String> {
         let case = std::path::Path::new(&self.case);
         if !case.join("constant/polyMesh/owner").exists()
             && !case.join("constant/polyMesh/owner.gz").exists()
@@ -1514,32 +1519,8 @@ impl Workspace {
             PHYSICS => self.physics_stage(ui),
             // No task pane: see `render_panels` (#150).
             BOUNDARY_CONDITIONS => {}
-            MESH => {
-                self.domain
-                    .mesh_settings(ui, &mut self.layers, !self.geometry.is_empty());
-                ui.separator();
-                let refused = self.bodies_blocker();
-                let ready = self.mesh_ready() && refused.is_none();
-                match &refused {
-                    Some(why) => accessibility::status(ui, why),
-                    None => {
-                        ui.label(if ready {
-                            "The surface preview is not the volume mesh."
-                        } else {
-                            toolbar::MESH_FIRST
-                        });
-                    }
-                }
-                if let Some(summary) = self.existing_mesh_summary() {
-                    accessibility::status(ui, &summary);
-                }
-                if ui
-                    .add_enabled(ready, egui::Button::new("Generate mesh"))
-                    .clicked()
-                {
-                    self.start(self.mesh_command());
-                }
-            }
+            // No task pane: the Mesh branch's menu and Mesh sizes… (#29).
+            MESH => {}
             SOLVE => {
                 // The keyboard route to the Solve dialog (#183).
                 let button = ui.button(solve_dialog::SOLVE_ITEM);
@@ -2071,6 +2052,7 @@ impl Workspace {
         if self.stage == RESULTS && !self.home_page {
             self.fields.animation_dialog(ctx);
         }
+        self.mesh_dialog(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {
@@ -2136,11 +2118,14 @@ impl Workspace {
                 self.output_bar(ui);
             });
         self.study_tree_panel(root);
-        // Geometry (#147) and Boundary conditions (#150) have no task pane:
+        // Geometry (#147), Boundary conditions (#150) and Mesh (#29) have
+        // no task pane:
         // their actions are in their menus, on the Ribbon and in the 3D view.
         let no_pane = matches!(
             self.selected_branch(),
-            study_tree::Branch::Geometry | study_tree::Branch::BoundaryConditions
+            study_tree::Branch::Geometry
+                | study_tree::Branch::BoundaryConditions
+                | study_tree::Branch::Mesh
         );
         if self.menu_bar.task_pane && !no_pane {
             egui::Panel::right("task")

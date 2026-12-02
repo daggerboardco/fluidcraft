@@ -60,7 +60,8 @@ pub fn autosize(
     for region in &surface.regions {
         // An opening lets fluid in or out or fixes its pressure; a wall or
         // a Slip/Symmetry surface does not (#150).
-        let opening = (boundaries.get(&region.name)).is_some_and(|b| b.is_flow() || b.is_pressure());
+        let opening =
+            (boundaries.get(&region.name)).is_some_and(|b| b.is_flow() || b.is_pressure());
         if opening {
             let d = hydraulic_diameter(region);
             if d.is_finite() && d > 0.0 {

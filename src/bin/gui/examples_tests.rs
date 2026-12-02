@@ -494,7 +494,12 @@ fn assert_every_stage(app: &mut Workspace, ctx: &egui::Context, e: &Expected) {
     has(PHYSICS, "Water (Fluid): Fluid region");
     // Each condition is a row under Boundary conditions (#150).
     has(BOUNDARY_CONDITIONS, "| inlet · Velocity |");
-    has(MESH, &format!("Existing mesh: {} cells", e.cells));
+    // Mesh has no task pane (#152): its row's description says the mesh.
+    let mesh = app.branch_description(super::study_tree::Branch::Mesh);
+    assert!(
+        mesh.contains(&format!("Existing mesh: {} cells", e.cells)),
+        "{mesh}"
+    );
     has(SOLVE, &format!("Solved: saved results at time {}", e.time));
     // Opening changes nothing on disk, so nothing asks to rerun: every
     // stage is complete.

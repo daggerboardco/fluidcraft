@@ -135,6 +135,9 @@ pub(super) struct BoundaryState {
     pub(super) unplaced: BTreeMap<String, Boundary>,
     /// The External volume's faces (#182).
     pub(super) faces: ExternalFaces,
+    /// Internal flow's mesh sizes: they follow the faces when a condition
+    /// renames them (#29).
+    pub(super) sizes: Option<BTreeMap<String, f64>>,
 }
 
 /// What a dialog or a row is about.
@@ -182,6 +185,7 @@ impl Workspace {
             internal: (self.domain.setup.internal.as_ref()).map(|flow| flow.boundaries.clone()),
             unplaced: self.domain.unplaced.clone(),
             faces: self.domain.setup.faces.clone(),
+            sizes: (self.domain.setup.internal.as_ref()).map(|flow| flow.sizes.clone()),
         }
     }
 
@@ -192,6 +196,9 @@ impl Workspace {
         }
         self.domain.unplaced = state.unplaced.clone();
         self.domain.setup.faces = state.faces.clone();
+        if let (Some(flow), Some(sizes)) = (&mut self.domain.setup.internal, &state.sizes) {
+            flow.sizes = sizes.clone();
+        }
     }
 
     /// Whether the faces of the model are named one by one (a STEP model):
@@ -628,6 +635,9 @@ impl Workspace {
                 if let Some(original) = original {
                     state.unplaced.remove(original);
                 }
+                if let Some(sizes) = state.sizes.as_mut() {
+                    *sizes = fluidcraft::mesh_sizing::carry(sizes, &self.face_names, &names);
+                }
                 Ok((state, Some(names)))
             }
         }
@@ -706,6 +716,9 @@ impl Workspace {
                 .collect();
             map.remove(name);
             map.entry(WALL.into()).or_insert(Boundary::Wall {});
+            if let Some(sizes) = state.sizes.as_mut() {
+                *sizes = fluidcraft::mesh_sizing::carry(sizes, &self.face_names, &names);
+            }
             Some(names)
         } else {
             map.insert(name.into(), Boundary::Wall {});
