@@ -903,14 +903,10 @@ mod tests {
         assert!(app.apply_material(&body, WATER));
         let flow = app.domain.setup.internal.as_mut().unwrap();
         // One psi, entered, and a second outlet left at 0 Pa.
-        flow.boundaries.insert(
-            "outlet".into(),
-            Boundary::PressureOutlet {
-                pressure_pa: 6894.757,
-            },
-        );
         flow.boundaries
-            .insert("vent".into(), Boundary::PressureOutlet { pressure_pa: 0.0 });
+            .insert("outlet".into(), Boundary::pressure(6894.757));
+        flow.boundaries
+            .insert("vent".into(), Boundary::pressure(0.0));
         let (outlet, vent) = (outlet_pressure_key("outlet"), outlet_pressure_key("vent"));
         let unit = |app: &Workspace, key: &str| app.field_unit(key, Quantity::Pressure);
         assert_eq!(unit(&app, &outlet), Unit::Psi);
@@ -924,12 +920,7 @@ mod tests {
         let pressure = |app: &Workspace| {
             app.domain.setup.internal.as_ref().unwrap().boundaries["outlet"].clone()
         };
-        assert_eq!(
-            pressure(&app),
-            Boundary::PressureOutlet {
-                pressure_pa: 6894.757
-            }
-        );
+        assert_eq!(pressure(&app), Boundary::pressure(6894.757));
         // The Environment pressure still holds its default: it follows.
         assert!(!app.field_units.contains_key("environment_pressure"));
         // A new outlet starts in the gas default.
@@ -964,10 +955,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .boundaries
-            .insert(
-                "outlet".into(),
-                Boundary::PressureOutlet { pressure_pa: 5.0 },
-            );
+            .insert("outlet".into(), Boundary::pressure(5.0));
         assert!(metric.apply_material(&body, AIR));
         assert!(metric.field_units.is_empty());
     }

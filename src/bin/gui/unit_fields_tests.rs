@@ -300,7 +300,7 @@ fn a_value_field_has_its_own_unit_selector_reached_by_tab() {
         app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         frame_at(&mut app, &ctx, size, vec![]);
         assert!(
-            tab_to_at(&mut app, &ctx, size, "Inlet speed for inlet unit: m/s"),
+            tab_to_at(&mut app, &ctx, size, "Velocity for inlet unit: m/s"),
             "{size:?}"
         );
         choose(&mut app, &ctx, size, "mm/s");
@@ -315,12 +315,12 @@ fn a_value_field_has_its_own_unit_selector_reached_by_tab() {
         let shown = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.label() == Some("Inlet speed for inlet [mm/s]"))
+            .find(|(_, n)| n.label() == Some("Velocity for inlet [mm/s]"))
             .and_then(|(_, n)| n.numeric_value());
         assert_eq!(shown, Some(100.0), "{size:?}: 0.1 m/s shown as 100 mm/s");
         assert_eq!(
             settled(&mut app, &ctx, size).as_deref(),
-            Some("Inlet speed for inlet unit: mm/s"),
+            Some("Velocity for inlet unit: mm/s"),
             "{size:?}: focus stays on the selector, its name says the choice"
         );
         assert_eq!(app.history.undo_name(), Some(crate::commands::CHANGE_UNIT));
@@ -329,7 +329,7 @@ fn a_value_field_has_its_own_unit_selector_reached_by_tab() {
         assert_eq!(app.field_units.get("inlet_speed:inlet"), None);
         let names = labels(frame_at(&mut app, &ctx, size, vec![]));
         assert!(
-            names.iter().any(|n| n == "Inlet speed for inlet [m/s]"),
+            names.iter().any(|n| n == "Velocity for inlet [m/s]"),
             "{size:?}"
         );
     }
@@ -393,7 +393,7 @@ fn an_outlet_gage_pressure_has_its_own_unit_selector() {
             frame_at(&mut app, &ctx, size, vec![]);
             let pa = if internal {
                 match app.domain.setup.internal.as_ref().unwrap().boundaries["outlet"] {
-                    Boundary::PressureOutlet { pressure_pa } => pressure_pa,
+                    Boundary::PressureOutlet { pressure_pa, .. } => pressure_pa,
                     _ => panic!("an outlet"),
                 }
             } else {

@@ -468,6 +468,7 @@ impl Workspace {
         let initial = self.case_initial().map_err(|why| anyhow::anyhow!(why))?;
         Ok(OwnedSettings {
             initial,
+            environment_pressure_pa: self.materials.environment.pressure_pa,
             setup: self.domain.selected(),
             layers: self.layers && !internal,
             material,
@@ -547,6 +548,7 @@ struct OwnedSettings {
     material: Option<fluidcraft::materials::Snapshot>,
     surface: Option<(std::path::PathBuf, f64)>,
     initial: fluidcraft::initial::Initial,
+    environment_pressure_pa: f64,
 }
 
 impl OwnedSettings {
@@ -559,6 +561,7 @@ impl OwnedSettings {
                 material: self.material.as_ref(),
                 surface: self.surface.as_ref().map(|(p, s)| (p.as_path(), *s)),
                 initial: self.initial,
+                environment_pressure_pa: self.environment_pressure_pa,
             },
         )
     }

@@ -4,13 +4,22 @@ use super::unit_fields::{self, FieldUnits, Spec};
 use eframe::egui;
 use fluidcraft::{
     domain::Setup,
-    internal_flow::{Boundary, InternalFlow, Momentum},
+    internal_flow::{Boundary, InternalFlow, Momentum, Profile},
     meshing::BoundingBox,
     units::Quantity,
 };
-const VELOCITY_INLET: &str = "Velocity inlet";
-const PRESSURE_OUTLET: &str = "Pressure outlet";
+const VELOCITY: &str = "Velocity";
+const VOLUME_FLOW: &str = "Volume flow rate";
+const MASS_FLOW: &str = "Mass flow rate";
+const PRESSURE: &str = "Pressure";
+const SLIP: &str = "Slip/Symmetry";
 const WALL: &str = "No-slip wall";
+const CONSTANT: &str = "Constant";
+const FULLY_DEVELOPED: &str = "Fully developed";
+const GAGE: &str = "Gage";
+const ABSOLUTE: &str = "Absolute";
+const STATIC: &str = "Static";
+const TOTAL: &str = "Total";
 /// The External flow outlet's pressure field: its name and unit key.
 pub(super) const OUTLET_PRESSURE: &str = "Outlet gage pressure";
 pub(super) const OUTLET_PRESSURE_KEY: &str = "outlet_pressure";
@@ -173,7 +182,7 @@ impl Editor {
             )],
             Some(flow) => (flow.boundaries.iter())
                 .filter_map(|(name, boundary)| match boundary {
-                    Boundary::PressureOutlet { pressure_pa } => {
+                    Boundary::PressureOutlet { pressure_pa, .. } => {
                         Some((outlet_pressure_key(name), *pressure_pa))
                     }
                     _ => None,
@@ -181,6 +190,30 @@ impl Editor {
                 .collect(),
         }
     }
+    /// Each Internal flow volume flow rate field, with its unit key and
+    /// value in m³/s (#174: its default unit follows the fluid).
+    pub(super) fn volume_flows(&self) -> Vec<(String, f64)> {
+        match (&self.setup.internal, self.enabled) {
+            (Some(flow), true) => (flow.boundaries.iter())
+                .filter_map(|(name, boundary)| match boundary {
+                    Boundary::VolumeFlowRate {
+                        volume_flow_m3_s, ..
+                    } => Some((volume_flow_key(name), *volume_flow_m3_s)),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A mass flow rate is set: the case needs the fluid's density.
+    pub(super) fn has_mass_flow(&self) -> bool {
+        self.enabled
+            && (self.setup.internal.iter())
+                .flat_map(|f| f.boundaries.values())
+                .any(|b| matches!(b, Boundary::MassFlowRate { .. }))
+    }
+
     pub fn selected(&self) -> Option<Setup> {
         self.enabled.then(|| self.setup.clone())
     }
@@ -434,28 +467,78 @@ fn number<T: egui::emath::Numeric>(
             .accesskit_node_builder(response.id, |node| node.set_label(name));
     });
 }
-/// Region → boundary type table for internal flow: one row per region named
-/// on the Geometry stage, each with its type and value.
+/// The condition types the table offers, in order (docs/adr/0010).
+pub(super) const TYPES: [&str; 6] = [VELOCITY, VOLUME_FLOW, MASS_FLOW, PRESSURE, SLIP, WALL];
+/// A volume flow rate starts at 0.1 L/s.
+pub(super) const VOLUME_FLOW_START: f64 = 1e-4;
+/// A mass flow rate starts at 0.1 kg/s.
+const MASS_FLOW_START: f64 = 0.1;
+
+/// The condition a type name starts as.
+fn start(kind: &str) -> Boundary {
+    match kind {
+        VELOCITY => Boundary::velocity(0.1),
+        VOLUME_FLOW => Boundary::VolumeFlowRate {
+            volume_flow_m3_s: VOLUME_FLOW_START,
+            profile: Profile::Constant,
+            reverse: false,
+        },
+        MASS_FLOW => Boundary::MassFlowRate {
+            mass_flow_kg_s: MASS_FLOW_START,
+            reverse: false,
+        },
+        PRESSURE => Boundary::pressure(0.),
+        SLIP => Boundary::Slip {},
+        _ => Boundary::Wall {},
+    }
+}
+
+/// The unit key of the volume flow field of region `name`.
+pub(super) fn volume_flow_key(name: &str) -> String {
+    format!("volume_flow:{name}")
+}
+
+/// Region → boundary condition table for internal flow: one row per region
+/// named on the Geometry stage, each with its type, its value and its
+/// options (docs/adr/0010).
 fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) {
-    ui.label("Each named region becomes a patch. Velocity inlet: fixed velocity along the region's inward normal, pressure zeroGradient. Pressure outlet: velocity zeroGradient (zero where flow would enter), fixed static gage pressure. No-slip wall: noSlip velocity, pressure zeroGradient.");
+    ui.label("Each named region becomes a patch. Velocity and flow rates are positive into the fluid; Reverse makes the flow leave. Fully developed: the value is the mean over a flat surface. Pressure: Static fixes the pressure on the surface whichever way the flow crosses it; Total is the pressure of still fluid outside it, for openings. Slip/Symmetry: no friction. No-slip wall: insulated wall.");
     ui.label(GAGE_NOTE);
-    let types = [VELOCITY_INLET, PRESSURE_OUTLET, WALL].map(String::from);
-    // Each region stacks its type and value, so the table fits a narrow
-    // task pane; Tab order is type, then value.
+    let types = TYPES.map(String::from);
+    // Each region stacks its type, value and options, so the table fits a
+    // narrow task pane; Tab order follows.
     for (name, boundary) in flow.boundaries.iter_mut() {
         ui.separator();
         let mut kind = boundary.label().to_string();
         let label = format!("Boundary type for {name}");
         if super::accessibility::combo(ui, &label, &mut kind, &types) {
-            *boundary = match kind.as_str() {
-                VELOCITY_INLET => Boundary::VelocityInlet { speed: 0.1 },
-                PRESSURE_OUTLET => Boundary::PressureOutlet { pressure_pa: 0. },
-                _ => Boundary::Wall {},
-            };
+            *boundary = start(&kind);
         }
+        let profile_combo = |ui: &mut egui::Ui, profile: &mut Profile| {
+            let items = [CONSTANT, FULLY_DEVELOPED].map(String::from);
+            let mut shown = match profile {
+                Profile::Constant => CONSTANT,
+                Profile::FullyDeveloped => FULLY_DEVELOPED,
+            }
+            .to_owned();
+            if super::accessibility::combo(ui, &format!("Profile for {name}"), &mut shown, &items) {
+                *profile = if shown == FULLY_DEVELOPED {
+                    Profile::FullyDeveloped
+                } else {
+                    Profile::Constant
+                };
+            }
+        };
+        let reverse_box = |ui: &mut egui::Ui, reverse: &mut bool| {
+            ui.checkbox(reverse, format!("Reverse: flow leaves through {name}"));
+        };
         match boundary {
-            Boundary::VelocityInlet { speed } => {
-                let label = format!("Inlet speed for {name}");
+            Boundary::VelocityInlet {
+                speed,
+                profile,
+                reverse,
+            } => {
+                let label = format!("Velocity for {name}");
                 let key = format!("inlet_speed:{name}");
                 units.value(
                     ui,
@@ -469,13 +552,85 @@ fn boundary_table(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldU
                     },
                     speed,
                 );
+                profile_combo(ui, profile);
+                reverse_box(ui, reverse);
             }
-            Boundary::PressureOutlet { pressure_pa } => {
-                let label = format!("{OUTLET_PRESSURE} for {name}");
+            Boundary::VolumeFlowRate {
+                volume_flow_m3_s,
+                profile,
+                reverse,
+            } => {
+                let label = format!("Volume flow rate for {name}");
+                let key = volume_flow_key(name);
+                units.value(
+                    ui,
+                    &Spec {
+                        name: &label,
+                        key: &key,
+                        quantity: Quantity::VolumeFlow,
+                        range: Some(1e-12..=1e3),
+                        speed: 1e-5,
+                        precision: 1e-9,
+                    },
+                    volume_flow_m3_s,
+                );
+                profile_combo(ui, profile);
+                reverse_box(ui, reverse);
+            }
+            Boundary::MassFlowRate {
+                mass_flow_kg_s,
+                reverse,
+            } => {
+                let label = format!("Mass flow rate for {name}");
+                let key = format!("mass_flow:{name}");
+                units.value(
+                    ui,
+                    &Spec {
+                        name: &label,
+                        key: &key,
+                        quantity: Quantity::MassFlow,
+                        range: Some(1e-12..=1e6),
+                        speed: 1e-3,
+                        precision: 1e-9,
+                    },
+                    mass_flow_kg_s,
+                );
+                reverse_box(ui, reverse);
+            }
+            Boundary::PressureOutlet {
+                pressure_pa,
+                absolute,
+                total,
+            } => {
+                let kinds = [GAGE, ABSOLUTE].map(String::from);
+                let mut shown = if *absolute { ABSOLUTE } else { GAGE }.to_owned();
+                if super::accessibility::combo(
+                    ui,
+                    &format!("Gage or absolute for {name}"),
+                    &mut shown,
+                    &kinds,
+                ) {
+                    *absolute = shown == ABSOLUTE;
+                }
+                let kinds = [STATIC, TOTAL].map(String::from);
+                let mut shown = if *total { TOTAL } else { STATIC }.to_owned();
+                if super::accessibility::combo(
+                    ui,
+                    &format!("Static or total for {name}"),
+                    &mut shown,
+                    &kinds,
+                ) {
+                    *total = shown == TOTAL;
+                }
+                let label = if *absolute {
+                    format!("Outlet absolute pressure for {name}")
+                } else {
+                    format!("{OUTLET_PRESSURE} for {name}")
+                };
                 let key = outlet_pressure_key(name);
                 units.value(ui, &outlet_pressure(&label, &key), pressure_pa);
             }
-            Boundary::Wall {} => {}
+            Boundary::Slip {} | Boundary::Wall {} => {}
         }
     }
 }
@@ -501,7 +656,7 @@ mod tests {
             (false, false, "Background cell size [mm]"),
             (true, false, "Internal-flow cell size [mm]"),
             (true, false, "Wall layers"),
-            (true, true, "Inlet speed for inlet [m/s]"),
+            (true, true, "Velocity for inlet [m/s]"),
             (true, true, "Outlet gage pressure for outlet [Pa]"),
         ] {
             let ctx = solidcraft_ui_kit::test_support::context();
@@ -565,16 +720,10 @@ mod tests {
             (
                 true,
                 vec![
-                    (
-                        "Boundary type for inlet: Velocity inlet",
-                        Some("Velocity inlet"),
-                    ),
-                    (
-                        "Boundary type for outlet: Pressure outlet",
-                        Some("Pressure outlet"),
-                    ),
+                    ("Boundary type for inlet: Velocity", Some("Velocity")),
+                    ("Boundary type for outlet: Pressure", Some("Pressure")),
                     ("Boundary type for wall: No-slip wall", Some("No-slip wall")),
-                    ("Inlet speed for inlet [m/s]", None),
+                    ("Velocity for inlet [m/s]", None),
                     ("Outlet gage pressure for outlet [Pa]", None),
                 ],
             ),
@@ -601,8 +750,7 @@ mod tests {
             // Numeric fields publish their current values.
             if boundaries {
                 assert!(tree.nodes.iter().any(|(_, n)| {
-                    n.label() == Some("Inlet speed for inlet [m/s]")
-                        && n.numeric_value() == Some(0.1)
+                    n.label() == Some("Velocity for inlet [m/s]") && n.numeric_value() == Some(0.1)
                 }));
             }
         }
@@ -921,7 +1069,7 @@ mod tests {
             (
                 true,
                 vec![
-                    ("Inlet speed for inlet [m/s]", Some(1e-4), Some(100.)),
+                    ("Velocity for inlet [m/s]", Some(1e-4), Some(100.)),
                     ("Outlet gage pressure for outlet [Pa]", None, None),
                 ],
             ),

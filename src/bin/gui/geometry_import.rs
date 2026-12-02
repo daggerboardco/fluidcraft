@@ -1077,11 +1077,8 @@ pub(super) mod gui_tests {
             flow.boundaries.into_iter().collect::<Vec<_>>(),
             [
                 ("bore".into(), Boundary::Wall {}),
-                (
-                    "main_out".into(),
-                    Boundary::PressureOutlet { pressure_pa: 0. }
-                ),
-                ("pipe_in".into(), Boundary::VelocityInlet { speed: 0.1 }),
+                ("main_out".into(), Boundary::pressure(0.)),
+                ("pipe_in".into(), Boundary::velocity(0.1)),
             ]
         );
         // Edits survive switching away and back.
@@ -1091,12 +1088,12 @@ pub(super) mod gui_tests {
             .as_mut()
             .unwrap()
             .boundaries
-            .insert("pipe_in".into(), Boundary::VelocityInlet { speed: 0.3 });
+            .insert("pipe_in".into(), Boundary::velocity(0.3));
         app.domain.set_internal(false);
         app.domain.set_internal(true);
         assert_eq!(
             app.domain.setup.internal.as_ref().unwrap().boundaries["pipe_in"],
-            Boundary::VelocityInlet { speed: 0.3 }
+            Boundary::velocity(0.3)
         );
         assert_eq!(app.creation_blocker(), None);
         // A table that no longer matches the regions blocks creation by name.
@@ -2189,11 +2186,8 @@ pub(super) mod gui_tests {
         assert_eq!(
             flow.boundaries.into_iter().collect::<Vec<_>>(),
             [
-                ("inlet".into(), Boundary::VelocityInlet { speed: 0.1 }),
-                (
-                    "outlet".into(),
-                    Boundary::PressureOutlet { pressure_pa: 0. }
-                ),
+                ("inlet".into(), Boundary::velocity(0.1)),
+                ("outlet".into(), Boundary::pressure(0.)),
                 ("wall".into(), Boundary::Wall {}),
             ]
         );
@@ -2674,12 +2668,12 @@ pub(super) mod gui_tests {
         assert!(tab_to(
             &mut app,
             &ctx,
-            "Boundary type for pipe_in: Velocity inlet"
+            "Boundary type for pipe_in: Velocity"
         ));
         assert!(tab_to(
             &mut app,
             &ctx,
-            "Boundary type for main_out: Pressure outlet"
+            "Boundary type for main_out: Pressure"
         ));
         assert!(tab_to(
             &mut app,

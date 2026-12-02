@@ -96,7 +96,7 @@ const MODEL_LOADING: &str = "Loading the model…";
 /// a pressure but the Scenario has no fluid: 0/p takes the pressure divided
 /// by its density.
 const NO_FLUID_FOR_PRESSURE: &str =
-    "Materials: assign a fluid. Pressures are written to the case with the fluid's density.";
+    "Materials: assign a fluid. Pressures and mass flow rates are written to the case with the fluid's density.";
 /// What the 3D view shows (and says) when the imported model has no
 /// current preview, for example after its scale changed.
 const MODEL_NOT_PREVIEWED: &str =
@@ -1260,6 +1260,7 @@ impl Workspace {
             // The fluid's starting values (#151); a disagreement between
             // fluid bodies blocks creation first.
             initial: self.case_initial().ok().map(Box::new),
+            environment_pressure_pa: Some(self.materials.environment.pressure_pa),
             path: self.case.clone().into(),
             fluid: None,
             fluid_file: None,
@@ -1377,6 +1378,7 @@ impl Workspace {
                 .outlet_pressures()
                 .iter()
                 .any(|(_, p)| *p != 0.0)
+            || self.scenario_snapshot().is_none() && self.domain.has_mass_flow()
         {
             // 0/p takes the pressure as p/ρ (#171); 0 Pa needs no density.
             Some(NO_FLUID_FOR_PRESSURE.into())

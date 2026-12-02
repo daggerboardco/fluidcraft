@@ -501,7 +501,7 @@ fn screenshot_scenes() {
         app.apply_material(&["body".into()], "default/fluid/water");
         let flow = app.domain.setup.internal.as_mut().unwrap();
         for boundary in flow.boundaries.values_mut() {
-            if let Boundary::PressureOutlet { pressure_pa: p } = boundary {
+            if let Boundary::PressureOutlet { pressure_pa: p, .. } = boundary {
                 *p = pressure_pa;
             }
         }

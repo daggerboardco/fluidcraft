@@ -265,6 +265,15 @@ impl Workspace {
                 start: 0.0,
             })
             .collect();
+        // Each volume flow rate (#150).
+        fields.extend(
+            (self.domain.volume_flows().into_iter()).map(|(key, value)| PhaseField {
+                key,
+                quantity: Quantity::VolumeFlow,
+                value,
+                start: super::domain_editor::VOLUME_FLOW_START,
+            }),
+        );
         // Each fluid body's initial pressure (#151).
         fields.extend(self.fluid_body_keys().into_iter().map(|body| PhaseField {
             value: self.initial_of(&body).pressure_pa,

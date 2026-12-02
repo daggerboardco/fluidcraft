@@ -4134,9 +4134,7 @@ mod tests {
         let flow = app.domain.setup.internal.as_ref().expect("internal flow");
         assert_eq!(
             flow.boundaries["outlet"],
-            fluidcraft::internal_flow::Boundary::PressureOutlet {
-                pressure_pa: 2.0 * rho
-            }
+            fluidcraft::internal_flow::Boundary::pressure(2.0 * rho)
         );
         Ok(())
     }
