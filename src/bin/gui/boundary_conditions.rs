@@ -97,6 +97,9 @@ pub(super) fn mass_flow_key(name: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoundaryState {
     pub(super) internal: Option<BTreeMap<String, Boundary>>,
+    /// Internal flow's mesh sizes: they follow the faces when a condition
+    /// renames them (#152).
+    pub(super) sizes: Option<BTreeMap<String, f64>>,
     pub(super) inlet_velocity: [f64; 3],
     pub(super) outlet_pressure_pa: f64,
 }
@@ -148,6 +151,7 @@ impl Workspace {
     pub(super) fn boundary_state(&self) -> BoundaryState {
         BoundaryState {
             internal: (self.domain.setup.internal.as_ref()).map(|flow| flow.boundaries.clone()),
+            sizes: (self.domain.setup.internal.as_ref()).map(|flow| flow.sizes.clone()),
             inlet_velocity: self.domain.setup.inlet_velocity,
             outlet_pressure_pa: self.domain.setup.outlet_pressure_pa,
         }
@@ -157,6 +161,9 @@ impl Workspace {
     pub(super) fn put_boundaries(&mut self, state: &BoundaryState) {
         if let (Some(flow), Some(map)) = (&mut self.domain.setup.internal, &state.internal) {
             flow.boundaries = map.clone();
+        }
+        if let (Some(flow), Some(sizes)) = (&mut self.domain.setup.internal, &state.sizes) {
+            flow.sizes = sizes.clone();
         }
         self.domain.setup.inlet_velocity = state.inlet_velocity;
         self.domain.setup.outlet_pressure_pa = state.outlet_pressure_pa;
@@ -514,6 +521,9 @@ impl Workspace {
                     next.insert(region.clone(), boundary);
                 }
                 *map = next;
+                if let Some(sizes) = state.sizes.as_mut() {
+                    *sizes = fluidcraft::mesh_sizing::carry(sizes, &self.face_names, &names);
+                }
                 Ok((state, Some(names)))
             }
         }
@@ -587,6 +597,9 @@ impl Workspace {
                 .collect();
             map.remove(name);
             map.entry(WALL.into()).or_insert(Boundary::Wall {});
+            if let Some(sizes) = state.sizes.as_mut() {
+                *sizes = fluidcraft::mesh_sizing::carry(sizes, &self.face_names, &names);
+            }
             Some(names)
         } else {
             map.insert(name.into(), Boundary::Wall {});

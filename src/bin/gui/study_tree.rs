@@ -406,7 +406,6 @@ impl Workspace {
 
     /// The branch's main settings, shown in its row.
     pub(super) fn branch_settings(&self, branch: Branch) -> String {
-        let length = self.length_unit();
         let internal = self.domain.internal();
         match branch {
             Branch::Note => String::new(),
@@ -423,10 +422,7 @@ impl Workspace {
             Branch::Materials => self.materials_settings(),
             Branch::BoundaryConditions => self.boundary_settings(),
             Branch::InitialConditions => self.initial_settings(),
-            Branch::Mesh => match &self.domain.setup.internal {
-                Some(flow) if internal => format!("Cell size {}", length.format(flow.cell_size, 2)),
-                _ => "Flow box mesh".into(),
-            },
+            Branch::Mesh => self.mesh_settings_text(),
             Branch::Solve => match self.ranks {
                 1 => "1 rank".into(),
                 n => format!("{n} ranks"),
@@ -444,6 +440,9 @@ impl Workspace {
     /// its boundary regions (what the Geometry task pane showed, #147); for
     /// Boundary conditions, what Solve warns about (a closed box, #150).
     pub(super) fn branch_about(&self, branch: Branch) -> Vec<String> {
+        if branch == Branch::Mesh {
+            return self.existing_mesh_summary().into_iter().collect();
+        }
         if branch == Branch::BoundaryConditions {
             return self
                 .boundary_warnings()
@@ -775,6 +774,10 @@ impl Workspace {
                 }) => {
                     let back = self.row_widget(child_id(BOUNDARY_CONDITIONS, id));
                     self.condition_row_event(id, Some(&action), back);
+                }
+                Some(Target::Branch(Branch::Mesh)) => {
+                    let back = self.row_widget(Branch::Mesh.id());
+                    self.mesh_action(&action, back);
                 }
                 Some(Target::Branch(Branch::InitialConditions))
                     if action == "initial_condition" =>
@@ -1180,6 +1183,9 @@ impl Workspace {
         // selected faces), and each condition's (Edit, Remove).
         let boundary_menu = self.boundary_menu_items();
         let boundary_menu_fn = move || boundary_menu.clone();
+        // The Mesh branch's menu (#152).
+        let mesh_menu = self.mesh_menu_items();
+        let mesh_menu_fn = move || mesh_menu.clone();
         let condition_menu_fns: Vec<Box<dyn Fn() -> Vec<kit::menu::Item>>> = conditions
             .iter()
             .map(|row| {
@@ -1273,6 +1279,9 @@ impl Workspace {
                                         }
                                         Branch::BoundaryConditions => {
                                             kit::browser::NodeMenu::Items(&boundary_menu_fn)
+                                        }
+                                        Branch::Mesh => {
+                                            kit::browser::NodeMenu::Items(&mesh_menu_fn)
                                         }
                                         _ => kit::browser::NodeMenu::None,
                                     },
@@ -1643,6 +1652,19 @@ impl Workspace {
                     });
                     if menu {
                         self.open_initial_dialog(None, Some(widget));
+                    }
+                }
+                // Shift+F10 or the Menu key on Mesh: its menu (#152).
+                let on_mesh = self
+                    .study_tree
+                    .rows
+                    .iter()
+                    .find(|r| Some(r.widget) == focused && r.id == Branch::Mesh.id())
+                    .cloned();
+                if let Some(row) = on_mesh {
+                    if menu_key(ui) {
+                        let items = self.mesh_menu_items();
+                        self.open_key_menu(&row, "Mesh", items);
                     }
                 }
                 // Shift+F10 or the Menu key on Boundary conditions or a

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The Mesh task pane panel (#152): the cell size, wall layers and Generate mesh are in
+  the Mesh branch's menu and the Mesh sizes dialog.
 - The Boundary conditions task pane panel and the separate region naming (#150): the
   region table, Geometry → **Name faces…**, the view's "Assign selection to …" toolbar and
   Add region name are gone. Faces are named by the boundary condition they get, in the
@@ -37,6 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Mesh sizes (#152, #135, docs/adr/0012). Right-click Mesh (or Shift+F10; the Ribbon's
+  Mesh and Autosize): **Mesh sizes…**, **Autosize**, **Generate mesh** and **Remove all**.
+  The **Mesh sizes** dialog lists each surface with its size in the study's length unit:
+  Automatic (Autosize, then a **Size adjustment** of the ticked surfaces, 0.2 to 5 on the
+  slider, with Apply changes, Cancel and Use uniform) or Manual (a size per surface); the
+  approximate cell count; and the **Wall layers** (number, Layer factor, Layer gradation
+  Auto or set). External flow sets its background cell size and boundary layers there.
+  Autosize, Remove all and Apply are named commands. Generate mesh, and Solve before there
+  is a mesh, run Autosize first when no size is set. A boundary condition that renames
+  faces carries their sizes. Not yet: Spread changes, Suppress/Resume, the Resolution
+  factor and Surface/Gap refinement (#199).
 - Boundary conditions on faces (#150, docs/adr/0010). On Boundary conditions, click faces
   in the 3D view (Shift or Ctrl+click adds), right-click → **Boundary condition…**: a
   dialog with the condition's name (its OpenFOAM patch name), type, value with its unit,

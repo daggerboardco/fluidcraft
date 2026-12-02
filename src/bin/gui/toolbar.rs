@@ -149,13 +149,8 @@ impl Workspace {
                     self.start(self.create_command());
                 }
             }
-            _ => {
-                if self.mesh_ready() {
-                    self.start(self.mesh_command());
-                } else {
-                    self.announce(MESH_FIRST);
-                }
-            }
+            // Generate mesh, after Autosize when no size is set (#152).
+            _ => self.generate_mesh(),
         }
     }
 
@@ -203,6 +198,12 @@ impl Workspace {
             self.toolbar.readiness_open = false;
             self.announce(BUSY);
             return;
+        }
+        // Solve before there is a mesh runs Autosize first when no size is
+        // set (CONTEXT.md **Solve**, #152): the mesh it then needs is sized.
+        // When it can't (no model yet), the readiness list says why.
+        if !self.disk.mesh && self.needs_autosize() && self.fluid_surface().is_ok() {
+            self.autosize();
         }
         // Pending edits first, so a mesh they make stale is seen now.
         if let Err(error) = self.flush_case_files() {

@@ -30,6 +30,8 @@ mod material_dialogs;
 mod material_editor;
 #[path = "gui/menu_bar.rs"]
 mod menu_bar;
+#[path = "gui/mesh_sizes.rs"]
+mod mesh_sizes;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/model_view_tests.rs"]
 mod model_view_tests;
@@ -552,6 +554,8 @@ struct Workspace {
     material_editor: Option<material_editor::MaterialEditor>,
     /// The Boundary condition dialog, while open (#150).
     boundary_dialog: Option<boundary_conditions::BoundaryDialog>,
+    /// The Mesh sizes dialog, while open (#152).
+    mesh_dialog: Option<mesh_sizes::MeshDialog>,
     ranks: usize,
     status: String,
     detail: String,
@@ -684,6 +688,7 @@ impl Default for Workspace {
             my_store: Default::default(),
             material_editor: None,
             boundary_dialog: None,
+            mesh_dialog: None,
             ranks: 1,
             job: None,
             status: "Choose geometry or a template to begin".into(),
@@ -839,7 +844,7 @@ impl Workspace {
         }
     }
     /// The case's existing volume mesh, with its size once Results has read it.
-    fn existing_mesh_summary(&self) -> Option<String> {
+    pub(crate) fn existing_mesh_summary(&self) -> Option<String> {
         let case = std::path::Path::new(&self.case);
         if !case.join("constant/polyMesh/owner").exists()
             && !case.join("constant/polyMesh/owner.gz").exists()
@@ -1409,26 +1414,8 @@ impl Workspace {
             PHYSICS => self.physics_stage(ui),
             // No task pane: see `render_panels` (#150).
             BOUNDARY_CONDITIONS => {}
-            MESH => {
-                self.domain
-                    .mesh_settings(ui, &mut self.layers, !self.geometry.is_empty());
-                ui.separator();
-                let ready = self.mesh_ready();
-                ui.label(if ready {
-                    "The surface preview is not the volume mesh."
-                } else {
-                    toolbar::MESH_FIRST
-                });
-                if let Some(summary) = self.existing_mesh_summary() {
-                    accessibility::status(ui, &summary);
-                }
-                if ui
-                    .add_enabled(ready, egui::Button::new("Generate mesh"))
-                    .clicked()
-                {
-                    self.start(self.mesh_command());
-                }
-            }
+            // No task pane: the Mesh branch's menu and Mesh sizes… (#152).
+            MESH => {}
             SOLVE => {
                 self.ranks_field(ui);
                 let ready = std::path::Path::new(&self.case)
@@ -1886,6 +1873,7 @@ impl Workspace {
         self.geometry_dialog_ui(ctx);
         self.initial_dialog(ctx);
         self.boundary_dialog(ctx);
+        self.mesh_dialog(ctx);
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {
@@ -1960,11 +1948,14 @@ impl Workspace {
                     });
             });
         self.study_tree_panel(root);
-        // Geometry (#147) and Boundary conditions (#150) have no task pane:
+        // Geometry (#147), Boundary conditions (#150) and Mesh (#152) have
+        // no task pane:
         // their actions are in their menus, on the Ribbon and in the 3D view.
         let no_pane = matches!(
             self.selected_branch(),
-            study_tree::Branch::Geometry | study_tree::Branch::BoundaryConditions
+            study_tree::Branch::Geometry
+                | study_tree::Branch::BoundaryConditions
+                | study_tree::Branch::Mesh
         );
         if self.menu_bar.task_pane && !no_pane {
             egui::Panel::right("task")

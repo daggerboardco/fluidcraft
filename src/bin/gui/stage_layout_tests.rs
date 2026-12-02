@@ -2135,9 +2135,10 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                     "{}",
                     tool.label
                 );
-                if tool.action.is_some() {
+                if tool.action == Some(crate::geometry_dialogs::action::IMPORT) {
                     // Import geometry runs the Geometry menu's action: the
-                    // file chooser opens, over Geometry.
+                    // file chooser opens, over Geometry. (Autosize runs the
+                    // Mesh menu's, over Mesh: mesh_sizes_tests.)
                     let opened = (0..2000).any(|_| {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                         asked.load(std::sync::atomic::Ordering::SeqCst) > 0
@@ -2170,6 +2171,14 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                     );
                 }
                 app.initial_dialog = None;
+                // Mesh opens Mesh sizes…, as its right-click does (#152).
+                assert_eq!(
+                    app.mesh_dialog.is_some(),
+                    tool.label == "Mesh",
+                    "{size:?}: {}",
+                    tool.label
+                );
+                app.mesh_dialog = None;
             }
         }
         assert_eq!(app.ribbon.tab, ribbon::Tab::Results, "no results: stays");

@@ -60,8 +60,8 @@ External flow), a read-only summary of the materials in use, the Environment and
 fluid's properties with buttons for Edit material… and Edit scenario environment… (#149),
 and the momentum model (laminar; turbulence models are not available yet). Geometry imports the model, names
 its boundary regions and, for External flow, holds the Flow box. Boundary conditions
-sets the condition on each region named on Geometry. Mesh holds the cell size and wall
-layers. The old Domain and Materials stages are retired.
+sets the condition on each region named on Geometry. Mesh has no task pane: its menu
+and the Ribbon hold Mesh sizes…, Autosize, Generate mesh and Remove all (#152). The old Domain and Materials stages are retired.
 
 The Design study tree shows each branch's state: a tick when done, or a line saying
 what it needs, including Review (a flow-type change affects Geometry and Boundary
