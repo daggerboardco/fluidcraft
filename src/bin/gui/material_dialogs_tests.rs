@@ -478,10 +478,11 @@ fn the_dialogs_are_keyboard_and_screen_reader_routes() {
             Some("Material DB Name: Default"),
             "{size:?}: focus starts in the dialog"
         );
-        // Tab cycles inside: Material DB Name, Type, Name, Close (Apply is
-        // off: water is already on both), then back to the start.
+        // Tab cycles inside: Material DB Name, Type, Name, Copy to
+        // Material Editor… (#114), Close (Apply is off: water is already on
+        // both), then back to the start.
         let mut seen = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             frame_at(&mut app, &ctx, size, vec![key(egui::Key::Tab, NONE)]);
             seen.push(focus_label(frame_at(&mut app, &ctx, size, vec![])).unwrap_or_default());
         }
@@ -490,13 +491,14 @@ fn the_dialogs_are_keyboard_and_screen_reader_routes() {
             [
                 "Type: Fluid",
                 "Name: Water",
+                super::material_editor::COPY_ITEM,
                 "Close",
                 "Material DB Name: Default",
                 "Type: Fluid"
             ],
             "{size:?}"
         );
-        // My Materials is empty until the Material Editor exists.
+        // My Materials is empty until a material is copied to it.
         choose_in_dialog(&mut app, &ctx, size, "Material DB Name", "My Materials");
         let names = labels(frame_at(&mut app, &ctx, size, vec![]));
         assert!(

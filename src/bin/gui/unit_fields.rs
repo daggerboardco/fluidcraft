@@ -90,6 +90,22 @@ fn drag<'a>(spec: &Spec<'_>, unit: Unit, si: &'a mut f64) -> egui::DragValue<'a>
     }
 }
 
+/// The number of `spec` alone (a table cell), named `name` for the screen
+/// reader; its unit is chosen elsewhere. Returns its id.
+pub(super) fn number_with_id(
+    ui: &mut egui::Ui,
+    spec: &Spec<'_>,
+    unit: Unit,
+    si: &mut f64,
+    name: &str,
+) -> egui::Id {
+    let response = ui.add(drag(spec, unit, si));
+    let name = name.to_owned();
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(name));
+    response.id
+}
+
 /// The unit selector of a field named `name`: the units its quantity
 /// offers. Returns a different unit chosen this frame, and the selector's id when
 /// it is a control (for a dialog's contained Tab order). A quantity with one

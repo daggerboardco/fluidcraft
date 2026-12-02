@@ -24,6 +24,8 @@ mod home;
 mod initial_conditions;
 #[path = "gui/material_dialogs.rs"]
 mod material_dialogs;
+#[path = "gui/material_editor.rs"]
+mod material_editor;
 #[path = "gui/menu_bar.rs"]
 mod menu_bar;
 #[cfg(all(test, feature = "gui-tests"))]
@@ -537,6 +539,11 @@ struct Workspace {
     initial_conditions: initial_conditions::Conditions,
     /// The Initial condition dialog, while it is open.
     initial_dialog: Option<initial_conditions::InitialDialog>,
+    /// My Materials (#114), the user's library, and where it is written.
+    my_materials: fluidcraft::my_materials::MyMaterials,
+    my_store: material_editor::MyStore,
+    /// The Material Editor, while it is open over Edit material.
+    material_editor: Option<material_editor::MaterialEditor>,
     ranks: usize,
     status: String,
     detail: String,
@@ -668,6 +675,9 @@ impl Default for Workspace {
             environment_dialog: None,
             initial_conditions: Default::default(),
             initial_dialog: None,
+            my_materials: Default::default(),
+            my_store: Default::default(),
+            material_editor: None,
             ranks: 1,
             job: None,
             status: "Choose geometry or a template to begin".into(),
@@ -723,7 +733,12 @@ impl Workspace {
         };
         // Start-up reads no case: a stale lock is cleared when its case is
         // opened, so a slow mount among the recent cases never delays it.
-        app.status = notice.unwrap_or_default();
+        let my_notice = app.load_my_materials();
+        app.status = [notice, my_notice]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
         app
     }
     fn route(&self) -> Route {
@@ -1852,6 +1867,7 @@ impl Workspace {
         self.example_dialog(ctx);
         self.length_units_dialog(ctx);
         self.material_dialog(ctx);
+        self.material_editor(ctx);
         self.environment_dialog(ctx);
         self.unit_dialog_ui(ctx);
         self.geometry_dialog_ui(ctx);

@@ -36,7 +36,8 @@ pub(super) const EDIT_MATERIAL_ITEM: &str = "Edit material…";
 /// The menu item and button that open Edit scenario environment.
 pub(super) const EDIT_ENVIRONMENT_ITEM: &str = "Edit scenario environment…";
 /// What the dialog says while My Materials is empty.
-pub(super) const MY_MATERIALS_EMPTY: &str = "My Materials has no materials yet.";
+pub(super) const MY_MATERIALS_EMPTY: &str =
+    "My Materials has no materials yet: choose one in Default and Copy to Material Editor….";
 /// The row and word for a body with no material.
 pub(super) const UNASSIGNED: &str = "Unassigned";
 /// What Materials needs when no body is a fluid.
@@ -83,6 +84,9 @@ pub(super) struct MaterialDialog {
     pub(super) kind: MaterialType,
     /// The chosen material's reference.
     pub(super) chosen: Option<String>,
+    /// Apply takes the library's version of the chosen material when it
+    /// differs from the study's Local copy (the dialog's check box).
+    pub(super) take_newer: bool,
     first: bool,
     back: Option<egui::Id>,
 }
@@ -550,6 +554,7 @@ impl Workspace {
             .map(|m| m.reference.clone())
             .or_else(|| library::first_choice(library, kind));
         self.material_dialog = Some(MaterialDialog {
+            take_newer: true,
             bodies,
             library,
             kind,
@@ -581,15 +586,34 @@ impl Workspace {
             .or_else(|| library::lookup(reference))
     }
 
-    /// Edit material: assign `reference` to `bodies` as one named command.
-    /// Returns false, recording nothing, when nothing changes.
+    /// Edit material: assign `reference` to `bodies` as one named command,
+    /// keeping the study's Local copy of it. Returns false, recording
+    /// nothing, when nothing changes.
+    #[cfg(test)]
     pub(super) fn apply_material(&mut self, bodies: &[String], reference: &str) -> bool {
-        let Some(material) = self.material_for(reference) else {
+        self.apply_material_with(bodies, reference, false)
+    }
+
+    /// [`Self::apply_material`]; with `take_newer`, when the library's
+    /// version differs from the study's Local copy
+    /// ([`Self::library_version`]), the copy is replaced by it, for every
+    /// body that uses it, in the same command.
+    pub(super) fn apply_material_with(
+        &mut self,
+        bodies: &[String],
+        reference: &str,
+        take_newer: bool,
+    ) -> bool {
+        let newer = self.library_version(reference).filter(|_| take_newer);
+        let Some(material) = newer.clone().or_else(|| self.material_for(reference)) else {
             self.status = "That material is not in the library.".into();
             return false;
         };
         let mut next = self.materials.clone();
         let assigned = next.assign(bodies, &material);
+        if newer.is_some() {
+            next.take_version(&material);
+        }
         // Fields holding a value keep the unit they are shown in when the
         // fluid's phase changes their default (#174), in the same command.
         let kept = self.units_kept(&next);
@@ -608,6 +632,12 @@ impl Workspace {
                 status.push_str(&format!(
                     " {} also changed to {}: a Scenario has one fluid.",
                     also.join(", "),
+                    material.name
+                ));
+            }
+            if newer.is_some() {
+                status.push_str(&format!(
+                    " The study now uses the library's current {}.",
                     material.name
                 ));
             }
@@ -739,7 +769,13 @@ impl Workspace {
         let Some(mut dialog) = self.material_dialog.clone() else {
             return;
         };
-        let (reverse, tab) = modal_tab(ctx);
+        // The Material Editor, open over it, takes the keys.
+        let editor_open = self.material_editor.is_some();
+        let (reverse, tab) = if editor_open {
+            (false, false)
+        } else {
+            modal_tab(ctx)
+        };
         let unit = self.temperature_unit();
         let environment = self.materials.environment.temperature_k;
         let all = self.material_keys();
@@ -750,12 +786,16 @@ impl Workspace {
             .as_ref()
             .and_then(|r| choices.iter().find(|m| &m.reference == r))
             .cloned();
-        let current_same = chosen.as_ref().is_some_and(|m| {
-            dialog
-                .bodies
-                .iter()
-                .all(|b| self.materials.reference_of(b) == Some(m.reference.as_str()))
-        });
+        let newer = chosen
+            .as_ref()
+            .and_then(|m| self.library_version(&m.reference));
+        let current_same = (newer.is_none() || !dialog.take_newer)
+            && chosen.as_ref().is_some_and(|m| {
+                dialog
+                    .bodies
+                    .iter()
+                    .all(|b| self.materials.reference_of(b) == Some(m.reference.as_str()))
+            });
         let also: Vec<String> = chosen
             .as_ref()
             .map(|m| self.materials.would_reassign(m, &dialog.bodies, &all))
@@ -767,6 +807,7 @@ impl Workspace {
             .as_ref()
             .map(|m| self.material_for(&m.reference).unwrap_or_else(|| m.clone()));
         let (mut apply, mut close) = (false, false);
+        let mut open_editor = None;
         let modal = egui::Modal::new(egui::Id::unique("edit-material")).show(ctx, |ui| {
             ui.set_max_width(460.0);
             ui.heading("Edit material");
@@ -838,6 +879,21 @@ impl Workspace {
                     accessibility::status(ui, &self.outside_text(&outside));
                 }
             }
+            if let Some(newer) = &newer {
+                accessibility::status(
+                    ui,
+                    &format!(
+                        "{} in {} differs from the study's copy (it was edited since the study took it).",
+                        newer.name,
+                        newer.library.name()
+                    ),
+                );
+                let check = ui.checkbox(
+                    &mut dialog.take_newer,
+                    "Use the library's version (replaces the study's copy for every body that uses it)",
+                );
+                stops.push(check.id);
+            }
             if !also.is_empty() {
                 if let Some(material) = &chosen {
                     accessibility::status(
@@ -848,6 +904,31 @@ impl Workspace {
                             material.name
                         ),
                     );
+                }
+            }
+            // New materials: copy the chosen one into the Material Editor
+            // (#114); a My Materials material can be edited there too.
+            let (copy_button, edit_button) = ui
+                .horizontal(|ui| {
+                    let copy = ui.add_enabled(
+                        shown.is_some(),
+                        egui::Button::new(material_editor::COPY_ITEM),
+                    );
+                    let edit = (dialog.library == Library::MyMaterials && chosen.is_some())
+                        .then(|| ui.button(material_editor::EDIT_ITEM));
+                    (copy, edit)
+                })
+                .inner;
+            if copy_button.enabled() {
+                stops.push(copy_button.id);
+            }
+            if copy_button.clicked() {
+                open_editor = shown.clone().map(|m| (m, false, copy_button.id));
+            }
+            if let Some(edit) = &edit_button {
+                stops.push(edit.id);
+                if edit.clicked() {
+                    open_editor = chosen.clone().map(|m| (m, true, edit.id));
                 }
             }
             let (apply_button, close_button) = ui
@@ -870,8 +951,29 @@ impl Workspace {
         });
         if apply {
             if let Some(material) = &chosen {
-                self.apply_material(&dialog.bodies.clone(), &material.reference.clone());
+                self.apply_material_with(
+                    &dialog.bodies.clone(),
+                    &material.reference.clone(),
+                    dialog.take_newer,
+                );
             }
+        }
+        // The editor (and its Escape) is over this dialog: this one stays.
+        if editor_open {
+            if self.material_dialog.is_some() {
+                // The editor may have chosen its saved material here.
+                let saved = self.material_dialog.take().expect("open");
+                dialog.library = saved.library;
+                dialog.kind = saved.kind;
+                dialog.chosen = saved.chosen;
+            }
+            self.material_dialog = Some(dialog);
+            return;
+        }
+        if let Some((material, edit, back)) = open_editor {
+            self.material_dialog = Some(dialog);
+            self.open_material_editor(&material, edit, Some(back));
+            return;
         }
         if close || modal.should_close() {
             if dialog.back.is_some() {

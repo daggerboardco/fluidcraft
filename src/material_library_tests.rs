@@ -524,3 +524,31 @@ fn local_copies_saved_now_open_in_the_build_before_sources() {
         }
     }
 }
+
+/// A Local copy holds no citations (they are looked up by reference), so
+/// it is still the same record as the library material it was taken from:
+/// Edit material does not offer the library's version of an unchanged
+/// material, and taking a version stores it as a Local copy.
+#[test]
+fn a_local_copy_is_the_same_record_as_its_library_material() {
+    for material in default_library() {
+        let mut study = StudyMaterials::default();
+        study.assign(&keys(&["body"]), material);
+        let copy = study.local(&material.reference).unwrap();
+        assert!(copy.same_record(material), "{}", material.reference);
+        assert!(material.same_record(copy), "{}", material.reference);
+    }
+    let water = default(MaterialType::Fluid, "water");
+    let mut study = StudyMaterials::default();
+    study.assign(&keys(&["body"]), &water);
+    let mut edited = water.clone();
+    if let MaterialData::Fluid(d) = &mut edited.data {
+        d.samples[0].density_kg_m3 += 1.0;
+    }
+    assert!(!edited.same_record(study.local(&water.reference).unwrap()));
+    assert!(study.take_version(&edited));
+    let MaterialData::Fluid(taken) = &study.local(&water.reference).unwrap().data else {
+        panic!("a fluid")
+    };
+    assert!(taken.sources.is_empty(), "taken as a Local copy");
+}

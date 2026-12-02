@@ -642,6 +642,7 @@ impl Workspace {
         };
         self.materials = stored_materials;
         self.material_dialog = None;
+        self.material_editor = None;
         self.environment_dialog = None;
         // Each fluid body's starting values (#151); none saved: the defaults.
         let stored_initial = super::initial_conditions::load(&setup["initial_conditions"]);

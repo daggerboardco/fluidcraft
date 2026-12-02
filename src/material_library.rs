@@ -86,7 +86,8 @@ impl MaterialType {
             MaterialType::Solid => "Solid",
         }
     }
-    fn key(self) -> &'static str {
+    /// The second part of a material reference, and the saved `type`.
+    pub fn key(self) -> &'static str {
         match self {
             MaterialType::Fluid => "fluid",
             MaterialType::Solid => "solid",
@@ -260,8 +261,29 @@ impl Material {
             used_k: environment_k.clamp(low_k, high_k),
         })
     }
+    /// The same record as `other` once both are saved: the same library,
+    /// name and values (numbers compared as a document reads them back,
+    /// so a Local copy read from a document equals the library's).
+    pub fn same_record(&self, other: &Material) -> bool {
+        // As saved: without the library's citations, which a Local copy
+        // does not hold ([`Material::local_copy`]).
+        let saved = |m: &Material| {
+            let copy = LocalCopy {
+                library: m.library,
+                name: m.name.clone(),
+                data: m.local_copy().data,
+            };
+            serde_json::to_string(&copy)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|value| serde_json::to_string(&value).ok())
+        };
+        self.reference == other.reference && saved(self) == saved(other)
+    }
     /// The saved Local copy is consistent and in bounds.
-    fn check(&self) -> bool {
+    /// The record is well formed: its reference matches its library and
+    /// type, its texts are of a readable length and its data is valid.
+    pub fn check(&self) -> bool {
         let short = |s: &str| s.chars().count() <= MAX_TEXT;
         let parts: Vec<&str> = self.reference.split('/').collect();
         let reference_ok = self.reference.chars().count() <= MAX_KEY
@@ -431,8 +453,21 @@ pub fn default_library() -> &'static [Material] {
     })
 }
 
-/// The materials of `library` of `kind`, in list order. My Materials is
-/// empty until the Material Editor exists.
+thread_local! {
+    /// My Materials as the window loaded it ([`crate::my_materials`]),
+    /// for the thread that draws the window: the dialogs list it and
+    /// [`lookup`] finds it. Empty until it is set.
+    static MY_MATERIALS: std::cell::RefCell<Vec<Material>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Set what My Materials holds on this thread (the window's), in list
+/// order.
+pub fn set_my_materials(materials: Vec<Material>) {
+    MY_MATERIALS.with_borrow_mut(|m| *m = materials);
+}
+
+/// The materials of `library` of `kind`, in list order.
 pub fn materials(library: Library, kind: MaterialType) -> Vec<Material> {
     match library {
         Library::Default => default_library()
@@ -440,16 +475,21 @@ pub fn materials(library: Library, kind: MaterialType) -> Vec<Material> {
             .filter(|m| m.kind() == kind)
             .map(edited)
             .collect(),
-        Library::MyMaterials => Vec::new(),
+        Library::MyMaterials => {
+            MY_MATERIALS.with_borrow(|my| my.iter().filter(|m| m.kind() == kind).cloned().collect())
+        }
     }
 }
 
-/// A library material by reference.
+/// A library material by reference: Default's, or My Materials'.
 pub fn lookup(reference: &str) -> Option<Material> {
     default_library()
         .iter()
         .find(|m| m.reference == reference)
         .map(edited)
+        .or_else(|| {
+            MY_MATERIALS.with_borrow(|my| my.iter().find(|m| m.reference == reference).cloned())
+        })
 }
 
 /// Tests: a change to every library material, as a library update would.
@@ -650,6 +690,19 @@ impl StudyMaterials {
             .or_insert_with(|| material.local_copy());
         self.drop_unused();
         Assigned { also }
+    }
+
+    /// Replace the study's Local copy of `material` (same reference) with
+    /// it: the library's newer version, taken on the user's Apply. Returns
+    /// whether the study had a Local copy that differed.
+    pub fn take_version(&mut self, material: &Material) -> bool {
+        match self.local.get_mut(&material.reference) {
+            Some(copy) if !copy.same_record(material) => {
+                *copy = material.local_copy();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Move the material of body `from` to the bodies `to` that have none

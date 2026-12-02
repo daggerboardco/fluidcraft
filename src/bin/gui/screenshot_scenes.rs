@@ -462,4 +462,54 @@ fn screenshot_scenes() {
         }
         Shot::new().save(&mut app, &dir, name);
     }
+    // The Material Editor (#114): a copy of water (its table), and a new
+    // solid, over Edit material.
+    let mut app = external_on(fixtures, PHYSICS, "27-material-editor-fluid");
+    app.open_material_dialog(vec!["flow_box".into()], None);
+    if let Some(water) = fluidcraft::material_library::lookup("default/fluid/water") {
+        app.open_material_editor(&water, false, None);
+    }
+    Shot::new().save(&mut app, &dir, "27-material-editor-fluid");
+    let mut app = external_on(fixtures, PHYSICS, "28-material-editor-solid");
+    app.open_material_dialog(vec!["body".into()], None);
+    if let Some(steel) = fluidcraft::material_library::lookup("default/solid/stainless-steel-304") {
+        app.open_material_editor(&steel, false, None);
+    }
+    Shot::new().save(&mut app, &dir, "28-material-editor-solid");
+
+    // Edit material when the study's copy of a My Materials material
+    // differs from the library's (edited since): the notice and its
+    // check box (#114 review).
+    let mut app = external_on(fixtures, PHYSICS, "29-edit-material-library-version");
+    fluidcraft::material_library::set_my_materials(Vec::new());
+    let made = fluidcraft::material_library::lookup("default/fluid/water").and_then(|water| {
+        let mut draft = fluidcraft::my_materials::Draft::copy_of(&water);
+        draft.name = "Lab water".into();
+        app.save_material_editor(&super::material_editor::MaterialEditor::new(draft, None))
+    });
+    if let Some(saved) = made {
+        app.apply_material(&["flow_box".into()], &saved.reference);
+        let mut draft = fluidcraft::my_materials::Draft::of(&saved);
+        if let fluidcraft::my_materials::Properties::Fluid {
+            properties: fluidcraft::my_materials::FluidProperties::PiecewiseLinear(rows),
+            ..
+        } = &mut draft.properties
+        {
+            for row in rows {
+                row.density_kg_m3 += 100.0;
+            }
+        }
+        app.save_material_editor(&super::material_editor::MaterialEditor::new(
+            draft,
+            Some(saved.reference.clone()),
+        ));
+        app.material_editor = None;
+        app.open_material_dialog(vec!["flow_box".into()], None);
+        if let Some(dialog) = app.material_dialog.as_mut() {
+            dialog.library = fluidcraft::material_library::Library::MyMaterials;
+            dialog.chosen = Some(saved.reference);
+        }
+    }
+    Shot::new().save(&mut app, &dir, "29-edit-material-library-version");
+    fluidcraft::material_library::set_my_materials(Vec::new());
 }

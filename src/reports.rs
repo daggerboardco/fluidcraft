@@ -133,6 +133,26 @@ impl LockOwner {
     }
 }
 
+/// This process's lock owner record, for a lock file other than the case
+/// lock (My Materials, `crate::my_materials`): unique per call (its nonce).
+pub(crate) fn owner_record() -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&LockOwner::current(
+        LockPurpose::Mutation,
+    ))?)
+}
+
+/// Whether the process that wrote an owner record ([`owner_record`]) has
+/// exited: `Some(true)` when it has, `Some(false)` while it runs, `None`
+/// when that cannot be told (another machine or PID namespace, a record
+/// that cannot be read).
+pub(crate) fn owner_exited(record: &[u8]) -> Option<bool> {
+    match serde_json::from_slice::<LockOwner>(record).ok()?.liveness() {
+        Liveness::Alive => Some(false),
+        Liveness::Dead => Some(true),
+        Liveness::Unknown => None,
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone, Default)]
 struct TestProbe {

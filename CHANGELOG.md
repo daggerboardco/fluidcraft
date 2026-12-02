@@ -77,7 +77,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default. Volume-flow fields will register the same way.
 - Screenshot scenes for the outlet gage pressure (Pa in a metric study, psi for a liquid
   in the foot system, the flow box outlet) and the Results legend of p in Pa.
-
+- The Material Editor and My Materials (#114, docs/adr/0009). Edit material's **Copy to
+  Material Editor…** opens the editor with a copy of the chosen material ("Water copy"):
+  **Name**, **Type** (a new material may change it; its values start again), and the
+  properties with unit selectors. A fluid has **Phase** (Liquid, Gas) and **Properties**:
+  **Constant** (density and dynamic viscosity, held over a **Valid from**–**Valid to**
+  temperature range) or **Piecewise linear in temperature** (a table of rows of
+  temperature, density and dynamic viscosity, **Add row** and **Remove last row**); a
+  solid has density and, when known, thermal conductivity and specific heat (constant;
+  variable solid properties come later). Problems are said in the form's words ("Row 2:
+  temperatures must increase from row to row") and keep **Save** disabled. Save adds the
+  material to **My Materials** and chooses it in Edit material, where Apply assigns it;
+  **Edit in Material Editor…** edits a My Materials material in place. My Materials is
+  the user's library, `my-materials.json` beside the preferences (`fluidcraft::my_materials`):
+  each save takes a lock file beside it (one left by a window that has exited is
+  cleared, and so is one over a minute old whose owner cannot be checked), reads the file again and changes only the saved material, so two windows or
+  an outside edit never lose each other's materials; it is written whole through a
+  temporary file and the folder synced; names unique per type; entries it cannot read
+  kept in the file, with their names and references reserved; a file it cannot read left
+  untouched (new materials are then kept for the session, and the status says so), and a
+  save refused if the file can no longer be read. A table holds up to 1000 rows, so a
+  copy of any Default fluid can be saved. A study keeps its Local copy, so editing a My
+  Materials material later does not change a study that uses it: Edit material then says
+  the library's version differs, with a **Use the library's version** check box (on) that
+  makes Apply replace the study's copy, for every body that uses it, in the one Edit
+  material command. Saving My Materials is not an undoable setup command, and units
+  chosen in the editor stay in the editor; assigning stays the command Edit material.
 - Materials (#149, #133, docs/adr/0009). Every body starts Unassigned. Right-click a body
   (a geometry piece that takes a material), the Materials branch or its rows → **Edit
   material…**, the Materials panel's button or the Ribbon's Materials tool opens the
