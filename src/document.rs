@@ -831,6 +831,16 @@ mod tests {
         CLOCK_OFFSET.with(|c| c.set(std::time::Duration::ZERO));
         out
     }
+    /// Sets the file's modification time to now, which also moves its
+    /// status-change time to now, so a check that follows sees a file
+    /// changed just now however long the test took to get here.
+    fn touch(path: &std::path::Path) -> Result<()> {
+        fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(std::time::SystemTime::now())?;
+        Ok(())
+    }
     fn content(doc: &Document, name: &str) -> Vec<u8> {
         let mut bytes = Vec::new();
         doc.read_asset(name, &mut bytes).unwrap();
@@ -844,6 +854,9 @@ mod tests {
         let path = root.path().join("U");
         fs::write(&path, "first")?;
         let mut doc = Document::new("Test", Limits::default())?;
+        // The steps below depend on how long ago the file changed, not on how
+        // long the test took: each starts by marking the file changed now.
+        touch(&path)?;
         doc.add_file("case/U", AssetKind::Output, &path)?;
         // Just written: read again, however often.
         assert!(doc.add_file_if_changed("case/U", AssetKind::Output, &path)?);
@@ -856,6 +869,7 @@ mod tests {
             Ok(())
         })?;
         // A stamp taken within the window is not trusted even later.
+        touch(&path)?;
         with_clock_ahead(std::time::Duration::from_secs(1), || {
             doc.add_file("case/U", AssetKind::Output, &path)
         })?;
