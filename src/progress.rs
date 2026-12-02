@@ -28,10 +28,33 @@ pub struct Progress {
     pub residuals: Vec<(String, String)>,
     /// The last [`TAIL_LINES`] complete lines of output.
     pub tail: VecDeque<String>,
+    /// Every initial residual of the solve so far, for the convergence
+    /// plot: (iteration, field, value). The iteration counts `Time = `
+    /// lines; at most [`MAX_HISTORY`] points are kept.
+    pub history: Vec<(usize, String, f64)>,
+    /// Iterations seen (`Time = ` lines).
+    pub iterations: usize,
     partial: String,
 }
 
+/// Most residual points kept for the convergence plot of one solve.
+pub const MAX_HISTORY: usize = 500_000;
+
 impl Progress {
+    /// This progress without its residual history.
+    pub fn without_history(&self) -> Self {
+        Self {
+            step: self.step.clone(),
+            steps_started: self.steps_started,
+            time: self.time.clone(),
+            residuals: self.residuals.clone(),
+            tail: self.tail.clone(),
+            history: Vec::new(),
+            iterations: self.iterations,
+            partial: String::new(),
+        }
+    }
+
     /// A tool starts: name the step from its argv.
     pub fn begin(&mut self, argv: &[String]) {
         self.begin_step(step_name(argv));
@@ -71,6 +94,7 @@ impl Progress {
         }
         if let Some(time) = trimmed.strip_prefix("Time = ") {
             self.time = Some(time.trim().to_string());
+            self.iterations += 1;
         }
         // "smoothSolver:  Solving for Ux, Initial residual = 0.01, Final residual = …"
         if let Some((_, rest)) = trimmed.split_once("Solving for ") {
@@ -80,6 +104,21 @@ impl Progress {
                     .and_then(|(_, v)| v.split(',').next())
                 {
                     let (field, value) = (field.trim().to_string(), value.trim().to_string());
+                    if let (Ok(number), true) =
+                        (value.parse::<f64>(), self.history.len() < MAX_HISTORY)
+                    {
+                        // A field solved more than once per iteration (outer
+                        // correctors) keeps the first value of the iteration.
+                        let seen = self
+                            .history
+                            .iter()
+                            .rev()
+                            .take_while(|(i, ..)| *i == self.iterations)
+                            .any(|(_, f, _)| *f == field);
+                        if number.is_finite() && !seen {
+                            self.history.push((self.iterations, field.clone(), number));
+                        }
+                    }
                     match self.residuals.iter_mut().find(|(f, _)| *f == field) {
                         Some(entry) => entry.1 = value,
                         None => self.residuals.push((field, value)),
@@ -478,5 +517,29 @@ mod tests {
         assert_eq!(progress.step.as_deref(), Some("sh"));
         assert_eq!(progress.time.as_deref(), Some("0.5"));
         assert!(progress.tail.contains(&"done".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn residuals_are_kept_per_iteration_for_the_plot() {
+        let mut p = Progress::default();
+        p.feed(b"Time = 1\n\nsmoothSolver:  Solving for Ux, Initial residual = 1, Final residual = 0.01, No Iterations 2\nGAMG:  Solving for p, Initial residual = 0.5, Final residual = 1e-3, No Iterations 4\nGAMG:  Solving for p, Initial residual = 0.4, Final residual = 1e-3, No Iterations 4\n");
+        p.feed(b"Time = 2\nsmoothSolver:  Solving for Ux, Initial residual = 0.1, Final residual = 1e-3, No Iterations 2\nsmoothSolver:  Solving for Uy, Initial residual = nan, Final residual = nan, No Iterations 0\n");
+        assert_eq!(p.iterations, 2);
+        assert_eq!(
+            p.history,
+            [
+                (1, "Ux".to_owned(), 1.0),
+                (1, "p".to_owned(), 0.5),
+                (2, "Ux".to_owned(), 0.1),
+            ],
+            "one value per quantity and iteration (the first); not-a-number left out"
+        );
+        // The latest values (the status line) are unchanged.
+        assert_eq!(p.residuals[1], ("p".to_owned(), "0.4".to_owned()));
     }
 }

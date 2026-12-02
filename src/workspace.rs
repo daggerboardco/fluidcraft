@@ -109,8 +109,21 @@ impl Job {
         })
     }
     /// What the operation is doing now (display only).
+    /// The progress to show, without the residual history (see
+    /// [`Job::history_since`]): copying it every frame would grow with the run.
     pub fn progress(&self) -> crate::progress::Progress {
-        self.progress.lock().map(|p| p.clone()).unwrap_or_default()
+        self.progress
+            .lock()
+            .map(|p| p.without_history())
+            .unwrap_or_default()
+    }
+    /// The residuals recorded after the first `from`, for the convergence plot.
+    pub fn history_since(&self, from: usize) -> Vec<(usize, String, f64)> {
+        self.progress
+            .lock()
+            .ok()
+            .and_then(|p| p.history.get(from..).map(<[_]>::to_vec))
+            .unwrap_or_default()
     }
     #[cfg(test)]
     fn spawn(

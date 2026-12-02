@@ -608,4 +608,44 @@ fn screenshot_scenes() {
     let mut app = pipe_on(fixtures, GEOMETRY, "31-keyboard-shortcuts");
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);
     shot.save(&mut app, &dir, "31-keyboard-shortcuts");
+
+    // The Output bar (#155): Messages after a solve that stopped moving, and
+    // the convergence plot of a run that converged. Numbered after the
+    // scenes of other open pull requests.
+    use output_bar::{Kind, Tab};
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, SOLVE, "42-output-messages");
+    for (kind, text, link) in [
+        (Kind::Info, "Solving: Water, laminar, steady, on 4 ranks.", None),
+        (Kind::Info, "Splitting the case for a parallel solve…", None),
+        (Kind::Info, "Solving on 4 ranks…", None),
+        (Kind::Info, "Joining the parallel results…", None),
+        (Kind::Warning, "The residuals stopped falling before they were small enough: the run has not converged. Check the mesh and the boundary conditions, or solve longer.", Some(SOLVE)),
+        (Kind::Info, "Finished with 1 warning.", None),
+    ] {
+        app.output.push(kind, text, link);
+    }
+    shot.save(&mut app, &dir, "42-output-messages");
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, SOLVE, "43-convergence-plot");
+    app.output.history = (1..=300)
+        .flat_map(|i: usize| {
+            let x = i as f64;
+            [
+                (
+                    i,
+                    "Ux".to_owned(),
+                    (-x / 45.0).exp() * (1.0 + 0.2 * (x / 7.0).sin()),
+                ),
+                (i, "Uy".to_owned(), 0.6 * (-x / 50.0).exp()),
+                (
+                    i,
+                    "p".to_owned(),
+                    0.9 * (-x / 60.0).exp() * (1.0 + 0.1 * (x / 5.0).cos()),
+                ),
+            ]
+        })
+        .collect();
+    app.output.tab = Tab::Plot;
+    shot.save(&mut app, &dir, "43-convergence-plot");
 }

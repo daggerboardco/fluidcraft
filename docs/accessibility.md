@@ -223,6 +223,13 @@ The start page's rail has **Examples**, and each example is a card there and on 
 
 Regression tests (`gui-tests`, `src/bin/gui/examples_tests.rs`): cards at 1280×800 and 900×600, the keyboard journey (download, completion, Escape focus return, Open with the field and section loaded and the summary announced, Remove), a private-repository 404, a checksum mismatch, and progress named and spoken with Cancel.
 
+## Output bar
+
+The panel along the bottom of Setup pages (#155), under the status line. Two tabs, named "Messages" and "Convergence plot" (Tab role, selected state), reached by Tab and switched by Enter or Space.
+
+- **Messages**: one line per event in plain words ("Meshing started.", "Making the mesh around the geometry…", "Solving: Water, laminar, steady, on 4 ranks.", "Solving on 4 ranks…", "Mesh ready.", "Stopped by the user.", "Failed: …"), each with an icon; a warning or error is named with its kind ("Warning: …"). A warning that a branch fixes is a link named "<text> (go to <branch>)": Enter opens that branch and the status says so. After a solve, the residual verdict: converged (every initial residual below 1e-4), or a warning that the residuals stopped falling without converging (linked to Solve), or that the run ended while they were still changing; then "Finished with N warnings" when there were any. Copy copies the messages as text, Clear empties them, Show details (checkbox) shows the end of the tool output.
+- **Convergence plot**: Quantity (All or one solved quantity; combo, value in the name), Value (Residual only; averages, minimums and maximums need monitors), Start iteration and End iteration (spin buttons; End 0 is the last), Log scale (checkbox, enabled only for one quantity), Table (checkbox: the plot as a table, the last 500 rows of the range), Save (CSV)… (the native save chooser, starting in the Study folder; a link or folder in the chosen place is refused). The plot is an image node named "Convergence plot" whose description gives each quantity's first and last residual in the range. It updates live during a solve.
+
 ## Preferences
 
 Edit → Preferences… opens a modal dialog (Dialog role, named "Preferences"). App-wide settings only; nothing is written into a case document. They are stored in `fluidcraft/preferences.json` under `$XDG_CONFIG_HOME` (else `~/.config`), written atomically.

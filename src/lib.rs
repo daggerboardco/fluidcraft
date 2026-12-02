@@ -2,6 +2,7 @@
 pub mod cancellation;
 pub mod case_update;
 pub mod cli;
+pub mod convergence;
 pub mod default_fluids;
 pub mod document;
 pub mod document_case;
