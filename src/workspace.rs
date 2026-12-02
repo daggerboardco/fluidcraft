@@ -521,6 +521,12 @@ mod tests {
         assert_eq!(
             commands(&lines),
             [
+                // The solve first asks OpenFOAM its version (#71): the same
+                // probe as About and Check OpenFOAM tools, in the log.
+                "blockMesh: blockMesh -help",
+                "foamVersion: foamVersion",
+                "blockMesh: blockMesh -version",
+                "which: which blockMesh",
                 "foamDictionary: foamDictionary -case 'CASE' system/decomposeParDict -entry numberOfSubdomains -set 2",
                 "decomposePar: decomposePar -case 'CASE'",
                 "foamRun: mpirun -np 2 foamRun -case 'CASE' -parallel",

@@ -127,6 +127,15 @@ pub async fn openfoam_version() -> Result<String> {
         .await
 }
 
+/// The OpenFOAM this operation runs: the version its tools report and the
+/// distribution its installation (`WM_PROJECT_DIR`) names.
+pub async fn ran_with() -> Result<install::RanWith> {
+    let version = openfoam_version().await?;
+    let distribution = crate::launch::current_var(crate::launch::PROJECT_DIR_VAR)
+        .and_then(|dir| install::detected_distribution(std::path::Path::new(&dir)));
+    Ok(install::RanWith::new(version, distribution))
+}
+
 // Missing tools may be skipped, but cancellation and uncertain cleanup must survive fallback.
 fn probe_result(result: Result<std::process::Output>) -> Result<Option<std::process::Output>> {
     match result {

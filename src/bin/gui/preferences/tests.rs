@@ -2238,6 +2238,59 @@ mod gui_tests {
     }
 
     #[test]
+    fn installed_versions_say_which_are_verified() {
+        use fluidcraft::of::install::{Distribution, InstallInfo};
+        let info = |root: &str, distribution, version: &str| InstallInfo {
+            root: PathBuf::from(root),
+            bashrc: PathBuf::from(root).join("etc/bashrc"),
+            distribution,
+            version: Some(version.into()),
+        };
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_OPENFOAM;
+        app.prefs_dialog.installs = Pending::Ready(vec![
+            info("/opt/openfoam15", Distribution::Foundation, "15"),
+            info("/opt/openfoam14", Distribution::Foundation, "14"),
+            info("/opt/openfoam12", Distribution::Foundation, "12"),
+            info("/opt/OpenFOAM-v2412", Distribution::DotCom, "v2412"),
+        ]);
+        let names = until(&mut app, &ctx, "installed versions", |names| {
+            names.iter().any(|n| n.starts_with("Use openfoam.org 14"))
+        });
+        for expected in [
+            "Use openfoam.org 15 in /opt/openfoam15 (not yet verified with Fluidcraft)",
+            "Use openfoam.org 14 in /opt/openfoam14 (verified with Fluidcraft)",
+            "Use openfoam.org 12 in /opt/openfoam12 (not supported)",
+            "Use openfoam.com v2412 in /opt/OpenFOAM-v2412 (not supported)",
+        ] {
+            assert!(names.iter().any(|n| n == expected), "{expected}: {names:?}");
+        }
+    }
+
+    #[test]
+    fn the_solve_branch_names_the_openfoam_of_the_last_solve() -> anyhow::Result<()> {
+        let case = crate::test_dirs::tempdir()?;
+        let mut app = Workspace {
+            case: case.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert_eq!(app.last_solve_openfoam(), None, "never solved");
+        std::fs::write(
+            case.path().join(fluidcraft::reports::OPENFOAM_RECORD),
+            r#"{"format": 1, "version": "14", "distribution": "openfoam.org"}"#,
+        )?;
+        assert_eq!(
+            app.last_solve_openfoam().as_deref(),
+            Some("Last solve ran with openfoam.org OpenFOAM 14")
+        );
+        app.case.clear();
+        assert_eq!(app.last_solve_openfoam(), None, "no case folder");
+        Ok(())
+    }
+
+    #[test]
     fn the_installation_buttons_have_a_named_row() {
         let ctx = context();
         let mut app = Workspace::default();

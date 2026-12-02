@@ -214,6 +214,16 @@ pub async fn with_environment<T>(
     ENVIRONMENT.scope(Arc::new(environment), work).await
 }
 
+/// A variable as the operation's child processes see it: the loaded
+/// OpenFOAM environment's value, else the app's own.
+pub fn current_var(name: &str) -> Option<std::ffi::OsString> {
+    ENVIRONMENT
+        .try_with(|environment| environment.get(name).map(ToOwned::to_owned))
+        .ok()
+        .flatten()
+        .or_else(|| std::env::var_os(name))
+}
+
 /// Prepare a child process: the operation's environment, if any, and the
 /// accelerator default. Called for every tool Fluidcraft launches.
 pub(crate) fn prepare(command: &mut std::process::Command) {
