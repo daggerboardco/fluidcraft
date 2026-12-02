@@ -207,14 +207,20 @@ mod tests {
     fn autosize_gives_the_pipe_twenty_cells_across() {
         let (surface, boundaries) = pipe();
         let sizes = autosize(&surface, &boundaries);
-        assert_eq!(sizes.keys().collect::<Vec<_>>(), ["inlet", "outlet", "wall"]);
+        assert_eq!(
+            sizes.keys().collect::<Vec<_>>(),
+            ["inlet", "outlet", "wall"]
+        );
         // A 48-sided cap's hydraulic diameter is the polygon's, a little
         // under 10 mm.
         for (name, size) in &sizes {
             assert!((size - 0.0005).abs() < 0.0005 * 0.01, "{name}: {size}");
         }
         assert_eq!(sizes["wall"], sizes["inlet"].min(sizes["outlet"]));
-        assert_eq!(background(&sizes), Some(sizes["inlet"].max(sizes["outlet"])));
+        assert_eq!(
+            background(&sizes),
+            Some(sizes["inlet"].max(sizes["outlet"]))
+        );
     }
 
     #[test]
