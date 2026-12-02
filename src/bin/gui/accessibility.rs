@@ -142,10 +142,21 @@ impl Workspace {
         match self.view_surface() {
             home::ViewSurface::Said(text) => text,
             home::ViewSurface::Faces(faces) => {
+                let conditions = || {
+                    (self.condition_legend().into_iter())
+                        .map(|(_, text)| text)
+                        .collect::<Vec<String>>()
+                        .join(", ")
+                };
                 let legend = if self.pickable_faces().is_some() {
                     format!(
-                        "Faces coloured by boundary region: {}. Click a face to select it, Shift or Ctrl+click adds; right-click, Shift+F10 or the Menu key opens the assignment menu. By keyboard, tick faces in the face list of Name faces… (Shift+F10 on the Geometry row) and assign them there, or with Shift+F10 here. ",
-                        regions()
+                        "Faces by boundary condition, striped, walls grey: {}. Click a face to select it, Shift or Ctrl+click adds; right-click, Shift+F10 or the Menu key opens Boundary condition… for the selection. By keyboard, Shift+F10 on the Boundary conditions row opens the same dialog, whose face list ticks faces. ",
+                        conditions()
+                    )
+                } else if !self.colours_by_material() {
+                    format!(
+                        "Faces by boundary condition, striped, walls grey: {}. ",
+                        conditions()
                     )
                 } else {
                     format!("Faces coloured by boundary region: {}. ", regions())
@@ -765,7 +776,6 @@ mod tests {
             (PHYSICS, "Flow type"),
             (PHYSICS, "Edit material…"),
             (PHYSICS, "Edit scenario environment…"),
-            (BOUNDARY_CONDITIONS, "Outlet gage pressure [Pa]"),
             (SOLVE, "Ranks"),
         ] {
             app.stage = stage;

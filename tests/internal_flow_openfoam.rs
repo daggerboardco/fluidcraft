@@ -189,3 +189,104 @@ async fn pipe_example_meshes_and_solves() {
         length * 1e3
     );
 }
+
+/// The flow through `patch` at the latest time, m³/s: positive out of the
+/// fluid (OpenFOAM's flux sign).
+fn patch_flow(case: &Path, patch: &str) -> f64 {
+    let text = tool(
+        case,
+        "foamPostProcess",
+        &[
+            "-latestTime",
+            "-func",
+            &format!("patchFlowRate(patch={patch})"),
+        ],
+    );
+    number_after(&text, &format!("sum({patch}) of phi ="))
+}
+
+/// #150 (docs/adr/0010) in OpenFOAM: a velocity in and a Static pressure
+/// out carry the set flow through the pipe; Reverse makes it leave through
+/// the velocity surface, and a Total pressure opening then draws it in
+/// from still surroundings.
+#[tokio::test]
+#[ignore = "requires OpenFOAM 14 tools on PATH"]
+async fn boundary_conditions_drive_the_flow_as_set() {
+    use fluidcraft::internal_flow::{Boundary, Profile};
+    let dir = tempfile::tempdir().unwrap();
+    let (radius, length, segments) = (5., 30., 48);
+    let surface = fixtures::cylinder(radius, length, segments);
+    let stl = dir.path().join("fluid.stl");
+    std::fs::write(&stl, surface.to_ascii()).unwrap();
+    let speed = 0.05;
+    let area = surface
+        .regions
+        .iter()
+        .find(|r| r.name == "inlet")
+        .unwrap()
+        .triangles
+        .iter()
+        .map(|t| {
+            let (a, b) = (
+                [t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]],
+                [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]],
+            );
+            let c = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            0.5 * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
+        })
+        .sum::<f64>()
+        * 1e-6;
+    let q = speed * area;
+    for (name, reverse, total) in [("into", false, false), ("reversed", true, true)] {
+        let mut flow = InternalFlow {
+            cell_size: 0.001,
+            wall_layers: 0,
+            ..Default::default()
+        };
+        flow.boundaries.insert(
+            "inlet".into(),
+            Boundary::VelocityInlet {
+                speed,
+                profile: Profile::Constant,
+                reverse,
+            },
+        );
+        flow.boundaries.insert(
+            "outlet".into(),
+            Boundary::PressureOutlet {
+                pressure_pa: 0.,
+                absolute: false,
+                total,
+            },
+        );
+        let case = dir.path().join(name);
+        mesh(&case, &stl, flow).await;
+        let control = case.join("system/controlDict");
+        for (entry, value) in [("endTime", "0.3"), ("writeInterval", "0.3")] {
+            tool(
+                &case,
+                "foamDictionary",
+                &[control.to_str().unwrap(), "-entry", entry, "-set", value],
+            );
+        }
+        let run = of::solve_parallel(&case, "foamRun", 1).await.unwrap();
+        assert!(run.max_final_residual().is_some_and(f64::is_finite));
+        let (inlet, outlet) = (patch_flow(&case, "inlet"), patch_flow(&case, "outlet"));
+        println!(
+            "{name}: set {q:.4e} m³/s; inlet {inlet:.4e}, outlet {outlet:.4e} (positive leaves)"
+        );
+        let sign = if reverse { 1. } else { -1. };
+        assert!(
+            (inlet / (sign * q) - 1.).abs() < 0.02,
+            "{name}: inlet {inlet} vs {q}"
+        );
+        assert!(
+            (outlet / (-sign * q) - 1.).abs() < 0.02,
+            "{name}: outlet {outlet} vs {q}"
+        );
+    }
+}

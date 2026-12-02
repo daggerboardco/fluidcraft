@@ -56,6 +56,10 @@ pub enum Command {
         /// p/ρ like the outlet pressure). Default: at rest at 0 Pa.
         #[arg(long, value_parser = parse_initial)]
         initial: Option<Box<crate::initial::Initial>>,
+        /// The Environment's absolute pressure in Pa (#150): an absolute
+        /// boundary pressure is written less it. Default 101325.
+        #[arg(long, value_parser = parse_environment_pressure)]
+        environment_pressure_pa: Option<f64>,
         /// Output path for the new OpenFOAM case.
         path: std::path::PathBuf,
         /// Built-in fluid: a Default library id (data/fluids/library.json),
@@ -333,6 +337,18 @@ fn parse_domain(text: &str) -> std::result::Result<Box<SetupJson>, String> {
     Ok(Box::new(json))
 }
 
+fn parse_environment_pressure(text: &str) -> std::result::Result<f64, String> {
+    let value: f64 = text.parse().map_err(|e| format!("{e}"))?;
+    if value.is_finite() && value > 0.0 && value <= crate::material_library::MAX_PRESSURE_PA {
+        Ok(value)
+    } else {
+        Err(format!(
+            "the Environment pressure must be above 0 Pa and at most {:e} Pa",
+            crate::material_library::MAX_PRESSURE_PA
+        ))
+    }
+}
+
 fn parse_initial(text: &str) -> std::result::Result<Box<crate::initial::Initial>, String> {
     unique_keys(text)?;
     let initial: crate::initial::Initial = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -374,6 +390,7 @@ pub async fn run(args: Args) -> Result<()> {
             domain,
             internal_flow,
             initial,
+            environment_pressure_pa,
             path,
             overwrite,
             geometry,
@@ -479,6 +496,8 @@ pub async fn run(args: Args) -> Result<()> {
                     crate::initial::FieldInputs {
                         density_kg_m3: Some(density),
                         initial: initial.map(|i| *i).unwrap_or_default(),
+                        environment_pressure_pa: environment_pressure_pa
+                            .unwrap_or(crate::material_library::DEFAULT_PRESSURE_PA),
                     },
                 ),
             )
@@ -953,6 +972,7 @@ mod internal_flow_tests {
             domain: None,
             internal_flow: None,
             initial: None,
+            environment_pressure_pa: None,
             path,
             fluid: fluid.clone(),
             fluid_file: None,
@@ -987,5 +1007,19 @@ mod internal_flow_tests {
         assert_eq!(written["temperature_k"], 368.15);
         assert_eq!(written["environment_temperature_k"], 400.0);
         assert_eq!(written["density_kg_m3"], snapshot.density_kg_m3);
+    }
+
+    /// A refused Environment pressure says the accepted range, not only
+    /// its lower end.
+    #[test]
+    fn the_environment_pressure_error_states_its_range() {
+        assert_eq!(parse_environment_pressure("101325"), Ok(101325.0));
+        for text in ["0", "-5", "2e9", "inf"] {
+            assert_eq!(
+                parse_environment_pressure(text),
+                Err("the Environment pressure must be above 0 Pa and at most 1e9 Pa".into()),
+                "{text}"
+            );
+        }
     }
 }

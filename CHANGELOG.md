@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The Boundary conditions task pane panel and the separate region naming (#150): the
+  region table, Geometry → **Name faces…**, the view's "Assign selection to …" toolbar and
+  Add region name are gone. Faces are named by the boundary condition they get, in the
+  Boundary condition dialog.
 - The Geometry task pane panel (#147, docs/adr/0004). Selecting Geometry gives the 3D
   view its room. Everything it held has a home: the unit system and model file are on
   the Geometry row (inline), the dimensions and boundary regions in its description and
@@ -33,6 +37,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Boundary conditions on faces (#150, docs/adr/0010). On Boundary conditions, click faces
+  in the 3D view (Shift or Ctrl+click adds), right-click → **Boundary condition…**: a
+  dialog with the condition's name (its OpenFOAM patch name), type, value with its unit,
+  options and the faces it applies to. Each condition is a row under the branch
+  ("inlet · Velocity", its value and faces in the description) with **Edit boundary
+  condition…** and **Remove boundary condition**; faces without one are insulated no-slip
+  walls and are not listed. The view draws each condition's faces in its colour with
+  stripes and the walls grey, with a legend. Apply and Remove are named commands (one Undo
+  puts back the faces and the condition). Solve's readiness list says a blocking rule once,
+  as a link to the branch; a closed box only warns, on the branch ("2 conditions · closed
+  box") and when Solve starts. External flow's inlet and outlet are edited in the same
+  dialog. Keyboard: Shift+F10 on the branch, a condition row or the focused 3D view.
+- Boundary condition types and options (#150, docs/adr/0010), in the case writer and the
+  Boundary conditions table: **Velocity** (Constant or Fully developed, Reverse), **Volume
+  flow rate** (Constant or Fully developed, Reverse), **Mass flow rate** (Reverse; written as
+  the volume flow with the fluid's density), **Pressure** (Gage or Absolute; Static or
+  Total) and **Slip/Symmetry**, besides the No-slip wall. Values are positive into the
+  fluid. Fully developed is the mean over a flat surface with OpenFOAM's laminar or
+  turbulent boundary-layer profile (`flowRateInletVelocity`); a Total pressure is
+  `totalPressure`, an opening to still surroundings. Flow coming in without a pressure
+  condition is refused with "Boundary conditions: the fluid region has flow coming in but
+  no pressure condition. Add one where the flow leaves."; a region with no flow condition
+  (a closed box) is allowed, with a pressure reference point inside the fluid. Volume flow
+  fields keep their unit when the fluid changes (#174). Checked in OpenFOAM 14: a velocity
+  in and a Static pressure out carry the set flow; Reverse with a Total pressure opening
+  draws it in through the opening. The command line takes the Environment pressure as
+  `--environment-pressure-pa` for absolute pressures.
 - Initial conditions (#151, CONTEXT.md **Initial condition**). A fluid starts at rest at
   0 Pa, so a new study solves without opening anything; the Initial conditions branch
   says **Defaults**, or how many values are set ("1 condition"). Right-click a fluid body
@@ -348,6 +379,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A pressure condition's velocity is now `pressureInletOutletVelocity` (docs/adr/0010),
+  instead of `inletOutlet` with zero inflow: flow may cross a Static pressure surface
+  either way. Types read "Velocity" and "Pressure" (were "Velocity inlet" and "Pressure
+  outlet"); the velocity field is "Velocity for <region>". Internal flow no longer needs a
+  velocity inlet: pressure openings alone, or a closed box, are allowed.
 - External flow cases start at rest (#151): `0/U`'s internal field is now (0 0 0), the
   default initial condition, instead of the inlet velocity. Set **Initial condition…**
   on the flow box to start from a moving fluid.

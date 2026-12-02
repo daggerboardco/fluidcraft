@@ -205,8 +205,7 @@ fn describe(settings: &str, about: &[String], marks: &Marks, branch: Branch) -> 
     }
     if branch == Branch::Geometry {
         parts.push(
-            "Shift+F10 for Import geometry, Name faces, Change length units and its other actions"
-                .into(),
+            "Shift+F10 for Import geometry, Change length units and its other actions".into(),
         );
     }
     // A needs line ends in its own full stop: one between parts, not two.
@@ -422,13 +421,7 @@ impl Workspace {
             }
             Branch::Scenario => "Active".into(),
             Branch::Materials => self.materials_settings(),
-            Branch::BoundaryConditions => match &self.domain.setup.internal {
-                Some(flow) if internal => match flow.boundaries.len() {
-                    1 => "1 condition".into(),
-                    n => format!("{n} conditions"),
-                },
-                _ => "Flow box".into(),
-            },
+            Branch::BoundaryConditions => self.boundary_settings(),
             Branch::InitialConditions => self.initial_settings(),
             Branch::Mesh => match &self.domain.setup.internal {
                 Some(flow) if internal => format!("Cell size {}", length.format(flow.cell_size, 2)),
@@ -448,8 +441,16 @@ impl Workspace {
 
     /// What a branch row's description says it holds beyond its settings:
     /// for Geometry, the model's dimensions in the study's length unit and
-    /// its boundary regions (what the Geometry task pane showed, #147).
+    /// its boundary regions (what the Geometry task pane showed, #147); for
+    /// Boundary conditions, what Solve warns about (a closed box, #150).
     pub(super) fn branch_about(&self, branch: Branch) -> Vec<String> {
+        if branch == Branch::BoundaryConditions {
+            return self
+                .boundary_warnings()
+                .into_iter()
+                .map(String::from)
+                .collect();
+        }
         if branch != Branch::Geometry || self.geometry.trim().is_empty() {
             return Vec::new();
         }
@@ -732,6 +733,9 @@ impl Workspace {
                     if stage == PHYSICS && self.stage == PHYSICS {
                         self.select_material_row(id);
                     }
+                    if stage == BOUNDARY_CONDITIONS && self.stage == BOUNDARY_CONDITIONS {
+                        self.condition_row_event(id, None, None);
+                    }
                 }
                 None => {}
             },
@@ -759,6 +763,19 @@ impl Workspace {
                     self.open_material_row_dialog(id);
                 }
                 Some(Target::Branch(Branch::Materials)) => self.materials_branch_action(&action),
+                Some(Target::Branch(Branch::BoundaryConditions))
+                    if action == "boundary_condition" =>
+                {
+                    let back = self.row_widget(Branch::BoundaryConditions.id());
+                    self.open_boundary_dialog(None, back);
+                }
+                Some(Target::Child {
+                    stage: BOUNDARY_CONDITIONS,
+                    id,
+                }) => {
+                    let back = self.row_widget(child_id(BOUNDARY_CONDITIONS, id));
+                    self.condition_row_event(id, Some(&action), back);
+                }
                 Some(Target::Branch(Branch::InitialConditions))
                     if action == "initial_condition" =>
                 {
@@ -1041,6 +1058,8 @@ impl Workspace {
         let slices = self.fields.slice_rows();
         let pieces = self.geometry_pieces();
         let material_rows = self.material_rows();
+        // The conditions under Boundary conditions (#150).
+        let conditions = self.condition_rows();
         let open = |tree: &State, branch: Branch| !tree.closed.contains(&branch);
         let views: Vec<BranchView> = Branch::ALL
             .into_iter()
@@ -1062,6 +1081,9 @@ impl Workspace {
                             Some(open(&self.study_tree, branch))
                         }
                         Branch::Materials if !material_rows.is_empty() => {
+                            Some(open(&self.study_tree, branch))
+                        }
+                        Branch::BoundaryConditions if !conditions.is_empty() => {
                             Some(open(&self.study_tree, branch))
                         }
                         _ => None,
@@ -1154,6 +1176,21 @@ impl Workspace {
             .into_iter()
             .map(|items| Box::new(move || items.clone()) as Box<dyn Fn() -> _>)
             .collect();
+        // The Boundary conditions branch's menu (Boundary condition… for the
+        // selected faces), and each condition's (Edit, Remove).
+        let boundary_menu = self.boundary_menu_items();
+        let boundary_menu_fn = move || boundary_menu.clone();
+        let condition_menu_fns: Vec<Box<dyn Fn() -> Vec<kit::menu::Item>>> = conditions
+            .iter()
+            .map(|row| {
+                let items = Self::condition_menu_items(row);
+                Box::new(move || items.clone()) as Box<dyn Fn() -> _>
+            })
+            .collect();
+        let condition_keys: Vec<String> = conditions
+            .iter()
+            .map(|c| format!("condition-{}", c.name))
+            .collect();
         // The Geometry branch's right-click menu: Change length units to.
         let geometry_menu = self.geometry_menu_items();
         let geometry_menu_fn = move || geometry_menu.clone();
@@ -1233,6 +1270,9 @@ impl Workspace {
                                         }
                                         Branch::InitialConditions => {
                                             kit::browser::NodeMenu::Items(&initial_menu_fn)
+                                        }
+                                        Branch::BoundaryConditions => {
+                                            kit::browser::NodeMenu::Items(&boundary_menu_fn)
                                         }
                                         _ => kit::browser::NodeMenu::None,
                                     },
@@ -1334,6 +1374,38 @@ impl Workspace {
                                             )
                                         })
                                         .collect(),
+                                    Branch::BoundaryConditions if v.fold == Some(true) => {
+                                        conditions
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(index, row)| {
+                                                let out = rows.row(node(
+                                                    &Child {
+                                                        stage: BOUNDARY_CONDITIONS,
+                                                        id: index as u32,
+                                                        depth: branch.depth() + 1,
+                                                        fold: None,
+                                                        label: &row.label,
+                                                        visible: None,
+                                                        selected: false,
+                                                        warning: None,
+                                                        menu: kit::browser::NodeMenu::Items(
+                                                            &*condition_menu_fns[index],
+                                                        ),
+                                                    },
+                                                    &condition_keys[index],
+                                                ));
+                                                (
+                                                    out,
+                                                    row.label.clone(),
+                                                    child_id(BOUNDARY_CONDITIONS, index as u32),
+                                                    None,
+                                                    branch.id(),
+                                                    false,
+                                                )
+                                            })
+                                            .collect()
+                                    }
                                     Branch::Results if v.fold == Some(true) => slices
                                         .iter()
                                         .zip(&slice_keys)
@@ -1420,6 +1492,14 @@ impl Workspace {
                                     Branch::Materials.depth() + 1 + row.map_or(1, |r| r.depth),
                                 )
                             }
+                            Some(Target::Child {
+                                stage: BOUNDARY_CONDITIONS,
+                                id,
+                            }) => (
+                                false,
+                                conditions.get(id as usize).map(|c| c.description.clone()),
+                                Branch::BoundaryConditions.depth() + 2,
+                            ),
                             Some(Target::Child { id, .. }) => {
                                 let slice = slices.iter().find(|s| s.id == id);
                                 (
@@ -1563,6 +1643,40 @@ impl Workspace {
                     });
                     if menu {
                         self.open_initial_dialog(None, Some(widget));
+                    }
+                }
+                // Shift+F10 or the Menu key on Boundary conditions or a
+                // condition under it: its menu, from the keyboard (#150).
+                let on_boundary_row = self
+                    .study_tree
+                    .rows
+                    .iter()
+                    .find(|r| Some(r.widget) == focused)
+                    .filter(|r| {
+                        r.id == Branch::BoundaryConditions.id()
+                            || matches!(
+                                target(r.id),
+                                Some(Target::Child {
+                                    stage: BOUNDARY_CONDITIONS,
+                                    ..
+                                })
+                            )
+                    })
+                    .cloned();
+                if let Some(row) = on_boundary_row {
+                    if menu_key(ui) {
+                        match target(row.id) {
+                            Some(Target::Child { id, .. }) => {
+                                if let Some(condition) = conditions.get(id as usize) {
+                                    let items = Self::condition_menu_items(condition);
+                                    self.open_key_menu(&row, &condition.name, items);
+                                }
+                            }
+                            _ => {
+                                let items = self.boundary_menu_items();
+                                self.open_key_menu(&row, "Boundary conditions", items);
+                            }
+                        }
                     }
                 }
                 if let Some(index) = on_piece {

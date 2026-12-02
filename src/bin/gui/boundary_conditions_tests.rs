@@ -1,0 +1,729 @@
+//! Boundary conditions on faces (#150): the listed conditions and the
+//! automatic walls, the named commands and their Undo, the dialog's rules,
+//! STL regions, the flow box, the striped colours and legend, and the
+//! keyboard, pointer and screen-reader routes at 900×600 and 1280×800.
+use super::super::study_tree::Branch;
+use super::*;
+use crate::geometry_import::gui_tests::{click_at, face_point, step_pipe};
+use crate::stage_layout_tests::{context, focus_label, frame_at, key, labels, tree_row_to, SIZES};
+use egui::accesskit::Role;
+use fluidcraft::internal_flow::{Boundary, InternalFlow, Profile};
+
+const NONE: egui::Modifiers = egui::Modifiers::NONE;
+
+/// The STEP pipe (faces outlet, inlet, wall, wall) on Boundary conditions.
+fn pipe(name: &str) -> (Workspace, std::path::PathBuf) {
+    let (mut app, root) = step_pipe(name);
+    app.domain.set_internal(true);
+    app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+    app.history.clear();
+    (app, root)
+}
+
+fn boundaries(app: &Workspace) -> BTreeMap<String, Boundary> {
+    app.domain
+        .setup
+        .internal
+        .as_ref()
+        .unwrap()
+        .boundaries
+        .clone()
+}
+
+/// The guessed inlet and outlet are listed with their types; the walls are
+/// not, and the legend counts them.
+#[test]
+fn conditions_are_listed_and_the_walls_are_not() {
+    let (app, root) = pipe("bc-listed");
+    assert_eq!(app.face_names, ["outlet", "inlet", "wall", "wall"]);
+    let rows = app.condition_rows();
+    let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, ["inlet · Velocity", "outlet · Pressure"]);
+    assert_eq!(
+        rows[0].description,
+        "Velocity 0.1 m/s. 1 face. Shift+F10 to edit or remove."
+    );
+    assert_eq!(
+        rows[1].description,
+        "Pressure 0 Pa (gage, static). 1 face. Shift+F10 to edit or remove."
+    );
+    assert_eq!(
+        app.branch_settings(Branch::BoundaryConditions),
+        "2 conditions"
+    );
+    let legend: Vec<String> = app.condition_legend().into_iter().map(|(_, t)| t).collect();
+    assert_eq!(
+        legend,
+        [
+            "inlet · Velocity · 1 face",
+            "outlet · Pressure · 1 face",
+            "Walls · 2 faces"
+        ]
+    );
+    // Conditions are striped in their colours; walls are plain grey.
+    let paint = app.condition_colours();
+    assert!(paint[0].1 && paint[1].1, "conditions are striped");
+    assert_eq!(paint[2], (Color32::from_gray(170), false));
+    assert_ne!(paint[0].0, paint[1].0);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Faces selected in the view get a new condition: one named command that
+/// names the faces and sets the condition; Undo puts both back.
+#[test]
+fn a_condition_on_selected_faces_is_one_command_with_its_faces() {
+    let (mut app, root) = pipe("bc-new");
+    app.face_selection.toggle(3);
+    app.open_boundary_dialog(None, None);
+    let mut dialog = app.boundary_dialog.take().expect("opened");
+    assert_eq!(dialog.subject, Subject::Region { original: None });
+    assert_eq!(dialog.name, "opening", "a free name");
+    assert_eq!(dialog.faces, [3]);
+    dialog.boundary = Boundary::PressureOutlet {
+        pressure_pa: 0.0,
+        absolute: false,
+        total: true,
+    };
+    assert!(app.apply_boundary(&dialog));
+    assert_eq!(app.face_names, ["outlet", "inlet", "wall", "opening"]);
+    assert_eq!(
+        boundaries(&app).get("opening"),
+        Some(&Boundary::PressureOutlet {
+            pressure_pa: 0.0,
+            absolute: false,
+            total: true
+        })
+    );
+    assert_eq!(
+        app.regions.as_deref().unwrap(),
+        ["outlet", "inlet", "wall", "opening"]
+    );
+    assert_eq!(app.history.undo_names(), vec![commands::BOUNDARY_CONDITION]);
+    assert!(app.face_selection.is_empty(), "the selection is used up");
+    assert!(!app.apply_boundary(&dialog), "nothing changes again");
+    app.undo();
+    assert_eq!(app.face_names, ["outlet", "inlet", "wall", "wall"]);
+    assert!(!boundaries(&app).contains_key("opening"));
+    assert!(
+        app.status
+            .contains("Boundary conditions: inlet Velocity 0.1 m/s; outlet Pressure 0 Pa"),
+        "{}",
+        app.status
+    );
+    app.redo();
+    assert_eq!(app.face_names[3], "opening");
+    assert!(boundaries(&app).contains_key("opening"));
+    // The case is written with the new patch.
+    let flow = app.domain.setup.internal.as_ref().unwrap();
+    assert!(flow.validate().is_ok());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Faces that all have one condition open it; renaming moves its faces and
+/// its settings to the new name; unticking a face makes it a wall again.
+#[test]
+fn editing_a_condition_renames_it_and_left_out_faces_become_walls() {
+    let (mut app, root) = pipe("bc-edit");
+    app.face_selection.toggle(1);
+    app.open_boundary_dialog(None, None);
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    assert_eq!(
+        dialog.subject,
+        Subject::Region {
+            original: Some("inlet".into())
+        }
+    );
+    dialog.name = "pipe_in".into();
+    dialog.boundary = Boundary::VelocityInlet {
+        speed: 0.3,
+        profile: Profile::FullyDeveloped,
+        reverse: false,
+    };
+    dialog.faces = vec![1, 2];
+    assert!(app.apply_boundary(&dialog));
+    assert_eq!(app.face_names, ["outlet", "pipe_in", "pipe_in", "wall"]);
+    let map = boundaries(&app);
+    assert!(!map.contains_key("inlet"));
+    assert_eq!(map["pipe_in"], dialog.boundary);
+    assert_eq!(map["wall"], Boundary::Wall {});
+    // Untick a face: it goes back to the walls.
+    app.open_boundary_dialog(
+        Some(Subject::Region {
+            original: Some("pipe_in".into()),
+        }),
+        None,
+    );
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    assert_eq!(dialog.faces, [1, 2]);
+    dialog.faces = vec![1];
+    assert!(app.apply_boundary(&dialog));
+    assert_eq!(app.face_names, ["outlet", "pipe_in", "wall", "wall"]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The dialog refuses a bad name, the walls' name and no faces, saying why,
+/// and records nothing.
+#[test]
+fn bad_names_and_no_faces_are_refused_with_the_reason() {
+    let (mut app, root) = pipe("bc-refused");
+    app.face_selection.toggle(2);
+    app.open_boundary_dialog(None, None);
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    for (name, why) in [
+        ("2in", "must start with a letter"),
+        ("wall", "automatic walls"),
+        ("", "must start with a letter"),
+    ] {
+        dialog.name = name.into();
+        assert!(!app.apply_boundary(&dialog), "{name}");
+        assert!(app.status.contains(why), "{name}: {}", app.status);
+    }
+    dialog.name = "side".into();
+    dialog.faces.clear();
+    assert!(!app.apply_boundary(&dialog));
+    assert_eq!(app.status, NO_FACES);
+    assert!(app.history.undo_names().is_empty());
+    // Nothing selected: the dialog opens with no face ticked (its face
+    // list is the keyboard route), and Apply says what is missing.
+    app.face_selection.clear();
+    assert!(app.boundary_menu_items()[0].enabled);
+    app.open_boundary_dialog(None, None);
+    let dialog = app.boundary_dialog.take().expect("opened");
+    assert!(dialog.faces.is_empty());
+    assert!(!app.apply_boundary(&dialog));
+    assert_eq!(app.status, NO_FACES);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Remove boundary condition: its faces become walls, Solve is blocked
+/// for an inflow with no pressure, and Undo puts it back.
+#[test]
+fn removing_the_outlet_makes_its_faces_walls_and_blocks_an_inflow() {
+    let (mut app, root) = pipe("bc-remove");
+    assert!(app.remove_condition("outlet"));
+    assert_eq!(app.face_names, ["wall", "inlet", "wall", "wall"]);
+    assert!(!boundaries(&app).contains_key("outlet"));
+    assert_eq!(
+        app.history.undo_names(),
+        vec![commands::REMOVE_BOUNDARY_CONDITION]
+    );
+    assert!(
+        matches!(
+            app.branch_mark(Branch::BoundaryConditions),
+            study_tree::Mark::Needs(why) if why.contains("no pressure condition")
+        ),
+        "{:?}",
+        app.branch_mark(Branch::BoundaryConditions)
+    );
+    // Solve's readiness list says it once, plainly, as a link to the branch.
+    let needs = app.solve_needs();
+    let need = (needs.iter())
+        .find(|n| n.stage == Some(BOUNDARY_CONDITIONS))
+        .expect("Boundary conditions holds Solve back");
+    assert_eq!(
+        need.text,
+        fluidcraft::internal_flow::NO_PRESSURE,
+        "{needs:?}"
+    );
+    assert!(
+        !(needs.iter())
+            .any(|n| n.stage != Some(BOUNDARY_CONDITIONS) && n.text.contains("pressure")),
+        "said once: {needs:?}"
+    );
+    app.undo();
+    assert_eq!(app.face_names, ["outlet", "inlet", "wall", "wall"]);
+    assert_eq!(boundaries(&app)["outlet"], Boundary::pressure(0.0));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A closed box (no velocity, flow rate or pressure condition) only warns:
+/// the branch says so and stays ticked, Solve is not held back by it, and
+/// Solve's start says the warning.
+#[test]
+fn a_closed_box_only_warns() {
+    let (mut app, root) = pipe("bc-closed");
+    assert!(app.boundary_warnings().is_empty());
+    for name in ["inlet", "outlet"] {
+        app.open_boundary_dialog(
+            Some(Subject::Region {
+                original: Some(name.into()),
+            }),
+            None,
+        );
+        let mut dialog = app.boundary_dialog.take().unwrap();
+        dialog.boundary = Boundary::Slip {};
+        assert!(app.apply_boundary(&dialog), "{}", app.status);
+    }
+    assert_eq!(
+        app.boundary_warnings(),
+        vec![fluidcraft::internal_flow::CLOSED_BOX]
+    );
+    assert_eq!(
+        app.branch_mark(Branch::BoundaryConditions),
+        study_tree::Mark::Done
+    );
+    assert!(
+        !(app.solve_needs().iter()).any(|n| n.stage == Some(BOUNDARY_CONDITIONS)),
+        "{:?}",
+        app.solve_needs()
+    );
+    assert_eq!(
+        app.branch_settings(Branch::BoundaryConditions),
+        "2 conditions · closed box"
+    );
+    assert!(
+        app.branch_description(Branch::BoundaryConditions)
+            .contains(fluidcraft::internal_flow::CLOSED_BOX),
+        "{}",
+        app.branch_description(Branch::BoundaryConditions)
+    );
+    app.status = "Solving".into();
+    app.say_solve_warnings();
+    assert_eq!(
+        app.status,
+        format!("Solving {}", fluidcraft::internal_flow::CLOSED_BOX)
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// An STL's regions come named from its file: every region is listed (also
+/// one named wall) and only its settings change; Remove makes it a wall.
+#[test]
+fn an_stl_lists_its_named_regions_and_keeps_their_names() {
+    let mut app = Workspace::default();
+    app.domain.set_internal(true);
+    let mut flow = InternalFlow::default();
+    flow.assign_regions(&["inlet", "outlet", "wall"]);
+    app.domain.setup.internal = Some(flow);
+    assert!(app.face_names.is_empty());
+    let names: Vec<String> = app.condition_rows().into_iter().map(|r| r.name).collect();
+    assert_eq!(names, ["inlet", "outlet", "wall"]);
+    app.open_boundary_dialog(
+        Some(Subject::Region {
+            original: Some("wall".into()),
+        }),
+        None,
+    );
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    assert_eq!(
+        dialog.boundary,
+        Boundary::velocity(0.1),
+        "a wall opens as a velocity"
+    );
+    dialog.boundary = Boundary::Slip {};
+    dialog.name = "ignored".into();
+    assert!(app.apply_boundary(&dialog));
+    assert_eq!(boundaries(&app)["wall"], Boundary::Slip {});
+    assert!(!boundaries(&app).contains_key("ignored"));
+    assert!(app.remove_condition("inlet"));
+    assert_eq!(boundaries(&app)["inlet"], Boundary::Wall {});
+    // Selecting faces is a STEP model's: the branch says so.
+    app.open_boundary_dialog(None, None);
+    assert!(app.boundary_dialog.is_none());
+    assert!(app.status.contains("named in its file"), "{}", app.status);
+}
+
+/// External flow lists the flow box's inlet and outlet; the dialog edits
+/// their values as one command.
+#[test]
+fn the_flow_box_inlet_and_outlet_are_edited_in_the_dialog() {
+    let mut app = Workspace::default();
+    app.domain.enabled = true;
+    app.domain.set_internal(false);
+    let rows = app.condition_rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].subject, Subject::FlowBoxInlet);
+    assert_eq!(rows[1].label, "outlet · Pressure");
+    assert!(Workspace::condition_menu_items(&rows[1])
+        .iter()
+        .all(|i| i.id != "remove_boundary"));
+    app.open_boundary_dialog(Some(Subject::FlowBoxOutlet), None);
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    dialog.outlet_pressure_pa = 25.0;
+    assert!(app.apply_boundary(&dialog));
+    assert_eq!(app.domain.setup.outlet_pressure_pa, 25.0);
+    app.open_boundary_dialog(Some(Subject::FlowBoxInlet), None);
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    dialog.inlet_velocity = [2.0, 0.0, 0.0];
+    assert!(app.apply_boundary(&dialog));
+    assert_eq!(app.domain.setup.inlet_velocity, [2.0, 0.0, 0.0]);
+    app.undo();
+    app.undo();
+    assert_eq!(app.domain.setup.outlet_pressure_pa, 0.0);
+}
+
+/// Boundary conditions has no task pane, and nothing on Geometry names
+/// faces any more: no face toolbar, no Name faces… item.
+#[test]
+fn the_panel_and_the_separate_region_naming_are_gone() {
+    let (mut app, root) = pipe("bc-no-panel");
+    let ctx = context();
+    for size in SIZES {
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        assert!(
+            !names.iter().any(|l| l.starts_with("Boundary type for")),
+            "{size:?}: no table"
+        );
+        assert!(!names.iter().any(|l| l.starts_with("Assign selection to")));
+    }
+    assert!(!app
+        .geometry_menu_items()
+        .iter()
+        .any(|i| i.label.starts_with("Name faces")));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Pointer route: click a face on Boundary conditions, right-click opens
+/// the menu with Boundary condition…, which opens the dialog on it.
+#[test]
+fn a_right_click_on_a_face_offers_boundary_condition() {
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, root) = pipe("bc-pointer");
+        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let wall = face_point(&app, 3);
+        click_at(
+            &mut app,
+            &ctx,
+            size,
+            wall,
+            egui::PointerButton::Secondary,
+            NONE,
+        );
+        assert_eq!(app.face_selection.faces(), [3], "{size:?}");
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        assert!(names.iter().any(|l| l == "1 face selected"), "{size:?}");
+        let item = crate::geometry_import::gui_tests::node_centre(
+            frame_at(&mut app, &ctx, size, vec![]),
+            BOUNDARY_CONDITION_ITEM,
+        );
+        click_at(
+            &mut app,
+            &ctx,
+            size,
+            item,
+            egui::PointerButton::Primary,
+            NONE,
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        let dialog = app.boundary_dialog.as_ref().expect("opened");
+        assert_eq!(dialog.faces, [3], "{size:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// Keyboard and screen-reader route: Shift+F10 (or the Menu key) on a
+/// condition's row opens its menu; Edit boundary condition… opens the
+/// dialog, named, with focus on Name and every control on screen; Escape
+/// closes it and focus returns to the row.
+#[test]
+fn a_condition_row_is_a_keyboard_and_screen_reader_route() {
+    let ctx = context();
+    for size in SIZES {
+        for menu_key in [
+            key(egui::Key::F10, egui::Modifiers::SHIFT),
+            key(egui::Key::Menu, NONE),
+        ] {
+            let (mut app, root) = pipe("bc-keys");
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert!(
+                tree_row_to(&mut app, &ctx, size, "inlet · Velocity"),
+                "{size:?}"
+            );
+            let out = frame_at(&mut app, &ctx, size, vec![]);
+            let t = out.platform_output.accesskit_update.clone().unwrap();
+            assert!(
+                t.nodes.iter().any(|(_, n)| n.role() == Role::TreeItem
+                    && n.label() == Some("inlet · Velocity")
+                    && n.description()
+                        == Some("Velocity 0.1 m/s. 1 face. Shift+F10 to edit or remove.")),
+                "{size:?}: the row is described"
+            );
+            frame_at(&mut app, &ctx, size, vec![menu_key.clone()]);
+            let mut opened = false;
+            for _ in 0..6 {
+                let f = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+                if f.as_deref() == Some(EDIT_ITEM) {
+                    frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+                    opened = true;
+                    break;
+                }
+            }
+            assert!(opened, "{size:?}: the menu's first item has focus");
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert!(app.boundary_dialog.is_some(), "{size:?}: opened");
+            frame_at(&mut app, &ctx, size, vec![]);
+            let out = frame_at(&mut app, &ctx, size, vec![]);
+            let t = out.platform_output.accesskit_update.clone().unwrap();
+            assert!(
+                t.nodes.iter().any(|(_, n)| n.role() == Role::Dialog
+                    && n.label() == Some("Boundary condition: inlet")),
+                "{size:?}: the dialog is named"
+            );
+            let mut focus = None;
+            for _ in 0..4 {
+                focus = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+            }
+            assert_eq!(focus.as_deref(), Some("Name"), "{size:?}");
+            for name in ["Name", "Velocity [m/s]", "Close"] {
+                on_screen(&out, name, size);
+            }
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Escape, NONE)]);
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert!(app.boundary_dialog.is_none(), "{size:?}: closed");
+            let mut focus = None;
+            for _ in 0..4 {
+                focus = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+            }
+            assert_eq!(
+                focus.as_deref(),
+                Some("inlet · Velocity"),
+                "{size:?}: focus returns to the row"
+            );
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+}
+
+/// Apply in the dialog by keyboard: change the type, Tab to Apply, one
+/// command.
+#[test]
+fn the_dialog_applies_by_keyboard() {
+    let ctx = context();
+    let size = SIZES[0];
+    let (mut app, root) = pipe("bc-apply-keys");
+    app.open_boundary_dialog(
+        Some(Subject::Region {
+            original: Some("outlet".into()),
+        }),
+        None,
+    );
+    frame_at(&mut app, &ctx, size, vec![]);
+    if let Some(dialog) = app.boundary_dialog.as_mut() {
+        dialog.boundary = Boundary::Slip {};
+    }
+    let mut applied = false;
+    for _ in 0..20 {
+        let f = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+        if f.as_deref() == Some("Apply") {
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+            applied = true;
+            break;
+        }
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Tab, NONE)]);
+    }
+    assert!(applied, "Apply reached by Tab");
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert_eq!(boundaries(&app)["outlet"], Boundary::Slip {});
+    assert_eq!(app.history.undo_names(), vec![commands::BOUNDARY_CONDITION]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn on_screen(output: &egui::FullOutput, name: &str, size: egui::Vec2) {
+    let t = output.platform_output.accesskit_update.clone().unwrap();
+    let p = output.pixels_per_point as f64;
+    let bounds = t
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(name))
+        .and_then(|(_, n)| n.bounds())
+        .unwrap_or_else(|| panic!("{size:?}: {name} drawn"));
+    assert!(
+        bounds.x0 >= 0.0
+            && bounds.y0 >= 0.0
+            && bounds.x1 / p <= f64::from(size.x) + 0.5
+            && bounds.y1 / p <= f64::from(size.y) + 0.5,
+        "{size:?}: {name} at {bounds:?}"
+    );
+}
+
+/// Keyboard route to faces: Shift+F10 on Boundary conditions → Boundary
+/// condition… opens the dialog with its face list, each face named short
+/// with its details in the description; a name typed, a face ticked with
+/// Space and Apply give the face the condition, and the names are saved
+/// with the document.
+#[test]
+fn faces_are_ticked_by_keyboard_in_the_dialog_and_saved() {
+    let ctx = context();
+    let size = SIZES[1];
+    let (mut app, root) = pipe("bc-face-keys");
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert!(tree_row_to(&mut app, &ctx, size, "Boundary conditions"));
+    frame_at(
+        &mut app,
+        &ctx,
+        size,
+        vec![key(egui::Key::F10, egui::Modifiers::SHIFT)],
+    );
+    let mut chosen = false;
+    for _ in 0..6 {
+        if focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref()
+            == Some(BOUNDARY_CONDITION_ITEM)
+        {
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+            chosen = true;
+            break;
+        }
+    }
+    assert!(chosen, "the branch's menu offers Boundary condition…");
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert!(app.boundary_dialog.is_some(), "{}", app.status);
+    frame_at(&mut app, &ctx, size, vec![]);
+    let out = frame_at(&mut app, &ctx, size, vec![]);
+    let t = out.platform_output.accesskit_update.clone().unwrap();
+    let face = t
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.label().is_some_and(|l| {
+                l.starts_with("Face 1, planar, 78.0 mm²") && l.ends_with("(outlet)")
+            })
+        })
+        .map(|(_, n)| n.description().unwrap_or_default().to_string())
+        .expect("face 1 listed");
+    assert!(
+        face.contains("mm², centre (0.00, 0.00, 30.00) mm, normal (0.00, 0.00, 1.00)"),
+        "{face}"
+    );
+    // Name: focus starts on it; type over the free name.
+    for _ in 0..3 {
+        frame_at(&mut app, &ctx, size, vec![]);
+    }
+    assert_eq!(
+        focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
+        Some("Name")
+    );
+    frame_at(
+        &mut app,
+        &ctx,
+        size,
+        vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
+    );
+    frame_at(&mut app, &ctx, size, vec![egui::Event::Text("bend".into())]);
+    // Tab to face 4 and tick it with Space.
+    let mut ticked = false;
+    for _ in 0..30 {
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Tab, NONE)]);
+        let f = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+        if f.as_deref().is_some_and(|l| l.starts_with("Face 4, ")) {
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Space, NONE)]);
+            ticked = true;
+            break;
+        }
+    }
+    assert!(ticked, "face 4 reached by Tab");
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert_eq!(app.boundary_dialog.as_ref().unwrap().faces, [3]);
+    let mut applied = false;
+    for _ in 0..12 {
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Tab, NONE)]);
+        if focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref() == Some("Apply") {
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+            applied = true;
+            break;
+        }
+    }
+    assert!(applied, "Apply reached by Tab");
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert_eq!(
+        app.face_names,
+        ["outlet", "inlet", "wall", "bend"],
+        "{}",
+        app.status
+    );
+    // Saved with the document and back with it.
+    let path = root.join("pipe.flc");
+    app.save_document(path.clone()).unwrap();
+    crate::home::tests::drain(&mut app);
+    let mut reopened = Workspace::default();
+    reopened.open_document(path, false).unwrap();
+    assert_eq!(reopened.face_names, ["outlet", "inlet", "wall", "bend"]);
+    assert!(boundaries(&reopened).contains_key("bend"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A new or renamed condition can't take another condition's name: the
+/// dialog says which name exists and records nothing, so no condition is
+/// silently overwritten.
+#[test]
+fn a_name_another_condition_has_is_refused() {
+    let (mut app, root) = pipe("bc-taken");
+    // Renaming the inlet to "outlet".
+    app.open_boundary_dialog(
+        Some(Subject::Region {
+            original: Some("inlet".into()),
+        }),
+        None,
+    );
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    dialog.name = "outlet".into();
+    assert!(!app.apply_boundary(&dialog));
+    assert_eq!(
+        app.status,
+        "A condition named outlet exists: give this one another name."
+    );
+    // A new condition on a wall face named "inlet".
+    app.face_selection.toggle(3);
+    app.open_boundary_dialog(None, None);
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    dialog.name = " inlet ".into();
+    assert!(!app.apply_boundary(&dialog));
+    assert_eq!(
+        app.status,
+        "A condition named inlet exists: give this one another name."
+    );
+    assert!(app.history.undo_names().is_empty());
+    assert_eq!(app.face_names, ["outlet", "inlet", "wall", "wall"]);
+    assert_eq!(boundaries(&app)["outlet"], Boundary::pressure(0.0));
+    assert_eq!(boundaries(&app)["inlet"], Boundary::velocity(0.1));
+    // Keeping its own name is no clash.
+    app.open_boundary_dialog(
+        Some(Subject::Region {
+            original: Some("inlet".into()),
+        }),
+        None,
+    );
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    dialog.boundary = Boundary::velocity(0.2);
+    assert!(app.apply_boundary(&dialog), "{}", app.status);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Undo and Redo say the flow box's values in the units their fields
+/// show, not raw SI with fixed m/s and Pa.
+#[test]
+fn undo_says_the_flow_box_values_in_their_units() {
+    use fluidcraft::units::Unit;
+    let mut app = Workspace::default();
+    app.domain.enabled = true;
+    app.domain.set_internal(false);
+    assert!(app.choose_field_unit(
+        "inlet_velocity",
+        Quantity::Velocity,
+        Unit::MillimetrePerSecond
+    ));
+    assert!(app.choose_field_unit(
+        domain_editor::OUTLET_PRESSURE_KEY,
+        Quantity::Pressure,
+        Unit::Kilopascal
+    ));
+    app.open_boundary_dialog(Some(Subject::FlowBoxOutlet), None);
+    let mut dialog = app.boundary_dialog.take().unwrap();
+    dialog.outlet_pressure_pa = 2500.0;
+    assert!(app.apply_boundary(&dialog));
+    app.undo();
+    let undone = app.status.clone();
+    app.redo();
+    let redone = app.status.clone();
+    for (status, kpa) in [(&undone, "0 kPa"), (&redone, "2.5 kPa")] {
+        assert!(status.contains(kpa), "{status}");
+        assert!(status.contains("mm/s"), "{status}");
+        assert!(!status.contains(" m/s"), "{status}");
+        assert!(!status.contains(" Pa"), "{status}");
+    }
+    assert!(
+        undone.contains("x 100 mm/s,"),
+        "the inlet's 0.1 m/s in mm/s: {undone}"
+    );
+}

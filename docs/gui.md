@@ -33,12 +33,12 @@ Creation refuses existing nonempty cases. Setup changes apply to the open case
 Tool output currently remains in the launching terminal; the GUI shows operation outcomes.
 
 On every Setup branch the viewport draws the imported model (#132) as Geometry does, at
-the same camera: a STEP model's faces shaded in their regions' colours from one cached
-image (picked on Geometry only), an STL model as a bounded wireframe. Mesh draws a
+the same camera: a STEP model's faces shaded from one cached image (in their bodies'
+material colours, and on Boundary conditions in their conditions' colours with stripes,
+walls grey, picked there only, #150), an STL model as a bounded wireframe. Mesh draws a
 generated surface instead once one is loaded for the current model and scale (loaded
-while they were set; the case does not record what it was generated from). Geometry's
-face toolbar is drawn over the view's top left, left of the compass, so the model has
-the same size and place on every branch. While
+while they were set; the case does not record what it was generated from). The model
+has the same size and place on every branch. While
 the model is read, after a failed preview, without a current preview or with its body
 hidden, the view paints the sentence that its description starts with. With no
 geometry it draws the generated flow box if there is one, otherwise a hint to import
@@ -161,8 +161,9 @@ Results with the base run's field loaded on Slice 1 and every branch of the Desi
 
 A setup page is the Ribbon under the menu bar, the Design study tree on the left, the
 viewport, the task pane on the right (the selected branch's panel under its heading;
-Geometry has none, #147: right-click it for Import geometry…, Model unit…, Name faces…
-and its other actions) and a status area below (#146, docs/adr/0004). The tree holds a Note, Design 1 with its
+Geometry has none, #147: right-click it for Import geometry…, Model unit… and its other
+actions; nor has Boundary conditions, #150: its conditions are rows under it, and faces
+picked in the view get one with right-click → Boundary condition…) and a status area below (#146, docs/adr/0004). The tree holds a Note, Design 1 with its
 Geometry (and Geometry pieces) and Scenario 1 with Materials, Boundary conditions,
 Initial conditions, Mesh, Solve and Results (and its slices); each branch shows its main
 settings inline (the unit and model beside Geometry, the fluid and Environment

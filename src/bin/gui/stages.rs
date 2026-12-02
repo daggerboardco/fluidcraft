@@ -180,7 +180,7 @@ impl Workspace {
                 } else if let Some(blocker) = self
                     .domain
                     .internal()
-                    .then(|| self.internal_flow_blocker())
+                    .then(|| self.internal_flow_blocker(false))
                     .flatten()
                 {
                     Some(blocker)
@@ -196,9 +196,15 @@ impl Workspace {
             BOUNDARY_CONDITIONS => match &self.domain.setup.internal {
                 Some(_) if !self.domain.internal() => None,
                 Some(flow) if flow.boundaries.is_empty() => {
-                    Some("Name the boundary regions in Geometry.".into())
+                    Some("Import a model in Geometry first.".into())
                 }
-                Some(flow) => flow.validate().err().map(|e| e.to_string()),
+                // Said once, under the branch's own name.
+                Some(flow) => flow.validate().err().map(|e| {
+                    let text = e.to_string();
+                    let prefix = format!("{}: ", STAGES[BOUNDARY_CONDITIONS]);
+                    text.strip_prefix(&prefix)
+                        .map_or(text.clone(), str::to_owned)
+                }),
                 None => None,
             },
             MESH if !self.disk.created => Some("Create the case in Geometry.".into()),
@@ -468,6 +474,7 @@ impl Workspace {
         let initial = self.case_initial().map_err(|why| anyhow::anyhow!(why))?;
         Ok(OwnedSettings {
             initial,
+            environment_pressure_pa: self.materials.environment.pressure_pa,
             setup: self.domain.selected(),
             layers: self.layers && !internal,
             material,
@@ -547,6 +554,7 @@ struct OwnedSettings {
     material: Option<fluidcraft::materials::Snapshot>,
     surface: Option<(std::path::PathBuf, f64)>,
     initial: fluidcraft::initial::Initial,
+    environment_pressure_pa: f64,
 }
 
 impl OwnedSettings {
@@ -559,6 +567,7 @@ impl OwnedSettings {
                 material: self.material.as_ref(),
                 surface: self.surface.as_ref().map(|(p, s)| (p.as_path(), *s)),
                 initial: self.initial,
+                environment_pressure_pa: self.environment_pressure_pa,
             },
         )
     }

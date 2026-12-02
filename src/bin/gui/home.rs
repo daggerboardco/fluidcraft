@@ -358,12 +358,12 @@ impl Workspace {
         if let Some(reason) = self.preview_left_out() {
             return ViewSurface::Said(reason);
         }
-        // A hidden body (#107) is not drawn on any branch. On Geometry a
-        // STEP model keeps its faces, all hidden, so picking and the face
-        // toolbar keep working; the view says the model is hidden.
-        let geometry = self.selected_branch() == super::study_tree::Branch::Geometry;
+        // A hidden body (#107) is not drawn on any branch. On Boundary
+        // conditions (#150) a STEP model keeps its faces, all hidden, so
+        // picking keeps working; the view says the model is hidden.
+        let picking = self.selected_branch() == super::study_tree::Branch::BoundaryConditions;
         match &self.step_faces {
-            Some(faces) if geometry || !self.body_hidden() => {
+            Some(faces) if picking || !self.body_hidden() => {
                 ViewSurface::Faces(faces.faces.clone())
             }
             _ if self.body_hidden() => ViewSurface::Said(super::MODEL_HIDDEN.into()),
@@ -1893,6 +1893,7 @@ endsolid test
             domain: None,
             internal_flow: None,
             initial: None,
+            environment_pressure_pa: None,
             path: destination.clone(),
             fluid: Some("water".into()),
             fluid_file: None,
@@ -1952,6 +1953,7 @@ endsolid test
             domain: None,
             internal_flow: None,
             initial: None,
+            environment_pressure_pa: None,
             path: app.case.clone().into(),
             fluid: Some("water".into()),
             fluid_file: None,

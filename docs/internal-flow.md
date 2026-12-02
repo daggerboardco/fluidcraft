@@ -36,13 +36,27 @@ transport properties come from that fluid, never the historical air defaults.
 - `boundaries`: one boundary type per region. Every region needs one, and every
   assignment must name a region of the STL; the error names the missing or unknown
   region and lists the STL's regions. A region named twice in the JSON is refused.
-  At least one velocity inlet and one pressure outlet are required. Unknown fields
-  are refused for every type, including `wall`.
+  Flow coming in (a velocity or flow rate without `reverse`) needs a pressure
+  condition somewhere, or the case is refused ("… has flow coming in but no
+  pressure condition. Add one where the flow leaves.", docs/adr/0010). A region
+  with no flow condition at all (a closed box) is allowed with a warning; without
+  any pressure condition the pressure level is fixed at 0 at a point inside the
+  fluid (`pRefPoint`, `pRefValue 0` in `fvSolution`). Unknown fields are refused for
+  every type, including `wall` (#150).
+
+Velocity and flow-rate values are positive into the fluid; `"reverse": true` makes
+the flow leave. `profile` is `constant` (default) or `fully_developed`: the value is
+the mean over a flat surface, spread as a developed boundary layer (OpenFOAM's
+`laminarBL` for laminar flow, `turbulentBL` with k-omega SST). Options at their
+defaults are not written, so a setup from before #150 reads and saves the same.
 
 | Type | U | p |
 |---|---|---|
-| `velocity_inlet` (`speed` m/s) | fixedValue, `speed` along the region's inward normal | zeroGradient |
-| `pressure_outlet` (`pressure_pa`, static gage Pa, relative to the Environment pressure) | inletOutlet: zeroGradient for outflow, zero where flow would enter | fixedValue: `pressure_pa` / ρ (kinematic, m²/s²) |
+| `velocity_inlet` (`speed` m/s; `profile`, `reverse`) | Constant: fixedValue, `speed` along the region's normal (inward, or outward with `reverse`). Fully developed: `flowRateInletVelocity` with `meanVelocity` (negative with `reverse`) and the profile | zeroGradient |
+| `volume_flow_rate` (`volume_flow_m3_s`; `profile`, `reverse`) | `flowRateInletVelocity`, `volumetricFlowRate` (negative with `reverse`), the profile when fully developed | zeroGradient |
+| `mass_flow_rate` (`mass_flow_kg_s`; `reverse`) | `flowRateInletVelocity`, `volumetricFlowRate` = mass flow / ρ | zeroGradient |
+| `pressure_outlet` (`pressure_pa`; `absolute`, `total`) | `pressureInletOutletVelocity` | Static: fixedValue p / ρ; Total: `totalPressure` with `p0` = p / ρ. p is gage (relative to the Environment pressure), or `absolute` less the Environment pressure |
+| `slip` | slip | zeroGradient |
 | `wall` | noSlip | zeroGradient |
 
 ρ is the fluid's density at its temperature (in the app, the Scenario fluid's Local
@@ -52,7 +66,12 @@ document saved with it is read in Pa, multiplied by the density of its fluid. In
 app each pressure outlet's field is **Outlet gage pressure for <region>**, with its
 own unit selector.
 
-A velocity inlet must be flat, because one fixed vector is applied over it. Cases
+A Constant velocity must be on a flat region, because one fixed vector is applied
+over it (a Volume flow rate works on a curved one); a Fully developed profile needs a
+flat region too. A mass flow rate needs the fluid (its density). The local OpenFOAM
+14 run `boundary_conditions_drive_the_flow_as_set` (tests/internal_flow_openfoam.rs)
+checks that a velocity in and a Static pressure out carry the set flow, and that
+Reverse with a Total pressure opening draws the same flow in through the opening. Cases
 are solved by Foundation 14 `foamRun` with `incompressibleFluid`, as for External
 flow. `--layers` does not apply: use `wall_layers`.
 
@@ -68,16 +87,18 @@ internal flow):
   L is 0.07 of the fastest velocity inlet's hydraulic diameter 4A/P, computed when
   the case is created. In the app, choosing k-omega SST starts with 5 % intensity
   and that automatic length ("Mixing length from the inlet (0.07 × hydraulic
-  diameter)"); unticking it shows "Inlet mixing length [m]". k-omega SST needs a
-  velocity inlet: its speed sets the inflow turbulence.
+  diameter)"); unticking it shows "Inlet mixing length [m]". k-omega SST needs flow
+  coming in: the fastest inflow (a velocity, or a flow rate over its area) sets the
+  inflow turbulence.
 
 k-omega SST adds `0/k`, `0/omega` and `0/nut`. Initial and inflow values come from
 the fastest velocity inlet U: k = 1.5 (I U)², omega = √k / (Cμ^¼ L), Cμ = 0.09.
 
 | Region | k | omega | nut |
 |---|---|---|---|
-| velocity inlet | `turbulentKineticEnergy` (intensity I) | `turbulentOmega` (mixing length L) | calculated |
-| pressure outlet | inletOutlet (k inflow value) | inletOutlet (omega inflow value) | calculated |
+| velocity or flow rate into the fluid | `turbulentKineticEnergy` (intensity I) | `turbulentOmega` (mixing length L) | calculated |
+| pressure, or a reversed velocity or flow rate | inletOutlet (k inflow value) | inletOutlet (omega inflow value) | calculated |
+| slip | zeroGradient | zeroGradient | calculated |
 | wall | `kqRWallFunction` | `omegaWallFunction`, `blended true` | `nutUSpaldingWallFunction` |
 
 k and omega are convected with `Gauss limitedLinear 1`, use the velocity's
@@ -262,11 +283,11 @@ area, centre, planar normal and guessed name. The model must be one body (the fl
 region); a model with several bodies is refused. The 3MF package is read by Fluidcraft
 itself (stored or deflated ZIP entries; ZIP64 is refused).
 
-The Geometry stage lists the faces: "Face 9: planar, area 78.03 mm², centre (0.00,
-0.00, 0.00) mm, normal (0.00, 0.00, -1.00)" or "Face 3: curved, …", each with a
-**Region for face N** combo (inlet, outlet, wall and any added names). **New region
-name** and **Add region name** add a custom name to every face's combo; names follow
-the region name rules above. Faces with the same name form one region, in the order of
+Faces are named by the boundary condition they get (#150, docs/adr/0010): on Boundary
+conditions, faces picked in the 3D view (or ticked in the dialog's face list, "Face 9,
+planar, 78.0 mm²", with the details "Face 9: planar, area 78.03 mm², centre (0.00,
+0.00, 0.00) mm, normal (0.00, 0.00, -1.00)") get the condition's name, which follows the
+region name rules above; faces without a condition are named `wall`. Faces with the same name form one region, in the order of
 their first face. The names are saved with the document (`face_names` in its setup),
 each with its face's area and centre (`face_fingerprints`). They apply again only when
 every face of the reopened model still matches its fingerprint (within a ten-thousandth of

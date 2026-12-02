@@ -143,7 +143,7 @@ pub(super) fn load(value: &serde_json::Value) -> Conditions {
 
 /// A formatted value without trailing zeros: "0.2000 m/s" → "0.2 m/s",
 /// "0.000 Pa" → "0 Pa"; an exponent is kept as it is.
-fn short(text: String) -> String {
+pub(super) fn short(text: String) -> String {
     let (number, unit) = text.split_once(' ').unwrap_or((&text, ""));
     if !number.contains('.') || number.contains(['e', 'E']) {
         return text;

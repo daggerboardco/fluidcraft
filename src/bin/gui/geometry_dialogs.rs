@@ -8,8 +8,6 @@
 //! - Model unit…: the unit of the model's numbers, with the size it gives.
 //! - Preview geometry: read the model again (a STEP model runs the STEP
 //!   converter, behind its consent).
-//! - Name faces…: the faces of a STEP model and the boundary region of each
-//!   (the keyboard route to picking faces in the 3D view).
 //! - External volume… (External flow): the box around the part.
 //! - Create independent case, with what it still needs when it cannot.
 //! - Review geometry assignments…, while a review is pending.
@@ -145,7 +143,6 @@ pub(super) mod action {
     pub(in super::super) const IMPORT: &str = "import";
     pub(in super::super) const MODEL_UNIT: &str = "model_unit";
     pub(in super::super) const PREVIEW: &str = "preview";
-    pub(in super::super) const FACES: &str = "faces";
     pub(in super::super) const EXTERNAL_VOLUME: &str = "external_volume";
     pub(in super::super) const CREATE_CASE: &str = "create_case";
     pub(in super::super) const REVIEW: &str = "review";
@@ -155,21 +152,15 @@ pub(super) mod action {
 pub(super) const IMPORT_ITEM: &str = "Import geometry…";
 pub(super) const MODEL_UNIT_ITEM: &str = "Model unit…";
 pub(super) const PREVIEW_ITEM: &str = "Preview geometry";
-pub(super) const FACES_ITEM: &str = "Name faces…";
-pub(super) const FACES_TITLE: &str = "Name faces";
 pub(super) const EXTERNAL_VOLUME_ITEM: &str = "External volume…";
 pub(super) const EXTERNAL_VOLUME_TITLE: &str = "External volume";
 pub(super) const CREATE_CASE_ITEM: &str = "Create independent case";
 pub(super) const REVIEW_ITEM: &str = "Review geometry assignments…";
 pub(super) const REVIEW_TITLE: &str = "Review geometry assignments";
-/// Why Name faces… is off.
-pub(super) const NO_FACES: &str =
-    "Only a previewed STEP model has faces to name; an STL's named solids are its regions.";
 
 /// A Geometry dialog other than the unit dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GeometryDialog {
-    Faces,
     ExternalVolume,
     Review,
 }
@@ -177,7 +168,6 @@ pub(super) enum GeometryDialog {
 impl GeometryDialog {
     pub(super) fn title(self) -> &'static str {
         match self {
-            GeometryDialog::Faces => FACES_TITLE,
             GeometryDialog::ExternalVolume => EXTERNAL_VOLUME_TITLE,
             GeometryDialog::Review => REVIEW_TITLE,
         }
@@ -211,11 +201,6 @@ impl Workspace {
                 .off_because(model.clone().or(busy.clone())),
             Item::action(action::PREVIEW, PREVIEW_ITEM, "")
                 .off_because(model.clone().or(busy.clone())),
-            Item::action(action::FACES, FACES_ITEM, "").off_because(
-                model
-                    .clone()
-                    .or_else(|| self.step_faces.is_none().then(|| NO_FACES.to_owned())),
-            ),
         ];
         if !self.domain.internal() {
             items.push(
@@ -259,7 +244,6 @@ impl Workspace {
                     self.announce_unavailable(PREVIEW_ITEM);
                 }
             }
-            action::FACES => self.open_geometry_dialog(GeometryDialog::Faces, back),
             action::EXTERNAL_VOLUME => {
                 self.open_geometry_dialog(GeometryDialog::ExternalVolume, back)
             }
@@ -286,12 +270,8 @@ impl Workspace {
 
     /// Open a Geometry dialog with focus going into it.
     pub(super) fn open_geometry_dialog(&mut self, dialog: GeometryDialog, back: Option<egui::Id>) {
-        if dialog != GeometryDialog::Faces && !self.case_editable() {
+        if !self.case_editable() {
             return self.announce_unavailable(dialog.title());
-        }
-        if dialog == GeometryDialog::Faces && self.step_faces.is_none() {
-            self.status = NO_FACES.into();
-            return;
         }
         self.commit_drafts();
         self.geometry_dialog = Some(OpenDialog {
@@ -323,22 +303,18 @@ impl Workspace {
                     .max_height(room)
                     .animated(false)
                     .show(ui, |ui| {
-                        ui.add_enabled_ui(
-                            self.case_editable() || open.dialog == GeometryDialog::Faces,
-                            |ui| {
-                                first_control = match open.dialog {
-                                    GeometryDialog::Faces => self.faces_ui(ui),
-                                    GeometryDialog::ExternalVolume => {
-                                        let bounds = self.preview_bounds();
-                                        Some(self.domain.flow_box(ui, bounds))
-                                    }
-                                    GeometryDialog::Review => {
-                                        self.geometry_review_ui(ui);
-                                        None
-                                    }
-                                };
-                            },
-                        );
+                        ui.add_enabled_ui(self.case_editable(), |ui| {
+                            first_control = match open.dialog {
+                                GeometryDialog::ExternalVolume => {
+                                    let bounds = self.preview_bounds();
+                                    Some(self.domain.flow_box(ui, bounds))
+                                }
+                                GeometryDialog::Review => {
+                                    self.geometry_review_ui(ui);
+                                    None
+                                }
+                            };
+                        });
                         self.task_focus = accessibility::reveal_new_focus(ui, self.task_focus);
                     });
                 let button = ui.button("Close");
@@ -901,18 +877,19 @@ mod tests {
         };
         let items = menu(&app);
         let labels: Vec<&str> = items.iter().map(|(l, _, _)| l.as_str()).collect();
+        // No Name faces…: faces get their names from Boundary condition…
+        // (#150).
         assert_eq!(
-            labels[..6],
+            labels[..5],
             [
                 IMPORT_ITEM,
                 MODEL_UNIT_ITEM,
                 PREVIEW_ITEM,
-                FACES_ITEM,
                 EXTERNAL_VOLUME_ITEM,
                 CREATE_CASE_ITEM
             ]
         );
-        assert!(labels[6..]
+        assert!(labels[5..]
             .iter()
             .all(|l| l.starts_with("Change length units to ")));
         let item = |label: &str| items.iter().find(|(l, _, _)| l == label).cloned().unwrap();
@@ -921,15 +898,9 @@ mod tests {
             item(MODEL_UNIT_ITEM).2.as_deref(),
             Some("Import geometry first.")
         );
-        assert_eq!(
-            item(FACES_ITEM).2.as_deref(),
-            Some("Import geometry first.")
-        );
         assert!(item(EXTERNAL_VOLUME_ITEM).1, "the box around no part");
-        // A STEP model: its faces can be named; Internal flow has no
-        // External volume.
+        // Internal flow has no External volume.
         let (mut step, root) = super::super::geometry_import::gui_tests::step_pipe("menu-items");
-        assert!(menu(&step).iter().any(|(l, on, _)| l == FACES_ITEM && *on));
         step.domain.enabled = true;
         step.domain.set_internal(true);
         assert!(!menu(&step)
@@ -953,11 +924,11 @@ mod tests {
         assert!(!menu(&app).iter().any(|(l, _, _)| l == REVIEW_ITEM));
     }
 
-    /// #65/#74: Name faces… from the Geometry row's keyboard menu opens on
-    /// the first face; Tab stays in the dialog; Escape closes it and focus
-    /// returns to the Geometry row. The same for External volume….
+    /// #65/#74: External volume… from the Geometry row's keyboard menu
+    /// opens on its first control; Tab stays in the dialog; Escape closes
+    /// it and focus returns to the Geometry row.
     #[test]
-    fn name_faces_and_external_volume_are_reached_and_left_by_keyboard() {
+    fn external_volume_is_reached_and_left_by_keyboard() {
         use super::super::stage_layout_tests::tree_row_to;
         for size in SIZES {
             let ctx = context();
@@ -974,10 +945,9 @@ mod tests {
             // The first control: the first face's row, and the flow box's
             // checkbox (its words belong to #159, so only its role is
             // checked here).
-            for (item, first) in [
-                (FACES_ITEM, Some("Face 1, planar, 78.0 mm²")),
-                (EXTERNAL_VOLUME_ITEM, None),
-            ] {
+            app.domain.enabled = true;
+            app.domain.set_internal(false);
+            for (item, first) in [(EXTERNAL_VOLUME_ITEM, None::<&str>)] {
                 assert!(tree_row_to(&mut app, &ctx, size, "Geometry"), "{size:?}");
                 press(&mut app, &ctx, size, egui::Key::F10, egui::Modifiers::SHIFT);
                 let found = (0..12).any(|_| {

@@ -9,8 +9,9 @@
 //! environment, #149), the Solve stage's settings,
 //! the study's **Unit system** (Change length units, #148), the unit
 //! each value field shows (Change unit), and on Geometry (#147) the
-//! model's unit (Change model unit), the region of each STEP face (Name
-//! faces, Add region name) and the model itself (Import geometry).
+//! model's unit (Change model unit) and the model itself (Import
+//! geometry); on Boundary conditions (#150) each condition with the STEP
+//! faces it names (Boundary condition, Remove boundary condition).
 //!
 //! Import geometry keeps what it replaced so that Undo puts it back
 //! exactly: the file, its unit, the face names, the hidden pieces, each
@@ -50,12 +51,12 @@ pub(super) const CHANGE_LENGTH_UNITS: &str = "Change length units";
 pub(super) const CHANGE_UNIT: &str = "Change unit";
 /// The name of Model unit…'s change of the model's unit (#147).
 pub(super) const CHANGE_MODEL_UNIT: &str = "Change model unit";
-/// The name of assigning STEP faces to a region or renaming one (#147).
-pub(super) const NAME_FACES: &str = "Name faces";
-/// The name of adding a region name offered for every face (#147).
-pub(super) const ADD_REGION_NAME: &str = "Add region name";
 /// The name of importing a model in place of the current one (#147).
 pub(super) const IMPORT_GEOMETRY: &str = "Import geometry";
+/// The name of giving faces a boundary condition or editing one (#150).
+pub(super) const BOUNDARY_CONDITION: &str = "Boundary condition";
+/// The name of removing a boundary condition: its faces become walls.
+pub(super) const REMOVE_BOUNDARY_CONDITION: &str = "Remove boundary condition";
 /// Import geometry commands, newest first, that keep the bytes of the
 /// model they replaced and of its preview (see the module documentation).
 const KEPT_MODELS: usize = 4;
@@ -88,6 +89,8 @@ pub(super) enum Change {
     FaceNames(FaceNaming),
     /// The model itself (Import geometry).
     Model(Box<ModelState>),
+    /// Every boundary condition, whole (#150).
+    Boundaries(Box<super::boundary_conditions::BoundaryState>),
     /// Several values changed by one command, written in order and undone
     /// together: Edit material with the units it keeps (#174).
     Several(Vec<Change>),
@@ -359,6 +362,7 @@ impl Workspace {
                 choices: self.face_name_choices.clone(),
             }),
             Change::Model(_) => Change::Model(Box::new(self.model_state())),
+            Change::Boundaries(_) => Change::Boundaries(Box::new(self.boundary_state())),
             Change::Several(changes) => {
                 Change::Several(changes.iter().map(|c| self.current(c)).collect())
             }
@@ -603,6 +607,7 @@ impl Workspace {
                 self.regions = Some(regions);
             }
             Change::Model(state) => self.put_model(state),
+            Change::Boundaries(state) => self.put_boundaries(state),
             Change::Several(changes) => {
                 let Change::Several(from) = from else {
                     unreachable!("both ends of a command are the same kind")
@@ -722,6 +727,7 @@ impl Workspace {
                 Some(name) => format!("Model: {}.", name.to_string_lossy()),
                 None => "No model.".into(),
             },
+            Change::Boundaries(state) => self.describe_boundaries(state),
             // The first change is what the command is named after; the
             // units it keeps go with it unannounced.
             Change::Several(changes) => changes
@@ -903,14 +909,10 @@ mod tests {
         assert!(app.apply_material(&body, WATER));
         let flow = app.domain.setup.internal.as_mut().unwrap();
         // One psi, entered, and a second outlet left at 0 Pa.
-        flow.boundaries.insert(
-            "outlet".into(),
-            Boundary::PressureOutlet {
-                pressure_pa: 6894.757,
-            },
-        );
         flow.boundaries
-            .insert("vent".into(), Boundary::PressureOutlet { pressure_pa: 0.0 });
+            .insert("outlet".into(), Boundary::pressure(6894.757));
+        flow.boundaries
+            .insert("vent".into(), Boundary::pressure(0.0));
         let (outlet, vent) = (outlet_pressure_key("outlet"), outlet_pressure_key("vent"));
         let unit = |app: &Workspace, key: &str| app.field_unit(key, Quantity::Pressure);
         assert_eq!(unit(&app, &outlet), Unit::Psi);
@@ -924,12 +926,7 @@ mod tests {
         let pressure = |app: &Workspace| {
             app.domain.setup.internal.as_ref().unwrap().boundaries["outlet"].clone()
         };
-        assert_eq!(
-            pressure(&app),
-            Boundary::PressureOutlet {
-                pressure_pa: 6894.757
-            }
-        );
+        assert_eq!(pressure(&app), Boundary::pressure(6894.757));
         // The Environment pressure still holds its default: it follows.
         assert!(!app.field_units.contains_key("environment_pressure"));
         // A new outlet starts in the gas default.
@@ -964,10 +961,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .boundaries
-            .insert(
-                "outlet".into(),
-                Boundary::PressureOutlet { pressure_pa: 5.0 },
-            );
+            .insert("outlet".into(), Boundary::pressure(5.0));
         assert!(metric.apply_material(&body, AIR));
         assert!(metric.field_units.is_empty());
     }

@@ -595,7 +595,8 @@ fn dragging_the_compass_orbits_without_picking_faces_or_opening_menus() {
     for size in SIZES {
         let (mut app, root) =
             super::geometry_import::gui_tests::step_pipe(&format!("compass-drag-{}", size.x));
-        app.navigate(Route::Setup(GEOMETRY));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         let ctx = context();
         for _ in 0..3 {
             frame_at(&mut app, &ctx, size, vec![]);

@@ -422,14 +422,14 @@ pub fn measure(
     let (mut inlet, mut outlet) = (None, None);
     for (name, boundary) in &flow.boundaries {
         match boundary {
-            Boundary::VelocityInlet { .. } => inlet = Some(name),
-            Boundary::PressureOutlet { pressure_pa } => {
+            b if b.is_inflow() => inlet = Some(name),
+            Boundary::PressureOutlet { pressure_pa, .. } => {
                 outlet = Some((
                     name,
                     crate::pressure::kinematic(*pressure_pa, density_kg_m3),
                 ))
             }
-            Boundary::Wall {} => {}
+            _ => {}
         }
     }
     let (inlet, (outlet, outlet_pressure)) = (
@@ -776,16 +776,13 @@ mod tests {
         assert_eq!(d.base.internal.cell_size, 0.0005);
         assert_eq!(d.base.internal.wall_layers, 3);
         assert!(d.base.internal.momentum.is_laminar());
-        assert_eq!(
-            d.base.internal.boundaries["inlet"],
-            Boundary::VelocityInlet { speed: 0.1 }
-        );
+        assert_eq!(d.base.internal.boundaries["inlet"], Boundary::velocity(0.1));
         assert_eq!(d.variants.len(), 2);
         let speeds: Vec<f64> = d
             .variants
             .iter()
             .map(|v| match v.internal.boundaries["inlet"] {
-                Boundary::VelocityInlet { speed } => speed,
+                Boundary::VelocityInlet { speed, .. } => speed,
                 _ => panic!(),
             })
             .collect();

@@ -18,6 +18,9 @@ pub struct CaseSettings<'a> {
     pub surface: Option<(&'a Path, f64)>,
     /// The fluid's starting velocity and pressure (#151).
     pub initial: crate::initial::Initial,
+    /// The Environment's absolute pressure, Pa: an absolute boundary
+    /// pressure is written less it (#150).
+    pub environment_pressure_pa: f64,
 }
 
 /// What [`update_case`] did.
@@ -229,6 +232,7 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
     let inputs = crate::initial::FieldInputs {
         density_kg_m3: settings.material.map(|m| m.density_kg_m3),
         initial: settings.initial,
+        environment_pressure_pa: settings.environment_pressure_pa,
     };
     match settings
         .setup
@@ -404,6 +408,7 @@ mod tests {
             material: Some(material),
             surface: None,
             initial: Default::default(),
+            environment_pressure_pa: crate::material_library::DEFAULT_PRESSURE_PA,
         }
     }
 
@@ -520,7 +525,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .boundaries
-            .insert("inlet".into(), Boundary::VelocityInlet { speed: 0.25 });
+            .insert("inlet".into(), Boundary::velocity(0.25));
         let material = water(293.15);
         let before = std::fs::read_to_string(case.join("0/U")).unwrap();
         let update = update_case(&case, &settings(Some(&setup), &material)).unwrap();
