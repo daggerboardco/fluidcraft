@@ -317,10 +317,32 @@ impl Workspace {
         if !self.domain.internal() {
             return "Flow box".into();
         }
-        match self.condition_rows().len() {
-            0 => "No conditions".into(),
+        let count = match self.condition_rows().len() {
+            0 => "No conditions".to_string(),
             1 => "1 condition".into(),
             n => format!("{n} conditions"),
+        };
+        if self.boundary_warnings().is_empty() {
+            count
+        } else {
+            format!("{count} · closed box")
+        }
+    }
+
+    /// What Solve warns about without blocking (docs/adr/0010): Internal
+    /// flow with conditions but none that lets fluid in or out or fixes the
+    /// pressure (a closed box).
+    pub(super) fn boundary_warnings(&self) -> Vec<&'static str> {
+        match &self.domain.setup.internal {
+            Some(flow) if self.domain.internal() && !flow.boundaries.is_empty() => flow.warnings(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Add Solve's warnings to the status it started with.
+    pub(super) fn say_solve_warnings(&mut self) {
+        for warning in self.boundary_warnings() {
+            self.status = format!("{} {warning}", self.status.trim_end());
         }
     }
 

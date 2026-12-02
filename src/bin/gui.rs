@@ -1213,6 +1213,10 @@ impl Workspace {
                 self.creating_case = creating_case;
                 self.job = Some(job);
                 self.status = "Running…".into();
+                if solving {
+                    // A closed box only warns (#150).
+                    self.say_solve_warnings();
+                }
             }
             Err(error) => {
                 self.simulations.captured = None;
@@ -1356,7 +1360,7 @@ impl Workspace {
         let internal = self
             .domain
             .internal()
-            .then(|| self.internal_flow_blocker())
+            .then(|| self.internal_flow_blocker(true))
             .flatten();
         if self.case.trim().is_empty() {
             Some("Start a study with File → New.".into())

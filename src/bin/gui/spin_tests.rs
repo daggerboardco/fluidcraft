@@ -173,20 +173,14 @@ fn arrow_keys_step_ranks_and_each_step_is_a_named_command() {
 
 #[test]
 fn arrow_keys_step_a_unit_field_by_its_step_in_its_unit() {
-    const NAME: &str = "Inlet speed for inlet";
-    let speed =
-        |app: &Workspace| match app.domain.setup.internal.as_ref().unwrap().boundaries["inlet"] {
-            Boundary::VelocityInlet { speed } => speed,
-            _ => panic!("inlet"),
-        };
+    // The Velocity field of the Boundary condition dialog (#150).
+    const NAME: &str = "Velocity";
+    let speed = |app: &Workspace| match app.boundary_dialog.as_ref().unwrap().boundary {
+        Boundary::VelocityInlet { speed, .. } => speed,
+        _ => panic!("inlet"),
+    };
     let set = |app: &mut Workspace, v: f64| {
-        app.domain
-            .setup
-            .internal
-            .as_mut()
-            .unwrap()
-            .boundaries
-            .insert("inlet".into(), Boundary::VelocityInlet { speed: v });
+        app.boundary_dialog.as_mut().unwrap().boundary = Boundary::velocity(v);
     };
     for size in SIZES {
         let ctx = context();
@@ -197,6 +191,12 @@ fn arrow_keys_step_a_unit_field_by_its_step_in_its_unit() {
         app.domain.enabled = true;
         app.domain.setup.internal = Some(Default::default());
         app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        app.open_boundary_dialog(
+            Some(crate::boundary_conditions::Subject::Region {
+                original: Some("inlet".into()),
+            }),
+            None,
+        );
         frame_at(&mut app, &ctx, size, vec![]);
         let name = format!("{NAME} [m/s]");
         assert!(tab_to_at(&mut app, &ctx, size, &name), "{size:?}");
@@ -241,6 +241,13 @@ fn arrow_keys_step_a_unit_field_by_its_step_in_its_unit() {
             Some(name.as_str())
         );
         assert_eq!(view_and_tree(&app), before, "{size:?}: no key leaked");
+        // Stepping changes only the dialog: the setup changes on Apply.
+        assert!(
+            !app.history
+                .undo_names()
+                .contains(&commands::BOUNDARY_CONDITION),
+            "{size:?}"
+        );
     }
 }
 
@@ -382,7 +389,9 @@ fn no_accessibility_id_changes_kind_between_setup_branches() {
                     ));
                 }
             }
-            assert!(spins.len() >= 3, "{size:?}: {spins:?}");
+            // Ranks on Solve and Wall layers on Mesh (the boundary values
+            // are in the Boundary condition dialog since #150).
+            assert!(spins.len() >= 2, "{size:?}: {spins:?}");
             // No node, of any kind, changes kind from one branch to another.
             for (id, kinds) in &seen {
                 assert!(

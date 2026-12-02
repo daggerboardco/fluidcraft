@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The Boundary conditions task pane panel and the separate region naming (#150): the
+  region table, Geometry → **Name faces…**, the view's "Assign selection to …" toolbar and
+  Add region name are gone. Faces are named by the boundary condition they get, in the
+  Boundary condition dialog.
 - The Geometry task pane panel (#147, docs/adr/0004). Selecting Geometry gives the 3D
   view its room. Everything it held has a home: the unit system and model file are on
   the Geometry row (inline), the dimensions and boundary regions in its description and
@@ -33,6 +37,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Boundary conditions on faces (#150, docs/adr/0010). On Boundary conditions, click faces
+  in the 3D view (Shift or Ctrl+click adds), right-click → **Boundary condition…**: a
+  dialog with the condition's name (its OpenFOAM patch name), type, value with its unit,
+  options and the faces it applies to. Each condition is a row under the branch
+  ("inlet · Velocity", its value and faces in the description) with **Edit boundary
+  condition…** and **Remove boundary condition**; faces without one are insulated no-slip
+  walls and are not listed. The view draws each condition's faces in its colour with
+  stripes and the walls grey, with a legend. Apply and Remove are named commands (one Undo
+  puts back the faces and the condition). Solve's readiness list says a blocking rule once,
+  as a link to the branch; a closed box only warns, on the branch ("2 conditions · closed
+  box") and when Solve starts. External flow's inlet and outlet are edited in the same
+  dialog. Keyboard: Shift+F10 on the branch, a condition row or the focused 3D view.
 - Boundary condition types and options (#150, docs/adr/0010), in the case writer and the
   Boundary conditions table: **Velocity** (Constant or Fully developed, Reverse), **Volume
   flow rate** (Constant or Fully developed, Reverse), **Mass flow rate** (Reverse; written as

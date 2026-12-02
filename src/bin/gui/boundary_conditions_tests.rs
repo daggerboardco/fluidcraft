@@ -215,9 +215,74 @@ fn removing_the_outlet_makes_its_faces_walls_and_blocks_an_inflow() {
         "{:?}",
         app.branch_mark(Branch::BoundaryConditions)
     );
+    // Solve's readiness list says it once, plainly, as a link to the branch.
+    let needs = app.solve_needs();
+    let need = (needs.iter())
+        .find(|n| n.stage == Some(BOUNDARY_CONDITIONS))
+        .expect("Boundary conditions holds Solve back");
+    assert_eq!(
+        need.text,
+        fluidcraft::internal_flow::NO_PRESSURE,
+        "{needs:?}"
+    );
+    assert!(
+        !(needs.iter())
+            .any(|n| n.stage != Some(BOUNDARY_CONDITIONS) && n.text.contains("pressure")),
+        "said once: {needs:?}"
+    );
     app.undo();
     assert_eq!(app.face_names, ["outlet", "inlet", "wall", "wall"]);
     assert_eq!(boundaries(&app)["outlet"], Boundary::pressure(0.0));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A closed box (no velocity, flow rate or pressure condition) only warns:
+/// the branch says so and stays ticked, Solve is not held back by it, and
+/// Solve's start says the warning.
+#[test]
+fn a_closed_box_only_warns() {
+    let (mut app, root) = pipe("bc-closed");
+    assert!(app.boundary_warnings().is_empty());
+    for name in ["inlet", "outlet"] {
+        app.open_boundary_dialog(
+            Some(Subject::Region {
+                original: Some(name.into()),
+            }),
+            None,
+        );
+        let mut dialog = app.boundary_dialog.take().unwrap();
+        dialog.boundary = Boundary::Slip {};
+        assert!(app.apply_boundary(&dialog), "{}", app.status);
+    }
+    assert_eq!(
+        app.boundary_warnings(),
+        vec![fluidcraft::internal_flow::CLOSED_BOX]
+    );
+    assert_eq!(
+        app.branch_mark(Branch::BoundaryConditions),
+        study_tree::Mark::Done
+    );
+    assert!(
+        !(app.solve_needs().iter()).any(|n| n.stage == Some(BOUNDARY_CONDITIONS)),
+        "{:?}",
+        app.solve_needs()
+    );
+    assert_eq!(
+        app.branch_settings(Branch::BoundaryConditions),
+        "2 conditions · closed box"
+    );
+    assert!(
+        app.branch_description(Branch::BoundaryConditions)
+            .contains(fluidcraft::internal_flow::CLOSED_BOX),
+        "{}",
+        app.branch_description(Branch::BoundaryConditions)
+    );
+    app.status = "Solving".into();
+    app.say_solve_warnings();
+    assert_eq!(
+        app.status,
+        format!("Solving {}", fluidcraft::internal_flow::CLOSED_BOX)
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 

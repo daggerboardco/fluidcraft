@@ -394,8 +394,11 @@ impl Workspace {
         }
     }
 
-    /// What blocks creating an internal-flow case from the imported geometry.
-    pub(super) fn internal_flow_blocker(&self) -> Option<String> {
+    /// What keeps Internal flow from creating its case. `conditions`: also
+    /// the boundary conditions' own rules (case creation); Geometry's
+    /// completion leaves those to the Boundary conditions branch, so Solve's
+    /// list says them once.
+    pub(super) fn internal_flow_blocker(&self, conditions: bool) -> Option<String> {
         let flow = self.domain.setup.internal.as_ref()?;
         if self.geometry.is_empty() {
             return Some("Internal flow needs a fluid region: Import geometry… a STEP model or a named-region STL in Geometry.".into());
@@ -406,6 +409,9 @@ impl Workspace {
         match &self.regions {
             Some(regions) if !regions.is_empty() => {
                 let names: Vec<&str> = regions.iter().map(String::as_str).collect();
+                if !conditions && flow.validate().is_err() {
+                    return None;
+                }
                 flow.validate()
                     .and_then(|()| flow.validate_region_names(&names))
                     .err()

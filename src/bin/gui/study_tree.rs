@@ -441,8 +441,16 @@ impl Workspace {
 
     /// What a branch row's description says it holds beyond its settings:
     /// for Geometry, the model's dimensions in the study's length unit and
-    /// its boundary regions (what the Geometry task pane showed, #147).
+    /// its boundary regions (what the Geometry task pane showed, #147); for
+    /// Boundary conditions, what Solve warns about (a closed box, #150).
     pub(super) fn branch_about(&self, branch: Branch) -> Vec<String> {
+        if branch == Branch::BoundaryConditions {
+            return self
+                .boundary_warnings()
+                .into_iter()
+                .map(String::from)
+                .collect();
+        }
         if branch != Branch::Geometry || self.geometry.trim().is_empty() {
             return Vec::new();
         }
