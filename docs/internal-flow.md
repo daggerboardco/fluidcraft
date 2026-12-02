@@ -28,9 +28,17 @@ fluidcraft new case --geometry fluid.stl --scale 0.001 --fluid water --temperatu
 transport properties come from that fluid, never the historical air defaults.
 
 - `cell_size`: background cell edge in metres. Default 0.5 mm, the pipe example's.
-  It must be at most a quarter of every velocity inlet's hydraulic diameter 4A/P;
-  a coarser cell cannot resolve the passage and is refused.
-- `wall_layers`: prism layers on every wall region, 0–10. Default 3.
+  Every velocity inlet must be meshed at most a quarter of its hydraulic diameter
+  4A/P (at its surface size, see `sizes`); a coarser cell cannot resolve the passage
+  and is refused.
+- `sizes`: the mesh size of each surface (region) in metres, from **Autosize** and
+  Size adjustments (ADR 0012); `cell_size` is then the largest. Absent: every surface
+  at `cell_size`. A size for a region the STL does not have is refused.
+- `wall_layers`: prism layers on every wall region, 0–20. Default 3.
+- `layer_factor`: Wall layers' Layer factor, the height of the whole stack as a
+  fraction of the local cell size, 0.01–1.2. Default 0.45 (saved only when changed).
+- `layer_gradation`: the growth from one layer to the next, 1.0–2.0. Absent is Auto,
+  1.2.
 - `momentum`: the momentum transport model ([Turbulence](#turbulence)). Absent means
   `{"model": "laminar"}`, and laminar settings are saved without it.
 - `boundaries`: one boundary type per region. Every region needs one, and every
@@ -151,13 +159,31 @@ blockMesh fills the STL's bounding box plus three cells on every side with cubic
 cells of `cell_size`; its one patch, `background`, lies wholly outside the fluid and
 snappyHexMesh removes it. snappyHexMesh castellates at that size (surface level 0),
 snaps with implicit and multi-region feature snapping, so cap rims stay sharp, and adds
-`wall_layers` layers (expansion 1.2, final layer 0.5 of the cell) on wall regions. Mesh
+`wall_layers` layers on wall regions: a stack `layer_factor` of the local cell high
+(`thickness`, relative), grown by `layer_gradation` (`expansionRatio`). Mesh
 quality controls are Foundation 14's `caseDicts/mesh/generation/meshQualityDict`.
 The background mesh is capped at 10 million cells, the same number written as
-`maxGlobalCells`: castellation runs at level 0, so the background mesh is the largest
-mesh snappyHexMesh holds. Each
+`maxGlobalCells`. Each
 region becomes one patch with its own name: velocity inlet and pressure outlet are
 `patch`, walls are `wall`.
+
+### Mesh sizing
+
+**Autosize** (`InternalFlow::autosized`, `src/mesh_sizing.rs`) gives every surface a
+size from the geometry: each opening (any region that is not a wall) its hydraulic
+diameter over 20, every wall the smallest opening size; a model with no opening gets
+its smallest extent over 20. `cell_size` becomes the largest size. Each surface is
+written as a refinement level of `cell_size` (`refinementSurfaces`, `level (L L)`):
+the number of halvings nearest its size, from 0 to 6, so a Size adjustment of 0.7
+refines one step and 0.8 none. An approximate cell count (`mesh_sizing::estimate_cells`)
+adds the volume in background cells, a band of three cells along each refined surface
+and one cell per wall face per layer.
+
+On the pipe example (10 mm bore), Autosize gives 0.498 mm on every surface: about
+265,000 cells estimated, 252,507 meshed, checkMesh OK, three layers on 99.7 % of the
+wall's 28,839 faces (46 with two, 24 with one, 3 with none), median stack 0.224 mm
+(0.45 of the cell). Opt-in check:
+`cargo test --release --test mesh_sizing_openfoam -- --ignored --nocapture`.
 
 ### Point inside the fluid
 
