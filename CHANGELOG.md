@@ -116,6 +116,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   library's citations while its values match the library's, and otherwise its own source
   text, unlinked. Keyboard and screen-reader reachable ("Source of Water"); Tab scrolls a
   long list to the focused link.
+- Mesh sizing in the case writer (#152, part 1; docs/adr/0012): **Autosize** gives every
+  surface of the Fluid region a size from the geometry (an opening's hydraulic diameter
+  over 20, walls the smallest opening size), a Size adjustment scales chosen surfaces,
+  and each size is written as the nearest snappyHexMesh refinement level. An approximate
+  cell count comes with it. Internal-flow settings keep the sizes (`sizes`), the Layer
+  factor and the Layer gradation; settings saved before read as unsized and are written
+  unchanged. On the pipe example Autosize meshes 252,507 cells (about 265,000
+  estimated), checkMesh OK, three wall layers on 99.7 % of the wall.
 
 - The Material Editor and My Materials (#114, docs/adr/0009). Edit material's **Copy to
   Material Editor…** opens the editor with a copy of the chosen material ("Water copy"):
@@ -404,6 +412,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Known limit: once this version has saved a study in Pa, an earlier version cannot open
   it with Internal flow (it refuses the unknown `pressure_pa`), and with External flow it
   reads the flow box outlet at 0, as it does not know `outlet_pressure_pa`.
+- Wall layers are a stack 0.45 of the local cell high, grown by 1.2 (ADR 0012), instead
+  of a last layer half a cell thick: the pipe example's layers are thinner (0.224 mm in
+  all, from about 0.63 mm). Up to 20 layers (was 10).
 
 - Materials panel: the fluid combo and the operating temperature field are replaced by a
   read-only summary (the materials in use, the Environment, the fluid's properties) and
