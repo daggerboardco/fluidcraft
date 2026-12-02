@@ -129,6 +129,18 @@ preference_settings! {
     /// The environment files allowed so far. Survives Restore page defaults,
     /// as a grant should; turning the question off does not clear it.
     trusted_environments: Vec<TrustedFile> = Vec::new();
+    /// Run code in cases (#118): Ask, Allow for cases I created, Always.
+    run_code_in_cases: fluidcraft::case_scan::CodePolicy =
+        fluidcraft::case_scan::CodePolicy::Ask, PAGE_SECURITY;
+    /// Case files outside this case folder (#119): Ask, Only allowed folders, Allow.
+    outside_case_files: fluidcraft::case_scan::OutsidePolicy =
+        fluidcraft::case_scan::OutsidePolicy::Ask, PAGE_SECURITY;
+    /// Folders case files may read from without asking (Always allow).
+    /// Survives Restore page defaults, as a grant should.
+    allowed_case_folders: Vec<String> = Vec::new();
+    /// Case folders New case created on this computer, newest first (Allow
+    /// for cases I created). Not a setting: no page resets it.
+    created_cases: Vec<String> = Vec::new();
     /// Saved profiles (General → Profiles). Survives Restore page defaults.
     profiles: Vec<super::profiles::Profile> = Vec::new();
 }
@@ -166,6 +178,13 @@ impl Preferences {
             }
         });
         self.profiles.truncate(super::profiles::MAX_PROFILES);
+        // Only absolute folders allow anything; a hand-edited relative one
+        // would mean a different folder for every case.
+        self.allowed_case_folders
+            .retain(|folder| Path::new(folder).is_absolute());
+        self.created_cases
+            .retain(|case| Path::new(case).is_absolute());
+        self.created_cases.truncate(super::case_check::MAX_CREATED);
         // A unit that does not measure its quantity (a hand-edited file)
         // is dropped: the quantity follows the study's system.
         self.setup_units

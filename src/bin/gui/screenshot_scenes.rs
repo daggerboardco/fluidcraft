@@ -608,4 +608,55 @@ fn screenshot_scenes() {
     let mut app = pipe_on(fixtures, GEOMETRY, "31-keyboard-shortcuts");
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);
     shot.save(&mut app, &dir, "31-keyboard-shortcuts");
+
+    // The check before meshing a case with code and a file outside it
+    // (#118, #119). Numbered after the scenes of other open pull requests.
+    let shot = Shot::new();
+    let case = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        (
+            "0/U",
+            "inlet\n{\n    type codedFixedValue;\n    code\n    #{\n        operator==(vector(1, 0, 0));\n    #};\n}\n",
+        ),
+        (
+            "system/controlDict",
+            "application foamRun;\nlibs (\"libmyBoundaryConditions.so\");\n#include \"/srv/shared/solverSettings\"\n",
+        ),
+    ] {
+        let path = case.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let mut app = pipe_on(fixtures, GEOMETRY, "36-case-check-question");
+    app.prefs.confirm_openfoam_environment = false;
+    app.launch_command(Command::Mesh {
+        path: case.path().to_path_buf(),
+    });
+    assert!(app.case_check_pending());
+    shot.save(&mut app, &dir, "36-case-check-question");
+
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "37-security-case-settings");
+    app.prefs.allowed_case_folders = vec!["/srv/shared".into()];
+    app.open_security_preferences();
+    let mut shot = shot;
+    for _ in 0..30 {
+        shot.frame(&mut app, vec![]);
+    }
+    // Scroll the page to its two case sections.
+    let over = egui::pos2(680.0, 400.0);
+    shot.frame(&mut app, vec![egui::Event::PointerMoved(over)]);
+    for _ in 0..6 {
+        shot.frame(
+            &mut app,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -200.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            }],
+        );
+    }
+    shot.save(&mut app, &dir, "37-security-case-settings");
 }

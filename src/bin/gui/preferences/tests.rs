@@ -398,7 +398,7 @@ mod table {
     #[test]
     fn every_setting_has_a_page_and_restore_resets_only_that_page() {
         // Not settings: the format, the recent list, the last flow type, granted
-        // trust and saved profiles.
+        // trust, saved profiles, allowed case folders and cases created here.
         let pageless: Vec<&str> = settings::FIELD_PAGES
             .iter()
             .filter(|(_, page)| page.is_none())
@@ -412,6 +412,8 @@ mod table {
                 "recent",
                 "internal_flow",
                 "trusted_environments",
+                "allowed_case_folders",
+                "created_cases",
                 "profiles"
             ]
         );
@@ -1784,6 +1786,256 @@ mod gui_tests {
                 }
                 assert!(app.prefs_dialog.is_open());
             }
+        }
+    }
+
+    /// Mesh the case folder `path`.
+    fn mesh(path: &Path) -> Command {
+        Command::Mesh {
+            path: path.to_path_buf(),
+        }
+    }
+
+    /// A case folder holding `files`, and its path.
+    fn case_with(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+        let case = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let path = case.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let path = case.path().to_path_buf();
+        (case, path)
+    }
+
+    /// No OpenFOAM environment question: only the case check is tested.
+    fn without_environment_question() -> Workspace {
+        let mut app = Workspace::default();
+        app.prefs.confirm_openfoam_environment = false;
+        app
+    }
+
+    #[test]
+    fn code_in_a_case_waits_for_the_answer_and_escape_starts_nothing() {
+        let ctx = context();
+        let (_case, at) = case_with(&[(
+            "system/controlDict",
+            "application foamRun;\nlibs (\"libmine.so\");\n",
+        )]);
+        let mut app = without_environment_question();
+        frame(&mut app, &ctx, vec![]);
+        app.launch_command(mesh(&at));
+        assert!(app.case_check_pending(), "the question is up");
+        assert!(app.prefs_dialog.is_open(), "shortcuts wait");
+        assert!(app.job.is_none(), "nothing runs before the answer");
+        until(&mut app, &ctx, "question", |names| {
+            names.iter().any(|n| n == "Check this case before it runs")
+        });
+        let names = until(&mut app, &ctx, "the code and its file", |names| {
+            names.iter().any(|n| n
+                == "system/controlDict, line 2: libs: loads shared libraries, which run compiled code")
+        });
+        assert!(
+            names.iter().any(|n| n == "libs (\"libmine.so\");"),
+            "{names:?}"
+        );
+        assert!(!names.iter().any(|n| n == "Always allow these folders"));
+        assert_eq!(settled(&mut app, &ctx).as_deref(), Some("Cancel"));
+        press(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.case_check_pending());
+        assert!(app.job.is_none());
+        assert!(app.status.starts_with("Not started"), "{}", app.status);
+        // Allow once starts it, and asks again next time.
+        app.launch_command(mesh(&at));
+        frame(&mut app, &ctx, vec![]);
+        settled(&mut app, &ctx);
+        tab_to(&mut app, &ctx, "Allow once");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(!app.case_check_pending());
+        // It started (here it fails at once: no OpenFOAM in the tests).
+        assert!(
+            !app.status.starts_with("Not started") && !app.status.starts_with("Waiting"),
+            "{}",
+            app.status
+        );
+        assert!(app.allow_case_for(mesh(&at)).is_none(), "once is once");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_case_folder_that_is_a_link_is_refused_not_run_unchecked() {
+        let (case, _) = case_with(&[("0/U", "inlet { type codedFixedValue; }\n")]);
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("case");
+        std::os::unix::fs::symlink(case.path(), &link).unwrap();
+        let mut app = without_environment_question();
+        assert!(app.allow_case_for(mesh(&link)).is_none());
+        assert!(!app.case_check_pending());
+        assert!(app.status.starts_with("Not started:"), "{}", app.status);
+        // A missing case is left to the operation, which reports it.
+        assert!(app
+            .allow_case_for(mesh(&links.path().join("gone")))
+            .is_some());
+    }
+
+    #[test]
+    fn a_clean_case_or_another_operation_is_not_held() {
+        let (_case, at) = case_with(&[("system/controlDict", "application foamRun;\n")]);
+        let mut app = without_environment_question();
+        assert!(app.allow_case_for(mesh(&at)).is_some());
+        assert!(app.allow_case_for(Command::Check).is_some());
+        assert!(!app.case_check_pending());
+    }
+
+    #[test]
+    fn always_allow_remembers_the_folder_outside_the_case() {
+        let ctx = context();
+        let shared = tempfile::tempdir().unwrap();
+        std::fs::write(shared.path().join("settings"), "x 1;\n").unwrap();
+        let include = format!("#include \"{}/settings\"\n", shared.path().display());
+        let (_case, at) = case_with(&[("system/controlDict", &include)]);
+        let mut app = without_environment_question();
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.allow_case_for(mesh(&at)).is_none());
+        let names = until(&mut app, &ctx, "question", |names| {
+            names
+                .iter()
+                .any(|n| n == "These case files read from outside the case folder:")
+        });
+        assert!(
+            names.iter().any(|n| n
+                == &format!(
+                    "system/controlDict, line 1: {}/settings",
+                    shared.path().display()
+                )),
+            "{names:?}"
+        );
+        settled(&mut app, &ctx);
+        tab_to(&mut app, &ctx, "Always allow these folders");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(
+            app.prefs.allowed_case_folders,
+            [shared.path().to_string_lossy().into_owned()]
+        );
+        assert!(
+            app.allow_case_for(mesh(&at)).is_some(),
+            "no question for an allowed folder"
+        );
+    }
+
+    #[test]
+    fn only_allowed_folders_refuses_and_says_what_to_do() {
+        let (_case, at) = case_with(&[(
+            "0/U",
+            "inlet { type uniformFixedValue; uniformValue table file \"/data/profile.csv\"; }\n",
+        )]);
+        let mut app = without_environment_question();
+        app.prefs.outside_case_files = fluidcraft::case_scan::OutsidePolicy::AllowedFolders;
+        assert!(app.allow_case_for(mesh(&at)).is_none());
+        assert!(!app.case_check_pending(), "refused, not asked");
+        assert_eq!(
+            app.status,
+            "Not started: 0/U, line 1 reads /data/profile.csv, which is outside this case folder and outside the allowed folders. Add its folder in Preferences → Security, or copy the file into the case."
+        );
+        app.prefs.allowed_case_folders = vec!["/data".into()];
+        assert!(app.allow_case_for(mesh(&at)).is_some());
+        app.prefs.allowed_case_folders.clear();
+        app.prefs.outside_case_files = fluidcraft::case_scan::OutsidePolicy::Allow;
+        assert!(app.allow_case_for(mesh(&at)).is_some());
+    }
+
+    #[test]
+    fn code_runs_in_cases_created_here_when_chosen() {
+        use fluidcraft::case_scan::CodePolicy;
+        let code = [("0/U", "inlet { type codedFixedValue; }\n")];
+        let (mine, at) = case_with(&code);
+        let (_theirs, elsewhere) = case_with(&code);
+        let mut app = without_environment_question();
+        app.remember_created_case(&mine.path().to_string_lossy());
+        for policy in [CodePolicy::AllowCreated, CodePolicy::Always] {
+            app.prefs.run_code_in_cases = policy;
+            assert!(app.allow_case_for(mesh(&at)).is_some(), "{policy:?}");
+            // A case from elsewhere asks under either setting (unsigned).
+            assert!(app.allow_case_for(mesh(&elsewhere)).is_none(), "{policy:?}");
+            app.prefs_dialog.case_check = None;
+        }
+        app.prefs.run_code_in_cases = CodePolicy::Ask;
+        assert!(app.allow_case_for(mesh(&at)).is_none());
+        // Remembered newest first, once, within the limit.
+        for i in 0..1005 {
+            app.remember_created_case(&format!("/cases/{i}"));
+        }
+        app.remember_created_case("/cases/3");
+        assert_eq!(app.prefs.created_cases.len(), 1000);
+        assert_eq!(app.prefs.created_cases[0], "/cases/3");
+        assert_eq!(
+            app.prefs
+                .created_cases
+                .iter()
+                .filter(|c| *c == "/cases/3")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_security_page_offers_both_case_settings() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_SECURITY;
+        let names = until(&mut app, &ctx, "settings", |names| {
+            names
+                .iter()
+                .any(|n| n == "Run code in cases: Ask (show the code and its file)")
+        });
+        assert!(
+            names
+                .iter()
+                .any(|n| n == "Case files outside this case folder: Ask"),
+            "{names:?}"
+        );
+        assert!(names
+            .iter()
+            .any(|n| n == "No folders have been allowed yet."));
+        app.prefs.allowed_case_folders = vec!["/srv/shared".into()];
+        until(&mut app, &ctx, "forget", |names| {
+            names.iter().any(|n| n == "Forget /srv/shared")
+        });
+    }
+
+    #[test]
+    fn the_case_settings_are_stored_by_name_and_default_to_ask() {
+        use fluidcraft::case_scan::{CodePolicy, OutsidePolicy};
+        let prefs = Preferences {
+            run_code_in_cases: CodePolicy::AllowCreated,
+            outside_case_files: OutsidePolicy::AllowedFolders,
+            allowed_case_folders: vec!["/srv/shared".into(), "relative".into()],
+            created_cases: vec!["/cases/a".into(), "b".into()],
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(json["run_code_in_cases"], "allow_created");
+        assert_eq!(json["outside_case_files"], "allowed_folders");
+        let back: Preferences = serde_json::from_value(json).unwrap();
+        let back = back.sanitized();
+        assert_eq!(
+            back.allowed_case_folders,
+            ["/srv/shared"],
+            "relative folders dropped"
+        );
+        assert_eq!(back.created_cases, ["/cases/a"]);
+        // A file from before these settings asks.
+        let old: Preferences = serde_json::from_str("{\"version\": 3}").unwrap();
+        assert_eq!(old.run_code_in_cases, CodePolicy::Ask);
+        assert_eq!(old.outside_case_files, OutsidePolicy::Ask);
+        // Neither is part of a profile.
+        for key in [
+            "run_code_in_cases",
+            "outside_case_files",
+            "allowed_case_folders",
+        ] {
+            assert!(!super::super::profiles::HELD.contains(&key), "{key}");
         }
     }
 }

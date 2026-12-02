@@ -33,6 +33,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Case checks before meshing and solving (#118, #119, docs/case-checks.md). Fluidcraft
+  checks the case for code OpenFOAM would compile or run (`#codeStream`, `#calc`, code
+  blocks, `coded…` types, `systemCall`), for libraries it would load other than the
+  installation's own, and for files it would read from outside the case folder
+  (`#include`, file names, links). **Check this case before it runs** lists each with its
+  file and line: Allow once, Always allow these folders, or Cancel. Preferences → Security
+  gains **Run code in cases** (Ask, Allow for cases I created, Always; default Ask; a case
+  from elsewhere that is not signed always asks) and **Case files outside this case
+  folder** (Ask, Only allowed folders, Allow; default Ask) with its list of allowed
+  folders. Fluidcraft's own cases pass without a question.
+
 - Initial conditions (#151, CONTEXT.md **Initial condition**). A fluid starts at rest at
   0 Pa, so a new study solves without opening anything; the Initial conditions branch
   says **Defaults**, or how many values are set ("1 condition"). Right-click a fluid body

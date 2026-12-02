@@ -1,5 +1,6 @@
 //! Shared Fluidcraft application engine.
 pub mod cancellation;
+pub mod case_scan;
 pub mod case_update;
 pub mod cli;
 pub mod default_fluids;
