@@ -2490,7 +2490,7 @@ mod tests {
             flow.cell_size,
             flow.sizes.values().copied().fold(0., f64::max)
         );
-        let snappy = prepare(&surface, 1., &flow, None)
+        let snappy = prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default())
             .unwrap()
             .snappy_hex_mesh_dict;
         for region in ["inlet", "outlet", "wall"] {
@@ -2501,9 +2501,14 @@ mod tests {
         crate::mesh_sizing::adjust(&mut finer.sizes, &["wall".into()], 0.5).unwrap();
         assert_eq!(finer.surface_level("wall"), 1);
         assert_eq!(finer.surface_size("wall"), flow.cell_size / 2.);
-        let snappy = prepare(&surface, 1., &finer, None)
-            .unwrap()
-            .snappy_hex_mesh_dict;
+        let snappy = prepare(
+            &surface,
+            1.,
+            &finer,
+            &crate::initial::FieldInputs::default(),
+        )
+        .unwrap()
+        .snappy_hex_mesh_dict;
         assert_eq!(written_level(&snappy, "wall"), "level (1 1);");
         assert_eq!(written_level(&snappy, "inlet"), "level (0 0);");
         // Autosize reads the surface at its unit: millimetres give metres.
@@ -2512,7 +2517,13 @@ mod tests {
         // A size for a surface the model does not have is refused.
         let mut stray = flow.clone();
         stray.sizes.insert("nowhere".into(), 0.5);
-        assert!(prepare(&surface, 1., &stray, None).is_err());
+        assert!(prepare(
+            &surface,
+            1.,
+            &stray,
+            &crate::initial::FieldInputs::default()
+        )
+        .is_err());
     }
 
     #[test]
@@ -2523,13 +2534,13 @@ mod tests {
             ..Default::default()
         };
         // 4 is too coarse for a 10-wide inlet (at most a quarter: 2.5).
-        assert!(prepare(&surface, 1., &flow, None).is_err());
+        assert!(prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default()).is_err());
         flow.sizes = BTreeMap::from([
             ("inlet".into(), 1.),
             ("outlet".into(), 4.),
             ("wall".into(), 4.),
         ]);
-        prepare(&surface, 1., &flow, None).unwrap();
+        prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default()).unwrap();
     }
 
     #[test]
@@ -2540,7 +2551,7 @@ mod tests {
             ..Default::default()
         };
         let layers_block = |flow: &InternalFlow| {
-            let snappy = prepare(&surface, 1., flow, None)
+            let snappy = prepare(&surface, 1., flow, &crate::initial::FieldInputs::default())
                 .unwrap()
                 .snappy_hex_mesh_dict;
             snappy.split("addLayersControls").nth(1).unwrap().to_owned()
