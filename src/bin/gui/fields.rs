@@ -168,6 +168,8 @@ pub struct View {
     compass_drag: solidcraft_ui_kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
     compass_free: Option<(f64, f64)>,
+    /// Whether the view's focus came from the pointer: no focus ring then.
+    view_focus: super::accessibility::ViewFocus,
     scene: Option<Scene>,
     projected: Option<([u32; 8], Arc<egui::Mesh>)>,
     #[cfg(test)]
@@ -1162,9 +1164,7 @@ impl View {
             node.set_label("Field section view");
             node.set_description(description);
         });
-        if response.clicked() {
-            response.request_focus();
-        }
+        let ring = self.view_focus.update(ui, &response);
         if response.has_focus() {
             self.keyboard(ui, &response);
         }
@@ -1269,13 +1269,8 @@ impl View {
                 }
             }
         }
-        if response.has_focus() {
-            painter.rect_stroke(
-                rect.shrink(2.0),
-                0,
-                egui::Stroke::new(2.0, Color32::WHITE),
-                egui::StrokeKind::Inside,
-            );
+        if ring {
+            super::accessibility::focus_ring(&painter, rect);
         }
         if let Some(legend) = legend_response {
             legend.context_menu(|ui| self.legend_menu(ui));

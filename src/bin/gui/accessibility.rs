@@ -1,6 +1,57 @@
 //! Named alternatives for custom-painted controls; no separate reduced workflow.
 use super::*;
 
+/// The focus indicator of a 3D view, drawn inside its edge.
+pub(super) const FOCUS_RING: egui::Stroke = egui::Stroke {
+    width: 2.0,
+    color: Color32::WHITE,
+};
+
+/// How a 3D view got its keyboard focus, so it draws its focus ring only
+/// when focus arrived by keyboard (Tab), never after a click or drag (#131).
+#[derive(Debug, Default)]
+pub(super) struct ViewFocus {
+    /// The view has focus because the pointer pressed on it.
+    by_pointer: bool,
+}
+
+impl ViewFocus {
+    /// A press of any pointer button on the view (a click or the start of
+    /// a drag) gives it focus without its ring; focus that leaves the view
+    /// forgets that, so the next arrival by keyboard shows the ring again.
+    /// Only a real pointer counts: Space, Enter or an accessibility Click on
+    /// the focused view keep its ring. Focus is taken once, on the press, so
+    /// Tab still moves on while a button is held. Returns whether to draw
+    /// the ring this frame.
+    pub(super) fn update(&mut self, ui: &egui::Ui, response: &egui::Response) -> bool {
+        let pressed = response.is_pointer_button_down_on() && ui.input(|i| i.pointer.any_pressed());
+        let clicked = [
+            egui::PointerButton::Primary,
+            egui::PointerButton::Secondary,
+            egui::PointerButton::Middle,
+        ]
+        .into_iter()
+        .any(|button| response.clicked_by(button));
+        if pressed || clicked {
+            if !response.has_focus() {
+                response.request_focus();
+            }
+            self.by_pointer = true;
+        } else if !ui.memory(|m| m.has_focus(response.id)) {
+            // Window focus alone (switching apps) keeps the view's own focus.
+            self.by_pointer = false;
+        }
+        response.has_focus() && !self.by_pointer
+    }
+}
+
+/// Draw [`FOCUS_RING`] just inside the part of `rect` the painter shows, so
+/// all four edges are seen when the view runs on under a panel.
+pub(super) fn focus_ring(painter: &egui::Painter, rect: Rect) {
+    let shown = rect.intersect(painter.clip_rect());
+    painter.rect_stroke(shown.shrink(2.0), 0, FOCUS_RING, egui::StrokeKind::Inside);
+}
+
 pub(super) fn status(ui: &mut egui::Ui, text: &str) {
     let response = ui.label(text);
     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -183,9 +234,7 @@ impl Workspace {
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_description(format!("{} Focus camera: arrows orbit, Shift+arrows pan, plus/minus zoom, Home fits. Named controls also available in View → Camera and surface.", self.surface_description()));
         });
-        if response.clicked() {
-            response.request_focus();
-        }
+        let ring = self.view_focus.update(ui, response);
         if response.has_focus() {
             ui.memory_mut(|memory| {
                 memory.set_focus_lock_filter(
@@ -197,12 +246,9 @@ impl Workspace {
                     },
                 )
             });
-            ui.painter().rect_stroke(
-                response.rect.shrink(2.0),
-                0,
-                egui::Stroke::new(2.0, Color32::WHITE),
-                egui::StrokeKind::Inside,
-            );
+            if ring {
+                focus_ring(ui.painter(), response.rect);
+            }
             let keys = ui.input(|i| {
                 if i.modifiers.alt || i.modifiers.ctrl || i.modifiers.command {
                     return Vec::new();

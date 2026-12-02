@@ -280,6 +280,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- No focus border when a 3D view is clicked (#131). The Setup view and the Results field
+  view drew their white focus border whenever they had keyboard focus, so a click or drag
+  showed it. Now a click or a drag with any button focuses the view without the border,
+  and the border shows only when focus arrives by keyboard (Tab or Shift+Tab); the
+  focused view's keys (arrows, Shift+arrows, plus/minus, Home) work either way. Space,
+  Enter or an assistive-technology Click on the focused view keep the border. A drag now
+  focuses the view too, as a click did; focus is taken once, on the press, so Tab still
+  moves on while a button is held on the view.
+
 - The imported model stays in the 3D view on every Setup branch (#132): Materials,
   Boundary conditions, Initial conditions, Mesh and Solve draw it as Geometry does,
   without moving the camera, instead of the text "Create or open a case, then load its

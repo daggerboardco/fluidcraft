@@ -2,7 +2,7 @@
 
 Tracks the design of the workspace redesign (design study tree, ribbon, scenarios). Terms are defined in [CONTEXT.md](../CONTEXT.md); the larger decisions are recorded in [docs/adr](adr). Nothing here is implemented yet unless stated.
 
-Last updated: 2026-11-29.
+Last updated: 2026-12-01.
 
 ## Decided
 
@@ -23,6 +23,7 @@ Last updated: 2026-11-29.
 | Solve meshes when needed; Solve and Generate mesh autosize when no sizes are set | CONTEXT.md (Solve, Autosize, Mesh Sizes dialog) |
 | Tree: inline settings, Geometry under Design, Note | CONTEXT.md (Design study tree); ADR 0004 |
 | Setup changes are named, undoable commands; assistant direction | ADR 0015; CONTEXT.md, "Later features" |
+| Undo: interaction with saves, recovery and simulation history (#67) | ADR 0015 (Consequences): Save keeps the history; Open, recovery, New, Close and switching scenario from Simulation history clear it. Implemented (#145) |
 | Gravity through the pressure, off by default | CONTEXT.md (Gravity, Solve dialog); ADR 0017 |
 | Boundary condition rules: direction, Static or Total pressure, per-body checks, external box size and faces | CONTEXT.md (Boundary condition, External volume); ADR 0010 |
 | Inlet turbulence: intensity definition, external viscosity ratio; near-wall treatment and y+ warning | CONTEXT.md (Inlet turbulence, Output bar); ADR 0011, ADR 0013 |
@@ -40,7 +41,6 @@ Last updated: 2026-11-29.
 | Item | State |
 |---|---|
 | Storage format of case data and share files (ADR 0008) | To choose by benchmark |
-| Undo: interaction with saves, recovery and simulation history (#67) | To decide |
 | Quick start (later feature): how it handles a model with no fluid body (offer **Void fill**), and the questions for flow around something | To decide when Quick start is built |
 | Writing the user glossary text | To do: one plain-English entry per term and field |
 

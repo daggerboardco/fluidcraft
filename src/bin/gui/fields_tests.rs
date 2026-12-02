@@ -2355,3 +2355,109 @@ fn results_compass_drag_orbits_and_a_drag_elsewhere_is_unchanged() {
         assert_eq!((app.fields.yaw, app.fields.pitch), (yaw, pitch), "{size:?}");
     }
 }
+
+/// A click or drag in the Field section view focuses it without its focus
+/// ring; Tab to it shows the ring (#131). Its keys work either way.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_field_view_shows_its_focus_ring_after_tab_but_not_after_a_click_or_drag() {
+    use crate::stage_layout_tests::{context, drag, focus_label, frame_at, press, SIZES};
+    use crate::view_focus_tests::{
+        focus_ring_at, focus_ring_painted, keyboard_activation_keeps_the_ring,
+    };
+    // The focus after a few frames; in the last, whether the ring is painted
+    // around the view, or anywhere at all.
+    let settled = |app: &mut crate::Workspace, ctx: &egui::Context, size, view| {
+        let mut output = frame_at(app, ctx, size, vec![]);
+        for _ in 0..3 {
+            output = frame_at(app, ctx, size, vec![]);
+        }
+        let ring = (focus_ring_at(&output, view), focus_ring_painted(&output));
+        (focus_label(output), ring)
+    };
+    let name = Some("Field section view");
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        field_compass(&mut app, &ctx, size);
+        let (rect, clip) = app.fields.layout.expect("the field view");
+        let view = rect.intersect(clip);
+        let inside = view.center() + vec2(0.0, 40.0);
+
+        click_at(&mut app, &ctx, size, inside);
+        let (focus, (_, ring)) = settled(&mut app, &ctx, size, view);
+        assert_eq!(focus.as_deref(), name, "{size:?}: a click focuses");
+        assert!(!ring, "{size:?}: no focus ring after a click");
+        let yaw = app.fields.yaw;
+        press(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::ArrowLeft,
+            egui::Modifiers::NONE,
+        );
+        assert!(
+            app.fields.yaw != yaw,
+            "{size:?}: arrows orbit after a click"
+        );
+        assert!(!settled(&mut app, &ctx, size, view).1 .1, "{size:?}");
+
+        // Tab away and back: focus arrives by keyboard.
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Field section view"),
+            "{size:?}"
+        );
+        let (focus, (ring, any)) = settled(&mut app, &ctx, size, view);
+        assert_eq!(focus.as_deref(), name, "{size:?}");
+        assert!(ring, "{size:?}: the focus ring after Tab");
+        assert!(any, "{size:?}: the no-ring check sees the ring");
+        // Space, Enter and an accessibility Click are not pointer clicks.
+        keyboard_activation_keeps_the_ring(
+            &mut app,
+            &ctx,
+            size,
+            "Field section view",
+            &|app, _| {
+                let (rect, clip) = app.fields.layout.expect("the field view");
+                rect.intersect(clip)
+            },
+        );
+        let zoom = app.fields.zoom;
+        press(&mut app, &ctx, size, egui::Key::Plus, egui::Modifiers::NONE);
+        assert!(app.fields.zoom > zoom, "{size:?}: plus zooms after Tab");
+
+        click_at(&mut app, &ctx, size, inside);
+        let (focus, (_, ring)) = settled(&mut app, &ctx, size, view);
+        assert_eq!(focus.as_deref(), name, "{size:?}");
+        assert!(!ring, "{size:?}: a click hides the ring");
+
+        // A drag (orbit) from an unfocused view focuses it, without a ring.
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Solve"),
+            "{size:?}: Tab away"
+        );
+        let yaw = app.fields.yaw;
+        drag(
+            &mut app,
+            &ctx,
+            size,
+            egui::PointerButton::Primary,
+            inside,
+            &[inside + vec2(20.0, 0.0), inside + vec2(40.0, 0.0)],
+            egui::Modifiers::NONE,
+        );
+        assert!(app.fields.yaw != yaw, "{size:?}: the drag orbited");
+        let (focus, (_, ring)) = settled(&mut app, &ctx, size, view);
+        assert_eq!(focus.as_deref(), name, "{size:?}: a drag focuses");
+        assert!(!ring, "{size:?}: no focus ring after a drag");
+        let yaw = app.fields.yaw;
+        press(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::ArrowRight,
+            egui::Modifiers::NONE,
+        );
+        assert!(app.fields.yaw != yaw, "{size:?}: arrows orbit after a drag");
+    }
+}

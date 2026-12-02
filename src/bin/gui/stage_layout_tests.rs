@@ -506,7 +506,11 @@ fn every_removed_view_action_has_a_key_on_the_focused_view() {
 }
 
 /// The view's rect and the compass centre, as drawn at `size`.
-fn compass_at(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> (Rect, egui::Pos2) {
+pub(super) fn compass_at(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+) -> (Rect, egui::Pos2) {
     let output = frame_at(app, ctx, size, vec![]);
     let p = output.pixels_per_point as f64;
     let tree = tree_of(output);

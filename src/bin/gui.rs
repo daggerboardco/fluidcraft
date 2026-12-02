@@ -49,6 +49,9 @@ mod study_tree;
 mod toolbar;
 #[path = "gui/unit_fields.rs"]
 mod unit_fields;
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "gui/view_focus_tests.rs"]
+mod view_focus_tests;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
 use fluidcraft::{
     cli::Command,
@@ -526,6 +529,8 @@ struct Workspace {
     compass_drag: kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
     compass_free: Option<(f64, f64)>,
+    /// Whether the 3D view's focus came from the pointer: no focus ring then.
+    view_focus: accessibility::ViewFocus,
     closing: bool,
     recovery: Option<String>,
     folder_dialog: rfd::AsyncFileDialog,
@@ -640,6 +645,7 @@ impl Default for Workspace {
             pan: egui::Vec2::ZERO,
             compass_drag: Default::default(),
             compass_free: None,
+            view_focus: Default::default(),
             closing: false,
             recovery: None,
             folder_dialog: rfd::AsyncFileDialog::new(),

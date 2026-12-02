@@ -75,6 +75,54 @@ impl Shot {
         }
     }
 
+    /// The bounds of the node named `name`, in points.
+    fn bounds(&mut self, app: &mut Workspace, name: &str) -> Rect {
+        let output = self.frame(app, vec![]);
+        let ppp = f64::from(output.pixels_per_point);
+        let tree = output.platform_output.accesskit_update.expect("accesskit");
+        tree.nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(name))
+            .and_then(|(_, n)| n.bounds())
+            .map(|b| {
+                Rect::from_min_max(
+                    pos2((b.x0 / ppp) as f32, (b.y0 / ppp) as f32),
+                    pos2((b.x1 / ppp) as f32, (b.y1 / ppp) as f32),
+                )
+            })
+            .unwrap_or_else(|| panic!("no node named {name}"))
+    }
+
+    /// A primary click at `at`, then the pointer leaves the window.
+    fn click_at(&mut self, app: &mut Workspace, at: egui::Pos2) {
+        self.frame(app, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            self.frame(
+                app,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        self.frame(app, vec![egui::Event::PointerGone]);
+    }
+
+    /// Presses Tab until the node named `name` has keyboard focus.
+    fn tab_to(&mut self, app: &mut Workspace, name: &str) {
+        let tab = crate::stage_layout_tests::key(egui::Key::Tab, egui::Modifiers::NONE);
+        for _ in 0..150 {
+            self.frame(app, vec![tab.clone()]);
+            let output = self.frame(app, vec![]);
+            if crate::stage_layout_tests::focus_label(output).as_deref() == Some(name) {
+                return;
+            }
+        }
+        panic!("Tab never reached {name}");
+    }
+
     /// Draws `FRAMES` frames and writes the last one as `<dir>/<name>.png`.
     fn save(mut self, app: &mut Workspace, dir: &std::path::Path, name: &str) {
         let mut last = None;
@@ -255,5 +303,33 @@ fn screenshot_scenes() {
         hot.temperature_k = 373.15;
         app.apply_environment(hot);
         Shot::new().save(&mut app, &dir, name);
+    }
+
+    // The 3D view focused by a click (no focus ring) and by Tab (the ring),
+    // on Geometry and on Results (#131). The click lands off the model.
+    for (keyboard, name) in [(false, "17-view-clicked"), (true, "18-view-tab")] {
+        let mut shot = Shot::new();
+        let mut app = pipe_on(fixtures, GEOMETRY, name);
+        if keyboard {
+            shot.tab_to(&mut app, "Surface camera");
+        } else {
+            let view = shot.bounds(&mut app, "Surface camera");
+            shot.click_at(&mut app, view.right_bottom() - vec2(60.0, 60.0));
+        }
+        shot.save(&mut app, &dir, name);
+    }
+    for (keyboard, name) in [
+        (false, "19-results-view-clicked"),
+        (true, "20-results-view-tab"),
+    ] {
+        let mut shot = Shot::new();
+        let mut app = results(&mut shot, fixtures);
+        if keyboard {
+            shot.tab_to(&mut app, "Field section view");
+        } else {
+            let view = shot.bounds(&mut app, "Field section view");
+            shot.click_at(&mut app, view.right_bottom() - vec2(60.0, 60.0));
+        }
+        shot.save(&mut app, &dir, name);
     }
 }
