@@ -449,6 +449,8 @@ struct Workspace {
     /// Undo and Redo of setup commands (docs/adr/0015).
     history: commands::History,
     reading_preview: bool,
+    /// The preview being read puts back a kept preview (#185).
+    restoring_preview: bool,
     preview_file: Option<std::path::PathBuf>,
     preview_read: Option<std::sync::mpsc::Receiver<Result<home::ReadSurface, String>>>,
     // Named boundary regions of the previewed geometry; empty when it has none.
@@ -633,6 +635,7 @@ impl Default for Workspace {
             geometry_tree: Default::default(),
             history: Default::default(),
             reading_preview: true,
+            restoring_preview: false,
             preview_file: None,
             preview_read: None,
             regions: None,

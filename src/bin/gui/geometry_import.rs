@@ -2984,6 +2984,39 @@ pub(super) mod gui_tests {
         assert_eq!(saved_preview(&path), (false, false));
     }
 
+    /// #185: putting back a kept preview whose read fails (the model file
+    /// changed again during it) keeps neither the stored preview nor the
+    /// opened one nor the source digest; a failed read of a new preview
+    /// leaves them as they are.
+    #[test]
+    fn a_failed_restore_keeps_no_preview() {
+        for restoring in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, _root) = step_pipe_in(dir.path(), "restore-fails");
+            assert!(app.preview_store.is_some());
+            let digest = app.source_digest.clone();
+            let (send, receive) = std::sync::mpsc::channel();
+            app.reading_preview = true;
+            app.restoring_preview = restoring;
+            app.preview_read = Some(receive);
+            send.send(Err("the model file changed".into())).unwrap();
+            app.poll_preview();
+            assert_eq!(app.preview_store.is_none(), restoring, "{restoring}");
+            assert!(app.opened_preview.is_none(), "{restoring}");
+            if restoring {
+                assert_eq!(app.source_digest, None);
+            } else {
+                assert_eq!(app.source_digest, digest);
+            }
+            assert!(!app.restoring_preview);
+            assert!(
+                app.status.starts_with("Preview unavailable"),
+                "{}",
+                app.status
+            );
+        }
+    }
+
     /// Review of #147 (round 2), finding 4: the model file is overwritten
     /// in place (same path) after its preview, and nothing is previewed
     /// since. Save keeps the new bytes as the source and neither the old

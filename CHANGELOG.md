@@ -470,6 +470,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A kept preview whose put-back read failed (the model file changed again during it) is no
+  longer kept with the source digest until the next file check (#185).
+- Undo and Redo of Import geometry no longer read a model file of another size to compare
+  it with the kept bytes (#185); a file of the same size is still compared on the UI
+  thread, which #185 keeps open.
 - A STEP model that states its length unit, imported first into a study whose Unit
   system is not mm, was scaled as if its numbers were in the study's unit (an mm model in
   an inch study came in 25.4 times too large). Such a model is now imported at the size
