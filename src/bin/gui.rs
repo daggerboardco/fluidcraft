@@ -516,6 +516,9 @@ struct Workspace {
     preview_reader: Option<home::PreviewReader>,
     preview_source: Option<home::PreviewSource>,
     preview_mesh: Option<fluidcraft::geometry::StlMesh>,
+    /// An STL model's shell of each preview triangle (#177): each shell is
+    /// a Geometry piece. Empty for a STEP model or no preview.
+    stl_shells: Vec<usize>,
     // The preview is small enough to draw in the viewport.
     preview_drawn: bool,
     recent: Vec<String>,
@@ -666,6 +669,7 @@ impl Default for Workspace {
             solving: false,
             preview_source: None,
             preview_mesh: None,
+            stl_shells: Vec::new(),
             preview_drawn: true,
             preview_reader: None,
             recent: Vec::new(),
@@ -1638,16 +1642,27 @@ impl Workspace {
                 self.say_if_body_hidden(ui, rect);
                 face_picking::Hint::Faces
             }
-            home::ViewSurface::Wireframe { mesh, generated } => {
+            home::ViewSurface::Wireframe {
+                mesh,
+                generated,
+                shells,
+            } => {
                 // The imported model in its material's colour (#149); the
-                // generated surface in the accent colour.
+                // generated surface in the accent colour. An STL of several
+                // shells (#177): each shell in its piece's colour, hidden
+                // ones left out.
                 let by_material = !generated && self.colours_by_material();
-                let colour = if by_material {
-                    self.body_colour(&fluidcraft::geometry_tree::Key::Body)
-                } else {
-                    Tokens::get().accent
+                let colour = |shell: Option<usize>| {
+                    if !by_material {
+                        return Tokens::get().accent;
+                    }
+                    let key = match shell {
+                        Some(s) => fluidcraft::geometry_tree::Key::Part(s as u32 + 1),
+                        None => fluidcraft::geometry_tree::Key::Body,
+                    };
+                    self.body_colour(&key)
                 };
-                draw_wireframe(ui, rect, axes, mesh, self.zoom, self.pan, colour);
+                draw_wireframe(ui, rect, axes, mesh, self.zoom, self.pan, shells, colour);
                 self.face_cache = None;
                 if by_material {
                     self.paint_material_legend(ui, rect, face_picking::Hint::Wireframe);
@@ -1681,6 +1696,10 @@ fn say_in_view(ui: &egui::Ui, rect: Rect, text: String) {
 }
 /// A surface's wireframe, framed by its bounds, as the 3D view draws an STL
 /// model or the generated surface (at most 100 000 triangles).
+/// The wireframe of `mesh`; with `shells` (each triangle's shell and
+/// whether each shell is shown, #177) only shown shells, each in its
+/// `colour`.
+#[allow(clippy::too_many_arguments)]
 fn draw_wireframe(
     ui: &egui::Ui,
     rect: Rect,
@@ -1688,7 +1707,8 @@ fn draw_wireframe(
     mesh: &fluidcraft::geometry::StlMesh,
     zoom: f32,
     pan: egui::Vec2,
-    colour: Color32,
+    shells: Option<(&[usize], Vec<bool>)>,
+    colour: impl Fn(Option<usize>) -> Color32,
 ) {
     let (lo, hi) = mesh.bounding_box();
     let extent = (0..3)
@@ -1696,9 +1716,21 @@ fn draw_wireframe(
         .fold(0.0_f32, f32::max)
         .max(f32::EPSILON);
     let factor = rect.width().min(rect.height()) * 0.65 * zoom / extent;
-    let stroke = egui::Stroke::new(0.6, colour);
+    let strokes: Vec<egui::Stroke> = match &shells {
+        Some((_, shown)) => (0..shown.len())
+            .map(|s| egui::Stroke::new(0.6, colour(Some(s))))
+            .collect(),
+        None => vec![egui::Stroke::new(0.6, colour(None))],
+    };
     let painter = ui.painter();
-    for triangle in mesh.triangles.iter().take(100_000) {
+    for (index, triangle) in mesh.triangles.iter().enumerate().take(100_000) {
+        let stroke = match &shells {
+            Some((of, shown)) => match of.get(index) {
+                Some(s) if shown.get(*s) == Some(&true) => strokes[*s],
+                _ => continue,
+            },
+            None => strokes[0],
+        };
         let points = [triangle.v0, triangle.v1, triangle.v2].map(|v| {
             let d = std::array::from_fn(|i| f64::from(v[i] - (lo[i] + hi[i]) * 0.5));
             let (p, _) = axes.pose(d);

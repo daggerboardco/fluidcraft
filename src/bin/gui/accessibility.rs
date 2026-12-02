@@ -110,7 +110,7 @@ impl Workspace {
     /// What the 3D view shows, in the words of [`Workspace::view_surface`]:
     /// the sentence it paints when nothing is drawn, else the surface, how
     /// much of it is drawn and its size in the study's length unit.
-    fn surface_description(&self) -> String {
+    pub(super) fn surface_description(&self) -> String {
         let regions = || {
             self.face_regions()
                 .iter()
@@ -180,17 +180,32 @@ impl Workspace {
                     unit.symbol()
                 )
             }
-            home::ViewSurface::Wireframe { mesh, generated } => format!(
-                "{}: {} triangles; dimensions in {}: {}. {tail}",
-                if generated {
-                    "Generated surface wireframe"
-                } else {
-                    "Surface wireframe"
-                },
-                mesh.triangles.len(),
-                unit.symbol(),
-                size(mesh)
-            ),
+            home::ViewSurface::Wireframe {
+                mesh,
+                generated,
+                shells,
+            } => {
+                // Hidden shells are counted, as the faces' hidden are (#177).
+                let hidden = shells.map_or(0, |(of, shown)| {
+                    of.iter().filter(|s| shown.get(**s) != Some(&true)).count()
+                });
+                format!(
+                    "{}: {} triangles{}; dimensions in {}: {}. {tail}",
+                    if generated {
+                        "Generated surface wireframe"
+                    } else {
+                        "Surface wireframe"
+                    },
+                    mesh.triangles.len(),
+                    if hidden > 0 {
+                        format!(" ({hidden} hidden)")
+                    } else {
+                        String::new()
+                    },
+                    unit.symbol(),
+                    size(mesh)
+                )
+            }
         }
     }
 

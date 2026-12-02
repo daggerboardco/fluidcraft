@@ -64,6 +64,87 @@ impl StlMesh {
     }
 }
 
+/// The connected shells of a triangle surface (#177): triangles that share
+/// an edge (both its vertices, matched to a millionth of the surface's size)
+/// are one shell; touching at a vertex alone does not join. Returns each
+/// triangle's shell, numbered from 0 in the order of each shell's first
+/// triangle.
+pub fn shells(mesh: &StlMesh) -> Vec<usize> {
+    let (lo, hi) = mesh.bounding_box();
+    let size = (0..3).map(|i| hi[i] - lo[i]).fold(0.0_f32, f32::max);
+    let step = if size > 0.0 && size.is_finite() {
+        f64::from(size) * 1e-6
+    } else {
+        1.0
+    };
+    let key = |v: [f32; 3]| v.map(|c| (f64::from(c) / step).round() as i64);
+    let mut parent: Vec<usize> = (0..mesh.triangles.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut first = std::collections::HashMap::new();
+    for (i, t) in mesh.triangles.iter().enumerate() {
+        let v = [key(t.v0), key(t.v1), key(t.v2)];
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let edge = if v[a] <= v[b] {
+                (v[a], v[b])
+            } else {
+                (v[b], v[a])
+            };
+            let other = *first.entry(edge).or_insert(i);
+            let (x, y) = (root(&mut parent, i), root(&mut parent, other));
+            if x != y {
+                parent[x.max(y)] = x.min(y);
+            }
+        }
+    }
+    let mut number = std::collections::HashMap::new();
+    (0..mesh.triangles.len())
+        .map(|i| {
+            let r = root(&mut parent, i);
+            let next = number.len();
+            *number.entry(r).or_insert(next)
+        })
+        .collect()
+}
+
+/// The Geometry pieces of an STL (#177): its [`shells`] when every shell
+/// is closed (each edge shared by exactly two triangles); otherwise one
+/// piece, as a surface that is not closed does not say where its bodies
+/// are.
+pub fn pieces(mesh: &StlMesh) -> Vec<usize> {
+    let shells = shells(mesh);
+    let (lo, hi) = mesh.bounding_box();
+    let size = (0..3).map(|i| hi[i] - lo[i]).fold(0.0_f32, f32::max);
+    let step = if size > 0.0 && size.is_finite() {
+        f64::from(size) * 1e-6
+    } else {
+        1.0
+    };
+    let key = |v: [f32; 3]| v.map(|c| (f64::from(c) / step).round() as i64);
+    let mut uses = std::collections::HashMap::new();
+    for t in &mesh.triangles {
+        let v = [key(t.v0), key(t.v1), key(t.v2)];
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let edge = if v[a] <= v[b] {
+                (v[a], v[b])
+            } else {
+                (v[b], v[a])
+            };
+            *uses.entry(edge).or_insert(0u32) += 1;
+        }
+    }
+    if uses.values().all(|n| *n == 2) {
+        shells
+    } else {
+        vec![0; mesh.triangles.len()]
+    }
+}
+
 /// Read an STL file, auto-detecting binary vs ASCII.
 ///
 /// Handles three real-world layouts:
@@ -851,5 +932,82 @@ STL
         let res = read_stl(&path);
         assert!(res.is_err(), "invalid coordinate should error, got {res:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    /// A closed cube of 12 triangles with its low corner at `at`.
+    fn cube(at: [f32; 3], side: f32) -> Vec<StlTriangle> {
+        let p = |x: f32, y: f32, z: f32| [at[0] + x * side, at[1] + y * side, at[2] + z * side];
+        let quads = [
+            [p(0., 0., 0.), p(1., 0., 0.), p(1., 1., 0.), p(0., 1., 0.)],
+            [p(0., 0., 1.), p(1., 0., 1.), p(1., 1., 1.), p(0., 1., 1.)],
+            [p(0., 0., 0.), p(1., 0., 0.), p(1., 0., 1.), p(0., 0., 1.)],
+            [p(0., 1., 0.), p(1., 1., 0.), p(1., 1., 1.), p(0., 1., 1.)],
+            [p(0., 0., 0.), p(0., 1., 0.), p(0., 1., 1.), p(0., 0., 1.)],
+            [p(1., 0., 0.), p(1., 1., 0.), p(1., 1., 1.), p(1., 0., 1.)],
+        ];
+        quads
+            .iter()
+            .flat_map(|[a, b, c, d]| {
+                [
+                    StlTriangle {
+                        normal: [0.; 3],
+                        v0: *a,
+                        v1: *b,
+                        v2: *c,
+                    },
+                    StlTriangle {
+                        normal: [0.; 3],
+                        v0: *a,
+                        v1: *c,
+                        v2: *d,
+                    },
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn disjoint_closed_shells_are_numbered_in_order() {
+        let one = StlMesh {
+            triangles: cube([0.; 3], 1.),
+        };
+        assert_eq!(shells(&one), vec![0; 12]);
+        let mut triangles = cube([0.; 3], 1.);
+        triangles.extend(cube([3., 0., 0.], 1.));
+        let two = StlMesh { triangles };
+        let found = shells(&two);
+        assert_eq!(&found[..12], &[0; 12]);
+        assert_eq!(&found[12..], &[1; 12]);
+        // Touching at a corner only: still two shells.
+        let mut triangles = cube([0.; 3], 1.);
+        triangles.extend(cube([1., 1., 1.], 1.));
+        assert_eq!(*shells(&StlMesh { triangles }).iter().max().unwrap(), 1);
+        // Sharing a face's edge: one shell.
+        let mut triangles = cube([0.; 3], 1.);
+        triangles.extend(cube([1., 0., 0.], 1.));
+        assert_eq!(shells(&StlMesh { triangles }), vec![0; 24]);
+        assert!(shells(&StlMesh {
+            triangles: Vec::new()
+        })
+        .is_empty());
+    }
+
+    /// Pieces follow the shells only when every shell is closed: loose
+    /// triangles (a surface that is not closed) stay one piece.
+    #[test]
+    fn only_closed_shells_are_separate_pieces() {
+        let mut triangles = cube([0.; 3], 1.);
+        triangles.extend(cube([3., 0., 0.], 1.));
+        let two = StlMesh { triangles };
+        assert_eq!(pieces(&two), shells(&two));
+        let mut open = cube([0.; 3], 1.);
+        open.pop();
+        open.extend(cube([3., 0., 0.], 1.));
+        assert_eq!(pieces(&StlMesh { triangles: open }), vec![0; 23]);
     }
 }

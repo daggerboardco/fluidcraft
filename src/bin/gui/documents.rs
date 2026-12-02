@@ -748,6 +748,7 @@ impl Workspace {
     pub(super) fn forget_model_preview(&mut self) {
         self.preview_source = None;
         self.preview_mesh = None;
+        self.stl_shells.clear();
         self.step_faces = None;
         self.regions = None;
         self.preview_store = None;

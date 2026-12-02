@@ -700,3 +700,82 @@ fn two_bodies(dir: &std::path::Path) -> Workspace {
     app.navigate(Route::Setup(GEOMETRY));
     app
 }
+
+/// #177: an STL of two separate closed shells lists two Geometry pieces,
+/// each with its own eye; a hidden shell is left out of the wireframe, and
+/// the hidden set is saved and reopened per piece.
+#[test]
+fn an_stl_of_two_shells_lists_two_pieces_hidden_per_piece() {
+    use crate::home::tests::drain;
+    let dir = tempfile::tempdir().unwrap();
+    let stl = dir.path().join("two.stl");
+    let mut surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 16);
+    let mut second = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 16);
+    for region in &mut second.regions {
+        region.name = format!("{}_2", region.name);
+        for t in &mut region.triangles {
+            for v in t.iter_mut() {
+                v[0] += 20.;
+            }
+        }
+    }
+    surface.regions.extend(second.regions);
+    std::fs::write(&stl, surface.to_ascii()).unwrap();
+    let mut app = Workspace {
+        case: dir.path().join("case").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    app.finish_geometry_pick(Ok(Some(stl)));
+    app.accept_import();
+    drain(&mut app);
+    assert!(app.preview_ready(), "{}", app.status);
+    app.domain.enabled = true;
+    app.domain.set_internal(false);
+    assert_eq!(app.body_count(), 2);
+    let pieces: Vec<String> = app.geometry_pieces().into_iter().map(|p| p.label).collect();
+    assert_eq!(pieces, ["Body 1", "Body 2"]);
+    // Both drawn; hide the second: its triangles are left out.
+    let drawn = |app: &Workspace| match app.view_surface() {
+        crate::home::ViewSurface::Wireframe {
+            shells: Some((of, shown)),
+            ..
+        } => of.iter().filter(|s| shown[**s]).count(),
+        _ => panic!("a wireframe of shells"),
+    };
+    let all = app.preview_mesh.as_ref().unwrap().triangles.len();
+    assert_eq!(drawn(&app), all);
+    app.set_piece_visible(&Key::Part(2), false);
+    assert_eq!(drawn(&app), all / 2);
+    assert_eq!(app.status, "Body 2 hidden");
+    assert!(
+        app.surface_description()
+            .contains(&format!("{all} triangles ({} hidden)", all / 2)),
+        "{}",
+        app.surface_description()
+    );
+    // Saved and reopened per piece.
+    let path = dir.path().join("two.flc");
+    app.save_document(path.clone()).unwrap();
+    drain(&mut app);
+    let mut reopened = Workspace::default();
+    reopened.open_document(path, false).unwrap();
+    reopened.preview_geometry();
+    drain(&mut reopened);
+    assert!(reopened.preview_ready(), "{}", reopened.status);
+    assert_eq!(reopened.body_count(), 2);
+    assert!(reopened.piece_visible(&Key::Part(1)));
+    assert!(!reopened.piece_visible(&Key::Part(2)));
+    // Rows with eyes, by keyboard and screen reader, at both sizes.
+    for size in SIZES {
+        let ctx = context();
+        reopened.navigate(Route::Setup(GEOMETRY));
+        frame_at(&mut reopened, &ctx, size, vec![]);
+        let names = labels(frame_at(&mut reopened, &ctx, size, vec![]));
+        for row in ["Body 1", "Body 2"] {
+            assert!(
+                names.iter().any(|n| n == row),
+                "{size:?}: {row} in {names:?}"
+            );
+        }
+    }
+}

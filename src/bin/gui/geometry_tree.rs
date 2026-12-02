@@ -64,11 +64,12 @@ impl Workspace {
     }
 
     /// How many bodies the model has (#147): a STEP model's, from its
-    /// faces; an STL, or a model not read yet, is one.
+    /// faces; an STL's connected shells (#177); a model not read yet is one.
     pub(super) fn body_count(&self) -> usize {
-        self.step_faces
-            .as_ref()
-            .map_or(1, |f| fluidcraft::step_faces::body_count(&f.bodies).max(1))
+        match &self.step_faces {
+            Some(f) => fluidcraft::step_faces::body_count(&f.bodies).max(1),
+            None => fluidcraft::step_faces::body_count(&self.stl_shells).max(1),
+        }
     }
 
     pub(super) fn piece_visible(&self, key: &Key) -> bool {
