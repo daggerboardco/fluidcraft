@@ -63,7 +63,7 @@ fn slices_round_trip_through_the_document_view() {
     s.select(a);
     s.range = Range::Selected;
     let value = s.value();
-    assert_eq!(value["version"], 1);
+    assert_eq!(value["version"], 2);
     assert_eq!(
         value["items"][1],
         json!({"name": "Plane 2", "normal": "X", "offset": 0.25, "visible": true})
@@ -213,7 +213,7 @@ fn naming_continues_from_loaded_names_without_next() {
 fn a_document_from_before_planes_reads_its_default_names_as_planes() {
     // #156: "Slice N" was the default name; it reads as "Plane N", and the
     // numbering goes on from it. A name the user typed is kept.
-    let s = Slices::from_value(&json!({"items": [
+    let s = Slices::from_value(&json!({"version": 1, "next": 3, "items": [
         {"name": "Slice 2", "normal": "X", "offset": 0.25, "visible": true},
         {"name": "Slice of pipe", "normal": "Y", "offset": 0.0, "visible": true},
     ]}));
@@ -222,4 +222,19 @@ fn a_document_from_before_planes_reads_its_default_names_as_planes() {
     let mut s = s;
     let id = s.add_default(&BOUNDS).unwrap();
     assert_eq!(s.get(id).unwrap().name, "Plane 3");
+}
+
+#[test]
+fn a_typed_slice_name_is_never_renamed() {
+    // "Slice 5" with the numbering only at 3 was not a default name: typed.
+    let s = Slices::from_value(&json!({"version": 1, "next": 3, "items": [
+        {"name": "Slice 5", "normal": "X", "offset": 0.25, "visible": true},
+    ]}));
+    assert_eq!(s.items()[0].name, "Slice 5");
+    // Saved since planes: any "Slice N" is one the user typed.
+    let s = Slices::from_value(&json!({"version": 2, "next": 9, "items": [
+        {"name": "Slice 2", "normal": "X", "offset": 0.25, "visible": true},
+    ]}));
+    assert_eq!(s.items()[0].name, "Slice 2");
+    assert_eq!(s.value()["version"], 2);
 }

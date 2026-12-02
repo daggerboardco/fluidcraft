@@ -350,8 +350,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Results: slices are now called planes everywhere in the app and its docs (#156): the
   toolbar's Plane button, Plane 1, Plane 2… in the Design study tree, Selected plane, Plane
-  normal, Plane offset, Default plane, "No planes". A document saved with "Slice N" names
-  opens with them as "Plane N"; names you typed are kept. The plane offset has its own unit
+  normal, Plane offset, Default plane, "No planes". A document saved with "Slice N" default names
+  opens with them as "Plane N"; names you typed (even "Slice 5") are kept. The plane offset has its own unit
   selector (#172), like every other value field: choosing a unit is the named command Change
   unit, saved with the document; until then it follows the study's length unit.
 

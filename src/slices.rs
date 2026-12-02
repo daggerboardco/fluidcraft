@@ -7,7 +7,8 @@ use crate::section::{self, Axis};
 use serde_json::{json, Value};
 
 /// The saved form's version.
-const VERSION: u64 = 1;
+/// 2: names are "Plane N"; a "Slice N" in a version-2 document was typed.
+const VERSION: u64 = 2;
 /// Offsets past this magnitude are not plausible coordinates (the field
 /// reader's own limit on values).
 const MAX_OFFSET: f64 = 1e100;
@@ -209,6 +210,8 @@ impl Slices {
             return out;
         }
         out.defined = true;
+        let saved_version = value["version"].as_u64().unwrap_or(1);
+        let saved_next = value["next"].as_u64();
         let mut unnamed = Vec::new();
         for item in value["items"].as_array().into_iter().flatten() {
             if out.items.len() >= MAX_SLICES {
@@ -233,13 +236,18 @@ impl Slices {
                 .collect();
             // A default name: "Plane N", or "Slice N" from a document saved
             // before planes were called planes (#156), which reads as
-            // "Plane N". Names the user typed are kept as they are.
-            let number = ["Plane ", "Slice "].iter().find_map(|prefix| {
+            // "Plane N". "Slice N" is a default name only in such a document
+            // and only when its number was already given out (below the
+            // saved `next`); any other is a name the user typed, kept.
+            let number = |prefix: &str| {
                 name.strip_prefix(prefix)
                     .and_then(|n| n.parse::<u32>().ok())
                     .filter(|n| *n < MAX_NUMBER)
+            };
+            let old_default = number("Slice ").filter(|n| {
+                saved_version < 2 && saved_next.is_none_or(|next| u64::from(*n) < next)
             });
-            if let Some(n) = number {
+            if let Some(n) = number("Plane ").or(old_default) {
                 out.next_number = out.next_number.max(n + 1);
                 name = format!("Plane {n}");
             }
