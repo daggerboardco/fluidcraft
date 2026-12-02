@@ -816,3 +816,103 @@ fn hidden_bodies_of_the_earlier_numbering_are_shown_again_with_a_note() {
         assert_eq!(app.hidden_value()["bodies"], "file");
     }
 }
+
+/// Two touching cubes read as two bodies from the file, previewed, with
+/// Internal flow and a case folder holding its mesh dictionaries.
+fn two_bodies_internal(dir: &std::path::Path) -> Workspace {
+    let (mut app, root) = crate::home::tests::fixture_with_model(
+        dir,
+        "two-fluid-bodies",
+        &two_touching_cubes(true),
+        1.0,
+        false,
+    );
+    app.finish_preview(true);
+    crate::home::tests::drain(&mut app);
+    assert!(app.preview_ready(), "{}", app.status);
+    assert_eq!(app.body_count(), 2);
+    app.domain.set_internal(true);
+    let case = root.join("case");
+    std::fs::create_dir_all(case.join("system")).unwrap();
+    std::fs::write(case.join("system/blockMeshDict"), "").unwrap();
+    app.case = case.to_string_lossy().into_owned();
+    app
+}
+
+/// Review of #211: a STEP model of several bodies is refused plainly for
+/// Internal flow until the fluid body can be chosen: the Geometry branch,
+/// case creation, Solve's needs and Generate mesh all say so, naming the
+/// bodies; nothing is meshed or solved, so no late "disjoint shells"
+/// error comes from the mesher.
+#[test]
+fn a_model_of_several_bodies_is_refused_for_internal_flow_naming_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_bodies_internal(dir.path());
+    let names = |text: &str| text.contains("2 bodies (Body 1, Body 2)");
+    let blocker = app.internal_flow_blocker().expect("refused");
+    assert!(names(&blocker), "{blocker}");
+    assert!(app.creation_blocker().is_some_and(|b| names(&b)));
+    let needs = app.solve_needs();
+    assert!(needs.iter().any(|n| names(&n.text)), "{needs:?}");
+    // Generate mesh (F7 on Mesh) refuses with the same words.
+    app.select_branch(super::super::study_tree::Branch::Mesh);
+    app.build_stage();
+    assert!(app.job.is_none(), "nothing meshed");
+    assert!(names(&app.status), "{}", app.status);
+    // Solve lists it and starts nothing.
+    app.toolbar_solve();
+    assert!(app.job.is_none(), "nothing solved");
+    // External flow meshes around the model: not refused for this.
+    app.domain.set_internal(false);
+    assert!(app.internal_flow_blocker().is_none());
+}
+
+/// Review of #211: materials and initial conditions set on `body:N` with
+/// the earlier numbering are reset with the hidden set, and the note says
+/// so; never re-mapped onto whichever body now has that number. Saved with
+/// the file's numbering, they stay.
+#[test]
+fn assignments_of_the_earlier_numbering_are_reset_with_the_note() {
+    use fluidcraft::initial::Initial;
+    let water = fluidcraft::material_library::lookup("default/fluid/water").unwrap();
+    let moving = Initial {
+        velocity: [0.0, 0.0, 0.5],
+        pressure_pa: 0.0,
+    };
+    for saved_by_file in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _root) = crate::home::tests::fixture_with_model(
+            dir.path(),
+            "renumbered-assignments",
+            &two_touching_cubes(true),
+            1.0,
+            false,
+        );
+        app.bodies_from_file = saved_by_file;
+        app.materials = Default::default();
+        app.materials.assign(&[Key::Part(2).text()], &water);
+        app.initial_conditions
+            .set
+            .insert(Key::Part(2).text(), moving);
+        app.finish_preview(true);
+        crate::home::tests::drain(&mut app);
+        assert!(app.preview_ready(), "{}", app.status);
+        let kept = saved_by_file;
+        assert_eq!(
+            app.materials.reference_of(&Key::Part(2).text()).is_some(),
+            kept,
+            "{saved_by_file}"
+        );
+        assert_eq!(
+            app.initial_of(&Key::Part(2).text()) == moving,
+            kept,
+            "{saved_by_file}"
+        );
+        assert_eq!(
+            app.status.contains(crate::home::BODIES_RENUMBERED),
+            !kept,
+            "{}",
+            app.status
+        );
+    }
+}

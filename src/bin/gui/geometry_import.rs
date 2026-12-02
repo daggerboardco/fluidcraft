@@ -551,6 +551,24 @@ impl Workspace {
     }
 
     /// What blocks creating an internal-flow case from the imported geometry.
+    /// Internal flow meshes one fluid body: a model of several (#176) is
+    /// refused, naming them, until the fluid body can be chosen. None for
+    /// one body, or for External flow, which meshes around the model.
+    pub(super) fn bodies_blocker(&self) -> Option<String> {
+        let bodies = self.body_count();
+        if !self.domain.internal() || bodies < 2 {
+            return None;
+        }
+        let names: Vec<String> = (self.geometry_pieces().into_iter())
+            .filter(|p| matches!(p.key, fluidcraft::geometry_tree::Key::Part(_)))
+            .map(|p| p.label)
+            .collect();
+        Some(format!(
+            "The model has {bodies} bodies ({}): Internal flow meshes one fluid body, and choosing it comes in a later version. Import the fluid region on its own to generate the mesh and solve.",
+            names.join(", ")
+        ))
+    }
+
     pub(super) fn internal_flow_blocker(&self) -> Option<String> {
         let flow = self.domain.setup.internal.as_ref()?;
         if self.geometry.is_empty() {
@@ -558,6 +576,9 @@ impl Workspace {
         }
         if !self.preview_ready() {
             return None; // Preview first, said by the caller.
+        }
+        if let Some(why) = self.bodies_blocker() {
+            return Some(why);
         }
         match &self.regions {
             Some(regions) if !regions.is_empty() => {

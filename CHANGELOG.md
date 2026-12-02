@@ -473,9 +473,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - STEP bodies that touch are separate Geometry pieces (#176): bodies are read from the
   converter's bodies (one 3MF object each), not from faces that share a vertex, and the
   face-tagged preview names each face with its body (`face_7_body_2`). A STEP model of
-  several bodies is no longer refused when its faces are read. Hidden bodies saved with the
-  earlier numbering are shown again, with a note, rather than re-mapped; a preview stored
-  before keeps its numbering.
+  several bodies is read and previewed; for Internal flow, until the fluid body can be
+  chosen, creating the case, Generate mesh and Solve are refused with a message naming
+  the bodies ("The model has 2 bodies (Body 1, Body 2): …"), not a late mesher error.
+  Hidden bodies, materials and initial conditions saved with the earlier numbering are
+  shown again or cleared, with a note, rather than re-mapped; a preview stored before
+  keeps its numbering.
 - A STEP model that states its length unit, imported first into a study whose Unit
   system is not mm, was scaled as if its numbers were in the study's unit (an mm model in
   an inch study came in 25.4 times too large). Such a model is now imported at the size

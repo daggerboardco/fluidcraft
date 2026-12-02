@@ -736,6 +736,19 @@ impl StudyMaterials {
         true
     }
 
+    /// Unassign every body whose key `of` picks, keeping the others and the
+    /// Local copies they use: #176's renumbered bodies, whose saved
+    /// `body:N` may name another body now. Returns whether any was.
+    pub fn unassign_where(&mut self, of: impl Fn(&str) -> bool) -> bool {
+        let before = self.assignments.len();
+        self.assignments.retain(|key, _| !of(key));
+        let changed = self.assignments.len() != before;
+        if changed {
+            self.drop_unused();
+        }
+        changed
+    }
+
     /// Forget Local copies no assignment uses.
     fn drop_unused(&mut self) {
         let used: std::collections::BTreeSet<&String> = self.assignments.values().collect();

@@ -46,6 +46,16 @@ pub(super) struct Conditions {
 }
 
 impl Conditions {
+    /// Forget every entry (readable or not) whose key `of` picks: #176's
+    /// renumbered bodies, whose saved `body:N` may name another body now.
+    /// Returns whether any was.
+    pub(super) fn forget_where(&mut self, of: impl Fn(&str) -> bool) -> bool {
+        let before = self.set.len() + self.unreadable.len();
+        self.set.retain(|key, _| !of(key));
+        self.unreadable.retain(|key, _| !of(key));
+        self.set.len() + self.unreadable.len() != before
+    }
+
     /// Every body at the defaults, and nothing unreadable kept.
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {

@@ -54,7 +54,7 @@ pub(super) enum ViewSurface<'a> {
 
 /// Said when the bodies of a model are now read from its file and the hidden
 /// bodies saved with the earlier numbering are shown again (#176).
-pub(super) const BODIES_RENUMBERED: &str = "The model's bodies are now read from its file, so bodies that touch are separate pieces; the bodies hidden before are shown again.";
+pub(super) const BODIES_RENUMBERED: &str = "The model's bodies are now read from its file, so bodies that touch are separate pieces, numbered otherwise than before: the bodies hidden before are shown again, and their materials and initial conditions are cleared; set them again.";
 /// Said when a kept face-tagged preview is not used because the model
 /// file has changed in place since it was made.
 pub(super) const MODEL_FILE_CHANGED: &str =
@@ -712,13 +712,24 @@ impl Workspace {
                             faces.summaries.iter().map(|f| f.fingerprint()).collect();
                         let count = faces.faces.len();
                         // Bodies now read from the file (#176) may be numbered
-                        // otherwise than the touching-faces bodies a hidden set
-                        // was saved with: never re-mapped, shown again.
+                        // otherwise than the touching-faces bodies a hidden set,
+                        // materials and initial conditions were saved with:
+                        // never re-mapped; shown again and cleared, with a note.
                         if faces.bodies_from_file && !self.bodies_from_file {
                             let before = fluidcraft::step_faces::bodies_of(&faces.faces);
-                            if before != faces.bodies && self.geometry_tree.hidden.show_all_parts()
-                            {
-                                self.body_note = Some(BODIES_RENUMBERED.into());
+                            if before != faces.bodies {
+                                let part = |key: &str| {
+                                    matches!(
+                                        fluidcraft::geometry_tree::Key::parse(key),
+                                        Some(fluidcraft::geometry_tree::Key::Part(_))
+                                    )
+                                };
+                                let hidden = self.geometry_tree.hidden.show_all_parts();
+                                let materials = self.materials.unassign_where(part);
+                                let initial = self.initial_conditions.forget_where(part);
+                                if hidden || materials || initial {
+                                    self.body_note = Some(BODIES_RENUMBERED.into());
+                                }
                             }
                             self.bodies_from_file = true;
                         }

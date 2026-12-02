@@ -1420,12 +1420,18 @@ impl Workspace {
                 self.domain
                     .mesh_settings(ui, &mut self.layers, !self.geometry.is_empty());
                 ui.separator();
-                let ready = self.mesh_ready();
-                ui.label(if ready {
-                    "The surface preview is not the volume mesh."
-                } else {
-                    toolbar::MESH_FIRST
-                });
+                let refused = self.bodies_blocker();
+                let ready = self.mesh_ready() && refused.is_none();
+                match &refused {
+                    Some(why) => accessibility::status(ui, why),
+                    None => {
+                        ui.label(if ready {
+                            "The surface preview is not the volume mesh."
+                        } else {
+                            toolbar::MESH_FIRST
+                        });
+                    }
+                }
                 if let Some(summary) = self.existing_mesh_summary() {
                     accessibility::status(ui, &summary);
                 }
