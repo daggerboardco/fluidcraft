@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Repository
 
+- The project moved to a new public repository. Issue and pull request numbers
+  written before the move refer to the previous repository; open items were
+  recreated with new numbers (docs/previous-numbers.md).
+- SECURITY.md points to GitHub's private vulnerability reporting; the example
+  download notice no longer says the repository is private.
 - The default branch was renamed from `master` to `main` on 2026-12-03. Open pull
   requests now target `main`; CI runs on pushes to `main`, and the PR base check
   requires `main`. Update an existing clone with:

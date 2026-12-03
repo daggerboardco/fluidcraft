@@ -66,10 +66,9 @@ rerun checks and renew review after material changes. Build, lint and privacy ch
 pass. There is no admin self-merge exception. Without an independent reviewer, leave the
 PR pending. Owner scope approval does not replace independent review.
 
-**Enforcement gap:** the private repository's GitHub protection endpoint returned HTTP 403
-because of a hosting-plan restriction. These are contributor policies, not verified
-server-enforced gates. [Issue #18](https://github.com/daggerboardco/fluidcraft/issues/18)
-tracks enforcement. CODEOWNERS is the ownership map; its presence alone does not enforce
+**Enforcement:** branch protection for `main` is configured in the repository settings.
+Until that is verified, treat these as contributor policies, not server-enforced gates.
+[Issue #9](https://github.com/daggerboardco/fluidcraft/issues/9) tracks enforcement. CODEOWNERS is the ownership map; its presence alone does not enforce
 reviews. Do not bypass policy because the UI permits it.
 
 Follow [privacy](docs/privacy.md) before external writes. Publication and releases require

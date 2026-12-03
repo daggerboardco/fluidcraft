@@ -166,10 +166,9 @@ built examples:
    never creates releases or tags and never replaces an uploaded asset
    (no `--clobber`), because a replaced asset would no longer match the pins.
 
-While the repository is private, only collaborators can download release assets, and
-the app has no GitHub credential: a download then fails with HTTP 404 and the app
-announces that the example will be available when the repository is public
-(`PRIVATE_REPO_NOTICE`; revisit when the repository is public, #97).
+Release assets download without a GitHub account. Until a release carries an
+example's pack, its download fails with HTTP 404 and the app says that the example
+is not published for this version yet (`UNPUBLISHED_NOTICE`, #16).
 
 ### In the app
 

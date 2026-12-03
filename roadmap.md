@@ -28,11 +28,11 @@ history/private evidence, and must be requalified before promotion.
 
 | Milestone | Outcome and acceptance | Work |
 |---|---|---|
-| M0 — CPU foundation | Pinned runtime, correct domains/patches, geometry → mesh → serial/parallel solve → saved results; real-tool negative tests, conservation, analytical verification | [tool contracts](https://github.com/daggerboardco/fluidcraft/issues/7), [layers](https://github.com/daggerboardco/fluidcraft/issues/8), [read-only results](https://github.com/daggerboardco/fluidcraft/issues/9), [CPU workflow](https://github.com/daggerboardco/fluidcraft/issues/10) |
-| M1 — Fluids and flooded pumps | Sourced temperature-aware Newtonian fluids; incompressible single-phase rotating-reference-frame pump; accepted head/flow, torque, hydraulic efficiency and pressure distribution against reference data | [materials](https://github.com/daggerboardco/fluidcraft/issues/11), [validation](https://github.com/daggerboardco/fluidcraft/issues/12), [pumps](https://github.com/daggerboardco/fluidcraft/issues/13) |
-| M2 — Usable application and moving interfaces | GUI/CLI equivalence on proven engine; separately qualified transient rotor–stator and liquid–gas free-surface cases; temporal/grid sensitivity and conservation | [GUI](https://github.com/daggerboardco/fluidcraft/issues/14), [rotation/free surfaces](https://github.com/daggerboardco/fluidcraft/issues/15) |
-| M3 — Thermal systems | Heat exchangers, multiple fluids, temperature-dependent transport and required conjugate coupling; energy balance and independent reference agreement | [thermal planning](https://github.com/daggerboardco/fluidcraft/issues/16) |
-| M4 — Phase-change energy | Steam/water and other supported transitions; phase/property consistency, pressure dependence, mass/energy balance and reference validation | [phase-change planning](https://github.com/daggerboardco/fluidcraft/issues/16) |
+| M0 — CPU foundation | Pinned runtime, correct domains/patches, geometry → mesh → serial/parallel solve → saved results; real-tool negative tests, conservation, analytical verification | tool contracts, [layers](https://github.com/daggerboardco/fluidcraft/issues/1), read-only results, [CPU workflow](https://github.com/daggerboardco/fluidcraft/issues/2) |
+| M1 — Fluids and flooded pumps | Sourced temperature-aware Newtonian fluids; incompressible single-phase rotating-reference-frame pump; accepted head/flow, torque, hydraulic efficiency and pressure distribution against reference data | materials, [validation](https://github.com/daggerboardco/fluidcraft/issues/3), [pumps](https://github.com/daggerboardco/fluidcraft/issues/4) |
+| M2 — Usable application and moving interfaces | GUI/CLI equivalence on proven engine; separately qualified transient rotor–stator and liquid–gas free-surface cases; temporal/grid sensitivity and conservation | [GUI](https://github.com/daggerboardco/fluidcraft/issues/5), [rotation/free surfaces](https://github.com/daggerboardco/fluidcraft/issues/6) |
+| M3 — Thermal systems | Heat exchangers, multiple fluids, temperature-dependent transport and required conjugate coupling; energy balance and independent reference agreement | [thermal planning](https://github.com/daggerboardco/fluidcraft/issues/7) |
+| M4 — Phase-change energy | Steam/water and other supported transitions; phase/property consistency, pressure dependence, mass/energy balance and reference validation | [phase-change planning](https://github.com/daggerboardco/fluidcraft/issues/7) |
 
 Milestones are incomplete; M0 has prototypes and bounded checks, not end-to-end acceptance.
 Internal/external laminar verification precedes validated turbulent regimes. M1 starts
@@ -67,14 +67,14 @@ Preserve inspectable cases, scripting, cancellation and saved
 results. Distinguish validated, experimental and unsupported regimes. Publish user examples
 after demonstrated reference agreement; development verification fixtures are required now.
 
-[GPU qualification](https://github.com/daggerboardco/fluidcraft/issues/17) is a separate
+[GPU qualification](https://github.com/daggerboardco/fluidcraft/issues/8) is a separate
 performance track, not a first-release prerequisite. Require CPU equivalence and paired
 whole-case speedup; a GPU microbenchmark or solver-name switch is not accelerated CFD proof.
 
 ## Governance
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md). Owner approval is required for scope, supported
-physics, numerical thresholds and public releases. [Merge enforcement](https://github.com/daggerboardco/fluidcraft/issues/18)
+physics, numerical thresholds and public releases. [Merge enforcement](https://github.com/daggerboardco/fluidcraft/issues/9)
 tracks the gap between policy and available hosting controls. Publication needs explicit
 authorization and sanitized artifacts. Exact dependency licensing/packaging must be reviewed;
 another project's CAD-specific restrictions do not transfer to this OpenFOAM application.
