@@ -1,0 +1,34 @@
+# PROTOTYPE (wayfinder ticket #95) - throwaway, never published.
+# Repackages openfoam.org's own Ubuntu 26.04 package of OpenFOAM 14 (pack 20261008)
+# on the user's machine. Nothing OpenFOAM is redistributed by Fluidcraft.
+pkgname=openfoam14-bin
+_pack=20261008
+pkgver=14.${_pack}
+pkgrel=1
+pkgdesc="OpenFOAM 14 (openfoam.org), repackaged from the pinned Ubuntu 26.04 package"
+arch=('x86_64')
+url="https://openfoam.org"
+license=('GPL-3.0-or-later')
+# Runtime libraries the binaries link (checked with ldd on Arch).
+# The Ubuntu 26.04 build links Open MPI 5 (libmpi.so.40), the same ABI as Arch's openmpi.
+depends=('bash' 'glibc' 'gcc-libs' 'libgomp' 'zlib' 'openmpi' 'scotch')
+optdepends=('gcc: compile user code with wmake'
+            'make: compile user code with wmake'
+            'flex: compile user code with wmake'
+            'gnuplot: foamMonitor plots')
+provides=('openfoam14')
+conflicts=('openfoam14')
+options=('!strip' '!debug')
+# openfoam.org redirects to a plain-http mirror, so the sha256 pin is what makes the download trustworthy.
+source=("https://dl.openfoam.org/ubuntu/dists/resolute/main/binary-amd64/openfoam14_${_pack}_amd64.deb")
+sha256sums=('a8f00077c7b14054cce2689eb91cdcfb7f7497045b88cc91568fb173dd55fba7')
+noextract=("openfoam14_${_pack}_amd64.deb")
+
+package() {
+  bsdtar -xf "openfoam14_${_pack}_amd64.deb" data.tar.zst
+  bsdtar -xf data.tar.zst -C "$pkgdir"
+  # ParaView reader plugins need Ubuntu's ParaView 6.0 (Qt 6, VTK 9.5); Fluidcraft never calls ParaView.
+  rm -rf "$pkgdir"/opt/openfoam14/platforms/linux64GccDPInt32Opt/lib/paraview-*
+  # Debian packaging metadata has no meaning on Arch.
+  rm -rf "$pkgdir"/usr/share/doc "$pkgdir"/usr/share/lintian
+}
