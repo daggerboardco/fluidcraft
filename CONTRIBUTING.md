@@ -56,7 +56,7 @@ not passes. Explain omitted application checks on documentation changes; CI stil
 ## Independent review and merge
 
 Reviewers check changes against [CODING_STANDARDS.md](CODING_STANDARDS.md).
-Base pull requests on `master`; CI fails a pull request with any other base.
+Base pull requests on `main`; CI fails a pull request with any other base.
 Request review after acceptance evidence and privacy inspection. Titles and summaries
 must stand alone without chat context. Link the issue and dependency evidence.
 At least one independent qualified reviewer must approve, with code-owner review for owned

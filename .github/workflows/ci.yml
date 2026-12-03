@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   # Every PR gets the same unprivileged checks; pr-base.yml checks the base branch.
   pull_request:
 

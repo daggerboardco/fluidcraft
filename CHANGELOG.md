@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Repository
+
+- The default branch was renamed from `master` to `main` on 2026-12-03. Open pull
+  requests now target `main`; CI runs on pushes to `main`, and the PR base check
+  requires `main`. Update an existing clone with:
+
+  ```sh
+  git branch -m master main
+  git fetch origin
+  git branch -u origin/main main
+  git remote set-head origin -a
+  ```
+
 ### Removed
 
 - The Boundary conditions task pane panel and the separate region naming (#150): the
