@@ -17,6 +17,18 @@ running 4 tests
 test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.2s
 """
 
+# A test binary that crashed (no result line of its own) after others
+# passed: cargo stops there, every result line it printed says ok.
+CRASHED = LOG + """
+running 5 tests
+thread 'main' has overflowed its stack
+fatal runtime error: stack overflow
+error: test failed, to rerun pass `--bin fluidcraft-gui`
+
+Caused by:
+  process didn't exit successfully: `target/debug/deps/fluidcraft_gui-0123` (signal: 6, SIGABRT: process abort signal)
+"""
+
 
 class Counts(unittest.TestCase):
     def test_sums_every_test_binary(self):
@@ -28,6 +40,16 @@ class Counts(unittest.TestCase):
                          '- `gui.log`: FAILED: 8 passed, 1 failed, 1 ignored (3 test binaries)')
         self.assertEqual(ev.log_line('test.log', LOG),
                          '- `test.log`: ok: 5 passed, 0 failed, 1 ignored (2 test binaries)')
+
+    def test_a_crashed_binary_makes_the_log_failed(self):
+        self.assertEqual(ev.log_line('gui.log', CRASHED),
+                         '- `gui.log`: FAILED: 5 passed, 0 failed, 1 ignored (2 test binaries; '
+                         'cargo reported an error: a test binary crashed or did not build)')
+        for marker in ('error: test failed, to rerun pass `--lib`',
+                       "process didn't exit successfully: `x`",
+                       'error[E0425]: cannot find value `x`',
+                       'error: could not compile `fluidcraft` (bin "fluidcraft-gui" test)'):
+            self.assertIn('FAILED', ev.log_line('x.log', LOG + marker + '\n'), marker)
 
     def test_a_log_without_results_is_not_a_pass(self):
         line = ev.log_line('broken.log', 'error[E0425]: cannot find value\n')

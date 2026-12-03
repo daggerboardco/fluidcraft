@@ -40,13 +40,24 @@ def counts(text):
     return total
 
 
+# What cargo prints when a test binary crashed (no result line of its
+# own) or a target did not compile: the result lines before it can all say
+# ok, so they alone are not a pass.
+CARGO_ERROR = re.compile(
+    r"^error: test failed|process didn't exit successfully|^error\[E\d+\]|could not compile",
+    re.M)
+
+
 def log_line(name, text):
     c = counts(text)
     if c['binaries'] == 0:
         return f'- `{name}`: **no test results found** (the run did not finish or did not build)'
-    verdict = 'FAILED' if c['failed'] or c['failed_binaries'] else 'ok'
+    crashed = CARGO_ERROR.search(text) is not None
+    verdict = 'FAILED' if c['failed'] or c['failed_binaries'] or crashed else 'ok'
+    note = ('; cargo reported an error: a test binary crashed or did not build'
+            if crashed else '')
     return (f'- `{name}`: {verdict}: {c["passed"]} passed, {c["failed"]} failed, '
-            f'{c["ignored"]} ignored ({c["binaries"]} test binaries)')
+            f'{c["ignored"]} ignored ({c["binaries"]} test binaries{note})')
 
 
 def checks(pr, run=subprocess.run):
