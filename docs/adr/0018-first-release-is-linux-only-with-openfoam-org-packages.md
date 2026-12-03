@@ -3,7 +3,7 @@
 openfoam.org publishes OpenFOAM 14 binaries only as Ubuntu packages. The supported ways to run them on macOS and Windows go through a virtual machine (Multipass, a Podman machine or WSL2). We plan to run a native solver on macOS and Windows later, so building that virtual-machine layer now would mean a solver runner, path translation, setup steps and virtualisation checks that get thrown away. So the first release supports **Linux only**: Ubuntu LTS and Arch. macOS and Windows follow in a later release, together with a native solver there.
 
 - **Ubuntu 22.04, 24.04 and 26.04:** openfoam.org's apt package `openfoam14`, pinned to pack 20261008, installed without recommended packages (Fluidcraft never calls ParaView) and held with `apt-mark hold`. On 26.04 the app sets `HWLOC_COMPONENTS=-gl` before loading the OpenFOAM environment, because it hangs otherwise.
-- **Arch:** an AUR `-bin` package that downloads the same pinned Ubuntu package from openfoam.org and repackages it on the user's machine. A prototype must first show that it runs the examples on Arch. The existing source-built `openfoam-org` AUR package is the documented fallback, and the app already finds it. Fluidcraft itself is also offered as an AUR `-bin` package.
+- **Arch:** an AUR `-bin` package that downloads the same pinned pack from openfoam.org, as its Ubuntu 26.04 build, and repackages it on the user's machine. That build links Open MPI 5, as Arch does, and its other libraries come from Arch's own packages (`openmpi`, `scotch`, `zlib`, `libgomp`). The prototype (#95) ran the pipe example on Arch: meshing, a serial solve and a 4-rank solve, passing the reference check. Because Arch is rolling, the package checks its libraries when it is built. The existing source-built `openfoam-org` AUR package is the documented fallback, and the app already finds it. Fluidcraft itself is also offered as an AUR `-bin` package.
 - **Built locally, never published:** Fluidcraft doesn't distribute OpenFOAM binaries, images or root file systems. The user's machine downloads them from openfoam.org and builds anything that needs building. That keeps GPL-3 §6 source-offer duties off the project.
 - **The app installs the solver:** a first-run "Set up solver" step asks for admin once, shows its progress, and can be re-run from Preferences to repair an install.
 - **Solver updates:** the update button updates only the app. A newer pinned pack arrives only with an app release, and the app asks before upgrading the solver. The old solver keeps working until the user accepts.
@@ -15,7 +15,7 @@ openfoam.org publishes OpenFOAM 14 binaries only as Ubuntu packages. The support
 - **Podman on Arch:** rejected in favour of a native package.
 - **Docker Desktop:** rejected, because its licence binds larger organisations.
 - **Shipping our own OpenFOAM build or a published image:** rejected, because of the GPL-3 source duties and the rebuild work, and because there's no upstream macOS or Windows target.
-- **The source-built AUR package as the main Arch route:** rejected, because it compiles for hours, uses Arch's Open MPI 5 instead of the tested 4.1, and its pins belong to a third-party maintainer.
+- **The source-built AUR package as the main Arch route:** rejected, because it compiles for hours and its pins belong to a third-party maintainer.
 
 ## Consequences
 
