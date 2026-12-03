@@ -81,23 +81,24 @@ class Assemble(unittest.TestCase):
         })
         code, out, _ = f.run()
         self.assertEqual(code, 0)
+        # One Added section: the fragments' entries above the older ones.
         self.assertEqual(out, CHANGELOG.replace(
-            '## [Unreleased]\n\n',
-            '## [Unreleased]\n\n### Added\n\n- Twelve added.\n- Seven added.\n\n'
-            '### Fixed\n\n- Seven fixed.\n\n'))
+            '## [Unreleased]\n\n### Added\n\n- Older entry.\n',
+            '## [Unreleased]\n\n### Added\n\n- Twelve added.\n- Seven added.\n- Older entry.\n\n'
+            '### Fixed\n\n- Seven fixed.\n'))
         # A dry run changes nothing.
         self.assertEqual(f.changelog.read_text(), CHANGELOG)
         self.assertTrue((f.changes / '7-older.md').exists())
 
     def test_write_keeps_everything_else_and_removes_only_fragments(self):
-        f = Folder(self, {'7-older.md': '### Fixed\n\n- Seven fixed.\n'})
+        f = Folder(self, {'7-older.md': '### Added\n\n- Seven added.\n'})
         code, _, _ = f.run('--write')
         self.assertEqual(code, 0)
         text = f.changelog.read_text()
         self.assertIn('- Older entry.', text)
         self.assertIn('## [0.1.0] - 2026-01-01', text)
         self.assertIn('- First release.', text)
-        self.assertLess(text.index('- Seven fixed.'), text.index('- Older entry.'))
+        self.assertLess(text.index('- Seven added.'), text.index('- Older entry.'))
         self.assertEqual(sorted(p.name for p in f.changes.iterdir()), ['README.md'])
 
     def test_a_release_moves_unreleased_and_fragments_into_the_version(self):
@@ -112,13 +113,13 @@ Intro.
 
 ## [0.2.0] - 2027-01-15
 
-### Fixed
-
-- Seven fixed.
-
 ### Added
 
 - Older entry.
+
+### Fixed
+
+- Seven fixed.
 
 ## [0.1.0] - 2026-01-01
 
@@ -126,6 +127,27 @@ Intro.
 
 - First release.
 """)
+
+    def test_same_named_sections_are_merged_in_keep_a_changelog_order(self):
+        changelog = CHANGELOG.replace(
+            '### Added\n\n- Older entry.\n',
+            'Prose kept.\n\n### Fixed\n\n- Old fix.\n\n### Added\n\n- Older entry.\n'
+            '  continued.\n\n### Fixed\n\n- Another old fix.\n\n### Notes\n\n- Kept as is.\n')
+        f = Folder(self, {'7-a.md': '### Fixed\n\n- Seven fixed.\n\n### Added\n\n- Seven added.\n'},
+                   changelog)
+        code, out, _ = f.run()
+        self.assertEqual(code, 0)
+        unreleased = out.split('## [Unreleased]\n\n', 1)[1].split('## [0.1.0]')[0]
+        self.assertEqual(unreleased, 'Prose kept.\n\n'
+                         '### Added\n\n- Seven added.\n- Older entry.\n  continued.\n\n'
+                         '### Fixed\n\n- Seven fixed.\n- Old fix.\n- Another old fix.\n\n'
+                         '### Notes\n\n- Kept as is.\n\n')
+        code, _, _ = f.run('--version', '0.2.0', '--date', '2027-01-15', '--write')
+        self.assertEqual(code, 0)
+        text = f.changelog.read_text()
+        self.assertEqual(text.count('### Fixed'), 1, text)  # 0.2.0's, merged
+        released = text.split('## [0.2.0] - 2027-01-15\n\n', 1)[1].split('## [0.1.0]')[0]
+        self.assertEqual(released, unreleased)
 
     def test_a_bad_fragment_stops_everything(self):
         f = Folder(self, {'7-ok.md': '### Fixed\n\n- ok\n', 'oops.md': '- no section\n'})

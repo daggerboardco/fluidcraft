@@ -21,8 +21,9 @@ Usage:
                                              release: the Unreleased entries and the
                                              fragments become that version's section
 
-Without --version the fragments are added at the top of [Unreleased], newest
-(highest number) first within each section.
+Without --version the fragments are added to [Unreleased], merged into its
+sections of the same name (one "### Added", not two), newest (highest number)
+first and above the entries already there.
 """
 import argparse
 import re
@@ -99,33 +100,58 @@ def fragments(changes):
     return sorted(found, key=lambda f: (-f[0], f[1]))
 
 
-def block(found):
-    """The assembled sections, in Keep a Changelog order."""
+def split_sections(text):
+    """(preamble, {section: [body, …]}) of a changelog block: the text
+    before its first "### " heading, and each heading's bodies (a heading
+    given twice has two), in the order the headings first appear."""
+    preamble, sections, body = [], {}, None
+    for line in text.splitlines():
+        if line.startswith('### '):
+            body = []
+            sections.setdefault(line[4:].strip(), []).append(body)
+        elif body is None:
+            preamble.append(line)
+        else:
+            body.append(line)
+    return ('\n'.join(preamble).strip('\n'),
+            {name: ['\n'.join(b).strip('\n') for b in bodies]
+             for name, bodies in sections.items()})
+
+
+def block(found, existing=''):
+    """The fragments' entries merged with the `existing` block (what is
+    under Unreleased): one section per name, in Keep a Changelog order (any
+    other heading after them, as it came), the fragments' entries first,
+    newest first. Text before the first heading stays on top."""
+    preamble, sections = split_sections(existing)
+    names = SECTIONS + [n for n in sections if n not in SECTIONS]
     out = []
-    for section in SECTIONS:
-        items = [i for _, _, sections in found for i in sections.get(section, [])]
-        if items:
-            out.append(f'### {section}\n\n' + '\n'.join(items) + '\n')
-    return '\n'.join(out)
+    for section in names:
+        items = [i for _, _, frag in found for i in frag.get(section, [])]
+        parts = (['\n'.join(items)] if items else []) + [b for b in sections.get(section, []) if b]
+        if parts:
+            out.append(f'### {section}\n\n' + '\n'.join(parts) + '\n')
+    merged = '\n'.join(out)
+    return f'{preamble}\n\n{merged}' if preamble else merged
 
 
 def assemble(changelog, found, version=None, date=None):
-    """`changelog` with the fragments' entries added."""
+    """`changelog` with the fragments' entries added, merged into the
+    Unreleased sections of the same name."""
     if UNRELEASED not in changelog.splitlines():
         raise FragmentError(f'CHANGELOG.md has no "{UNRELEASED}" heading')
     if not found:
         return changelog
     head, rest = changelog.split(UNRELEASED + '\n', 1)
-    new = block(found)
-    if version is None:
-        return f'{head}{UNRELEASED}\n\n{new}\n{rest.lstrip(chr(10))}'
-    # A release: what was under Unreleased joins the fragments in the new
-    # version's section; Unreleased is left empty.
     match = re.search(r'^## \[', rest, re.M)
     unreleased, older = (rest[:match.start()], rest[match.start():]) if match else (rest, '')
-    body = new + ('\n' + unreleased.strip('\n') + '\n' if unreleased.strip() else '')
+    new = block(found, unreleased)
     tail = '\n' + older if older else ''
-    return f'{head}{UNRELEASED}\n\n## [{version}] - {date}\n\n{body}{tail}'
+    if version is None:
+        return f'{head}{UNRELEASED}\n\n{new}{tail}'
+    # A release: what was under Unreleased joins the fragments in the new
+    # version's section; Unreleased is left empty.
+    return f'{head}{UNRELEASED}\n\n## [{version}] - {date}\n\n{new}{tail}'
 
 
 def main(argv=None):
