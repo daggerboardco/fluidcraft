@@ -58,6 +58,10 @@ GUI changes also run `cargo clippy --features gui-tests --all-targets -- -D warn
 `FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests --bin fluidcraft-gui screenshot_scenes -- --ignored`
 ([details](docs/gui.md)), check them for private content and attach the relevant ones.
 
+A user-visible change adds one changelog fragment, `changes/<PR-or-issue>-<slug>.md`,
+instead of editing `CHANGELOG.md`; [changes/README.md](changes/README.md) gives the format,
+and `scripts/assemble_changelog.py` assembles the fragments into `CHANGELOG.md` at a release.
+
 Read [validation](docs/validation.md) for numerical, geometry and real-tool changes.
 Report commands, versions, results and gaps: skipped, unavailable and failed checks are
 not passes. Explain omitted application checks on documentation changes; CI still runs.

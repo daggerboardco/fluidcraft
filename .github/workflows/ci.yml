@@ -114,6 +114,8 @@ jobs:
           fetch-depth: 0
       - name: Test privacy guard
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Check changelog fragments
+        run: python3 scripts/assemble_changelog.py --check
       - name: Scan tracked content and outgoing messages
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
