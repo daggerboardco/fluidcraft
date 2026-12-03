@@ -56,8 +56,12 @@ Terms are those of the [domain glossary](CONTEXT.md).
 - A security check (a refusal of links, paths, folders, inputs or environments) ships
   with committed adversarial cases: crafted inputs that must be refused or asked about.
   Every probe a reviewer builds against it becomes one of those tests.
-- Every new numeric acceptance or verdict threshold (a tolerance, a limit, a pass/fail
-  bound) cites the ADR or the owner's approval it comes from, beside the number.
+- Every new product or verification threshold cites the ADR or the owner's approval it
+  comes from, beside the number: a solver or verification acceptance bound (a
+  convergence residual, an error tolerance against a reference solution) and any limit
+  behind a pass/fail verdict the app shows the user. A unit test's floating-point
+  comparison tolerance (`(a - b).abs() < 1e-9`) is not such a threshold and needs no
+  citation.
 - A change to a format the app writes (documents, preferences, My Materials) adds a
   fixture saved in the new format to `tests/fixtures/documents/`, with its test
   ([how](tests/fixtures/documents/README.md)); older fixtures keep opening unchanged.
