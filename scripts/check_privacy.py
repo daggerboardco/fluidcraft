@@ -13,7 +13,8 @@ RULES = {
     "credential-url": rb"https?://[^\s/:]+:[^\s/@]+@",
 }
 
-# SHA-256 of lowercase names of other companies' products and of those companies.
+# SHA-256 of lowercase names of proprietary engineering software (CFD, CAD and simulation
+# tools) and of the companies behind it.
 # Only the hashes are published; never add the names themselves anywhere in the repository.
 NAME_HASHES = frozenset({
     '01f8175a6081d926cc70ab44f8c9a39898d2029f1a02d908733d6e72308f5976',
