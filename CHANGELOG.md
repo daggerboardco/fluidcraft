@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-03
+
 ### Repository
 
 - The project moved to a new public repository. Issue and pull request numbers
@@ -655,3 +657,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (Ginkgo CUDA → OGL against OF14 → cavity case vs CPU baseline → speedup),
   made the accuracy gate a **tolerance band** (GPU runs are non-deterministic),
   and set OGL/CUDA as the primary CUDA path with PETSc fallback.
+
+[Unreleased]: https://github.com/daggerboardco/fluidcraft/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/daggerboardco/fluidcraft/releases/tag/v0.1.0
