@@ -13,11 +13,11 @@ jobs:
   pr-base:
     runs-on: ubuntu-latest
     steps:
-      - name: Require base branch master
+      - name: Require base branch main
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          if [ "$BASE_REF" != "master" ]; then
-            echo "::error::This pull request is based on '$BASE_REF'. Base pull requests on master: edit the pull request and change its base branch to master."
+          if [ "$BASE_REF" != "main" ]; then
+            echo "::error::This pull request is based on '$BASE_REF'. Base pull requests on main: edit the pull request and change its base branch to main."
             exit 1
           fi
