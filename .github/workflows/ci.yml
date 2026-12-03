@@ -92,12 +92,24 @@ jobs:
   # Mutation testing of the code a pull request changes (CONTRIBUTING.md,
   # "Mutation testing"): a mutant in a changed line that no test notices fails
   # the job. The GUI binary is excluded in .cargo/mutants.toml.
+  #
+  # --in-place mutates the checkout itself so the cached `target` is reused
+  # (a copied tree rebuilds from scratch). cargo-mutants cannot combine
+  # --in-place with --jobs, so the mutants are split into shards instead, one
+  # runner each (https://mutants.rs/shards.html); every shard sees the same diff.
+  # A shard with no mutants in it passes.
   mutants:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    # A job stopped by this limit was cut short: that is not "mutants survived".
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     env:
       CARGO_MUTANTS_VERSION: "27.1.0"
+      SHARDS: 4
     steps:
       - uses: actions/checkout@v7
         with:
@@ -119,7 +131,7 @@ jobs:
         if: steps.mutants-bin.outputs.cache-hit != 'true'
         run: cargo install --locked "cargo-mutants@$CARGO_MUTANTS_VERSION"
 
-      - name: Cache cargo registry
+      - name: Cache cargo registry and target
         uses: actions/cache@v6
         with:
           path: |
@@ -129,19 +141,34 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-mutants-build-
 
-      - name: Mutants in the changed lines
+      - name: Mutants in the changed lines (shard ${{ matrix.shard }} of 4)
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          SHARD: ${{ matrix.shard }}
         shell: bash
+        # Exit codes: https://mutants.rs/exit-codes.html
         run: |
-          git diff "$BASE"...HEAD > pr.diff
-          cargo mutants --in-diff pr.diff --no-shuffle --timeout-multiplier 3
+          git diff "$BASE"...HEAD > "$RUNNER_TEMP/pr.diff"
+          set +e
+          cargo mutants --in-place --in-diff "$RUNNER_TEMP/pr.diff" --shard "$SHARD/$SHARDS" \
+            --no-shuffle --timeout-multiplier 3
+          code=$?
+          set -e
+          case $code in
+            0) echo "Every mutant in this shard was caught." ;;
+            2) echo "::error::Mutants survived: no test noticed them (mutants.out/missed.txt). Add the test that catches each, or a justified exclude_re in .cargo/mutants.toml." ;;
+            3) echo "::error::Mutant tests TIMED OUT (exit 3). This is not a survived mutant: the mutation probably made a loop endless, or the timeout is too low (mutants.out/timeout.txt)." ;;
+            4) echo "::error::The tests fail or hang without any mutation (exit 4): fix the baseline first; no mutant was tested." ;;
+            5|6) echo "::error::The diff does not apply to the tree (exit $code): no mutant was tested." ;;
+            *) echo "::error::cargo-mutants stopped with exit $code (usage or internal error): no verdict on the mutants." ;;
+          esac
+          exit $code
 
       - name: Keep the mutation report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: mutants.out
+          name: mutants.out-shard-${{ matrix.shard }}
           path: mutants.out
           if-no-files-found: ignore
 

@@ -85,8 +85,14 @@ git diff origin/master...HEAD > pr.diff
 cargo mutants --in-diff pr.diff
 ~~~
 
+CI mutates the checkout in place (`--in-place`, so the cached build is reused) and splits
+the mutants into four shards, one runner each (`--shard k/4`). Locally, `--in-place`
+reuses your `target` too, but do not edit or build the tree while it runs.
+
 `mutants.out/missed.txt` lists the mutants no test caught: add the test that catches
-each. When none should be written (logging, a message's wording, a mutant equivalent
+each. A timeout (exit code 3, `mutants.out/timeout.txt`) is not a surviving mutant: the
+mutation usually made a loop endless, or the timeout is too low; the job says which it
+was. A job cut short by its time limit gives no verdict at all. When none should be written (logging, a message's wording, a mutant equivalent
 to the original), add its regex to `exclude_re` in `.cargo/mutants.toml` with the reason
 on the line above, and say so in the pull request; the reviewer checks the reason.
 
