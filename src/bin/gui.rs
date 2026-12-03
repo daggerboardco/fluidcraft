@@ -42,6 +42,9 @@ mod ribbon;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/screenshot_scenes.rs"]
 mod screenshot_scenes;
+#[cfg(test)]
+#[path = "gui/setup_writes_tests.rs"]
+mod setup_writes_tests;
 #[path = "gui/simulations.rs"]
 mod simulations;
 #[path = "gui/solver_setup.rs"]

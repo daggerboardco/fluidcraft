@@ -1,0 +1,763 @@
+//! Every setup change is a named, undoable command (ADR 0015): a direct
+//! write to a setting outside the command layer bypasses Undo.
+//!
+//! The settings are not listed by hand. They are every `Workspace` field
+//! the study saves as its setup (read from `merged_setup_value` in
+//! `documents.rs`), so a setting added there is covered the day it is
+//! saved. A write is an assignment (`=`, `+=`, …) to the field or anything
+//! inside it, a `&mut` borrow of it, or a method call on it that is not
+//! known to take `&self`: the read-only methods are found in the sources
+//! (`fn name(&self` and no `fn name(&mut self` anywhere) plus a short list
+//! of standard-library readers. Anything else is a write unless
+//! [`ALLOWED`] names the file, the function and the field, with a reason.
+
+use std::collections::BTreeSet;
+
+/// Fields `merged_setup_value` reads that are not settings.
+const NOT_SETTINGS: [(&str, &str); 1] = [(
+    "documents",
+    "the open document's saved setup and baselines: what was loaded, kept to merge with",
+)];
+
+/// Standard-library methods that only read.
+const STD_READS: [&str; 41] = [
+    "as_deref",
+    "as_ref",
+    "as_slice",
+    "as_str",
+    "chars",
+    "clone",
+    "cloned",
+    "contains",
+    "contains_key",
+    "copied",
+    "ends_with",
+    "eq",
+    "filter",
+    "first",
+    "get",
+    "is_empty",
+    "is_finite",
+    "is_none",
+    "is_none_or",
+    "is_ok",
+    "is_some",
+    "is_some_and",
+    "iter",
+    "keys",
+    "last",
+    "len",
+    "map",
+    "map_or",
+    "max",
+    "min",
+    "ne",
+    "starts_with",
+    "to_owned",
+    "to_bits",
+    "to_string",
+    "to_vec",
+    "trim",
+    "unwrap_or",
+    "unwrap_or_default",
+    "unwrap_or_else",
+    "values",
+];
+
+/// Read-only methods whose name some other type also declares with
+/// `&mut self`: (name, reason). Each must still collide.
+const COLLIDING_READS: [(&str, &str); 2] = [
+    (
+        "label",
+        "the unit and flow-type labels take self or &self; the &mut one is the case-file parser's",
+    ),
+    (
+        "value",
+        "the settings' saved values take &self; the &mut one is the flow editor's private field drawer, never called on a setting",
+    ),
+];
+
+/// Writes that are not setup changes, or not yet commands: (file,
+/// function, field, reason). Field `*` is any setting, for the command
+/// layer itself and document replacement. Every entry must still match a
+/// write (a stale entry fails the test).
+pub(super) const ALLOWED: [(&str, &str, &str, &str); 22] = [
+    // The command layer: these functions are what a command runs.
+    ("commands.rs", "write", "*", "the command layer: a command's value written"),
+    ("commands.rs", "put_model", "*", "the command layer: Undo and Redo of Import geometry"),
+    ("commands.rs", "import_model_command", "scale", "the command layer: Import geometry in a new unit"),
+    ("commands.rs", "resize_lengths", "*", "the command layer: Change length units, resized"),
+    ("boundary_conditions.rs", "put_boundaries", "domain", "the command layer: a boundary-conditions command"),
+    ("geometry_import.rs", "import_model", "face_names", "run by the Import geometry command, which records the names"),
+    ("geometry_import.rs", "import_model", "face_fingerprints", "run by the Import geometry command, which records them"),
+    // Document replacement (Open, New, Close, recovery, a scenario switch).
+    ("documents.rs", "apply_setup_value", "*", "document replacement: the setup read from the document"),
+    ("documents.rs", "settle_legacy_units", "unit_system", "document loading: a study saved before #148 gets its model's unit"),
+    ("home.rs", "start_new_study", "unit_system", "creation: a new study's Unit system from its STEP model (#173)"),
+    ("home.rs", "start_new_study", "domain", "creation: the flow type chosen for the new study"),
+    // What the model's preview says of it, not a user's change.
+    ("home.rs", "poll_preview", "face_names", "a new model's first preview gives its faces the guessed names"),
+    ("home.rs", "poll_preview", "face_fingerprints", "the preview's face fingerprints, matched against saved names"),
+    ("home.rs", "poll_preview", "materials", "document loading: an older document's whole-model material, once the model reads as several bodies (#147)"),
+    ("home.rs", "poll_preview", "domain", "the preview's named regions fill the internal-flow region list"),
+    (
+        "unit_fields.rs",
+        "sync_field_units",
+        "domain",
+        "the editor's display units (not saved); a unit chosen there runs as a Change unit command",
+    ),
+    // A test-only stand-in for a scenario's geometry replacement.
+    ("simulations.rs", "edit_geometry", "scale", "#[cfg(test)] stand-in for geometry replacement"),
+    // Not yet commands: direct, so Undo misses them. Each is replaced by
+    // the dialog its issue specifies, which must make them commands.
+    ("physics.rs", "set_flow_type", "domain", "NOT YET A COMMAND: Flow type (Physics)"),
+    ("physics.rs", "physics_stage", "domain", "NOT YET A COMMAND: Momentum settings; Solve dialog #153"),
+    ("gui.rs", "editor", "domain", "NOT YET A COMMAND: the Mesh panel's settings; Mesh Sizes dialog #152"),
+    ("gui.rs", "editor", "layers", "NOT YET A COMMAND: the Mesh panel's wall layers; Mesh Sizes dialog #152"),
+    (
+        "geometry_dialogs.rs",
+        "geometry_dialog_ui",
+        "domain",
+        "NOT YET A COMMAND: the External volume dialog's flow box; #159",
+    ),
+];
+
+/// The production code of a source file: every line except the test
+/// modules (`#[cfg(test)]` or `#[cfg(all(test, …))]`, then any further
+/// attributes, then `mod name { … }` matched by brace depth or
+/// `mod name;`), blanked so line numbers stay. Tests set up their own
+/// state directly. Any other item under a test attribute is kept, as is
+/// everything after a test module. Line comments are removed.
+fn production(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut kept = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].trim_start();
+        if line.starts_with("#[cfg(test)]") || line.starts_with("#[cfg(all(test") {
+            let mut j = i + 1;
+            while j < lines.len() && lines[j].trim_start().starts_with("#[") {
+                j += 1;
+            }
+            let item = lines.get(j).map_or("", |l| l.trim_start());
+            let item = item.strip_prefix("pub(super) ").unwrap_or(item);
+            let item = item.strip_prefix("pub ").unwrap_or(item);
+            if item.starts_with("mod ") {
+                let end = if item.trim_end().ends_with(';') {
+                    j
+                } else {
+                    block_end(&lines, j)
+                };
+                kept.extend((i..=end.min(lines.len() - 1)).map(|_| String::new()));
+                i = end + 1;
+                continue;
+            }
+        }
+        kept.push(lines[i].split("//").next().unwrap().to_owned());
+        i += 1;
+    }
+    kept
+}
+
+/// The line that closes the block opened on line `start`, counting braces
+/// outside comments, strings (raw ones too, across lines) and character
+/// literals.
+fn block_end(lines: &[&str], start: usize) -> usize {
+    let text = lines[start..].join("\n");
+    let chars: Vec<char> = text.chars().collect();
+    let at = |k: usize| chars.get(k).copied();
+    let (mut depth, mut line, mut k) = (0usize, start, 0);
+    while k < chars.len() {
+        match (chars[k], at(k + 1)) {
+            ('\n', _) => line += 1,
+            ('/', Some('/')) => {
+                while at(k + 1).is_some_and(|c| c != '\n') {
+                    k += 1;
+                }
+            }
+            ('/', Some('*')) => {
+                k += 2;
+                while k < chars.len() && !(chars[k] == '*' && at(k + 1) == Some('/')) {
+                    line += usize::from(chars[k] == '\n');
+                    k += 1;
+                }
+                k += 1;
+            }
+            ('r', Some('"' | '#')) if !at(k.wrapping_sub(1)).is_some_and(is_ident) => {
+                // r"…" or r#"…"#: ends at the quote and as many hashes.
+                let mut hashes = 0;
+                while at(k + 1 + hashes) == Some('#') {
+                    hashes += 1;
+                }
+                if at(k + 1 + hashes) == Some('"') {
+                    k += 2 + hashes;
+                    while k < chars.len()
+                        && !(chars[k] == '"' && (1..=hashes).all(|h| at(k + h) == Some('#')))
+                    {
+                        line += usize::from(chars[k] == '\n');
+                        k += 1;
+                    }
+                    k += hashes;
+                }
+            }
+            ('"', _) => {
+                k += 1;
+                while k < chars.len() && chars[k] != '"' {
+                    line += usize::from(chars[k] == '\n');
+                    k += if chars[k] == '\\' { 2 } else { 1 };
+                }
+            }
+            // A character literal ('x' or '\…'); a lifetime ('a) has no
+            // closing quote and is passed over as one character.
+            ('\'', Some('\\')) => {
+                k += 2;
+                while at(k + 1).is_some_and(|c| c != '\'') {
+                    k += 1;
+                }
+                k += 1;
+            }
+            ('\'', Some(_)) if at(k + 2) == Some('\'') => k += 2,
+            ('{', _) => depth += 1,
+            ('}', _) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return line;
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    lines.len()
+}
+
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The identifier starting at `k`, if any.
+fn ident_at(chars: &[char], k: usize) -> Option<String> {
+    let first = *chars.get(k)?;
+    if !is_ident(first) {
+        return None;
+    }
+    Some(chars[k..].iter().take_while(|c| is_ident(**c)).collect())
+}
+
+/// The settings: every `self.<field>` that `merged_setup_value` (the
+/// setup a study saves) reads, less [`NOT_SETTINGS`].
+pub(super) fn setup_fields(documents_rs: &str) -> BTreeSet<String> {
+    let lines: Vec<&str> = documents_rs.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.contains("fn merged_setup_value("))
+        .expect("documents.rs saves the setup in merged_setup_value");
+    let body: Vec<char> = lines[start..=block_end(&lines, start)]
+        .join("\n")
+        .chars()
+        .collect();
+    let mut fields = BTreeSet::new();
+    for k in 0..body.len() {
+        if body[k..].starts_with(&['s', 'e', 'l', 'f', '.'])
+            && !k.checked_sub(1).is_some_and(|p| is_ident(body[p]))
+        {
+            if let Some(field) = ident_at(&body, k + 5) {
+                fields.insert(field);
+            }
+        }
+    }
+    for (field, _) in NOT_SETTINGS {
+        fields.remove(field);
+    }
+    fields
+}
+
+/// Method names that only read: declared somewhere with `&self` (or
+/// `self`) and nowhere with `&mut self`, plus [`STD_READS`].
+pub(super) fn read_methods(sources: &[String]) -> BTreeSet<String> {
+    let (mut reads, mut writes) = (BTreeSet::new(), BTreeSet::new());
+    for text in sources {
+        for (at, _) in text.match_indices("fn ") {
+            let rest = &text[at + 3..];
+            let name: String = rest.chars().take_while(|c| is_ident(*c)).collect();
+            let Some(open) = rest.find('(') else { continue };
+            // Generic parameters may come between the name and the `(`.
+            if name.is_empty() || rest[name.len()..open].contains(['{', ';', ')']) {
+                continue;
+            }
+            let receiver = rest[open + 1..].trim_start();
+            if receiver.starts_with("&mut self")
+                || receiver.starts_with("&'_ mut self")
+                || receiver.starts_with("mut self")
+            {
+                writes.insert(name);
+            } else if receiver.starts_with("&self") || receiver.starts_with("self") {
+                reads.insert(name);
+            }
+        }
+    }
+    reads.retain(|name| !writes.contains(name));
+    reads.extend(STD_READS.iter().map(|s| (*s).to_owned()));
+    reads.extend(COLLIDING_READS.iter().map(|(name, _)| (*name).to_owned()));
+    reads
+}
+
+/// The [`COLLIDING_READS`] names that no longer collide: declared with
+/// `&mut self` nowhere, or not with `&self` anywhere.
+fn stale_colliding_reads(sources: &[String]) -> Vec<&'static str> {
+    COLLIDING_READS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| {
+            let declared = |receiver: &str| {
+                sources
+                    .iter()
+                    .any(|text| text.contains(&format!("fn {name}({receiver}")))
+            };
+            !(declared("&mut self") && (declared("&self") || declared("self")))
+        })
+        .collect()
+}
+
+/// The names a `Workspace` goes by: `self`, and every parameter declared
+/// `name: &Workspace` or `name: &mut Workspace` in `sources`.
+pub(super) fn receivers(sources: &[(String, String)]) -> BTreeSet<String> {
+    let mut names = BTreeSet::from(["self".to_owned()]);
+    for (_, text) in sources {
+        for (at, _) in text.match_indices("Workspace") {
+            let before = text[..at].trim_end_matches("super::");
+            let Some(before) = before
+                .strip_suffix("&mut ")
+                .or_else(|| before.strip_suffix('&'))
+                .and_then(|b| b.trim_end().strip_suffix(':'))
+            else {
+                continue;
+            };
+            let name: String = before
+                .chars()
+                .rev()
+                .take_while(|c| is_ident(*c))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            if !name.is_empty() && name != "_" {
+                names.insert(name);
+            }
+        }
+    }
+    names
+}
+
+/// Skip spaces and line breaks.
+fn skip_space(chars: &[char], mut k: usize) -> usize {
+    while chars.get(k).is_some_and(|c| c.is_whitespace()) {
+        k += 1;
+    }
+    k
+}
+
+/// Whether the access path whose root field ends at `k` is written: an
+/// assignment to it or to anything inside it, or a call of a method not
+/// in `reads` on it or on anything inside it.
+fn path_is_written(chars: &[char], mut k: usize, reads: &BTreeSet<String>) -> bool {
+    loop {
+        k = skip_space(chars, k);
+        match chars.get(k) {
+            Some('.') if chars.get(k + 1) != Some(&'.') => {
+                let Some(name) = ident_at(chars, k + 1) else {
+                    return false;
+                };
+                k = skip_space(chars, k + 1 + name.chars().count());
+                if chars.get(k) == Some(&'(') || chars[k..].starts_with(&[':', ':', '<']) {
+                    return !reads.contains(&name);
+                }
+            }
+            Some('[') => {
+                let mut depth = 0;
+                while let Some(c) = chars.get(k) {
+                    depth += match c {
+                        '[' => 1,
+                        ']' => -1,
+                        _ => 0,
+                    };
+                    k += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    let rest: String = chars[k..].iter().take(3).collect();
+    (rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>"))
+        || ["+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>="]
+            .iter()
+            .any(|op| rest.starts_with(op))
+}
+
+/// Every production line of `files` (name, text) that writes a setting
+/// outside the allowed places: `file:line: code`. Also returns which
+/// [`ALLOWED`] entries were used.
+pub(super) fn scan(
+    files: &[(String, String)],
+    receivers: &BTreeSet<String>,
+    fields: &BTreeSet<String>,
+    reads: &BTreeSet<String>,
+    allowed: &[(&str, &str, &str, &str)],
+) -> (Vec<String>, BTreeSet<usize>) {
+    let mut found = Vec::new();
+    let mut used = BTreeSet::new();
+    for (file, text) in files {
+        let lines = production(text);
+        let joined = lines.join("\n");
+        let chars: Vec<char> = joined.chars().collect();
+        let (mut line, mut function) = (1usize, String::new());
+        let mut reported = BTreeSet::new();
+        let mut k = 0;
+        while k < chars.len() {
+            if chars[k] == '\n' {
+                line += 1;
+                k += 1;
+                continue;
+            }
+            if !is_ident(chars[k]) || k.checked_sub(1).is_some_and(|p| is_ident(chars[p])) {
+                k += 1;
+                continue;
+            }
+            let word = ident_at(&chars, k).unwrap();
+            let after = k + word.chars().count();
+            if word == "fn" {
+                if let Some(name) = ident_at(&chars, skip_space(&chars, after)) {
+                    function = name;
+                }
+            }
+            // A root access `receiver.field`: the receiver is a Workspace,
+            // not itself a field or a method's result.
+            let rooted =
+                !k.checked_sub(1).is_some_and(|p| chars[p] == '.') && receivers.contains(&word);
+            let field = (chars.get(after) == Some(&'.'))
+                .then(|| ident_at(&chars, after + 1))
+                .flatten()
+                .filter(|field| rooted && fields.contains(field));
+            if let Some(field) = field {
+                let end = after + 1 + field.chars().count();
+                let before: String = chars[k.saturating_sub(16)..k].iter().collect();
+                let borrowed = before.trim_end().ends_with("&mut");
+                if borrowed || path_is_written(&chars, end, reads) {
+                    match allowed.iter().position(|(f, func, name, _)| {
+                        f == file && *func == function && (*name == field || *name == "*")
+                    }) {
+                        Some(entry) => {
+                            used.insert(entry);
+                        }
+                        None if reported.insert(line) => found.push(format!(
+                            "{file}:{line} ({function}, {field}): {}",
+                            lines[line - 1].trim()
+                        )),
+                        None => {}
+                    }
+                }
+                k = end;
+                continue;
+            }
+            k = after;
+        }
+    }
+    (found, used)
+}
+
+/// The files `gui_rs` includes only in tests (`#[cfg(test)]` or
+/// `#[cfg(all(test, …))]` before `#[path = "gui/name.rs"]`).
+fn test_only_files(gui_rs: &str) -> BTreeSet<String> {
+    let lines: Vec<&str> = gui_rs.lines().map(str::trim).collect();
+    lines
+        .windows(2)
+        .filter(|w| w[0].starts_with("#[cfg(test)]") || w[0].starts_with("#[cfg(all(test"))
+        .filter_map(|w| w[1].strip_prefix("#[path = \"gui/"))
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The GUI's production sources (name, text): `gui.rs` and every file
+/// under `gui/` except the `_tests.rs` files and those only tests include.
+fn gui_sources() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") {
+                out.push((name, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin");
+    let mut files = vec![(
+        "gui.rs".to_owned(),
+        std::fs::read_to_string(bin.join("gui.rs")).unwrap(),
+    )];
+    walk(&bin.join("gui"), &mut files);
+    let test_only = test_only_files(&files[0].1);
+    assert!(test_only.contains("screenshot_scenes.rs"), "{test_only:?}");
+    files.retain(|(name, _)| !test_only.contains(name));
+    files
+}
+
+/// Every source of the crate, library and binaries, for [`read_methods`].
+fn all_sources() -> Vec<String> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut out,
+    );
+    out
+}
+
+/// The real settings and read-only methods, and `files` scanned against
+/// [`ALLOWED`].
+pub(super) fn bypasses(files: &[(String, String)]) -> Vec<String> {
+    let fields = setup_fields(include_str!("documents.rs"));
+    let reads = read_methods(&all_sources());
+    scan(files, &receivers(&gui_sources()), &fields, &reads, &ALLOWED).0
+}
+
+/// A setting written anywhere but the command layer (or document
+/// replacement) bypasses the command layer: Undo would miss it.
+#[test]
+fn setup_changes_go_through_commands() {
+    let files = gui_sources();
+    assert!(
+        files.iter().any(|(f, _)| f == "physics.rs"),
+        "sources found"
+    );
+    let fields = setup_fields(include_str!("documents.rs"));
+    let reads = read_methods(&all_sources());
+    let names = receivers(&files);
+    assert!(names.contains("app"), "{names:?}");
+    let (found, used) = scan(&files, &names, &fields, &reads, &ALLOWED);
+    assert!(
+        found.is_empty(),
+        "setup changes outside commands (make them commands, or add an ALLOWED entry with a reason): {found:#?}"
+    );
+    let stale: Vec<_> = (0..ALLOWED.len())
+        .filter(|i| !used.contains(i))
+        .map(|i| ALLOWED[i])
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "ALLOWED entries no longer used: {stale:#?}"
+    );
+    assert_eq!(stale_colliding_reads(&all_sources()), Vec::<&str>::new());
+    for (_, _, _, reason) in ALLOWED {
+        assert!(!reason.trim().is_empty(), "every exception says why");
+    }
+}
+
+/// The settings are derived, not listed: today's saved setup has each of
+/// these, and one added to `merged_setup_value` is a setting at once.
+#[test]
+fn the_settings_are_the_saved_setup() {
+    let fields = setup_fields(include_str!("documents.rs"));
+    for field in [
+        "unit_system",
+        "field_units",
+        "materials",
+        "initial_conditions",
+        "ranks",
+        "scale",
+        "layers",
+        "domain",
+        "face_names",
+        "face_name_choices",
+        "face_fingerprints",
+    ] {
+        assert!(fields.contains(field), "{field} in {fields:?}");
+    }
+    assert!(!fields.contains("documents"));
+    let source = "    fn merged_setup_value(&self) -> serde_json::Value {\n        json!({\"new\": self.gravity, \"old\": self.ranks})\n    }\n    fn view_value(&self) { self.yaw }\n";
+    assert_eq!(
+        setup_fields(source),
+        BTreeSet::from(["gravity".to_owned(), "ranks".to_owned()])
+    );
+}
+
+#[test]
+fn a_method_is_a_read_only_when_nothing_declares_it_with_mut_self() {
+    let reads = read_methods(&[
+        "fn internal(&self) -> bool {}\nfn value<T>(&self) {}\nfn assign(&mut self) {}\nfn both(&self) {}\nfn both(&mut self) {}\nfn text(self) {}".to_owned(),
+    ]);
+    assert!(reads.contains("internal") && reads.contains("value") && reads.contains("text"));
+    assert!(!reads.contains("assign") && !reads.contains("both"));
+    assert!(reads.contains("clone") && !reads.contains("insert") && !reads.contains("get_mut"));
+}
+
+/// Deny by default: a setting the study saves that no hand-written list
+/// named (the boundary-layer switch, the face fingerprints, the flow and
+/// mesh settings) is still caught when it is written directly, across a
+/// line break too; reading it is not a write.
+#[test]
+fn the_bypass_check_sees_a_write_to_any_saved_setting() {
+    let source = r#"impl Workspace {
+    fn panel(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.layers, "Boundary layers");
+        self.face_fingerprints.push([0.0; 4]);
+        self.domain.setup.inlet_velocity[0] = 2.0;
+        self.domain
+            .set_internal(true);
+        let n = self.face_fingerprints.len();
+        let on = self.layers && self.domain.internal();
+        let saved = self.domain.metadata_value();
+        let same = self.ranks == 2 && self.scale >= 1.0;
+        self.ranks += 1;
+        if let Some(m) = self.materials.environment.temperature_k.as_mut() {}
+    }
+}
+"#;
+    assert_eq!(
+        bypasses(&[("physics.rs".into(), source.into())]),
+        [
+            "physics.rs:3 (panel, layers): ui.checkbox(&mut self.layers, \"Boundary layers\");",
+            "physics.rs:4 (panel, face_fingerprints): self.face_fingerprints.push([0.0; 4]);",
+            "physics.rs:5 (panel, domain): self.domain.setup.inlet_velocity[0] = 2.0;",
+            "physics.rs:6 (panel, domain): self.domain",
+            "physics.rs:12 (panel, ranks): self.ranks += 1;",
+            "physics.rs:13 (panel, materials): if let Some(m) = self.materials.environment.temperature_k.as_mut() {}",
+        ]
+    );
+}
+
+/// An exception covers one field in one function of one file, nothing
+/// more, and an unused one is reported.
+#[test]
+fn an_exception_covers_only_its_file_function_and_field() {
+    let source = "impl Workspace {\n    fn load(&mut self) {\n        self.ranks = 2;\n        self.scale = 1.0;\n    }\n    fn other(&mut self) {\n        self.ranks = 3;\n    }\n}\n";
+    let fields = BTreeSet::from(["ranks".to_owned(), "scale".to_owned()]);
+    let allowed = [
+        ("documents.rs", "load", "ranks", "document replacement"),
+        ("documents.rs", "load", "layers", "stale"),
+    ];
+    let (found, used) = scan(
+        &[("documents.rs".into(), source.into())],
+        &BTreeSet::from(["self".to_owned()]),
+        &fields,
+        &BTreeSet::new(),
+        &allowed,
+    );
+    assert_eq!(
+        found,
+        [
+            "documents.rs:4 (load, scale): self.scale = 1.0;",
+            "documents.rs:7 (other, ranks): self.ranks = 3;"
+        ]
+    );
+    assert_eq!(used, BTreeSet::from([0]));
+}
+
+/// The initial conditions' two maps (#151 review): a write to either
+/// outside a command is a bypass; reading them is not.
+#[test]
+fn the_bypass_check_sees_a_write_to_the_initial_conditions_maps() {
+    let source = r#"impl Workspace {
+    fn set(&mut self, key: String, initial: Initial) {
+        self.initial_conditions.set.insert(key.clone(), initial);
+        self.initial_conditions.unreadable.remove(&key);
+        if let Some(i) = self.initial_conditions.set.get_mut(&key) { *i = initial; }
+        self.initial_conditions.unreadable.clear();
+        let kept = self.initial_conditions.unreadable.get(&key).is_some();
+        let set = self.initial_conditions.set.contains_key(&key);
+    }
+}
+"#;
+    assert_eq!(
+        bypasses(&[("physics.rs".into(), source.into())]),
+        [
+            "physics.rs:3 (set, initial_conditions): self.initial_conditions.set.insert(key.clone(), initial);",
+            "physics.rs:4 (set, initial_conditions): self.initial_conditions.unreadable.remove(&key);",
+            "physics.rs:5 (set, initial_conditions): if let Some(i) = self.initial_conditions.set.get_mut(&key) { *i = initial; }",
+            "physics.rs:6 (set, initial_conditions): self.initial_conditions.unreadable.clear();",
+        ]
+    );
+}
+
+#[test]
+fn the_bypass_check_sees_a_direct_write_after_a_mid_file_test_item() {
+    let source = r#"use super::Workspace;
+#[cfg(test)]
+fn helper() -> usize {
+    1
+}
+impl Workspace {
+    fn pick(&mut self, id: &str) {
+        self.materials = id.into();
+    }
+}
+#[cfg(test)]
+mod tests {
+    fn set(app: &mut super::Workspace) {
+        app.materials = Default::default();
+        let brace = '}';
+        let text = "}}";
+    }
+}
+impl Workspace {
+    fn ranks(&mut self, ui: &mut egui::Ui) {
+        ui.add(egui::DragValue::new(&mut self.ranks));
+    }
+}
+"#;
+    assert_eq!(
+        bypasses(&[("physics.rs".into(), source.into())]),
+        [
+            "physics.rs:8 (pick, materials): self.materials = id.into();",
+            "physics.rs:21 (ranks, ranks): ui.add(egui::DragValue::new(&mut self.ranks));",
+        ]
+    );
+}
+
+#[test]
+fn the_bypass_check_sees_a_direct_write_in_the_solve_area_of_gui_rs() {
+    let source = r#"#[path = "gui/accessibility.rs"]
+mod accessibility;
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "gui/stage_layout_tests.rs"]
+mod stage_layout_tests;
+#[cfg(test)]
+thread_local! {
+    static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+impl Workspace {
+    fn stage(&mut self, ui: &mut egui::Ui) {
+        match self.stage {
+            SOLVE => {
+                ui.add(egui::DragValue::new(&mut self.ranks).prefix("Ranks: "));
+            }
+        }
+    }
+}
+#[cfg(all(test, feature = "gui-tests"))]
+mod tests {
+    #[test]
+    fn t() {
+        app.ranks = 4;
+    }
+}
+"#;
+    assert_eq!(
+        bypasses(&[("gui.rs".into(), source.into())]),
+        ["gui.rs:14 (stage, ranks): ui.add(egui::DragValue::new(&mut self.ranks).prefix(\"Ranks: \"));"]
+    );
+}
