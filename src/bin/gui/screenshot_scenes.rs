@@ -377,6 +377,21 @@ fn screenshot_scenes() {
     );
     Shot::new().save(&mut app, &dir, "03c-geometry-pieces-one-hidden");
 
+    // Two STEP bodies that touch (#176): two pieces, read from the file.
+    let (mut touching, _) = crate::home::tests::fixture_with_model(
+        fixtures,
+        "03i-step-touching-bodies",
+        &crate::geometry_tree::tests::two_touching_cubes(true),
+        0.001,
+        false,
+    );
+    touching.finish_preview(true);
+    crate::home::tests::drain(&mut touching);
+    touching.home_page = false;
+    touching.domain.enabled = true;
+    touching.navigate(Route::Setup(GEOMETRY));
+    Shot::new().save(&mut touching, &dir, "03i-step-touching-bodies");
+
     let mut shot = Shot::new();
     let mut app = results(&mut shot, fixtures);
     shot.save(&mut app, &dir, "07-results-slice");

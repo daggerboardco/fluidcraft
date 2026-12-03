@@ -513,6 +513,11 @@ struct Workspace {
     preview_reader: Option<home::PreviewReader>,
     preview_source: Option<home::PreviewSource>,
     preview_mesh: Option<fluidcraft::geometry::StlMesh>,
+    /// The hidden set's bodies are numbered by the file's bodies (#176), not
+    /// by faces that touch; saved with the view.
+    bodies_from_file: bool,
+    /// Said after the preview's own text (#176).
+    body_note: Option<String>,
     // The preview is small enough to draw in the viewport.
     preview_drawn: bool,
     recent: Vec<String>,
@@ -661,6 +666,8 @@ impl Default for Workspace {
             solving: false,
             preview_source: None,
             preview_mesh: None,
+            bodies_from_file: false,
+            body_note: None,
             preview_drawn: true,
             preview_reader: None,
             recent: Vec::new(),
