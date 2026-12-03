@@ -133,7 +133,8 @@ impl Shot {
         panic!("Tab never reached {name}");
     }
 
-    /// Draws `FRAMES` frames and writes the last one as `<dir>/<name>.png`.
+    /// Draws `FRAMES` frames and writes the last one as
+    /// `<dir>/<NN>-<name>.png` (see [`file_name`]).
     fn save(mut self, app: &mut Workspace, dir: &std::path::Path, name: &str) {
         self.snap(app, dir, name);
     }
@@ -155,7 +156,7 @@ impl Shot {
             Rect::from_min_size(egui::Pos2::ZERO, SIZE),
             &self.textures,
         )
-        .save(dir.join(format!("{name}.png")))
+        .save(dir.join(file_name(name)))
         .unwrap_or_else(|e| panic!("writing {name}: {e}"));
     }
 }
@@ -167,6 +168,39 @@ fn workspace() -> Workspace {
         converter: None,
         ..Default::default()
     }
+}
+
+thread_local! {
+    /// The scene slugs written so far this run, in order.
+    static WRITTEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The file a scene is written to: its slug, numbered in the order the
+/// scenes are written (`07-results-slice.png`), so the folder reads as a
+/// walk through the app. Scenes are named by slug only: a new scene never
+/// renumbers or collides with another's name in the source. A slug is
+/// lower-case words joined by `-` and is used once.
+fn file_name(slug: &str) -> String {
+    assert!(
+        !slug.is_empty()
+            && slug.split('-').all(|word| {
+                !word.is_empty()
+                    && word
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            })
+            && !slug.starts_with(|c: char| c.is_ascii_digit()),
+        "a scene's slug is lower-case words joined by '-', not starting with a number: {slug:?}"
+    );
+    WRITTEN.with(|written| {
+        let mut written = written.borrow_mut();
+        assert!(
+            !written.iter().any(|w| w == slug),
+            "two scenes are named {slug:?}"
+        );
+        written.push(slug.to_owned());
+        format!("{:02}-{slug}.png", written.len())
+    })
 }
 
 /// A study with an imported STEP pipe as the Fluid region (internal flow),
@@ -273,6 +307,7 @@ fn screenshot_scenes() {
     );
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
     // Every fixture is made in here; it is removed when this test ends,
     // whether a scene passed or panicked.
     let tmp = crate::test_dirs::tempdir().unwrap();
@@ -280,13 +315,13 @@ fn screenshot_scenes() {
 
     let mut app = workspace();
     app.navigate(Route::Home);
-    Shot::new().save(&mut app, &dir, "01-start-page");
+    Shot::new().save(&mut app, &dir, "start-page");
 
     let shot = Shot::new();
     let mut app = workspace();
     app.run_menu_command(menu_bar::MenuCommand::New, &shot.ctx);
     app.choose_home(HomeAction::Blank, &shot.ctx);
-    shot.save(&mut app, &dir, "02-new-case-dialog");
+    shot.save(&mut app, &dir, "new-case-dialog");
 
     // The built-in templates (#121): the Templates page, the New case
     // dialog for each, and a case started from each with a model.
@@ -345,11 +380,11 @@ fn screenshot_scenes() {
     Shot::new().save(&mut app, &dir, "02g-external-flow-case-conditions");
 
     for (stage, name) in [
-        (GEOMETRY, "03-geometry"),
-        (PHYSICS, "04-materials"),
-        (BOUNDARY_CONDITIONS, "04b-boundary-conditions"),
-        (MESH, "05-mesh"),
-        (SOLVE, "06-solve"),
+        (GEOMETRY, "geometry"),
+        (PHYSICS, "materials"),
+        (BOUNDARY_CONDITIONS, "boundary-conditions"),
+        (MESH, "mesh"),
+        (SOLVE, "solve"),
     ] {
         let mut app = pipe_on(fixtures, stage, name);
         Shot::new().save(&mut app, &dir, name);
@@ -359,7 +394,7 @@ fn screenshot_scenes() {
     // had; the STL import's unit with the size it gives; and its pieces,
     // one hidden.
     let mut shot = Shot::new();
-    let mut app = pipe_on(fixtures, GEOMETRY, "03a-geometry-menu");
+    let mut app = pipe_on(fixtures, GEOMETRY, "geometry-menu");
     shot.frame(&mut app, vec![]);
     shot.frame(&mut app, vec![]);
     let row = app
@@ -367,7 +402,7 @@ fn screenshot_scenes() {
         .left_center()
         + vec2(40.0, 0.0);
     shot.click_at(&mut app, row, egui::PointerButton::Secondary);
-    shot.save(&mut app, &dir, "03a-geometry-menu");
+    shot.save(&mut app, &dir, "geometry-menu");
 
     let shot = Shot::new();
     let stl = fixtures.join("pipe.stl");
@@ -383,7 +418,7 @@ fn screenshot_scenes() {
     app.navigate(Route::Setup(GEOMETRY));
     app.finish_geometry_pick(Ok(Some(stl)));
     app.unit_dialog.as_mut().expect("the unit dialog").wait();
-    shot.save(&mut app, &dir, "03b-stl-import-unit");
+    shot.save(&mut app, &dir, "stl-import-unit");
 
     // A new study from a STEP file that states inches (#173): the study
     // starts in inch, °F and the status says why once the model is read
@@ -404,10 +439,10 @@ fn screenshot_scenes() {
         template: None,
     });
     crate::home::tests::drain(&mut app);
-    shot.snap(&mut app, &dir, "03d-new-study-from-inch-step");
+    shot.snap(&mut app, &dir, "new-study-from-inch-step");
     app.navigate(Route::Setup(GEOMETRY));
     app.open_model_unit(None);
-    shot.save(&mut app, &dir, "03e-model-unit-inch-step");
+    shot.save(&mut app, &dir, "model-unit-inch-step");
 
     // An inch file whose factor is the complex instance the converter
     // does not follow: the same size, read in inches (#173).
@@ -427,7 +462,7 @@ fn screenshot_scenes() {
     crate::home::tests::drain(&mut app);
     app.navigate(Route::Setup(GEOMETRY));
     app.open_model_unit(None);
-    shot.snap(&mut app, &dir, "03f-model-unit-inch-complex-step");
+    shot.snap(&mut app, &dir, "model-unit-inch-complex-step");
     app.unit_dialog = None;
 
     // A replacement import that changes the model's size says so.
@@ -438,20 +473,20 @@ fn screenshot_scenes() {
     );
     app.finish_geometry_pick(Ok(Some(mm)));
     crate::home::tests::drain(&mut app);
-    shot.save(&mut app, &dir, "03g-replacement-changes-size");
+    shot.save(&mut app, &dir, "replacement-changes-size");
 
-    let mut app = pipe_on(fixtures, GEOMETRY, "03c-geometry-pieces");
+    let mut app = pipe_on(fixtures, GEOMETRY, "geometry-pieces");
     app.set_piece_visible(
         &fluidcraft::geometry_tree::Key::Region("wall".into()),
         false,
     );
-    Shot::new().save(&mut app, &dir, "03c-geometry-pieces-one-hidden");
+    Shot::new().save(&mut app, &dir, "geometry-pieces-one-hidden");
 
     let mut shot = Shot::new();
     let mut app = results(&mut shot, fixtures);
-    shot.save(&mut app, &dir, "07-results-slice");
+    shot.save(&mut app, &dir, "results-slice");
 
-    for (menu, name) in [("Edit", "08-edit-menu"), ("View", "09-view-menu")] {
+    for (menu, name) in [("Edit", "edit-menu"), ("View", "view-menu")] {
         let mut shot = Shot::new();
         let mut app = pipe_on(fixtures, GEOMETRY, name);
         shot.click(&mut app, menu);
@@ -460,68 +495,68 @@ fn screenshot_scenes() {
 
     // Materials (#149): Edit material with a fluid chosen for the fluid
     // region, and with a solid chosen for a solid body.
-    let mut app = pipe_on(fixtures, PHYSICS, "10-edit-material-fluid");
+    let mut app = pipe_on(fixtures, PHYSICS, "edit-material-fluid");
     app.open_material_dialog(vec!["body".into()], None);
-    Shot::new().save(&mut app, &dir, "10-edit-material-fluid");
+    Shot::new().save(&mut app, &dir, "edit-material-fluid");
 
     // Its open Name list: the Default fluids under their groups' names (#66).
     let mut shot = Shot::new();
-    let mut app = pipe_on(fixtures, PHYSICS, "10b-edit-material-fluid-list");
+    let mut app = pipe_on(fixtures, PHYSICS, "edit-material-fluid-list");
     app.open_material_dialog(vec!["body".into()], None);
     // The modal's first frame only sizes it.
     for _ in 0..3 {
         shot.frame(&mut app, vec![]);
     }
     shot.click(&mut app, "Name: Water");
-    shot.save(&mut app, &dir, "10b-edit-material-fluid-list");
+    shot.save(&mut app, &dir, "edit-material-fluid-list");
 
     // Its Source bubble (#66): where the chosen material's values come
     // from, per property, linked where it has a link.
-    let mut app = pipe_on(fixtures, PHYSICS, "10c-edit-material-source");
+    let mut app = pipe_on(fixtures, PHYSICS, "edit-material-source");
     app.open_material_dialog(vec!["body".into()], None);
     if let Some(dialog) = app.material_dialog.as_mut() {
         dialog.source_open = true;
     }
-    Shot::new().save(&mut app, &dir, "10c-edit-material-source");
+    Shot::new().save(&mut app, &dir, "edit-material-source");
 
-    let mut app = external_on(fixtures, PHYSICS, "11b-edit-material-solid-source");
+    let mut app = external_on(fixtures, PHYSICS, "edit-material-solid-source");
     app.open_material_dialog(vec!["body".into()], None);
     if let Some(dialog) = app.material_dialog.as_mut() {
         dialog.kind = fluidcraft::material_library::MaterialType::Solid;
         dialog.chosen = Some("default/solid/zinc".into());
         dialog.source_open = true;
     }
-    Shot::new().save(&mut app, &dir, "11b-edit-material-solid-source");
+    Shot::new().save(&mut app, &dir, "edit-material-solid-source");
 
-    let mut app = external_on(fixtures, PHYSICS, "11-edit-material-solid");
+    let mut app = external_on(fixtures, PHYSICS, "edit-material-solid");
     app.open_material_dialog(vec!["body".into()], None);
     if let Some(dialog) = app.material_dialog.as_mut() {
         dialog.chosen = Some("default/solid/stainless-steel-304".into());
     }
-    Shot::new().save(&mut app, &dir, "11-edit-material-solid");
+    Shot::new().save(&mut app, &dir, "edit-material-solid");
 
-    let mut app = pipe_on(fixtures, PHYSICS, "12-edit-environment");
+    let mut app = pipe_on(fixtures, PHYSICS, "edit-environment");
     app.apply_material(&["body".into()], "default/fluid/water");
     app.open_environment_dialog(None);
-    Shot::new().save(&mut app, &dir, "12-edit-environment");
+    Shot::new().save(&mut app, &dir, "edit-environment");
 
     // Each body under its material in the tree, and coloured by it.
-    let mut app = external_on(fixtures, PHYSICS, "13-materials-tree");
+    let mut app = external_on(fixtures, PHYSICS, "materials-tree");
     app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
     app.apply_material(&["flow_box".into()], "default/fluid/water");
-    Shot::new().save(&mut app, &dir, "13-materials-tree");
+    Shot::new().save(&mut app, &dir, "materials-tree");
 
     // Solve held back by a body with no material: its readiness list.
-    let mut app = external_on(fixtures, SOLVE, "14-solve-unassigned");
+    let mut app = external_on(fixtures, SOLVE, "solve-unassigned");
     app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
     app.toolbar_solve();
-    Shot::new().save(&mut app, &dir, "14-solve-unassigned");
+    Shot::new().save(&mut app, &dir, "solve-unassigned");
 
     // An Environment outside the fluid's data: the warning, on Materials
     // and on Solve.
     for (stage, name) in [
-        (PHYSICS, "15-outside-data-materials"),
-        (SOLVE, "16-outside-data-solve"),
+        (PHYSICS, "outside-data-materials"),
+        (SOLVE, "outside-data-solve"),
     ] {
         let mut app = pipe_on(fixtures, stage, name);
         app.apply_material(&["body".into()], "default/fluid/water");
@@ -533,7 +568,7 @@ fn screenshot_scenes() {
 
     // The 3D view focused by a click (no focus ring) and by Tab (the ring),
     // on Geometry and on Results (#131). The click lands off the model.
-    for (keyboard, name) in [(false, "17-view-clicked"), (true, "18-view-tab")] {
+    for (keyboard, name) in [(false, "view-clicked"), (true, "view-tab")] {
         let mut shot = Shot::new();
         let mut app = pipe_on(fixtures, GEOMETRY, name);
         if keyboard {
@@ -544,10 +579,7 @@ fn screenshot_scenes() {
         }
         shot.save(&mut app, &dir, name);
     }
-    for (keyboard, name) in [
-        (false, "19-results-view-clicked"),
-        (true, "20-results-view-tab"),
-    ] {
+    for (keyboard, name) in [(false, "results-view-clicked"), (true, "results-view-tab")] {
         let mut shot = Shot::new();
         let mut app = results(&mut shot, fixtures);
         if keyboard {
@@ -563,8 +595,8 @@ fn screenshot_scenes() {
     // study, psi for a liquid in the foot system; the flow box outlet of
     // External flow too.
     for (system, pressure_pa, name) in [
-        (UnitSystem::Millimetre, 250.0, "21-outlet-pressure-pa"),
-        (UnitSystem::Foot, 2.0 * 6894.757, "22-outlet-pressure-psi"),
+        (UnitSystem::Millimetre, 250.0, "outlet-pressure-pa"),
+        (UnitSystem::Foot, 2.0 * 6894.757, "outlet-pressure-psi"),
     ] {
         let mut app = pipe_on(fixtures, BOUNDARY_CONDITIONS, name);
         app.unit_system = system;
@@ -584,14 +616,14 @@ fn screenshot_scenes() {
         );
         Shot::new().save(&mut app, &dir, name);
     }
-    let mut app = external_on(fixtures, BOUNDARY_CONDITIONS, "23-flow-box-outlet-pressure");
+    let mut app = external_on(fixtures, BOUNDARY_CONDITIONS, "flow-box-outlet-pressure");
     app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
     app.domain.setup.outlet_pressure_pa = 25.0;
     app.open_boundary_dialog(
         Some(super::boundary_conditions::Subject::FlowBoxOutlet),
         None,
     );
-    Shot::new().save(&mut app, &dir, "23-flow-box-outlet-pressure");
+    Shot::new().save(&mut app, &dir, "flow-box-outlet-pressure");
 
     // Results: the solver's p as static gage pressure, legend in Pa.
     let water = fluidcraft::materials::builtin("water")
@@ -600,13 +632,13 @@ fn screenshot_scenes() {
         .unwrap();
     let mut shot = Shot::new();
     let mut app = results_of(&mut shot, fixtures, Some(water.density_kg_m3));
-    shot.save(&mut app, &dir, "24-results-gage-pressure");
+    shot.save(&mut app, &dir, "results-gage-pressure");
 
     // Initial conditions (#151): the branch with a velocity set on the
     // flow box, then its dialog.
     for (name, dialog) in [
-        ("25-initial-conditions", false),
-        ("26-initial-condition-dialog", true),
+        ("initial-conditions", false),
+        ("initial-condition-dialog", true),
     ] {
         let mut app = external_on(fixtures, PHYSICS, name);
         app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
@@ -623,23 +655,23 @@ fn screenshot_scenes() {
     }
     // The Material Editor (#114): a copy of water (its table), and a new
     // solid, over Edit material.
-    let mut app = external_on(fixtures, PHYSICS, "27-material-editor-fluid");
+    let mut app = external_on(fixtures, PHYSICS, "material-editor-fluid");
     app.open_material_dialog(vec!["flow_box".into()], None);
     if let Some(water) = fluidcraft::material_library::lookup("default/fluid/water") {
         app.open_material_editor(&water, false, None);
     }
-    Shot::new().save(&mut app, &dir, "27-material-editor-fluid");
-    let mut app = external_on(fixtures, PHYSICS, "28-material-editor-solid");
+    Shot::new().save(&mut app, &dir, "material-editor-fluid");
+    let mut app = external_on(fixtures, PHYSICS, "material-editor-solid");
     app.open_material_dialog(vec!["body".into()], None);
     if let Some(steel) = fluidcraft::material_library::lookup("default/solid/stainless-steel-304") {
         app.open_material_editor(&steel, false, None);
     }
-    Shot::new().save(&mut app, &dir, "28-material-editor-solid");
+    Shot::new().save(&mut app, &dir, "material-editor-solid");
 
     // Edit material when the study's copy of a My Materials material
     // differs from the library's (edited since): the notice and its
     // check box (#114 review).
-    let mut app = external_on(fixtures, PHYSICS, "29-edit-material-library-version");
+    let mut app = external_on(fixtures, PHYSICS, "edit-material-library-version");
     fluidcraft::material_library::set_my_materials(Vec::new());
     let made = fluidcraft::material_library::lookup("default/fluid/water").and_then(|water| {
         let mut draft = fluidcraft::my_materials::Draft::copy_of(&water);
@@ -669,38 +701,34 @@ fn screenshot_scenes() {
             dialog.chosen = Some(saved.reference);
         }
     }
-    Shot::new().save(&mut app, &dir, "29-edit-material-library-version");
+    Shot::new().save(&mut app, &dir, "edit-material-library-version");
     fluidcraft::material_library::set_my_materials(Vec::new());
 
     // Up and Down on a focused spin button (#77): Ranks on Solve stepped
     // from 1 to 3, with focus still on it; then Help → Keyboard shortcuts,
     // which lists the keys.
     let mut shot = Shot::new();
-    let mut app = pipe_on(fixtures, SOLVE, "30-ranks-stepped");
+    let mut app = pipe_on(fixtures, SOLVE, "ranks-stepped");
     shot.tab_to(&mut app, "Ranks");
     let up = crate::stage_layout_tests::key(egui::Key::ArrowUp, egui::Modifiers::NONE);
     for _ in 0..2 {
         shot.frame(&mut app, vec![up.clone()]);
     }
     assert_eq!(app.ranks, 3, "Up twice steps Ranks to 3");
-    shot.save(&mut app, &dir, "30-ranks-stepped");
+    shot.save(&mut app, &dir, "ranks-stepped");
 
     let shot = Shot::new();
-    let mut app = pipe_on(fixtures, GEOMETRY, "31-keyboard-shortcuts");
+    let mut app = pipe_on(fixtures, GEOMETRY, "keyboard-shortcuts");
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);
-    shot.save(&mut app, &dir, "31-keyboard-shortcuts");
+    shot.save(&mut app, &dir, "keyboard-shortcuts");
 
     // Boundary conditions (#150): the conditions striped on their faces
     // with a legend and listed in the tree, then a new condition for a
     // selected wall face in its dialog, and the face's right-click menu.
-    let mut app = pipe_on(fixtures, BOUNDARY_CONDITIONS, "32-boundary-conditions");
+    let mut app = pipe_on(fixtures, BOUNDARY_CONDITIONS, "boundary-conditions-striped");
     app.apply_material(&["body".into()], "default/fluid/water");
-    Shot::new().save(&mut app, &dir, "32-boundary-conditions");
-    let mut app = pipe_on(
-        fixtures,
-        BOUNDARY_CONDITIONS,
-        "33-boundary-condition-dialog",
-    );
+    Shot::new().save(&mut app, &dir, "boundary-conditions-striped");
+    let mut app = pipe_on(fixtures, BOUNDARY_CONDITIONS, "boundary-condition-dialog");
     app.apply_material(&["body".into()], "default/fluid/water");
     app.face_selection.toggle(3);
     app.open_boundary_dialog(None, None);
@@ -711,7 +739,47 @@ fn screenshot_scenes() {
             total: true,
         };
     }
-    Shot::new().save(&mut app, &dir, "33-boundary-condition-dialog");
+    Shot::new().save(&mut app, &dir, "boundary-condition-dialog");
+}
+
+/// Scenes are numbered when written, in order, from their slugs; a slug
+/// that is numbered, malformed or used twice is refused.
+#[test]
+fn scenes_are_named_by_slug_and_numbered_when_written() {
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    assert_eq!(file_name("start-page"), "01-start-page.png");
+    assert_eq!(file_name("results-view-tab"), "02-results-view-tab.png");
+    let numbered = format!("{:02}-geometry", 3);
+    for bad in [&numbered, "Geometry", "new case", "", "a--b", "-a", "a-"] {
+        assert!(
+            std::panic::catch_unwind(|| file_name(bad)).is_err(),
+            "{bad:?} was accepted"
+        );
+    }
+    assert!(std::panic::catch_unwind(|| file_name("start-page")).is_err());
+    WRITTEN.with(|written| written.borrow_mut().clear());
+}
+
+/// No scene in this file is given a number by hand.
+#[test]
+fn no_scene_is_numbered_in_the_source() {
+    let source = include_str!("screenshot_scenes.rs");
+    let numbered: Vec<&str> = source
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter(|literal| {
+            let digits = literal.chars().take_while(char::is_ascii_digit).count();
+            digits > 0
+                && literal[digits..]
+                    .trim_start_matches(|c: char| c.is_ascii_lowercase())
+                    .starts_with('-')
+                && literal
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+        .collect();
+    assert_eq!(numbered, Vec::<&str>::new());
 }
 
 /// Help → Check for updates… (#107, docs/adr/0021): the menu item, then

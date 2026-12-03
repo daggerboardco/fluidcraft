@@ -56,7 +56,9 @@ CI has no STEP converter: also run the tests with `solidcraft-cli` off `PATH` an
 GUI changes also run `cargo clippy --features gui-tests --all-targets -- -D warnings` and
 `cargo test --features gui-tests`. Attach screenshots for GUI changes: produce them with
 `FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests --bin fluidcraft-gui screenshot_scenes -- --ignored`
-([details](docs/gui.md)), check them for private content and attach the relevant ones.
+([details](docs/gui.md)), check them for private content and attach the relevant ones. A new scene is
+named by a slug (`"boundary-condition-dialog"`), never a number: the files are numbered
+in the order they are written.
 
 A user-visible change adds one changelog fragment, `changes/<PR-or-issue>-<slug>.md`,
 instead of editing `CHANGELOG.md`; [changes/README.md](changes/README.md) gives the format,
