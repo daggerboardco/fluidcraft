@@ -41,8 +41,20 @@ Terms are those of the [domain glossary](CONTEXT.md).
   term listed under _Avoid_.
 - Name the unit the user selected (the study's **Unit system** or the field's own unit),
   not the unit the value is stored in.
-- Never name other companies' commercial products, in the app or in its documentation,
-  tests, commit messages and pull requests. Describe the behaviour instead. The privacy
-  check (`scripts/check_privacy.py`) reports such names as `proprietary-name`.
-  Open-source tools the app integrates or depends on (OpenFOAM, its distributions'
-  sites, crates, licences) are named as needed.
+- Never name proprietary engineering software (CFD, CAD and simulation tools) or the
+  companies behind it, in the app or in its documentation, tests, commit messages and
+  pull requests: describe the behaviour instead. The privacy check
+  (`scripts/check_privacy.py`) reports such names as `proprietary-name`. Hardware,
+  platforms, services, libraries, standards and the open-source tools the app uses
+  (OpenFOAM and its distributions' sites, crates, licences) are named where useful.
+
+## Tests and checks
+
+- A test must be able to fail: with the fix reverted (or the code it covers broken), it
+  fails. Reviewers check this for each new test; the mutation job in CI reports changed
+  code that no test notices (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+- A security check (a refusal of links, paths, folders, inputs or environments) ships
+  with committed adversarial cases: crafted inputs that must be refused or asked about.
+  Every probe a reviewer builds against it becomes one of those tests.
+- Every new numeric acceptance or verdict threshold (a tolerance, a limit, a pass/fail
+  bound) cites the ADR or the owner's approval it comes from, beside the number.
