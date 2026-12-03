@@ -6,6 +6,8 @@
 //! `FLUIDCRAFT_EXAMPLE_RANKS` (default 4) sets the base run's ranks.
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
+mod common;
+
 use fluidcraft::{
     document::Document,
     example::{self, BuildOptions, Definition},
@@ -16,6 +18,7 @@ use std::path::Path;
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools and solidcraft-cli on PATH"]
 async fn pipe_example_reproduces_its_reference_values() {
+    let _lock = common::openfoam_lock::openfoam_lock();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pipe");
     let definition = Definition::read(&dir).unwrap();
     let out = test_dirs::tempdir().unwrap();

@@ -33,6 +33,11 @@ mod menu_bar;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/model_view_tests.rs"]
 mod model_view_tests;
+// The machine's OpenFOAM lock, shared with the integration tests.
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "../../tests/common/openfoam_lock.rs"]
+#[allow(dead_code)]
+mod openfoam_lock;
 #[path = "gui/physics.rs"]
 mod physics;
 #[path = "gui/preferences.rs"]
