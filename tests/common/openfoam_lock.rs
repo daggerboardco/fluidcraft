@@ -3,9 +3,12 @@
 //! OpenFOAM takes this lock first and holds it until it ends.
 //!
 //! The lock is an exclusive `flock` on the file named by
-//! `FLUIDCRAFT_OPENFOAM_LOCK`, by default `fluidcraft-openfoam.lock` in the
-//! system's temporary folder. A test waits, saying so, while another holds
-//! it. Shell commands share it with `flock "$FLUIDCRAFT_OPENFOAM_LOCK" <command>`.
+//! `FLUIDCRAFT_OPENFOAM_LOCK`, by default the one file for the whole machine:
+//! `/tmp/fluidcraft-openfoam.lock` on Unix (not under `TMPDIR`, which can
+//! differ between shells and sandboxes, so two runs would hold different
+//! locks), `fluidcraft-openfoam.lock` in the temporary folder elsewhere. A
+//! test waits, saying so, while another holds it. Shell commands share it
+//! with `flock "${FLUIDCRAFT_OPENFOAM_LOCK:-/tmp/fluidcraft-openfoam.lock}" <command>`.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -15,13 +18,22 @@ pub struct OpenFoamLock {
     _file: File,
 }
 
-/// The lock file: `FLUIDCRAFT_OPENFOAM_LOCK`, else one in the temporary
-/// folder.
+/// The lock file: `FLUIDCRAFT_OPENFOAM_LOCK`, else [`default_lock_path`].
 pub fn lock_path() -> PathBuf {
     std::env::var_os("FLUIDCRAFT_OPENFOAM_LOCK")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("fluidcraft-openfoam.lock"))
+        .unwrap_or_else(default_lock_path)
+}
+
+/// The machine's lock file when none is named: a fixed path on Unix,
+/// whatever `TMPDIR` says.
+pub fn default_lock_path() -> PathBuf {
+    if cfg!(unix) {
+        PathBuf::from("/tmp/fluidcraft-openfoam.lock")
+    } else {
+        std::env::temp_dir().join("fluidcraft-openfoam.lock")
+    }
 }
 
 /// Take the machine's OpenFOAM lock, waiting while another run holds it.

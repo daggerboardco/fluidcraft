@@ -34,10 +34,13 @@ as appropriate. Other projects' CAD-specific restrictions do not transfer here.
 
 Install Rust and the supported OpenFOAM environment for real-tool tests; record versions.
 Tests that run OpenFOAM take the machine's OpenFOAM lock first (`tests/common/openfoam_lock.rs`):
-an exclusive lock on the file `FLUIDCRAFT_OPENFOAM_LOCK` names (default: one in the
-temporary folder), so two runs never overlap; a test waits, saying so, while another
-holds it. Wrap OpenFOAM commands run by hand in the same lock with
-`flock "$FLUIDCRAFT_OPENFOAM_LOCK" <command>`. A new OpenFOAM test takes it as its first
+an exclusive lock on the file `FLUIDCRAFT_OPENFOAM_LOCK` names, by default
+`/tmp/fluidcraft-openfoam.lock` on Unix (fixed, not under `TMPDIR`, so every shell on the
+machine shares it; elsewhere, one in the temporary folder), so two runs never overlap; a
+test waits, saying so, while another holds it. Set `FLUIDCRAFT_OPENFOAM_LOCK` to use
+another file (every run that should share the lock must name the same one). Wrap
+OpenFOAM commands run by hand in the same lock with
+`flock "${FLUIDCRAFT_OPENFOAM_LOCK:-/tmp/fluidcraft-openfoam.lock}" <command>`. A new OpenFOAM test takes it as its first
 statement; `tests/openfoam_lock.rs` checks that.
 Run existing CI checks and the privacy guard:
 

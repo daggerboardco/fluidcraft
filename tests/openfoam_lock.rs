@@ -60,24 +60,36 @@ fn an_unopenable_lock_is_an_error() {
     assert!(acquire(&path, |_| {}).is_err());
 }
 
-/// `FLUIDCRAFT_OPENFOAM_LOCK` names the file; unset or empty, it is in the
-/// temporary folder. (One test changes the variable, so nothing else here
-/// reads it.)
+/// `FLUIDCRAFT_OPENFOAM_LOCK` names the file; unset or empty, it is one
+/// fixed file for the whole machine: on Unix `/tmp/fluidcraft-openfoam.lock`
+/// whatever `TMPDIR` says (two shells with different `TMPDIR`s must still
+/// share one lock). (Only this test changes the variables, so nothing else
+/// here reads them.)
 #[test]
 fn the_lock_file_comes_from_the_environment() {
     let named = std::env::temp_dir().join("named-openfoam.lock");
     std::env::set_var("FLUIDCRAFT_OPENFOAM_LOCK", &named);
     assert_eq!(lock_path(), named);
+    // Another temporary folder that stays (the other tests here may make
+    // their folders in it meanwhile).
+    let tmpdir = std::env::var_os("TMPDIR");
+    let elsewhere = std::env::temp_dir().join("fluidcraft-lock-test-tmpdir");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::env::set_var("TMPDIR", &elsewhere);
+    #[cfg(unix)]
+    let default = std::path::PathBuf::from("/tmp/fluidcraft-openfoam.lock");
+    #[cfg(not(unix))]
+    let default = std::env::temp_dir().join("fluidcraft-openfoam.lock");
     std::env::set_var("FLUIDCRAFT_OPENFOAM_LOCK", "");
-    assert_eq!(
-        lock_path(),
-        std::env::temp_dir().join("fluidcraft-openfoam.lock")
-    );
+    let empty = lock_path();
     std::env::remove_var("FLUIDCRAFT_OPENFOAM_LOCK");
-    assert_eq!(
-        lock_path(),
-        std::env::temp_dir().join("fluidcraft-openfoam.lock")
-    );
+    let unset = lock_path();
+    match tmpdir {
+        Some(tmpdir) => std::env::set_var("TMPDIR", tmpdir),
+        None => std::env::remove_var("TMPDIR"),
+    }
+    assert_eq!(empty, default);
+    assert_eq!(unset, default);
 }
 
 /// Every test in a `tests/*_openfoam.rs` file, and every test elsewhere
@@ -179,8 +191,7 @@ fn without_lock(source: &str) -> Vec<String> {
     let lines: Vec<&str> = source.lines().collect();
     let mut missing = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let attribute = line.trim();
-        if attribute != "#[test]" && attribute != "#[tokio::test]" {
+        if !is_test_attribute(line) {
             continue;
         }
         let Some(signature) = lines[i + 1..].iter().position(|l| l.contains("fn ")) else {
@@ -206,6 +217,23 @@ fn without_lock(source: &str) -> Vec<String> {
         }
     }
     missing
+}
+
+/// Whether `line` is an attribute that makes a test: `#[test]`,
+/// `#[tokio::test]` with or without arguments, any `#[….::test]` (such as
+/// `#[test_log::test]`), `#[test_case(…)]` or `#[rstest]`.
+fn is_test_attribute(line: &str) -> bool {
+    let Some(attribute) = line.trim().strip_prefix("#[") else {
+        return false;
+    };
+    let path = attribute.split(['(', ']']).next().unwrap_or("").trim();
+    path == "test" || path.ends_with("::test") || path == "rstest" || path == "test_case"
+}
+
+#[test]
+fn every_test_attribute_is_seen() {
+    let source = "#[tokio::test(flavor = \"multi_thread\")]\nasync fn threaded() {\n}\n#[test_log::test]\nfn logged() {\n}\n#[test_case(1)]\nfn cased(n: u8) {\n}\n#[rstest]\nfn rs() {\n}\n#[ignore]\nfn helper() {\n}\n#[testing]\nfn not_a_test() {\n}\n";
+    assert_eq!(without_lock(source), ["threaded", "logged", "cased", "rs"]);
 }
 
 #[test]
