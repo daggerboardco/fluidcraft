@@ -1,0 +1,57 @@
+# Old-document fixtures
+
+Small files saved by earlier releases in every format the app has written, so a
+change that stops an older file opening, or loses one of its settings, fails a test.
+The tests are in `src/bin/gui/document_fixtures_tests.rs` (`cargo test --features
+gui-tests`): each study opens without error with every setting it was saved with,
+saves unchanged (the setup is kept as saved, so the release that wrote it reads it
+as before), and saves changed with the keys every earlier reader reads (`scale`, and
+`fluid` and `temperature` from before #149). Preferences read without a notice and keep
+version 2's `unit_system`; My Materials reads, saves and reads again.
+
+| Folder | Saved by | Format |
+|---|---|---|
+| `before-148-units` | a500bed^ (`0a60f04`) | no Unit system or field units; kinematic pressures; `fluid` and `temperature`; preferences version 2 |
+| `before-149-materials` | 0070ac2^ (`75ab006`) | Unit system and field units; still no materials; preferences version 3 |
+| `before-181-pressure-pa` | d450315^ (`438e72f`) | materials (assignments, Local copies, Environment); pressures still kinematic |
+| `before-182-initial-conditions` | cfd6427^ (`d450315`) | pressures in Pa, the outlet pressure's unit |
+| `before-189-material-sources` | 6365cfb^ (`cfd6427`) | initial conditions; Local copies without value sources |
+| `before-150-boundary-conditions` | 63612f8^ (`b463bb3`) | the three boundary types (velocity inlet, pressure outlet, wall) |
+| `current` | `63612f8` | flow rates, Total pressure, Slip; My Materials version 1; preferences version 3 |
+
+Every study is the same: internal flow with inlet, outlet and wall regions, 3 ranks, a
+model in mm (`scale` 0.001), wall layers on, water at 300 K on the body, a 0.004 m cell
+size, a 0.25 m/s inlet velocity; from #148 the Unit system cm and the inlet velocity in
+mm/s; from #182 the outlet pressure in kPa; from #151 an initial condition on the body.
+A file is the study's document (`study.flc`) and its Study folder's marker
+(`study/.fluidcraft-study`); the tests copy both to a temporary folder before opening.
+
+## Adding a fixture
+
+A change to a format the app writes (the document's setup or view, the preferences,
+My Materials) adds a folder here, saved by the build *before* the change if no
+fixture covers that format yet, and by the change itself as the new `current`
+(rename the old `current` to `before-<PR>-<slug>`):
+
+1. Make a temporary worktree at the commit that writes the format:
+   `git worktree add --detach <tmp> <commit>`.
+2. Paste `generator.rs.txt` into that worktree's `src/bin/gui/documents.rs`, right after
+   `mod tests {` and `use super::*;`. Nothing of it is committed there.
+3. Run it, with the study's settings as a JSON patch over that build's defaults and,
+   for preferences, a patch over its default preferences:
+
+   ```sh
+   FIXTURE_DIR=<out> FIXTURE_NAME=study.flc \
+   FIXTURE_SETUP='{"ranks": 3, ...}' \
+   FIXTURE_PREFS='{"recent_limit": 7, ...}' FIXTURE_PREFS_NAME=preferences.json \
+   cargo test --features gui-tests --bin fluidcraft-gui fixture_ -- --ignored
+   ```
+
+   The study is read by that build's own reader and written, every value, by its own
+   writer. `fixture_my_materials` (with `FIXTURE_MYMAT_NAME`) writes My Materials, for a
+   build that has it.
+4. Copy `study.flc`, `study/.fluidcraft-study` and any `preferences.json` or
+   `my-materials.json` into the new folder here. Check they hold no private paths or
+   names (`python3 scripts/check_privacy.py`).
+5. Add its test to `document_fixtures_tests.rs` (`every_fixture_folder_is_tested` fails
+   until you do) with the values it was saved with, and update the table above.

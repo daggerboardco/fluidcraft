@@ -1,0 +1,130 @@
+    // ---- fixture generator (temporary; never committed) ----
+    fn fixture_merge(base: &mut serde_json::Value, patch: &serde_json::Value) {
+        match (base, patch) {
+            (serde_json::Value::Object(b), serde_json::Value::Object(p)) => {
+                for (k, v) in p {
+                    if v.is_null() {
+                        b.remove(k);
+                    } else {
+                        fixture_merge(b.entry(k.clone()).or_insert(serde_json::Value::Null), v);
+                    }
+                }
+            }
+            (b, p) => *b = p.clone(),
+        }
+    }
+    #[test]
+    #[ignore]
+    fn fixture_make() {
+        let out = std::path::PathBuf::from(std::env::var("FIXTURE_DIR").unwrap());
+        std::fs::create_dir_all(&out).unwrap();
+        // Document: the defaults with the patch, read by this build's reader
+        // and written by its writer.
+        if let Ok(patch) = std::env::var("FIXTURE_SETUP") {
+            let patch: serde_json::Value = serde_json::from_str(&patch).unwrap();
+            let mut app = Workspace::default();
+            app.apply_setup_value(&serde_json::json!({}), false);
+            // Every value written, not only those changed since opening.
+            app.documents.setup_metadata = serde_json::json!({});
+            app.documents.setup_baseline = serde_json::Value::Null;
+            app.documents.domain_baseline = serde_json::Value::Null;
+            let mut setup = app.setup_value();
+            std::fs::write(out.join("defaults.json"), serde_json::to_string_pretty(&setup).unwrap()).unwrap();
+            fixture_merge(&mut setup, &patch);
+            app.apply_setup_value(&setup, false);
+            app.documents.setup_metadata = serde_json::json!({});
+            app.documents.setup_baseline = serde_json::Value::Null;
+            app.documents.domain_baseline = serde_json::Value::Null;
+            let path = out.join(std::env::var("FIXTURE_NAME").unwrap());
+            let _ = std::fs::remove_file(&path);
+            app.save_document(path.clone()).unwrap();
+            finish(&mut app);
+            assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+            let saved = fluidcraft::document::Document::open(&path, Default::default()).unwrap();
+            std::fs::write(
+                out.join("saved_setup.json"),
+                serde_json::to_string_pretty(&saved.manifest().setup).unwrap(),
+            )
+            .unwrap();
+        }
+        // Preferences: the defaults with the patch, through this build's
+        // reader and writer.
+        if let Ok(patch) = std::env::var("FIXTURE_PREFS") {
+            let patch: serde_json::Value = serde_json::from_str(&patch).unwrap();
+            let tmp = out.join("prefs-tmp.json");
+            crate::preferences::save(&tmp, &Default::default()).unwrap();
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&tmp).unwrap()).unwrap();
+            fixture_merge(&mut value, &patch);
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+            let (prefs, note, _) = crate::preferences::load(&tmp);
+            assert!(note.is_none(), "{note:?}");
+            let path = out.join(std::env::var("FIXTURE_PREFS_NAME").unwrap());
+            crate::preferences::save(&path, &prefs).unwrap();
+            std::fs::remove_file(&tmp).unwrap();
+        }
+        // Round trip: open a fixture folder's study.flc (a copy) and save it.
+        if let Ok(src) = std::env::var("FIXTURE_ROUNDTRIP") {
+            let src = std::path::PathBuf::from(src);
+            let dst = out.join("roundtrip");
+            let _ = std::fs::remove_dir_all(&dst);
+            std::fs::create_dir_all(dst.join("study/Design 1/Scenario 1")).unwrap();
+            std::fs::copy(src.join("study.flc"), dst.join("study.flc")).unwrap();
+            std::fs::copy(src.join("study/.fluidcraft-study"), dst.join("study/.fluidcraft-study")).unwrap();
+            let mut app = Workspace::default();
+            app.open_document(dst.join("study.flc"), false).unwrap();
+            finish(&mut app);
+            assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+            app.sync_document(false).unwrap();
+            app.save_document(dst.join("study.flc")).unwrap();
+            finish(&mut app);
+            assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+        }
+        // Cross-check: a file written by a later build, opened by this one.
+        if let Ok(other) = std::env::var("FIXTURE_OPEN") {
+            let mut app = Workspace::default();
+            let other = std::path::PathBuf::from(other);
+            let dir = out.join("cross-open");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("study/Design 1/Scenario 1")).unwrap();
+            let copy = dir.join("study.flc");
+            std::fs::copy(other.join("study.flc"), &copy).unwrap();
+            std::fs::copy(other.join("study/.fluidcraft-study"), dir.join("study/.fluidcraft-study")).unwrap();
+            let result = app.open_document(copy.clone(), false);
+            finish(&mut app);
+            std::fs::write(
+                out.join("cross-open.txt"),
+                format!(
+                    "{result:?}\nerror: {}\nsetup: {}\n",
+                    app.documents.error,
+                    serde_json::to_string(&app.setup_value()).unwrap()
+                ),
+            )
+            .unwrap();
+        }
+        if let Ok(other) = std::env::var("FIXTURE_OPEN_PREFS") {
+            let copy = out.join("cross-preferences.json");
+            std::fs::copy(&other, &copy).unwrap();
+            let (prefs, note, _) = crate::preferences::load(&copy);
+            std::fs::write(
+                out.join("cross-prefs.txt"),
+                format!("note: {note:?}\nprefs: {}\n", serde_json::to_string(&prefs).unwrap()),
+            )
+            .unwrap();
+        }
+    }
+    // ---- end fixture generator ----
+    #[test]
+    #[ignore]
+    fn fixture_my_materials() {
+        use fluidcraft::material_library::MaterialType;
+        use fluidcraft::my_materials::{Draft, MyMaterials};
+        let out = std::path::PathBuf::from(std::env::var("FIXTURE_DIR").unwrap());
+        let path = out.join(std::env::var("FIXTURE_MYMAT_NAME").unwrap());
+        let mut mine = MyMaterials::default();
+        let fluid = Draft::template("Fixture oil", MaterialType::Fluid);
+        mine.add(&fluid).unwrap();
+        let solid = Draft::template("Fixture alloy", MaterialType::Solid);
+        mine.add(&solid).unwrap();
+        mine.save(&path).unwrap();
+    }

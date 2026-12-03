@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "written_by": "0.1.0",
+  "default_case_folder": "",
+  "recovery_interval_secs": 45,
+  "recent_limit": 7,
+  "recent": [],
+  "internal_flow": false,
+  "theme": "Dark",
+  "ui_scale": 1.25,
+  "reduce_motion": true,
+  "vsync": true,
+  "msaa": 0,
+  "graphics_adapter": "",
+  "unit_system": "us",
+  "temperature_unit": "fahrenheit",
+  "openfoam_bashrc": "",
+  "default_ranks": 3,
+  "confirm_openfoam_environment": true,
+  "trusted_environments": [],
+  "profiles": []
+}

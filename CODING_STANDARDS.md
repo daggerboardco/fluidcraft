@@ -58,3 +58,6 @@ Terms are those of the [domain glossary](CONTEXT.md).
   Every probe a reviewer builds against it becomes one of those tests.
 - Every new numeric acceptance or verdict threshold (a tolerance, a limit, a pass/fail
   bound) cites the ADR or the owner's approval it comes from, beside the number.
+- A change to a format the app writes (documents, preferences, My Materials) adds a
+  fixture saved in the new format to `tests/fixtures/documents/`, with its test
+  ([how](tests/fixtures/documents/README.md)); older fixtures keep opening unchanged.
