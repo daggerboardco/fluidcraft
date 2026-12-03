@@ -5,11 +5,16 @@
 //! the study saves as its setup (read from `merged_setup_value` in
 //! `documents.rs`), so a setting added there is covered the day it is
 //! saved. A write is an assignment (`=`, `+=`, …) to the field or anything
-//! inside it, a `&mut` borrow of it, or a method call on it that is not
-//! known to take `&self`: the read-only methods are found in the sources
-//! (`fn name(&self` and no `fn name(&mut self` anywhere) plus a short list
-//! of standard-library readers. Anything else is a write unless
-//! [`ALLOWED`] names the file, the function and the field, with a reason.
+//! inside it (a tuple pattern `(self.a, self.b) = …` too), a `&mut` borrow
+//! of it, a struct pattern destructuring the workspace (`let Self { a, .. }
+//! = self`), or a method call on it that is not known to take `&self`: the
+//! read-only methods are found in the sources (`fn name(&self` and no
+//! `fn name(&mut self` anywhere) plus a short list of standard-library
+//! readers, less the standard-library `&mut self` methods ([`STD_WRITES`]),
+//! which are always writes. The workspace is `self` or any parameter typed
+//! `&Workspace`, `&mut Self`, `&mut crate::Workspace`, …. Anything else is a
+//! write unless [`ALLOWED`] names the file, the function and the field
+//! (and, for a NOT YET A COMMAND entry, the call), with a reason.
 
 use std::collections::BTreeSet;
 
@@ -64,6 +69,49 @@ const STD_READS: [&str; 41] = [
     "values",
 ];
 
+/// Standard-library methods that take `&mut self`: always writes, even
+/// when the crate declares a same-named `&self` fn (a `fill(&self)` in the
+/// library does not make `Vec::fill` a read). Any `sort…` and any `…_mut`
+/// name is a write too.
+const STD_WRITES: [&str; 31] = [
+    "append",
+    "as_mut",
+    "clear",
+    "dedup",
+    "drain",
+    "entry",
+    "extend",
+    "extend_from_slice",
+    "fill",
+    "get_mut",
+    "get_or_insert",
+    "get_or_insert_with",
+    "insert",
+    "iter_mut",
+    "or_insert",
+    "pop",
+    "push",
+    "push_str",
+    "remove",
+    "replace",
+    "resize",
+    "retain",
+    "reverse",
+    "set",
+    "split_off",
+    "swap",
+    "swap_remove",
+    "take",
+    "truncate",
+    "values_mut",
+    "insert_str",
+];
+
+/// Whether `name` is a standard-library method that takes `&mut self`.
+fn is_std_write(name: &str) -> bool {
+    STD_WRITES.contains(&name) || name.starts_with("sort") || name.ends_with("_mut")
+}
+
 /// Read-only methods whose name some other type also declares with
 /// `&mut self`: (name, reason). Each must still collide.
 const COLLIDING_READS: [(&str, &str); 2] = [
@@ -78,46 +126,51 @@ const COLLIDING_READS: [(&str, &str); 2] = [
 ];
 
 /// Writes that are not setup changes, or not yet commands: (file,
-/// function, field, reason). Field `*` is any setting, for the command
+/// function, field, call, reason). A non-empty call (spaces ignored)
+/// limits the entry to writes whose code contains it, so a new write to
+/// the same field in the same function is still reported; every NOT YET A
+/// COMMAND entry names one. Field `*` is any setting, for the command
 /// layer itself and document replacement. Every entry must still match a
 /// write (a stale entry fails the test).
-pub(super) const ALLOWED: [(&str, &str, &str, &str); 22] = [
+pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 22] = [
     // The command layer: these functions are what a command runs.
-    ("commands.rs", "write", "*", "the command layer: a command's value written"),
-    ("commands.rs", "put_model", "*", "the command layer: Undo and Redo of Import geometry"),
-    ("commands.rs", "import_model_command", "scale", "the command layer: Import geometry in a new unit"),
-    ("commands.rs", "resize_lengths", "*", "the command layer: Change length units, resized"),
-    ("boundary_conditions.rs", "put_boundaries", "domain", "the command layer: a boundary-conditions command"),
-    ("geometry_import.rs", "import_model", "face_names", "run by the Import geometry command, which records the names"),
-    ("geometry_import.rs", "import_model", "face_fingerprints", "run by the Import geometry command, which records them"),
+    ("commands.rs", "write", "*", "", "the command layer: a command's value written"),
+    ("commands.rs", "put_model", "*", "", "the command layer: Undo and Redo of Import geometry"),
+    ("commands.rs", "import_model_command", "scale", "", "the command layer: Import geometry in a new unit"),
+    ("commands.rs", "resize_lengths", "*", "", "the command layer: Change length units, resized"),
+    ("boundary_conditions.rs", "put_boundaries", "domain", "", "the command layer: a boundary-conditions command"),
+    ("geometry_import.rs", "import_model", "face_names", "", "run by the Import geometry command, which records the names"),
+    ("geometry_import.rs", "import_model", "face_fingerprints", "", "run by the Import geometry command, which records them"),
     // Document replacement (Open, New, Close, recovery, a scenario switch).
-    ("documents.rs", "apply_setup_value", "*", "document replacement: the setup read from the document"),
-    ("documents.rs", "settle_legacy_units", "unit_system", "document loading: a study saved before #148 gets its model's unit"),
-    ("home.rs", "start_new_study", "unit_system", "creation: a new study's Unit system from its STEP model (#173)"),
-    ("home.rs", "start_new_study", "domain", "creation: the flow type chosen for the new study"),
+    ("documents.rs", "apply_setup_value", "*", "", "document replacement: the setup read from the document"),
+    ("documents.rs", "settle_legacy_units", "unit_system", "", "document loading: a study saved before #148 gets its model's unit"),
+    ("home.rs", "start_new_study", "unit_system", "", "creation: a new study's Unit system from its STEP model (#173)"),
+    ("home.rs", "start_new_study", "domain", "", "creation: the flow type chosen for the new study"),
     // What the model's preview says of it, not a user's change.
-    ("home.rs", "poll_preview", "face_names", "a new model's first preview gives its faces the guessed names"),
-    ("home.rs", "poll_preview", "face_fingerprints", "the preview's face fingerprints, matched against saved names"),
-    ("home.rs", "poll_preview", "materials", "document loading: an older document's whole-model material, once the model reads as several bodies (#147)"),
-    ("home.rs", "poll_preview", "domain", "the preview's named regions fill the internal-flow region list"),
+    ("home.rs", "poll_preview", "face_names", "", "a new model's first preview gives its faces the guessed names"),
+    ("home.rs", "poll_preview", "face_fingerprints", "", "the preview's face fingerprints, matched against saved names"),
+    ("home.rs", "poll_preview", "materials", "", "document loading: an older document's whole-model material, once the model reads as several bodies (#147)"),
+    ("home.rs", "poll_preview", "domain", "", "the preview's named regions fill the internal-flow region list"),
     (
         "unit_fields.rs",
         "sync_field_units",
         "domain",
+        "",
         "the editor's display units (not saved); a unit chosen there runs as a Change unit command",
     ),
     // A test-only stand-in for a scenario's geometry replacement.
-    ("simulations.rs", "edit_geometry", "scale", "#[cfg(test)] stand-in for geometry replacement"),
+    ("simulations.rs", "edit_geometry", "scale", "", "#[cfg(test)] stand-in for geometry replacement"),
     // Not yet commands: direct, so Undo misses them. Each is replaced by
     // the dialog its issue specifies, which must make them commands.
-    ("physics.rs", "set_flow_type", "domain", "NOT YET A COMMAND: Flow type (Physics)"),
-    ("physics.rs", "physics_stage", "domain", "NOT YET A COMMAND: Momentum settings; Solve dialog #153"),
-    ("gui.rs", "editor", "domain", "NOT YET A COMMAND: the Mesh panel's settings; Mesh Sizes dialog #152"),
-    ("gui.rs", "editor", "layers", "NOT YET A COMMAND: the Mesh panel's wall layers; Mesh Sizes dialog #152"),
+    ("physics.rs", "set_flow_type", "domain", "self.domain.set_internal(", "NOT YET A COMMAND: Flow type (Physics)"),
+    ("physics.rs", "physics_stage", "domain", "self.domain.momentum_settings(", "NOT YET A COMMAND: Momentum settings; Solve dialog #153"),
+    ("gui.rs", "editor", "domain", "self.domain.mesh_settings(", "NOT YET A COMMAND: the Mesh panel's settings; Mesh Sizes dialog #152"),
+    ("gui.rs", "editor", "layers", "&mut self.layers", "NOT YET A COMMAND: the Mesh panel's wall layers; Mesh Sizes dialog #152"),
     (
         "geometry_dialogs.rs",
         "geometry_dialog_ui",
         "domain",
+        "self.domain.flow_box(",
         "NOT YET A COMMAND: the External volume dialog's flow box; #159",
     ),
 ];
@@ -127,9 +180,12 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str); 22] = [
 /// attributes, then `mod name { … }` matched by brace depth or
 /// `mod name;`), blanked so line numbers stay. Tests set up their own
 /// state directly. Any other item under a test attribute is kept, as is
-/// everything after a test module. Line comments are removed.
+/// everything after a test module. Comments are removed (outside string
+/// and character literals only, so a `//` in a string does not cut the
+/// line).
 fn production(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
+    let stripped = strip_comments(text);
+    let lines: Vec<&str> = stripped.lines().collect();
     let mut kept = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
@@ -153,10 +209,106 @@ fn production(text: &str) -> Vec<String> {
                 continue;
             }
         }
-        kept.push(lines[i].split("//").next().unwrap().to_owned());
+        kept.push(lines[i].to_owned());
         i += 1;
     }
     kept
+}
+
+/// `text` without its comments: a line comment is dropped up to its line
+/// break, a block comment (nested too) becomes spaces with its line breaks
+/// kept, so line numbers stay. String literals (raw and byte ones too) and
+/// character literals are copied as they are.
+fn strip_comments(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let at = |k: usize| chars.get(k).copied();
+    let mut out = String::with_capacity(text.len());
+    let mut k = 0;
+    while k < chars.len() {
+        let c = chars[k];
+        let raw_start = (c == 'r' || (c == 'b' && at(k + 1) == Some('r')))
+            && !k.checked_sub(1).is_some_and(|p| is_ident(chars[p]));
+        match (c, at(k + 1)) {
+            ('/', Some('/')) => {
+                while at(k).is_some_and(|c| c != '\n') {
+                    k += 1;
+                }
+                continue;
+            }
+            ('/', Some('*')) => {
+                let mut depth = 0usize;
+                while k < chars.len() {
+                    if chars[k] == '/' && at(k + 1) == Some('*') {
+                        depth += 1;
+                        out.push_str("  ");
+                        k += 2;
+                    } else if chars[k] == '*' && at(k + 1) == Some('/') {
+                        depth -= 1;
+                        out.push_str("  ");
+                        k += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        out.push(if chars[k] == '\n' { '\n' } else { ' ' });
+                        k += 1;
+                    }
+                }
+                continue;
+            }
+            _ if raw_start => {
+                // r"…", r#"…"#, br"…": ends at the quote and as many hashes.
+                let open = k + usize::from(c == 'b') + 1;
+                let mut hashes = 0;
+                while at(open + hashes) == Some('#') {
+                    hashes += 1;
+                }
+                if at(open + hashes) != Some('"') {
+                    out.push(c);
+                    k += 1;
+                    continue;
+                }
+                let mut end = open + hashes + 1;
+                while end < chars.len()
+                    && !(chars[end] == '"' && (1..=hashes).all(|h| at(end + h) == Some('#')))
+                {
+                    end += 1;
+                }
+                let end = (end + hashes + 1).min(chars.len());
+                out.extend(&chars[k..end]);
+                k = end;
+                continue;
+            }
+            ('"', _) => {
+                let mut end = k + 1;
+                while end < chars.len() && chars[end] != '"' {
+                    end += if chars[end] == '\\' { 2 } else { 1 };
+                }
+                let end = (end + 1).min(chars.len());
+                out.extend(&chars[k..end]);
+                k = end;
+                continue;
+            }
+            ('\'', Some('\\')) => {
+                let mut end = k + 2;
+                while at(end + 1).is_some_and(|c| c != '\'') {
+                    end += 1;
+                }
+                let end = (end + 2).min(chars.len());
+                out.extend(&chars[k..end]);
+                k = end;
+                continue;
+            }
+            ('\'', Some(_)) if at(k + 2) == Some('\'') => {
+                out.extend(&chars[k..k + 3]);
+                k += 3;
+                continue;
+            }
+            _ => out.push(c),
+        }
+        k += 1;
+    }
+    out
 }
 
 /// The line that closes the block opened on line `start`, counting braces
@@ -299,6 +451,7 @@ pub(super) fn read_methods(sources: &[String]) -> BTreeSet<String> {
     reads.retain(|name| !writes.contains(name));
     reads.extend(STD_READS.iter().map(|s| (*s).to_owned()));
     reads.extend(COLLIDING_READS.iter().map(|(name, _)| (*name).to_owned()));
+    reads.retain(|name| !is_std_write(name));
     reads
 }
 
@@ -320,12 +473,21 @@ fn stale_colliding_reads(sources: &[String]) -> Vec<&'static str> {
 }
 
 /// The names a `Workspace` goes by: `self`, and every parameter declared
-/// `name: &Workspace` or `name: &mut Workspace` in `sources`.
+/// `name: &Workspace` or `name: &mut Workspace` in `sources`, the type
+/// written with any path (`super::`, `crate::`, …) or as `Self`.
 pub(super) fn receivers(sources: &[(String, String)]) -> BTreeSet<String> {
     let mut names = BTreeSet::from(["self".to_owned()]);
     for (_, text) in sources {
-        for (at, _) in text.match_indices("Workspace") {
-            let before = text[..at].trim_end_matches("super::");
+        let types = text
+            .match_indices("Workspace")
+            .chain(text.match_indices("Self"))
+            .filter(|(at, word)| !text[at + word.len()..].starts_with(is_ident));
+        for (at, _) in types {
+            // Drop the type's path: `crate::gui::`, `super::`.
+            let mut before = &text[..at];
+            while let Some(path) = before.strip_suffix("::") {
+                before = path.trim_end_matches(is_ident);
+            }
             let Some(before) = before
                 .strip_suffix("&mut ")
                 .or_else(|| before.strip_suffix('&'))
@@ -357,20 +519,55 @@ fn skip_space(chars: &[char], mut k: usize) -> usize {
     k
 }
 
-/// Whether the access path whose root field ends at `k` is written: an
-/// assignment to it or to anything inside it, or a call of a method not
-/// in `reads` on it or on anything inside it.
-fn path_is_written(chars: &[char], mut k: usize, reads: &BTreeSet<String>) -> bool {
+/// Whether `chars[k..]` starts with an assignment operator (`=`, `+=`,
+/// …, not `==` or `=>`).
+fn assigns(chars: &[char], k: usize) -> bool {
+    let rest: String = chars[k.min(chars.len())..].iter().take(3).collect();
+    (rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>"))
+        || ["+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>="]
+            .iter()
+            .any(|op| rest.starts_with(op))
+}
+
+/// Whether the place ending at `k` is an element of a tuple or slice
+/// pattern that is assigned to: `(self.ranks, self.scale) = (…)`, nested
+/// groups too.
+fn in_assigned_group(chars: &[char], mut k: usize) -> bool {
+    let mut depth = 0usize;
+    while let Some(&c) = chars.get(k) {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ')' | ']' => {
+                let next = skip_space(chars, k + 1);
+                if assigns(chars, next) {
+                    return true;
+                }
+                if !matches!(chars.get(next), Some(',' | ')' | ']')) {
+                    return false;
+                }
+            }
+            '}' | ';' => return false,
+            _ => {}
+        }
+        k += 1;
+    }
+    false
+}
+
+/// Where the write ends if the access path whose root field ends at `k`
+/// is written: an assignment to it or to anything inside it (directly or
+/// as part of a tuple pattern), or a call of a method not in `reads` on it
+/// or on anything inside it (the write then ends after the call's `(`).
+fn path_is_written(chars: &[char], mut k: usize, reads: &BTreeSet<String>) -> Option<usize> {
     loop {
         k = skip_space(chars, k);
         match chars.get(k) {
             Some('.') if chars.get(k + 1) != Some(&'.') => {
-                let Some(name) = ident_at(chars, k + 1) else {
-                    return false;
-                };
+                let name = ident_at(chars, k + 1)?;
                 k = skip_space(chars, k + 1 + name.chars().count());
                 if chars.get(k) == Some(&'(') || chars[k..].starts_with(&[':', ':', '<']) {
-                    return !reads.contains(&name);
+                    return (!reads.contains(&name)).then_some(k + 1);
                 }
             }
             Some('[') => {
@@ -390,22 +587,90 @@ fn path_is_written(chars: &[char], mut k: usize, reads: &BTreeSet<String>) -> bo
             _ => break,
         }
     }
-    let rest: String = chars[k..].iter().take(3).collect();
-    (rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>"))
-        || ["+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>="]
-            .iter()
-            .any(|op| rest.starts_with(op))
+    let grouped = matches!(chars.get(k), Some(',' | ')' | ']')) && in_assigned_group(chars, k);
+    (assigns(chars, k) || grouped).then_some(k)
+}
+
+/// The fields a struct pattern `Self { … }` or `Workspace { … }` opening
+/// at `open` (its `{`) binds, with their positions, when the pattern
+/// destructures a receiver (`… } = self`, `= &mut app`): each binding
+/// borrows the field, mutably when the receiver is.
+fn destructured_fields(
+    chars: &[char],
+    open: usize,
+    receivers: &BTreeSet<String>,
+) -> Vec<(usize, String)> {
+    let (mut depth, mut k, mut fields) = (0usize, open, Vec::new());
+    let mut field_next = false;
+    while let Some(&c) = chars.get(k) {
+        match c {
+            '{' | '(' | '[' => {
+                depth += 1;
+                field_next = depth == 1;
+            }
+            '}' | ')' | ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            ',' if depth == 1 => field_next = true,
+            c if is_ident(c) && depth == 1 && field_next => {
+                let word = ident_at(chars, k).unwrap();
+                if word != "ref" && word != "mut" {
+                    fields.push((k, word.clone()));
+                    field_next = false;
+                }
+                k += word.chars().count();
+                continue;
+            }
+            c if !c.is_whitespace() && depth == 1 => field_next = false,
+            _ => {}
+        }
+        k += 1;
+    }
+    let mut after = skip_space(chars, k + 1);
+    if !assigns(chars, after) || chars.get(after) != Some(&'=') {
+        return Vec::new();
+    }
+    after = skip_space(chars, after + 1);
+    if chars.get(after) == Some(&'&') {
+        after = skip_space(chars, after + 1);
+    }
+    if chars[after.min(chars.len())..].starts_with(&['m', 'u', 't'])
+        && !chars.get(after + 3).is_some_and(|c| is_ident(*c))
+    {
+        after = skip_space(chars, after + 3);
+    }
+    let Some(receiver) = ident_at(chars, after) else {
+        return Vec::new();
+    };
+    let whole = !matches!(
+        chars.get(skip_space(chars, after + receiver.chars().count())),
+        Some('.')
+    );
+    if receivers.contains(&receiver) && whole {
+        fields
+    } else {
+        Vec::new()
+    }
+}
+
+/// `text` without whitespace, to compare code across line breaks.
+fn squeezed(text: impl IntoIterator<Item = char>) -> String {
+    text.into_iter().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// Every production line of `files` (name, text) that writes a setting
-/// outside the allowed places: `file:line: code`. Also returns which
-/// [`ALLOWED`] entries were used.
+/// outside the allowed places: `file:line (function, field): code`. Also
+/// returns which [`ALLOWED`] entries were used. An entry naming a call
+/// covers only a write whose code (spaces dropped) contains that call.
 pub(super) fn scan(
     files: &[(String, String)],
     receivers: &BTreeSet<String>,
     fields: &BTreeSet<String>,
     reads: &BTreeSet<String>,
-    allowed: &[(&str, &str, &str, &str)],
+    allowed: &[(&str, &str, &str, &str, &str)],
 ) -> (Vec<String>, BTreeSet<usize>) {
     let mut found = Vec::new();
     let mut used = BTreeSet::new();
@@ -413,8 +678,27 @@ pub(super) fn scan(
         let lines = production(text);
         let joined = lines.join("\n");
         let chars: Vec<char> = joined.chars().collect();
-        let (mut line, mut function) = (1usize, String::new());
+        let line_of = |k: usize| 1 + chars[..k].iter().filter(|c| **c == '\n').count();
         let mut reported = BTreeSet::new();
+        let mut record = |line: usize, function: &str, field: &str, code: &str| {
+            let code = squeezed(code.chars());
+            match allowed.iter().position(|(f, func, name, call, _)| {
+                f == file
+                    && *func == function
+                    && (*name == field || *name == "*")
+                    && code.contains(&squeezed(call.chars()))
+            }) {
+                Some(entry) => {
+                    used.insert(entry);
+                }
+                None if reported.insert(line) => found.push(format!(
+                    "{file}:{line} ({function}, {field}): {}",
+                    lines[line - 1].trim()
+                )),
+                None => {}
+            }
+        };
+        let (mut line, mut function) = (1usize, String::new());
         let mut k = 0;
         while k < chars.len() {
             if chars[k] == '\n' {
@@ -433,6 +717,15 @@ pub(super) fn scan(
                     function = name;
                 }
             }
+            // A struct pattern destructuring a Workspace binds its fields.
+            let open = skip_space(&chars, after);
+            if (word == "Self" || word == "Workspace") && chars.get(open) == Some(&'{') {
+                for (at, field) in destructured_fields(&chars, open, receivers) {
+                    if fields.contains(&field) {
+                        record(line_of(at), &function, &field, &field);
+                    }
+                }
+            }
             // A root access `receiver.field`: the receiver is a Workspace,
             // not itself a field or a method's result.
             let rooted =
@@ -444,20 +737,12 @@ pub(super) fn scan(
             if let Some(field) = field {
                 let end = after + 1 + field.chars().count();
                 let before: String = chars[k.saturating_sub(16)..k].iter().collect();
-                let borrowed = before.trim_end().ends_with("&mut");
-                if borrowed || path_is_written(&chars, end, reads) {
-                    match allowed.iter().position(|(f, func, name, _)| {
-                        f == file && *func == function && (*name == field || *name == "*")
-                    }) {
-                        Some(entry) => {
-                            used.insert(entry);
-                        }
-                        None if reported.insert(line) => found.push(format!(
-                            "{file}:{line} ({function}, {field}): {}",
-                            lines[line - 1].trim()
-                        )),
-                        None => {}
-                    }
+                let path: String = chars[k..end].iter().collect();
+                if before.trim_end().ends_with("&mut") {
+                    record(line, &function, &field, &format!("&mut {path}"));
+                } else if let Some(write_end) = path_is_written(&chars, end, reads) {
+                    let code: String = chars[k..write_end].iter().collect();
+                    record(line, &function, &field, &code);
                 }
                 k = end;
                 continue;
@@ -532,7 +817,9 @@ fn all_sources() -> Vec<String> {
 pub(super) fn bypasses(files: &[(String, String)]) -> Vec<String> {
     let fields = setup_fields(include_str!("documents.rs"));
     let reads = read_methods(&all_sources());
-    scan(files, &receivers(&gui_sources()), &fields, &reads, &ALLOWED).0
+    let mut sources = gui_sources();
+    sources.extend(files.iter().cloned());
+    scan(files, &receivers(&sources), &fields, &reads, &ALLOWED).0
 }
 
 /// A setting written anywhere but the command layer (or document
@@ -562,7 +849,7 @@ fn setup_changes_go_through_commands() {
         "ALLOWED entries no longer used: {stale:#?}"
     );
     assert_eq!(stale_colliding_reads(&all_sources()), Vec::<&str>::new());
-    for (_, _, _, reason) in ALLOWED {
+    for (_, _, _, _, reason) in ALLOWED {
         assert!(!reason.trim().is_empty(), "every exception says why");
     }
 }
@@ -603,6 +890,38 @@ fn a_method_is_a_read_only_when_nothing_declares_it_with_mut_self() {
     assert!(reads.contains("internal") && reads.contains("value") && reads.contains("text"));
     assert!(!reads.contains("assign") && !reads.contains("both"));
     assert!(reads.contains("clone") && !reads.contains("insert") && !reads.contains("get_mut"));
+    // A standard-library method that takes `&mut self` is a write even
+    // when the crate declares a same-named `&self` fn.
+    let reads = read_methods(&[
+        "fn fill(&self) {}\nfn set(&self) {}\nfn sort_by_name(&self) {}\nfn take(&self) {}"
+            .to_owned(),
+    ]);
+    for name in ["fill", "set", "sort_by_name", "take"] {
+        assert!(!reads.contains(name), "{name}");
+    }
+}
+
+/// A not-yet-a-command exception covers only the call it names: another
+/// write to the same field in the same function is reported.
+#[test]
+fn a_not_yet_a_command_exception_covers_only_its_call() {
+    let source = r#"impl Workspace {
+    fn editor(&mut self, ui: &mut egui::Ui) {
+        self.domain
+            .mesh_settings(ui, &mut self.layers, true);
+        self.domain.set_internal(true);
+    }
+}
+"#;
+    assert_eq!(
+        bypasses(&[("gui.rs".into(), source.into())]),
+        ["gui.rs:5 (editor, domain): self.domain.set_internal(true);"]
+    );
+    for (_, _, _, call, reason) in ALLOWED {
+        if reason.starts_with("NOT YET A COMMAND") {
+            assert!(!call.is_empty(), "{reason}: names the call it covers");
+        }
+    }
 }
 
 /// Deny by default: a setting the study saves that no hand-written list
@@ -624,6 +943,23 @@ fn the_bypass_check_sees_a_write_to_any_saved_setting() {
         let same = self.ranks == 2 && self.scale >= 1.0;
         self.ranks += 1;
         if let Some(m) = self.materials.environment.temperature_k.as_mut() {}
+        self.face_names.fill(String::new());
+        (self.ranks, self.scale) = (2, 1.0);
+        let url = "http://example"; self.layers = true;
+        let Self { materials, .. } = self;
+        let (a, b) = (self.ranks, self.scale);
+        let Self { .. } = self;
+    }
+    fn by_self(this: &mut Self) {
+        this.ranks = 1;
+    }
+    fn by_path(wk: &mut crate::Workspace) {
+        wk.scale = 2.0;
+    }
+    fn by_pattern(&mut self) {
+        let Workspace {
+            domain: d, ..
+        } = self;
     }
 }
 "#;
@@ -636,6 +972,13 @@ fn the_bypass_check_sees_a_write_to_any_saved_setting() {
             "physics.rs:6 (panel, domain): self.domain",
             "physics.rs:12 (panel, ranks): self.ranks += 1;",
             "physics.rs:13 (panel, materials): if let Some(m) = self.materials.environment.temperature_k.as_mut() {}",
+            "physics.rs:14 (panel, face_names): self.face_names.fill(String::new());",
+            "physics.rs:15 (panel, ranks): (self.ranks, self.scale) = (2, 1.0);",
+            "physics.rs:16 (panel, layers): let url = \"http://example\"; self.layers = true;",
+            "physics.rs:17 (panel, materials): let Self { materials, .. } = self;",
+            "physics.rs:22 (by_self, ranks): this.ranks = 1;",
+            "physics.rs:25 (by_path, scale): wk.scale = 2.0;",
+            "physics.rs:29 (by_pattern, domain): domain: d, ..",
         ]
     );
 }
@@ -647,8 +990,8 @@ fn an_exception_covers_only_its_file_function_and_field() {
     let source = "impl Workspace {\n    fn load(&mut self) {\n        self.ranks = 2;\n        self.scale = 1.0;\n    }\n    fn other(&mut self) {\n        self.ranks = 3;\n    }\n}\n";
     let fields = BTreeSet::from(["ranks".to_owned(), "scale".to_owned()]);
     let allowed = [
-        ("documents.rs", "load", "ranks", "document replacement"),
-        ("documents.rs", "load", "layers", "stale"),
+        ("documents.rs", "load", "ranks", "", "document replacement"),
+        ("documents.rs", "load", "layers", "", "stale"),
     ];
     let (found, used) = scan(
         &[("documents.rs".into(), source.into())],
