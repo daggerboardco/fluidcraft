@@ -70,6 +70,26 @@ not passes. `scripts/pr_evidence.py --log <cargo test log> --pr <number>` prints
 Evidence block (head, base, test counts, CI checks) to paste into the pull request; print
 it again after every push. Explain omitted application checks on documentation changes; CI still runs.
 
+### Mutation testing
+
+CI's `mutants` job runs [cargo-mutants](https://mutants.rs) on the lines a pull request
+changes: it breaks each changed function in small ways (a `+` becomes `-`, a result
+becomes its default) and fails when no test notices. The library and CLI are mutated;
+the GUI binary is not yet: it needs the `gui` feature and its whole GUI test suite for
+each mutant (`.cargo/mutants.toml`).
+Run it before pushing:
+
+~~~sh
+cargo install --locked cargo-mutants@27.1.0
+git diff origin/master...HEAD > pr.diff
+cargo mutants --in-diff pr.diff
+~~~
+
+`mutants.out/missed.txt` lists the mutants no test caught: add the test that catches
+each. When none should be written (logging, a message's wording, a mutant equivalent
+to the original), add its regex to `exclude_re` in `.cargo/mutants.toml` with the reason
+on the line above, and say so in the pull request; the reviewer checks the reason.
+
 ## Independent review and merge
 
 Reviewers check changes against [CODING_STANDARDS.md](CODING_STANDARDS.md).
