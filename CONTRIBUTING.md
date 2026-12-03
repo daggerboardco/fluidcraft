@@ -64,7 +64,9 @@ and `scripts/assemble_changelog.py` assembles the fragments into `CHANGELOG.md` 
 
 Read [validation](docs/validation.md) for numerical, geometry and real-tool changes.
 Report commands, versions, results and gaps: skipped, unavailable and failed checks are
-not passes. Explain omitted application checks on documentation changes; CI still runs.
+not passes. `scripts/pr_evidence.py --log <cargo test log> --pr <number>` prints an
+Evidence block (head, base, test counts, CI checks) to paste into the pull request; print
+it again after every push. Explain omitted application checks on documentation changes; CI still runs.
 
 ## Independent review and merge
 
