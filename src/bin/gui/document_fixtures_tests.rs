@@ -130,9 +130,12 @@ fn assert_initial(app: &Workspace, saved: bool) {
 
 /// Open `era`, check it with `check`, save it unchanged and then changed,
 /// and check each save: unchanged, the setup is as it was (so the release
-/// that wrote it reads it as before); changed, it still carries the keys
-/// every earlier reader reads (`scale`, and `fluid` and `temperature`
-/// before #149), and the current reader opens it with nothing lost.
+/// that wrote it reads it as before); changed (the solve ranks, the body's
+/// fluid and the Environment temperature, each through its command), it
+/// carries the keys every earlier reader reads with the NEW values
+/// (`scale`, and `fluid` and `temperature` before #149: an old key kept
+/// from the opened document would hide a save that stopped writing it),
+/// and the current reader opens it with nothing lost.
 fn round_trip(era: &str, check: impl Fn(&Workspace)) {
     let (_tmp, document) = copy(era);
     let original = setup_of(&document);
@@ -152,17 +155,31 @@ fn round_trip(era: &str, check: impl Fn(&Workspace)) {
         super::super::commands::EDIT_SOLVE_SETTINGS,
         super::super::commands::Change::Ranks(4),
     );
+    let materials = app.materials.clone();
+    assert!(app.apply_material(&["body".to_owned()], "default/fluid/dry_air"));
+    let mut environment = app.materials.environment;
+    environment.temperature_k = 310.0;
+    assert!(app.apply_environment(environment));
     app.save_document(document.clone()).unwrap();
     finish(&mut app);
     assert!(app.documents.error.is_empty(), "{}", app.documents.error);
     let saved = setup_of(&document);
     assert_eq!(saved["ranks"], 4);
     assert_eq!(saved["scale"], original["scale"]);
-    assert_eq!(saved["fluid"], "water");
-    assert_eq!(saved["temperature"], 300.0);
+    assert_eq!(
+        saved["fluid"], "dry_air",
+        "the changed fluid, as before #149"
+    );
+    assert_eq!(saved["temperature"], 310.0, "the changed temperature");
     let mut reopened = open(&document);
     assert_eq!(reopened.ranks, 4);
+    assert_eq!(
+        reopened.materials.reference_of("body"),
+        Some("default/fluid/dry_air")
+    );
+    assert_eq!(reopened.materials.environment.temperature_k, 310.0);
     reopened.ranks = 3;
+    reopened.materials = materials;
     check(&reopened);
 }
 
