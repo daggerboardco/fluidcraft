@@ -299,7 +299,7 @@ fn download_open_auto_loads_results_and_remove_by_keyboard() {
 }
 
 #[test]
-fn private_repository_failure_is_announced_and_installs_nothing() {
+fn unpublished_example_failure_is_announced_and_installs_nothing() {
     let ctx = context();
     let mut f = fixture(|_| None);
     open_dialog_by_keyboard(&mut f.app, &ctx);
@@ -308,7 +308,7 @@ fn private_repository_failure_is_announced_and_installs_nothing() {
     finish_download(&mut f.app, &ctx);
     let output = frame(&mut f.app, &ctx, vec![]);
     assert!(
-        polite(&output, "available when the repository is public"),
+        polite(&output, "not published for this version"),
         "{}",
         f.app.examples.status
     );

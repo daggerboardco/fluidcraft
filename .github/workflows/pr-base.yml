@@ -1,7 +1,7 @@
 name: PR base
 
-# Advisory: branch protection is not available on this plan, so nothing makes
-# this check required. `edited` re-runs it when the base branch is changed.
+# Make this check required in the main branch protection rule or ruleset;
+# without that it is advisory. `edited` re-runs it when the base branch is changed.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]

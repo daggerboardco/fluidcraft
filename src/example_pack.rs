@@ -23,11 +23,10 @@ pub const CATALOGUE_JSON: &str = include_str!("../examples/catalogue.json");
 pub const URL_OVERRIDE_ENV: &str = "FLUIDCRAFT_EXAMPLES_URL";
 /// Where release assets are downloaded from: `<RELEASE_URL>/v<version>/<file>`.
 pub const RELEASE_URL: &str = "https://github.com/daggerboardco/fluidcraft/releases/download";
-/// Why a release asset answers 401/403/404 while the repository is private.
-/// Revisit when the repository is public (the issue linked in docs/examples.md).
-pub const PRIVATE_REPO_NOTICE: &str = "Example packs are attached to Fluidcraft's GitHub \
-    Releases, and the repository is private for now, so only collaborators can reach them. \
-    This example will be available when the repository is public.";
+/// Why a release asset answers 401/403/404: the release that carries it is not
+/// published yet (see docs/examples.md).
+pub const UNPUBLISHED_NOTICE: &str = "Example packs are attached to Fluidcraft's GitHub \
+    Releases, and this example is not published for this version of Fluidcraft yet.";
 /// The file in an installed example that records the catalogue entry it came from.
 pub const INSTALLED_MARKER: &str = ".fluidcraft-example.json";
 
@@ -656,7 +655,7 @@ fn unavailable(url: &str, code: u32) -> String {
         .nth(1)
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("the server");
-    format!("This example is not available yet: {host} answered HTTP {code}. {PRIVATE_REPO_NOTICE}")
+    format!("This example is not available yet: {host} answered HTTP {code}. {UNPUBLISHED_NOTICE}")
 }
 
 /// Downloads `entry` from `url` with `curl`, checks the pinned size and

@@ -343,7 +343,7 @@ fn mismatches_and_refusals_install_nothing() {
     assert!(matches!(attempt("shorter/x"), DownloadError::Size { .. }));
     let missing = attempt("missing/x").to_string();
     assert!(
-        missing.contains("HTTP 404") && missing.contains("available when the repository is public"),
+        missing.contains("HTTP 404") && missing.contains("not published for this version"),
         "{missing}"
     );
     assert!(matches!(
@@ -683,7 +683,7 @@ fn write_pack_applies_the_unpack_rules_and_leaves_no_partial() {
 }
 
 #[test]
-fn the_private_repository_notice_is_named() {
+fn the_unpublished_notice_is_named() {
     let message = unavailable("https://github.com/x", 404);
-    assert!(message.contains(PRIVATE_REPO_NOTICE) && message.contains("HTTP 404"));
+    assert!(message.contains(UNPUBLISHED_NOTICE) && message.contains("HTTP 404"));
 }
