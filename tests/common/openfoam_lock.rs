@@ -20,7 +20,13 @@ pub struct OpenFoamLock {
 
 /// The lock file: `FLUIDCRAFT_OPENFOAM_LOCK`, else [`default_lock_path`].
 pub fn lock_path() -> PathBuf {
-    std::env::var_os("FLUIDCRAFT_OPENFOAM_LOCK")
+    lock_path_from(std::env::var_os("FLUIDCRAFT_OPENFOAM_LOCK"))
+}
+
+/// The lock file for a `FLUIDCRAFT_OPENFOAM_LOCK` of `named`: the file it
+/// names, else (unset or empty) [`default_lock_path`].
+pub fn lock_path_from(named: Option<std::ffi::OsString>) -> PathBuf {
+    named
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(default_lock_path)

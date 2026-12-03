@@ -15,6 +15,13 @@
 //! `&Workspace`, `&mut Self`, `&mut crate::Workspace`, …. Anything else is a
 //! write unless [`ALLOWED`] names the file, the function and the field
 //! (and, for a NOT YET A COMMAND entry, the call), with a reason.
+//! Re-borrows count as the workspace too (`let w = &mut *self;`), and an
+//! index (`counts[self.ranks] = 0`) is a read of the field.
+//!
+//! Known gaps (it reads text, not types): a `match`/`if let` on a self
+//! pattern (`match self { Self { ranks, .. } => … }`), writes a macro
+//! expands to (`$w.ranks = 3`), writes through raw pointers, and closures
+//! whose parameter type is not written (`|w| w.ranks = 3`) are not seen.
 
 use std::collections::BTreeSet;
 
@@ -508,7 +515,49 @@ pub(super) fn receivers(sources: &[(String, String)]) -> BTreeSet<String> {
             }
         }
     }
-    names
+    // Re-borrows of a receiver: `let w = &mut *self;`, `let w = app;`.
+    loop {
+        let found: Vec<String> = sources
+            .iter()
+            .flat_map(|(_, text)| reborrows(text, &names))
+            .filter(|name| !names.contains(name))
+            .collect();
+        if found.is_empty() {
+            break names;
+        }
+        names.extend(found);
+    }
+}
+
+/// The names `text` binds to a whole receiver in `names`: `let NAME =
+/// RECV;`, `let mut NAME = &mut *RECV;` and the like.
+fn reborrows(text: &str, names: &BTreeSet<String>) -> Vec<String> {
+    /// `rest` after the keyword `word` and the spaces that follow it.
+    fn word<'a>(rest: &'a str, word: &str) -> Option<&'a str> {
+        rest.strip_prefix(word)
+            .filter(|r| !r.starts_with(is_ident))
+            .map(str::trim_start)
+    }
+    let ident = |s: &str| -> String { s.chars().take_while(|c| is_ident(*c)).collect() };
+    text.match_indices("let")
+        .filter(|(at, _)| !text[..*at].ends_with(is_ident))
+        .filter_map(|(at, _)| {
+            let rest = word(&text[at..], "let")?;
+            let rest = word(rest, "mut").unwrap_or(rest);
+            let name = ident(rest);
+            let rest = rest[name.len()..].trim_start().strip_prefix('=')?;
+            if rest.starts_with(['=', '>']) {
+                return None;
+            }
+            let mut rest = rest.trim_start();
+            rest = rest.strip_prefix('&').map_or(rest, str::trim_start);
+            rest = word(rest, "mut").unwrap_or(rest);
+            rest = rest.strip_prefix('*').map_or(rest, str::trim_start);
+            let receiver = ident(rest);
+            let whole = rest[receiver.len()..].trim_start().starts_with(';');
+            (whole && !name.is_empty() && name != "_" && names.contains(&receiver)).then_some(name)
+        })
+        .collect()
 }
 
 /// Skip spaces and line breaks.
@@ -538,6 +587,7 @@ fn in_assigned_group(chars: &[char], mut k: usize) -> bool {
         match c {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ']' if indexes(chars, k) => return false,
             ')' | ']' => {
                 let next = skip_space(chars, k + 1);
                 if assigns(chars, next) {
@@ -551,6 +601,24 @@ fn in_assigned_group(chars: &[char], mut k: usize) -> bool {
             _ => {}
         }
         k += 1;
+    }
+    false
+}
+
+/// Whether the `]` at `close` ends an index (`counts[self.ranks]`): its
+/// `[` follows an identifier, a `)` or a `]`, not a slice pattern.
+fn indexes(chars: &[char], close: usize) -> bool {
+    let mut depth = 0usize;
+    for open in (0..close).rev() {
+        match chars[open] {
+            ']' => depth += 1,
+            '[' if depth > 0 => depth -= 1,
+            '[' => {
+                let before = chars[..open].iter().rev().find(|c| !c.is_whitespace());
+                return before.is_some_and(|c| is_ident(*c) || matches!(c, ')' | ']'));
+            }
+            _ => {}
+        }
     }
     false
 }
@@ -641,6 +709,9 @@ fn destructured_fields(
         && !chars.get(after + 3).is_some_and(|c| is_ident(*c))
     {
         after = skip_space(chars, after + 3);
+    }
+    if chars.get(after) == Some(&'*') {
+        after = skip_space(chars, after + 1);
     }
     let Some(receiver) = ident_at(chars, after) else {
         return Vec::new();
@@ -961,6 +1032,18 @@ fn the_bypass_check_sees_a_write_to_any_saved_setting() {
             domain: d, ..
         } = self;
     }
+    fn by_reborrow(&mut self, counts: &mut [usize]) {
+        let Self { ranks, .. } = &mut *self;
+        let w = &mut *self;
+        w.ranks = 3;
+        let v = self;
+        v.scale = 1.0;
+        counts[self.ranks] = 0;
+        counts[self.ranks] += 1;
+        [self.ranks, self.scale] = [1, 2.0];
+        (counts[self.ranks], self.scale) = (0, 1.0);
+        counts [ self.ranks ] = 0;
+    }
 }
 "#;
     assert_eq!(
@@ -979,6 +1062,11 @@ fn the_bypass_check_sees_a_write_to_any_saved_setting() {
             "physics.rs:22 (by_self, ranks): this.ranks = 1;",
             "physics.rs:25 (by_path, scale): wk.scale = 2.0;",
             "physics.rs:29 (by_pattern, domain): domain: d, ..",
+            "physics.rs:33 (by_reborrow, ranks): let Self { ranks, .. } = &mut *self;",
+            "physics.rs:35 (by_reborrow, ranks): w.ranks = 3;",
+            "physics.rs:37 (by_reborrow, scale): v.scale = 1.0;",
+            "physics.rs:40 (by_reborrow, ranks): [self.ranks, self.scale] = [1, 2.0];",
+            "physics.rs:41 (by_reborrow, scale): (counts[self.ranks], self.scale) = (0, 1.0);",
         ]
     );
 }

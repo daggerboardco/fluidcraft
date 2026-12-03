@@ -2,7 +2,7 @@
 //! holder at a time, the next one waits and says so. No OpenFOAM is run.
 mod common;
 
-use common::openfoam_lock::{acquire, lock_path};
+use common::openfoam_lock::{acquire, default_lock_path, lock_path, lock_path_from};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -61,35 +61,36 @@ fn an_unopenable_lock_is_an_error() {
 }
 
 /// `FLUIDCRAFT_OPENFOAM_LOCK` names the file; unset or empty, it is one
-/// fixed file for the whole machine: on Unix `/tmp/fluidcraft-openfoam.lock`
-/// whatever `TMPDIR` says (two shells with different `TMPDIR`s must still
-/// share one lock). (Only this test changes the variables, so nothing else
-/// here reads them.)
+/// fixed file for the whole machine: on Unix `/tmp/fluidcraft-openfoam.lock`,
+/// not under `TMPDIR` (two shells with different `TMPDIR`s must still share
+/// one lock). The variable's value is passed in, so no test here changes the
+/// process environment while the others run.
 #[test]
 fn the_lock_file_comes_from_the_environment() {
     let named = std::env::temp_dir().join("named-openfoam.lock");
-    std::env::set_var("FLUIDCRAFT_OPENFOAM_LOCK", &named);
-    assert_eq!(lock_path(), named);
-    // Another temporary folder that stays (the other tests here may make
-    // their folders in it meanwhile).
-    let tmpdir = std::env::var_os("TMPDIR");
-    let elsewhere = std::env::temp_dir().join("fluidcraft-lock-test-tmpdir");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    std::env::set_var("TMPDIR", &elsewhere);
+    assert_eq!(lock_path_from(Some(named.clone().into())), named);
     #[cfg(unix)]
     let default = std::path::PathBuf::from("/tmp/fluidcraft-openfoam.lock");
     #[cfg(not(unix))]
     let default = std::env::temp_dir().join("fluidcraft-openfoam.lock");
-    std::env::set_var("FLUIDCRAFT_OPENFOAM_LOCK", "");
-    let empty = lock_path();
-    std::env::remove_var("FLUIDCRAFT_OPENFOAM_LOCK");
-    let unset = lock_path();
-    match tmpdir {
-        Some(tmpdir) => std::env::set_var("TMPDIR", tmpdir),
-        None => std::env::remove_var("TMPDIR"),
+    assert_eq!(default_lock_path(), default);
+    assert_eq!(lock_path_from(Some("".into())), default);
+    assert_eq!(lock_path_from(None), default);
+    assert_eq!(
+        lock_path(),
+        lock_path_from(std::env::var_os("FLUIDCRAFT_OPENFOAM_LOCK"))
+    );
+}
+
+/// No test here changes the process environment: `set_var` while other
+/// tests run races their reads of it (the temporary folder included).
+#[test]
+fn no_test_here_changes_the_environment() {
+    let text = include_str!("openfoam_lock.rs");
+    for call in ["set_var", "remove_var"] {
+        let pattern = format!("env::{call}(");
+        assert!(!text.contains(&pattern), "{pattern}");
     }
-    assert_eq!(empty, default);
-    assert_eq!(unset, default);
 }
 
 /// Every test in a `tests/*_openfoam.rs` file, and every test elsewhere
