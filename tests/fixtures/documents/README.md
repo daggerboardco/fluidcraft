@@ -5,8 +5,9 @@ change that stops an older file opening, or loses one of its settings, fails a t
 The tests are in `src/bin/gui/document_fixtures_tests.rs` (`cargo test --features
 gui-tests`): each study opens without error with every setting it was saved with,
 saves unchanged (the setup is kept as saved, so the release that wrote it reads it
-as before), and saves changed with the keys every earlier reader reads (`scale`, and
-`fluid` and `temperature` from before #149). Preferences read without a notice and keep
+as before), and saves changed (solve ranks, the body's fluid and the Environment
+temperature, each by its command) with the keys every earlier reader reads holding the
+new values (`scale`, and `fluid` and `temperature` from before #149). Preferences read without a notice and keep
 version 2's `unit_system`; My Materials reads, saves and reads again.
 
 | Folder | Saved by | Format |
@@ -25,6 +26,26 @@ size, a 0.25 m/s inlet velocity; from #148 the Unit system cm and the inlet velo
 mm/s; from #182 the outlet pressure in kPa; from #151 an initial condition on the body.
 A file is the study's document (`study.flc`) and its Study folder's marker
 (`study/.fluidcraft-study`); the tests copy both to a temporary folder before opening.
+Each folder's `patch.json` holds what regenerates it: `setup`, the study's whole saved
+setup, and `preferences`, the saved preferences (where the folder has them).
+`every_fixture_has_the_patch_that_regenerates_it` keeps them equal to the files.
+
+## Regenerating a fixture
+
+To write an era's files again (a damaged file, or a check of what that build writes),
+follow steps 1 to 4 below at the commit in the table, with the folder's `patch.json` as
+the patches. Over the build's defaults the whole saved setup gives back that setup:
+
+```sh
+FIXTURE_DIR=<out> FIXTURE_NAME=study.flc \
+  FIXTURE_SETUP="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["setup"]))' <era>/patch.json)" \
+  FIXTURE_PREFS="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("preferences", {})))' <era>/patch.json)" \
+  FIXTURE_PREFS_NAME=preferences.json \
+  cargo test --features gui-tests --bin fluidcraft-gui fixture_ -- --ignored
+```
+
+The new `study.flc` need not match the committed one byte for byte; its setup must:
+compare `<out>/saved_setup.json` with the patch's `setup`.
 
 ## Adding a fixture
 
@@ -51,7 +72,8 @@ fixture covers that format yet, and by the change itself as the new `current`
    writer. `fixture_my_materials` (with `FIXTURE_MYMAT_NAME`) writes My Materials, for a
    build that has it.
 4. Copy `study.flc`, `study/.fluidcraft-study` and any `preferences.json` or
-   `my-materials.json` into the new folder here. Check they hold no private paths or
+   `my-materials.json` into the new folder here, and write its `patch.json`: the saved
+   setup (`<out>/saved_setup.json`) as `setup` and the preferences as `preferences`. Check they hold no private paths or
    names (`python3 scripts/check_privacy.py`).
 5. Add its test to `document_fixtures_tests.rs` (`every_fixture_folder_is_tested` fails
    until you do) with the values it was saved with, and update the table above.

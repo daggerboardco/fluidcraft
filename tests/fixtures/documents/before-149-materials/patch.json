@@ -1,0 +1,93 @@
+{
+  "preferences": {
+    "confirm_openfoam_environment": true,
+    "default_case_folder": "",
+    "default_ranks": 3,
+    "graphics_adapter": "",
+    "internal_flow": false,
+    "msaa": 0,
+    "openfoam_bashrc": "",
+    "profiles": [],
+    "recent": [],
+    "recent_limit": 7,
+    "recovery_interval_secs": 45,
+    "reduce_motion": true,
+    "result_units": {
+      "velocity": "millimetre_per_second"
+    },
+    "setup_units": {
+      "pressure": "kilopascal"
+    },
+    "startup_length_units": "cm",
+    "theme": "Dark",
+    "trusted_environments": [],
+    "ui_scale": 1.25,
+    "unit_system": "si",
+    "version": 3,
+    "vsync": true,
+    "written_by": "0.1.0"
+  },
+  "setup": {
+    "domain_enabled": true,
+    "domain_setup": {
+      "cell_size": 0.004,
+      "envelope_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "envelope_min": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fluid_point": [
+        0.05,
+        0.05,
+        0.05
+      ],
+      "inlet_velocity": [
+        0.25,
+        0.0,
+        0.0
+      ],
+      "internal": {
+        "boundaries": {
+          "inlet": {
+            "speed": 0.5,
+            "type": "velocity_inlet"
+          },
+          "outlet": {
+            "pressure": 0.1,
+            "type": "pressure_outlet"
+          },
+          "wall": {
+            "type": "wall"
+          }
+        },
+        "cell_size": 0.002,
+        "wall_layers": 2
+      },
+      "outlet_pressure": 0.05
+    },
+    "face_fingerprints": [],
+    "face_name_choices": [
+      "inlet",
+      "outlet"
+    ],
+    "face_names": [
+      "inlet",
+      "outlet",
+      "wall"
+    ],
+    "field_units": {
+      "inlet_velocity": "millimetre_per_second"
+    },
+    "fluid": "water",
+    "layers": true,
+    "ranks": 3,
+    "scale": 0.0010000000474974513,
+    "temperature": 300.0,
+    "unit_system": "cm"
+  }
+}

@@ -312,6 +312,37 @@ fn every_fixture_folder_is_tested() {
     }
 }
 
+/// Each fixture folder's `patch.json` regenerates it (README, "Regenerating
+/// a fixture"): its `setup` is the study's saved setup and its
+/// `preferences`, if any, the saved preferences.
+#[test]
+fn every_fixture_has_the_patch_that_regenerates_it() {
+    for entry in std::fs::read_dir(fixtures()).unwrap() {
+        let folder = entry.unwrap().path();
+        if !folder.is_dir() {
+            continue;
+        }
+        let read = |name: &str| -> Option<serde_json::Value> {
+            let text = std::fs::read(folder.join(name)).ok()?;
+            Some(serde_json::from_slice(&text).unwrap())
+        };
+        let patch =
+            read("patch.json").unwrap_or_else(|| panic!("{} has no patch.json", folder.display()));
+        assert_eq!(
+            patch["setup"],
+            setup_of(&folder.join("study.flc")),
+            "{}",
+            folder.display()
+        );
+        assert_eq!(
+            patch.get("preferences").cloned(),
+            read("preferences.json"),
+            "{}",
+            folder.display()
+        );
+    }
+}
+
 /// Preferences `era`: read with no notice, the values kept; saved, and the
 /// saved file read again the same. It keeps version 2's `unit_system` for
 /// an older release. Returns the saved file.
