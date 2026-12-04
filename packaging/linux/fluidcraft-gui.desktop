@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Fluidcraft
+GenericName=Fluid flow simulation
+Comment=Simulate fluid flow with OpenFOAM
+Exec=fluidcraft-gui
+Icon=fluidcraft-gui
+Terminal=false
+Categories=Science;Physics;Engineering;
+Keywords=CFD;OpenFOAM;flow;simulation;
