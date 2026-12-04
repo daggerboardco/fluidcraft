@@ -23,11 +23,51 @@ impl PublicKey {
         Self(der.to_vec())
     }
 
+    /// The key in a PEM `PUBLIC KEY` block, as `openssl pkey -pubout`
+    /// writes it. Text outside the block is ignored (RFC 7468).
+    pub fn from_pem(text: &str) -> Option<Self> {
+        const BEGIN: &str = "-----BEGIN PUBLIC KEY-----";
+        const END: &str = "-----END PUBLIC KEY-----";
+        let body = text.split_once(BEGIN)?.1.split_once(END)?.0;
+        base64(body).filter(|der| !der.is_empty()).map(Self)
+    }
+
     fn verifies(&self, message: &[u8], signature: &[u8]) -> bool {
         UnparsedPublicKey::new(&ML_DSA_87, &self.0)
             .verify(message, signature)
             .is_ok()
     }
+}
+
+/// Decodes standard base64 (RFC 4648), ignoring whitespace.
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if digits.len() % 4 != 0 {
+        return None;
+    }
+    let value = |b: u8| match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(digits.len() / 4 * 3);
+    let quads = digits.len() / 4;
+    for (i, quad) in digits.chunks(4).enumerate() {
+        let pad = quad.iter().rev().take_while(|b| **b == b'=').count();
+        if pad > 2 || (pad > 0 && i + 1 != quads) {
+            return None;
+        }
+        let mut n = 0u32;
+        for &b in &quad[..4 - pad] {
+            n = n << 6 | u32::from(value(b)?);
+        }
+        n <<= 6 * pad as u32;
+        out.extend_from_slice(&n.to_be_bytes()[1..4 - pad]);
+    }
+    Some(out)
 }
 
 /// How this copy of Fluidcraft was installed, which decides how an update

@@ -148,3 +148,45 @@ fn a_signed_manifest_this_version_cannot_read_says_so() {
         );
     }
 }
+
+/// A manifest written and signed by scripts/update_manifest.py with OpenSSL
+/// and a throwaway key (its private half was discarded).
+const OPENSSL_MANIFEST: &[u8] = include_bytes!("../tests/fixtures/update/latest.json");
+const OPENSSL_SIGNATURE: &[u8] = include_bytes!("../tests/fixtures/update/latest.json.sig");
+const OPENSSL_PUBLIC_KEY: &str = include_str!("../tests/fixtures/update/public.pem");
+
+#[test]
+fn a_manifest_signed_by_openssl_verifies_with_its_pem_public_key() {
+    let key = PublicKey::from_pem(OPENSSL_PUBLIC_KEY).expect("the PEM public key");
+    let offer = decide(OPENSSL_MANIFEST, OPENSSL_SIGNATURE, Some(&key), "0.2.0", &appimage());
+    let Offer::Update(update) = offer else {
+        panic!("expected an update, got {offer:?}");
+    };
+    assert_eq!(update.version, "0.3.0");
+    assert_eq!(update.download.map(|d| d.size), Some(14));
+    let mut changed = OPENSSL_MANIFEST.to_vec();
+    changed[0] = b' ';
+    assert!(matches!(
+        decide(&changed, OPENSSL_SIGNATURE, Some(&key), "0.2.0", &appimage()),
+        Offer::SignatureFailed { .. }
+    ));
+}
+
+#[test]
+fn text_that_is_not_one_pem_public_key_is_refused() {
+    for text in [
+        "",
+        "No release key yet.",
+        "-----BEGIN PUBLIC KEY-----\nnot base64!\n-----END PUBLIC KEY-----\n",
+        "-----BEGIN PUBLIC KEY-----\nAAAA\n",
+        &OPENSSL_PUBLIC_KEY.replace("PUBLIC KEY", "PRIVATE KEY"),
+    ] {
+        assert!(PublicKey::from_pem(text).is_none(), "{text:?}");
+    }
+    // Explanatory text around the block is allowed (RFC 7468).
+    let explained = format!("The release key.\n{OPENSSL_PUBLIC_KEY}");
+    assert_eq!(
+        PublicKey::from_pem(&explained),
+        PublicKey::from_pem(OPENSSL_PUBLIC_KEY)
+    );
+}

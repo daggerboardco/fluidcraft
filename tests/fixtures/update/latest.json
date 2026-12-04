@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "version": "0.3.0",
+  "date": "2027-02-01",
+  "notes": "### Added\n\n- A signed test release, made by scripts/update_manifest.py and OpenSSL.",
+  "downloads": [
+    {
+      "name": "Fluidcraft-0.3.0-x86_64.AppImage",
+      "url": "https://github.com/daggerboardco/fluidcraft/releases/download/v0.3.0/Fluidcraft-0.3.0-x86_64.AppImage",
+      "sha256": "ac3896254543dc51be8a9c812f117a21f2abbacf5744adce9577ed34c5682d13",
+      "size": 14
+    }
+  ]
+}
