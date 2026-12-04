@@ -62,6 +62,8 @@ mod study_tree;
 mod toolbar;
 #[path = "gui/unit_fields.rs"]
 mod unit_fields;
+#[path = "gui/update_check.rs"]
+mod update_check;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/view_focus_tests.rs"]
 mod view_focus_tests;
@@ -410,6 +412,8 @@ struct Workspace {
     commands_open: bool,
     menu_trigger: Option<egui::Id>,
     menu_bar: menu_bar::State,
+    // Help → Check for updates… (docs/adr/0021).
+    update_check: update_check::UpdateCheck,
     // The toolbar over the viewport: Solve's readiness list.
     toolbar: toolbar::State,
     // Last focused task-pane control, so only newly focused ones scroll into view.
@@ -611,6 +615,7 @@ impl Default for Workspace {
             commands_open: false,
             menu_trigger: None,
             menu_bar: Default::default(),
+            update_check: Default::default(),
             toolbar: Default::default(),
             task_focus: None,
             commands_return: None,
@@ -1878,6 +1883,7 @@ impl Workspace {
         self.auto_load_results(ctx);
         self.confirm_selection(ctx);
         self.example_dialog(ctx);
+        self.update_check_dialog(ctx);
         self.length_units_dialog(ctx);
         self.material_dialog(ctx);
         self.material_editor(ctx);

@@ -167,12 +167,16 @@ pub struct Update {
 pub enum Offer {
     /// No newer signed version (also for an older, replayed or pre-release
     /// manifest).
-    UpToDate { running: String },
+    UpToDate {
+        running: String,
+    },
     Update(Update),
     /// The manifest couldn't be fetched or read.
     CantCheck(Unreachable),
     /// The manifest's signature didn't check out: nothing was used.
-    SignatureFailed { detail: String },
+    SignatureFailed {
+        detail: String,
+    },
 }
 
 /// Why the check couldn't say whether there is a newer version.
@@ -290,7 +294,12 @@ impl Source {
 
 /// Downloads the manifest and its signature and says what to offer;
 /// `None` once `cancel` is set.
-pub fn check(source: &Source, running: &str, install: &Install, cancel: &AtomicBool) -> Option<Offer> {
+pub fn check(
+    source: &Source,
+    running: &str,
+    install: &Install,
+    cancel: &AtomicBool,
+) -> Option<Offer> {
     let folder = match tempfile::tempdir() {
         Ok(folder) => folder,
         Err(e) => {
@@ -299,12 +308,22 @@ pub fn check(source: &Source, running: &str, install: &Install, cancel: &AtomicB
             ))))
         }
     };
-    let manifest = match fetch(&source.manifest_url, MANIFEST_LIMIT, &folder.path().join("m"), cancel) {
+    let manifest = match fetch(
+        &source.manifest_url,
+        MANIFEST_LIMIT,
+        &folder.path().join("m"),
+        cancel,
+    ) {
         Fetched::Body(body) => body,
         Fetched::Cancelled => return None,
         Fetched::Failed(why) => return Some(Offer::CantCheck(why)),
     };
-    let signature = match fetch(&source.signature_url, SIGNATURE_LIMIT, &folder.path().join("s"), cancel) {
+    let signature = match fetch(
+        &source.signature_url,
+        SIGNATURE_LIMIT,
+        &folder.path().join("s"),
+        cancel,
+    ) {
         Fetched::Body(body) => body,
         Fetched::Cancelled => return None,
         Fetched::Failed(Unreachable::NotPublished) => {
@@ -314,7 +333,13 @@ pub fn check(source: &Source, running: &str, install: &Install, cancel: &AtomicB
         }
         Fetched::Failed(why) => return Some(Offer::CantCheck(why)),
     };
-    Some(decide(&manifest, &signature, source.key.as_ref(), running, install))
+    Some(decide(
+        &manifest,
+        &signature,
+        source.key.as_ref(),
+        running,
+        install,
+    ))
 }
 
 enum Fetched {
@@ -330,7 +355,9 @@ fn fetch(url: &str, limit: u64, out: &Path, cancel: &AtomicBool) -> Fetched {
     use std::process::{Command, Stdio};
     let failed = |why: String| Fetched::Failed(Unreachable::Network(why));
     if !crate::example_pack::allowed_url(url) {
-        return failed(format!("refusing to download from `{url}`: only https is allowed"));
+        return failed(format!(
+            "refusing to download from `{url}`: only https is allowed"
+        ));
     }
     let mut child = match Command::new("curl")
         .args(crate::example_pack::curl_args(url, limit, out))
@@ -372,8 +399,12 @@ fn fetch(url: &str, limit: u64, out: &Path, cancel: &AtomicBool) -> Fetched {
         },
         (404, _) => Fetched::Failed(Unreachable::NotPublished),
         (_, Some(63)) => failed("the server sent more than the update information can hold".into()),
-        (0, Some(5 | 6)) => failed("couldn't look up the server's address; the computer may be offline".into()),
-        (0, Some(7)) => failed("couldn't connect to the server; the computer may be offline".into()),
+        (0, Some(5 | 6)) => {
+            failed("couldn't look up the server's address; the computer may be offline".into())
+        }
+        (0, Some(7)) => {
+            failed("couldn't connect to the server; the computer may be offline".into())
+        }
         (0, Some(28)) => failed("the connection timed out".into()),
         (0, Some(1)) => failed("the server redirected to an address that isn't allowed".into()),
         (0, _) => {
