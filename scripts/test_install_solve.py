@@ -115,6 +115,12 @@ class Solve(unittest.TestCase):
         self.assertIn('PASS  the result is within the stated tolerances', out)
         self.assertIn('PASS  pressure_drop: 0.019582 (stated 0.01957 ± 3 %', out)
 
+    def test_the_rank_count_can_be_given(self):
+        code, out, err = self.solve('--ranks', '4')
+        self.assertEqual(code, 0, out + err)
+        self.assertIn('--ranks 4 ', self.log()[-1])
+        self.assertIn('mesh and solve the pipe example on 4 ranks', out)
+
     def test_a_failed_download_is_tried_again(self):
         self.given(setups=[75, 75, 0])
         code, out, err = self.solve()

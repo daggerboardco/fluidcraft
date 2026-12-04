@@ -14,8 +14,9 @@ clicks:
      status 75: openfoam.org's server or the network) is tried again, up to
      --attempts times, --wait seconds apart; any other failure stops the test;
   3. `fluidcraft setup-solver --status` must now say the solver is ready;
-  4. `fluidcraft example build <example> --ranks 1` meshes and solves the
-     example on one rank in the OpenFOAM the app finds, and checks it;
+  4. `fluidcraft example build <example> --ranks N` meshes and solves the
+     example on --ranks ranks (default one) in the OpenFOAM the app finds, and
+     checks it;
   5. the result (reference.json) is checked here again against the example's
      stated tolerances (example.json's `reference`).
 
@@ -110,9 +111,10 @@ def main(argv=None):
     parser.add_argument('--example', type=Path, required=True, help='the example definition')
     parser.add_argument('--solidcraft', type=Path, required=True, help='the STEP converter')
     parser.add_argument('--work', type=Path, required=True, help='a new folder for the build')
+    parser.add_argument('--ranks', type=int, default=1, help='ranks of the solve')
     parser.add_argument('--attempts', type=int, default=3, help='tries of a failed download')
     parser.add_argument('--wait', type=float, default=120, help='seconds between tries')
-    parser.add_argument('--timeout', type=float, default=4 * 3600,
+    parser.add_argument('--timeout', type=float, default=5.5 * 3600,
                         help='longest the example build may take, in seconds')
     args = parser.parse_args(argv)
     if args.work.exists():
@@ -143,7 +145,7 @@ def main(argv=None):
 
             def solve():
                 code = fluidcraft(program, 'example', 'build', args.example.resolve(),
-                                  '--out', built.resolve(), '--ranks', '1',
+                                  '--out', built.resolve(), '--ranks', args.ranks,
                                   '--solidcraft', args.solidcraft.resolve(),
                                   timeout=args.timeout)
                 if code != 0:
@@ -152,7 +154,8 @@ def main(argv=None):
             step('no solver yet', missing)
             step('Set up solver', lambda: set_up_solver(program, args.attempts, args.wait))
             step('the app finds the solver', ready)
-            step(f'mesh and solve the {args.example.name} example on one rank', solve)
+            ranks = 'one rank' if args.ranks == 1 else f'{args.ranks} ranks'
+            step(f'mesh and solve the {args.example.name} example on {ranks}', solve)
             step('the result is within the stated tolerances',
                  lambda: check_result(args.example, built))
         except Failed as failure:
