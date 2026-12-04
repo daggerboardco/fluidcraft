@@ -5,11 +5,14 @@
 //!
 //! The interface is [`decide`] (manifest, signature, key, running version and
 //! install kind → [`Offer`]) and [`check`], which downloads the two files
-//! first. This module never downloads or replaces the app itself.
+//! first. For an AppImage install, [`install`] downloads the signed
+//! manifest's AppImage, checks it against the manifest's SHA-256 and renames
+//! it over the running AppImage; [`relaunch`] starts the new copy once the
+//! app has closed.
 use aws_lc_rs::signature::{UnparsedPublicKey, ML_DSA_87};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The only manifest format this version reads.
 pub const FORMAT: u32 = 1;
@@ -417,6 +420,385 @@ fn fetch(url: &str, limit: u64, out: &Path, cancel: &AtomicBool) -> Fetched {
         }
         (code, _) => Fetched::Failed(Unreachable::Http(code)),
     }
+}
+
+// ---------------------------------------------------- download and install
+
+/// The largest AppImage the app downloads.
+const DOWNLOAD_LIMIT: u64 = 2 << 30;
+
+/// Shared with the dialog while an update downloads.
+#[derive(Default, Debug)]
+pub struct Transfer {
+    /// Bytes received so far.
+    pub received: AtomicU64,
+    /// Set to stop the download; nothing changes.
+    pub cancel: AtomicBool,
+}
+
+/// Why an update wasn't installed. In every case the partial file is gone
+/// and the AppImage is unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallError {
+    /// Cancel was pressed.
+    Cancelled,
+    /// The download didn't match the signed SHA-256 (or size).
+    Checksum,
+    /// The download couldn't be made or written: network, server, disk.
+    Failed(String),
+}
+
+/// The hidden partial file next to `image`: `.Fluidcraft.AppImage.part` for
+/// the install script's `Fluidcraft.AppImage`. Being in the same folder, the
+/// final rename stays on one file system.
+pub fn partial_path(image: &Path) -> PathBuf {
+    let name = image.file_name().unwrap_or_default().to_string_lossy();
+    image.with_file_name(format!(".{name}.part"))
+}
+
+/// Downloads the signed manifest's AppImage next to `image`, checks its size
+/// and SHA-256 against the manifest, marks it executable and renames it over
+/// `image`, keeping its path. The running copy keeps its mounted image until
+/// it exits. Cancel and every failure delete the partial file.
+pub fn install(download: &Download, image: &Path, transfer: &Transfer) -> Result<(), InstallError> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let failed = |why: String| InstallError::Failed(why);
+    allowed_download(download).map_err(failed)?;
+    regular_file(image)?;
+    let partial = partial_path(image);
+    match std::fs::symlink_metadata(&partial) {
+        Ok(m) if m.file_type().is_file() => std::fs::remove_file(&partial)
+            .map_err(|e| failed(format!("couldn't remove an earlier partial download: {e}")))?,
+        Ok(_) => {
+            return Err(failed(format!(
+                "{} is in the way of the download and isn't a file; remove it and try again",
+                partial.display()
+            )))
+        }
+        Err(_) => {}
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&partial)
+        .map_err(|e| failed(format!("couldn't write in the AppImage's folder: {e}")))?;
+    let cleanup = Partial(Some(partial.clone()));
+    download_into(download, &file, transfer)?;
+    // The bytes checked are the bytes renamed: the same open file.
+    use std::io::Seek;
+    file.rewind().map_err(|e| failed(e.to_string()))?;
+    let (size, sha256) =
+        crate::example_pack::digest(&mut file).map_err(|e| failed(format!("{e:#}")))?;
+    if size != download.size || !sha256.eq_ignore_ascii_case(&download.sha256) {
+        return Err(InstallError::Checksum);
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o755))
+        .and_then(|()| file.sync_all())
+        .map_err(|e| failed(format!("writing the download: {e}")))?;
+    drop(file);
+    if transfer.cancel.load(Ordering::Relaxed) {
+        return Err(InstallError::Cancelled);
+    }
+    regular_file(image)?;
+    std::fs::rename(&partial, image)
+        .map_err(|e| failed(format!("couldn't replace the AppImage: {e}")))?;
+    cleanup.keep();
+    if let Some(folder) = image.parent() {
+        let _ = std::fs::File::open(folder).and_then(|f| f.sync_all());
+    }
+    Ok(())
+}
+
+/// The AppImage must still be a file (never a link) when it is replaced.
+fn regular_file(image: &Path) -> Result<(), InstallError> {
+    if std::fs::symlink_metadata(image).is_ok_and(|m| m.file_type().is_file()) {
+        Ok(())
+    } else {
+        Err(InstallError::Failed(format!(
+            "{} is no longer a file, so it wasn't replaced",
+            image.display()
+        )))
+    }
+}
+
+/// Deletes the partial file unless the install completed.
+struct Partial(Option<PathBuf>);
+impl Partial {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// The manifest's AppImage entry is downloaded only from https (or the
+/// loopback test server), only under the file name the signed manifest
+/// gives it, with a well-formed checksum and a sane size.
+fn allowed_download(download: &Download) -> Result<(), String> {
+    let name = &download.name;
+    let name_ok = name.ends_with(".AppImage")
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b));
+    let url = &download.url;
+    if !name_ok {
+        return Err(format!(
+            "the update information names the file `{name}`, which isn't an AppImage name"
+        ));
+    }
+    if !crate::example_pack::allowed_url(url) || !url.ends_with(&format!("/{name}")) {
+        return Err(format!(
+            "refusing to download from `{url}`: only an https address of the file `{name}` is allowed"
+        ));
+    }
+    let hex = download.sha256.len() == 64 && download.sha256.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex {
+        return Err("the update information has no valid SHA-256 checksum".into());
+    }
+    if download.size == 0 || download.size > DOWNLOAD_LIMIT {
+        return Err(format!(
+            "the update information gives a download size of {} bytes, which isn't plausible",
+            download.size
+        ));
+    }
+    Ok(())
+}
+
+/// Downloads `download.url` into the open `file` with `curl`, keeping
+/// `transfer.received` current.
+fn download_into(
+    download: &Download,
+    file: &std::fs::File,
+    transfer: &Transfer,
+) -> Result<(), InstallError> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let failed = |why: String| InstallError::Failed(why);
+    // curl writes the body to stdout, which is the partial file this process
+    // opened (no path is followed), and the HTTP status after its errors.
+    // `--fail`: an error page is never written into the partial file.
+    let mut args: Vec<std::ffi::OsString> =
+        crate::example_pack::curl_args(&download.url, download.size, Path::new("-"))
+            .into_iter()
+            .map(|a| {
+                if a == "%{http_code}" {
+                    "%{stderr}\n%{http_code}".into()
+                } else {
+                    a
+                }
+            })
+            .collect();
+    // After `-q`, which must stay first.
+    args.insert(1, "--fail".into());
+    let output = file
+        .try_clone()
+        .map_err(|e| failed(format!("writing the download: {e}")))?;
+    let mut child = match Command::new("curl")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(failed(
+                "curl is needed to download updates and was not found".into(),
+            ))
+        }
+        Err(e) => return Err(failed(format!("starting curl: {e}"))),
+    };
+    let received = || file.metadata().map(|m| m.len()).unwrap_or(0);
+    let status = loop {
+        let now = received();
+        transfer.received.store(now, Ordering::Relaxed);
+        let cancelled = transfer.cancel.load(Ordering::Relaxed);
+        if cancelled || now > download.size {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(if cancelled {
+                InstallError::Cancelled
+            } else {
+                InstallError::Checksum
+            });
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => return Err(failed(format!("waiting for curl: {e}"))),
+        }
+    };
+    transfer.received.store(received(), Ordering::Relaxed);
+    let mut error = String::new();
+    if let Some(mut s) = child.stderr.take() {
+        let _ = s.read_to_string(&mut error);
+    }
+    // The status is the line of three digits; any other line is curl's error.
+    let is_code = |l: &str| l.len() == 3 && l.bytes().all(|b| b.is_ascii_digit());
+    let code: u16 = error
+        .lines()
+        .rfind(|l| is_code(l))
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(0);
+    let error = error
+        .lines()
+        .filter(|l| !is_code(l) && !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    match (code, status.code()) {
+        (200, Some(0)) => Ok(()),
+        (_, Some(63)) => Err(InstallError::Checksum),
+        (0, Some(5 | 6)) => Err(failed(
+            "couldn't look up the server's address; the computer may be offline".into(),
+        )),
+        (0, Some(7)) => Err(failed(
+            "couldn't connect to the server; the computer may be offline".into(),
+        )),
+        (0, Some(28)) => Err(failed("the connection timed out".into())),
+        (0, Some(1)) => Err(failed(
+            "the server redirected to an address that isn't allowed".into(),
+        )),
+        (0, Some(23)) => Err(failed(
+            "couldn't write the download; the disk may be full".into(),
+        )),
+        (0, _) => {
+            let error = error.trim().trim_start_matches("curl: ");
+            Err(failed(if error.is_empty() {
+                "no answer from the server".into()
+            } else {
+                error.chars().take(300).collect()
+            }))
+        }
+        (code, _) => Err(failed(format!("the server answered HTTP {code}"))),
+    }
+}
+
+// ----------------------------------------------------------------- restart
+
+/// Starts the AppImage at `image` in place of this process, after the app
+/// has closed (Restart now). Returns only if that failed.
+///
+/// The AppImage runtime keeps the old image mounted until every process
+/// holding its keep-alive pipe has exited, and this process inherited that
+/// pipe: the new copy gets no inherited file other than 0, 1 and 2, so the
+/// old mount goes away. It starts in the folder the old copy was started
+/// from (`OWD`), not inside the old mount, with the old mount's folders
+/// taken out of the environment its `AppRun` extended.
+pub fn relaunch(image: &Path) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    relaunch_command(image, std::env::vars_os()).exec()
+}
+
+/// The command [`relaunch`] runs, for the given environment.
+pub(crate) fn relaunch_command(
+    image: &Path,
+    env: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let env: Vec<_> = env.into_iter().collect();
+    let get = |key: &str| {
+        env.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| PathBuf::from(v))
+    };
+    let folder = get("OWD")
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .or_else(|| get("HOME").filter(|p| p.is_absolute() && p.is_dir()))
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let appdir = get("APPDIR");
+    let mut command = std::process::Command::new(image);
+    command
+        .env_clear()
+        .envs(relaunch_env(env, appdir.as_deref()))
+        .current_dir(folder);
+    // SAFETY: the closure makes only async-signal-safe calls (close_range,
+    // getrlimit, fcntl) and allocates nothing, as `pre_exec` requires.
+    unsafe {
+        command.pre_exec(|| {
+            close_on_exec_from(3);
+            Ok(())
+        });
+    }
+    command
+}
+
+/// Marks every file descriptor from `first` up close-on-exec.
+fn close_on_exec_from(first: libc::c_int) {
+    // close_range(2) with CLOSE_RANGE_CLOEXEC (Linux 5.11), else one by one.
+    // SAFETY: plain system calls on this process's descriptor table.
+    unsafe {
+        let done = libc::syscall(
+            libc::SYS_close_range,
+            first as libc::c_uint,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        ) == 0;
+        if done {
+            return;
+        }
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        let last = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            limit.rlim_cur.min(1 << 16) as libc::c_int
+        } else {
+            1024
+        };
+        for fd in first..last {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+    }
+}
+
+/// This process's environment without what the old AppImage added: the
+/// runtime's `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD` (the new runtime sets
+/// them again), and every folder inside the old mount `appdir` in a
+/// `:`-separated list (`PATH`, `LD_LIBRARY_PATH`, …, which `AppRun`
+/// extended). A variable left with no folder is dropped.
+pub(crate) fn relaunch_env(
+    env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    appdir: Option<&Path>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let inside = |item: &[u8]| {
+        appdir.is_some_and(|dir| {
+            let dir = dir.as_os_str().as_bytes();
+            let dir = dir.strip_suffix(b"/").unwrap_or(dir);
+            !dir.is_empty()
+                && item
+                    .strip_prefix(dir)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+        })
+    };
+    env.into_iter()
+        .filter(|(key, _)| {
+            !["APPIMAGE", "APPDIR", "ARGV0", "OWD"].contains(&&*key.to_string_lossy())
+        })
+        .filter_map(|(key, value)| {
+            let items: Vec<&[u8]> = value.as_bytes().split(|b| *b == b':').collect();
+            if !items.iter().any(|item| inside(item)) {
+                return Some((key, value));
+            }
+            let kept: Vec<&[u8]> = items
+                .into_iter()
+                .filter(|item| !item.is_empty() && !inside(item))
+                .collect();
+            (!kept.is_empty()).then(|| (key, std::ffi::OsString::from_vec(kept.join(&b':'))))
+        })
+        .collect()
 }
 
 #[cfg(test)]

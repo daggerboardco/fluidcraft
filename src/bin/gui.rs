@@ -293,10 +293,14 @@ fn main() -> eframe::Result {
     if let Some(dir) = fluidcraft::example_pack::examples_dir() {
         fluidcraft::example_pack::sweep(&dir);
     }
-    eframe::run_native(
+    // Restart now (Help → Check for updates…) leaves the new AppImage here;
+    // it starts only once the window has really closed.
+    let relaunch = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let shared = relaunch.clone();
+    let result = eframe::run_native(
         "Fluidcraft",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             solidcraft_look::install(&cc.egui_ctx);
             solidcraft_theme::apply(&cc.egui_ctx);
             let mut app = Workspace::with_preferences(
@@ -306,9 +310,19 @@ fn main() -> eframe::Result {
                 rfd::AsyncFileDialog::new().set_parent(cc),
             );
             (app.prefs_dialog.cards, app.prefs_dialog.active_card) = preferences::cards(cc);
+            app.update_check.relaunch = shared;
             Ok(Box::new(app))
         }),
-    )
+    );
+    let image = relaunch.lock().ok().and_then(|mut image| image.take());
+    if let (Ok(()), Some(image)) = (&result, image) {
+        let error = fluidcraft::update::relaunch(&image);
+        eprintln!(
+            "Fluidcraft couldn't start the updated copy at {}: {error}. Start it again from the menu.",
+            image.display()
+        );
+    }
+    result
 }
 /// How long opening a case waits for its stale-lock check; a slow or hung
 /// mount answers later, or never, without holding the app.

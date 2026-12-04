@@ -1510,6 +1510,11 @@ impl Workspace {
         }
         self.documents.prompt_focused = false;
         self.restore_commands_focus = 2;
+        // Cancelling the prompt cancels a close, and so a Restart now; the
+        // restart offer then shows again and keeps focus.
+        if self.update_check.restart_cancelled() {
+            self.restore_commands_focus = 0;
+        }
     }
     pub(super) fn request_setup_selection(&mut self, ctx: &egui::Context) {
         // Start needs the case directory the New case dialog asks for.
