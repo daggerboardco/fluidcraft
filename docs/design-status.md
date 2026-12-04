@@ -28,6 +28,7 @@ Last updated: 2026-12-03.
 | Check for updates: signed manifest only, What's new from it, AppImage replaced in place with a restart offer, AUR installs pointed to pacman; the background check only notifies | CONTEXT.md (Check for updates, Update check); ADR 0021 |
 | First release: Linux install (user-level AppImage on Ubuntu, AUR on Arch) and ML-DSA-87 update signatures | ADR 0019 |
 | Release testing: install from scratch and solve the pipe example on Arch and the newest Ubuntu LTS | ADR 0020 |
+| Release steps: CI builds and tests, the owner signs offline and publishes, the download check runs after publishing, and a broken release is fixed forward | ADR 0022 |
 | Boundary condition rules: direction, Static or Total pressure, per-body checks, external box size and faces | CONTEXT.md (Boundary condition, External volume); ADR 0010 |
 | Inlet turbulence: intensity definition, external viscosity ratio; near-wall treatment and y+ warning | CONTEXT.md (Inlet turbulence, Output bar); ADR 0011, ADR 0013 |
 | Wall layers: whole-stack layer factor, one gradation (Auto 1.2) | CONTEXT.md (Wall layers); ADR 0012 |
