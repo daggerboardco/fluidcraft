@@ -181,3 +181,56 @@ job passed does it create the draft release `v<version>` for that commit, with
 it can't finish is deleted again. It never signs, publishes or creates a tag. Its
 successful run is what the pre-publish check accepts as the release commit's install
 test.
+
+## Download check
+
+`.github/workflows/download-check.yml` (docs/adr/0022, steps 6 and 7) checks a release
+once it is published, the way a user gets it. It runs by itself when the owner publishes
+a release (not for a pre-release), on the release's own commit:
+
+- `ubuntu`, on `ubuntu-latest`: `scripts/download_check.py install` runs the README's
+  Ubuntu command exactly as the README writes it (the README must name the released
+  version) with only `HOME`, `PATH` and `LANG`: no GitHub token and no `FLUIDCRAFT_*`
+  test variable, so the install script reads GitHub's latest release and checks its
+  signature with the public key built into it. It fails unless the install says it
+  checked the signature and installed that version, the AppImage and menu entry are in
+  place, and the installed app's `fluidcraft --version` says that version. The app then
+  starts from its menu entry on a virtual display (screenshot in the artifact
+  `download-check-ubuntu`), and `scripts/install_solve.py` sets up the solver and solves
+  and checks the install test's small case, as the install test does. The full pipe
+  example already ran on the release commit in the release workflow.
+- `release-files`: `scripts/check_pack_downloads.py --strict` asks each catalogue
+  pack's address for its headers without credentials and passes only at HTTP 200 with
+  the pinned size (#73's check; `--strict` also fails a pack whose size the server
+  doesn't say). `gh release verify v<version>` (GitHub CLI 2.81 or newer) checks the
+  attestation GitHub records when an immutable release is published; this job's token
+  has `contents: read` and `attestations: read` and nothing else.
+
+After pushing `fluidcraft-bin` to the AUR, the owner starts the Arch check by hand
+(Actions → Download check → Run workflow, with the version). In a clean
+`archlinux:latest` container, as a normal user, it runs the README's Arch commands
+without a helper (`git clone https://aur.archlinux.org/fluidcraft-bin.git`, then
+`makepkg -si`), after `download_check.py aur` has checked that the AUR's `.SRCINFO` is
+that version. It then checks the installed version, starts the app on a virtual display
+(artifact `download-check-arch`), sets up the solver and solves the small case.
+
+A failed download check is not run again quietly: the release is marked as a
+pre-release and the fix ships as the next patch version (ADR 0022).
+
+## Nightly install test
+
+`.github/workflows/nightly.yml` runs the whole install test (`install-test.yml`) on
+`main` every night at 03:17 UTC, but only when `main` has new commits since the last
+nightly run that passed: `scripts/nightly.py changes` compares `main`'s commit with the
+head commit of the newest successful scheduled run of `nightly.yml` on `main` (`gh run
+list --event schedule --branch main --status success`). A failed run is never taken as
+tested, so after a failure the test runs again every night until it passes. When a
+scheduled run fails, `scripts/nightly.py report` (the only job with `issues: write`)
+comments with the run's address on the open issue titled "The nightly install test fails
+on main", reopens the newest closed one if there is no open one, or opens it. Close the
+issue once `main` passes again. Started by hand, the workflow decides and tests the same
+way but leaves the issue alone.
+
+GitHub runs scheduled workflows only on the default branch, from the workflow file
+there, and in a public repository turns them off after 60 days without any repository
+activity: turn it on again under Actions → Nightly.

@@ -141,6 +141,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and prints each condition with PASS or FAIL: exactly the expected files, each
   matching the signed `latest.json`, the signature, the packs, a passed install test on
   the release commit, immutable releases on, and no tag yet. Neither one publishes.
+- The download check and the nightly install test (#116, docs/adr/0020, docs/adr/0022).
+  When a release is published, the **Download check** workflow installs it on the
+  newest Ubuntu LTS with the README's command as it is written (no GitHub account, no
+  test settings, the real public key), starts the app, sets up the solver and solves the
+  install test's small case; it also checks that every example pack downloads
+  anonymously at its pinned size (`scripts/check_pack_downloads.py`, #73's check) and
+  that `gh release verify` accepts the release attestation. Started by hand with the
+  version after the AUR push, it installs `fluidcraft-bin` from the AUR on Arch with the
+  README's commands and solves the same case. The **Nightly** workflow runs the install
+  test on `main` every night when there are new commits since the last nightly run that
+  passed; a failure opens or updates one tracking issue, "The nightly install test fails
+  on main".
 - The Arch install: the AUR package `fluidcraft-bin` (#113, docs/adr/0019), shown in the
   README (`yay -S fluidcraft-bin`, or `git clone` and `makepkg -si`). It installs the
   release's binary archive under `/usr`, checked against its pinned SHA-256, so pacman
