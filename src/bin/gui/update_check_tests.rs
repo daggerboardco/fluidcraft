@@ -8,16 +8,16 @@ use fluidcraft::example_pack::test_server::{serve, Gate, Reply};
 use fluidcraft::update::{Install, PublicKey, Source};
 use std::sync::Arc;
 
-pub(super) struct Signer(PqdsaKeyPair);
+pub(crate) struct Signer(PqdsaKeyPair);
 
 impl Signer {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).unwrap())
     }
-    pub(super) fn public(&self) -> PublicKey {
+    pub(crate) fn public(&self) -> PublicKey {
         PublicKey::from_der(self.0.public_key().as_der().unwrap().as_ref())
     }
-    pub(super) fn sign(&self, message: &[u8]) -> Vec<u8> {
+    pub(crate) fn sign(&self, message: &[u8]) -> Vec<u8> {
         let mut signature = vec![0; ML_DSA_87_SIGNING.signature_len()];
         let len = self.0.sign(message, &mut signature).unwrap();
         signature.truncate(len);
@@ -25,9 +25,9 @@ impl Signer {
     }
 }
 
-pub(super) const NOTES: &str = "### Added\n\n- Help → Check for updates… says whether a newer version exists.\n\n### Fixed\n\n- Solve keeps its ranks after a restart.";
+pub(crate) const NOTES: &str = "### Added\n\n- Help → Check for updates… says whether a newer version exists.\n\n### Fixed\n\n- Solve keeps its ranks after a restart.";
 
-pub(super) fn manifest(version: &str) -> Vec<u8> {
+pub(crate) fn manifest(version: &str) -> Vec<u8> {
     serde_json::to_vec_pretty(&serde_json::json!({
         "format": 1,
         "version": version,
@@ -43,7 +43,7 @@ pub(super) fn manifest(version: &str) -> Vec<u8> {
     .unwrap()
 }
 
-pub(super) fn ok(body: Vec<u8>) -> Reply {
+pub(crate) fn ok(body: Vec<u8>) -> Reply {
     Reply {
         status: 200,
         body: Arc::new(body),
@@ -52,7 +52,7 @@ pub(super) fn ok(body: Vec<u8>) -> Reply {
 }
 
 /// A server publishing `version`'s manifest signed by `signer`.
-pub(super) fn published(signer: &Signer, version: &str) -> String {
+pub(crate) fn published(signer: &Signer, version: &str) -> String {
     let text = manifest(version);
     let signature = signer.sign(&text);
     serve(vec![
@@ -62,7 +62,7 @@ pub(super) fn published(signer: &Signer, version: &str) -> String {
 }
 
 /// A workspace running 0.2.0 as an AppImage, checking at `base`.
-pub(super) fn app_at(base: &str, key: PublicKey) -> Workspace {
+pub(crate) fn app_at(base: &str, key: PublicKey) -> Workspace {
     let mut app = Workspace::default();
     app.update_check.source = Source::at(base, Some(key));
     app.update_check.running = "0.2.0".into();
@@ -160,7 +160,13 @@ fn a_newer_version_shows_whats_new_the_download_size_and_all_release_notes() {
         "{shown:?}"
     );
     assert!(has(&shown, "What's new in 0.3.0"), "{shown:?}");
-    assert!(has(&shown, NOTES), "the notes as plain text: {shown:?}");
+    assert!(
+        has(
+            &shown,
+            "Added\n\n• Help → Check for updates… says whether a newer version exists.\n\nFixed\n\n• Solve keeps its ranks after a restart."
+        ),
+        "the notes as plain text: {shown:?}"
+    );
     assert!(has(&shown, "Download size: 142.3 MB"), "{shown:?}");
     assert!(has(&shown, "All release notes"), "{shown:?}");
     assert!(has(&shown, "Later"), "{shown:?}");
@@ -316,4 +322,12 @@ fn escape_closes_the_dialog_in_every_answer() {
     );
     frame(&mut app, &ctx, vec![]);
     assert!(!app.update_check.is_open());
+}
+
+#[test]
+fn notes_drop_markdown_heading_marks_and_show_bullets() {
+    assert_eq!(
+        super::plain_notes("### Added\n\n- One.\n  - Two `code`.\n* Three\nPlain #3 - text"),
+        "Added\n\n• One.\n  • Two `code`.\n• Three\nPlain #3 - text"
+    );
 }

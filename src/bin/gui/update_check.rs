@@ -132,6 +132,30 @@ fn reason(why: &Unreachable) -> String {
     }
 }
 
+/// The notes (a CHANGELOG section) as plain text: heading marks dropped
+/// and list items shown as bullets. Nothing else is interpreted.
+fn plain_notes(notes: &str) -> String {
+    notes
+        .lines()
+        .map(|line| {
+            let body = line.trim_start();
+            let indent = &line[..line.len() - body.len()];
+            if let Some(heading) = body
+                .strip_prefix('#')
+                .map(|h| h.trim_start_matches('#'))
+                .and_then(|h| h.strip_prefix(' '))
+            {
+                format!("{indent}{heading}")
+            } else if let Some(item) = body.strip_prefix("- ").or(body.strip_prefix("* ")) {
+                format!("{indent}• {item}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn sentence(text: &str) -> String {
     let mut chars = text.trim().chars();
     let mut out: String = chars
@@ -226,7 +250,7 @@ impl Workspace {
                                 .max_height(260.0)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    ui.label(&u.notes);
+                                    ui.label(plain_notes(&u.notes));
                                 });
                             controls.push((
                                 ui.link("All release notes"),
@@ -318,4 +342,4 @@ impl Workspace {
 
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "update_check_tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;
