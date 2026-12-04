@@ -173,7 +173,8 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     /// Tests run this in `RunLock::acquire_as` after `clear_stale_lock`
-    /// found a lock it could not clear, before `.clearing` is read again.
+    /// found a lock it could not clear, before it checks whether the lock is
+    /// gone or this process holds `.clearing`.
     static CLEAR_JUDGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -1060,10 +1061,10 @@ mod lock_tests {
         assert!(CLEAR_JUDGED.with(|h| h.borrow().is_none()), "hook ran");
     }
 
-    /// #102: another process links `.clearing` first, so this one judges the
-    /// lock Held; that process then removes the lock, and has not yet
-    /// removed its `.clearing`, when this one checks again. The lock is gone,
-    /// so acquiring tries again and gets the case.
+    /// #102: a live clearer's `.clearing` makes this one judge the lock Held;
+    /// before it checks again, the lock is removed and a `.clearing` that is
+    /// not this process's is still there (another process finishing its
+    /// clear). The lock is gone, so acquiring tries again and gets the case.
     #[test]
     fn acquire_tries_again_when_another_clearer_removed_the_lock_mid_check() {
         let case = tempfile::tempdir().unwrap();
