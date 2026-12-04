@@ -616,22 +616,24 @@ impl Host for System {
     }
 
     fn installed_pack(&self) -> Option<String> {
-        let (program, args, read): (_, &[&str], fn(&str) -> Option<String>) = match self.distro() {
-            Distro::Ubuntu { .. } => (
+        /// What `program args` prints, without its errors.
+        fn output(program: &str, args: &[&str]) -> Option<String> {
+            let output = std::process::Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        match self.distro() {
+            Distro::Ubuntu { .. } => installed_version(&output(
                 "dpkg-query",
                 &["-W", "-f", "${db:Status-Abbrev}|${Version}", PACKAGE],
-                installed_version,
-            ),
-            Distro::Arch => ("pacman", &["-Q", ARCH_PACKAGE], arch_installed_pack),
-            Distro::Other(_) => return None,
-        };
-        let output = std::process::Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        read(&String::from_utf8_lossy(&output.stdout))
+            )?),
+            Distro::Arch => arch_installed_pack(&output("pacman", &["-Q", ARCH_PACKAGE])?),
+            Distro::Other(_) => None,
+        }
     }
 
     fn as_admin(&self, script: &str) -> std::process::Command {
