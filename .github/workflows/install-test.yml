@@ -1,273 +1,31 @@
 name: Install test
 
-# Installs Fluidcraft from scratch the way a user does (docs/adr/0020), from the
-# release files this commit builds (package.yml), signed with a throwaway key made
-# for this run: the release key never reaches CI. On a clean newest Ubuntu LTS it
-# runs the README's command (scripts/install_test.py), checks that a tampered
-# AppImage and a tampered latest.json are refused, then starts the installed app
-# on a virtual display and keeps a screenshot. With the installed app's own
-# command-line program it then runs Set up solver (sudo in place of the password
-# prompt), meshes and solves a small test case on one rank (the pipe on a coarse
-# mesh, tests/fixtures/install-pipe) and checks that it is steady and within its
-# loose ranges (scripts/install_solve.py). A failed download from openfoam.org is
-# tried again before the test fails. The full pipe example and its reference
-# check run before every release, on 4 ranks.
+# Installs Fluidcraft from scratch the way a user does (docs/adr/0020), on a clean newest
+# Ubuntu LTS and a clean Arch, from the release files the commit builds, signed with a
+# throwaway key: the jobs are in package.yml (release-build, starts, ubuntu and arch), which
+# pull requests and pushes run with the tests path-filtered. This workflow runs all of them
+# whatever changed: started by hand, or called by the release workflow with the release
+# commit in `ref`.
 #
-# On a clean Arch (the archlinux:latest container from Docker Hub) it writes the
-# AUR package fluidcraft-bin for the same build's binary archive
-# (scripts/aur_package.py, as the release does), builds it with makepkg as a
-# normal user and installs it with pacman -U, which brings in its dependencies.
-# It checks that every file is under /usr (so the update button points to
-# pacman), then starts the installed app on a virtual display and keeps a
-# screenshot. With sudo in place of the password prompt, Set up solver then
-# builds and installs the solver package (packaging/aur/openfoam14-bin), and the
-# small test case is meshed, solved and checked as on Ubuntu.
-#
-# It runs on pull requests and pushes that change packaging, the install script,
-# solver setup or workflows, not on every pull request (ADR 0020). The pre-publish check
-# (scripts/check_release.py) requires a successful run of this workflow, by this
-# file name, on the release commit.
+# The pre-publish check (scripts/check_release.py) requires the install test to have
+# passed on the release commit: a run of this workflow, by this file name, on that
+# commit, or the release workflow's run for it (which calls this one; a called workflow
+# has no run of its own).
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/**"
-      - "packaging/**"
-      - "Cargo.toml"
-      - "data/update-key.pem"
-      - "scripts/linux_archive.py"
-      - "scripts/check_app_starts.py"
-      - "scripts/install_script.py"
-      - "scripts/install_test.py"
-      - "scripts/install_solve.py"
-      - "scripts/aur_package.py"
-      - "scripts/update_manifest.py"
-      - "tests/fixtures/install-pipe/**"
-      - "src/solver_setup.rs"
-      - "src/solver_setup_tests.rs"
-      - "src/solver_setup_arch_tests.rs"
-      - "src/bin/gui/solver_setup.rs"
-      - "src/launch.rs"
-      - "data/openfoam-org.asc"
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/**"
-      - "packaging/**"
-      - "Cargo.toml"
-      - "data/update-key.pem"
-      - "scripts/linux_archive.py"
-      - "scripts/check_app_starts.py"
-      - "scripts/install_script.py"
-      - "scripts/install_test.py"
-      - "scripts/install_solve.py"
-      - "scripts/aur_package.py"
-      - "scripts/update_manifest.py"
-      - "tests/fixtures/install-pipe/**"
-      - "src/solver_setup.rs"
-      - "src/solver_setup_tests.rs"
-      - "src/solver_setup_arch_tests.rs"
-      - "src/bin/gui/solver_setup.rs"
-      - "src/launch.rs"
-      - "data/openfoam-org.asc"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      ref:
+        description: "Commit to build and test (empty: the commit the workflow runs on)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  test:
     uses: ./.github/workflows/package.yml
-
-  ubuntu:
-    needs: build
-    # The newest Ubuntu LTS. Its OpenSSL (3.5 or newer) checks the ML-DSA-87
-    # signature; the test stops if it can't, rather than skip the signature.
-    runs-on: ubuntu-latest
-    # Set up solver downloads for a few minutes; the small case solves in
-    # about a minute on one desktop core.
-    timeout-minutes: 30
-    env:
-      # The STEP converter the test case's faces are read with. The app
-      # doesn't ship it (licensing.md); upstream's own release, pinned.
-      SOLIDCRAFT_VERSION: "0.54.1"
-      SOLIDCRAFT_SHA256: "1307018e1ff9d4b783f4e2b6bb3535dc55bc2e67484cfca24a7a05d1e07b77d2"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: |
-            scripts
-            tests/fixtures/install-pipe
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: linux-release-files
-          path: dist
-
-      # As package.yml's start check: a virtual display, a screenshot tool, the CPU
-      # graphics drivers and FUSE 3 (whose setuid fusermount3 the AppImage mounts
-      # itself with). desktop-file-utils checks the menu entry.
-      - name: Install display packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            xvfb xauth imagemagick fuse3 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
-            libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libx11-xcb1 \
-            desktop-file-utils wget openssl
-
-      - name: Check the download
-        working-directory: dist
-        run: sha256sum -c SHA256SUMS
-
-      - name: Install with the README's command, refuse tampered files, start the app
-        run: |
-          openssl version
-          xvfb-run -a -s "-screen 0 1280x800x24" \
-            python3 scripts/install_test.py --dist dist --home "$HOME" --shots shots
-
-      - name: Get the STEP converter
-        run: |
-          name="solidcraft-cli-$SOLIDCRAFT_VERSION-linux-x86_64"
-          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$name.tar.gz" \
-            "https://github.com/tangency-labs/solidcraft/releases/download/v$SOLIDCRAFT_VERSION/$name.tar.gz"
-          echo "$SOLIDCRAFT_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
-          echo "SOLIDCRAFT=$RUNNER_TEMP/$name/solidcraft-cli" >> "$GITHUB_ENV"
-
-      # The installed app (~/Applications/Fluidcraft.AppImage) sets up the solver
-      # and solves the small test case on one rank; its timings are in the log.
-      - name: Set up solver, then solve the test case and check its result
-        run: |
-          python3 scripts/install_solve.py \
-            --appimage "$HOME/Applications/Fluidcraft.AppImage" \
-            --example tests/fixtures/install-pipe --solidcraft "$SOLIDCRAFT" \
-            --work "$RUNNER_TEMP/solve" --ranks 1
-
-      - name: Keep the screenshot
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: install-test-ubuntu
-          path: shots/
-          if-no-files-found: ignore
-
-  arch:
-    needs: build
-    runs-on: ubuntu-latest
-    # Docker Hub's official Arch image (docker.io/library/archlinux), rolling.
-    container: archlinux:latest
-    # Set up solver builds the solver package in under a minute after its
-    # downloads; the small case solves in about a minute on one desktop core.
-    timeout-minutes: 30
-    env:
-      SOLIDCRAFT_VERSION: "0.54.1"
-      SOLIDCRAFT_SHA256: "1307018e1ff9d4b783f4e2b6bb3535dc55bc2e67484cfca24a7a05d1e07b77d2"
-    steps:
-      # An up-to-date system, as Arch expects before installing anything: Set
-      # up solver never refreshes the package lists itself. sudo stands in for
-      # the password prompt, git is for the checkout, python runs the test,
-      # diffutils compares .SRCINFO. The solver's libraries (openmpi, scotch)
-      # are left for Set up solver to install.
-      - name: Update the system and add the test's tools
-        run: pacman -Syu --noconfirm --needed sudo git python diffutils
-
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: |
-            scripts
-            packaging/aur/fluidcraft-bin
-            tests/fixtures/install-pipe
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: linux-release-files
-          path: dist
-
-      - name: Check the download
-        working-directory: dist
-        run: sha256sum -c SHA256SUMS
-
-      # makepkg refuses root, and a user installs as themselves: a normal
-      # account that may use sudo without a password.
-      - name: Add a user
-        run: |
-          useradd --create-home tester
-          echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
-          chmod 440 /etc/sudoers.d/tester
-
-      # The release's PKGBUILD, with this build's archive as its download.
-      # makepkg needs fakeroot; it is removed again afterwards, so that Set up
-      # solver still starts from a system without it.
-      - name: Build fluidcraft-bin as the user and install it with pacman
-        run: |
-          pacman -S --noconfirm --needed --asdeps fakeroot
-          name=$(basename dist/fluidcraft-*-x86_64.tar.gz)
-          build=/tmp/fluidcraft-bin
-          mkdir -p "$build/release"
-          cp "dist/$name" dist/SHA256SUMS "$build/release/"
-          python3 scripts/aur_package.py --dist "$build/release" --out "$build" \
-            --url "file://$build/release/$name"
-          chown -R tester:tester "$build"
-          cd "$build"
-          cat PKGBUILD
-          # The .SRCINFO the AUR would show says what the PKGBUILD says.
-          sudo -u tester makepkg --printsrcinfo | diff -u .SRCINFO -
-          sudo -u tester makepkg --nodeps --noconfirm
-          pacman -U --noconfirm "$build"/fluidcraft-bin-*-x86_64.pkg.tar.zst
-          pacman -Rns --noconfirm fakeroot
-
-      # Under /usr, the update button tells this copy to update with pacman.
-      - name: Check what the package installed
-        run: |
-          pacman -Qi fluidcraft-bin
-          outside=$(pacman -Qlq fluidcraft-bin | grep -v '^/usr/' || true)
-          if [ -n "$outside" ]; then echo "Outside /usr: $outside"; exit 1; fi
-          pacman -Qkk fluidcraft-bin
-          test "$(command -v fluidcraft)" = /usr/bin/fluidcraft
-          test "$(command -v fluidcraft-gui)" = /usr/bin/fluidcraft-gui
-          grep -qx 'Exec=fluidcraft-gui' /usr/share/applications/fluidcraft-gui.desktop
-          fluidcraft --version
-
-      # A virtual display, a screenshot tool, and Mesa's CPU drivers in place of
-      # a graphics card. The app is started as the user, by its menu entry's
-      # command.
-      - name: Start the app on a virtual display
-        run: |
-          pacman -S --noconfirm --needed xorg-server-xvfb xorg-xauth imagemagick \
-            mesa vulkan-swrast
-          install -d -o tester shots
-          sudo -u tester -H xvfb-run -a -s "-screen 0 1280x800x24" \
-            python3 scripts/check_app_starts.py --seconds 15 \
-              --screenshot shots/install-test-arch.png -- fluidcraft-gui
-
-      - name: Get the STEP converter
-        run: |
-          name="solidcraft-cli-$SOLIDCRAFT_VERSION-linux-x86_64"
-          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$name.tar.gz" \
-            "https://github.com/tangency-labs/solidcraft/releases/download/v$SOLIDCRAFT_VERSION/$name.tar.gz"
-          echo "$SOLIDCRAFT_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
-          # Where the test's user can read it.
-          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C /opt
-          echo "SOLIDCRAFT=/opt/$name/solidcraft-cli" >> "$GITHUB_ENV"
-
-      - name: Set up solver, then solve the test case and check its result
-        run: |
-          sudo -u tester -H python3 scripts/install_solve.py \
-            --program /usr/bin/fluidcraft \
-            --example tests/fixtures/install-pipe --solidcraft "$SOLIDCRAFT" \
-            --work /tmp/install-solve --ranks 1
-
-      - name: Show what Set up solver installed
-        if: always()
-        run: |
-          pacman -Qi fluidcraft-bin openfoam14-bin openmpi scotch || true
-          pacman -Q fakeroot || echo "fakeroot was removed again"
-          ls -la /var/tmp
-
-      - name: Keep the screenshot
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: install-test-arch
-          path: shots/
-          if-no-files-found: ignore
+    with:
+      ref: ${{ inputs.ref }}
+      install-test: true
