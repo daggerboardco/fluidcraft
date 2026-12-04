@@ -119,7 +119,7 @@ class Solve(unittest.TestCase):
         code, out, err = self.solve('--ranks', '4')
         self.assertEqual(code, 0, out + err)
         self.assertIn('--ranks 4 ', self.log()[-1])
-        self.assertIn('mesh and solve the pipe example on 4 ranks', out)
+        self.assertIn('mesh and solve pipe on 4 ranks', out)
 
     def test_a_failed_download_is_tried_again(self):
         self.given(setups=[75, 75, 0])
@@ -160,7 +160,7 @@ class Solve(unittest.TestCase):
         self.given(build=1)
         code, _, err = self.solve()
         self.assertEqual(code, 1)
-        self.assertIn('meshing and solving the example failed (exit 1)', err)
+        self.assertIn('meshing and solving pipe failed (exit 1)', err)
 
     def test_a_result_outside_a_stated_tolerance_fails(self):
         # The build checks too; this check reads the example's own numbers.

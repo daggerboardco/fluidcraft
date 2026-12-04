@@ -1,8 +1,8 @@
 """The install test's solve (docs/adr/0020): with the installed app, set up the
-solver and solve the pipe example, then check its result.
+solver and solve a small test case, then check its result.
 
     python3 install_solve.py --appimage ~/Applications/Fluidcraft.AppImage \\
-        --example examples/pipe --solidcraft solidcraft-cli --work solve
+        --example tests/fixtures/install-pipe --solidcraft solidcraft-cli --work solve
 
 Everything runs through the installed AppImage's own command-line program
 (`usr/bin/fluidcraft` inside it), the same code the app runs when the user
@@ -14,13 +14,14 @@ clicks:
      status 75: openfoam.org's server or the network) is tried again, up to
      --attempts times, --wait seconds apart; any other failure stops the test;
   3. `fluidcraft setup-solver --status` must now say the solver is ready;
-  4. `fluidcraft example build <example> --ranks N` meshes and solves the
-     example on --ranks ranks (default one) in the OpenFOAM the app finds, and
-     checks it;
-  5. the result (reference.json) is checked here again against the example's
+  4. `fluidcraft example build <case> --ranks N` meshes and solves the case
+     (an example definition; the install test's is tests/fixtures/install-pipe,
+     the pipe on a coarse mesh) on --ranks ranks (default one) in the OpenFOAM
+     the app finds, and checks that it is steady and within its ranges;
+  5. the result (reference.json) is checked here again against the case's
      stated tolerances (example.json's `reference`).
 
-`--solidcraft` is the STEP converter the example's faces are read with; the
+`--solidcraft` is the STEP converter the case's faces are read with; the
 app doesn't ship it (licensing.md).
 """
 import argparse
@@ -81,7 +82,7 @@ def set_up_solver(program, attempts, wait):
 
 
 def check_result(example, built):
-    """Each reference quantity against the example's stated tolerance."""
+    """Each reference quantity against the case's stated tolerance."""
     stated = json.loads((Path(example) / 'example.json').read_text())['reference']
     report_path = Path(built) / 'reference.json'
     if not report_path.is_file():
@@ -108,14 +109,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--appimage', type=Path, required=True, help='the installed AppImage')
-    parser.add_argument('--example', type=Path, required=True, help='the example definition')
+    parser.add_argument('--example', type=Path, required=True, help='the case: an example definition directory')
     parser.add_argument('--solidcraft', type=Path, required=True, help='the STEP converter')
     parser.add_argument('--work', type=Path, required=True, help='a new folder for the build')
     parser.add_argument('--ranks', type=int, default=1, help='ranks of the solve')
     parser.add_argument('--attempts', type=int, default=3, help='tries of a failed download')
     parser.add_argument('--wait', type=float, default=120, help='seconds between tries')
-    parser.add_argument('--timeout', type=float, default=5.5 * 3600,
-                        help='longest the example build may take, in seconds')
+    parser.add_argument('--timeout', type=float, default=15 * 60,
+                        help='longest the build may take, in seconds')
     args = parser.parse_args(argv)
     if args.work.exists():
         print(f'install_solve: {args.work} exists; use a new folder', file=sys.stderr)
@@ -149,13 +150,13 @@ def main(argv=None):
                                   '--solidcraft', args.solidcraft.resolve(),
                                   timeout=args.timeout)
                 if code != 0:
-                    raise Failed(f'meshing and solving the example failed (exit {code})')
+                    raise Failed(f'meshing and solving {args.example.name} failed (exit {code})')
 
             step('no solver yet', missing)
             step('Set up solver', lambda: set_up_solver(program, args.attempts, args.wait))
             step('the app finds the solver', ready)
             ranks = 'one rank' if args.ranks == 1 else f'{args.ranks} ranks'
-            step(f'mesh and solve the {args.example.name} example on {ranks}', solve)
+            step(f'mesh and solve {args.example.name} on {ranks}', solve)
             step('the result is within the stated tolerances',
                  lambda: check_result(args.example, built))
         except Failed as failure:
