@@ -19,6 +19,22 @@ pub enum Command {
     /// Locate and validate the OpenFOAM installation.
     Check,
 
+    /// Set up solver: install openfoam.org's pinned OpenFOAM on Ubuntu with
+    /// one admin prompt (docs/adr/0018), or report whether it is needed.
+    SetupSolver {
+        /// How to get admin rights: the desktop's password prompt
+        /// (pkexec), `sudo -n` (never asks; for headless runs), or none
+        /// when already root. Default: none as root, else pkexec.
+        #[arg(long, value_enum)]
+        admin: Option<AdminArg>,
+        /// Only report the solver's state; exit status 0 when it is ready.
+        #[arg(long)]
+        status: bool,
+        /// The OpenFOAM etc/bashrc Preferences → OpenFOAM names, if any.
+        #[arg(long)]
+        bashrc: Option<std::path::PathBuf>,
+    },
+
     /// Evaluate a custom sourced fluid table without creating a case.
     Fluid {
         #[arg(long, conflicts_with = "name", required_unless_present = "name")]
@@ -370,6 +386,11 @@ pub async fn run(args: Args) -> Result<()> {
     crate::cancellation::check()?;
     match args.command {
         Command::Check => check().await,
+        Command::SetupSolver {
+            admin,
+            status,
+            bashrc,
+        } => setup_solver(admin, status, bashrc.as_deref()).await,
         Command::Fluid {
             definition,
             name,
@@ -612,6 +633,90 @@ pub async fn run(args: Args) -> Result<()> {
 }
 
 /// Verify OpenFOAM is available and report the version.
+/// `setup-solver --admin`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum AdminArg {
+    Pkexec,
+    Sudo,
+    None,
+}
+
+async fn setup_solver(
+    admin: Option<AdminArg>,
+    status_only: bool,
+    bashrc: Option<&std::path::Path>,
+) -> Result<()> {
+    use crate::solver_setup::{self, Elevation, Host, Solver};
+    let elevation = match admin {
+        Some(AdminArg::Pkexec) => Elevation::Pkexec,
+        Some(AdminArg::Sudo) => Elevation::Sudo,
+        Some(AdminArg::None) => Elevation::AlreadyRoot,
+        None => Elevation::for_this_process(),
+    };
+    let host = solver_setup::System { elevation };
+    if status_only {
+        let install = crate::launch::select_for_host(bashrc);
+        let state = solver_setup::status(&install, || host.installed_pack());
+        println!("{}", install.describe());
+        return match state {
+            Solver::Ready => {
+                println!("The solver is ready.");
+                Ok(())
+            }
+            Solver::Missing => anyhow::bail!("No supported OpenFOAM found: run fluidcraft setup-solver."),
+            Solver::Unsupported(text) => anyhow::bail!("{text}"),
+            Solver::Outdated { installed } => anyhow::bail!(
+                "OpenFOAM 14 pack {installed} is installed; this Fluidcraft is tested with pack {}. Run fluidcraft setup-solver to upgrade it.",
+                solver_setup::PACK
+            ),
+        };
+    }
+    let sink = crate::progress::Sink::default();
+    let printer = {
+        let sink = sink.clone();
+        tokio::spawn(async move {
+            let (mut step, mut line) = (None, None);
+            loop {
+                let progress = sink.lock().map(|p| p.clone()).unwrap_or_default();
+                if progress.step != step {
+                    step = progress.step.clone();
+                    if let Some(step) = &step {
+                        eprintln!("==> {step}");
+                    }
+                }
+                let last = progress.tail.back().cloned();
+                if last.is_some() && last != line {
+                    line = last;
+                    eprintln!("    {}", line.as_deref().unwrap_or_default());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+    };
+    let outcome = crate::progress::with_sink(sink, solver_setup::run(&host)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    printer.abort();
+    let outcome = outcome?;
+    let mut text = outcome.headline();
+    for more in [
+        outcome.explanation(),
+        outcome.detail().map(|d| format!("Details: {d}")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        text.push(' ');
+        text.push_str(&more);
+    }
+    match outcome {
+        solver_setup::Outcome::Installed => {
+            println!("{text}");
+            Ok(())
+        }
+        _ => anyhow::bail!("{text}"),
+    }
+}
+
 async fn check() -> Result<()> {
     let version = of::openfoam_version().await.map_err(|e| {
         if matches!(

@@ -64,10 +64,7 @@ impl Environment {
 
     /// [`from_bashrc`](Self::from_bashrc) with `defaults` set before the
     /// bashrc loads, each unless the user's environment sets it.
-    pub async fn from_bashrc_with(
-        bashrc: &Path,
-        defaults: &[(&str, &str)],
-    ) -> Result<Self> {
+    pub async fn from_bashrc_with(bashrc: &Path, defaults: &[(&str, &str)]) -> Result<Self> {
         anyhow::ensure!(
             bashrc.is_absolute(),
             "OpenFOAM environment file must be an absolute path: {} (Preferences → OpenFOAM)",
@@ -561,7 +558,9 @@ mod tests {
             other.path(),
             &format!("export WM_PROJECT_DIR=/of\nexport {name}=all\n"),
         );
-        let env = Environment::from_bashrc_with(&own, &defaults).await.unwrap();
+        let env = Environment::from_bashrc_with(&own, &defaults)
+            .await
+            .unwrap();
         let mut command = std::process::Command::new("sh");
         command.args(["-c", &format!("printf %s \"${{{name}-unset}}\"")]);
         env.apply_with(&mut command, &defaults);

@@ -53,7 +53,10 @@ pub const INSTALLED_MB: u32 = 700;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Distro {
     /// Ubuntu: its version ("26.04") and code name ("resolute").
-    Ubuntu { version: String, codename: String },
+    Ubuntu {
+        version: String,
+        codename: String,
+    },
     Arch,
     /// Anything else: its `PRETTY_NAME` or `ID`.
     Other(String),
@@ -65,7 +68,12 @@ impl Distro {
         let field = |name: &str| {
             os_release.lines().find_map(|line| {
                 let value = line.trim().strip_prefix(name)?.strip_prefix('=')?;
-                Some(value.trim().trim_matches(|c| c == '"' || c == '\'').to_owned())
+                Some(
+                    value
+                        .trim()
+                        .trim_matches(|c| c == '"' || c == '\'')
+                        .to_owned(),
+                )
             })
         };
         match field("ID").as_deref() {
@@ -478,6 +486,72 @@ pub enum Outcome {
     },
 }
 
+impl Distro {
+    /// The system's name for a sentence: "Ubuntu 26.04", "Arch Linux".
+    pub fn name(&self) -> String {
+        match self {
+            Self::Ubuntu { version, .. } if !version.is_empty() => format!("Ubuntu {version}"),
+            Self::Ubuntu { .. } => "Ubuntu".into(),
+            Self::Arch => "Arch Linux".into(),
+            Self::Other(name) => name.clone(),
+        }
+    }
+}
+
+impl Outcome {
+    /// What happened, in one sentence.
+    pub fn headline(&self) -> String {
+        match self {
+            Self::Installed => "OpenFOAM 14 is set up. Meshing and solving use it now.".into(),
+            Self::Cancelled => "Set up solver was cancelled.".into(),
+            Self::Dismissed => "The admin password prompt was closed, so nothing changed.".into(),
+            Self::NotAllowed(_) => {
+                "Fluidcraft couldn't get admin rights, so nothing changed.".into()
+            }
+            Self::Unsupported(distro) => {
+                format!("Set up solver works on Ubuntu, not on {}.", distro.name())
+            }
+            Self::Failed {
+                step: Some(step), ..
+            } => {
+                format!("Set up solver failed at this step: {step}.")
+            }
+            Self::Failed { step: None, .. } => "Set up solver failed.".into(),
+        }
+    }
+
+    /// What it means for the user, and what to do.
+    pub fn explanation(&self) -> Option<String> {
+        match self {
+            Self::Installed | Self::Dismissed => None,
+            Self::Cancelled => Some("Nothing was installed, and what the setup changed was put back.".into()),
+            Self::NotAllowed(_) => Some(
+                "Set up solver needs the password of an account that may install software.".into(),
+            ),
+            Self::Unsupported(_) => Some(format!(
+                "Install openfoam.org OpenFOAM {} from openfoam.org, then choose it in Preferences → OpenFOAM.",
+                crate::of::install::SUPPORTED_RELEASE
+            )),
+            Self::Failed { installing: true, .. } => Some(
+                "The installation stopped part-way. Run Set up solver again to repair it.".into(),
+            ),
+            Self::Failed { installing: false, .. } => Some(
+                "Nothing was installed, and what the setup changed was put back.".into(),
+            ),
+        }
+    }
+
+    /// The system's own words, if any.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::NotAllowed(detail) | Self::Failed { detail, .. } if !detail.is_empty() => {
+                Some(detail)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Lines of the script's errors kept for a failure's detail.
 const DETAIL_LINES: usize = 4;
 
@@ -625,7 +699,11 @@ pub async fn run(host: &dyn Host) -> Result<Outcome> {
         readers.push(std::thread::spawn(move || {
             for line in std::io::BufReader::new(pipe).lines() {
                 let Ok(line) = line else { break };
-                let line = if out { Line::Out(line) } else { Line::Err(line) };
+                let line = if out {
+                    Line::Out(line)
+                } else {
+                    Line::Err(line)
+                };
                 if send.send(line).is_err() {
                     break;
                 }

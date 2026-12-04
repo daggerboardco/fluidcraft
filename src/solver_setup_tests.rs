@@ -299,11 +299,9 @@ async fn cancel_before_the_first_step_changes_nothing() {
     let sink = crate::progress::Sink::default();
     let (cancel, receiver) = tokio::sync::watch::channel(false);
     cancel.send(true).unwrap();
-    let outcome = crate::cancellation::with_receiver(
-        receiver,
-        crate::progress::with_sink(sink, run(&fake)),
-    )
-    .await;
+    let outcome =
+        crate::cancellation::with_receiver(receiver, crate::progress::with_sink(sink, run(&fake)))
+            .await;
     assert!(outcome.unwrap_err().is::<crate::cancellation::Cancelled>());
     assert!(fake.log().is_empty());
 }
@@ -314,7 +312,10 @@ async fn a_closed_or_refused_admin_prompt_runs_nothing() {
     fake.admin = Admin::Exits(126);
     assert_eq!(set_up(&fake, None).await.0, Outcome::Dismissed);
     fake.admin = Admin::Exits(127);
-    assert!(matches!(set_up(&fake, None).await.0, Outcome::NotAllowed(_)));
+    assert!(matches!(
+        set_up(&fake, None).await.0,
+        Outcome::NotAllowed(_)
+    ));
     fake.admin = Admin::Missing;
     let (outcome, _) = set_up(&fake, None).await;
     assert!(
@@ -376,7 +377,15 @@ fn the_real_host_asks_for_admin_rights_once_for_the_whole_script() {
     );
     assert_eq!(
         argv(Elevation::Sudo),
-        ["sudo", "-n", "--", "/bin/sh", "-c", "SCRIPT", "fluidcraft-solver-setup"]
+        [
+            "sudo",
+            "-n",
+            "--",
+            "/bin/sh",
+            "-c",
+            "SCRIPT",
+            "fluidcraft-solver-setup"
+        ]
     );
     assert_eq!(
         argv(Elevation::AlreadyRoot),
