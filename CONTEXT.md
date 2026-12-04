@@ -233,6 +233,10 @@ _Avoid_: auto-update, upgrade
 The optional background check, off by default, that looks for a newer release at start and once a day and only tells the user about it. It never downloads anything. Turned on and off in Preferences → Security.
 _Avoid_: auto-update
 
+**Set up solver**:
+Installs the solver this Fluidcraft is tested with (openfoam.org's OpenFOAM 14, a pinned pack) with one admin password prompt, and shows its progress (docs/adr/0018). Offered at start when no supported OpenFOAM is found, and in Preferences → OpenFOAM, where running it again repairs the installation. When an app release pins a newer pack, it asks before upgrading the solver; the installed one keeps working until the user agrees. Ubuntu only for now.
+_Avoid_: install OpenFOAM wizard, solver update
+
 ## Later features
 
 Agreed in design but not in the first version; add them in this order of need:

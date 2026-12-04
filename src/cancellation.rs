@@ -13,7 +13,7 @@ pub fn check() -> Result<()> {
     }
     Ok(())
 }
-async fn cancelled() {
+pub(crate) async fn cancelled() {
     match CANCEL.try_with(Clone::clone) {
         Ok(mut receiver) => loop {
             if *receiver.borrow_and_update() {

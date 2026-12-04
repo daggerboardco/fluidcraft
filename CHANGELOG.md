@@ -55,6 +55,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Set up solver** (#108, docs/adr/0018). On Ubuntu, Fluidcraft offers it at start when
+  no supported OpenFOAM is found, and Preferences → OpenFOAM has it to install or repair
+  the solver. It installs openfoam.org's `openfoam14` package at the pinned pack
+  20261008 without recommended packages and holds it with `apt-mark hold`, asking for
+  the admin password once (one `pkexec` for the whole setup). It adds openfoam.org's
+  package source, trusting openfoam.org's key for that source only, unless the system
+  already has one. The dialog shows each step and apt's own progress; Cancel stops it
+  before the installation and puts back what it changed (the source it added, a hold it
+  lifted). A failure names the step that failed and the system's message, with Try
+  again. When this Fluidcraft pins a newer pack than the one installed, it asks before
+  upgrading; the installed solver keeps working until then. Other systems are pointed
+  to openfoam.org. `fluidcraft setup-solver` runs the same setup without the window
+  (`--admin sudo` for headless runs) and `--status` reports whether it is needed.
+- On Ubuntu 26.04 every OpenFOAM environment load and tool gets
+  `HWLOC_COMPONENTS=-gl` unless the user's environment sets it: OpenFOAM hangs while it
+  starts there otherwise (#108, docs/adr/0018).
 - A Linux AppImage of Fluidcraft, with its icon and menu entry, and a binary archive
   of both programs for the AUR package (#106, docs/adr/0019). CI builds them on the
   oldest Ubuntu LTS runner, starts the AppImage there and on the newest Ubuntu LTS,

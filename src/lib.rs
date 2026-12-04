@@ -31,6 +31,7 @@ pub mod progress;
 pub mod reports;
 pub mod section;
 pub mod slices;
+pub mod solver_setup;
 pub mod step_faces;
 pub mod step_units;
 pub mod study;

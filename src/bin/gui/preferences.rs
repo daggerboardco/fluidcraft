@@ -45,7 +45,7 @@ const PAGE_UNITS: usize = 5;
 /// The Units page, for the units tests outside this module.
 #[cfg(test)]
 pub(super) const PAGE_UNITS_FOR_TESTS: usize = PAGE_UNITS;
-const PAGE_OPENFOAM: usize = 6;
+pub(super) const PAGE_OPENFOAM: usize = 6;
 const PAGE_HARDWARE: usize = 7;
 const PAGE_SECURITY: usize = 8;
 const PAGE_TOOLS: usize = 9;
@@ -662,7 +662,7 @@ pub(super) struct Dialog {
     pub(super) cards: Vec<Card>,
     pub(super) active_card: Option<String>,
     hardware: Pending<fluidcraft::hardware::Hardware>,
-    installs: Pending<Vec<fluidcraft::of::install::InstallInfo>>,
+    pub(super) installs: Pending<Vec<fluidcraft::of::install::InstallInfo>>,
     /// The installation the selected bashrc belongs to, read once per path.
     install_info:
         std::cell::RefCell<Option<(PathBuf, Option<fluidcraft::of::install::InstallInfo>)>>,
@@ -835,6 +835,10 @@ impl Workspace {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn preferences_open(&self) -> bool {
+        self.prefs_dialog.state.open
+    }
     pub(super) fn open_preferences(&mut self) {
         self.open_preferences_at(PAGE_GENERAL);
     }
@@ -897,6 +901,10 @@ impl Workspace {
         self.trust_prompt(ctx);
         if !self.prefs_dialog.state.open {
             return;
+        }
+        // Set up solver's dialog, drawn above this window, takes Escape.
+        if self.solver_setup.is_open() {
+            self.solver_setup.take_escape(ctx);
         }
         self.poll_openfoam_pick();
         self.poll_profile_pick();
