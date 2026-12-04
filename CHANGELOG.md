@@ -55,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A Linux AppImage of Fluidcraft, with its icon and menu entry, and a binary archive
+  of both programs for the AUR package (#106, docs/adr/0019). CI builds them on the
+  oldest Ubuntu LTS runner, starts the AppImage there and on the newest Ubuntu LTS,
+  and keeps the files and a screenshot as workflow artifacts; nothing is published.
+  `bash packaging/linux/build.sh` builds the same files (packaging/linux/README.md).
 - Boundary conditions on faces (#150, docs/adr/0010). On Boundary conditions, click faces
   in the 3D view (Shift or Ctrl+click adds), right-click → **Boundary condition…**: a
   dialog with the condition's name (its OpenFOAM patch name), type, value with its unit,

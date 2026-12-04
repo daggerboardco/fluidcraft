@@ -92,6 +92,26 @@ Current upstream license headings are not a complete component inventory. Any
 future bundling, direct linking or asset reuse needs exact-revision license and
 notice review. No unrestricted special grant is evidenced in this repository.
 
+## Linux packaging tools
+
+The Linux release files are built by these tools (packaging/linux/README.md). They
+are not compiled into or linked with Fluidcraft's programs. cargo-packager
+downloads its AppImage tools at build time; only the AppImage runtime and `AppRun`
+end up inside the shipped AppImage, next to Fluidcraft's own files.
+
+| Tool | Exact pin | License | In the shipped AppImage |
+|---|---|---|---|
+| cargo-packager | 0.11.8 (crates.io) | Apache-2.0 OR MIT (registry manifest of 0.11.8) | No: build tool, installed with `cargo install --locked` |
+| linuxdeploy | the `linuxdeploy` release of tauri-apps/binary-releases, which cargo-packager 0.11.8 downloads | MIT ([linuxdeploy LICENSE](https://github.com/linuxdeploy/linuxdeploy/blob/master/LICENSE)) | No: build tool |
+| linuxdeploy-plugin-appimage, with appimagetool | its `continuous` release, which cargo-packager 0.11.8 downloads; not pinned | MIT ([plugin](https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/blob/master/LICENSE), [appimagetool](https://github.com/AppImage/appimagetool/blob/main/LICENSE)) | No: build tool |
+| AppImage type 2 runtime | the one appimagetool embeds at build time | MIT ([type2-runtime LICENSE](https://github.com/AppImage/type2-runtime/blob/main/LICENSE)); it is statically linked with libfuse and squashfuse, whose terms are part of the release review below | Yes: the start of the AppImage file |
+| AppRun | the `apprun-old` release of tauri-apps/binary-releases (a copy of AppImageKit's AppRun) | MIT ([AppImageKit LICENSE](https://github.com/AppImage/AppImageKit/blob/main/LICENSE)) | Yes: `AppRun` |
+
+Release gate: the runtime and `AppRun` are not pinned by cargo-packager and are
+distributed in every AppImage. Before the first release, record the exact runtime
+build in the release files, collect its notices (including the statically linked
+libraries) and review their distribution obligations.
+
 ## How to add a dependency
 
 When adding a crate, update this table with its version and license, and confirm
