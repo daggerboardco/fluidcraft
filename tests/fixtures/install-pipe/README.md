@@ -1,7 +1,7 @@
 # Install test case: coarse pipe
 
 Not an example and not in the catalogue. The install test
-(`.github/workflows/install-test.yml`, `scripts/install_solve.py`) meshes and solves
+(`.github/workflows/package.yml`, `scripts/install_solve.py`) meshes and solves
 this case with the installed app after Set up solver, to show that a fresh install
 solves a real case. It must take minutes on one rank of a hosted runner, so it is the
 pipe example's geometry and base run on a much coarser mesh: 2 mm cells instead of

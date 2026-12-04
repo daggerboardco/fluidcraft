@@ -1,8 +1,8 @@
 # Linux release files
 
 How the Linux release files are built (ADR 0019). CI builds them in
-`.github/workflows/package.yml`; `bash packaging/linux/build.sh` builds the same
-files locally into `dist/`.
+`.github/workflows/package.yml` on every pull request and every push to `main`;
+`bash packaging/linux/build.sh` builds the same files locally into `dist/`.
 
 | File | What it is |
 |---|---|
@@ -135,7 +135,8 @@ public key to check the signature with; the test key works only together with
 always reads GitHub's release and uses the built-in key.
 
 Tests: `scripts/test_install_script.py` (unit tests against a local web server).
-The install test, `.github/workflows/install-test.yml` running
+The install test (the `ubuntu` and `arch` jobs of `.github/workflows/package.yml`; the
+Arch job is described in `packaging/aur/fluidcraft-bin/README.md`), running
 `scripts/install_test.py`, installs CI's own build with the README's command on
 the newest Ubuntu LTS, signed with a throwaway key, refuses a tampered AppImage
 and a tampered `latest.json`, and starts the installed app on a virtual display.
@@ -150,8 +151,33 @@ desktop core) in the OpenFOAM the app finds and checks that it is steady and wit
 loose ranges (the case's README.md gives each range and why); the script then checks
 `reference.json` against those ranges itself. The STEP converter the build reads the
 case's faces with is not part of the app: the workflow downloads upstream's pinned
-`solidcraft-cli` release and checks its SHA-256 (LICENSES/DEPENDENCIES.md). The
-workflow runs on changes to packaging, the install script, the test case, solver setup
-(`src/solver_setup*.rs`, `src/launch.rs`, the openfoam.org key) and workflows.
+`solidcraft-cli` release and checks its SHA-256 (LICENSES/DEPENDENCIES.md).
+
+The start check and the install test reuse the files the same run built, so nothing is
+built twice. On pull requests and pushes they run only when the change touches
+packaging, the install script, the test case, solver setup (`src/solver_setup*.rs`,
+`src/launch.rs`, the openfoam.org key) or workflows: the list is
+`scripts/install_test_paths.py`. `.github/workflows/install-test.yml` runs them all
+whatever changed: start it by hand for any branch, and the release workflow calls it.
 The full pipe example and its reference check, on 4 ranks, belong to the release
 workflow.
+
+## Release workflow
+
+`.github/workflows/release.yml` (docs/adr/0022, step 2) is started by hand on `main`
+(Actions → Release → Run workflow) with the release commit's full SHA. Its run is named
+`Release <commit>`. It checks that the commit's `Cargo.toml` version is a release
+version with a CHANGELOG section and that neither the tag `v<version>` nor a release of
+that name exists (`scripts/release_workflow.py check`), then builds and tests that commit:
+the install test above (`install-test.yml`), the full pipe example with its reference
+check on 4 ranks (`scripts/install_solve.py --example examples/pipe --ranks 4`) and the
+laminar straight-pipe verification test on 4 ranks
+(`tests/pipe_verification_openfoam.rs`; the turbulent 60 D test takes hours and stays
+out of the release). It writes the unsigned `latest.json` with that version's CHANGELOG
+section and the `fluidcraft-bin` PKGBUILD and .SRCINFO, which it keeps as the workflow
+artifact `fluidcraft-bin` for the AUR push (`release_workflow.py files`). Only when every
+job passed does it create the draft release `v<version>` for that commit, with
+`latest.json` and exactly the downloads it lists (`release_workflow.py draft`); a draft
+it can't finish is deleted again. It never signs, publishes or creates a tag. Its
+successful run is what the pre-publish check accepts as the release commit's install
+test.

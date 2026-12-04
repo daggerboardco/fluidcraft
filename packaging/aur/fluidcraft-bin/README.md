@@ -71,5 +71,5 @@ the archive's SHA-256; CI and the release differ only in the address; every refu
 Where `makepkg` is there: `.SRCINFO` is what `makepkg --printsrcinfo` prints, the
 package built from a stand-in archive has every file under `/usr` and its licences
 under `fluidcraft-bin`, and makepkg refuses an archive that isn't the pinned one.
-The install test (`.github/workflows/install-test.yml`, job `arch`) builds the
+The install test (`.github/workflows/package.yml`, job `arch`) builds the
 package from CI's own archive and installs it with `pacman -U` on a clean Arch.
