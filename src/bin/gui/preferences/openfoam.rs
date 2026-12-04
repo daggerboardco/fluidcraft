@@ -249,18 +249,44 @@ pub(super) fn page(ui: &mut egui::Ui, app: &mut Workspace) {
                 app.prefs_dialog.installs = Pending::Idle;
             }
         });
-        kit::settings_section(ui, "get", "Get OpenFOAM", |ui| {
-            note(
-                ui,
-                &format!(
-                    "Fluidcraft uses openfoam.org OpenFOAM {}. Install it from openfoam.org, then choose its folder above.",
-                    install::SUPPORTED_RELEASE
-                ),
-            );
-            let link = ui.add(egui::Link::new("Download OpenFOAM from openfoam.org"));
-            named(ui, &link, "Download OpenFOAM from openfoam.org");
-            if link.clicked() {
-                app.open_link(install::DOWNLOAD_URL);
+        kit::settings_section(ui, "get", "Set up solver", |ui| {
+            let distro = app.solver_setup.host.distro();
+            if distro.can_set_up() {
+                let text = match &app.solver_setup.solver {
+                    Some(fluidcraft::solver_setup::Solver::Outdated { installed }) => format!(
+                        "OpenFOAM {} pack {installed} is installed. This Fluidcraft is tested with pack {}: Set up solver upgrades it, asking for your admin password once.",
+                        install::SUPPORTED_RELEASE,
+                        fluidcraft::solver_setup::PACK
+                    ),
+                    _ => format!(
+                        "Set up solver installs openfoam.org's OpenFOAM {} (pack {}), asking for your admin password once. Run it again to repair the installation.",
+                        install::SUPPORTED_RELEASE,
+                        fluidcraft::solver_setup::PACK
+                    ),
+                };
+                note(ui, &text);
+                let busy = app.solver_setup.is_open();
+                let button = ui.add_enabled_ui(!busy, |ui| {
+                    kit::button(ui, "Set up solver…", kit::Button::Normal)
+                });
+                named(ui, &button.inner, "Set up solver…");
+                if button.inner.clicked() {
+                    app.request_solver_setup(ui.ctx());
+                }
+            } else {
+                note(
+                    ui,
+                    &format!(
+                        "Set up solver works on Ubuntu. On {}, install openfoam.org OpenFOAM {}, then choose its folder above.",
+                        distro.name(),
+                        install::SUPPORTED_RELEASE
+                    ),
+                );
+                let link = ui.add(egui::Link::new("Download OpenFOAM from openfoam.org"));
+                named(ui, &link, "Download OpenFOAM from openfoam.org");
+                if link.clicked() {
+                    app.open_link(install::DOWNLOAD_URL);
+                }
             }
         });
         kit::settings_section(ui, "advanced", "Environment file", |ui| {

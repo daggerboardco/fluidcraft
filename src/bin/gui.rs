@@ -44,6 +44,8 @@ mod ribbon;
 mod screenshot_scenes;
 #[path = "gui/simulations.rs"]
 mod simulations;
+#[path = "gui/solver_setup.rs"]
+mod solver_setup;
 #[path = "gui/spin.rs"]
 mod spin;
 #[cfg(all(test, feature = "gui-tests"))]
@@ -311,6 +313,9 @@ fn main() -> eframe::Result {
             );
             (app.prefs_dialog.cards, app.prefs_dialog.active_card) = preferences::cards(cc);
             app.update_check.relaunch = shared;
+            // First start: offer Set up solver when no supported OpenFOAM
+            // is found, or ask before upgrading an older pinned pack.
+            app.look_for_solver_at_start();
             Ok(Box::new(app))
         }),
     );
@@ -428,6 +433,8 @@ struct Workspace {
     menu_bar: menu_bar::State,
     // Help → Check for updates… (docs/adr/0021).
     update_check: update_check::UpdateCheck,
+    // Set up solver (docs/adr/0018).
+    solver_setup: solver_setup::SolverSetup,
     // The toolbar over the viewport: Solve's readiness list.
     toolbar: toolbar::State,
     // Last focused task-pane control, so only newly focused ones scroll into view.
@@ -630,6 +637,7 @@ impl Default for Workspace {
             menu_trigger: None,
             menu_bar: Default::default(),
             update_check: Default::default(),
+            solver_setup: Default::default(),
             toolbar: Default::default(),
             task_focus: None,
             commands_return: None,
