@@ -621,13 +621,14 @@ impl Report {
             return Outcome::Cancelled;
         }
         if !self.started {
-            // pkexec(1): 126 when the user dismissed the dialog, 127 when
-            // not authorised or no authorisation could be had.
-            match code {
-                Some(126) => return Outcome::Dismissed,
-                Some(127) => return Outcome::NotAllowed(detail),
-                _ => {}
-            }
+            // The script reports first, so nothing of it ran: the admin
+            // prompt ended it. pkexec(1): 126 when the user dismissed the
+            // dialog, 127 when not authorised or no authorisation could be
+            // had; `sudo -n` exits 1 when it would have to ask.
+            return match code {
+                Some(126) => Outcome::Dismissed,
+                _ => Outcome::NotAllowed(detail),
+            };
         }
         let number = self.failed_step.or(self.step);
         let step = number.map(|n| steps[n - 1]);

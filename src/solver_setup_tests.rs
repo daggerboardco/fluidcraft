@@ -311,11 +311,12 @@ async fn a_closed_or_refused_admin_prompt_runs_nothing() {
     let mut fake = Fake::new();
     fake.admin = Admin::Exits(126);
     assert_eq!(set_up(&fake, None).await.0, Outcome::Dismissed);
-    fake.admin = Admin::Exits(127);
-    assert!(matches!(
-        set_up(&fake, None).await.0,
-        Outcome::NotAllowed(_)
-    ));
+    // pkexec without authorisation; sudo -n that would have to ask.
+    for code in [127, 1] {
+        fake.admin = Admin::Exits(code);
+        let (outcome, _) = set_up(&fake, None).await;
+        assert!(matches!(outcome, Outcome::NotAllowed(_)), "{outcome:?}");
+    }
     fake.admin = Admin::Missing;
     let (outcome, _) = set_up(&fake, None).await;
     assert!(
