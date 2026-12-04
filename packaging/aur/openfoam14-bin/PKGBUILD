@@ -1,0 +1,51 @@
+# The solver package Fluidcraft's Set up solver builds and installs on Arch
+# (docs/adr/0018). It repackages openfoam.org's own Ubuntu 26.04 package of
+# OpenFOAM 14 at the pinned pack, on the user's machine: the project never
+# publishes OpenFOAM itself. The same file is submitted to the AUR.
+pkgname=openfoam14-bin
+_pack=20261008
+pkgver=14.${_pack}
+pkgrel=1
+pkgdesc="OpenFOAM 14 from openfoam.org (pack ${_pack}), repackaged from its Ubuntu 26.04 package"
+arch=('x86_64')
+url="https://openfoam.org"
+license=('GPL-3.0-or-later')
+# The Ubuntu 26.04 build links Open MPI 5 (libmpi.so.40), as Arch's openmpi
+# is; every other library it needs comes from these packages too.
+depends=('bash' 'glibc' 'gcc-libs' 'libgomp' 'zlib' 'openmpi' 'scotch')
+optdepends=('gcc: compile your own code with wmake'
+            'make: compile your own code with wmake'
+            'flex: compile your own code with wmake'
+            'gnuplot: plots from foamMonitor')
+provides=('openfoam14')
+conflicts=('openfoam14')
+options=('!strip' '!debug')
+# dl.openfoam.org redirects to a plain-http mirror, so the SHA-256 pin is
+# what makes the download trustworthy. It is the SHA-256 that openfoam.org's
+# signed package index (dists/resolute/InRelease) gives for this file.
+source=("https://dl.openfoam.org/ubuntu/dists/resolute/main/binary-amd64/openfoam14_${_pack}_amd64.deb"
+        "check-libraries.sh")
+sha256sums=('a8f00077c7b14054cce2689eb91cdcfb7f7497045b88cc91568fb173dd55fba7'
+            '30247cfd7fcf666a4123c3f20402bd737e52c8b1b6508e89f9cbe9778a76b487')
+noextract=("openfoam14_${_pack}_amd64.deb")
+
+prepare() {
+  rm -rf deb root
+  mkdir deb root
+  bsdtar -xf "openfoam14_${_pack}_amd64.deb" -C deb
+  bsdtar -xf deb/data.tar.* -C root
+  # The ParaView reader plugins need Ubuntu's ParaView; the solver doesn't.
+  rm -rf root/opt/openfoam14/platforms/linux64GccDPInt32Opt/lib/paraview-*
+  # Debian's packaging notes mean nothing on Arch.
+  rm -rf root/usr
+}
+
+check() {
+  # Arch is rolling: a library that changed since this package was made
+  # shows here, when it is built, not later when it solves.
+  bash check-libraries.sh "$srcdir/root/opt/openfoam14"
+}
+
+package() {
+  cp -a root/. "$pkgdir/"
+}
