@@ -363,7 +363,29 @@ fn closing_the_dialog_returns_focus_to_help() {
 
 /// A server publishing 0.3.0 with `sent` as its AppImage; the signed
 /// manifest names the SHA-256 of `signed`. The body waits at `gate`.
-fn release_at(signer: &Signer, sent: Vec<u8>, signed: &[u8], gate: Option<Gate>) -> String {
+pub(crate) fn release_at(
+    signer: &Signer,
+    sent: Vec<u8>,
+    signed: &[u8],
+    gate: Option<Gate>,
+) -> String {
+    paced_release_at(
+        signer,
+        sent,
+        signed,
+        gate,
+        std::time::Duration::from_millis(2),
+    )
+}
+
+/// As [`release_at`], sending 4 kB every `pace`.
+pub(crate) fn paced_release_at(
+    signer: &Signer,
+    sent: Vec<u8>,
+    signed: &[u8],
+    gate: Option<Gate>,
+    pace: std::time::Duration,
+) -> String {
     let name = "Fluidcraft-0.3.0-x86_64.AppImage";
     let path = format!("/download/v0.3.0/{name}");
     let (_, sha256) = fluidcraft::example_pack::digest(&mut &signed[..]).unwrap();
@@ -371,7 +393,7 @@ fn release_at(signer: &Signer, sent: Vec<u8>, signed: &[u8], gate: Option<Gate>)
     // one for the manifest.
     let image_reply = Reply {
         gate,
-        pace: std::time::Duration::from_millis(2),
+        pace,
         ..ok(sent)
     };
     let image_base = serve(vec![(path.clone(), image_reply)]);
@@ -396,7 +418,10 @@ fn release_at(signer: &Signer, sent: Vec<u8>, signed: &[u8], gate: Option<Gate>)
 }
 
 /// An AppImage install of 0.2.0 in its own folder, checking at `base`.
-fn installed_app(base: &str, key: PublicKey) -> (Workspace, tempfile::TempDir, std::path::PathBuf) {
+pub(crate) fn installed_app(
+    base: &str,
+    key: PublicKey,
+) -> (Workspace, tempfile::TempDir, std::path::PathBuf) {
     let folder = tempfile::tempdir().unwrap();
     let image = folder.path().join("Fluidcraft.AppImage");
     std::fs::write(&image, b"the running 0.2.0").unwrap();
@@ -426,7 +451,7 @@ fn downloaded(app: &mut Workspace, ctx: &egui::Context) -> Vec<String> {
     labels(frame(app, ctx, vec![]))
 }
 
-fn enter() -> egui::Event {
+pub(crate) fn enter() -> egui::Event {
     key(egui::Key::Enter, egui::Modifiers::NONE)
 }
 
@@ -583,7 +608,9 @@ fn a_failed_download_says_why_and_try_again_downloads_again() {
 }
 
 /// Downloads and installs 0.3.0; the dialog then offers the restart.
-fn installed_update(ctx: &egui::Context) -> (Workspace, tempfile::TempDir, std::path::PathBuf) {
+pub(crate) fn installed_update(
+    ctx: &egui::Context,
+) -> (Workspace, tempfile::TempDir, std::path::PathBuf) {
     let signer = Signer::new();
     let body = b"the new 0.3.0".to_vec();
     let base = release_at(&signer, body.clone(), &body, None);

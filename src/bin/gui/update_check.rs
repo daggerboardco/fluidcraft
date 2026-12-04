@@ -104,6 +104,15 @@ impl UpdateCheck {
         matches!(self.state, State::Downloading(_))
     }
 
+    /// Bytes of the update downloaded so far.
+    #[cfg(test)]
+    pub(super) fn received(&self) -> u64 {
+        match &self.state {
+            State::Downloading(d) => d.transfer.received.load(Ordering::Relaxed),
+            _ => 0,
+        }
+    }
+
     /// The dialog is drawn (it is hidden while the app closes to restart).
     fn shown(&self) -> bool {
         !matches!(
