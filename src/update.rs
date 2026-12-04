@@ -8,10 +8,29 @@
 //! first. This module never downloads or replaces the app itself.
 use aws_lc_rs::signature::{UnparsedPublicKey, ML_DSA_87};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The only manifest format this version reads.
 pub const FORMAT: u32 = 1;
+
+/// The latest release's manifest: a plain download, no GitHub API call.
+pub const MANIFEST_URL: &str =
+    "https://github.com/daggerboardco/fluidcraft/releases/latest/download/latest.json";
+/// Its detached ML-DSA-87 signature.
+pub const SIGNATURE_URL: &str =
+    "https://github.com/daggerboardco/fluidcraft/releases/latest/download/latest.json.sig";
+/// All release notes.
+pub const RELEASES_URL: &str = "https://github.com/daggerboardco/fluidcraft/releases";
+/// The latest release's page, for installs that can't update themselves.
+pub const RELEASE_PAGE_URL: &str = "https://github.com/daggerboardco/fluidcraft/releases/latest";
+
+/// The public key built into the app (`data/update-key.pem`).
+const BUILT_IN_KEY: &str = include_str!("../data/update-key.pem");
+
+/// Upper bounds for the two downloads.
+const MANIFEST_LIMIT: u64 = 1 << 20;
+const SIGNATURE_LIMIT: u64 = 16 << 10;
 
 /// An ML-DSA-87 public key (DER SubjectPublicKeyInfo, as `openssl pkey
 /// -pubout -outform DER` writes it, or the raw key bytes).
@@ -121,6 +140,12 @@ pub enum Offer {
 /// Why the check couldn't say whether there is a newer version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unreachable {
+    /// HTTP 404: no release has been published yet.
+    NotPublished,
+    /// The server answered with another HTTP error status.
+    Http(u16),
+    /// No answer: offline, refused, timed out, or the connection failed.
+    Network(String),
     /// The signed manifest is one this version can't read.
     Unreadable(String),
 }
@@ -193,6 +218,136 @@ pub fn decide(
             .find(|d| d.name.ends_with(".AppImage")),
         install: install.clone(),
     })
+}
+
+/// Where the check reads the manifest, and the key it trusts.
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub manifest_url: String,
+    pub signature_url: String,
+    pub key: Option<PublicKey>,
+}
+
+impl Source {
+    /// The release's `latest/download` address and the built-in key.
+    pub fn release() -> Self {
+        Self {
+            manifest_url: MANIFEST_URL.into(),
+            signature_url: SIGNATURE_URL.into(),
+            key: PublicKey::from_pem(BUILT_IN_KEY),
+        }
+    }
+
+    /// Tests only: `<base>/latest.json` and a throwaway key. Release builds
+    /// have no way to change the address or the key.
+    #[cfg(any(test, feature = "gui-tests"))]
+    pub fn at(base: &str, key: Option<PublicKey>) -> Self {
+        Self {
+            manifest_url: format!("{base}/latest.json"),
+            signature_url: format!("{base}/latest.json.sig"),
+            key,
+        }
+    }
+}
+
+/// Downloads the manifest and its signature and says what to offer;
+/// `None` once `cancel` is set.
+pub fn check(source: &Source, running: &str, install: &Install, cancel: &AtomicBool) -> Option<Offer> {
+    let folder = match tempfile::tempdir() {
+        Ok(folder) => folder,
+        Err(e) => {
+            return Some(Offer::CantCheck(Unreachable::Network(format!(
+                "couldn't make a temporary folder: {e}"
+            ))))
+        }
+    };
+    let manifest = match fetch(&source.manifest_url, MANIFEST_LIMIT, &folder.path().join("m"), cancel) {
+        Fetched::Body(body) => body,
+        Fetched::Cancelled => return None,
+        Fetched::Failed(why) => return Some(Offer::CantCheck(why)),
+    };
+    let signature = match fetch(&source.signature_url, SIGNATURE_LIMIT, &folder.path().join("s"), cancel) {
+        Fetched::Body(body) => body,
+        Fetched::Cancelled => return None,
+        Fetched::Failed(Unreachable::NotPublished) => {
+            return Some(Offer::SignatureFailed {
+                detail: "the release has no signature file (latest.json.sig)".into(),
+            })
+        }
+        Fetched::Failed(why) => return Some(Offer::CantCheck(why)),
+    };
+    Some(decide(&manifest, &signature, source.key.as_ref(), running, install))
+}
+
+enum Fetched {
+    Body(Vec<u8>),
+    Cancelled,
+    Failed(Unreachable),
+}
+
+/// One small download with `curl` (as the example packs are fetched), at
+/// most `limit` bytes.
+fn fetch(url: &str, limit: u64, out: &Path, cancel: &AtomicBool) -> Fetched {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let failed = |why: String| Fetched::Failed(Unreachable::Network(why));
+    if !crate::example_pack::allowed_url(url) {
+        return failed(format!("refusing to download from `{url}`: only https is allowed"));
+    }
+    let mut child = match Command::new("curl")
+        .args(crate::example_pack::curl_args(url, limit, out))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return failed("curl is needed to check for updates and was not found".into())
+        }
+        Err(e) => return failed(format!("starting curl: {e}")),
+    };
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Fetched::Cancelled;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => return failed(format!("waiting for curl: {e}")),
+        }
+    };
+    let (mut code, mut error) = (String::new(), String::new());
+    if let Some(mut s) = child.stdout.take() {
+        let _ = s.read_to_string(&mut code);
+    }
+    if let Some(mut s) = child.stderr.take() {
+        let _ = s.read_to_string(&mut error);
+    }
+    let code: u16 = code.trim().parse().unwrap_or(0);
+    match (code, status.code()) {
+        (200, Some(0)) => match std::fs::read(out) {
+            Ok(body) => Fetched::Body(body),
+            Err(e) => failed(format!("reading the download: {e}")),
+        },
+        (404, _) => Fetched::Failed(Unreachable::NotPublished),
+        (_, Some(63)) => failed("the server sent more than the update information can hold".into()),
+        (0, Some(5 | 6)) => failed("couldn't look up the server's address; the computer may be offline".into()),
+        (0, Some(7)) => failed("couldn't connect to the server; the computer may be offline".into()),
+        (0, Some(28)) => failed("the connection timed out".into()),
+        (0, Some(1)) => failed("the server redirected to an address that isn't allowed".into()),
+        (0, _) => {
+            let error = error.trim().trim_start_matches("curl: ");
+            failed(if error.is_empty() {
+                "no answer from the server".into()
+            } else {
+                error.chars().take(300).collect()
+            })
+        }
+        (code, _) => Fetched::Failed(Unreachable::Http(code)),
+    }
 }
 
 #[cfg(test)]

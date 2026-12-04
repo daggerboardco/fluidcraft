@@ -190,3 +190,141 @@ fn text_that_is_not_one_pem_public_key_is_refused() {
         PublicKey::from_pem(OPENSSL_PUBLIC_KEY)
     );
 }
+
+// ------------------------------------------------- over a loopback server
+
+use crate::example_pack::test_server::{serve, Gate, Reply};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+fn reply(status: u16, body: Vec<u8>) -> Reply {
+    Reply {
+        status,
+        body: Arc::new(body),
+        ..Default::default()
+    }
+}
+
+/// A server publishing `manifest` and `signature` as the latest release.
+fn published(manifest: Vec<u8>, signature: Vec<u8>) -> String {
+    serve(vec![
+        ("/latest.json".into(), reply(200, manifest)),
+        ("/latest.json.sig".into(), reply(200, signature)),
+    ])
+}
+
+fn check_at(base: &str, key: PublicKey, running: &str) -> Option<Offer> {
+    check(
+        &Source::at(base, Some(key)),
+        running,
+        &appimage(),
+        &AtomicBool::new(false),
+    )
+}
+
+#[test]
+fn the_check_reads_the_latest_signed_manifest_from_the_server() {
+    let signer = Signer::new();
+    for (signed, running, offered) in [
+        ("0.3.0", "0.2.0", true),
+        ("0.2.0", "0.2.0", false),
+        ("0.1.0", "0.2.0", false),
+        ("0.3.0-rc.1", "0.2.0", false),
+    ] {
+        let text = manifest(signed);
+        let base = published(text.clone(), signer.sign(&text));
+        let offer = check_at(&base, signer.public(), running).unwrap();
+        match offer {
+            Offer::Update(u) if offered => assert_eq!(u.version, signed),
+            Offer::UpToDate { running: r } if !offered => assert_eq!(r, running),
+            other => panic!("{signed} signed, {running} running: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_served_manifest_with_a_bad_or_missing_signature_fails_its_signature_check() {
+    let signer = Signer::new();
+    let text = manifest("0.3.0");
+    let forged = published(text.clone(), Signer::new().sign(&text));
+    assert!(matches!(
+        check_at(&forged, signer.public(), "0.2.0"),
+        Some(Offer::SignatureFailed { .. })
+    ));
+    let unsigned = serve(vec![("/latest.json".into(), reply(200, text))]);
+    let offer = check_at(&unsigned, signer.public(), "0.2.0");
+    assert!(
+        matches!(offer, Some(Offer::SignatureFailed { ref detail }) if detail.contains("no signature")),
+        "{offer:?}"
+    );
+}
+
+#[test]
+fn no_published_release_says_so() {
+    let base = serve(vec![]);
+    assert_eq!(
+        check_at(&base, Signer::new().public(), "0.2.0"),
+        Some(Offer::CantCheck(Unreachable::NotPublished))
+    );
+}
+
+#[test]
+fn a_server_error_names_its_http_status() {
+    let base = serve(vec![("/latest.json".into(), reply(503, b"busy".to_vec()))]);
+    assert_eq!(
+        check_at(&base, Signer::new().public(), "0.2.0"),
+        Some(Offer::CantCheck(Unreachable::Http(503)))
+    );
+}
+
+#[test]
+fn offline_says_the_server_could_not_be_reached() {
+    // A port nothing listens on: the connection is refused.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let offer = check_at(&format!("http://127.0.0.1:{port}"), Signer::new().public(), "0.2.0");
+    assert!(
+        matches!(offer, Some(Offer::CantCheck(Unreachable::Network(_)))),
+        "{offer:?}"
+    );
+}
+
+#[test]
+fn cancel_stops_the_check_at_once() {
+    let gate = Gate::default();
+    let base = serve(vec![(
+        "/latest.json".into(),
+        Reply {
+            gate: Some(gate.clone()),
+            ..reply(200, manifest("0.3.0"))
+        },
+    )]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let cancel = cancel.clone();
+        let key = Signer::new().public();
+        std::thread::spawn(move || check(&Source::at(&base, Some(key)), "0.2.0", &appimage(), &cancel))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let started = std::time::Instant::now();
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(worker.join().unwrap(), None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    gate.open();
+}
+
+#[test]
+fn the_release_check_uses_only_the_latest_download_address() {
+    let source = Source::release();
+    assert_eq!(
+        source.manifest_url,
+        "https://github.com/daggerboardco/fluidcraft/releases/latest/download/latest.json"
+    );
+    assert_eq!(
+        source.signature_url,
+        "https://github.com/daggerboardco/fluidcraft/releases/latest/download/latest.json.sig"
+    );
+}
