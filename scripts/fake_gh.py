@@ -6,7 +6,10 @@ The state folder (FAKE_GH_STATE) holds:
   commits/<sha>/  the files of each commit
   settings.json   {"immutable": bool, "tags": [...], "runs": [{"workflow", ...}],
                    "fail_upload": name}  (`release create` stops at that file, as an
-                   upload that fails part way does, leaving the draft behind)
+                   upload that fails part way does, leaving the draft behind),
+                   "lose_upload": name  (`release create` succeeds without that file),
+                   "ignore_draft": true  (`release create` publishes even with --draft),
+                   "fail_delete": true}  (`release delete` fails)
   notes.md        the notes `release create` was given
   calls.log       one line per call, with a test's `fake-` GH_TOKEN (written here)
 Only the commands the release tools use are understood; anything else fails loudly.
@@ -48,7 +51,7 @@ def create(args, settings, assets):
         return 1
     files = [Path(a) for a in args[1:args.index('--repo')]]
     (STATE / 'release.json').write_text(json.dumps({
-        'tagName': tag, 'isDraft': '--draft' in args,
+        'tagName': tag, 'isDraft': '--draft' in args and not settings.get('ignore_draft'),
         'targetCommitish': option(args, '--target'), 'name': option(args, '--title')}))
     shutil.copy(option(args, '--notes-file'), STATE / 'notes.md')
     assets.mkdir(exist_ok=True)
@@ -56,7 +59,8 @@ def create(args, settings, assets):
         if f.name == settings.get('fail_upload'):
             print(f'HTTP 502: upload of {f.name} failed', file=sys.stderr)
             return 1
-        shutil.copy(f, assets / f.name)
+        if f.name != settings.get('lose_upload'):
+            shutil.copy(f, assets / f.name)
     print(f'https://github.com/R/releases/tag/untagged-{tag}')
     return 0
 
@@ -87,6 +91,9 @@ def main(args):
         return create(args[2:], settings, assets)
     if args[:2] == ['release', 'delete']:
         if release(args[2:]) is None or '--yes' not in args or '--cleanup-tag' in args:
+            return 1
+        if settings.get('fail_delete'):
+            print('HTTP 502: Bad Gateway', file=sys.stderr)
             return 1
         (STATE / 'release.json').unlink()
         for p in assets.iterdir():
