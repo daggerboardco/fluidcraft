@@ -799,6 +799,36 @@ mod tests {
         assert!(d.variants[0].name.contains("ransitional"));
     }
 
+    /// The install test's small case (#111): the pipe's geometry and base run
+    /// on a coarse mesh, solved on one rank, not a catalogued example.
+    #[test]
+    fn install_test_case_is_a_small_pipe_with_loose_sanity_ranges() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = root.join("tests/fixtures/install-pipe");
+        let case = Definition::read(&dir).expect("tests/fixtures/install-pipe/example.json");
+        let pipe = pipe();
+        assert_ne!(case.id, pipe.id);
+        assert_eq!(case.faces, pipe.faces);
+        assert_eq!(case.base.internal.boundaries, pipe.base.internal.boundaries);
+        assert_eq!(case.base.internal.momentum, pipe.base.internal.momentum);
+        assert!(case.base.internal.cell_size >= 4. * pipe.base.internal.cell_size);
+        assert_eq!(case.ranks, 1);
+        assert!(case.variants.is_empty());
+        // Mass conservation: the inlet and outlet caps have the same area, so
+        // the outlet's mean velocity is the inlet speed.
+        let area = |name: &str| case.faces.iter().find(|f| f.name == name).unwrap().area;
+        assert_eq!(area("inlet"), area("outlet"));
+        let r = &case.reference;
+        assert_eq!(r.outlet_mean_velocity.value, 0.1);
+        assert!(r.outlet_mean_velocity.relative_tolerance <= 0.05);
+        // The midplane peak lies between the mean speed (plug flow) and twice
+        // it (developed laminar flow).
+        let (m, t) = (r.midplane_max_speed.value, r.midplane_max_speed.relative_tolerance);
+        assert!((m * (1. - t) - 0.1).abs() < 0.002 && (m * (1. + t) - 0.2).abs() < 0.002);
+        let catalogue = std::fs::read_to_string(root.join("examples/catalogue.json")).unwrap();
+        assert!(!catalogue.contains(&case.id));
+    }
+
     #[test]
     fn definition_errors_are_named() {
         let good = pipe();

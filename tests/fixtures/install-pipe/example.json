@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "id": "install-pipe",
+  "title": "Install test: coarse pipe",
+  "description": "Not an example: the pipe example's geometry and base run on a coarse 2 mm mesh, solved on one rank by the install test (scripts/install_solve.py). Its reference ranges are loose sanity checks; see README.md.",
+  "license": "Apache-2.0",
+  "fluid_region": "fluid.step",
+  "walls": "pipe.step",
+  "unit_scale": 0.001,
+  "fluid": "water",
+  "temperature_k": 293.15,
+  "ranks": 1,
+  "faces": [
+    { "name": "outlet", "area": 78.0331, "centre": [67.6777, 0.0, 212.6777] },
+    { "name": "wall", "area": 2195.5623, "centre": [67.6777, 0.0, 177.6777] },
+    { "name": "wall", "area": 694.8452, "centre": [60.6606, 0.0, 124.6947] },
+    { "name": "wall", "area": 537.1559, "centre": [56.6301, 0.0, 128.7252] },
+    { "name": "wall", "area": 784.1294, "centre": [30.1777, 0.0, 117.6777] },
+    { "name": "wall", "area": 435.3971, "centre": [5.9809, 3.1725, 111.6968] },
+    { "name": "wall", "area": 435.3971, "centre": [5.9809, -3.1725, 111.6968] },
+    { "name": "wall", "area": 3136.5176, "centre": [0.0, 0.0, 50.0] },
+    { "name": "inlet", "area": 78.0331, "centre": [0.0, 0.0, 0.0] }
+  ],
+  "base": {
+    "name": "Base: laminar, 0.1 m/s",
+    "description": "Laminar water at 20 °C entering the bottom end at 0.1 m/s (Re ≈ 1000); 2 mm cells with 3 wall layers.",
+    "internal": {
+      "cell_size": 0.002,
+      "wall_layers": 3,
+      "boundaries": {
+        "inlet": { "type": "velocity_inlet", "speed": 0.1 },
+        "outlet": { "type": "pressure_outlet", "pressure_pa": 0.0 },
+        "wall": { "type": "wall" }
+      }
+    }
+  },
+  "variants": [],
+  "reference": {
+    "pressure_drop": { "value": 0.01957, "relative_tolerance": 0.5 },
+    "outlet_mean_velocity": { "value": 0.1, "relative_tolerance": 0.05 },
+    "midplane_max_speed": { "value": 0.15, "relative_tolerance": 0.3333 }
+  }
+}
