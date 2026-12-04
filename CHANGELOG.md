@@ -102,6 +102,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/update_manifest.py` writes a release's `latest.json` (format number,
   version, date, that version's CHANGELOG section as notes, and each download's name,
   URL, SHA-256 and size) and signs it with ML-DSA-87 through OpenSSL 3.5 or newer.
+- The maintainer's signing script and the pre-publish check (#114, docs/adr/0022).
+  `scripts/sign_release.py` downloads the draft release and stops at the first
+  problem: a file whose SHA-256 differs from `latest.json`, a version that differs from
+  the tag or the release commit's `Cargo.toml`, notes that differ from that version's
+  CHANGELOG section, or an example pack that, packed again, differs from its catalogue
+  pin. Only then does it sign `latest.json`, check the signature against the release
+  commit's public key, and upload the packs and `latest.json.sig`. The **Pre-publish
+  check** workflow (`scripts/check_release.py`, also runnable locally) reads the draft
+  and prints each condition with PASS or FAIL: exactly the expected files, each
+  matching the signed `latest.json`, the signature, the packs, a passed install test on
+  the release commit, immutable releases on, and no tag yet. Neither one publishes.
 - Boundary conditions on faces (#150, docs/adr/0010). On Boundary conditions, click faces
   in the 3D view (Shift or Ctrl+click adds), right-click → **Boundary condition…**: a
   dialog with the condition's name (its OpenFOAM patch name), type, value with its unit,

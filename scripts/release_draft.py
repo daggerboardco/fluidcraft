@@ -1,0 +1,312 @@
+"""The draft release and the release commit, read through `gh`, and the checks that the
+signing script (sign_release.py) and the pre-publish check (check_release.py) share
+(docs/adr/0022, steps 3 and 4).
+
+Every GitHub call goes through the GitHub class, which runs `gh`. Tests point it at a
+stand-in `gh` that serves a fake draft folder; nothing here talks to GitHub directly.
+Each check raises ReleaseError with a plain sentence when it fails and returns a short
+description of what it checked when it passes.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import tomllib
+
+import update_manifest
+
+REPO = update_manifest.REPO
+# The workflow whose successful run on the release commit the pre-publish check
+# requires: the install test (#110, #115). One name, used nowhere else.
+INSTALL_TEST_WORKFLOW = 'install-test.yml'
+MANIFEST = 'latest.json'
+SIGNATURE = 'latest.json.sig'
+PUBLIC_KEY = 'data/update-key.pem'
+CATALOGUE = 'examples/catalogue.json'
+# The downloads every release's latest.json must list (#106 names them). Further
+# downloads (the install script, SHA256SUMS) are allowed when latest.json lists them.
+RELEASE_FILES = ('Fluidcraft-{version}-x86_64.AppImage', 'fluidcraft-{version}-x86_64.tar.gz')
+# Read with an admin-read token when set: GitHub's immutable-releases endpoint needs
+# Administration read, which a workflow's own token can't have.
+SETTINGS_TOKEN_ENV = 'RELEASE_SETTINGS_TOKEN'
+COMMIT = re.compile(r'^[0-9a-f]{40}$')
+PEM_BLOCK = re.compile(r'-----BEGIN PUBLIC KEY-----.+?-----END PUBLIC KEY-----', re.S)
+
+
+class ReleaseError(Exception):
+    """A check that failed, in a sentence that says what is wrong."""
+
+
+def tag(version):
+    return f'v{version}'
+
+
+def download_base(version):
+    return f'https://github.com/{REPO}/releases/download/{tag(version)}'
+
+
+class GitHub:
+    """The repository's releases, settings and workflow runs, through `gh`."""
+
+    def __init__(self, gh='gh', repo=REPO):
+        self.gh = gh
+        self.repo = repo
+
+    def _gh(self, *args, env=None, text=True):
+        try:
+            return subprocess.run([self.gh, *args], capture_output=True, text=text, env=env)
+        except FileNotFoundError:
+            raise ReleaseError(f'`{self.gh}` was not found; install the GitHub CLI and log in')
+
+    def _ok(self, done, what):
+        if done.returncode != 0:
+            err = done.stderr if isinstance(done.stderr, str) else done.stderr.decode(errors='replace')
+            raise ReleaseError(f'{what} failed: {err.strip() or f"gh exited with {done.returncode}"}')
+        return done.stdout
+
+    @staticmethod
+    def _not_found(done):
+        err = done.stderr if isinstance(done.stderr, str) else done.stderr.decode(errors='replace')
+        return done.returncode != 0 and '(HTTP 404)' in err
+
+    def release(self, name):
+        """The release `name` (a draft is found by its pending tag), or None."""
+        done = self._gh('release', 'view', name, '--repo', self.repo,
+                        '--json', 'tagName,isDraft,targetCommitish,assets')
+        if done.returncode != 0 and 'release not found' in done.stderr:
+            return None
+        return json.loads(self._ok(done, f'reading the release {name}'))
+
+    def download(self, name, folder):
+        self._ok(self._gh('release', 'download', name, '--repo', self.repo, '--dir', str(folder)),
+                 f'downloading the files of {name}')
+
+    def upload(self, name, paths):
+        """Uploads; never replaces an asset that is already there (no --clobber)."""
+        self._ok(self._gh('release', 'upload', name, *map(str, paths), '--repo', self.repo),
+                 f'uploading to {name}')
+
+    def file(self, commit, path):
+        """The bytes of `path` in `commit`."""
+        done = self._gh('api', '-H', 'Accept: application/vnd.github.raw+json',
+                        f'repos/{self.repo}/contents/{path}?ref={commit}', text=False)
+        if self._not_found(done):
+            raise ReleaseError(f'{path} does not exist in the release commit {commit}')
+        return self._ok(done, f'reading {path} of {commit}')
+
+    def tag_exists(self, name):
+        done = self._gh('api', f'repos/{self.repo}/git/ref/tags/{name}')
+        if self._not_found(done):
+            return False
+        self._ok(done, f'looking up the tag {name}')
+        return True
+
+    def immutable_releases(self):
+        """Whether immutable releases are on (GitHub answers 404 when they are off)."""
+        env = None
+        if os.environ.get(SETTINGS_TOKEN_ENV):
+            env = dict(os.environ, GH_TOKEN=os.environ[SETTINGS_TOKEN_ENV])
+        done = self._gh('api', f'repos/{self.repo}/immutable-releases', env=env)
+        if self._not_found(done):
+            return False
+        return json.loads(self._ok(done, 'reading the immutable releases setting')).get('enabled') is True
+
+    def runs(self, workflow, commit):
+        """The runs of `workflow` on `commit`, newest first."""
+        done = self._gh('run', 'list', '--repo', self.repo, '--workflow', workflow,
+                        '--commit', commit, '--limit', '100',
+                        '--json', 'databaseId,headSha,status,conclusion,event,url')
+        return json.loads(self._ok(done, f'listing the runs of {workflow}'))
+
+
+class Draft:
+    """The draft release `v<version>`: its commit and the names of its files."""
+
+    def __init__(self, version, commit, assets):
+        self.version = version
+        self.tag = tag(version)
+        self.commit = commit
+        self.assets = assets
+
+
+def draft(github, version):
+    update_manifest.check_version(version)
+    release = github.release(tag(version))
+    if release is None:
+        raise ReleaseError(f'there is no draft release {tag(version)}; the release workflow '
+                           'creates it')
+    if not release.get('isDraft'):
+        raise ReleaseError(f'{tag(version)} is already published, not a draft')
+    commit = release.get('targetCommitish', '')
+    if not COMMIT.match(commit):
+        raise ReleaseError(f'the draft {tag(version)} names `{commit}`, not a release commit; '
+                           'the release workflow creates it for one commit')
+    return Draft(version, commit, sorted(a['name'] for a in release.get('assets', [])))
+
+
+class Commit:
+    """The files of the release commit that the checks compare against."""
+
+    def __init__(self, github, commit):
+        self.github = github
+        self.commit = commit
+
+    def text(self, path):
+        return self.github.file(self.commit, path).decode('utf-8')
+
+    def version(self):
+        try:
+            return tomllib.loads(self.text('Cargo.toml'))['package']['version']
+        except (tomllib.TOMLDecodeError, KeyError) as e:
+            raise ReleaseError(f'the release commit\'s Cargo.toml has no package version ({e})')
+
+    def changelog(self):
+        return self.text('CHANGELOG.md')
+
+    def catalogue(self):
+        return self.text(CATALOGUE)
+
+    def public_key(self, folder):
+        """The release commit's public key as a PEM file in `folder`."""
+        block = PEM_BLOCK.search(self.text(PUBLIC_KEY))
+        if not block:
+            raise ReleaseError(f'{PUBLIC_KEY} in the release commit holds no public key; '
+                               'commit the release key\'s public half first (docs/adr/0022)')
+        path = Path(folder) / 'release-public.pem'
+        path.write_text(block.group(0) + '\n')
+        return path
+
+
+def pins(catalogue_text, version):
+    """{asset name: catalogue entry} for the example packs released with `version`."""
+    prefix = download_base(version) + '/'
+    try:
+        examples = json.loads(catalogue_text)['examples']
+    except (json.JSONDecodeError, KeyError, TypeError) as e:
+        raise ReleaseError(f'{CATALOGUE} in the release commit cannot be read ({e})')
+    return {e['url'][len(prefix):]: e for e in examples
+            if e.get('url', '').startswith(prefix) and '/' not in e['url'][len(prefix):]}
+
+
+def read_manifest(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        raise ReleaseError(f'the draft has no {MANIFEST}')
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise ReleaseError(f'{MANIFEST} is not valid JSON ({e})')
+    if not isinstance(data, dict) or data.get('format') != update_manifest.FORMAT:
+        raise ReleaseError(f'{MANIFEST} is not format {update_manifest.FORMAT}')
+    downloads = data.get('downloads')
+    if not isinstance(downloads, list) or not all(
+            isinstance(d, dict) and {'name', 'url', 'sha256', 'size'} <= d.keys()
+            for d in downloads):
+        raise ReleaseError(f'{MANIFEST} does not list its downloads with name, URL, SHA-256 '
+                           'and size')
+    return data
+
+
+def download_names(manifest):
+    return [d['name'] for d in manifest['downloads']]
+
+
+def check_downloads(manifest, folder, version):
+    """Each download in latest.json is in `folder` with that SHA-256 and size, at that
+    release's address, and the release's own files are among them."""
+    names = download_names(manifest)
+    if len(set(names)) != len(names):
+        raise ReleaseError(f'{MANIFEST} lists a file twice')
+    for required in RELEASE_FILES:
+        name = required.format(version=version)
+        if name not in names:
+            raise ReleaseError(f'{MANIFEST} does not list {name}')
+    for d in manifest['downloads']:
+        name = d['name']
+        if name in (MANIFEST, SIGNATURE) or '/' in name or name.startswith('.'):
+            raise ReleaseError(f'{MANIFEST} lists `{name}`, which is not a download')
+        url = f'{download_base(version)}/{name}'
+        if d['url'] != url:
+            raise ReleaseError(f'{MANIFEST} gives {name} the address {d["url"]}, not {url}')
+        path = Path(folder) / name
+        if not path.is_file():
+            raise ReleaseError(f'{name} is listed in {MANIFEST} but not attached to the draft')
+        sha256, size = update_manifest.digest(path)
+        if sha256 != d['sha256'] or size != d['size']:
+            raise ReleaseError(f'{name} does not match {MANIFEST}: it is {size} bytes with '
+                               f'SHA-256 {sha256}; {MANIFEST} says {d["size"]} bytes with '
+                               f'SHA-256 {d["sha256"]}')
+    return f'{len(names)} download(s) match {MANIFEST}'
+
+
+def check_version(manifest, version, cargo_version):
+    if manifest.get('version') != version:
+        raise ReleaseError(f'{MANIFEST} says version {manifest.get("version")}, but the draft '
+                           f'is {tag(version)}')
+    if cargo_version != version:
+        raise ReleaseError(f'the release commit\'s Cargo.toml says version {cargo_version}, but '
+                           f'the draft is {tag(version)}')
+    return f'{MANIFEST}, the tag and Cargo.toml all say {version}'
+
+
+def check_notes(manifest, changelog, version):
+    try:
+        section = update_manifest.changelog_section(changelog, version)
+    except update_manifest.ManifestError as e:
+        raise ReleaseError(str(e))
+    if manifest.get('notes') != section:
+        raise ReleaseError(f'the notes in {MANIFEST} differ from the CHANGELOG section '
+                           f'[{version}] of the release commit')
+    return f'the notes match the CHANGELOG section [{version}]'
+
+
+def check_pack(path, pin):
+    sha256, size = update_manifest.digest(path)
+    if sha256 != pin['sha256'] or size != pin['size']:
+        raise ReleaseError(f'{Path(path).name} is {size} bytes with SHA-256 {sha256}; the '
+                           f'catalogue pins {pin["size"]} bytes with SHA-256 {pin["sha256"]}')
+
+
+def check_packs(folder, pinned):
+    for name, pin in sorted(pinned.items()):
+        path = Path(folder) / name
+        if not path.is_file():
+            raise ReleaseError(f'the example pack {name} is not attached to the draft')
+        check_pack(path, pin)
+    return f'{len(pinned)} example pack(s) match the catalogue'
+
+
+def check_signature(folder, public_key, openssl_bin='openssl'):
+    signature = Path(folder) / SIGNATURE
+    if not signature.is_file():
+        raise ReleaseError(f'the draft has no {SIGNATURE}; run the signing script')
+    if not update_manifest.verify(Path(folder) / MANIFEST, signature, public_key, openssl_bin):
+        raise ReleaseError(f'{SIGNATURE} does not check out against the public key in the '
+                           'release commit')
+    return f'{SIGNATURE} checks out against {PUBLIC_KEY} of the release commit'
+
+
+def check_exact_files(assets, manifest, pinned):
+    expected = set(download_names(manifest)) | {MANIFEST, SIGNATURE} | set(pinned)
+    missing = sorted(expected - set(assets))
+    extra = sorted(set(assets) - expected)
+    if missing or extra:
+        parts = []
+        if missing:
+            parts.append('missing ' + ', '.join(missing))
+        if extra:
+            parts.append('not expected ' + ', '.join(extra))
+        raise ReleaseError('the draft\'s files differ: ' + '; '.join(parts))
+    return f'{len(expected)} files: the downloads, {MANIFEST}, {SIGNATURE} and the packs'
+
+
+def check_install_test(runs, commit, workflow=INSTALL_TEST_WORKFLOW):
+    passed = [r for r in runs if r.get('headSha') == commit and r.get('conclusion') == 'success']
+    if not passed:
+        raise ReleaseError(f'no successful run of {workflow} on {commit}')
+    return f'{workflow} passed on {commit}: {passed[0].get("url", "")}'.rstrip(': ')
+
+
+def work_folder():
+    return tempfile.TemporaryDirectory(prefix='fluidcraft-release-')
