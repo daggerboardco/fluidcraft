@@ -740,3 +740,119 @@ fn update_check_scenes() {
     answered(&mut shot, &mut app);
     shot.save(&mut app, &dir, "update-09-offline");
 }
+
+#[test]
+#[ignore = "writes screenshots; set FLUIDCRAFT_SHOTS_DIR and run with --ignored"]
+fn solver_setup_scenes() {
+    use crate::solver_setup::tests::{app_with, DOWNLOADING, FAILED, INSTALLED, INSTALLING};
+    use fluidcraft::solver_setup::Solver;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    // Draws frames until a label starts with `text`.
+    let until = |shot: &mut Shot, app: &mut Workspace, text: &str| {
+        let started = std::time::Instant::now();
+        loop {
+            let output = shot.frame(app, vec![]);
+            let shown = crate::stage_layout_tests::labels(output);
+            if shown.iter().any(|l| l.starts_with(text)) {
+                return;
+            }
+            assert!(started.elapsed().as_secs() < 20, "{text}: {shown:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+
+    // First start: no OpenFOAM found.
+    let mut shot = Shot::new();
+    let mut app = app_with(INSTALLED);
+    app.solver_found(Solver::Missing, true);
+    until(&mut shot, &mut app, "Fluidcraft needs OpenFOAM");
+    shot.save(&mut app, &dir, "solver-01-first-start-offer");
+
+    // First start: an older pinned pack is installed.
+    let mut shot = Shot::new();
+    let mut app = app_with(INSTALLED);
+    app.solver_found(
+        Solver::Outdated {
+            installed: "20260714".into(),
+        },
+        true,
+    );
+    until(&mut shot, &mut app, "This Fluidcraft is tested");
+    shot.save(&mut app, &dir, "solver-02-upgrade-offer");
+
+    // Running: the download, then the installing step (no Cancel).
+    for (name, script, step) in [
+        (
+            "solver-03-downloading",
+            DOWNLOADING,
+            "Downloading OpenFOAM 14",
+        ),
+        ("solver-04-installing", INSTALLING, "Installing OpenFOAM 14"),
+    ] {
+        let mut shot = Shot::new();
+        let mut app = app_with(script);
+        app.solver_found(Solver::Missing, true);
+        until(&mut shot, &mut app, "Fluidcraft needs OpenFOAM");
+        shot.click(&mut app, "Set up solver");
+        until(&mut shot, &mut app, step);
+        shot.save(&mut app, &dir, name);
+    }
+
+    // How it ended.
+    for (name, script, headline) in [
+        ("solver-05-installed", INSTALLED, "OpenFOAM 14 is set up."),
+        ("solver-06-failed", FAILED, "Set up solver failed"),
+    ] {
+        let mut shot = Shot::new();
+        let mut app = app_with(script);
+        app.solver_found(Solver::Missing, true);
+        until(&mut shot, &mut app, "Fluidcraft needs OpenFOAM");
+        shot.click(&mut app, "Set up solver");
+        until(&mut shot, &mut app, headline);
+        shot.save(&mut app, &dir, name);
+    }
+
+    // Cancelled during the download.
+    let mut shot = Shot::new();
+    let mut app = app_with(DOWNLOADING);
+    app.solver_found(Solver::Missing, true);
+    until(&mut shot, &mut app, "Fluidcraft needs OpenFOAM");
+    shot.click(&mut app, "Set up solver");
+    until(&mut shot, &mut app, "Downloading OpenFOAM 14");
+    shot.click(&mut app, "Cancel");
+    until(&mut shot, &mut app, "Set up solver was cancelled.");
+    shot.save(&mut app, &dir, "solver-07-cancelled");
+
+    // Preferences → OpenFOAM on Ubuntu, and the dialog opened from it.
+    // The scan of this computer is answered with nothing found, so no
+    // local folder appears in the picture.
+    let mut shot = Shot::new();
+    let mut app = app_with(INSTALLED);
+    app.open_preferences_at(preferences::PAGE_OPENFOAM);
+    app.prefs_dialog.installs = preferences::Pending::Ready(Vec::new());
+    until(&mut shot, &mut app, "Set up solver…");
+    shot.tab_to(&mut app, "Set up solver…");
+    shot.snap(&mut app, &dir, "solver-08-preferences-ubuntu");
+    shot.click(&mut app, "Set up solver…");
+    until(
+        &mut shot,
+        &mut app,
+        "Set up solver installs OpenFOAM, or repairs it",
+    );
+    shot.save(&mut app, &dir, "solver-09-preferences-dialog");
+
+    // Preferences → OpenFOAM on another system.
+    let mut shot = Shot::new();
+    let mut app = app_with(INSTALLED);
+    app.solver_setup.host = std::sync::Arc::new(crate::solver_setup::tests::Scripted {
+        distro: fluidcraft::solver_setup::Distro::Arch,
+        script: INSTALLED,
+    });
+    app.open_preferences_at(preferences::PAGE_OPENFOAM);
+    app.prefs_dialog.installs = preferences::Pending::Ready(Vec::new());
+    until(&mut shot, &mut app, "Set up solver works on Ubuntu.");
+    shot.save(&mut app, &dir, "solver-10-preferences-other-system");
+}
