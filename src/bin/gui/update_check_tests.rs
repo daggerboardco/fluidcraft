@@ -66,8 +66,7 @@ pub(crate) fn app_at(base: &str, key: PublicKey) -> Workspace {
     let mut app = Workspace::default();
     app.update_check.source = Source::at(base, Some(key));
     app.update_check.running = "0.2.0".into();
-    app.update_check.install =
-        Install::AppImage("/home/user/Applications/Fluidcraft.AppImage".into());
+    app.update_check.install = Install::AppImage("/opt/apps/Fluidcraft.AppImage".into());
     app
 }
 

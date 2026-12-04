@@ -47,7 +47,7 @@ fn manifest(version: &str) -> Vec<u8> {
 }
 
 fn appimage() -> Install {
-    Install::AppImage(PathBuf::from("/home/user/Applications/Fluidcraft.AppImage"))
+    Install::AppImage(PathBuf::from("/opt/apps/Fluidcraft.AppImage"))
 }
 
 #[test]

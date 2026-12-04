@@ -700,7 +700,7 @@ fn update_check_scenes() {
         (
             "update-04-available-appimage",
             published(&signer, "0.3.0"),
-            Install::AppImage("/home/user/Applications/Fluidcraft.AppImage".into()),
+            Install::AppImage("/opt/apps/Fluidcraft.AppImage".into()),
         ),
         (
             "update-05-available-pacman",
