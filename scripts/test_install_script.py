@@ -24,6 +24,13 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME = 'Fluidcraft.AppImage'
 ML_DSA = update_manifest.supports_ml_dsa()
 FUSE_HELPERS = ('fusermount', 'fusermount3')
+# Stand-in for Ubuntu 24.04's OpenSSL, which has no ML-DSA.
+OLD_OPENSSL = '''case "$1" in
+version) echo 'OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)' ;;
+list) echo '  RSA @ default' ;;
+*) exit 1 ;;
+esac
+'''
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -48,7 +55,7 @@ class Release:
 
     def publish(self, image, version='0.1.0', served=None, key=None):
         """Lists `image` in latest.json; serves `served` (default `image`) as the
-        download. Signs latest.json with `key` when given."""
+        download. Signs latest.json with `key` when given (and OpenSSL can)."""
         listed = self.dir / f'Fluidcraft-{version}-x86_64.AppImage'
         listed.write_bytes(image)
         manifest = update_manifest.manifest(version, '2027-01-15', 'Notes.', [listed], self.url)
@@ -57,7 +64,7 @@ class Release:
         path = self.dir / 'latest.json'
         path.write_text(update_manifest.json.dumps(manifest, indent=2) + '\n')
         (self.dir / 'latest.json.sig').unlink(missing_ok=True)
-        if key:
+        if key and ML_DSA:
             update_manifest.sign(path, key)
         return manifest
 
@@ -106,6 +113,16 @@ class InstallScript(unittest.TestCase):
         self.script = self.write_script(key_text=(ROOT / 'data' / 'update-key.pem').read_text())
         self.image = b'\x7fELF a stand-in AppImage ' + os.urandom(64)
 
+    def throwaway_keys(self, name='keys'):
+        update_manifest.throwaway_key(self.tmp / name) if ML_DSA else self.copy_fixture_key(name)
+        return self.tmp / name
+
+    def copy_fixture_key(self, name):
+        # Without ML-DSA here, a committed public key stands in (nothing is signed).
+        (self.tmp / name).mkdir()
+        shutil.copy(ROOT / 'tests' / 'fixtures' / 'update' / 'public.pem', self.tmp / name)
+        (self.tmp / name / 'key.pem').write_text('')
+
     def write_script(self, key_text):
         script = self.tmp / 'install.sh'
         script.write_text(install_script.render(install_script.TEMPLATE.read_text(),
@@ -124,6 +141,10 @@ class InstallScript(unittest.TestCase):
                              capture_output=True, timeout=120)
         run.stdout, run.stderr = run.stdout.decode(), run.stderr.decode()
         return run
+
+    def applications(self):
+        folder = self.home / 'Applications'
+        return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
 
     def installed(self):
         return self.home / 'Applications' / NAME
@@ -191,7 +212,7 @@ class InstallScript(unittest.TestCase):
         self.release.publish(self.image, served=self.image[:-1] + b'!')
         run = self.install()
         self.assert_refused(run, "didn't match the SHA-256")
-        self.assertEqual(list((self.home / 'Applications').iterdir()), [])
+        self.assertEqual(self.applications(), [])
         self.assertFalse(self.menu_entry().exists())
 
     def test_a_download_that_doesnt_match_leaves_the_installed_copy_as_it_was(self):
@@ -223,6 +244,131 @@ class InstallScript(unittest.TestCase):
         self.assert_refused(self.install(), 'is a link or not a file')
         self.assertTrue(self.installed().is_symlink())
         self.assertEqual(elsewhere.read_bytes(), b'mine')
+
+    # The signature
+
+    def test_with_no_signing_key_yet_it_says_the_signature_wasnt_checked(self):
+        # data/update-key.pem holds only explanatory text until the release key exists.
+        self.release.publish(self.image)
+        run = self.install()
+        self.assert_ok(run)
+        self.assertIn("signature wasn't checked: this install script has no signing key yet",
+                      run.stdout)
+        self.assertNotIn('Checked the release', run.stdout)
+
+    def test_an_openssl_older_than_3_5_installs_and_says_the_signature_wasnt_checked(self):
+        keys = self.throwaway_keys()
+        self.script = self.write_script((keys / 'public.pem').read_text())
+        self.release.publish(self.image, key=keys / 'key.pem')
+        path = tool_folder(self.tmp / 'bin', extra={'openssl': OLD_OPENSSL})
+        run = self.install(path=path)
+        self.assert_ok(run)
+        self.assertIn("signature wasn't checked: that needs OpenSSL 3.5 or newer, and this "
+                      'system has OpenSSL 3.0.13', run.stdout)
+
+    def test_a_test_key_needs_an_openssl_that_can_check_it(self):
+        keys = self.throwaway_keys()
+        self.release.publish(self.image, key=keys / 'key.pem')
+        path = tool_folder(self.tmp / 'bin', extra={'openssl': OLD_OPENSSL})
+        self.assert_refused(self.install(path=path, test_key=keys / 'public.pem'),
+                            'needs OpenSSL 3.5 or newer')
+        self.assertFalse(self.installed().exists())
+
+    def test_a_test_key_without_other_release_files_is_refused(self):
+        # The real default (GitHub and the built-in key) can't be given another key.
+        self.release.publish(self.image)
+        run = self.install(release_url=False, test_key=self.tmp / 'public.pem')
+        self.assert_refused(run, 'works only with FLUIDCRAFT_RELEASE_URL')
+
+    @unittest.skipUnless(ML_DSA, 'needs OpenSSL 3.5 or newer (ML-DSA-87)')
+    def test_a_signed_release_installs_and_says_its_signature_was_checked(self):
+        keys = self.throwaway_keys()
+        self.release.publish(self.image, key=keys / 'key.pem')
+        run = self.install(test_key=keys / 'public.pem')
+        self.assert_ok(run)
+        self.assertIn("Checked the release's signature.", run.stdout)
+        self.assertEqual(self.installed().read_bytes(), self.image)
+
+    @unittest.skipUnless(ML_DSA, 'needs OpenSSL 3.5 or newer (ML-DSA-87)')
+    def test_the_built_in_key_checks_the_signature(self):
+        keys = self.throwaway_keys()
+        self.script = self.write_script((keys / 'public.pem').read_text())
+        self.release.publish(self.image, key=keys / 'key.pem')
+        run = self.install()
+        self.assert_ok(run)
+        self.assertIn("Checked the release's signature.", run.stdout)
+
+    @unittest.skipUnless(ML_DSA, 'needs OpenSSL 3.5 or newer (ML-DSA-87)')
+    def test_a_file_list_changed_after_signing_is_refused(self):
+        # The dangerous change: a different AppImage, with the list changed to match it.
+        keys = self.throwaway_keys()
+        self.script = self.write_script((keys / 'public.pem').read_text())
+        self.release.publish(self.image, key=keys / 'key.pem')
+        other = b'\x7fELF someone else ' + os.urandom(64)
+        listed = self.release.dir / 'latest.json'
+        manifest = update_manifest.json.loads(listed.read_text())
+        manifest['downloads'][0]['sha256'] = hashlib.sha256(other).hexdigest()
+        manifest['downloads'][0]['size'] = len(other)
+        listed.write_text(update_manifest.json.dumps(manifest, indent=2) + '\n')
+        (self.release.dir / manifest['downloads'][0]['name']).write_bytes(other)
+        self.assert_refused(self.install(), "doesn't match its signature")
+        self.assertEqual(self.applications(), [])
+        self.assertFalse(self.menu_entry().exists())
+
+    @unittest.skipUnless(ML_DSA, 'needs OpenSSL 3.5 or newer (ML-DSA-87)')
+    def test_a_release_signed_with_another_key_is_refused(self):
+        keys, other = self.throwaway_keys('release'), self.throwaway_keys('other')
+        self.release.publish(self.image, key=other / 'key.pem')
+        self.assert_refused(self.install(test_key=keys / 'public.pem'),
+                            "doesn't match its signature")
+        self.assertFalse(self.installed().exists())
+
+    @unittest.skipUnless(ML_DSA, 'needs OpenSSL 3.5 or newer (ML-DSA-87)')
+    def test_a_missing_signature_is_refused_when_it_can_be_checked(self):
+        keys = self.throwaway_keys()
+        self.release.publish(self.image)
+        self.assert_refused(self.install(test_key=keys / 'public.pem'),
+                            "Couldn't download the release's signature")
+        self.assertFalse(self.installed().exists())
+
+    # The FUSE helper and the downloader
+
+    def test_without_a_setuid_fuse_helper_it_installs_and_explains_the_fix(self):
+        self.release.publish(self.image)
+        path = tool_folder(self.tmp / 'bin', leave_out=FUSE_HELPERS,
+                           extra={'fusermount3': 'exit 0\n'})  # not setuid root
+        run = self.install(path=path)
+        self.assert_ok(run)
+        self.assertTrue(self.installed().exists())
+        self.assertIn('needs FUSE', run.stdout)
+        self.assertIn('sudo apt install fuse3', run.stdout)
+        self.assertIn(f'"{self.installed()}" --appimage-extract-and-run', run.stdout)
+
+    @unittest.skipUnless(setuid_helper_on_path(), 'this system has no setuid fusermount')
+    def test_with_a_setuid_fuse_helper_it_says_nothing_about_fuse(self):
+        self.release.publish(self.image)
+        run = self.install()
+        self.assert_ok(run)
+        self.assertNotIn('FUSE', run.stdout + run.stderr)
+
+    @unittest.skipUnless(shutil.which('wget'), 'needs wget')
+    def test_it_downloads_with_wget_when_there_is_no_curl(self):
+        # Ubuntu's desktop has wget but not curl.
+        self.release.publish(self.image)
+        self.assert_ok(self.install(path=tool_folder(self.tmp / 'bin', leave_out=('curl',))))
+        self.assertEqual(self.installed().read_bytes(), self.image)
+
+    @unittest.skipUnless(shutil.which('wget'), 'needs wget')
+    def test_with_wget_a_download_that_doesnt_match_is_refused(self):
+        self.release.publish(self.image, served=self.image[:-1] + b'!')
+        path = tool_folder(self.tmp / 'bin', leave_out=('curl',))
+        self.assert_refused(self.install(path=path), "didn't match the SHA-256")
+        self.assertEqual(self.applications(), [])
+
+    def test_without_wget_or_curl_it_says_what_to_add(self):
+        self.release.publish(self.image)
+        path = tool_folder(self.tmp / 'bin', leave_out=('curl', 'wget'))
+        self.assert_refused(self.install(path=path), 'sudo apt install wget')
 
     def test_it_refuses_to_run_as_root(self):
         self.release.publish(self.image)
