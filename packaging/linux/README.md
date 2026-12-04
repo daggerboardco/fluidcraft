@@ -8,7 +8,8 @@ files locally into `dist/`.
 |---|---|
 | `Fluidcraft-<version>-x86_64.AppImage` | The app (`fluidcraft-gui`) with its icon and menu entry, built by cargo-packager. Also holds the `fluidcraft` command-line program. |
 | `fluidcraft-<version>-x86_64.tar.gz` | Both programs, the menu entry and the icons, for the AUR `fluidcraft-bin` package. |
-| `SHA256SUMS` | The SHA-256 of both files. |
+| `install.sh` | The install script the README's Ubuntu command runs (below). |
+| `SHA256SUMS` | The SHA-256 of the files above. |
 
 `<version>` is the `[package]` version in `Cargo.toml`.
 
@@ -36,6 +37,7 @@ the same AppImage on that runner and on `ubuntu-latest`.
   `rsvg-convert -w <n> -h <n> fluidcraft.svg -o icons/<n>x<n>.png`
   for n = 32, 64, 128, 256 and 512.
 - `build.sh`: builds everything into `dist/`.
+- `install.sh`: the install script's template (below).
 
 The icon name and the menu entry's file name are `fluidcraft-gui`, the name of
 the main program: cargo-packager names the AppImage's icon after it.
@@ -88,3 +90,51 @@ xvfb-run -a -s "-screen 0 1280x800x24" \
 Without a graphics card the app draws with Mesa's CPU drivers
 (`mesa-vulkan-drivers`, `libgl1-mesa-dri`). Without FUSE, set
 `APPIMAGE_EXTRACT_AND_RUN=1` to run the AppImage without mounting it.
+
+## The install script
+
+The README's Ubuntu install is one command (docs/adr/0019):
+
+```sh
+wget -qO- https://github.com/daggerboardco/fluidcraft/releases/download/v<version>/install.sh | sh
+```
+
+It uses `wget` because Ubuntu's desktop installs it and not `curl`; the script
+itself downloads with `curl` when it is there, else `wget`. It is POSIX `sh`
+(Ubuntu's `/bin/sh` is dash), reads nothing from its own input, and runs only
+once it has been read to the end. It needs no admin rights and refuses to run as
+root. In order, it:
+
+1. reads the newest release's `latest.json` (GitHub's `releases/latest/download`,
+   which skips pre-releases);
+2. checks `latest.json.sig` with ML-DSA-87 against the key built into it, when the
+   system's OpenSSL lists ML-DSA-87 (3.5 or newer); a bad or missing signature
+   stops it. With an older OpenSSL, or while `data/update-key.pem` holds no key, it
+   says the signature wasn't checked and why;
+3. downloads the first `*.AppImage` that `latest.json` lists (https only) to a hidden
+   file in `~/Applications`, checks its size and SHA-256, and only then marks it
+   executable and renames it to `~/Applications/Fluidcraft.AppImage`, the file
+   Help → Check for updates… replaces. Nothing is left behind on a refusal;
+4. writes `fluidcraft.desktop` (Exec = the AppImage's absolute path) and
+   `icons/hicolor/scalable/apps/fluidcraft.svg` (its absolute path is the Icon)
+   under `$XDG_DATA_HOME`, else `~/.local/share`;
+5. looks on `PATH` for a `fusermount3` or `fusermount` owned by root and setuid, as
+   the AppImage runtime does, and explains `sudo apt install fuse3` and
+   `--appimage-extract-and-run` when there is none.
+
+`packaging/linux/install.sh` is a template: `scripts/install_script.py` puts in the
+public key block of `data/update-key.pem` and `fluidcraft.svg` from the same commit
+and writes `dist/install.sh` (`build.sh` runs it). A new release key therefore
+reaches the script with the next release.
+
+For tests only, `FLUIDCRAFT_RELEASE_URL` points it at another folder of release
+files (https, or http on this computer), and `FLUIDCRAFT_TEST_PUBLIC_KEY` at a
+public key to check the signature with; the test key works only together with
+`FLUIDCRAFT_RELEASE_URL`, and then the signature must be checked. Without them it
+always reads GitHub's release and uses the built-in key.
+
+Tests: `scripts/test_install_script.py` (unit tests against a local web server).
+The install test, `.github/workflows/install-test.yml` running
+`scripts/install_test.py`, installs CI's own build with the README's command on
+the newest Ubuntu LTS, signed with a throwaway key, refuses a tampered AppImage
+and a tampered `latest.json`, and starts the installed app on a virtual display.

@@ -25,9 +25,11 @@ MANIFEST = 'latest.json'
 SIGNATURE = 'latest.json.sig'
 PUBLIC_KEY = 'data/update-key.pem'
 CATALOGUE = 'examples/catalogue.json'
-# The downloads every release's latest.json must list (#106 names them). Further
-# downloads (the install script, SHA256SUMS) are allowed when latest.json lists them.
-RELEASE_FILES = ('Fluidcraft-{version}-x86_64.AppImage', 'fluidcraft-{version}-x86_64.tar.gz')
+# The downloads every release's latest.json must list: the AppImage and the binary
+# archive (#106) and the install script the README's command runs (#110). Further
+# downloads (SHA256SUMS) are allowed when latest.json lists them.
+RELEASE_FILES = ('Fluidcraft-{version}-x86_64.AppImage', 'fluidcraft-{version}-x86_64.tar.gz',
+                 'install.sh')
 # Read with an admin-read token when set: GitHub's immutable-releases endpoint needs
 # Administration read, which a workflow's own token can't have.
 SETTINGS_TOKEN_ENV = 'RELEASE_SETTINGS_TOKEN'

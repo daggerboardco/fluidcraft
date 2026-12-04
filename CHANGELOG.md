@@ -76,6 +76,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   oldest Ubuntu LTS runner, starts the AppImage there and on the newest Ubuntu LTS,
   and keeps the files and a screenshot as workflow artifacts; nothing is published.
   `bash packaging/linux/build.sh` builds the same files (packaging/linux/README.md).
+- One-command install on Ubuntu (#110, docs/adr/0019), shown in the README:
+  `wget -qO- …/install.sh | sh`. It installs for the current user with no admin
+  rights: the AppImage as `~/Applications/Fluidcraft.AppImage` (the file Download and
+  install replaces) and a menu entry and icon under `~/.local/share`. It checks the
+  download's size and SHA-256 against the release's `latest.json` before marking it
+  executable, and `latest.json`'s ML-DSA-87 signature when the system's OpenSSL is 3.5
+  or newer; otherwise it says the signature wasn't checked, and why (an older OpenSSL,
+  or no signing key in the script yet). It explains how to add FUSE when there is no
+  setuid `fusermount3`/`fusermount`. Running it again installs the newest release in
+  the same place. The release files now include `install.sh`. A new CI install test
+  runs the README's command on the newest Ubuntu LTS against CI's own build, signed
+  with a throwaway key, refuses a tampered AppImage and a tampered `latest.json`, and
+  starts the installed app on a virtual display (`.github/workflows/install-test.yml`).
 - Help → **Check for updates…** (#107, docs/adr/0021) says whether a newer Fluidcraft
   exists. It reads the latest release's `latest.json` and its ML-DSA-87 signature
   (`latest.json.sig`) with no GitHub API call, and trusts nothing in it until the

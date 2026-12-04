@@ -1,0 +1,95 @@
+name: Install test
+
+# Installs Fluidcraft from scratch the way a user does (docs/adr/0020), from the
+# release files this commit builds (package.yml), signed with a throwaway key made
+# for this run: the release key never reaches CI. On a clean newest Ubuntu LTS it
+# runs the README's command (scripts/install_test.py), checks that a tampered
+# AppImage and a tampered latest.json are refused, then starts the installed app
+# on a virtual display and keeps a screenshot.
+#
+# It runs on pull requests and pushes that change packaging, the install script
+# or workflows, not on every pull request (ADR 0020). The pre-publish check
+# (scripts/check_release.py) requires a successful run of this workflow, by this
+# file name, on the release commit.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - "packaging/**"
+      - "Cargo.toml"
+      - "data/update-key.pem"
+      - "scripts/linux_archive.py"
+      - "scripts/check_app_starts.py"
+      - "scripts/install_script.py"
+      - "scripts/install_test.py"
+      - "scripts/update_manifest.py"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - "packaging/**"
+      - "Cargo.toml"
+      - "data/update-key.pem"
+      - "scripts/linux_archive.py"
+      - "scripts/check_app_starts.py"
+      - "scripts/install_script.py"
+      - "scripts/install_test.py"
+      - "scripts/update_manifest.py"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/package.yml
+
+  ubuntu:
+    needs: build
+    # The newest Ubuntu LTS. Its OpenSSL (3.5 or newer) checks the ML-DSA-87
+    # signature; the test stops if it can't, rather than skip the signature.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-release-files
+          path: dist
+
+      # As package.yml's start check: a virtual display, a screenshot tool, the CPU
+      # graphics drivers and FUSE 3 (whose setuid fusermount3 the AppImage mounts
+      # itself with). desktop-file-utils checks the menu entry.
+      - name: Install display packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth imagemagick fuse3 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+            libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libx11-xcb1 \
+            desktop-file-utils wget openssl
+
+      - name: Check the download
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS
+
+      - name: Install with the README's command, refuse tampered files, start the app
+        run: |
+          openssl version
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            python3 scripts/install_test.py --dist dist --home "$HOME" --shots shots
+
+      # Later steps use the installed app at ~/Applications/Fluidcraft.AppImage
+      # (scripts/install_test.py, installed_appimage): setting up the solver and
+      # solving the pipe example go here.
+
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: install-test-ubuntu
+          path: shots/
+          if-no-files-found: ignore

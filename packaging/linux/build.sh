@@ -2,6 +2,7 @@
 # Build the Linux release files into dist/ (packaging/linux/README.md):
 #   Fluidcraft-<version>-x86_64.AppImage   the GUI, with its icon and menu entry
 #   fluidcraft-<version>-x86_64.tar.gz     both programs for the AUR package
+#   install.sh                             the user-level install script (ADR 0019)
 #   SHA256SUMS
 # Needs Rust, cargo-packager 0.11.8 and eframe's build headers. CI runs it on
 # the oldest Ubuntu LTS runner (.github/workflows/package.yml).
@@ -48,4 +49,6 @@ cp "$target_dir/release/fluidcraft-gui_${version}_x86_64.AppImage" \
    "dist/Fluidcraft-${version}-x86_64.AppImage"
 chmod 755 "dist/Fluidcraft-${version}-x86_64.AppImage"
 python3 scripts/linux_archive.py --bin-dir "$target_dir/release" --out dist --version "$version"
+# The install script the README's command runs, with this commit's update key and icon.
+python3 scripts/install_script.py --out dist/install.sh
 (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)

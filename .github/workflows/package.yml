@@ -11,16 +11,20 @@ on:
       - ".github/workflows/**"
       - "packaging/**"
       - "Cargo.toml"
+      - "data/update-key.pem"
       - "scripts/linux_archive.py"
       - "scripts/check_app_starts.py"
+      - "scripts/install_script.py"
   push:
     branches: [main]
     paths:
       - ".github/workflows/**"
       - "packaging/**"
       - "Cargo.toml"
+      - "data/update-key.pem"
       - "scripts/linux_archive.py"
       - "scripts/check_app_starts.py"
+      - "scripts/install_script.py"
   workflow_dispatch:
   workflow_call:
 
