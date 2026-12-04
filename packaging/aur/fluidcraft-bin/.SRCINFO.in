@@ -10,7 +10,6 @@ pkgbase = fluidcraft-bin
 	depends = libx11
 	depends = libxcursor
 	depends = libxi
-	depends = libxrandr
 	depends = libxkbcommon
 	depends = libxkbcommon-x11
 	depends = wayland

@@ -12,7 +12,7 @@ license=('Apache-2.0')
 # The programs link only glibc and gcc-libs; the app loads the display
 # libraries (X11 or Wayland, keyboard maps, EGL and Vulkan), D-Bus for the
 # file dialogs, and runs polkit's pkexec for Set up solver's password prompt.
-depends=('glibc' 'gcc-libs' 'libx11' 'libxcursor' 'libxi' 'libxrandr'
+depends=('glibc' 'gcc-libs' 'libx11' 'libxcursor' 'libxi'
          'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libglvnd'
          'vulkan-icd-loader' 'dbus' 'polkit' 'hicolor-icon-theme')
 # The app's Set up solver builds and installs the solver package itself, and
