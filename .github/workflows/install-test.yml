@@ -13,12 +13,15 @@ name: Install test
 # tried again before the test fails. The full pipe example and its reference
 # check run before every release, on 4 ranks.
 #
-# On a clean Arch (the archlinux:latest container from Docker Hub) it installs the
-# app's programs from the same build's binary archive, the files the AUR package
-# fluidcraft-bin puts under /usr, until that package exists (#113). As a normal
-# user with sudo in place of the password prompt, Set up solver then builds and
-# installs the solver package (packaging/aur/openfoam14-bin), and the small test
-# case is meshed, solved and checked as on Ubuntu.
+# On a clean Arch (the archlinux:latest container from Docker Hub) it writes the
+# AUR package fluidcraft-bin for the same build's binary archive
+# (scripts/aur_package.py, as the release does), builds it with makepkg as a
+# normal user and installs it with pacman -U, which brings in its dependencies.
+# It checks that every file is under /usr (so the update button points to
+# pacman), then starts the installed app on a virtual display and keeps a
+# screenshot. With sudo in place of the password prompt, Set up solver then
+# builds and installs the solver package (packaging/aur/openfoam14-bin), and the
+# small test case is meshed, solved and checked as on Ubuntu.
 #
 # It runs on pull requests and pushes that change packaging, the install script,
 # solver setup or workflows, not on every pull request (ADR 0020). The pre-publish check
@@ -36,6 +39,7 @@ on:
       - "scripts/install_script.py"
       - "scripts/install_test.py"
       - "scripts/install_solve.py"
+      - "scripts/aur_package.py"
       - "scripts/update_manifest.py"
       - "tests/fixtures/install-pipe/**"
       - "src/solver_setup.rs"
@@ -56,6 +60,7 @@ on:
       - "scripts/install_script.py"
       - "scripts/install_test.py"
       - "scripts/install_solve.py"
+      - "scripts/aur_package.py"
       - "scripts/update_manifest.py"
       - "tests/fixtures/install-pipe/**"
       - "src/solver_setup.rs"
@@ -160,16 +165,17 @@ jobs:
     steps:
       # An up-to-date system, as Arch expects before installing anything: Set
       # up solver never refreshes the package lists itself. sudo stands in for
-      # the password prompt, git is for the checkout, python runs the test.
-      # The solver's libraries (openmpi, scotch) and makepkg's fakeroot are
-      # left for Set up solver to install.
+      # the password prompt, git is for the checkout, python runs the test,
+      # diffutils compares .SRCINFO. The solver's libraries (openmpi, scotch)
+      # are left for Set up solver to install.
       - name: Update the system and add the test's tools
-        run: pacman -Syu --noconfirm --needed sudo git python
+        run: pacman -Syu --noconfirm --needed sudo git python diffutils
 
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             scripts
+            packaging/aur/fluidcraft-bin
             tests/fixtures/install-pipe
 
       - uses: actions/download-artifact@v8
@@ -181,14 +187,6 @@ jobs:
         working-directory: dist
         run: sha256sum -c SHA256SUMS
 
-      # What fluidcraft-bin will install: the binary archive's usr folder.
-      - name: Install the app's programs under /usr
-        run: |
-          mkdir -p "$RUNNER_TEMP/archive"
-          tar -xzf dist/fluidcraft-*-x86_64.tar.gz -C "$RUNNER_TEMP/archive"
-          cp -a "$RUNNER_TEMP"/archive/fluidcraft-*-x86_64/usr/. /usr/
-          fluidcraft --version
-
       # makepkg refuses root, and a user installs as themselves: a normal
       # account that may use sudo without a password.
       - name: Add a user
@@ -196,6 +194,51 @@ jobs:
           useradd --create-home tester
           echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
           chmod 440 /etc/sudoers.d/tester
+
+      # The release's PKGBUILD, with this build's archive as its download.
+      # makepkg needs fakeroot; it is removed again afterwards, so that Set up
+      # solver still starts from a system without it.
+      - name: Build fluidcraft-bin as the user and install it with pacman
+        run: |
+          pacman -S --noconfirm --needed --asdeps fakeroot
+          name=$(basename dist/fluidcraft-*-x86_64.tar.gz)
+          build=/tmp/fluidcraft-bin
+          mkdir -p "$build/release"
+          cp "dist/$name" dist/SHA256SUMS "$build/release/"
+          python3 scripts/aur_package.py --dist "$build/release" --out "$build" \
+            --url "file://$build/release/$name"
+          chown -R tester:tester "$build"
+          cd "$build"
+          cat PKGBUILD
+          # The .SRCINFO the AUR would show says what the PKGBUILD says.
+          sudo -u tester makepkg --printsrcinfo | diff -u .SRCINFO -
+          sudo -u tester makepkg --nodeps --noconfirm
+          pacman -U --noconfirm "$build"/fluidcraft-bin-*-x86_64.pkg.tar.zst
+          pacman -Rns --noconfirm fakeroot
+
+      # Under /usr, the update button tells this copy to update with pacman.
+      - name: Check what the package installed
+        run: |
+          pacman -Qi fluidcraft-bin
+          outside=$(pacman -Qlq fluidcraft-bin | grep -v '^/usr/' || true)
+          if [ -n "$outside" ]; then echo "Outside /usr: $outside"; exit 1; fi
+          pacman -Qkk fluidcraft-bin
+          test "$(command -v fluidcraft)" = /usr/bin/fluidcraft
+          test "$(command -v fluidcraft-gui)" = /usr/bin/fluidcraft-gui
+          grep -qx 'Exec=fluidcraft-gui' /usr/share/applications/fluidcraft-gui.desktop
+          fluidcraft --version
+
+      # A virtual display, a screenshot tool, and Mesa's CPU drivers in place of
+      # a graphics card. The app is started as the user, by its menu entry's
+      # command.
+      - name: Start the app on a virtual display
+        run: |
+          pacman -S --noconfirm --needed xorg-server-xvfb xorg-xauth imagemagick \
+            mesa vulkan-swrast
+          install -d -o tester shots
+          sudo -u tester -H xvfb-run -a -s "-screen 0 1280x800x24" \
+            python3 scripts/check_app_starts.py --seconds 15 \
+              --screenshot shots/install-test-arch.png -- fluidcraft-gui
 
       - name: Get the STEP converter
         run: |
@@ -217,6 +260,14 @@ jobs:
       - name: Show what Set up solver installed
         if: always()
         run: |
-          pacman -Qi openfoam14-bin openmpi scotch || true
+          pacman -Qi fluidcraft-bin openfoam14-bin openmpi scotch || true
           pacman -Q fakeroot || echo "fakeroot was removed again"
           ls -la /var/tmp
+
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: install-test-arch
+          path: shots/
+          if-no-files-found: ignore
