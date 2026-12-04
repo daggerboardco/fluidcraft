@@ -443,3 +443,78 @@ fn an_appimage_in_a_folder_that_is_not_writable_cannot_replace_itself() {
         assert_eq!(kind, Install::CantReplace);
     }
 }
+
+// ------------------------------------------------- download and install
+
+/// A new AppImage's bytes, published at `/v<version>/<name>` with the
+/// manifest entry that names them.
+struct Release {
+    body: Vec<u8>,
+    download: Download,
+}
+
+fn release(base_of: impl FnOnce(Reply) -> String, body: Vec<u8>, signed: &[u8]) -> Release {
+    let name = "Fluidcraft-0.3.0-x86_64.AppImage";
+    let (_, sha256) = crate::example_pack::digest(&mut &signed[..]).unwrap();
+    let base = base_of(reply(200, body.clone()));
+    Release {
+        body,
+        download: Download {
+            name: name.into(),
+            url: format!("{base}/v0.3.0/{name}"),
+            sha256,
+            size: signed.len() as u64,
+        },
+    }
+}
+
+/// A server publishing `body` as the 0.3.0 AppImage.
+fn served(body: Vec<u8>) -> Release {
+    let signed = body.clone();
+    release(
+        |r| serve(vec![("/v0.3.0/Fluidcraft-0.3.0-x86_64.AppImage".into(), r)]),
+        body,
+        &signed,
+    )
+}
+
+/// An installed AppImage (old bytes, mode 0755) in its own folder.
+fn installed_image() -> (tempfile::TempDir, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let image = root.path().join("Fluidcraft.AppImage");
+    std::fs::write(&image, b"the running 0.2.0").unwrap();
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (root, image)
+}
+
+fn folder_entries(image: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(image.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_good_update_replaces_the_appimage_in_place_and_marks_it_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let new = served(b"the new 0.3.0 AppImage".repeat(1000));
+    let (_root, image) = installed_image();
+    // The running copy keeps its file open; a rename leaves that file intact.
+    let running = std::fs::File::open(&image).unwrap();
+    let transfer = Transfer::default();
+    assert_eq!(install(&new.download, &image, &transfer), Ok(()));
+    assert_eq!(std::fs::read(&image).unwrap(), new.body);
+    let mode = std::fs::metadata(&image).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755, "{mode:o}");
+    assert_eq!(folder_entries(&image), ["Fluidcraft.AppImage"]);
+    assert_eq!(
+        transfer.received.load(Ordering::Relaxed),
+        new.body.len() as u64
+    );
+    let mut old = String::new();
+    std::io::Read::read_to_string(&mut &running, &mut old).unwrap();
+    assert_eq!(old, "the running 0.2.0");
+}
