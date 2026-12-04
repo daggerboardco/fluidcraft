@@ -643,3 +643,100 @@ fn screenshot_scenes() {
     }
     Shot::new().save(&mut app, &dir, "33-boundary-condition-dialog");
 }
+
+/// Help → Check for updates… (#107, docs/adr/0021): the menu item, then
+/// each of the dialog's states against a loopback server and a throwaway
+/// key, as `update-*.png`.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn update_check_scenes() {
+    use crate::update_check::tests::{app_at, published, Signer};
+    use fluidcraft::example_pack::test_server::{serve, Gate, Reply};
+    use fluidcraft::update::Install;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    let signer = Signer::new();
+    let answered = |shot: &mut Shot, app: &mut Workspace| {
+        app.run_menu_command(menu_bar::MenuCommand::CheckForUpdates, &shot.ctx);
+        let started = std::time::Instant::now();
+        while app.update_check.checking() {
+            assert!(started.elapsed().as_secs() < 20, "the check never finished");
+            shot.frame(app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+
+    // The Help menu with the new item.
+    let mut shot = Shot::new();
+    let mut app = app_at(&published(&signer, "0.3.0"), signer.public());
+    app.navigate(Route::Home);
+    shot.click(&mut app, "Help");
+    shot.save(&mut app, &dir, "update-01-help-menu");
+
+    // Checking…, held there by a server that doesn't answer yet.
+    let gate = Gate::default();
+    let base = serve(vec![(
+        "/latest.json".into(),
+        Reply {
+            gate: Some(gate.clone()),
+            ..crate::update_check::tests::ok(b"{}".to_vec())
+        },
+    )]);
+    let shot = Shot::new();
+    let mut app = app_at(&base, signer.public());
+    app.navigate(Route::Home);
+    app.run_menu_command(menu_bar::MenuCommand::CheckForUpdates, &shot.ctx);
+    shot.save(&mut app, &dir, "update-02-checking");
+    gate.open();
+
+    let scenes: [(&str, String, Install); 6] = [
+        (
+            "update-03-up-to-date",
+            published(&signer, "0.2.0"),
+            Install::CantReplace,
+        ),
+        (
+            "update-04-available-appimage",
+            published(&signer, "0.3.0"),
+            Install::AppImage("/opt/apps/Fluidcraft.AppImage".into()),
+        ),
+        (
+            "update-05-available-pacman",
+            published(&signer, "0.3.0"),
+            Install::PackageManaged,
+        ),
+        (
+            "update-06-available-cant-replace",
+            published(&signer, "0.3.0"),
+            Install::CantReplace,
+        ),
+        ("update-07-no-release", serve(vec![]), Install::CantReplace),
+        (
+            "update-08-signature-failed",
+            published(&Signer::new(), "0.3.0"),
+            Install::CantReplace,
+        ),
+    ];
+    for (name, base, install) in scenes {
+        let mut shot = Shot::new();
+        let mut app = app_at(&base, signer.public());
+        app.update_check.install = install;
+        app.navigate(Route::Home);
+        answered(&mut shot, &mut app);
+        shot.save(&mut app, &dir, name);
+    }
+
+    // Offline: a port nothing listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut shot = Shot::new();
+    let mut app = app_at(&format!("http://127.0.0.1:{port}"), signer.public());
+    app.navigate(Route::Home);
+    answered(&mut shot, &mut app);
+    shot.save(&mut app, &dir, "update-09-offline");
+}

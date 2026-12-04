@@ -224,3 +224,21 @@ flate2 1.1.11, sha2 0.11.1 and tempfile 3.27.0 (MIT OR Apache-2.0).
 The bundled SQLite engine is public domain; libsqlite3-sys retains its MIT wrapper.
 zip 9.5.1 (MIT) is a development-only format comparison dependency.
 Cargo.lock records transitive versions; distribution notice review remains required.
+
+## Update signatures (Check for updates, #107)
+
+Exact registry manifests and LICENSE files inspected before use (docs/adr/0019):
+
+| Crate | Exact pin | License | Notes |
+|---|---|---|---|
+| `aws-lc-rs` | 1.19.0 | ISC AND (Apache-2.0 OR ISC) | Verifies the update manifest's ML-DSA-87 signature (`signature::ML_DSA_87`). Built with `default-features = false, features = ["aws-lc-sys"]` (non-FIPS; needs only a C compiler on Linux, no CMake, Go or bindgen) |
+| `aws-lc-sys` | 0.47.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | AWS-LC, the C library aws-lc-rs wraps (a fork of BoringSSL, itself a fork of OpenSSL); its LICENSE lists each part's terms |
+| `semver` | 1.0.28 | MIT OR Apache-2.0 | Compares the signed version with the running one; already in Cargo.lock through other crates |
+| `cmake` | 0.1.58 | MIT OR Apache-2.0 | Build dependency of aws-lc-sys (not linked) |
+| `dunce` | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | Build dependency of aws-lc-sys (not linked) |
+| `fs_extra` | 1.3.0 | MIT | Build dependency of aws-lc-sys (not linked) |
+
+The manifest is signed by the release scripts (`scripts/update_manifest.py`) with
+OpenSSL 3.5 or newer (Apache-2.0), an external tool on the maintainer's machine and in
+CI; it is not bundled. The app downloads the manifest with the system `curl`, as it
+downloads Example packs.

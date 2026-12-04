@@ -60,6 +60,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   oldest Ubuntu LTS runner, starts the AppImage there and on the newest Ubuntu LTS,
   and keeps the files and a screenshot as workflow artifacts; nothing is published.
   `bash packaging/linux/build.sh` builds the same files (packaging/linux/README.md).
+- Help → **Check for updates…** (#107, docs/adr/0021) says whether a newer Fluidcraft
+  exists. It reads the latest release's `latest.json` and its ML-DSA-87 signature
+  (`latest.json.sig`) with no GitHub API call, and trusts nothing in it until the
+  signature checks out against the public key built into the app. The dialog shows
+  Checking… (with Cancel), Up to date, Update available (the version, What's new as
+  plain text, the download size and a link to all release notes), Can't check (the
+  reason, with Try again; "No release has been published yet." before the first
+  release) or Signature check failed (with Report an issue and Close). Only a signed
+  version newer than the running one is offered, never a pre-release or an older
+  version. Downloading and installing an update comes later (#109).
+- `scripts/update_manifest.py` writes a release's `latest.json` (format number,
+  version, date, that version's CHANGELOG section as notes, and each download's name,
+  URL, SHA-256 and size) and signs it with ML-DSA-87 through OpenSSL 3.5 or newer.
 - Boundary conditions on faces (#150, docs/adr/0010). On Boundary conditions, click faces
   in the 3D view (Shift or Ctrl+click adds), right-click → **Boundary condition…**: a
   dialog with the condition's name (its OpenFOAM patch name), type, value with its unit,

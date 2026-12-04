@@ -1,0 +1,445 @@
+//! What the update check offers for a signed manifest (ADR 0021), tested
+//! through [`decide`] and, over a loopback server, through [`check`].
+use super::*;
+use aws_lc_rs::encoding::AsDer;
+use aws_lc_rs::signature::{KeyPair, PqdsaKeyPair, ML_DSA_87_SIGNING};
+
+/// A throwaway signing key; the app's side is its [`PublicKey`].
+struct Signer(PqdsaKeyPair);
+
+impl Signer {
+    fn new() -> Self {
+        Self(PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).unwrap())
+    }
+    fn public(&self) -> PublicKey {
+        PublicKey::from_der(self.0.public_key().as_der().unwrap().as_ref())
+    }
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        let mut signature = vec![0; ML_DSA_87_SIGNING.signature_len()];
+        let len = self.0.sign(message, &mut signature).unwrap();
+        signature.truncate(len);
+        signature
+    }
+}
+
+fn manifest(version: &str) -> Vec<u8> {
+    serde_json::to_vec_pretty(&serde_json::json!({
+        "format": 1,
+        "version": version,
+        "date": "2027-01-15",
+        "notes": "### Added\n\n- Something new.",
+        "downloads": [
+            {
+                "name": format!("Fluidcraft-{version}-x86_64.AppImage"),
+                "url": format!("https://github.com/daggerboardco/fluidcraft/releases/download/v{version}/Fluidcraft-{version}-x86_64.AppImage"),
+                "sha256": "ab".repeat(32),
+                "size": 123_456_789
+            },
+            {
+                "name": format!("fluidcraft-{version}-x86_64.tar.gz"),
+                "url": format!("https://github.com/daggerboardco/fluidcraft/releases/download/v{version}/fluidcraft-{version}-x86_64.tar.gz"),
+                "sha256": "cd".repeat(32),
+                "size": 99
+            }
+        ]
+    }))
+    .unwrap()
+}
+
+fn appimage() -> Install {
+    Install::AppImage(PathBuf::from("/opt/apps/Fluidcraft.AppImage"))
+}
+
+#[test]
+fn a_newer_signed_version_is_offered_with_its_notes_and_download_size() {
+    let signer = Signer::new();
+    let text = manifest("0.3.0");
+    let offer = decide(
+        &text,
+        &signer.sign(&text),
+        Some(&signer.public()),
+        "0.2.0",
+        &appimage(),
+    );
+    let Offer::Update(update) = offer else {
+        panic!("expected an update, got {offer:?}");
+    };
+    assert_eq!(update.version, "0.3.0");
+    assert_eq!(update.running, "0.2.0");
+    assert_eq!(update.notes, "### Added\n\n- Something new.");
+    assert_eq!(update.download.as_ref().map(|d| d.size), Some(123_456_789));
+    assert_eq!(update.install, appimage());
+}
+
+#[test]
+fn the_same_an_older_or_a_pre_release_version_offers_nothing() {
+    let signer = Signer::new();
+    for (signed, running) in [
+        ("0.2.0", "0.2.0"),
+        // A replayed older manifest can't move the app backwards.
+        ("0.1.0", "0.2.0"),
+        ("0.1.9", "0.2.0"),
+        // Pre-releases are never offered, even when newer.
+        ("0.3.0-rc.1", "0.2.0"),
+        ("1.0.0-beta", "0.2.0"),
+    ] {
+        let text = manifest(signed);
+        let offer = decide(
+            &text,
+            &signer.sign(&text),
+            Some(&signer.public()),
+            running,
+            &appimage(),
+        );
+        assert_eq!(
+            offer,
+            Offer::UpToDate {
+                running: running.into()
+            },
+            "{signed} signed, {running} running"
+        );
+    }
+}
+
+#[test]
+fn a_version_newer_by_its_numbers_is_offered_not_by_its_text() {
+    let signer = Signer::new();
+    let text = manifest("0.10.0");
+    let offer = decide(
+        &text,
+        &signer.sign(&text),
+        Some(&signer.public()),
+        "0.9.0",
+        &appimage(),
+    );
+    assert!(
+        matches!(offer, Offer::Update(ref u) if u.version == "0.10.0"),
+        "{offer:?}"
+    );
+}
+
+#[test]
+fn a_manifest_that_fails_its_signature_check_offers_nothing_from_it() {
+    let signer = Signer::new();
+    let text = manifest("0.3.0");
+    let good = signer.sign(&text);
+    let mut tampered = text.clone();
+    let at = tampered.windows(5).position(|w| w == b"0.3.0").unwrap();
+    tampered[at..at + 5].copy_from_slice(b"9.9.9");
+    let mut garbled = good.clone();
+    garbled[100] ^= 1;
+    let stranger = Signer::new();
+    for (case, manifest, signature, key) in [
+        ("tampered manifest", &tampered, &good, Some(signer.public())),
+        ("garbled signature", &text, &garbled, Some(signer.public())),
+        ("empty signature", &text, &Vec::new(), Some(signer.public())),
+        (
+            "another key's signature",
+            &text,
+            &stranger.sign(&text),
+            Some(signer.public()),
+        ),
+        ("no built-in key", &text, &good, None),
+        (
+            "unreadable key",
+            &text,
+            &good,
+            Some(PublicKey::from_der(b"not a key")),
+        ),
+    ] {
+        let offer = decide(manifest, signature, key.as_ref(), "0.2.0", &appimage());
+        assert!(
+            matches!(offer, Offer::SignatureFailed { .. }),
+            "{case}: {offer:?}"
+        );
+    }
+}
+
+#[test]
+fn a_signed_manifest_this_version_cannot_read_says_so() {
+    let signer = Signer::new();
+    let future = String::from_utf8(manifest("0.3.0"))
+        .unwrap()
+        .replace("\"format\": 1", "\"format\": 2");
+    for (case, text) in [
+        ("not JSON", b"<html>".to_vec()),
+        ("a newer format", future.into_bytes()),
+        (
+            "no version number",
+            String::from_utf8(manifest("0.3.0"))
+                .unwrap()
+                .replace("\"0.3.0\"", "\"next\"")
+                .into_bytes(),
+        ),
+    ] {
+        let offer = decide(
+            &text,
+            &signer.sign(&text),
+            Some(&signer.public()),
+            "0.2.0",
+            &appimage(),
+        );
+        assert!(
+            matches!(offer, Offer::CantCheck(Unreachable::Unreadable(_))),
+            "{case}: {offer:?}"
+        );
+    }
+}
+
+/// A manifest written and signed by scripts/update_manifest.py with OpenSSL
+/// and a throwaway key (its private half was discarded).
+const OPENSSL_MANIFEST: &[u8] = include_bytes!("../tests/fixtures/update/latest.json");
+const OPENSSL_SIGNATURE: &[u8] = include_bytes!("../tests/fixtures/update/latest.json.sig");
+const OPENSSL_PUBLIC_KEY: &str = include_str!("../tests/fixtures/update/public.pem");
+
+#[test]
+fn a_manifest_signed_by_openssl_verifies_with_its_pem_public_key() {
+    let key = PublicKey::from_pem(OPENSSL_PUBLIC_KEY).expect("the PEM public key");
+    let offer = decide(
+        OPENSSL_MANIFEST,
+        OPENSSL_SIGNATURE,
+        Some(&key),
+        "0.2.0",
+        &appimage(),
+    );
+    let Offer::Update(update) = offer else {
+        panic!("expected an update, got {offer:?}");
+    };
+    assert_eq!(update.version, "0.3.0");
+    assert_eq!(update.download.map(|d| d.size), Some(14));
+    let mut changed = OPENSSL_MANIFEST.to_vec();
+    changed[0] = b' ';
+    assert!(matches!(
+        decide(
+            &changed,
+            OPENSSL_SIGNATURE,
+            Some(&key),
+            "0.2.0",
+            &appimage()
+        ),
+        Offer::SignatureFailed { .. }
+    ));
+}
+
+#[test]
+fn text_that_is_not_one_pem_public_key_is_refused() {
+    for text in [
+        "",
+        "No release key yet.",
+        "-----BEGIN PUBLIC KEY-----\nnot base64!\n-----END PUBLIC KEY-----\n",
+        "-----BEGIN PUBLIC KEY-----\nAAAA\n",
+        &OPENSSL_PUBLIC_KEY.replace("PUBLIC KEY", "PRIVATE KEY"),
+    ] {
+        assert!(PublicKey::from_pem(text).is_none(), "{text:?}");
+    }
+    // Explanatory text around the block is allowed (RFC 7468).
+    let explained = format!("The release key.\n{OPENSSL_PUBLIC_KEY}");
+    assert_eq!(
+        PublicKey::from_pem(&explained),
+        PublicKey::from_pem(OPENSSL_PUBLIC_KEY)
+    );
+}
+
+// ------------------------------------------------- over a loopback server
+
+use crate::example_pack::test_server::{serve, Gate, Reply};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+fn reply(status: u16, body: Vec<u8>) -> Reply {
+    Reply {
+        status,
+        body: Arc::new(body),
+        ..Default::default()
+    }
+}
+
+/// A server publishing `manifest` and `signature` as the latest release.
+fn published(manifest: Vec<u8>, signature: Vec<u8>) -> String {
+    serve(vec![
+        ("/latest.json".into(), reply(200, manifest)),
+        ("/latest.json.sig".into(), reply(200, signature)),
+    ])
+}
+
+fn check_at(base: &str, key: PublicKey, running: &str) -> Option<Offer> {
+    check(
+        &Source::at(base, Some(key)),
+        running,
+        &appimage(),
+        &AtomicBool::new(false),
+    )
+}
+
+#[test]
+fn the_check_reads_the_latest_signed_manifest_from_the_server() {
+    let signer = Signer::new();
+    for (signed, running, offered) in [
+        ("0.3.0", "0.2.0", true),
+        ("0.2.0", "0.2.0", false),
+        ("0.1.0", "0.2.0", false),
+        ("0.3.0-rc.1", "0.2.0", false),
+    ] {
+        let text = manifest(signed);
+        let base = published(text.clone(), signer.sign(&text));
+        let offer = check_at(&base, signer.public(), running).unwrap();
+        match offer {
+            Offer::Update(u) if offered => assert_eq!(u.version, signed),
+            Offer::UpToDate { running: r } if !offered => assert_eq!(r, running),
+            other => panic!("{signed} signed, {running} running: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_served_manifest_with_a_bad_or_missing_signature_fails_its_signature_check() {
+    let signer = Signer::new();
+    let text = manifest("0.3.0");
+    let forged = published(text.clone(), Signer::new().sign(&text));
+    assert!(matches!(
+        check_at(&forged, signer.public(), "0.2.0"),
+        Some(Offer::SignatureFailed { .. })
+    ));
+    let unsigned = serve(vec![("/latest.json".into(), reply(200, text))]);
+    let offer = check_at(&unsigned, signer.public(), "0.2.0");
+    assert!(
+        matches!(offer, Some(Offer::SignatureFailed { ref detail }) if detail.contains("no signature")),
+        "{offer:?}"
+    );
+}
+
+#[test]
+fn no_published_release_says_so() {
+    let base = serve(vec![]);
+    assert_eq!(
+        check_at(&base, Signer::new().public(), "0.2.0"),
+        Some(Offer::CantCheck(Unreachable::NotPublished))
+    );
+}
+
+#[test]
+fn a_server_error_names_its_http_status() {
+    let base = serve(vec![("/latest.json".into(), reply(503, b"busy".to_vec()))]);
+    assert_eq!(
+        check_at(&base, Signer::new().public(), "0.2.0"),
+        Some(Offer::CantCheck(Unreachable::Http(503)))
+    );
+}
+
+#[test]
+fn offline_says_the_server_could_not_be_reached() {
+    // A port nothing listens on: the connection is refused.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let offer = check_at(
+        &format!("http://127.0.0.1:{port}"),
+        Signer::new().public(),
+        "0.2.0",
+    );
+    assert!(
+        matches!(offer, Some(Offer::CantCheck(Unreachable::Network(_)))),
+        "{offer:?}"
+    );
+}
+
+#[test]
+fn cancel_stops_the_check_at_once() {
+    let gate = Gate::default();
+    let base = serve(vec![(
+        "/latest.json".into(),
+        Reply {
+            gate: Some(gate.clone()),
+            ..reply(200, manifest("0.3.0"))
+        },
+    )]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let cancel = cancel.clone();
+        let key = Signer::new().public();
+        std::thread::spawn(move || {
+            check(&Source::at(&base, Some(key)), "0.2.0", &appimage(), &cancel)
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let started = std::time::Instant::now();
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(worker.join().unwrap(), None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    gate.open();
+}
+
+#[test]
+fn the_release_check_uses_only_the_latest_download_address() {
+    let source = Source::release();
+    assert_eq!(
+        source.manifest_url,
+        "https://github.com/daggerboardco/fluidcraft/releases/latest/download/latest.json"
+    );
+    assert_eq!(
+        source.signature_url,
+        "https://github.com/daggerboardco/fluidcraft/releases/latest/download/latest.json.sig"
+    );
+}
+
+// ------------------------------------------------------------ install kind
+
+#[test]
+fn the_install_kind_follows_the_appimage_path_and_the_executable() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("apps");
+    std::fs::create_dir(&folder).unwrap();
+    let image = folder.join("Fluidcraft.AppImage");
+    std::fs::write(&image, b"image").unwrap();
+    let mount = Path::new("/tmp/.mount_Fluid/usr/bin/fluidcraft-gui");
+    assert_eq!(
+        Install::from_paths(Some(&image), mount),
+        Install::AppImage(image.clone())
+    );
+    assert_eq!(
+        Install::from_paths(None, Path::new("/usr/bin/fluidcraft-gui")),
+        Install::PackageManaged
+    );
+    assert_eq!(
+        Install::from_paths(None, Path::new("/opt/fluidcraft/fluidcraft-gui")),
+        Install::CantReplace
+    );
+    // A relative or missing APPIMAGE path is not trusted.
+    assert_eq!(
+        Install::from_paths(Some(Path::new("Fluidcraft.AppImage")), mount),
+        Install::CantReplace
+    );
+    assert_eq!(
+        Install::from_paths(Some(&folder.join("gone.AppImage")), mount),
+        Install::CantReplace
+    );
+    // A link where the AppImage should be is refused (CODING_STANDARDS.md).
+    let link = folder.join("Link.AppImage");
+    std::os::unix::fs::symlink(&image, &link).unwrap();
+    assert_eq!(
+        Install::from_paths(Some(&link), mount),
+        Install::CantReplace
+    );
+}
+
+#[test]
+fn an_appimage_in_a_folder_that_is_not_writable_cannot_replace_itself() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("locked");
+    std::fs::create_dir(&folder).unwrap();
+    let image = folder.join("Fluidcraft.AppImage");
+    std::fs::write(&image, b"image").unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let kind = Install::from_paths(
+        Some(&image),
+        Path::new("/tmp/.mount_x/usr/bin/fluidcraft-gui"),
+    );
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // As root every folder is writable; the check is then meaningless.
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(kind, Install::CantReplace);
+    }
+}
