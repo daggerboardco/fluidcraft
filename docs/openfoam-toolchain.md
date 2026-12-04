@@ -45,6 +45,46 @@ same selected OpenFOAM.
 The CLI uses the environment it is started in. Choosing among several installed
 versions, and installing them, is the OpenFOAM version manager (#71).
 
+System workaround: on Ubuntu 26.04 (the newest LTS) OpenFOAM hangs while it starts
+unless hwloc's OpenGL component is off. There the shell that sources the `etc/bashrc`,
+and every tool an operation starts, get `HWLOC_COMPONENTS=-gl` unless the user's
+environment sets it (docs/adr/0018). Other systems get nothing.
+
+## Set up solver
+
+Set up solver (docs/adr/0018) installs the OpenFOAM this Fluidcraft is tested with. It
+doesn't find installs itself: the selection above decides whether a supported OpenFOAM
+is in use (openfoam.org release 14), so the pinned package lands in `/opt/openfoam14`,
+one of the common locations, and is found like any other install.
+
+On Ubuntu it runs one script as root, after one admin password prompt (`pkexec
+/bin/sh -c …`; polkit's dialog names `/bin/sh`):
+
+1. Adds `/etc/apt/sources.list.d/fluidcraft-openfoam.sources` for
+   `http://dl.openfoam.org/ubuntu` and the system's code name, with openfoam.org's key
+   (fingerprint `678184F120A87A475F6569726C0DAC728B29D817`, `data/openfoam-org.asc`) in
+   its `Signed-By` field, so the key is trusted for that source only. A system that
+   already has a source for dl.openfoam.org keeps it and gets none added (two entries
+   with different keys make apt refuse both). The repository is plain http because its
+   package files redirect to an http mirror and apt refuses an https-to-http redirect;
+   apt checks every file against the repository's signed index.
+2. `apt-get update`.
+3. Lifts a hold on `openfoam14` if there is one (an upgrade), then downloads
+   `openfoam14=20261008` without installing it.
+4. Installs it with `--no-install-recommends` (no ParaView).
+5. `apt-mark hold openfoam14`.
+
+Cancel closes the script's input (Fluidcraft can't signal a process that runs as root).
+Before step 4 the script stops the running command, removes a source it added, puts
+back a hold it lifted and exits; step 4 is never interrupted. Afterwards Preferences →
+OpenFOAM names `/opt/openfoam14/etc/bashrc`. When an app release pins a newer pack than
+the installed one (`dpkg-query`), the app asks before upgrading at start; "Not now"
+keeps the installed solver and isn't asked again for that pin.
+
+`fluidcraft setup-solver` runs the same setup from the command line; `--admin sudo`
+uses `sudo -n` for headless runs, `--admin none` runs it directly as root, and
+`--status` exits 0 only when a supported solver is selected.
+
 Host-compatibility default: every tool an operation starts gets
 `OMPI_MCA_accelerator=null` unless the user's environment or the sourced
 OpenFOAM environment sets `OMPI_MCA_accelerator`. The shell that sources the
