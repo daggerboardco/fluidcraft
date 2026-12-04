@@ -208,6 +208,31 @@ class Solve(unittest.TestCase):
                 install_solve.main([*args, '--example', str(self.example),
                                     '--solidcraft', 'x', '--work', str(self.dir / 'work')])
 
+    def test_without_a_case_it_only_sets_up_the_solver(self):
+        # The release's pipe verification job: Set up solver, then its own tests.
+        program = executable(self.dir / 'fluidcraft', CLI)
+        self.given(setups=[75, 0])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = install_solve.main(['--program', str(program), '--wait', '0'])
+        self.assertEqual(code, 0, stdout.getvalue() + stderr.getvalue())
+        self.assertEqual(self.log(), [
+            'setup-solver --status', 'setup-solver --admin sudo', 'setup-solver --admin sudo',
+            'setup-solver --status'])
+        self.assertIn('PASS  the app finds the solver', stdout.getvalue())
+        self.assertNotIn('mesh and solve', stdout.getvalue())
+
+    def test_a_case_needs_the_converter_and_a_work_folder(self):
+        for missing in ('--solidcraft', '--work'):
+            args = {'--example': str(self.example), '--solidcraft': 'x',
+                    '--work': str(self.dir / 'work')}
+            del args[missing]
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+                install_solve.main(['--appimage', str(self.appimage),
+                                    *[x for pair in args.items() for x in pair]])
+            self.assertIn(missing, err.getvalue())
+        self.assertEqual(self.log() if (self.state / 'log').exists() else [], [])
+
     def test_an_existing_work_folder_is_refused(self):
         (self.dir / 'work').mkdir()
         code, _, err = self.solve()
