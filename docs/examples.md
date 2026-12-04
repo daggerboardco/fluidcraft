@@ -170,6 +170,21 @@ Release assets download without a GitHub account. Until a release carries an
 example's pack, its download fails with HTTP 404 and the app says that the example
 is not published for this version yet (`UNPUBLISHED_NOTICE`, #16).
 
+`python3 scripts/check_pack_downloads.py` asks every pinned pack's release URL for its
+headers without credentials and says whether it downloads anonymously (exit 0 only when
+all answer 200 with their pinned size). Today `pipe 0.1.0` answers HTTP 404, as expected
+while the repository is private.
+
+**When the repository goes public (#97):**
+
+1. Publish the release with its packs (steps 3–4 above).
+2. Run `scripts/check_pack_downloads.py`: every pack must answer 200 with its pinned size.
+3. Replace `PRIVATE_REPO_NOTICE` in `src/example_pack.rs`: a 404 then means the asset is
+   missing for this version, not private ("This example is not published for this
+   version of Fluidcraft yet."); update the test `the_private_repository_notice_is_named`
+   and the paragraph above.
+4. Download each example once in the app from a machine without a GitHub login.
+
 ### In the app
 
 The start page offers each catalogue example as a card (Examples in the rail and on
