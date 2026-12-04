@@ -166,6 +166,13 @@ built examples:
    never creates releases or tags and never replaces an uploaded asset
    (no `--clobber`), because a replaced asset would no longer match the pins.
 
+For a Fluidcraft release (docs/adr/0022), the signing script
+`scripts/sign_release.py` runs steps 2 and 4 on the draft the release workflow made:
+it packs the built examples again, stops if any pack differs from the release commit's
+pin, and uploads the packs only after every check has passed and `latest.json` is
+signed. The pre-publish check (`scripts/check_release.py`) then checks the attached
+packs against the catalogue.
+
 Release assets download without a GitHub account. Until a release carries an
 example's pack, its download fails with HTTP 404 and the app says that the example
 is not published for this version yet (`UNPUBLISHED_NOTICE`, #16).

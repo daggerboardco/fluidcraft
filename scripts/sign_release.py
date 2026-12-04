@@ -21,7 +21,8 @@ draft's files and stops at the first problem; then nothing is signed or uploaded
 Only then does it upload the example packs that aren't attached yet (with
 release_example_packs.py --publish) and latest.json.sig. It never replaces an
 attached file, never creates a release or tag and never publishes. The release
-commit is the commit the draft was created for. Next: the pre-publish check.
+commit is the commit the draft was created for. Needs Python 3.11 or newer and `gh`
+logged in with push access. Next: the pre-publish check.
 """
 import argparse
 import contextlib
