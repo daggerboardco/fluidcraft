@@ -126,6 +126,9 @@ pub struct Step {
     pub label: &'static str,
     /// Cancel stops this step. The installing step runs to its end.
     pub can_cancel: bool,
+    /// The step downloads: a failure may be the server or the network, and
+    /// trying again later can pass.
+    pub downloads: bool,
 }
 
 /// The Ubuntu setup's steps, in order. The script names them by number.
@@ -133,22 +136,27 @@ pub const UBUNTU_STEPS: [Step; 5] = [
     Step {
         label: "Adding openfoam.org's package source",
         can_cancel: true,
+        downloads: false,
     },
     Step {
         label: "Reading the package lists",
         can_cancel: true,
+        downloads: true,
     },
     Step {
         label: "Downloading OpenFOAM 14",
         can_cancel: true,
+        downloads: true,
     },
     Step {
         label: "Installing OpenFOAM 14 (this can't be stopped part-way)",
         can_cancel: false,
+        downloads: false,
     },
     Step {
         label: "Holding OpenFOAM 14 at this version",
         can_cancel: false,
+        downloads: false,
     },
 ];
 
@@ -485,6 +493,8 @@ pub enum Outcome {
     Failed {
         step: Option<&'static str>,
         installing: bool,
+        /// It failed while downloading ([`Step::downloads`]).
+        downloading: bool,
         detail: String,
     },
 }
@@ -542,6 +552,19 @@ impl Outcome {
                 "Nothing was installed, and what the setup changed was put back.".into(),
             ),
         }
+    }
+
+    /// Whether a download failed (the package lists or the package): the
+    /// server or the network, so trying again later can pass. Nothing was
+    /// installed, and what the setup changed was put back.
+    pub fn download_failed(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed {
+                downloading: true,
+                ..
+            }
+        )
     }
 
     /// The system's own words, if any.
@@ -638,6 +661,7 @@ impl Report {
         Outcome::Failed {
             step: step.map(|s| s.label),
             installing: step.is_some_and(|s| !s.can_cancel),
+            downloading: step.is_some_and(|s| s.downloads),
             detail: if detail.is_empty() {
                 match code {
                     Some(code) => format!("exit status {code}"),
@@ -770,6 +794,7 @@ impl Running {
                     Err(error) => Outcome::Failed {
                         step: None,
                         installing: false,
+                        downloading: false,
                         detail: error.to_string(),
                     },
                 });
@@ -799,6 +824,7 @@ impl Running {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Outcome::Failed {
                 step: None,
                 installing: false,
+                downloading: false,
                 detail: "the setup stopped unexpectedly".into(),
             }),
         }

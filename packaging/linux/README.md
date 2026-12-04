@@ -138,3 +138,19 @@ The install test, `.github/workflows/install-test.yml` running
 `scripts/install_test.py`, installs CI's own build with the README's command on
 the newest Ubuntu LTS, signed with a throwaway key, refuses a tampered AppImage
 and a tampered `latest.json`, and starts the installed app on a virtual display.
+Then `scripts/install_solve.py` takes the installed AppImage's own command-line
+program (`--appimage-extract usr/bin/fluidcraft`) and runs, as a user's clicks would:
+`fluidcraft setup-solver --status` (the solver must be missing), `fluidcraft
+setup-solver --admin sudo` (Set up solver; a failed download, exit status 75, is tried
+again up to 3 times, 2 minutes apart), `--status` again (now ready), and `fluidcraft
+example build tests/fixtures/install-pipe --ranks 1`, which meshes and solves a small
+test case (the pipe on a coarse 2 mm mesh, about 6,600 cells; about a minute on one
+desktop core) in the OpenFOAM the app finds and checks that it is steady and within its
+loose ranges (the case's README.md gives each range and why); the script then checks
+`reference.json` against those ranges itself. The STEP converter the build reads the
+case's faces with is not part of the app: the workflow downloads upstream's pinned
+`solidcraft-cli` release and checks its SHA-256 (LICENSES/DEPENDENCIES.md). The
+workflow runs on changes to packaging, the install script, the test case, solver setup
+(`src/solver_setup*.rs`, `src/launch.rs`, the openfoam.org key) and workflows.
+The full pipe example and its reference check, on 4 ranks, belong to the release
+workflow.

@@ -205,6 +205,32 @@ async fn an_existing_openfoam_org_source_is_used_as_it_is() {
     assert!(fake.sources().exists());
 }
 
+#[test]
+fn only_reading_the_package_lists_and_downloading_download() {
+    // A failure there may be openfoam.org's server or the network, and
+    // trying again can pass (the install test retries it, docs/adr/0020).
+    let downloads: Vec<bool> = UBUNTU_STEPS.iter().map(|s| s.downloads).collect();
+    assert_eq!(downloads, [false, true, true, false, false]);
+}
+
+#[tokio::test]
+async fn a_failed_download_is_a_download_failure() {
+    for step in ["update", "download"] {
+        let fake = Fake::new();
+        fake.set("fail", step);
+        let (outcome, _) = set_up(&fake, None).await;
+        assert!(outcome.download_failed(), "{step}: {outcome:?}");
+    }
+    for outcome in [
+        Outcome::Installed,
+        Outcome::Cancelled,
+        Outcome::Dismissed,
+        Outcome::NotAllowed("sudo: a password is required".into()),
+    ] {
+        assert!(!outcome.download_failed(), "{outcome:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_failed_update_says_which_step_and_removes_the_source_it_added() {
     let fake = Fake::new();
@@ -217,6 +243,7 @@ async fn a_failed_update_says_which_step_and_removes_the_source_it_added() {
         Outcome::Failed {
             step: Some(UBUNTU_STEPS[1].label),
             installing: false,
+            downloading: true,
             detail: "E: stand-in update failure".into(),
         }
     );
@@ -233,7 +260,7 @@ async fn a_repair_keeps_its_own_source_when_it_fails() {
     fake.set("fail", "download");
     let (outcome, _) = set_up(&fake, None).await;
     assert!(
-        matches!(outcome, Outcome::Failed { step: Some(s), installing: false, .. } if s == UBUNTU_STEPS[2].label),
+        matches!(outcome, Outcome::Failed { step: Some(s), installing: false, downloading: true, .. } if s == UBUNTU_STEPS[2].label),
         "{outcome:?}"
     );
     assert_eq!(
@@ -252,9 +279,11 @@ async fn a_failed_installation_says_so_and_keeps_the_source() {
         Outcome::Failed {
             step: Some(UBUNTU_STEPS[3].label),
             installing: true,
+            downloading: false,
             detail: "E: stand-in install failure".into(),
         }
     );
+    assert!(!outcome.download_failed());
     assert!(fake.sources().exists());
     assert!(!fake.log().contains(&HOLD.to_owned()));
 }

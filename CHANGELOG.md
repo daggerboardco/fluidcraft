@@ -67,7 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again. When this Fluidcraft pins a newer pack than the one installed, it asks before
   upgrading; the installed solver keeps working until then. Other systems are pointed
   to openfoam.org. `fluidcraft setup-solver` runs the same setup without the window
-  (`--admin sudo` for headless runs) and `--status` reports whether it is needed.
+  (`--admin sudo` for headless runs) and `--status` reports whether it is needed; it
+  exits with status 75 when a download failed, so a script can try again (#111).
 - On Ubuntu 26.04 every OpenFOAM environment load and tool gets
   `HWLOC_COMPONENTS=-gl` unless the user's environment sets it: OpenFOAM hangs while it
   starts there otherwise (#108, docs/adr/0018).
@@ -89,6 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs the README's command on the newest Ubuntu LTS against CI's own build, signed
   with a throwaway key, refuses a tampered AppImage and a tampered `latest.json`, and
   starts the installed app on a virtual display (`.github/workflows/install-test.yml`).
+  With the installed app's own program it then runs Set up solver, trying a failed
+  openfoam.org download again, meshes and solves a small test case on one rank (the pipe
+  on a coarse mesh, `tests/fixtures/install-pipe`) and checks that it is steady and
+  within loose ranges, such as flow out equal to flow in (#111).
 - Help → **Check for updates…** (#107, docs/adr/0021) says whether a newer Fluidcraft
   exists. It reads the latest release's `latest.json` and its ML-DSA-87 signature
   (`latest.json.sig`) with no GitHub API call, and trusts nothing in it until the
@@ -468,6 +473,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The command-line program's `check`, `mesh`, `solve`, `parallel` and `example build`
+  find OpenFOAM as the app does when none is sourced in the shell: the first common
+  install location, such as `/opt/openfoam14` from Set up solver, loaded the same way
+  (#111). An OpenFOAM already sourced is used as before.
 - A pressure condition's velocity is now `pressureInletOutletVelocity` (docs/adr/0010),
   instead of `inletOutlet` with zero inflow: flow may cross a Static pressure surface
   either way. Types read "Velocity" and "Pressure" (were "Velocity inlet" and "Pressure

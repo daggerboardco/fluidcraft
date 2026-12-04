@@ -8,7 +8,7 @@ The first release must install with one command or one click, solver included, a
   - checks that a tampered download is refused;
   - sets up the solver through the app's own "Set up solver" step;
   - starts the app on a virtual display, checks that it stays up and keeps a screenshot;
-  - meshes and solves the pipe example in the app and checks its result.
+  - meshes and solves a small test case with the app and checks its result: the pipe on a coarse mesh, so the test takes minutes. The full pipe example and its reference check run before every release.
 
   The download and its manifest are built from the commit under test and signed with a throwaway key made for that run; the real signing key never reaches CI.
 - **Nightly:** the install test runs on `main` every night when there are new commits. A failure opens or updates one tracking issue.
@@ -24,5 +24,5 @@ The first release must install with one command or one click, solver included, a
 
 ## Consequences
 
-- CI needs a way to drive the app's solver setup and the pipe example without a person, using the same code paths a user would.
+- CI needs a way to drive the app's solver setup and a solve (the install test's small case, and the pipe example before a release) without a person, using the same code paths a user would.
 - Installing the solver from openfoam.org in CI depends on openfoam.org being reachable; a failure caused by a download is retried before anyone treats it as a broken release.
