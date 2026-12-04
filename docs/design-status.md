@@ -26,6 +26,7 @@ Last updated: 2026-12-03.
 | Undo: interaction with saves, recovery and simulation history (#67) | ADR 0015 (Consequences): Save keeps the history; Open, recovery, New, Close and switching scenario from Simulation history clear it. Implemented (#145) |
 | Gravity through the pressure, off by default | CONTEXT.md (Gravity, Solve dialog); ADR 0017 |
 | First release: Linux install (user-level AppImage on Ubuntu, AUR on Arch) and ML-DSA-87 update signatures | ADR 0019 |
+| Release testing: install from scratch and solve the pipe example on Arch and the newest Ubuntu LTS | ADR 0020 |
 | Boundary condition rules: direction, Static or Total pressure, per-body checks, external box size and faces | CONTEXT.md (Boundary condition, External volume); ADR 0010 |
 | Inlet turbulence: intensity definition, external viscosity ratio; near-wall treatment and y+ warning | CONTEXT.md (Inlet turbulence, Output bar); ADR 0011, ADR 0013 |
 | Wall layers: whole-stack layer factor, one gradation (Auto 1.2) | CONTEXT.md (Wall layers); ADR 0012 |
