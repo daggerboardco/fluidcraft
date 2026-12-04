@@ -806,7 +806,9 @@ fn update_check_scenes() {
 #[test]
 #[ignore = "writes screenshots; set FLUIDCRAFT_SHOTS_DIR and run with --ignored"]
 fn solver_setup_scenes() {
-    use crate::solver_setup::tests::{app_with, DOWNLOADING, FAILED, INSTALLED, INSTALLING};
+    use crate::solver_setup::tests::{
+        app_with, ARCH_BUILDING, ARCH_FAILED_CHECK, DOWNLOADING, FAILED, INSTALLED, INSTALLING,
+    };
     use fluidcraft::solver_setup::Solver;
     let dir = std::path::PathBuf::from(
         std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
@@ -910,11 +912,51 @@ fn solver_setup_scenes() {
     let mut shot = Shot::new();
     let mut app = app_with(INSTALLED);
     app.solver_setup.host = std::sync::Arc::new(crate::solver_setup::tests::Scripted {
-        distro: fluidcraft::solver_setup::Distro::Arch,
+        distro: fluidcraft::solver_setup::Distro::parse(
+            "ID=fedora\nPRETTY_NAME=\"Fedora Linux 43\"\n",
+        ),
         script: INSTALLED,
     });
     app.open_preferences_at(preferences::PAGE_OPENFOAM);
     app.prefs_dialog.installs = preferences::Pending::Ready(Vec::new());
-    until(&mut shot, &mut app, "Set up solver works on Ubuntu.");
+    until(
+        &mut shot,
+        &mut app,
+        "Set up solver works on Ubuntu and Arch Linux.",
+    );
     shot.save(&mut app, &dir, "solver-10-preferences-other-system");
+
+    // Arch: the package is built as the user and its libraries checked.
+    let arch = |script| {
+        let mut app = app_with(script);
+        app.solver_setup.host = std::sync::Arc::new(crate::solver_setup::tests::Scripted {
+            distro: fluidcraft::solver_setup::Distro::Arch,
+            script,
+        });
+        app
+    };
+    let mut shot = Shot::new();
+    let mut app = arch(ARCH_BUILDING);
+    app.solver_found(Solver::Missing, true);
+    until(&mut shot, &mut app, "Fluidcraft needs OpenFOAM");
+    shot.click(&mut app, "Set up solver");
+    until(&mut shot, &mut app, "Building the solver package");
+    shot.save(&mut app, &dir, "solver-11-arch-building");
+
+    // Arch: the library check failed (Arch's libraries changed).
+    let mut shot = Shot::new();
+    let mut app = arch(ARCH_FAILED_CHECK);
+    app.solver_found(Solver::Missing, true);
+    until(&mut shot, &mut app, "Fluidcraft needs OpenFOAM");
+    shot.click(&mut app, "Set up solver");
+    until(&mut shot, &mut app, "Set up solver failed");
+    shot.save(&mut app, &dir, "solver-12-arch-library-check-failed");
+
+    // Preferences → OpenFOAM on Arch.
+    let mut shot = Shot::new();
+    let mut app = arch(INSTALLED);
+    app.open_preferences_at(preferences::PAGE_OPENFOAM);
+    app.prefs_dialog.installs = preferences::Pending::Ready(Vec::new());
+    until(&mut shot, &mut app, "Set up solver…");
+    shot.save(&mut app, &dir, "solver-13-preferences-arch");
 }

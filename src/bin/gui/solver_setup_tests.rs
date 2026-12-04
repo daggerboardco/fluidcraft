@@ -13,6 +13,13 @@ pub(crate) const DOWNLOADING: &str = "printf 'fluidcraft:started\\nfluidcraft:st
 pub(crate) const INSTALLING: &str = "printf 'fluidcraft:started\\nfluidcraft:step 4\\npmstatus:openfoam14:60:Preparing to configure openfoam14\\n'; cat >/dev/null; exit 0";
 pub(crate) const INSTALLED: &str =
     "printf 'fluidcraft:started\\nfluidcraft:step 5\\nfluidcraft:done\\n'";
+/// The Arch setup held while it builds, then while it installs the
+/// libraries the solver needs (each until its input closes).
+pub(crate) const ARCH_BUILDING: &str = "printf 'fluidcraft:started\\nfluidcraft:step 1\\nfluidcraft:step 2\\nfluidcraft:step 3\\nfluidcraft:step 4\\n==> Starting check()...\\ncheck-libraries: all 311 programs and libraries find their libraries.\\n'; cat >/dev/null; printf 'fluidcraft:removed-packages\\nfluidcraft:cancelled\\n'; exit 130";
+/// The Arch setup's library check failed: Arch's libraries changed.
+pub(crate) const ARCH_FAILED_CHECK: &str = "printf 'fluidcraft:started\\nfluidcraft:step 1\\nfluidcraft:step 2\\nfluidcraft:step 3\\nfluidcraft:step 4\\n==> Starting check()...\\n'; printf 'platforms/linux64GccDPInt32Opt/bin/foamRun:\\n    libmpi.so.40 => not found\\ncheck-libraries: 214 of 311 files need libraries this system does not have.\\ncheck-libraries: Arch packages have changed since this package was made; it needs a new release.\\n==> ERROR: A failure occurred in check().\\n' >&2; printf 'fluidcraft:removed-packages\\nfluidcraft:failed 4\\n'; exit 1";
+pub(crate) const ARCH_INSTALLING_LIBRARIES: &str =
+    "printf 'fluidcraft:started\\nfluidcraft:step 3\\n'; cat >/dev/null; exit 0";
 pub(crate) const FAILED: &str = "printf 'fluidcraft:started\\nfluidcraft:step 2\\n'; echo 'E: The repository is not signed.' >&2; printf 'fluidcraft:failed 2\\n'; exit 1";
 
 pub(crate) struct Scripted {
@@ -343,6 +350,105 @@ fn preferences_has_set_up_solver_on_ubuntu_and_the_download_link_elsewhere() {
     let shown = until(&mut app, &ctx, "the page", |s| {
         has(s, "Download OpenFOAM from openfoam.org")
     });
-    assert!(has(&shown, "Set up solver works on Ubuntu. On the test system, install openfoam.org OpenFOAM 14, then choose its folder above."), "{shown:?}");
+    assert!(has(&shown, "Set up solver works on Ubuntu and Arch Linux. On the test system, install openfoam.org OpenFOAM 14, then choose its folder above."), "{shown:?}");
     assert!(!has(&shown, "Set up solver…"));
+}
+
+/// A workspace on Arch whose setup runs `script`.
+fn arch_app_with(script: &'static str) -> Workspace {
+    let mut app = app_with(script);
+    app.solver_setup.host = Arc::new(Scripted {
+        distro: Distro::Arch,
+        script,
+    });
+    app
+}
+
+#[test]
+fn on_arch_the_setup_is_offered_and_the_build_can_be_cancelled() {
+    let ctx = context();
+    let mut app = arch_app_with(ARCH_BUILDING);
+    app.solver_found(Solver::Missing, true);
+    let shown = until(&mut app, &ctx, "the offer", |s| has(s, NOT_FOUND));
+    assert!(has(&shown, "Set up solver"), "{shown:?}");
+    click_named(&mut app, &ctx, SIZES[0], "Set up solver");
+    let shown = until(&mut app, &ctx, "building", |s| {
+        has(s, "Building the solver package and checking its libraries…")
+    });
+    assert!(
+        has(
+            &shown,
+            "check-libraries: all 311 programs and libraries find their libraries."
+        ),
+        "{shown:?}"
+    );
+    assert!(!has(
+        &shown,
+        "The installation can't be stopped part-way. Fluidcraft keeps working meanwhile."
+    ));
+    click_named(&mut app, &ctx, SIZES[0], "Cancel");
+    let shown = until(&mut app, &ctx, "cancelled", |s| {
+        has(s, "Set up solver was cancelled.")
+    });
+    assert!(has(&shown, "Try again"), "{shown:?}");
+    assert_eq!(app.solver_setup.outcome(), Some(&Outcome::Cancelled));
+}
+
+#[test]
+fn on_arch_installing_the_libraries_cant_be_cancelled() {
+    let ctx = context();
+    let mut app = arch_app_with(ARCH_INSTALLING_LIBRARIES);
+    app.solver_found(Solver::Missing, true);
+    frame(&mut app, &ctx, vec![]);
+    click_named(&mut app, &ctx, SIZES[0], "Set up solver");
+    let shown = until(&mut app, &ctx, "installing", |s| {
+        has(
+            s,
+            "Installing the libraries OpenFOAM needs (this can't be stopped part-way)…",
+        )
+    });
+    assert!(has(
+        &shown,
+        "The installation can't be stopped part-way. Fluidcraft keeps working meanwhile."
+    ));
+    let output = frame(&mut app, &ctx, vec![]);
+    let tree = output.platform_output.accesskit_update.unwrap();
+    let cancel = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Cancel"))
+        .map(|(_, n)| n.is_disabled());
+    assert_eq!(cancel, Some(true), "Cancel is not disabled");
+}
+
+#[test]
+fn on_arch_a_found_source_built_openfoam_offers_nothing() {
+    // The AUR's source-built openfoam-org package installs under
+    // /opt/OpenFOAM/OpenFOAM-14; found and supported, it is used as it is.
+    let root = tempfile::tempdir().unwrap();
+    let etc = root.path().join("opt/OpenFOAM/OpenFOAM-14/etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    std::fs::write(
+        etc.join("bashrc"),
+        "export WM_PROJECT=OpenFOAM\nexport WM_PROJECT_VERSION=14\n",
+    )
+    .unwrap();
+    let install = fluidcraft::launch::Install::Detected(etc.join("bashrc"));
+    let solver = setup::status(&install, || unreachable!("not the solver package"));
+    assert_eq!(solver, Solver::Ready);
+    let mut app = arch_app_with(ARCH_BUILDING);
+    app.solver_found(solver, true);
+    assert!(!app.solver_setup.is_open());
+}
+
+#[test]
+fn preferences_has_set_up_solver_on_arch() {
+    let ctx = context();
+    let mut app = arch_app_with(ARCH_BUILDING);
+    app.open_preferences_at(preferences::PAGE_OPENFOAM);
+    let shown = until(&mut app, &ctx, "the page", |s| has(s, "Set up solver…"));
+    assert!(
+        !has(&shown, "Download OpenFOAM from openfoam.org"),
+        "{shown:?}"
+    );
 }

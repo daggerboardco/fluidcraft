@@ -19,8 +19,9 @@ pub enum Command {
     /// Locate and validate the OpenFOAM installation.
     Check,
 
-    /// Set up solver: install openfoam.org's pinned OpenFOAM on Ubuntu with
-    /// one admin prompt (docs/adr/0018), or report whether it is needed.
+    /// Set up solver: install openfoam.org's pinned OpenFOAM on Ubuntu or
+    /// Arch with one admin prompt (docs/adr/0018), or report whether it is
+    /// needed.
     SetupSolver {
         /// How to get admin rights: the desktop's password prompt
         /// (pkexec), `sudo -n` (never asks; for headless runs), or none

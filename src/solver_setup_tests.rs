@@ -119,6 +119,7 @@ impl Host for Fake {
         Paths {
             apt: self.file("apt"),
             path: format!("{}:/usr/bin:/bin", self.file("bin").display()),
+            ..Paths::default()
         }
     }
 }
@@ -357,7 +358,10 @@ async fn a_closed_or_refused_admin_prompt_runs_nothing() {
 
 #[tokio::test]
 async fn other_systems_are_not_set_up() {
-    for os in ["ID=arch\n", "ID=fedora\nPRETTY_NAME=\"Fedora Linux 43\"\n"] {
+    for os in [
+        "ID=fedora\nPRETTY_NAME=\"Fedora Linux 43\"\n",
+        "ID=ubuntu\nVERSION_ID=\"26.04\"\n",
+    ] {
         let mut fake = Fake::new();
         fake.admin = Admin::Never;
         fake.distro = Distro::parse(os);
