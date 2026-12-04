@@ -211,6 +211,9 @@ pub fn ubuntu_script(codename: &str, paths: &Paths) -> String {
     );
     format!(
         r#"set -u
+# Fluidcraft may quit while this runs; writing to its closed output must
+# not stop the setup (an ignored signal stays ignored in apt-get and dpkg).
+trap '' PIPE
 PATH={path}; export PATH
 DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND
 LC_ALL=C.UTF-8; export LC_ALL

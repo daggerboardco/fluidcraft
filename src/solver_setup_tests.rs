@@ -482,3 +482,32 @@ fn the_solver_status_follows_the_selected_install() {
     };
     assert!(!outdated.needs_setup());
 }
+
+#[test]
+fn quitting_during_the_installation_lets_it_finish_and_hold() {
+    // Fluidcraft quits: the script's input closes and nobody reads its
+    // output any more. The installation and the hold still complete.
+    use std::io::BufRead;
+    let fake = Fake::new();
+    fake.set("block", "install-briefly");
+    let (script, _) = script(&fake.distro, &fake.paths()).unwrap();
+    let mut child = fake
+        .as_admin(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    while let Some(Ok(line)) = lines.next() {
+        if line == "fluidcraft:step 4" {
+            break;
+        }
+    }
+    drop(lines);
+    drop(child.stdin.take());
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status:?}");
+    assert!(fake.held(), "the hold was not set");
+    assert_eq!(fake.log().last().map(String::as_str), Some(HOLD));
+}
