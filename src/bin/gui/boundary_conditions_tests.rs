@@ -634,6 +634,9 @@ fn faces_are_ticked_by_keyboard_in_the_dialog_and_saved() {
     );
     // Saved with the document and back with it.
     let path = root.join("pipe.flc");
+    // The frames above may have started a recovery snapshot: the app queues
+    // Save behind it, so wait for it as the app would (#102).
+    crate::home::tests::drain(&mut app);
     app.save_document(path.clone()).unwrap();
     crate::home::tests::drain(&mut app);
     let mut reopened = Workspace::default();
