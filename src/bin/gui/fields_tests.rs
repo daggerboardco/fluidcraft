@@ -696,6 +696,9 @@ fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<
         }
     }
     assert!(found);
+    // The frames above may have started a recovery snapshot: the app queues
+    // Save behind it, so wait for it as the app would (#102).
+    crate::home::tests::drain(&mut app);
     // An automatic recovery-style write reads the document; the field stays.
     app.save_document(root.path().join("snapshot.flc"))?;
     assert!(app.documents.persisting());

@@ -251,7 +251,7 @@ mod tests {
         assert!(exited_during_scan(&Error::from(ErrorKind::NotFound)));
         assert!(exited_during_scan(&Error::from(ErrorKind::NotADirectory)));
         assert!(exited_during_scan(&Error::from_raw_os_error(libc::ESRCH)));
-        assert!(!exited_during_scan(&Error::from_raw_os_error(libc::EACCES)));
+        assert!(!exited_during_scan(&Error::from_raw_os_error(libc::EPERM)));
         assert!(!exited_during_scan(&Error::from_raw_os_error(libc::EIO)));
     }
 

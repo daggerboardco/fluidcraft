@@ -558,16 +558,20 @@ impl RunLock {
                     if e.kind() == std::io::ErrorKind::AlreadyExists
                         && std::time::Instant::now() < deadline =>
                 {
-                    // Read before judging: a clearer removes the lock before
-                    // its `.clearing`, so a `.clearing` gone by the time it
-                    // is read again means the clearer finished (#102).
-                    let ours = clearing_by_this_process(case);
                     match clear_stale_lock(case) {
                         Ok(StaleLock::Cleared | StaleLock::Absent) => {}
                         _ => {
                             #[cfg(test)]
                             clear_judged();
-                            if ours || clearing_by_this_process(case) {
+                            // A clearer (this process or another) may have
+                            // removed the lock since it was judged: try again
+                            // while the lock is gone (#102). A lock that is
+                            // still there and not being cleared here fails.
+                            let gone = matches!(
+                                std::fs::symlink_metadata(&lock_path),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                            );
+                            if gone || clearing_by_this_process(case) {
                                 std::thread::sleep(std::time::Duration::from_millis(5))
                             } else {
                                 break Err(e);
@@ -1049,6 +1053,35 @@ mod lock_tests {
             *hook.borrow_mut() = Some(Box::new(move || {
                 std::fs::remove_file(&lock).unwrap();
                 std::fs::remove_file(&clearing).unwrap();
+            }))
+        });
+        let acquired = RunLock::acquire(case.path());
+        assert!(acquired.is_ok(), "{:?}", acquired.err());
+        assert!(CLEAR_JUDGED.with(|h| h.borrow().is_none()), "hook ran");
+    }
+
+    /// #102: another process links `.clearing` first, so this one judges the
+    /// lock Held; that process then removes the lock, and has not yet
+    /// removed its `.clearing`, when this one checks again. The lock is gone,
+    /// so acquiring tries again and gets the case.
+    #[test]
+    fn acquire_tries_again_when_another_clearer_removed_the_lock_mid_check() {
+        let case = tempfile::tempdir().unwrap();
+        write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
+        let clearing = case.path().join(format!("{LOCK_FILE}.clearing"));
+        std::fs::write(
+            &clearing,
+            serde_json::to_vec(&LockOwner::current(LockPurpose::Mutation)).unwrap(),
+        )
+        .unwrap();
+        let lock = case.path().join(LOCK_FILE);
+        let other = dead_owner(LockPurpose::Mutation);
+        let (lock_in, clearing_in) = (lock.clone(), clearing.clone());
+        CLEAR_JUDGED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_file(&lock_in).unwrap();
+                // Still there, and not this process's.
+                std::fs::write(&clearing_in, serde_json::to_vec(&other).unwrap()).unwrap();
             }))
         });
         let acquired = RunLock::acquire(case.path());

@@ -524,14 +524,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A case could be left looking locked after a mesh or solve step that ended normally:
-  if any other process on the machine exited while Fluidcraft checked that the step's
-  processes were gone, the check reported itself as incomplete and kept the case lock
-  (#102).
-- Starting work on a case could fail with "case is locked or unavailable" when another
-  part of Fluidcraft finished clearing a lock left by an earlier crash at the same moment.
-  It now waits and tries again (#102).
-
+- A case could stay locked after Generate mesh or Solve finished normally: if any other
+  program on the computer exited while Fluidcraft was confirming that the run's
+  processes had stopped, it could not confirm it and kept the case lock (#102).
+- Starting work on a case could fail with "case is locked or unavailable" when
+  Fluidcraft, in this or another window, was clearing a lock left by a crash at the same
+  moment. It now tries again once the lock is gone (#102).
 - A STEP model that states its length unit, imported first into a study whose Unit
   system is not mm, was scaled as if its numbers were in the study's unit (an mm model in
   an inch study came in 25.4 times too large). Such a model is now imported at the size
