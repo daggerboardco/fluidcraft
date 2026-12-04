@@ -467,9 +467,8 @@ pub fn install(download: &Download, image: &Path, transfer: &Transfer) -> Result
     regular_file(image)?;
     let partial = partial_path(image);
     match std::fs::symlink_metadata(&partial) {
-        Ok(m) if m.file_type().is_file() => std::fs::remove_file(&partial).map_err(|e| {
-            failed(format!("couldn't remove an earlier partial download: {e}"))
-        })?,
+        Ok(m) if m.file_type().is_file() => std::fs::remove_file(&partial)
+            .map_err(|e| failed(format!("couldn't remove an earlier partial download: {e}")))?,
         Ok(_) => {
             return Err(failed(format!(
                 "{} is in the way of the download and isn't a file; remove it and try again",
@@ -561,8 +560,7 @@ fn allowed_download(download: &Download) -> Result<(), String> {
             "refusing to download from `{url}`: only an https address of the file `{name}` is allowed"
         ));
     }
-    let hex = download.sha256.len() == 64
-        && download.sha256.bytes().all(|b| b.is_ascii_hexdigit());
+    let hex = download.sha256.len() == 64 && download.sha256.bytes().all(|b| b.is_ascii_hexdigit());
     if !hex {
         return Err("the update information has no valid SHA-256 checksum".into());
     }
@@ -669,7 +667,9 @@ fn download_into(
         (0, Some(1)) => Err(failed(
             "the server redirected to an address that isn't allowed".into(),
         )),
-        (0, Some(23)) => Err(failed("couldn't write the download; the disk may be full".into())),
+        (0, Some(23)) => Err(failed(
+            "couldn't write the download; the disk may be full".into(),
+        )),
         (0, _) => {
             let error = error.trim().trim_start_matches("curl: ");
             Err(failed(if error.is_empty() {
@@ -784,7 +784,9 @@ pub(crate) fn relaunch_env(
         })
     };
     env.into_iter()
-        .filter(|(key, _)| !["APPIMAGE", "APPDIR", "ARGV0", "OWD"].contains(&&*key.to_string_lossy()))
+        .filter(|(key, _)| {
+            !["APPIMAGE", "APPDIR", "ARGV0", "OWD"].contains(&&*key.to_string_lossy())
+        })
         .filter_map(|(key, value)| {
             let items: Vec<&[u8]> = value.as_bytes().split(|b| *b == b':').collect();
             if !items.iter().any(|item| inside(item)) {

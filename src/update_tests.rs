@@ -529,7 +529,10 @@ fn unchanged(image: &Path) {
 fn a_download_that_does_not_match_the_signed_checksum_is_deleted_and_nothing_changes() {
     // The server sends other bytes than the manifest's SHA-256 names, of the
     // same size and of another size.
-    for sent in [b"tampered 0.3.0".to_vec(), b"tampered, longer 0.3.0".to_vec()] {
+    for sent in [
+        b"tampered 0.3.0".to_vec(),
+        b"tampered, longer 0.3.0".to_vec(),
+    ] {
         let new = release(
             |r| serve(vec![("/v0.3.0/Fluidcraft-0.3.0-x86_64.AppImage".into(), r)]),
             sent,
@@ -639,9 +642,15 @@ fn only_an_https_address_of_the_signed_file_name_is_downloaded() {
             ..good.clone()
         });
     }
-    for name in ["../Fluidcraft.AppImage", ".Fluidcraft.AppImage", "fluidcraft.tar.gz"] {
+    for name in [
+        "../Fluidcraft.AppImage",
+        ".Fluidcraft.AppImage",
+        "fluidcraft.tar.gz",
+    ] {
         refused(Download {
-            url: format!("https://github.com/daggerboardco/fluidcraft/releases/download/v0.3.0/{name}"),
+            url: format!(
+                "https://github.com/daggerboardco/fluidcraft/releases/download/v0.3.0/{name}"
+            ),
             name: name.into(),
             ..good.clone()
         });
@@ -782,6 +791,9 @@ fn the_new_copy_starts_in_the_original_folder_and_inherits_no_open_files() {
     assert!(status.success());
     assert_eq!(
         std::fs::read_to_string(&report).unwrap(),
-        format!("{}\nPATH=/usr/bin:/bin\nAPPDIR=unset\nclosed\n", owd.display())
+        format!(
+            "{}\nPATH=/usr/bin:/bin\nAPPDIR=unset\nclosed\n",
+            owd.display()
+        )
     );
 }
