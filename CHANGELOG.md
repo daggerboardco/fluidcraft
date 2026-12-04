@@ -69,6 +69,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to openfoam.org. `fluidcraft setup-solver` runs the same setup without the window
   (`--admin sudo` for headless runs) and `--status` reports whether it is needed; it
   exits with status 75 when a download failed, so a script can try again (#111).
+- **Set up solver on Arch** (#112, docs/adr/0018). It builds the solver package
+  `openfoam14-bin`, which repackages openfoam.org's Ubuntu 26.04 build of pack 20261008
+  (pinned SHA-256) with Arch's own libraries and no ParaView, and installs it with
+  pacman, asking for the admin password once. makepkg runs as the user, never as root.
+  The libraries the solver needs are installed first, so the package's library check
+  runs while it is built; if the build fails or is cancelled they are removed again.
+  The AUR's source-built `openfoam-org` package is found and used when it is installed.
+  The recipe is in `packaging/aur/openfoam14-bin`, ready for the AUR. The install test
+  runs on a clean Arch container too: Set up solver as a normal user, then the small
+  test case meshed, solved and checked.
 - On Ubuntu 26.04 every OpenFOAM environment load and tool gets
   `HWLOC_COMPONENTS=-gl` unless the user's environment sets it: OpenFOAM hangs while it
   starts there otherwise (#108, docs/adr/0018).

@@ -55,10 +55,10 @@ environment sets it (docs/adr/0018). Other systems get nothing.
 
 ## Set up solver
 
-Set up solver (docs/adr/0018) installs the OpenFOAM this Fluidcraft is tested with. It
-doesn't find installs itself: the selection above decides whether a supported OpenFOAM
-is in use (openfoam.org release 14), so the pinned package lands in `/opt/openfoam14`,
-one of the common locations, and is found like any other install.
+Set up solver (docs/adr/0018) installs the OpenFOAM this Fluidcraft is tested with, on
+Ubuntu and Arch. It doesn't find installs itself: the selection above decides whether a
+supported OpenFOAM is in use (openfoam.org release 14), so the pinned package lands in
+`/opt/openfoam14`, one of the common locations, and is found like any other install.
 
 On Ubuntu it runs one script as root, after one admin password prompt (`pkexec
 /bin/sh -c …`; polkit's dialog names `/bin/sh`):
@@ -84,12 +84,42 @@ OpenFOAM names `/opt/openfoam14/etc/bashrc`. When an app release pins a newer pa
 the installed one (`dpkg-query`), the app asks before upgrading at start; "Not now"
 keeps the installed solver and isn't asked again for that pin.
 
+On Arch it builds the solver package `openfoam14-bin`
+(`packaging/aur/openfoam14-bin`, the same recipe as the AUR's) and installs it with
+pacman, in one script as root after one admin password prompt. makepkg refuses to run
+as root, so the script runs it as the user who started Fluidcraft (`setpriv`; `nobody`
+when Fluidcraft itself runs as root), in a new folder under `/var/tmp` that the script
+writes the recipe into and removes when it ends:
+
+1. Downloads openfoam.org's Ubuntu 26.04 package of pack 20261008 and checks its
+   pinned SHA-256 (`makepkg --verifysource`).
+2. Asks pacman which of the solver's libraries (`openmpi`, `scotch`, `zlib`, `libgomp`,
+   `gcc-libs`, `glibc`, `bash`) and makepkg's `fakeroot` are missing (`pacman -T`), and
+   downloads them (`pacman -Sw`). It never refreshes the package lists: `pacman -Sy`
+   without `-u` is a partial upgrade. A system whose lists are too old to download
+   from fails here; update the system, then try again.
+3. Installs them as dependencies.
+4. Builds the package (`makepkg --check`): its library check runs `ldd` over every
+   program and library with the OpenFOAM `etc/bashrc` library path, and fails the
+   build if one is missing. If this step fails or is cancelled, the packages step 3
+   installed are removed again.
+5. Installs it with `pacman -U`, then removes `fakeroot` if step 3 installed it.
+
+The package installs `/opt/openfoam14`, so it is found like the Ubuntu package.
+Steps 3 and 5 are never interrupted; a cancel asked for during step 3 takes effect
+after it. Cancel stops makepkg's own download too: each step runs in a process
+group of its own. The installed pack is read with `pacman -Q openfoam14-bin`.
+The AUR's source-built `openfoam-org` package installs to
+`/opt/OpenFOAM/OpenFOAM-14`, another common location, so it is found and used
+as it is, and Set up solver isn't offered.
+
 `fluidcraft setup-solver` runs the same setup from the command line; `--admin sudo`
 uses `sudo -n` for headless runs, `--admin none` runs it directly as root, and
 `--status` exits 0 only when a supported solver is selected. It exits 0 when the solver
 is set up, 75 (`EX_TEMPFAIL`) when a download failed (reading the package lists or
 downloading the package: openfoam.org's server or the network, so trying again later
-can pass; what the setup changed was put back), and 1 for any other failure.
+can pass; what the setup changed was put back; on Arch also downloading the libraries
+it needs), and 1 for any other failure.
 
 Host-compatibility default: every tool an operation starts gets
 `OMPI_MCA_accelerator=null` unless the user's environment or the sourced
