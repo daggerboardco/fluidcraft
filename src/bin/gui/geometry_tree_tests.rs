@@ -558,6 +558,9 @@ fn each_body_of_a_step_model_is_a_piece_that_hides_its_own_faces() {
     app.set_piece_visible(&Key::Part(1), true);
     // Saved and reopened: the hidden body stays hidden, its faces too.
     let path = dir.path().join("bodies.flc");
+    // The frames above may have started a recovery snapshot: the app queues
+    // Save behind it, so wait for it as the app would (#102).
+    crate::home::tests::drain(&mut app);
     app.save_document(path.clone()).unwrap();
     crate::home::tests::drain(&mut app);
     let mut reopened = Workspace::default();

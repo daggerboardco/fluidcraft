@@ -171,6 +171,19 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 #[cfg(test)]
+thread_local! {
+    /// Tests run this in `RunLock::acquire_as` after `clear_stale_lock`
+    /// found a lock it could not clear, before `.clearing` is read again.
+    static CLEAR_JUDGED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn clear_judged() {
+    if let Some(hook) = CLEAR_JUDGED.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
+}
+#[cfg(test)]
 fn clearing_appeared() {
     if let Some(hook) = CLEARING_APPEARED.with(|h| h.borrow_mut().take()) {
         hook();
@@ -545,12 +558,21 @@ impl RunLock {
                     if e.kind() == std::io::ErrorKind::AlreadyExists
                         && std::time::Instant::now() < deadline =>
                 {
+                    // Read before judging: a clearer removes the lock before
+                    // its `.clearing`, so a `.clearing` gone by the time it
+                    // is read again means the clearer finished (#102).
+                    let ours = clearing_by_this_process(case);
                     match clear_stale_lock(case) {
                         Ok(StaleLock::Cleared | StaleLock::Absent) => {}
-                        _ if clearing_by_this_process(case) => {
-                            std::thread::sleep(std::time::Duration::from_millis(5))
+                        _ => {
+                            #[cfg(test)]
+                            clear_judged();
+                            if ours || clearing_by_this_process(case) {
+                                std::thread::sleep(std::time::Duration::from_millis(5))
+                            } else {
+                                break Err(e);
+                            }
                         }
-                        _ => break Err(e),
                     }
                 }
                 created => break created,
@@ -1007,6 +1029,31 @@ mod lock_tests {
         let started = std::time::Instant::now();
         assert!(RunLock::acquire(case.path()).is_err());
         assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    /// #102: this process's clearer finishes (lock, then `.clearing`, gone)
+    /// after acquiring judged the lock and before it reads `.clearing`
+    /// again. Acquiring tries again and gets the case.
+    #[test]
+    fn acquire_tries_again_when_this_process_finishes_clearing_mid_check() {
+        let case = tempfile::tempdir().unwrap();
+        write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
+        let clearing = case.path().join(format!("{LOCK_FILE}.clearing"));
+        std::fs::write(
+            &clearing,
+            serde_json::to_vec(&LockOwner::current(LockPurpose::Mutation)).unwrap(),
+        )
+        .unwrap();
+        let lock = case.path().join(LOCK_FILE);
+        CLEAR_JUDGED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::remove_file(&lock).unwrap();
+                std::fs::remove_file(&clearing).unwrap();
+            }))
+        });
+        let acquired = RunLock::acquire(case.path());
+        assert!(acquired.is_ok(), "{:?}", acquired.err());
+        assert!(CLEAR_JUDGED.with(|h| h.borrow().is_none()), "hook ran");
     }
 
     /// Two clearers judge the same stale lock. The first clears it and a new

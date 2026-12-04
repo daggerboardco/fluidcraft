@@ -93,14 +93,7 @@ fn live_members(group: i32) -> Result<bool> {
         let path = entry.path().join("stat");
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                continue
-            }
+            Err(e) if exited_during_scan(&e) => continue,
             Err(e) => return Err(e.into()),
         };
         let Some((_, tail)) = text.rsplit_once(") ") else {
@@ -115,6 +108,15 @@ fn live_members(group: i32) -> Result<bool> {
         }
     }
     Ok(false)
+}
+/// A process that exits while `/proc` is scanned: its directory is gone
+/// (`NotFound`, `NotADirectory`), or it is being torn down and reading its
+/// `stat` fails with `ESRCH` (#102). Either way it is no longer a member.
+fn exited_during_scan(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    ) || error.raw_os_error() == Some(libc::ESRCH)
 }
 fn nonblocking(pipe: &impl std::os::fd::AsRawFd) -> Result<()> {
     // SAFETY: borrowed live pipe descriptor; preserve existing flags.
@@ -234,4 +236,31 @@ async fn run(argv: &[String], cwd: Option<&Path>, reported: bool) -> Result<std:
         stdout: out,
         stderr: err,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #102: a process that exits during the `/proc` scan is not a member,
+    /// whether its directory is gone or reading its `stat` fails with ESRCH;
+    /// any other error still fails the scan.
+    #[test]
+    fn a_process_that_exits_during_the_scan_is_not_an_error() {
+        use std::io::{Error, ErrorKind};
+        assert!(exited_during_scan(&Error::from(ErrorKind::NotFound)));
+        assert!(exited_during_scan(&Error::from(ErrorKind::NotADirectory)));
+        assert!(exited_during_scan(&Error::from_raw_os_error(libc::ESRCH)));
+        assert!(!exited_during_scan(&Error::from_raw_os_error(libc::EACCES)));
+        assert!(!exited_during_scan(&Error::from_raw_os_error(libc::EIO)));
+    }
+
+    /// A scan of this process's own group finds it: the scan still sees
+    /// live members while other processes come and go.
+    #[test]
+    fn the_scan_finds_a_live_group() {
+        // SAFETY: getpgrp has no preconditions.
+        let group = unsafe { libc::getpgrp() };
+        assert!(live_members(group).unwrap());
+    }
 }
