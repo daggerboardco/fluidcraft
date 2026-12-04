@@ -141,6 +141,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and prints each condition with PASS or FAIL: exactly the expected files, each
   matching the signed `latest.json`, the signature, the packs, a passed install test on
   the release commit, immutable releases on, and no tag yet. Neither one publishes.
+- The Arch install: the AUR package `fluidcraft-bin` (#113, docs/adr/0019), shown in the
+  README (`yay -S fluidcraft-bin`, or `git clone` and `makepkg -si`). It installs the
+  release's binary archive under `/usr`, checked against its pinned SHA-256, so pacman
+  owns the files and Check for updates… says to update with pacman. The solver is an
+  optional dependency: Set up solver installs it. `scripts/aur_package.py` writes the
+  `PKGBUILD` and `.SRCINFO` from one template for a set of release files (version,
+  download address and the archive's SHA-256, which must match `SHA256SUMS`), for CI
+  and for the release. The Arch install test now builds the package from CI's archive
+  with makepkg as a normal user, installs it with `pacman -U`, checks that every file is
+  under `/usr`, and starts the app on a virtual display with a screenshot before it sets
+  up the solver and solves the small test case.
 - Boundary conditions on faces (#150, docs/adr/0010). On Boundary conditions, click faces
   in the 3D view (Shift or Ctrl+click adds), right-click → **Boundary condition…**: a
   dialog with the condition's name (its OpenFOAM patch name), type, value with its unit,

@@ -58,7 +58,8 @@ fluidcraft-<version>-x86_64/
   usr/share/licenses/fluidcraft/LICENSES/...                the third-party notices
 ```
 
-A PKGBUILD installs it with `cp -a "$srcdir/fluidcraft-$pkgver-x86_64/usr" "$pkgdir/"`.
+The AUR package `fluidcraft-bin` installs it as it is, with `cp -a`
+(`packaging/aur/fluidcraft-bin/README.md`).
 
 ## Inside the AppImage
 
