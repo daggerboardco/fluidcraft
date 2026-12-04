@@ -739,6 +739,68 @@ fn update_check_scenes() {
     app.navigate(Route::Home);
     answered(&mut shot, &mut app);
     shot.save(&mut app, &dir, "update-09-offline");
+
+    // Download and install (#109): progress, held part-way by a slow server.
+    use crate::update_check::tests::{enter, installed_app, installed_update};
+    let body = vec![42u8; 1024 * 4096];
+    let slow = crate::update_check::tests::paced_release_at(
+        &signer,
+        body.clone(),
+        &body,
+        None,
+        std::time::Duration::from_millis(25),
+    );
+    let mut shot = Shot::new();
+    let (mut app, _folder, _image) = installed_app(&slow, signer.public());
+    app.navigate(Route::Home);
+    answered(&mut shot, &mut app);
+    shot.frame(&mut app, vec![]);
+    shot.frame(&mut app, vec![enter()]);
+    assert!(app.update_check.downloading());
+    let started = std::time::Instant::now();
+    while app.update_check.received() < 1_600_000 {
+        assert!(
+            started.elapsed().as_secs() < 60,
+            "the download never got going"
+        );
+        shot.frame(&mut app, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    shot.save(&mut app, &dir, "update-10-downloading");
+
+    // Installed: the restart offer, and with a run going.
+    // (The download is drawn in a context of its own: a shot's context
+    // must draw every frame itself.)
+    let (mut app, _folder, _image) = installed_update(&crate::stage_layout_tests::context());
+    app.navigate(Route::Home);
+    let shot = Shot::new();
+    shot.save(&mut app, &dir, "update-11-installed");
+    let (mut app, _folder, _image) = installed_update(&crate::stage_layout_tests::context());
+    let mut shot = Shot::new();
+    app.navigate(Route::Home);
+    app.job = Some(fluidcraft::workspace::Job::until_cancelled().unwrap());
+    shot.frame(&mut app, vec![]);
+    shot.snap(&mut app, &dir, "update-12-installed-run-in-progress");
+    if let Some(job) = app.job.take() {
+        job.cancel();
+    }
+
+    // A download that doesn't match the signed checksum.
+    let tampered =
+        crate::update_check::tests::release_at(&signer, b"tampered".to_vec(), b"signed", None);
+    let mut shot = Shot::new();
+    let (mut app, _folder, _image) = installed_app(&tampered, signer.public());
+    app.navigate(Route::Home);
+    answered(&mut shot, &mut app);
+    shot.frame(&mut app, vec![]);
+    shot.frame(&mut app, vec![enter()]);
+    let started = std::time::Instant::now();
+    while app.update_check.downloading() {
+        assert!(started.elapsed().as_secs() < 20, "the download never ended");
+        shot.frame(&mut app, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    shot.save(&mut app, &dir, "update-13-checksum-mismatch");
 }
 
 #[test]

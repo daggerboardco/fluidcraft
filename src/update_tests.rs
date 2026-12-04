@@ -443,3 +443,357 @@ fn an_appimage_in_a_folder_that_is_not_writable_cannot_replace_itself() {
         assert_eq!(kind, Install::CantReplace);
     }
 }
+
+// ------------------------------------------------- download and install
+
+/// A new AppImage's bytes, published at `/v<version>/<name>` with the
+/// manifest entry that names them.
+struct Release {
+    body: Vec<u8>,
+    download: Download,
+}
+
+fn release(base_of: impl FnOnce(Reply) -> String, body: Vec<u8>, signed: &[u8]) -> Release {
+    let name = "Fluidcraft-0.3.0-x86_64.AppImage";
+    let (_, sha256) = crate::example_pack::digest(&mut &signed[..]).unwrap();
+    let base = base_of(reply(200, body.clone()));
+    Release {
+        body,
+        download: Download {
+            name: name.into(),
+            url: format!("{base}/v0.3.0/{name}"),
+            sha256,
+            size: signed.len() as u64,
+        },
+    }
+}
+
+/// A server publishing `body` as the 0.3.0 AppImage.
+fn served(body: Vec<u8>) -> Release {
+    let signed = body.clone();
+    release(
+        |r| serve(vec![("/v0.3.0/Fluidcraft-0.3.0-x86_64.AppImage".into(), r)]),
+        body,
+        &signed,
+    )
+}
+
+/// An installed AppImage (old bytes, mode 0755) in its own folder.
+fn installed_image() -> (tempfile::TempDir, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let image = root.path().join("Fluidcraft.AppImage");
+    std::fs::write(&image, b"the running 0.2.0").unwrap();
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (root, image)
+}
+
+fn folder_entries(image: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(image.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_good_update_replaces_the_appimage_in_place_and_marks_it_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let new = served(b"the new 0.3.0 AppImage".repeat(1000));
+    let (_root, image) = installed_image();
+    // The running copy keeps its file open; a rename leaves that file intact.
+    let running = std::fs::File::open(&image).unwrap();
+    let transfer = Transfer::default();
+    assert_eq!(install(&new.download, &image, &transfer), Ok(()));
+    assert_eq!(std::fs::read(&image).unwrap(), new.body);
+    let mode = std::fs::metadata(&image).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755, "{mode:o}");
+    assert_eq!(folder_entries(&image), ["Fluidcraft.AppImage"]);
+    assert_eq!(
+        transfer.received.load(Ordering::Relaxed),
+        new.body.len() as u64
+    );
+    let mut old = String::new();
+    std::io::Read::read_to_string(&mut &running, &mut old).unwrap();
+    assert_eq!(old, "the running 0.2.0");
+}
+
+/// The AppImage is untouched and no partial file is left.
+fn unchanged(image: &Path) {
+    assert_eq!(std::fs::read(image).unwrap(), b"the running 0.2.0");
+    assert_eq!(folder_entries(image), ["Fluidcraft.AppImage"]);
+}
+
+#[test]
+fn a_download_that_does_not_match_the_signed_checksum_is_deleted_and_nothing_changes() {
+    // The server sends other bytes than the manifest's SHA-256 names, of the
+    // same size and of another size.
+    for sent in [
+        b"tampered 0.3.0".to_vec(),
+        b"tampered, longer 0.3.0".to_vec(),
+    ] {
+        let new = release(
+            |r| serve(vec![("/v0.3.0/Fluidcraft-0.3.0-x86_64.AppImage".into(), r)]),
+            sent,
+            b"the signed 0.3.0",
+        );
+        let (_root, image) = installed_image();
+        assert_eq!(
+            install(&new.download, &image, &Transfer::default()),
+            Err(InstallError::Checksum)
+        );
+        unchanged(&image);
+    }
+}
+
+#[test]
+fn cancel_mid_download_stops_at_once_and_deletes_the_partial_file() {
+    let gate = Gate::default();
+    let body = vec![7u8; 64 * 4096];
+    let signed = body.clone();
+    let new = release(
+        |r| {
+            serve(vec![(
+                "/v0.3.0/Fluidcraft-0.3.0-x86_64.AppImage".into(),
+                Reply {
+                    gate: Some(gate.clone()),
+                    pace: std::time::Duration::from_millis(20),
+                    ..r
+                },
+            )])
+        },
+        body,
+        &signed,
+    );
+    let (_root, image) = installed_image();
+    let transfer = Arc::new(Transfer::default());
+    let worker = {
+        let (download, image, transfer) = (new.download.clone(), image.clone(), transfer.clone());
+        std::thread::spawn(move || install(&download, &image, &transfer))
+    };
+    gate.open();
+    // Some bytes arrive, and progress shows them, before Cancel.
+    let started = std::time::Instant::now();
+    while transfer.received.load(Ordering::Relaxed) == 0 {
+        assert!(started.elapsed().as_secs() < 20, "no progress");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(partial_path(&image).exists(), "the hidden partial file");
+    assert_eq!(
+        partial_path(&image).file_name().unwrap(),
+        ".Fluidcraft.AppImage.part"
+    );
+    let cancelled = std::time::Instant::now();
+    transfer.cancel.store(true, Ordering::Relaxed);
+    assert_eq!(worker.join().unwrap(), Err(InstallError::Cancelled));
+    assert!(cancelled.elapsed() < std::time::Duration::from_secs(2));
+    unchanged(&image);
+}
+
+#[test]
+fn a_failed_download_deletes_the_partial_file_and_says_why() {
+    // The file isn't on the server (HTTP 404), and the server is gone.
+    let missing = served(b"x".to_vec());
+    let mut download = missing.download.clone();
+    download.url = download.url.replace("/v0.3.0/", "/v9.9.9/");
+    let (_root, image) = installed_image();
+    let error = install(&download, &image, &Transfer::default());
+    assert_eq!(
+        error,
+        Err(InstallError::Failed("the server answered HTTP 404".into()))
+    );
+    unchanged(&image);
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    download.url = format!("http://127.0.0.1:{port}/v0.3.0/{}", download.name);
+    let error = install(&download, &image, &Transfer::default());
+    assert!(
+        matches!(&error, Err(InstallError::Failed(why)) if why.contains("offline")),
+        "{error:?}"
+    );
+    unchanged(&image);
+}
+
+#[test]
+fn only_an_https_address_of_the_signed_file_name_is_downloaded() {
+    let good = served(b"x".to_vec()).download;
+    let (_root, image) = installed_image();
+    let refused = |download: Download| {
+        let error = install(&download, &image, &Transfer::default());
+        assert!(
+            matches!(&error, Err(InstallError::Failed(_))),
+            "{download:?}: {error:?}"
+        );
+        unchanged(&image);
+    };
+    for url in [
+        // Plain http to anything but the loopback test server.
+        "http://example.com/v0.3.0/Fluidcraft-0.3.0-x86_64.AppImage",
+        // Another file than the one the manifest names.
+        "https://github.com/daggerboardco/fluidcraft/releases/download/v0.3.0/other.AppImage",
+        "file:///tmp/Fluidcraft-0.3.0-x86_64.AppImage",
+    ] {
+        refused(Download {
+            url: url.into(),
+            ..good.clone()
+        });
+    }
+    for name in [
+        "../Fluidcraft.AppImage",
+        ".Fluidcraft.AppImage",
+        "fluidcraft.tar.gz",
+    ] {
+        refused(Download {
+            url: format!(
+                "https://github.com/daggerboardco/fluidcraft/releases/download/v0.3.0/{name}"
+            ),
+            name: name.into(),
+            ..good.clone()
+        });
+    }
+    refused(Download {
+        sha256: "not a checksum".into(),
+        ..good.clone()
+    });
+    refused(Download { size: 0, ..good });
+}
+
+#[test]
+fn an_appimage_folder_that_is_not_writable_is_left_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let new = served(b"the new 0.3.0".to_vec());
+    let (root, image) = installed_image();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = install(&new.download, &image, &Transfer::default());
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // As root every folder is writable; the check is then meaningless.
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(
+            matches!(&result, Err(InstallError::Failed(why)) if why.contains("couldn't write in the AppImage's folder")),
+            "{result:?}"
+        );
+        unchanged(&image);
+    }
+}
+
+#[test]
+fn a_leftover_partial_file_is_replaced_and_a_link_in_its_place_is_refused() {
+    let new = served(b"the new 0.3.0".to_vec());
+    let (root, image) = installed_image();
+    // A partial file left by a crash.
+    std::fs::write(partial_path(&image), b"half").unwrap();
+    assert_eq!(install(&new.download, &image, &Transfer::default()), Ok(()));
+    assert_eq!(folder_entries(&image), ["Fluidcraft.AppImage"]);
+    // A link where the partial file goes is never followed or removed.
+    let (_root, image) = installed_image();
+    let target = root.path().join("elsewhere");
+    std::fs::write(&target, b"keep").unwrap();
+    std::os::unix::fs::symlink(&target, partial_path(&image)).unwrap();
+    let error = install(&new.download, &image, &Transfer::default());
+    assert!(
+        matches!(&error, Err(InstallError::Failed(why)) if why.contains("isn't a file")),
+        "{error:?}"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    assert_eq!(std::fs::read(&image).unwrap(), b"the running 0.2.0");
+    // A link in place of the AppImage isn't replaced either.
+    let (_root, image) = installed_image();
+    let real = image.with_file_name("Real.AppImage");
+    std::fs::rename(&image, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &image).unwrap();
+    let error = install(&new.download, &image, &Transfer::default());
+    assert!(matches!(error, Err(InstallError::Failed(_))), "{error:?}");
+    assert_eq!(std::fs::read(&real).unwrap(), b"the running 0.2.0");
+    assert!(!partial_path(&image).exists());
+}
+
+// ----------------------------------------------------------------- restart
+
+fn vars(pairs: &[(&str, &str)]) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
+}
+
+#[test]
+fn the_new_copy_starts_without_the_old_mounts_folders_in_its_environment() {
+    let mount = Path::new("/tmp/.mount_FluidcABC");
+    let env = vars(&[
+        ("APPIMAGE", "/opt/apps/Fluidcraft.AppImage"),
+        ("APPDIR", "/tmp/.mount_FluidcABC"),
+        ("ARGV0", "Fluidcraft.AppImage"),
+        ("OWD", "/srv/work"),
+        ("PATH", "/tmp/.mount_FluidcABC/usr/bin/:/tmp/.mount_FluidcABC/usr/sbin/:/usr/local/bin:/usr/bin"),
+        // AppRun appends the old value, here unset.
+        ("LD_LIBRARY_PATH", "/tmp/.mount_FluidcABC/usr/lib/:/tmp/.mount_FluidcABC/lib/:"),
+        ("PYTHONHOME", "/tmp/.mount_FluidcABC/usr/"),
+        ("XDG_DATA_DIRS", "/tmp/.mount_FluidcABC/usr/share/:/usr/local/share:/usr/share"),
+        // A sibling whose name only starts like the mount is kept.
+        ("OTHER", "/tmp/.mount_FluidcABCD/x"),
+        ("HOME", "/srv/user"),
+        ("APPIMAGE_EXTRACT_AND_RUN", "1"),
+    ]);
+    let cleaned = relaunch_env(env, Some(mount));
+    assert_eq!(
+        cleaned,
+        vars(&[
+            ("PATH", "/usr/local/bin:/usr/bin"),
+            ("XDG_DATA_DIRS", "/usr/local/share:/usr/share"),
+            ("OTHER", "/tmp/.mount_FluidcABCD/x"),
+            ("HOME", "/srv/user"),
+            ("APPIMAGE_EXTRACT_AND_RUN", "1"),
+        ])
+    );
+    // Outside an AppImage only the runtime's variables go.
+    let plain = vars(&[("PATH", "/usr/bin"), ("APPIMAGE", "/x")]);
+    assert_eq!(relaunch_env(plain, None), vars(&[("PATH", "/usr/bin")]));
+}
+
+#[test]
+fn the_new_copy_starts_in_the_original_folder_and_inherits_no_open_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let report = root.path().join("report");
+    let image = root.path().join("Fluidcraft.AppImage");
+    // Stands in for the new AppImage: says where it started, what it was
+    // given and whether descriptor 900 (the old keep-alive pipe) is open.
+    std::fs::write(
+        &image,
+        format!(
+            "#!/bin/sh\n{{ pwd; echo \"PATH=$PATH\"; echo \"APPDIR=${{APPDIR-unset}}\"; \
+             if [ -e /proc/$$/fd/900 ]; then echo inherited; else echo closed; fi; }} > '{}'\n",
+            report.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A descriptor without close-on-exec, as the runtime's pipe is.
+    let mut pipe = [0; 2];
+    unsafe {
+        assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
+        assert_eq!(libc::dup2(pipe[0], 900), 900);
+    }
+    let owd = root.path().join("started here");
+    std::fs::create_dir(&owd).unwrap();
+    let env = vars(&[
+        ("APPDIR", "/tmp/.mount_old"),
+        ("OWD", owd.to_str().unwrap()),
+        ("PATH", "/tmp/.mount_old/usr/bin/:/usr/bin:/bin"),
+    ]);
+    let status = relaunch_command(&image, env).status().unwrap();
+    unsafe {
+        libc::close(900);
+        libc::close(pipe[0]);
+        libc::close(pipe[1]);
+    }
+    assert!(status.success());
+    assert_eq!(
+        std::fs::read_to_string(&report).unwrap(),
+        format!(
+            "{}\nPATH=/usr/bin:/bin\nAPPDIR=unset\nclosed\n",
+            owd.display()
+        )
+    );
+}
