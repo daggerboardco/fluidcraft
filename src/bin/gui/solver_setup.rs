@@ -120,6 +120,7 @@ impl SolverSetup {
             Err(error) => State::Ended(Outcome::Failed {
                 step: None,
                 installing: false,
+                downloading: false,
                 detail: error.to_string(),
             }),
         };

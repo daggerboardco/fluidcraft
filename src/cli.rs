@@ -696,7 +696,37 @@ async fn setup_solver(
     let outcome = crate::progress::with_sink(sink, solver_setup::run(&host)).await;
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     printer.abort();
-    let outcome = outcome?;
+    setup_result(outcome?)
+}
+
+/// Exit status of a run that may pass when tried again later: a download
+/// failed (`EX_TEMPFAIL` in sysexits.h). Every other failure exits with 1.
+pub const EXIT_TRY_AGAIN: u8 = 75;
+
+/// A failure that may pass when tried again later ([`EXIT_TRY_AGAIN`]).
+#[derive(Debug)]
+pub struct TryAgain(pub String);
+
+impl std::fmt::Display for TryAgain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TryAgain {}
+
+/// The process exit status for `error`.
+pub fn exit_code(error: &anyhow::Error) -> u8 {
+    if error.chain().any(|e| e.is::<TryAgain>()) {
+        EXIT_TRY_AGAIN
+    } else {
+        1
+    }
+}
+
+/// Set up solver's outcome as the command's result: its sentences, printed
+/// on success, else the error; a failed download is [`TryAgain`].
+fn setup_result(outcome: crate::solver_setup::Outcome) -> Result<()> {
     let mut text = outcome.headline();
     for more in [
         outcome.explanation(),
@@ -709,10 +739,11 @@ async fn setup_solver(
         text.push_str(&more);
     }
     match outcome {
-        solver_setup::Outcome::Installed => {
+        crate::solver_setup::Outcome::Installed => {
             println!("{text}");
             Ok(())
         }
+        outcome if outcome.download_failed() => Err(TryAgain(text).into()),
         _ => anyhow::bail!("{text}"),
     }
 }
@@ -1126,5 +1157,59 @@ mod internal_flow_tests {
                 "{text}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod setup_solver_tests {
+    use super::*;
+    use crate::solver_setup::{Outcome, UBUNTU_STEPS};
+
+    fn failed(step: usize) -> Outcome {
+        let step = UBUNTU_STEPS[step];
+        Outcome::Failed {
+            step: Some(step.label),
+            installing: !step.can_cancel,
+            downloading: step.downloads,
+            detail: "E: Failed to fetch".into(),
+        }
+    }
+
+    #[test]
+    fn a_failed_download_exits_with_its_own_status() {
+        // The install test tries a download failure again (docs/adr/0020).
+        let error = setup_result(failed(2)).unwrap_err();
+        assert_eq!(exit_code(&error), EXIT_TRY_AGAIN);
+        assert!(
+            error
+                .to_string()
+                .starts_with("Set up solver failed at this step: Downloading"),
+            "{error}"
+        );
+        let error = setup_result(failed(1)).unwrap_err();
+        assert_eq!(exit_code(&error), EXIT_TRY_AGAIN);
+    }
+
+    #[test]
+    fn any_other_failure_exits_with_status_1() {
+        for outcome in [
+            failed(0),
+            failed(3),
+            Outcome::Dismissed,
+            Outcome::NotAllowed("sudo: a password is required".into()),
+        ] {
+            let error = setup_result(outcome).unwrap_err();
+            assert_eq!(exit_code(&error), 1, "{error}");
+        }
+        assert!(setup_result(Outcome::Installed).is_ok());
+        assert_eq!(exit_code(&anyhow::anyhow!("anything else")), 1);
+    }
+
+    #[test]
+    fn the_status_survives_added_context() {
+        let error = setup_result(failed(2))
+            .unwrap_err()
+            .context("while testing");
+        assert_eq!(exit_code(&error), EXIT_TRY_AGAIN);
     }
 }
