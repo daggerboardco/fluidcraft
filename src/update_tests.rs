@@ -518,3 +518,186 @@ fn a_good_update_replaces_the_appimage_in_place_and_marks_it_executable() {
     std::io::Read::read_to_string(&mut &running, &mut old).unwrap();
     assert_eq!(old, "the running 0.2.0");
 }
+
+/// The AppImage is untouched and no partial file is left.
+fn unchanged(image: &Path) {
+    assert_eq!(std::fs::read(image).unwrap(), b"the running 0.2.0");
+    assert_eq!(folder_entries(image), ["Fluidcraft.AppImage"]);
+}
+
+#[test]
+fn a_download_that_does_not_match_the_signed_checksum_is_deleted_and_nothing_changes() {
+    // The server sends other bytes than the manifest's SHA-256 names, of the
+    // same size and of another size.
+    for sent in [b"tampered 0.3.0".to_vec(), b"tampered, longer 0.3.0".to_vec()] {
+        let new = release(
+            |r| serve(vec![("/v0.3.0/Fluidcraft-0.3.0-x86_64.AppImage".into(), r)]),
+            sent,
+            b"the signed 0.3.0",
+        );
+        let (_root, image) = installed_image();
+        assert_eq!(
+            install(&new.download, &image, &Transfer::default()),
+            Err(InstallError::Checksum)
+        );
+        unchanged(&image);
+    }
+}
+
+#[test]
+fn cancel_mid_download_stops_at_once_and_deletes_the_partial_file() {
+    let gate = Gate::default();
+    let body = vec![7u8; 64 * 4096];
+    let signed = body.clone();
+    let new = release(
+        |r| {
+            serve(vec![(
+                "/v0.3.0/Fluidcraft-0.3.0-x86_64.AppImage".into(),
+                Reply {
+                    gate: Some(gate.clone()),
+                    pace: std::time::Duration::from_millis(20),
+                    ..r
+                },
+            )])
+        },
+        body,
+        &signed,
+    );
+    let (_root, image) = installed_image();
+    let transfer = Arc::new(Transfer::default());
+    let worker = {
+        let (download, image, transfer) = (new.download.clone(), image.clone(), transfer.clone());
+        std::thread::spawn(move || install(&download, &image, &transfer))
+    };
+    gate.open();
+    // Some bytes arrive, and progress shows them, before Cancel.
+    let started = std::time::Instant::now();
+    while transfer.received.load(Ordering::Relaxed) == 0 {
+        assert!(started.elapsed().as_secs() < 20, "no progress");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(partial_path(&image).exists(), "the hidden partial file");
+    assert_eq!(
+        partial_path(&image).file_name().unwrap(),
+        ".Fluidcraft.AppImage.part"
+    );
+    let cancelled = std::time::Instant::now();
+    transfer.cancel.store(true, Ordering::Relaxed);
+    assert_eq!(worker.join().unwrap(), Err(InstallError::Cancelled));
+    assert!(cancelled.elapsed() < std::time::Duration::from_secs(2));
+    unchanged(&image);
+}
+
+#[test]
+fn a_failed_download_deletes_the_partial_file_and_says_why() {
+    // The file isn't on the server (HTTP 404), and the server is gone.
+    let missing = served(b"x".to_vec());
+    let mut download = missing.download.clone();
+    download.url = download.url.replace("/v0.3.0/", "/v9.9.9/");
+    let (_root, image) = installed_image();
+    let error = install(&download, &image, &Transfer::default());
+    assert_eq!(
+        error,
+        Err(InstallError::Failed("the server answered HTTP 404".into()))
+    );
+    unchanged(&image);
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    download.url = format!("http://127.0.0.1:{port}/v0.3.0/{}", download.name);
+    let error = install(&download, &image, &Transfer::default());
+    assert!(
+        matches!(&error, Err(InstallError::Failed(why)) if why.contains("offline")),
+        "{error:?}"
+    );
+    unchanged(&image);
+}
+
+#[test]
+fn only_an_https_address_of_the_signed_file_name_is_downloaded() {
+    let good = served(b"x".to_vec()).download;
+    let (_root, image) = installed_image();
+    let refused = |download: Download| {
+        let error = install(&download, &image, &Transfer::default());
+        assert!(
+            matches!(&error, Err(InstallError::Failed(_))),
+            "{download:?}: {error:?}"
+        );
+        unchanged(&image);
+    };
+    for url in [
+        // Plain http to anything but the loopback test server.
+        "http://example.com/v0.3.0/Fluidcraft-0.3.0-x86_64.AppImage",
+        // Another file than the one the manifest names.
+        "https://github.com/daggerboardco/fluidcraft/releases/download/v0.3.0/other.AppImage",
+        "file:///tmp/Fluidcraft-0.3.0-x86_64.AppImage",
+    ] {
+        refused(Download {
+            url: url.into(),
+            ..good.clone()
+        });
+    }
+    for name in ["../Fluidcraft.AppImage", ".Fluidcraft.AppImage", "fluidcraft.tar.gz"] {
+        refused(Download {
+            url: format!("https://github.com/daggerboardco/fluidcraft/releases/download/v0.3.0/{name}"),
+            name: name.into(),
+            ..good.clone()
+        });
+    }
+    refused(Download {
+        sha256: "not a checksum".into(),
+        ..good.clone()
+    });
+    refused(Download { size: 0, ..good });
+}
+
+#[test]
+fn an_appimage_folder_that_is_not_writable_is_left_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let new = served(b"the new 0.3.0".to_vec());
+    let (root, image) = installed_image();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = install(&new.download, &image, &Transfer::default());
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // As root every folder is writable; the check is then meaningless.
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(
+            matches!(&result, Err(InstallError::Failed(why)) if why.contains("couldn't write in the AppImage's folder")),
+            "{result:?}"
+        );
+        unchanged(&image);
+    }
+}
+
+#[test]
+fn a_leftover_partial_file_is_replaced_and_a_link_in_its_place_is_refused() {
+    let new = served(b"the new 0.3.0".to_vec());
+    let (root, image) = installed_image();
+    // A partial file left by a crash.
+    std::fs::write(partial_path(&image), b"half").unwrap();
+    assert_eq!(install(&new.download, &image, &Transfer::default()), Ok(()));
+    assert_eq!(folder_entries(&image), ["Fluidcraft.AppImage"]);
+    // A link where the partial file goes is never followed or removed.
+    let (_root, image) = installed_image();
+    let target = root.path().join("elsewhere");
+    std::fs::write(&target, b"keep").unwrap();
+    std::os::unix::fs::symlink(&target, partial_path(&image)).unwrap();
+    let error = install(&new.download, &image, &Transfer::default());
+    assert!(
+        matches!(&error, Err(InstallError::Failed(why)) if why.contains("isn't a file")),
+        "{error:?}"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    assert_eq!(std::fs::read(&image).unwrap(), b"the running 0.2.0");
+    // A link in place of the AppImage isn't replaced either.
+    let (_root, image) = installed_image();
+    let real = image.with_file_name("Real.AppImage");
+    std::fs::rename(&image, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &image).unwrap();
+    let error = install(&new.download, &image, &Transfer::default());
+    assert!(matches!(error, Err(InstallError::Failed(_))), "{error:?}");
+    assert_eq!(std::fs::read(&real).unwrap(), b"the running 0.2.0");
+    assert!(!partial_path(&image).exists());
+}

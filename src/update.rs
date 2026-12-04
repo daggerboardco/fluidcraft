@@ -587,7 +587,8 @@ fn download_into(
     let failed = |why: String| InstallError::Failed(why);
     // curl writes the body to stdout, which is the partial file this process
     // opened (no path is followed), and the HTTP status after its errors.
-    let args: Vec<std::ffi::OsString> =
+    // `--fail`: an error page is never written into the partial file.
+    let mut args: Vec<std::ffi::OsString> =
         crate::example_pack::curl_args(&download.url, download.size, Path::new("-"))
             .into_iter()
             .map(|a| {
@@ -598,6 +599,8 @@ fn download_into(
                 }
             })
             .collect();
+    // After `-q`, which must stay first.
+    args.insert(1, "--fail".into());
     let output = file
         .try_clone()
         .map_err(|e| failed(format!("writing the download: {e}")))?;
