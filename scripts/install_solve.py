@@ -4,9 +4,10 @@ solver and solve a small test case, then check its result.
     python3 install_solve.py --appimage ~/Applications/Fluidcraft.AppImage \\
         --example tests/fixtures/install-pipe --solidcraft solidcraft-cli --work solve
 
-Everything runs through the installed AppImage's own command-line program
-(`usr/bin/fluidcraft` inside it), the same code the app runs when the user
-clicks:
+Everything runs through the installed app's own command-line program, the
+same code the app runs when the user clicks: `usr/bin/fluidcraft` inside the
+AppImage (--appimage), or the installed program itself where a package put
+it on the system (--program, as on Arch):
   1. `fluidcraft setup-solver --status` must say the solver is missing (a
      clean system);
   2. `fluidcraft setup-solver --admin sudo` installs it: Set up solver, with
@@ -108,7 +109,10 @@ def check_result(example, built):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--appimage', type=Path, required=True, help='the installed AppImage')
+    installed = parser.add_mutually_exclusive_group(required=True)
+    installed.add_argument('--appimage', type=Path, help='the installed AppImage')
+    installed.add_argument('--program', type=Path,
+                           help="the installed command-line program (a package's /usr/bin/fluidcraft)")
     parser.add_argument('--example', type=Path, required=True, help='the case: an example definition directory')
     parser.add_argument('--solidcraft', type=Path, required=True, help='the STEP converter')
     parser.add_argument('--work', type=Path, required=True, help='a new folder for the build')
@@ -134,7 +138,8 @@ def main(argv=None):
 
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            program = extract_cli(args.appimage.resolve(), tmp)
+            program = (args.program.resolve() if args.program
+                       else extract_cli(args.appimage.resolve(), tmp))
 
             def missing():
                 if fluidcraft(program, 'setup-solver', '--status', timeout=120) == 0:

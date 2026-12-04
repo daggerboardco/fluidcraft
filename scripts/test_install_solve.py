@@ -188,6 +188,26 @@ class Solve(unittest.TestCase):
         self.assertIn('--appimage-extract did not give usr/bin/fluidcraft', err)
         self.assertIn('not an AppImage', err)
 
+    def test_an_installed_program_is_used_as_it_is(self):
+        # Arch: the package installs the program; no AppImage to extract.
+        program = executable(self.dir / 'fluidcraft', CLI)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = install_solve.main([
+                '--program', str(program), '--example', str(self.example),
+                '--solidcraft', str(self.dir / 'solidcraft-cli'),
+                '--work', str(self.dir / 'work'), '--wait', '0'])
+        self.assertEqual(code, 0, stdout.getvalue() + stderr.getvalue())
+        self.assertEqual(self.log()[:3], [
+            'setup-solver --status', 'setup-solver --admin sudo', 'setup-solver --status'])
+        self.assertIn('PASS  the result is within the stated tolerances', stdout.getvalue())
+
+    def test_one_program_is_given(self):
+        for args in ([], ['--appimage', str(self.appimage), '--program', str(self.appimage)]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                install_solve.main([*args, '--example', str(self.example),
+                                    '--solidcraft', 'x', '--work', str(self.dir / 'work')])
+
     def test_an_existing_work_folder_is_refused(self):
         (self.dir / 'work').mkdir()
         code, _, err = self.solve()
