@@ -806,7 +806,9 @@ fn update_check_scenes() {
 #[test]
 #[ignore = "writes screenshots; set FLUIDCRAFT_SHOTS_DIR and run with --ignored"]
 fn solver_setup_scenes() {
-    use crate::solver_setup::tests::{app_with, DOWNLOADING, FAILED, INSTALLED, INSTALLING};
+    use crate::solver_setup::tests::{
+        app_with, DOWNLOADING, FAILED, INSTALLED, INSTALLING, NOT_OFFERED,
+    };
     use fluidcraft::solver_setup::Solver;
     let dir = std::path::PathBuf::from(
         std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
@@ -867,6 +869,11 @@ fn solver_setup_scenes() {
     for (name, script, headline) in [
         ("solver-05-installed", INSTALLED, "OpenFOAM 14 is set up."),
         ("solver-06-failed", FAILED, "Set up solver failed"),
+        (
+            "solver-11-not-offered",
+            NOT_OFFERED,
+            "openfoam.org's package source doesn't offer",
+        ),
     ] {
         let mut shot = Shot::new();
         let mut app = app_with(script);

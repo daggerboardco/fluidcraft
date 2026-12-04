@@ -15,7 +15,8 @@ case "$*" in
 esac
 echo "dlstatus:1:42.5:Working on $what"
 if [ "$(cat "$FAKE/fail" 2>/dev/null)" = "$what" ]; then
-  echo "E: stand-in $what failure" >&2
+  if [ -e "$FAKE/fail-text" ]; then cat "$FAKE/fail-text" >&2
+  else echo "E: stand-in $what failure" >&2; fi
   exit 100
 fi
 case "$(cat "$FAKE/block" 2>/dev/null)" in
@@ -228,6 +229,91 @@ async fn a_failed_download_is_a_download_failure() {
         Outcome::NotAllowed("sudo: a password is required".into()),
     ] {
         assert!(!outcome.download_failed(), "{outcome:?}");
+    }
+}
+
+/// What apt said on Ubuntu 26.04 with the amd64v3 variant enabled and a
+/// source without `Architectures:` (#108): the lists were read, but the
+/// package isn't in them.
+const NOT_LOCATED: &str = "W: Skipping acquire of configured file 'main/binary-amd64v3/Packages' as repository 'http://dl.openfoam.org/ubuntu resolute InRelease' does not seem to provide it (sources.list entry misspelt?)\nE: Unable to locate package openfoam14\n";
+
+#[tokio::test]
+async fn a_package_the_source_doesnt_offer_is_not_a_download_failure() {
+    // Trying again can't pass, so it must not be reported as a download
+    // failure (the install test would retry it and blame the network).
+    for (said, apt_line) in [
+        (NOT_LOCATED, "E: Unable to locate package openfoam14"),
+        (
+            "E: Version '20261008' for 'openfoam14' was not found\n",
+            "E: Version '20261008' for 'openfoam14' was not found",
+        ),
+        (
+            "E: Package 'openfoam14' has no installation candidate\n",
+            "E: Package 'openfoam14' has no installation candidate",
+        ),
+    ] {
+        let fake = Fake::new();
+        fake.set("fail", "download");
+        fake.set("fail-text", said);
+        let (outcome, _) = set_up(&fake, None).await;
+        let Outcome::NotOffered(detail) = &outcome else {
+            panic!("{apt_line}: {outcome:?}");
+        };
+        assert!(detail.ends_with(apt_line), "{detail}");
+        assert!(!outcome.download_failed());
+        assert_eq!(
+            outcome.headline(),
+            "openfoam.org's package source doesn't offer OpenFOAM 14 for this system."
+        );
+        let explanation = outcome.explanation().unwrap();
+        assert!(
+            explanation.starts_with(
+                "Nothing was installed, and what the setup changed was put back. Trying again won't help."
+            ),
+            "{explanation}"
+        );
+        for blame in ["download", "network", "server", "connection"] {
+            assert!(
+                !format!("{} {explanation}", outcome.headline()).contains(blame),
+                "{blame}"
+            );
+        }
+        assert!(!fake.sources().exists(), "the added source was left");
+        assert!(!fake.log().contains(&INSTALL.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn other_apt_errors_while_downloading_stay_download_failures() {
+    let fake = Fake::new();
+    fake.set("fail", "download");
+    fake.set(
+        "fail-text",
+        "E: Failed to fetch http://dl.openfoam.org/ubuntu/dists/resolute/main/binary-amd64/Packages  Could not connect\n",
+    );
+    let (outcome, _) = set_up(&fake, None).await;
+    assert!(outcome.download_failed(), "{outcome:?}");
+}
+
+#[test]
+fn the_source_names_this_systems_architecture() {
+    // Without it, apt on an amd64v3 system (Ubuntu 26.04's architecture
+    // variant) looks only for openfoam.org's binary-amd64v3 lists, which
+    // don't exist: openfoam.org's Release file has no Architectures field,
+    // so apt takes every architecture as offered (#108).
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(ARCHITECTURE, Some("amd64"));
+    #[cfg(target_arch = "aarch64")]
+    assert_eq!(ARCHITECTURE, Some("arm64"));
+    let entry = sources_entry("resolute");
+    match ARCHITECTURE {
+        Some(arch) => assert!(
+            entry.contains(&format!(
+                "\nComponents: main\nArchitectures: {arch}\nSigned-By:\n"
+            )),
+            "{entry}"
+        ),
+        None => assert!(!entry.contains("Architectures:")),
     }
 }
 

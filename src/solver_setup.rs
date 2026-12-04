@@ -42,6 +42,21 @@ pub const REPOSITORY: &str = "http://dl.openfoam.org/ubuntu";
 /// It is written into the package source, so apt trusts it for that
 /// source only.
 pub const SIGNING_KEY: &str = include_str!("../data/openfoam-org.asc");
+/// Debian's name for this system's architecture (`dpkg
+/// --print-architecture`), the one Fluidcraft was built for. The package
+/// source names it: openfoam.org's Release file has no `Architectures`
+/// field, so apt would take every architecture as offered, and on an
+/// Ubuntu with the amd64v3 architecture variant enabled it would read
+/// only the (missing) `binary-amd64v3` lists in place of `binary-amd64`
+/// (apt 3.2.0, `apt-pkg/acquire-item.cc`). Named, apt reads the
+/// `binary-amd64` lists; amd64 packages install on an amd64v3 system.
+pub const ARCHITECTURE: Option<&str> = if cfg!(target_arch = "x86_64") {
+    Some("amd64")
+} else if cfg!(target_arch = "aarch64") {
+    Some("arm64")
+} else {
+    None
+};
 /// The package source file the setup writes under `sources.list.d`.
 pub const SOURCES_FILE: &str = "fluidcraft-openfoam.sources";
 /// About how much the setup downloads and how much space the solver takes
@@ -180,8 +195,9 @@ impl Default for Paths {
 }
 
 /// The deb822 package source for openfoam.org's repository on `codename`,
-/// trusting only openfoam.org's key for it (sources.list(5), Signed-By
-/// with an embedded key block: an empty line is written as " .").
+/// for this system's [`ARCHITECTURE`], trusting only openfoam.org's key
+/// for it (sources.list(5), Signed-By with an embedded key block: an empty
+/// line is written as " .").
 pub fn sources_entry(codename: &str) -> String {
     let key: String = SIGNING_KEY
         .lines()
@@ -190,9 +206,13 @@ pub fn sources_entry(codename: &str) -> String {
             line => format!(" {line}\n"),
         })
         .collect();
+    let architectures = ARCHITECTURE
+        .map(|arch| format!("Architectures: {arch}\n"))
+        .unwrap_or_default();
     format!(
         "# Added by Fluidcraft's Set up solver: openfoam.org's OpenFOAM packages.\n\
-         Types: deb\nURIs: {REPOSITORY}\nSuites: {codename}\nComponents: main\nSigned-By:\n{key}"
+         Types: deb\nURIs: {REPOSITORY}\nSuites: {codename}\nComponents: main\n\
+         {architectures}Signed-By:\n{key}"
     )
 }
 
@@ -497,6 +517,11 @@ pub enum Outcome {
         downloading: bool,
         detail: String,
     },
+    /// The package lists were read, but openfoam.org's package source
+    /// doesn't list the pinned package for this system: trying again
+    /// won't help. Nothing was installed, and what the setup changed was
+    /// put back. apt's own words.
+    NotOffered(String),
 }
 
 impl Distro {
@@ -530,6 +555,10 @@ impl Outcome {
                 format!("Set up solver failed at this step: {step}.")
             }
             Self::Failed { step: None, .. } => "Set up solver failed.".into(),
+            Self::NotOffered(_) => format!(
+                "openfoam.org's package source doesn't offer OpenFOAM {} for this system.",
+                crate::of::install::SUPPORTED_RELEASE
+            ),
         }
     }
 
@@ -551,6 +580,10 @@ impl Outcome {
             Self::Failed { installing: false, .. } => Some(
                 "Nothing was installed, and what the setup changed was put back.".into(),
             ),
+            Self::NotOffered(_) => Some(format!(
+                "Nothing was installed, and what the setup changed was put back. Trying again won't help. Install openfoam.org OpenFOAM {} from openfoam.org, then choose it in Preferences → OpenFOAM.",
+                crate::of::install::SUPPORTED_RELEASE
+            )),
         }
     }
 
@@ -570,7 +603,9 @@ impl Outcome {
     /// The system's own words, if any.
     pub fn detail(&self) -> Option<&str> {
         match self {
-            Self::NotAllowed(detail) | Self::Failed { detail, .. } if !detail.is_empty() => {
+            Self::NotAllowed(detail) | Self::Failed { detail, .. } | Self::NotOffered(detail)
+                if !detail.is_empty() =>
+            {
                 Some(detail)
             }
             _ => None,
@@ -595,6 +630,22 @@ struct Report {
     failed_step: Option<usize>,
     step: Option<usize>,
     errors: std::collections::VecDeque<String>,
+    /// apt said the package source doesn't list the package
+    /// ([`not_offered`]).
+    not_offered: bool,
+}
+
+/// Whether an apt error line says the package (or its pinned version)
+/// isn't in the package lists: apt 3.2.0's `apt-pkg/cacheset.cc` and
+/// `apt-private/private-cacheset.cc` (English: the script sets
+/// `LC_ALL=C.UTF-8`).
+fn not_offered(line: &str) -> bool {
+    let Some(error) = line.trim().strip_prefix("E: ") else {
+        return false;
+    };
+    error.starts_with("Unable to locate package ")
+        || (error.starts_with("Version '") && error.ends_with("' was not found"))
+        || (error.starts_with("Package '") && error.ends_with("' has no installation candidate"))
 }
 
 impl Report {
@@ -627,6 +678,7 @@ impl Report {
                 None => crate::progress::feed(format!("{}\n", status_line(&line)).as_bytes()),
             },
             Line::Err(line) => {
+                self.not_offered |= not_offered(&line);
                 if !line.trim().is_empty() {
                     if self.errors.len() == DETAIL_LINES {
                         self.errors.pop_front();
@@ -658,6 +710,10 @@ impl Report {
         }
         let number = self.failed_step.or(self.step);
         let step = number.map(|n| steps[n - 1]);
+        // Only before installing: then nothing was installed.
+        if self.not_offered && step.is_some_and(|s| s.can_cancel) {
+            return Outcome::NotOffered(detail);
+        }
         Outcome::Failed {
             step: step.map(|s| s.label),
             installing: step.is_some_and(|s| !s.can_cancel),

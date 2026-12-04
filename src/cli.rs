@@ -1206,6 +1206,29 @@ mod setup_solver_tests {
     }
 
     #[test]
+    fn a_package_the_source_doesnt_offer_is_not_tried_again() {
+        // Trying again can't pass (#108): exit 1, and the text doesn't
+        // blame the network.
+        let error = setup_result(Outcome::NotOffered(
+            "E: Unable to locate package openfoam14".into(),
+        ))
+        .unwrap_err();
+        assert_eq!(exit_code(&error), 1);
+        let text = error.to_string();
+        assert!(
+            text.starts_with(
+                "openfoam.org's package source doesn't offer OpenFOAM 14 for this system."
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("Details: E: Unable to locate package openfoam14"),
+            "{text}"
+        );
+        assert!(!text.contains("network"), "{text}");
+    }
+
+    #[test]
     fn the_status_survives_added_context() {
         let error = setup_result(failed(2))
             .unwrap_err()

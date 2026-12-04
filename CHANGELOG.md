@@ -604,6 +604,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Set up solver works on Ubuntu 26.04 with the amd64v3 architecture variant enabled
+  (#108). The package source it adds names this system's architecture, so apt reads
+  openfoam.org's amd64 package list; before, apt looked only for an amd64v3 list that
+  openfoam.org doesn't publish and couldn't find `openfoam14`. When openfoam.org's
+  package source doesn't offer the package, Set up solver now says so, with a link to
+  openfoam.org instead of Try again, and `fluidcraft setup-solver` exits with status 1
+  rather than 75 (it isn't a download failure, so the install test doesn't retry it).
 - A case could stay locked after Generate mesh or Solve finished normally: if any other
   program on the computer exited while Fluidcraft was confirming that the run's
   processes had stopped, it could not confirm it and kept the case lock (#102).
