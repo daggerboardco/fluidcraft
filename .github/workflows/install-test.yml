@@ -5,10 +5,14 @@ name: Install test
 # for this run: the release key never reaches CI. On a clean newest Ubuntu LTS it
 # runs the README's command (scripts/install_test.py), checks that a tampered
 # AppImage and a tampered latest.json are refused, then starts the installed app
-# on a virtual display and keeps a screenshot.
+# on a virtual display and keeps a screenshot. With the installed app's own
+# command-line program it then runs Set up solver (sudo in place of the password
+# prompt) and meshes and solves the pipe example on one rank, and checks the
+# result against the example's stated tolerances (scripts/install_solve.py). A
+# failed download from openfoam.org is tried again before the test fails.
 #
-# It runs on pull requests and pushes that change packaging, the install script
-# or workflows, not on every pull request (ADR 0020). The pre-publish check
+# It runs on pull requests and pushes that change packaging, the install script,
+# solver setup or workflows, not on every pull request (ADR 0020). The pre-publish check
 # (scripts/check_release.py) requires a successful run of this workflow, by this
 # file name, on the release commit.
 on:
@@ -22,7 +26,13 @@ on:
       - "scripts/check_app_starts.py"
       - "scripts/install_script.py"
       - "scripts/install_test.py"
+      - "scripts/install_solve.py"
       - "scripts/update_manifest.py"
+      - "src/solver_setup.rs"
+      - "src/solver_setup_tests.rs"
+      - "src/bin/gui/solver_setup.rs"
+      - "src/launch.rs"
+      - "data/openfoam-org.asc"
   push:
     branches: [main]
     paths:
@@ -34,7 +44,13 @@ on:
       - "scripts/check_app_starts.py"
       - "scripts/install_script.py"
       - "scripts/install_test.py"
+      - "scripts/install_solve.py"
       - "scripts/update_manifest.py"
+      - "src/solver_setup.rs"
+      - "src/solver_setup_tests.rs"
+      - "src/bin/gui/solver_setup.rs"
+      - "src/launch.rs"
+      - "data/openfoam-org.asc"
   workflow_dispatch:
   workflow_call:
 
@@ -50,11 +66,23 @@ jobs:
     # The newest Ubuntu LTS. Its OpenSSL (3.5 or newer) checks the ML-DSA-87
     # signature; the test stops if it can't, rather than skip the signature.
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The serial pipe solve takes hours (about 3.6 h on one fast desktop core);
+    # 360 minutes is GitHub's limit for a hosted runner's job.
+    timeout-minutes: 360
+    env:
+      # Ranks of the pipe solve. One rank, as a user's default solve; the
+      # 4-rank verification is the release workflow's.
+      SOLVE_RANKS: "1"
+      # The STEP converter the pipe example's faces are read with. The app
+      # doesn't ship it (licensing.md); upstream's own release, pinned.
+      SOLIDCRAFT_VERSION: "0.54.1"
+      SOLIDCRAFT_SHA256: "1307018e1ff9d4b783f4e2b6bb3535dc55bc2e67484cfca24a7a05d1e07b77d2"
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            examples/pipe
 
       - uses: actions/download-artifact@v8
         with:
@@ -82,9 +110,23 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" \
             python3 scripts/install_test.py --dist dist --home "$HOME" --shots shots
 
-      # Later steps use the installed app at ~/Applications/Fluidcraft.AppImage
-      # (scripts/install_test.py, installed_appimage): setting up the solver and
-      # solving the pipe example go here.
+      - name: Get the STEP converter
+        run: |
+          name="solidcraft-cli-$SOLIDCRAFT_VERSION-linux-x86_64"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/tangency-labs/solidcraft/releases/download/v$SOLIDCRAFT_VERSION/$name.tar.gz"
+          echo "$SOLIDCRAFT_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          echo "SOLIDCRAFT=$RUNNER_TEMP/$name/solidcraft-cli" >> "$GITHUB_ENV"
+
+      # The installed app (~/Applications/Fluidcraft.AppImage) sets up the solver
+      # and solves the pipe example; its timings are in the log.
+      - name: Set up solver, then solve the pipe example and check its result
+        run: |
+          python3 scripts/install_solve.py \
+            --appimage "$HOME/Applications/Fluidcraft.AppImage" \
+            --example examples/pipe --solidcraft "$SOLIDCRAFT" --work "$RUNNER_TEMP/solve" \
+            --ranks "$SOLVE_RANKS"
 
       - name: Keep the screenshot
         if: always()
