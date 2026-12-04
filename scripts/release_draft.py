@@ -21,6 +21,12 @@ REPO = update_manifest.REPO
 # The workflow whose successful run on the release commit the pre-publish check
 # requires: the install test (#110, #115). One name, used nowhere else.
 INSTALL_TEST_WORKFLOW = 'install-test.yml'
+# The release workflow (#115). It is started by hand on main with the release commit
+# as its input, so its runs are on main's tip, not on that commit: each run is named
+# after the commit instead (its `run-name`), and that name is how its run is found.
+# It calls the install test, so its successful run is the release commit's install test.
+RELEASE_WORKFLOW = 'release.yml'
+RELEASE_RUN_NAME = 'Release {commit}'
 MANIFEST = 'latest.json'
 SIGNATURE = 'latest.json.sig'
 PUBLIC_KEY = 'data/update-key.pem'
@@ -115,12 +121,26 @@ class GitHub:
             return False
         return json.loads(self._ok(done, 'reading the immutable releases setting')).get('enabled') is True
 
-    def runs(self, workflow, commit):
-        """The runs of `workflow` on `commit`, newest first."""
-        done = self._gh('run', 'list', '--repo', self.repo, '--workflow', workflow,
-                        '--commit', commit, '--limit', '100',
-                        '--json', 'databaseId,headSha,status,conclusion,event,url')
+    def runs(self, workflow, commit=None):
+        """The runs of `workflow` (on `commit`, if given), newest first."""
+        on = ('--commit', commit) if commit else ()
+        done = self._gh('run', 'list', '--repo', self.repo, '--workflow', workflow, *on,
+                        '--limit', '100', '--json',
+                        'databaseId,headSha,headBranch,displayTitle,status,conclusion,event,url')
         return json.loads(self._ok(done, f'listing the runs of {workflow}'))
+
+    def create_draft(self, name, commit, title, notes, paths):
+        """Creates the draft release `name` for `commit` with these files. A draft has no
+        tag: GitHub creates the tag when the draft is published."""
+        self._ok(self._gh('release', 'create', name, *map(str, paths), '--repo', self.repo,
+                          '--draft', '--target', commit, '--title', title,
+                          '--notes-file', str(notes)),
+                 f'creating the draft {name}')
+
+    def delete_draft(self, name):
+        """Deletes the draft `name` (its tag, which a draft doesn't have, is left alone)."""
+        self._ok(self._gh('release', 'delete', name, '--repo', self.repo, '--yes'),
+                 f'deleting the draft {name}')
 
 
 class Draft:
@@ -303,11 +323,26 @@ def check_exact_files(assets, manifest, pinned):
     return f'{len(expected)} files: the downloads, {MANIFEST}, {SIGNATURE} and the packs'
 
 
-def check_install_test(runs, commit, workflow=INSTALL_TEST_WORKFLOW):
-    passed = [r for r in runs if r.get('headSha') == commit and r.get('conclusion') == 'success']
-    if not passed:
-        raise ReleaseError(f'no successful run of {workflow} on {commit}')
-    return f'{workflow} passed on {commit}: {passed[0].get("url", "")}'.rstrip(': ')
+def check_install_test(github, commit):
+    """A successful install test on `commit`: a run of the install test workflow itself
+    on that commit, or the release workflow's run for it, which calls the install test.
+    A workflow another one calls has no run of its own (its jobs belong to the caller's
+    run), so the release workflow's install test is found through the release run."""
+    def url(run):
+        return f': {run["url"]}' if run.get('url') else ''
+
+    passed = [r for r in github.runs(INSTALL_TEST_WORKFLOW, commit)
+              if r.get('headSha') == commit and r.get('conclusion') == 'success']
+    if passed:
+        return f'{INSTALL_TEST_WORKFLOW} passed on {commit}{url(passed[0])}'
+    name = RELEASE_RUN_NAME.format(commit=commit)
+    passed = [r for r in github.runs(RELEASE_WORKFLOW)
+              if r.get('displayTitle') == name and r.get('conclusion') == 'success']
+    if passed:
+        return (f'the release workflow ({RELEASE_WORKFLOW}), which runs {INSTALL_TEST_WORKFLOW}, '
+                f'passed for {commit}{url(passed[0])}')
+    raise ReleaseError(f'no successful run of {INSTALL_TEST_WORKFLOW} on {commit}, and no '
+                       f'successful run "{name}" of the release workflow ({RELEASE_WORKFLOW})')
 
 
 def work_folder():

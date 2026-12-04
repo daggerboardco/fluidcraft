@@ -23,7 +23,9 @@ it on the system (--program, as on Arch):
      stated tolerances (example.json's `reference`).
 
 `--solidcraft` is the STEP converter the case's faces are read with; the
-app doesn't ship it (licensing.md).
+app doesn't ship it (licensing.md). Without --example only steps 1 to 3 run:
+the release's pipe verification job sets up the solver this way, then runs
+its own tests in the OpenFOAM it installed.
 """
 import argparse
 import json
@@ -113,20 +115,27 @@ def main(argv=None):
     installed.add_argument('--appimage', type=Path, help='the installed AppImage')
     installed.add_argument('--program', type=Path,
                            help="the installed command-line program (a package's /usr/bin/fluidcraft)")
-    parser.add_argument('--example', type=Path, required=True, help='the case: an example definition directory')
-    parser.add_argument('--solidcraft', type=Path, required=True, help='the STEP converter')
-    parser.add_argument('--work', type=Path, required=True, help='a new folder for the build')
+    parser.add_argument('--example', type=Path,
+                        help='the case: an example definition directory (without it, only '
+                             'Set up solver runs)')
+    parser.add_argument('--solidcraft', type=Path, help='the STEP converter (with --example)')
+    parser.add_argument('--work', type=Path, help='a new folder for the build (with --example)')
     parser.add_argument('--ranks', type=int, default=1, help='ranks of the solve')
     parser.add_argument('--attempts', type=int, default=3, help='tries of a failed download')
     parser.add_argument('--wait', type=float, default=120, help='seconds between tries')
     parser.add_argument('--timeout', type=float, default=15 * 60,
                         help='longest the build may take, in seconds')
     args = parser.parse_args(argv)
-    if args.work.exists():
+    if args.example:
+        for name in ('solidcraft', 'work'):
+            if getattr(args, name) is None:
+                parser.error(f'--example needs --{name}')
+    if args.example and args.work.exists():
         print(f'install_solve: {args.work} exists; use a new folder', file=sys.stderr)
         return 2
-    args.work.mkdir(parents=True)
-    built = args.work / args.example.name
+    if args.example:
+        args.work.mkdir(parents=True)
+        built = args.work / args.example.name
     timings = {}
 
     def step(name, action):
@@ -160,6 +169,8 @@ def main(argv=None):
             step('no solver yet', missing)
             step('Set up solver', lambda: set_up_solver(program, args.attempts, args.wait))
             step('the app finds the solver', ready)
+            if not args.example:
+                return 0
             ranks = 'one rank' if args.ranks == 1 else f'{args.ranks} ranks'
             step(f'mesh and solve {args.example.name} on {ranks}', solve)
             step('the result is within the stated tolerances',

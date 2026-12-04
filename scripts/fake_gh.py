@@ -4,7 +4,13 @@ The state folder (FAKE_GH_STATE) holds:
   release.json    {"tagName", "isDraft", "targetCommitish"}; absent: no release
   assets/         the release's files
   commits/<sha>/  the files of each commit
-  settings.json   {"immutable": bool, "tags": [...], "runs": [{"workflow", ...}]}
+  settings.json   {"immutable": bool, "tags": [...], "runs": [{"workflow", ...}],
+                   "fail_upload": name}  (`release create` stops at that file, as an
+                   upload that fails part way does, leaving the draft behind),
+                   "lose_upload": name  (`release create` succeeds without that file),
+                   "ignore_draft": true  (`release create` publishes even with --draft),
+                   "fail_delete": true}  (`release delete` fails)
+  notes.md        the notes `release create` was given
   calls.log       one line per call, with a test's `fake-` GH_TOKEN (written here)
 Only the commands the release tools use are understood; anything else fails loudly.
 Error text follows gh 2.106.0 (`release not found`, `gh: Not Found (HTTP 404)`).
@@ -36,6 +42,29 @@ def release(args):
     return json.loads(path.read_text())
 
 
+def create(args, settings, assets):
+    """`release create TAG FILE... --repo R --draft --target SHA --title T --notes-file N`."""
+    tag = args[0]
+    if (STATE / 'release.json').exists():
+        print('HTTP 422: Validation Failed (https://api.github.com/repos/R/releases)\n'
+              'Release.tag_name already exists', file=sys.stderr)
+        return 1
+    files = [Path(a) for a in args[1:args.index('--repo')]]
+    (STATE / 'release.json').write_text(json.dumps({
+        'tagName': tag, 'isDraft': '--draft' in args and not settings.get('ignore_draft'),
+        'targetCommitish': option(args, '--target'), 'name': option(args, '--title')}))
+    shutil.copy(option(args, '--notes-file'), STATE / 'notes.md')
+    assets.mkdir(exist_ok=True)
+    for f in files:
+        if f.name == settings.get('fail_upload'):
+            print(f'HTTP 502: upload of {f.name} failed', file=sys.stderr)
+            return 1
+        if f.name != settings.get('lose_upload'):
+            shutil.copy(f, assets / f.name)
+    print(f'https://github.com/R/releases/tag/untagged-{tag}')
+    return 0
+
+
 def main(args):
     with open(STATE / 'calls.log', 'a') as log:
         # Only a test's own marker token is logged, never a real one.
@@ -57,6 +86,18 @@ def main(args):
             return 1
         for p in assets.iterdir():
             shutil.copy(p, Path(option(args, '--dir')) / p.name)
+        return 0
+    if args[:2] == ['release', 'create']:
+        return create(args[2:], settings, assets)
+    if args[:2] == ['release', 'delete']:
+        if release(args[2:]) is None or '--yes' not in args or '--cleanup-tag' in args:
+            return 1
+        if settings.get('fail_delete'):
+            print('HTTP 502: Bad Gateway', file=sys.stderr)
+            return 1
+        (STATE / 'release.json').unlink()
+        for p in assets.iterdir():
+            p.unlink()
         return 0
     if args[:2] == ['release', 'upload']:
         if release(args[2:]) is None:
@@ -90,10 +131,12 @@ def main(args):
             print('{"ref": "refs/tags/%s"}' % rest.removeprefix('git/ref/tags/'))
             return 0
     if args[:2] == ['run', 'list']:
-        workflow, commit = option(args, '--workflow'), option(args, '--commit')
-        print(json.dumps([{k: v for k, v in r.items() if k != 'workflow'}
+        workflow = option(args, '--workflow')
+        commit = option(args, '--commit') if '--commit' in args else None
+        fields = option(args, '--json').split(',')
+        print(json.dumps([{k: v for k, v in r.items() if k in fields}
                           for r in settings.get('runs', [])
-                          if r['workflow'] == workflow and r['headSha'] == commit]))
+                          if r['workflow'] == workflow and commit in (None, r['headSha'])]))
         return 0
     print(f'fake gh does not know: {args}', file=sys.stderr)
     return 3
