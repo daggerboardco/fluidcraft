@@ -277,7 +277,7 @@ pub(super) fn page(ui: &mut egui::Ui, app: &mut Workspace) {
                 note(
                     ui,
                     &format!(
-                        "Set up solver works on Ubuntu. On {}, install openfoam.org OpenFOAM {}, then choose its folder above.",
+                        "Set up solver works on Ubuntu and Arch Linux. On {}, install openfoam.org OpenFOAM {}, then choose its folder above.",
                         distro.name(),
                         install::SUPPORTED_RELEASE
                     ),

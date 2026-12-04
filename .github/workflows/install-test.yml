@@ -13,6 +13,13 @@ name: Install test
 # tried again before the test fails. The full pipe example and its reference
 # check run before every release, on 4 ranks.
 #
+# On a clean Arch (the archlinux:latest container from Docker Hub) it installs the
+# app's programs from the same build's binary archive, the files the AUR package
+# fluidcraft-bin puts under /usr, until that package exists (#113). As a normal
+# user with sudo in place of the password prompt, Set up solver then builds and
+# installs the solver package (packaging/aur/openfoam14-bin), and the small test
+# case is meshed, solved and checked as on Ubuntu.
+#
 # It runs on pull requests and pushes that change packaging, the install script,
 # solver setup or workflows, not on every pull request (ADR 0020). The pre-publish check
 # (scripts/check_release.py) requires a successful run of this workflow, by this
@@ -33,6 +40,7 @@ on:
       - "tests/fixtures/install-pipe/**"
       - "src/solver_setup.rs"
       - "src/solver_setup_tests.rs"
+      - "src/solver_setup_arch_tests.rs"
       - "src/bin/gui/solver_setup.rs"
       - "src/launch.rs"
       - "data/openfoam-org.asc"
@@ -52,6 +60,7 @@ on:
       - "tests/fixtures/install-pipe/**"
       - "src/solver_setup.rs"
       - "src/solver_setup_tests.rs"
+      - "src/solver_setup_arch_tests.rs"
       - "src/bin/gui/solver_setup.rs"
       - "src/launch.rs"
       - "data/openfoam-org.asc"
@@ -136,3 +145,78 @@ jobs:
           name: install-test-ubuntu
           path: shots/
           if-no-files-found: ignore
+
+  arch:
+    needs: build
+    runs-on: ubuntu-latest
+    # Docker Hub's official Arch image (docker.io/library/archlinux), rolling.
+    container: archlinux:latest
+    # Set up solver builds the solver package in under a minute after its
+    # downloads; the small case solves in about a minute on one desktop core.
+    timeout-minutes: 30
+    env:
+      SOLIDCRAFT_VERSION: "0.54.1"
+      SOLIDCRAFT_SHA256: "1307018e1ff9d4b783f4e2b6bb3535dc55bc2e67484cfca24a7a05d1e07b77d2"
+    steps:
+      # An up-to-date system, as Arch expects before installing anything: Set
+      # up solver never refreshes the package lists itself. sudo stands in for
+      # the password prompt, git is for the checkout, python runs the test.
+      # The solver's libraries (openmpi, scotch) and makepkg's fakeroot are
+      # left for Set up solver to install.
+      - name: Update the system and add the test's tools
+        run: pacman -Syu --noconfirm --needed sudo git python
+
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            scripts
+            tests/fixtures/install-pipe
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-release-files
+          path: dist
+
+      - name: Check the download
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS
+
+      # What fluidcraft-bin will install: the binary archive's usr folder.
+      - name: Install the app's programs under /usr
+        run: |
+          mkdir -p "$RUNNER_TEMP/archive"
+          tar -xzf dist/fluidcraft-*-x86_64.tar.gz -C "$RUNNER_TEMP/archive"
+          cp -a "$RUNNER_TEMP"/archive/fluidcraft-*-x86_64/usr/. /usr/
+          fluidcraft --version
+
+      # makepkg refuses root, and a user installs as themselves: a normal
+      # account that may use sudo without a password.
+      - name: Add a user
+        run: |
+          useradd --create-home tester
+          echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
+          chmod 440 /etc/sudoers.d/tester
+
+      - name: Get the STEP converter
+        run: |
+          name="solidcraft-cli-$SOLIDCRAFT_VERSION-linux-x86_64"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/tangency-labs/solidcraft/releases/download/v$SOLIDCRAFT_VERSION/$name.tar.gz"
+          echo "$SOLIDCRAFT_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          # Where the test's user can read it.
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C /opt
+          echo "SOLIDCRAFT=/opt/$name/solidcraft-cli" >> "$GITHUB_ENV"
+
+      - name: Set up solver, then solve the test case and check its result
+        run: |
+          sudo -u tester -H python3 scripts/install_solve.py \
+            --program /usr/bin/fluidcraft \
+            --example tests/fixtures/install-pipe --solidcraft "$SOLIDCRAFT" \
+            --work /tmp/install-solve --ranks 1
+
+      - name: Show what Set up solver installed
+        if: always()
+        run: |
+          pacman -Qi openfoam14-bin openmpi scotch || true
+          pacman -Q fakeroot || echo "fakeroot was removed again"
+          ls -la /var/tmp

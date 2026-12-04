@@ -6,6 +6,10 @@
 //! module only says whether the install it selected is supported, and
 //! installs the pinned package when the user asks.
 //!
+//! On Ubuntu the setup installs openfoam.org's apt package; on Arch it
+//! builds the solver package (`packaging/aur/openfoam14-bin`) as the user
+//! and installs it with pacman.
+//!
 //! Every system command goes through one seam, [`Host`]: which system this
 //! is, which version of the solver package is installed, and the command
 //! that runs one script with administrator rights. The whole setup is that
@@ -63,6 +67,25 @@ pub const SOURCES_FILE: &str = "fluidcraft-openfoam.sources";
 /// (openfoam.org's package index for pack 20261008), for the offer's text.
 pub const DOWNLOAD_MB: u32 = 130;
 pub const INSTALLED_MB: u32 = 700;
+
+/// The Arch solver package (docs/adr/0018): openfoam.org's Ubuntu 26.04
+/// package of the pinned pack, repackaged on the user's machine. Set up
+/// solver builds it from this recipe, the same one the AUR has.
+pub const ARCH_PACKAGE: &str = "openfoam14-bin";
+/// The package's recipe (`packaging/aur/openfoam14-bin`).
+pub const PKGBUILD: &str = include_str!("../packaging/aur/openfoam14-bin/PKGBUILD");
+/// Its library check, run when it is built.
+pub const CHECK_LIBRARIES: &str =
+    include_str!("../packaging/aur/openfoam14-bin/check-libraries.sh");
+/// The Arch packages the solver needs: the recipe's `depends`. They are
+/// installed before the build, so its library check finds them.
+pub const ARCH_DEPENDS: [&str; 7] = [
+    "bash", "glibc", "gcc-libs", "libgomp", "zlib", "openmpi", "scotch",
+];
+/// What makepkg needs to build the package that a base system lacks
+/// (base-devel's `fakeroot`). Removed again after the build if the setup
+/// installed it.
+pub const ARCH_BUILD_TOOLS: [&str; 1] = ["fakeroot"];
 
 /// The Linux system Fluidcraft runs on, from `os-release`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,7 +154,11 @@ impl Distro {
 
     /// Whether Set up solver can install the solver here.
     pub fn can_set_up(&self) -> bool {
-        matches!(self, Self::Ubuntu { codename, .. } if !codename.is_empty())
+        match self {
+            Self::Ubuntu { codename, .. } => !codename.is_empty(),
+            Self::Arch => true,
+            Self::Other(_) => false,
+        }
     }
 }
 
@@ -175,6 +202,46 @@ pub const UBUNTU_STEPS: [Step; 5] = [
     },
 ];
 
+/// The Arch setup's steps, in order. The package is built as the user
+/// (makepkg refuses root) inside the one admin script.
+pub const ARCH_STEPS: [Step; 5] = [
+    Step {
+        label: "Downloading OpenFOAM 14",
+        can_cancel: true,
+        downloads: true,
+    },
+    Step {
+        label: "Downloading the libraries OpenFOAM needs",
+        can_cancel: true,
+        downloads: true,
+    },
+    Step {
+        label: "Installing the libraries OpenFOAM needs (this can't be stopped part-way)",
+        can_cancel: false,
+        downloads: false,
+    },
+    Step {
+        label: "Building the solver package and checking its libraries",
+        can_cancel: true,
+        downloads: false,
+    },
+    Step {
+        label: "Installing OpenFOAM 14 (this can't be stopped part-way)",
+        can_cancel: false,
+        downloads: false,
+    },
+];
+
+/// The setup step a progress label names, on any system. A label two
+/// systems share means the same kind of step on both.
+pub fn step_named(label: &str) -> Option<Step> {
+    UBUNTU_STEPS
+        .iter()
+        .chain(ARCH_STEPS.iter())
+        .copied()
+        .find(|s| s.label == label)
+}
+
 /// Where the script works. Fixed on a real system; tests point it at a
 /// temporary folder and stand-in commands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,13 +250,27 @@ pub struct Paths {
     pub apt: PathBuf,
     /// `PATH` inside the script (the admin prompt clears the environment).
     pub path: String,
+    /// Arch: the folder the package is built in, in a new folder of its
+    /// own that the setup removes again.
+    pub build: PathBuf,
+    /// Arch: the user the package is built as (makepkg refuses root; when
+    /// Fluidcraft runs as root, `nobody` builds it).
+    pub uid: u32,
+    pub gid: u32,
 }
 
 impl Default for Paths {
     fn default() -> Self {
+        // SAFETY: getuid and getgid have no preconditions.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         Self {
             apt: PathBuf::from("/etc/apt"),
             path: "/usr/sbin:/usr/bin:/sbin:/bin".into(),
+            // Not /tmp: that is memory on Arch, and the build needs about
+            // 1 GB for a few minutes.
+            build: PathBuf::from("/var/tmp"),
+            uid,
+            gid,
         }
     }
 }
@@ -322,12 +403,174 @@ finish 0
     )
 }
 
+/// The one script the Arch setup runs as root. makepkg runs as the user
+/// (`setpriv`), in a new folder under [`Paths::build`] that only the script
+/// writes the recipe into; every other step is pacman's.
+///
+/// 1. Downloads openfoam.org's package and checks its pinned SHA-256
+///    (`makepkg --verifysource`).
+/// 2. Downloads the Arch packages the solver needs and the build tools,
+///    if any are missing (`pacman -T`, then `pacman -Sw`). It never
+///    refreshes the package lists: `-Sy` without `-u` is a partial upgrade.
+/// 3. Installs them as dependencies.
+/// 4. Builds the package and runs its library check. If this fails or is
+///    cancelled, the packages step 3 installed are removed again.
+/// 5. Installs it with `pacman -U`, then removes build tools step 3
+///    installed.
+///
+/// The build folder is removed however it ends. Commands run in their own
+/// process group, so cancel stops makepkg's download too.
+pub fn arch_script(paths: &Paths) -> String {
+    format!(
+        r#"set -u
+# Fluidcraft may quit while this runs; writing to its closed output must
+# not stop the setup.
+trap '' PIPE
+umask 022
+PATH={path}; export PATH
+LC_ALL=C.UTF-8; export LC_ALL
+uid={uid}; gid={gid}
+parent={parent}
+recipe={recipe}
+check_libraries={check_libraries}
+needs={needs}
+tools={tools}
+build=; missing=; installed=; built_with=
+cancelled=0; pending=0; busy=0; child=; step=0
+say() {{ printf 'fluidcraft:%s\n' "$*"; }}
+stop() {{
+  if [ "$busy" = 1 ]; then pending=1; say "cannot-cancel"; return; fi
+  cancelled=1
+  if [ -n "$child" ]; then
+    kill -s TERM -- "-$child" 2>/dev/null || kill -s TERM "$child" 2>/dev/null
+  fi
+}}
+trap stop TERM
+# Fluidcraft closes this script's input to cancel it. A background job's
+# input is /dev/null unless redirected, so the watcher gets it as fd 3.
+exec 3<&0 0</dev/null
+( cat <&3 >/dev/null; kill -TERM $$ ) >/dev/null 2>&1 &
+watcher=$!
+exec 3<&-
+put_back() {{
+  if [ -n "$installed" ]; then
+    # shellcheck disable=SC2086
+    pacman -Rs --noconfirm $installed >/dev/null 2>&1
+    installed=
+    say "removed-packages"
+  fi
+}}
+finish() {{
+  cd /
+  if [ -n "$build" ]; then rm -rf "$build"; fi
+  kill "$watcher" 2>/dev/null
+  exit "$1"
+}}
+check() {{
+  if [ "$cancelled" = 1 ]; then put_back; say "cancelled"; finish 130; fi
+}}
+fail() {{
+  if [ "$busy" = 0 ]; then put_back; fi
+  say "failed $step"; finish 1
+}}
+# Runs a command; cancel stops its process group (see in_group).
+run() {{
+  "$@" &
+  child=$!
+  wait "$child"; status=$?
+  while kill -0 "$child" 2>/dev/null; do wait "$child"; status=$?; done
+  child=
+  check
+  if [ "$status" != 0 ]; then fail; fi
+}}
+# Runs a command in a process group of its own, the background job's own
+# process (exec), so cancel stops it and what it started, such as
+# makepkg's download.
+in_group() {{ exec setsid "$@"; }}
+# Runs makepkg as the user who builds, in the build folder, with only
+# makepkg's system configuration and every output in the build folder.
+makepkg_as_user() {{
+  exec setsid setpriv --reuid="$builder" --regid="$builder_group" --clear-groups -- \
+    env -i PATH="$PATH" HOME="$build" LC_ALL=C.UTF-8 \
+    BUILDDIR="$build" PKGDEST="$build" SRCDEST="$build" SRCPKGDEST="$build" LOGDEST="$build" \
+    makepkg --nocolor "$@"
+}}
+begin() {{ step=$1; check; say "step $1"; }}
+# The end of a part that can't be stopped: a cancel asked for during it
+# takes effect now.
+unbusy() {{ busy=0; if [ "$pending" = 1 ]; then cancelled=1; check; fi; }}
+say "started"
+
+begin 1
+builder=$uid; builder_group=$gid
+if [ "$uid" = 0 ]; then
+  # makepkg refuses to run as root.
+  builder=$(id -u nobody) && builder_group=$(id -g nobody) || fail
+fi
+build=$(mktemp -d "$parent/fluidcraft-solver.XXXXXX") || fail
+printf '%s' "$recipe" > "$build/PKGBUILD" || fail
+printf '%s' "$check_libraries" > "$build/check-libraries.sh" || fail
+chown "$builder:$builder_group" "$build" || fail
+cd "$build" || fail
+run makepkg_as_user --verifysource --nodeps
+
+begin 2
+# shellcheck disable=SC2086
+missing=$(pacman -T $needs $tools)
+if [ -n "$missing" ]; then
+  # shellcheck disable=SC2086
+  run in_group pacman -Sw --noconfirm --needed $missing
+fi
+
+begin 3
+if [ -n "$missing" ]; then
+  busy=1
+  installed=$missing
+  # shellcheck disable=SC2086
+  run pacman -S --noconfirm --needed --asdeps $missing
+  unbusy
+fi
+
+begin 4
+run makepkg_as_user --check --nosign --noconfirm
+package=$(makepkg_as_user --packagelist | head -n 1) || fail
+if [ ! -f "$package" ]; then
+  echo "makepkg didn't make $package" >&2
+  fail
+fi
+for tool in $tools; do
+  case " $(echo $missing) " in *" $tool "*) built_with="$built_with $tool" ;; esac
+done
+
+begin 5
+busy=1
+run pacman -U --noconfirm "$package"
+installed=
+if [ -n "$built_with" ]; then
+  # shellcheck disable=SC2086
+  pacman -Rs --noconfirm $built_with >/dev/null 2>&1 || echo "Couldn't remove the build tools:$built_with" >&2
+fi
+say "done"
+finish 0
+"#,
+        path = quote(&paths.path),
+        uid = paths.uid,
+        gid = paths.gid,
+        parent = quote(&paths.build.to_string_lossy()),
+        recipe = quote(PKGBUILD),
+        check_libraries = quote(CHECK_LIBRARIES),
+        needs = quote(&ARCH_DEPENDS.join(" ")),
+        tools = quote(&ARCH_BUILD_TOOLS.join(" ")),
+    )
+}
+
 /// The script that sets up the solver on `distro`, if Fluidcraft can.
 pub fn script(distro: &Distro, paths: &Paths) -> Option<(String, &'static [Step])> {
     match distro {
         Distro::Ubuntu { codename, .. } if distro.can_set_up() => {
             Some((ubuntu_script(codename, paths), &UBUNTU_STEPS))
         }
+        Distro::Arch => Some((arch_script(paths), &ARCH_STEPS)),
         _ => None,
     }
 }
@@ -393,16 +636,24 @@ impl Host for System {
     }
 
     fn installed_pack(&self) -> Option<String> {
-        if !matches!(self.distro(), Distro::Ubuntu { .. }) {
-            return None;
+        /// What `program args` prints, without its errors.
+        fn output(program: &str, args: &[&str]) -> Option<String> {
+            let output = std::process::Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            Some(String::from_utf8_lossy(&output.stdout).into_owned())
         }
-        let output = std::process::Command::new("dpkg-query")
-            .args(["-W", "-f", "${db:Status-Abbrev}|${Version}", PACKAGE])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        installed_version(&String::from_utf8_lossy(&output.stdout))
+        match self.distro() {
+            Distro::Ubuntu { .. } => installed_version(&output(
+                "dpkg-query",
+                &["-W", "-f", "${db:Status-Abbrev}|${Version}", PACKAGE],
+            )?),
+            Distro::Arch => arch_installed_pack(&output("pacman", &["-Q", ARCH_PACKAGE])?),
+            Distro::Other(_) => None,
+        }
     }
 
     fn as_admin(&self, script: &str) -> std::process::Command {
@@ -436,6 +687,19 @@ impl Host for System {
 pub fn installed_version(output: &str) -> Option<String> {
     let (status, version) = output.trim().split_once('|')?;
     (status.trim() == "ii" && !version.is_empty()).then(|| version.to_owned())
+}
+
+/// The pack of the Arch solver package in `pacman -Q openfoam14-bin`
+/// output ("openfoam14-bin 14.20261008-1" → "20261008").
+pub fn arch_installed_pack(output: &str) -> Option<String> {
+    let version = output
+        .trim()
+        .strip_prefix(ARCH_PACKAGE)?
+        .strip_prefix(' ')?;
+    let pkgver = version.rsplit_once('-').map_or(version, |(v, _)| v);
+    let pack = pkgver.split_once(':').map_or(pkgver, |(_, v)| v);
+    let pack = pack.strip_prefix("14.")?;
+    (!pack.is_empty()).then(|| pack.to_owned())
 }
 
 /// Whether pack `installed` is older than `pinned`. Packs are dates
@@ -547,7 +811,10 @@ impl Outcome {
                 "Fluidcraft couldn't get admin rights, so nothing changed.".into()
             }
             Self::Unsupported(distro) => {
-                format!("Set up solver works on Ubuntu, not on {}.", distro.name())
+                format!(
+                    "Set up solver works on Ubuntu and Arch Linux, not on {}.",
+                    distro.name()
+                )
             }
             Self::Failed {
                 step: Some(step), ..
@@ -657,6 +924,9 @@ impl Report {
                 Some("cancelled") => self.cancelled = true,
                 Some("removed-source") => {
                     crate::progress::feed(b"Removed the package source this setup added.\n")
+                }
+                Some("removed-packages") => {
+                    crate::progress::feed(b"Removed the packages this setup installed.\n")
                 }
                 Some("cannot-cancel") => crate::progress::feed(
                     b"The installation can't be stopped part-way; it continues to its end.\n",
@@ -898,3 +1168,7 @@ impl Drop for Running {
 #[cfg(test)]
 #[path = "solver_setup_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "solver_setup_arch_tests.rs"]
+mod arch_tests;

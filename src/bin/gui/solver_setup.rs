@@ -134,14 +134,6 @@ impl SolverSetup {
     }
 }
 
-/// The step the progress names, if it is one of the setup's.
-fn step(label: &str) -> Option<setup::Step> {
-    setup::UBUNTU_STEPS
-        .iter()
-        .copied()
-        .find(|s| s.label == label)
-}
-
 /// The offer's text: its headline, then what the setup does.
 fn offer_text(offer: &Offer) -> (String, String) {
     let what = format!(
@@ -183,7 +175,7 @@ enum Clicked {
 
 impl Workspace {
     /// At start: look whether the solver needs setting up, and offer it.
-    /// Only where Set up solver can install it (Ubuntu).
+    /// Only where Set up solver can install it (Ubuntu and Arch).
     pub(super) fn look_for_solver_at_start(&mut self) {
         self.look_for_solver(true);
     }
@@ -373,7 +365,7 @@ impl Workspace {
                         }
                     });
                     ui.add_space(8.0);
-                    let can_cancel = step(&label).is_none_or(|s| s.can_cancel);
+                    let can_cancel = setup::step_named(&label).is_none_or(|s| s.can_cancel);
                     if !can_cancel {
                         ui.label("The installation can't be stopped part-way. Fluidcraft keeps working meanwhile.");
                     }
