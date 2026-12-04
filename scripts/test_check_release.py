@@ -117,6 +117,32 @@ class PrePublishCheck(unittest.TestCase):
                 self.assertIn(f'no successful run of {rd.INSTALL_TEST_WORKFLOW} on {fx.COMMIT}',
                               out)
 
+    def test_the_release_workflows_run_for_this_commit_counts_as_its_install_test(self):
+        # The release workflow calls install-test.yml; its run is on main's tip, named
+        # after the release commit.
+        release_run = {'workflow': rd.RELEASE_WORKFLOW, 'headSha': 'a' * 40,
+                       'headBranch': 'main', 'displayTitle': f'Release {fx.COMMIT}',
+                       'status': 'completed', 'conclusion': 'success',
+                       'event': 'workflow_dispatch', 'databaseId': 2,
+                       'url': 'https://github.com/example/runs/2'}
+        self.release.settings['runs'] = [release_run]
+        self.release.save_settings()
+        passed, out = self.check()
+        self.assertTrue(passed, out)
+        self.assertIn('PASS  the install test passed on this exact commit: the release '
+                      f'workflow (release.yml), which runs install-test.yml, passed for '
+                      f'{fx.COMMIT}: https://github.com/example/runs/2', out)
+        for change in ({'conclusion': 'failure'}, {'displayTitle': f'Release {"f" * 40}'},
+                       {'workflow': 'ci.yml'}):
+            with self.subTest(change):
+                self.release.settings['runs'] = [dict(release_run, **change)]
+                self.release.save_settings()
+                passed, out = self.check()
+                self.assertFalse(passed)
+                self.assertOnlyFails(out, 'the install test passed on this exact commit')
+                self.assertIn(f'no successful run "Release {fx.COMMIT}" of the release '
+                              'workflow (release.yml)', out)
+
     def test_immutable_releases_must_be_on(self):
         self.release.settings['immutable'] = False
         self.release.save_settings()

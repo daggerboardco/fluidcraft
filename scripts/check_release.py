@@ -10,7 +10,8 @@ It prints each condition with PASS or FAIL and exits 0 only when every one passe
 - each download matches the signed latest.json, which names this version;
 - latest.json.sig checks out against data/update-key.pem of the release commit;
 - the example packs match the pins in examples/catalogue.json of the release commit;
-- the install test workflow passed on the release commit;
+- the install test passed on the release commit: a run of the install test workflow
+  on it, or the release workflow's run for it (which runs the install test);
 - immutable releases are on;
 - the tag v<version> doesn't exist yet.
 
@@ -69,7 +70,7 @@ def run(github, version, openssl_bin='openssl', out=None):
 
         def install_test():
             commit = state['draft'].commit
-            return rd.check_install_test(github.runs(rd.INSTALL_TEST_WORKFLOW, commit), commit)
+            return rd.check_install_test(github, commit)
 
         def immutable():
             if not github.immutable_releases():
