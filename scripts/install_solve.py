@@ -1,0 +1,168 @@
+"""The install test's solve (docs/adr/0020): with the installed app, set up the
+solver and solve the pipe example, then check its result.
+
+    python3 install_solve.py --appimage ~/Applications/Fluidcraft.AppImage \\
+        --example examples/pipe --solidcraft solidcraft-cli --work solve
+
+Everything runs through the installed AppImage's own command-line program
+(`usr/bin/fluidcraft` inside it), the same code the app runs when the user
+clicks:
+  1. `fluidcraft setup-solver --status` must say the solver is missing (a
+     clean system);
+  2. `fluidcraft setup-solver --admin sudo` installs it: Set up solver, with
+     `sudo -n` in place of the password prompt. A failed download (exit
+     status 75: openfoam.org's server or the network) is tried again, up to
+     --attempts times, --wait seconds apart; any other failure stops the test;
+  3. `fluidcraft setup-solver --status` must now say the solver is ready;
+  4. `fluidcraft example build <example> --ranks 1` meshes and solves the
+     example on one rank in the OpenFOAM the app finds, and checks it;
+  5. the result (reference.json) is checked here again against the example's
+     stated tolerances (example.json's `reference`).
+
+`--solidcraft` is the STEP converter the example's faces are read with; the
+app doesn't ship it (licensing.md).
+"""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+TRY_AGAIN = 75  # fluidcraft's exit status for a failed download (cli::EXIT_TRY_AGAIN)
+QUANTITIES = ('pressure_drop', 'outlet_mean_velocity', 'midplane_max_speed')
+
+
+class Failed(Exception):
+    """What the test found wrong."""
+
+
+def extract_cli(appimage, into):
+    """The installed AppImage's command-line program, extracted with the
+    AppImage runtime's own --appimage-extract (no FUSE needed)."""
+    run = subprocess.run([str(appimage), '--appimage-extract', 'usr/bin/fluidcraft'],
+                         cwd=into, capture_output=True, text=True, timeout=600)
+    program = Path(into) / 'squashfs-root' / 'usr' / 'bin' / 'fluidcraft'
+    if run.returncode != 0 or not program.is_file():
+        raise Failed(f'{appimage} --appimage-extract did not give usr/bin/fluidcraft '
+                     f'(exit {run.returncode}): {run.stderr.strip()}')
+    return program
+
+
+def fluidcraft(program, *args, timeout):
+    """Runs the program with its output shown as it comes; returns the exit status."""
+    print(f'$ fluidcraft {" ".join(map(str, args))}', flush=True)
+    started = time.monotonic()
+    try:
+        code = subprocess.run([str(program), *map(str, args)], stdin=subprocess.DEVNULL,
+                              timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        raise Failed(f'fluidcraft {args[0]} took longer than {timeout} s') from None
+    print(f'  (exit {code} after {time.monotonic() - started:.0f} s)', flush=True)
+    return code
+
+
+def set_up_solver(program, attempts, wait):
+    for attempt in range(1, attempts + 1):
+        code = fluidcraft(program, 'setup-solver', '--admin', 'sudo', timeout=3600)
+        if code == 0:
+            return
+        if code != TRY_AGAIN:
+            raise Failed(f'Set up solver failed (exit {code}); not a download failure, '
+                         'so it was not tried again')
+        if attempt < attempts:
+            print(f'Set up solver could not download (attempt {attempt} of {attempts}); '
+                  f'trying again in {wait} s', flush=True)
+            time.sleep(wait)
+    raise Failed(f'Set up solver could not download on any of {attempts} attempts '
+                 '(openfoam.org or the network)')
+
+
+def check_result(example, built):
+    """Each reference quantity against the example's stated tolerance."""
+    stated = json.loads((Path(example) / 'example.json').read_text())['reference']
+    report_path = Path(built) / 'reference.json'
+    if not report_path.is_file():
+        raise Failed(f'the build wrote no {report_path}')
+    report = json.loads(report_path.read_text())
+    print(f'Solved with OpenFOAM {report["openfoam_version"]}: {report["cells"]} cells, '
+          f'{report["ranks"]} rank(s), end time {report["end_time"]} s')
+    wrong = []
+    for name in QUANTITIES:
+        value, tolerance = stated[name]['value'], stated[name]['relative_tolerance']
+        measured = report['measured'][name]
+        off = abs(measured - value) / abs(value)
+        ok = off <= tolerance
+        print(f'{"PASS" if ok else "FAIL"}  {name}: {measured:.6g} '
+              f'(stated {value:.6g} ± {100 * tolerance:g} %, off by {100 * off:.2f} %)')
+        if not ok:
+            wrong.append(name)
+    if wrong or report['failures']:
+        raise Failed('the result is outside the stated tolerances: '
+                     + '; '.join(report['failures'] or wrong))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--appimage', type=Path, required=True, help='the installed AppImage')
+    parser.add_argument('--example', type=Path, required=True, help='the example definition')
+    parser.add_argument('--solidcraft', type=Path, required=True, help='the STEP converter')
+    parser.add_argument('--work', type=Path, required=True, help='a new folder for the build')
+    parser.add_argument('--attempts', type=int, default=3, help='tries of a failed download')
+    parser.add_argument('--wait', type=float, default=120, help='seconds between tries')
+    parser.add_argument('--timeout', type=float, default=4 * 3600,
+                        help='longest the example build may take, in seconds')
+    args = parser.parse_args(argv)
+    if args.work.exists():
+        print(f'install_solve: {args.work} exists; use a new folder', file=sys.stderr)
+        return 2
+    args.work.mkdir(parents=True)
+    built = args.work / args.example.name
+    timings = {}
+
+    def step(name, action):
+        print(f'== {name}', flush=True)
+        started = time.monotonic()
+        action()
+        timings[name] = time.monotonic() - started
+        print(f'PASS  {name}', flush=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            program = extract_cli(args.appimage.resolve(), tmp)
+
+            def missing():
+                if fluidcraft(program, 'setup-solver', '--status', timeout=120) == 0:
+                    raise Failed('a supported OpenFOAM is already there: not a clean system')
+
+            def ready():
+                if fluidcraft(program, 'setup-solver', '--status', timeout=120) != 0:
+                    raise Failed('Set up solver finished, but the app finds no supported OpenFOAM')
+
+            def solve():
+                code = fluidcraft(program, 'example', 'build', args.example.resolve(),
+                                  '--out', built.resolve(), '--ranks', '1',
+                                  '--solidcraft', args.solidcraft.resolve(),
+                                  timeout=args.timeout)
+                if code != 0:
+                    raise Failed(f'meshing and solving the example failed (exit {code})')
+
+            step('no solver yet', missing)
+            step('Set up solver', lambda: set_up_solver(program, args.attempts, args.wait))
+            step('the app finds the solver', ready)
+            step(f'mesh and solve the {args.example.name} example on one rank', solve)
+            step('the result is within the stated tolerances',
+                 lambda: check_result(args.example, built))
+        except Failed as failure:
+            print(f'FAIL  {failure}', file=sys.stderr)
+            return 1
+        finally:
+            for name, seconds in timings.items():
+                print(f'  {seconds:7.0f} s  {name}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
