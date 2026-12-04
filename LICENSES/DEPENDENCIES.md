@@ -252,3 +252,9 @@ downloads Example packs.
 
 The setup runs the system's own tools (`pkexec` from polkit, `apt-get`, `apt-mark`,
 `dpkg-query`); none is bundled. No new crate.
+
+## Install test tools (#111)
+
+| Tool | Exact pin | License | Used as |
+|---|---|---|---|
+| `solidcraft-cli` (the STEP converter) | 0.54.1, upstream's `solidcraft-cli-0.54.1-linux-x86_64.tar.gz` from tangency-labs/solidcraft's v0.54.1 release, SHA-256 `1307018e1ff9d4b783f4e2b6bb3535dc55bc2e67484cfca24a7a05d1e07b77d2` (as in that release's `SHA256SUMS.txt`) | MIT OR Apache-2.0 (the archive's `NOTICE`, `LICENSE-MIT`, `LICENSE-APACHE`; dependencies in its `THIRD-PARTY-LICENSES.txt`) | Downloaded by the install test (`.github/workflows/install-test.yml`) to read the pipe example's faces; run as an external program, never bundled with or linked into Fluidcraft |

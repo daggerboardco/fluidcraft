@@ -42,7 +42,10 @@ output is the environment itself, so it is never shown in the status, the task
 pane or the accessibility tree; each tool's step shows only its own output. The
 app's own environment is never changed. Help → About reports the version of the
 same selected OpenFOAM.
-The CLI uses the environment it is started in. Choosing among several installed
+The command-line program (`fluidcraft`) runs `check`, `mesh`, `solve`, `parallel` and
+`example build` the same way (the same launch code), with no Preferences: an OpenFOAM
+already sourced in its environment, else the first common install location. Its other
+commands, `setup-solver` included, don't load OpenFOAM. Choosing among several installed
 versions, and installing them, is the OpenFOAM version manager (#71).
 
 System workaround: on Ubuntu 26.04 (the newest LTS) OpenFOAM hangs while it starts
@@ -83,7 +86,10 @@ keeps the installed solver and isn't asked again for that pin.
 
 `fluidcraft setup-solver` runs the same setup from the command line; `--admin sudo`
 uses `sudo -n` for headless runs, `--admin none` runs it directly as root, and
-`--status` exits 0 only when a supported solver is selected.
+`--status` exits 0 only when a supported solver is selected. It exits 0 when the solver
+is set up, 75 (`EX_TEMPFAIL`) when a download failed (reading the package lists or
+downloading the package: openfoam.org's server or the network, so trying again later
+can pass; what the setup changed was put back), and 1 for any other failure.
 
 Host-compatibility default: every tool an operation starts gets
 `OMPI_MCA_accelerator=null` unless the user's environment or the sourced
