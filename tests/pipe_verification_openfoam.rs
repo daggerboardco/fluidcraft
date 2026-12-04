@@ -148,6 +148,53 @@ async fn laminar_poiseuille_pipe_matches_theory() {
     assert!(centre_error.abs() < 0.03, "centreline error {centre_error}");
 }
 
+/// Grid convergence of the laminar pipe (#10, #12): the Poiseuille test's
+/// case on three meshes, cell sizes 1.0, 0.707 and 0.5 mm (ratio √2). The
+/// quantity is the developed pressure gradient over its Hagen–Poiseuille
+/// value, 32 ν U / D², per mesh (1 is exact). The observed order, the
+/// extrapolated value and the fine-mesh GCI (Celik et al. 2008) are printed;
+/// acceptance thresholds are the owner's to set (docs/verification.md), so
+/// only their computability is asserted here.
+#[tokio::test]
+#[ignore = "requires OpenFOAM 14 tools on PATH"]
+async fn laminar_pipe_grid_convergence() {
+    use fluidcraft::grid_convergence::{three_meshes, Sample};
+    let length = 0.150;
+    let volume = std::f64::consts::PI * (DIAMETER_MM * 1e-3 / 2.).powi(2) * length;
+    let mut samples = Vec::new();
+    for cell in [0.0005, 0.0005 * std::f64::consts::SQRT_2, 0.001] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut flow = pipe(0.01, 3, Momentum::Laminar {});
+        flow.cell_size = cell;
+        let solved = solve(dir.path(), length * 1e3, flow).await;
+        let d = developed(&solved, 0.08, 0.13);
+        let theory = 32. * solved.nu * d.bulk / d.diameter.powi(2);
+        let h = (volume / solved.mesh.cells as f64).cbrt();
+        println!(
+            "cell size {:.3} mm: {} cells, h {:.4} mm, dp/dx / theory {:.5}",
+            cell * 1e3,
+            solved.mesh.cells,
+            h * 1e3,
+            d.gradient / theory
+        );
+        samples.push(Sample {
+            h,
+            value: d.gradient / theory,
+        });
+    }
+    let c = three_meshes(samples[0], samples[1], samples[2]).expect("three finer meshes");
+    println!(
+        "Grid convergence of dp/dx / theory: observed order {:.2}, extrapolated {:.5} ({:+.2} % from theory), fine-mesh difference {:.3} %, GCI fine {:.3} %, monotonic {}",
+        c.order,
+        c.extrapolated,
+        100. * (c.extrapolated - 1.),
+        100. * c.fine_difference,
+        100. * c.gci_fine,
+        c.monotonic
+    );
+    assert!(c.gci_fine.is_finite() && c.extrapolated.is_finite());
+}
+
 /// Wall y+ from the yPlus function object k-omega SST cases run
 /// (`postProcessing/yPlus/<start>/yPlus.dat`): min, max and area-weighted
 /// average on `patch` at the last write.
