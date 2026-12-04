@@ -171,6 +171,15 @@ fetch() {
 	fi
 }
 
+# The download size as the app shows it: 14.9 MB, 512 kB, 900 bytes.
+size_label() {
+	awk -v b="$1" 'BEGIN {
+		if (b >= 1000000) printf "%.1f MB", b / 1e6
+		else if (b >= 1000) printf "%.0f kB", b / 1e3
+		else printf "%d bytes", b
+	}' </dev/null
+}
+
 file_size() {
 	wc -c <"$1" | tr -d ' '
 }
@@ -345,7 +354,7 @@ main() {
 	mkdir -p -- "$folder" || refuse "Couldn't make the folder $folder."
 	refuse_link "$image"
 	part=$(mktemp "$folder/.Fluidcraft.AppImage.XXXXXX") || refuse "Couldn't write in $folder."
-	say "Downloading Fluidcraft $version ($((size / 1048576)) MiB)…"
+	say "Downloading Fluidcraft $version ($(size_label "$size"))…"
 	if ! fetch "$url" "$part"; then
 		refuse "Couldn't download $url." "Check your internet connection and try again."
 	fi
