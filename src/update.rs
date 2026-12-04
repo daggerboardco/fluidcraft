@@ -101,6 +101,44 @@ pub enum Install {
     CantReplace,
 }
 
+impl Install {
+    /// This process's install kind, from the `APPIMAGE` path the AppImage
+    /// runtime sets and this executable's path. Never asks a package manager.
+    pub fn detect() -> Self {
+        let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+        let exe = std::env::current_exe().unwrap_or_default();
+        Self::from_paths(appimage.as_deref(), &exe)
+    }
+
+    /// The install kind for an `APPIMAGE` path (if set) and an executable.
+    pub fn from_paths(appimage: Option<&Path>, exe: &Path) -> Self {
+        if let Some(image) = appimage {
+            let file = image.is_absolute()
+                && std::fs::symlink_metadata(image).is_ok_and(|m| m.file_type().is_file());
+            let writable = image.parent().is_some_and(writable_folder);
+            return if file && writable {
+                Self::AppImage(image.to_path_buf())
+            } else {
+                Self::CantReplace
+            };
+        }
+        if exe.starts_with("/usr") {
+            Self::PackageManaged
+        } else {
+            Self::CantReplace
+        }
+    }
+}
+
+fn writable_folder(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string for the call's duration.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
+
 /// One file of the release, from the signed manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Download {

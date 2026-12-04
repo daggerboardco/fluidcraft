@@ -328,3 +328,57 @@ fn the_release_check_uses_only_the_latest_download_address() {
         "https://github.com/daggerboardco/fluidcraft/releases/latest/download/latest.json.sig"
     );
 }
+
+// ------------------------------------------------------------ install kind
+
+#[test]
+fn the_install_kind_follows_the_appimage_path_and_the_executable() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("apps");
+    std::fs::create_dir(&folder).unwrap();
+    let image = folder.join("Fluidcraft.AppImage");
+    std::fs::write(&image, b"image").unwrap();
+    let mount = Path::new("/tmp/.mount_Fluid/usr/bin/fluidcraft-gui");
+    assert_eq!(
+        Install::from_paths(Some(&image), mount),
+        Install::AppImage(image.clone())
+    );
+    assert_eq!(
+        Install::from_paths(None, Path::new("/usr/bin/fluidcraft-gui")),
+        Install::PackageManaged
+    );
+    assert_eq!(
+        Install::from_paths(None, Path::new("/opt/fluidcraft/fluidcraft-gui")),
+        Install::CantReplace
+    );
+    // A relative or missing APPIMAGE path is not trusted.
+    assert_eq!(
+        Install::from_paths(Some(Path::new("Fluidcraft.AppImage")), mount),
+        Install::CantReplace
+    );
+    assert_eq!(
+        Install::from_paths(Some(&folder.join("gone.AppImage")), mount),
+        Install::CantReplace
+    );
+    // A link where the AppImage should be is refused (CODING_STANDARDS.md).
+    let link = folder.join("Link.AppImage");
+    std::os::unix::fs::symlink(&image, &link).unwrap();
+    assert_eq!(Install::from_paths(Some(&link), mount), Install::CantReplace);
+}
+
+#[test]
+fn an_appimage_in_a_folder_that_is_not_writable_cannot_replace_itself() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("locked");
+    std::fs::create_dir(&folder).unwrap();
+    let image = folder.join("Fluidcraft.AppImage");
+    std::fs::write(&image, b"image").unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let kind = Install::from_paths(Some(&image), Path::new("/tmp/.mount_x/usr/bin/fluidcraft-gui"));
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // As root every folder is writable; the check is then meaningless.
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(kind, Install::CantReplace);
+    }
+}
