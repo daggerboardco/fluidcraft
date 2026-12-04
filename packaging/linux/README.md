@@ -144,7 +144,8 @@ program (`--appimage-extract usr/bin/fluidcraft`) and runs, as a user's clicks w
 setup-solver --admin sudo` (Set up solver; a failed download, exit status 75, is tried
 again up to 3 times, 2 minutes apart), `--status` again (now ready), and `fluidcraft
 example build examples/pipe --ranks 1`, which meshes and solves the pipe example in the
-OpenFOAM the app finds and checks it; the script then checks `reference.json` against
+OpenFOAM the app finds and checks it (the job's `SOLVE_RANKS` sets the ranks; one rank
+takes hours, so the job may run up to GitHub's 6-hour limit); the script then checks `reference.json` against
 `example.json`'s stated tolerances itself. The STEP converter the build reads the
 example's faces with is not part of the app: the workflow downloads upstream's pinned
 `solidcraft-cli` release and checks its SHA-256 (LICENSES/DEPENDENCIES.md). The
