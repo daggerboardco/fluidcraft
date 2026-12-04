@@ -114,3 +114,19 @@ runpy.run_path({str(HERE / 'fake_gh.py')!r}, run_name='__main__')
 
 def has_ml_dsa():
     return update_manifest.supports_ml_dsa() and os.name == 'posix'
+
+
+def built_example(folder, data=PACK):
+    """A built example folder and a stand-in `fluidcraft` that packs it as `data`."""
+    folder = Path(folder)
+    built = folder / 'built-tiny'
+    built.mkdir(parents=True)
+    (built / 'example.json').write_text('{"id": "tiny"}')
+    entry = pin(data)
+    binary = executable(folder / 'fluidcraft', f'''
+import json, sys
+out = sys.argv[sys.argv.index('--out') + 1]
+open(out + '/{PACK_NAME}', 'wb').write({data!r})
+json.dump({{'format': 1, 'examples': [{json.dumps(entry)}]}}, open(out + '/tiny-{VERSION}.json', 'w'))
+''')
+    return built, binary

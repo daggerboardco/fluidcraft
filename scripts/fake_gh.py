@@ -5,7 +5,7 @@ The state folder (FAKE_GH_STATE) holds:
   assets/         the release's files
   commits/<sha>/  the files of each commit
   settings.json   {"immutable": bool, "tags": [...], "runs": [{"workflow", ...}]}
-  calls.log       one line per call (written here)
+  calls.log       one line per call, with a test's `fake-` GH_TOKEN (written here)
 Only the commands the release tools use are understood; anything else fails loudly.
 Error text follows gh 2.106.0 (`release not found`, `gh: Not Found (HTTP 404)`).
 """
@@ -38,7 +38,10 @@ def release(args):
 
 def main(args):
     with open(STATE / 'calls.log', 'a') as log:
-        log.write(' '.join(args) + '\n')
+        # Only a test's own marker token is logged, never a real one.
+        token = os.environ.get('GH_TOKEN', '')
+        token = f'[GH_TOKEN={token}] ' if token.startswith('fake-') else ''
+        log.write(token + ' '.join(args) + '\n')
     settings = json.loads((STATE / 'settings.json').read_text())
     assets = STATE / 'assets'
     if args[:2] == ['release', 'view']:

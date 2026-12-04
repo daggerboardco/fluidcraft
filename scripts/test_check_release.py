@@ -2,7 +2,9 @@
 (stand-in gh; nothing reaches GitHub)."""
 import contextlib
 import io
+import os
 import unittest
+from unittest import mock
 
 import check_release
 import release_draft as rd
@@ -121,6 +123,14 @@ class PrePublishCheck(unittest.TestCase):
         passed, out = self.check()
         self.assertFalse(passed)
         self.assertOnlyFails(out, 'immutable releases are on')
+
+    def test_the_settings_token_is_used_only_to_read_the_immutable_releases_setting(self):
+        with mock.patch.dict(os.environ, {rd.SETTINGS_TOKEN_ENV: 'fake-settings-token'}):
+            passed, out = self.check()
+        self.assertTrue(passed, out)
+        with_token = [c for c in self.release.calls() if 'GH_TOKEN=fake-settings-token' in c]
+        self.assertEqual(len(with_token), 1, self.release.calls())
+        self.assertTrue(with_token[0].endswith('/immutable-releases'))
 
     def test_an_existing_tag_fails(self):
         self.release.settings['tags'] = [rd.tag(fx.VERSION)]
