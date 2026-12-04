@@ -119,6 +119,12 @@ preference_settings! {
     /// OpenFOAM's `etc/bashrc`, sourced for meshing and solving; empty uses
     /// an already-loaded OpenFOAM or a common install location.
     openfoam_bashrc: String = String::new(), PAGE_OPENFOAM;
+    /// "Not now" on the start-up offer of Set up solver: it isn't offered
+    /// at start again. Not a setting: no page resets it.
+    solver_setup_declined: bool = false;
+    /// The solver pack whose upgrade the user put off; asked again only
+    /// for a newer pin. Not a setting: no page resets it.
+    solver_upgrade_declined: String = String::new();
     // Hardware
     /// Cores a new case solves on; 0 chooses for this computer. Each case
     /// keeps its own value. (Stored under its version 1 name.)
