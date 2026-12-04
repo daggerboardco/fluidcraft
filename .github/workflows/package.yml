@@ -1,0 +1,123 @@
+name: Package
+
+# Builds the Linux release files (packaging/linux/README.md) and checks that the
+# AppImage starts. It runs on pull requests and pushes that change packaging or
+# workflows, not on every pull request (ADR 0020). It only keeps the files as
+# workflow artifacts: it never creates a release or a tag. The release workflow
+# can call it (workflow_call) to build the release files.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - "packaging/**"
+      - "Cargo.toml"
+      - "scripts/linux_archive.py"
+      - "scripts/check_app_starts.py"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - "packaging/**"
+      - "Cargo.toml"
+      - "scripts/linux_archive.py"
+      - "scripts/check_app_starts.py"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # The oldest Ubuntu LTS that GitHub's hosted runners offer (ADR 0019), so the
+    # AppImage runs on every newer one. ubuntu-22.04 is retired on 2027-04-17
+    # (actions/runner-images#14254): move this to ubuntu-24.04 before then.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      # Build headers only; the display libraries are loaded at run time (ci.yml).
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev file
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-22.04-cargo-package-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-22.04-cargo-package-
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --version 0.11.8 --locked
+
+      - name: Build the AppImage and the binary archive
+        run: bash packaging/linux/build.sh
+
+      - name: Keep the release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-release-files
+          path: dist/
+          if-no-files-found: error
+
+  starts:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        # The build host and the newest Ubuntu LTS, from the same download.
+        runner: [ubuntu-22.04, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-release-files
+          path: dist
+
+      # A virtual display, a screenshot tool, and the CPU graphics drivers that
+      # stand in for a graphics card. FUSE lets the AppImage mount itself.
+      - name: Install display packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth imagemagick fuse3 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+            libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libx11-xcb1
+
+      - name: Check the download
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS
+
+      - name: Start the AppImage on a virtual display
+        run: |
+          # Artifacts don't keep file permissions.
+          chmod +x dist/Fluidcraft-*-x86_64.AppImage
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            python3 scripts/check_app_starts.py --seconds 15 \
+              --screenshot "shots/starts-${{ matrix.runner }}.png" \
+              -- dist/Fluidcraft-*-x86_64.AppImage
+
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: starts-${{ matrix.runner }}
+          path: shots/
+          if-no-files-found: ignore

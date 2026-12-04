@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Fluidcraft application icon: flow lines passing a round body.
+       Fluidcraft's own work, Apache-2.0 (see licensing.md). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f7fc1"/>
+      <stop offset="1" stop-color="#16456f"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="96" fill="url(#bg)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="26" stroke-linecap="round">
+    <path d="M76 132 C 176 132, 216 118, 256 110 S 356 128, 436 132" opacity="0.75"/>
+    <path d="M76 196 C 156 196, 176 166, 256 160 S 356 196, 436 196"/>
+    <path d="M76 316 C 156 316, 176 346, 256 352 S 356 316, 436 316"/>
+    <path d="M76 380 C 176 380, 216 394, 256 402 S 356 384, 436 380" opacity="0.75"/>
+  </g>
+  <circle cx="256" cy="256" r="62" fill="#ffb347"/>
+</svg>

@@ -16,6 +16,25 @@ default-run = "fluidcraft"
 name = "fluidcraft"
 path = "src/main.rs"
 
+# The AppImage, built by `cargo packager --release` (cargo-packager 0.11.8, a
+# build tool, not a dependency) after `cargo build --release --features gui`.
+# The version comes from this file. See packaging/linux/README.md.
+[package.metadata.packager]
+product-name = "Fluidcraft"
+identifier = "io.github.daggerboardco.fluidcraft"
+formats = ["appimage"]
+binaries = [
+  { path = "fluidcraft-gui", main = true },
+  { path = "fluidcraft" },
+]
+icons = ["packaging/linux/icons/*.png"]
+license-file = "LICENSE"
+deb = { desktop-template = "packaging/linux/fluidcraft-gui.desktop" }
+
+[package.metadata.packager.appimage.files]
+"LICENSE" = "usr/share/licenses/fluidcraft/LICENSE"
+"LICENSES" = "usr/share/licenses/fluidcraft/LICENSES"
+
 [dependencies]
 # Phase 0 stack (buildable baseline); GPU/CAD/mpi crates added in later phases.
 tokio = { version = "1", features = ["full"] }
