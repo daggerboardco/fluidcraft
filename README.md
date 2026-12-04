@@ -58,8 +58,8 @@ accelerated CFD evidence. See [performance scope](roadmap.md#gui-examples-and-pe
 
 ### Ubuntu
 
-Paste this into a terminal. It installs Fluidcraft for you alone and needs no admin
-password:
+Paste this command into a terminal. It installs Fluidcraft for you alone, with no
+admin rights.
 
 ```bash
 wget -qO- https://github.com/daggerboardco/fluidcraft/releases/download/v0.1.0/install.sh | sh
