@@ -225,6 +225,14 @@ _Avoid_: Part list, browser node
 **Example pack**:
 The downloadable **Share file** for one **Example case**: its geometry (STEP, and the fluid region as STL), with the base Scenario at the Archive level (setup, mesh and solved results) and the other Scenarios at the Support level (setup only). It is attached to a GitHub Release and downloaded and checksum-verified only when the user asks (docs/adr/0003). Example packs are offered on the start page, never in the Help menu.
 
+**Check for updates**:
+The Help menu command that looks for a newer release of Fluidcraft and shows its notes (What's new). On an AppImage install it downloads, verifies and installs the update, then offers a restart. On a package-manager install it says how to update instead. It updates the app only, never the solver (docs/adr/0021).
+_Avoid_: auto-update, upgrade
+
+**Update check**:
+The optional background check, off by default, that looks for a newer release at start and once a day and only tells the user about it. It never downloads anything. Turned on and off in Preferences → Security.
+_Avoid_: auto-update
+
 ## Later features
 
 Agreed in design but not in the first version; add them in this order of need:
