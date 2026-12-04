@@ -701,3 +701,87 @@ fn a_leftover_partial_file_is_replaced_and_a_link_in_its_place_is_refused() {
     assert_eq!(std::fs::read(&real).unwrap(), b"the running 0.2.0");
     assert!(!partial_path(&image).exists());
 }
+
+// ----------------------------------------------------------------- restart
+
+fn vars(pairs: &[(&str, &str)]) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
+}
+
+#[test]
+fn the_new_copy_starts_without_the_old_mounts_folders_in_its_environment() {
+    let mount = Path::new("/tmp/.mount_FluidcABC");
+    let env = vars(&[
+        ("APPIMAGE", "/opt/apps/Fluidcraft.AppImage"),
+        ("APPDIR", "/tmp/.mount_FluidcABC"),
+        ("ARGV0", "Fluidcraft.AppImage"),
+        ("OWD", "/srv/work"),
+        ("PATH", "/tmp/.mount_FluidcABC/usr/bin/:/tmp/.mount_FluidcABC/usr/sbin/:/usr/local/bin:/usr/bin"),
+        // AppRun appends the old value, here unset.
+        ("LD_LIBRARY_PATH", "/tmp/.mount_FluidcABC/usr/lib/:/tmp/.mount_FluidcABC/lib/:"),
+        ("PYTHONHOME", "/tmp/.mount_FluidcABC/usr/"),
+        ("XDG_DATA_DIRS", "/tmp/.mount_FluidcABC/usr/share/:/usr/local/share:/usr/share"),
+        // A sibling whose name only starts like the mount is kept.
+        ("OTHER", "/tmp/.mount_FluidcABCD/x"),
+        ("HOME", "/srv/user"),
+        ("APPIMAGE_EXTRACT_AND_RUN", "1"),
+    ]);
+    let cleaned = relaunch_env(env, Some(mount));
+    assert_eq!(
+        cleaned,
+        vars(&[
+            ("PATH", "/usr/local/bin:/usr/bin"),
+            ("XDG_DATA_DIRS", "/usr/local/share:/usr/share"),
+            ("OTHER", "/tmp/.mount_FluidcABCD/x"),
+            ("HOME", "/srv/user"),
+            ("APPIMAGE_EXTRACT_AND_RUN", "1"),
+        ])
+    );
+    // Outside an AppImage only the runtime's variables go.
+    let plain = vars(&[("PATH", "/usr/bin"), ("APPIMAGE", "/x")]);
+    assert_eq!(relaunch_env(plain, None), vars(&[("PATH", "/usr/bin")]));
+}
+
+#[test]
+fn the_new_copy_starts_in_the_original_folder_and_inherits_no_open_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let report = root.path().join("report");
+    let image = root.path().join("Fluidcraft.AppImage");
+    // Stands in for the new AppImage: says where it started, what it was
+    // given and whether descriptor 900 (the old keep-alive pipe) is open.
+    std::fs::write(
+        &image,
+        format!(
+            "#!/bin/sh\n{{ pwd; echo \"PATH=$PATH\"; echo \"APPDIR=${{APPDIR-unset}}\"; \
+             if [ -e /proc/$$/fd/900 ]; then echo inherited; else echo closed; fi; }} > '{}'\n",
+            report.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A descriptor without close-on-exec, as the runtime's pipe is.
+    let mut pipe = [0; 2];
+    unsafe {
+        assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
+        assert_eq!(libc::dup2(pipe[0], 900), 900);
+    }
+    let owd = root.path().join("started here");
+    std::fs::create_dir(&owd).unwrap();
+    let env = vars(&[
+        ("APPDIR", "/tmp/.mount_old"),
+        ("OWD", owd.to_str().unwrap()),
+        ("PATH", "/tmp/.mount_old/usr/bin/:/usr/bin:/bin"),
+    ]);
+    let status = relaunch_command(&image, env).status().unwrap();
+    unsafe {
+        libc::close(900);
+        libc::close(pipe[0]);
+        libc::close(pipe[1]);
+    }
+    assert!(status.success());
+    assert_eq!(
+        std::fs::read_to_string(&report).unwrap(),
+        format!("{}\nPATH=/usr/bin:/bin\nAPPDIR=unset\nclosed\n", owd.display())
+    );
+}

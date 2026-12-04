@@ -682,6 +682,123 @@ fn download_into(
     }
 }
 
+// ----------------------------------------------------------------- restart
+
+/// Starts the AppImage at `image` in place of this process, after the app
+/// has closed (Restart now). Returns only if that failed.
+///
+/// The AppImage runtime keeps the old image mounted until every process
+/// holding its keep-alive pipe has exited, and this process inherited that
+/// pipe: the new copy gets no inherited file other than 0, 1 and 2, so the
+/// old mount goes away. It starts in the folder the old copy was started
+/// from (`OWD`), not inside the old mount, with the old mount's folders
+/// taken out of the environment its `AppRun` extended.
+pub fn relaunch(image: &Path) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    relaunch_command(image, std::env::vars_os()).exec()
+}
+
+/// The command [`relaunch`] runs, for the given environment.
+pub(crate) fn relaunch_command(
+    image: &Path,
+    env: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let env: Vec<_> = env.into_iter().collect();
+    let get = |key: &str| {
+        env.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| PathBuf::from(v))
+    };
+    let folder = get("OWD")
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .or_else(|| get("HOME").filter(|p| p.is_absolute() && p.is_dir()))
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let appdir = get("APPDIR");
+    let mut command = std::process::Command::new(image);
+    command
+        .env_clear()
+        .envs(relaunch_env(env, appdir.as_deref()))
+        .current_dir(folder);
+    // SAFETY: the closure makes only async-signal-safe calls (close_range,
+    // getrlimit, fcntl) and allocates nothing, as `pre_exec` requires.
+    unsafe {
+        command.pre_exec(|| {
+            close_on_exec_from(3);
+            Ok(())
+        });
+    }
+    command
+}
+
+/// Marks every file descriptor from `first` up close-on-exec.
+fn close_on_exec_from(first: libc::c_int) {
+    // close_range(2) with CLOSE_RANGE_CLOEXEC (Linux 5.11), else one by one.
+    // SAFETY: plain system calls on this process's descriptor table.
+    unsafe {
+        let done = libc::syscall(
+            libc::SYS_close_range,
+            first as libc::c_uint,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        ) == 0;
+        if done {
+            return;
+        }
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        let last = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            limit.rlim_cur.min(1 << 16) as libc::c_int
+        } else {
+            1024
+        };
+        for fd in first..last {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+    }
+}
+
+/// This process's environment without what the old AppImage added: the
+/// runtime's `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD` (the new runtime sets
+/// them again), and every folder inside the old mount `appdir` in a
+/// `:`-separated list (`PATH`, `LD_LIBRARY_PATH`, …, which `AppRun`
+/// extended). A variable left with no folder is dropped.
+pub(crate) fn relaunch_env(
+    env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    appdir: Option<&Path>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let inside = |item: &[u8]| {
+        appdir.is_some_and(|dir| {
+            let dir = dir.as_os_str().as_bytes();
+            let dir = dir.strip_suffix(b"/").unwrap_or(dir);
+            !dir.is_empty()
+                && item
+                    .strip_prefix(dir)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+        })
+    };
+    env.into_iter()
+        .filter(|(key, _)| !["APPIMAGE", "APPDIR", "ARGV0", "OWD"].contains(&&*key.to_string_lossy()))
+        .filter_map(|(key, value)| {
+            let items: Vec<&[u8]> = value.as_bytes().split(|b| *b == b':').collect();
+            if !items.iter().any(|item| inside(item)) {
+                return Some((key, value));
+            }
+            let kept: Vec<&[u8]> = items
+                .into_iter()
+                .filter(|item| !item.is_empty() && !inside(item))
+                .collect();
+            (!kept.is_empty()).then(|| (key, std::ffi::OsString::from_vec(kept.join(&b':'))))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "update_tests.rs"]
 mod tests;
