@@ -128,9 +128,9 @@ class PrePublishCheck(unittest.TestCase):
         with mock.patch.dict(os.environ, {rd.SETTINGS_TOKEN_ENV: 'fake-settings-token'}):
             passed, out = self.check()
         self.assertTrue(passed, out)
-        with_token = [c for c in self.release.calls() if 'GH_TOKEN=fake-settings-token' in c]
-        self.assertEqual(len(with_token), 1, self.release.calls())
-        self.assertTrue(with_token[0].endswith('/immutable-releases'))
+        marked = [c for c in self.release.calls() if '[gh-auth fake-settings-token]' in c]
+        self.assertEqual(len(marked), 1, self.release.calls())
+        self.assertTrue(marked[0].endswith('/immutable-releases'))
 
     def test_an_existing_tag_fails(self):
         self.release.settings['tags'] = [rd.tag(fx.VERSION)]

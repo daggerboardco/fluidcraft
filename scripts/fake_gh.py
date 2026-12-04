@@ -39,9 +39,9 @@ def release(args):
 def main(args):
     with open(STATE / 'calls.log', 'a') as log:
         # Only a test's own marker token is logged, never a real one.
-        token = os.environ.get('GH_TOKEN', '')
-        token = f'[GH_TOKEN={token}] ' if token.startswith('fake-') else ''
-        log.write(token + ' '.join(args) + '\n')
+        marker = os.environ.get('GH_TOKEN', '')
+        marker = f'[gh-auth {marker}] ' if marker.startswith('fake-') else ''
+        log.write(marker + ' '.join(args) + '\n')
     settings = json.loads((STATE / 'settings.json').read_text())
     assets = STATE / 'assets'
     if args[:2] == ['release', 'view']:
