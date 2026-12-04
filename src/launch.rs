@@ -13,6 +13,11 @@
 //! solver starts. Child processes therefore get `OMPI_MCA_accelerator=null`
 //! (CPU buffers only; the CPU solvers do not use accelerator memory) unless the
 //! user's environment or the sourced OpenFOAM environment already sets it.
+//!
+//! System workaround: on Ubuntu 26.04, the newest LTS today, OpenFOAM hangs
+//! while it starts unless `HWLOC_COMPONENTS=-gl` is set (docs/adr/0018). On
+//! that system the variable is set before the OpenFOAM environment loads,
+//! and on every tool, unless the user's environment sets it.
 use anyhow::{Context, Result};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -24,6 +29,18 @@ pub const ACCELERATOR_VAR: &str = "OMPI_MCA_accelerator";
 pub const ACCELERATOR_DEFAULT: &str = "null";
 /// Set by every OpenFOAM `etc/bashrc`; its presence means OpenFOAM is sourced.
 pub const PROJECT_DIR_VAR: &str = "WM_PROJECT_DIR";
+/// hwloc's component selection, and the value that turns off its OpenGL
+/// component (the newest Ubuntu LTS's start-up hang).
+pub const HWLOC_VAR: &str = "HWLOC_COMPONENTS";
+pub const HWLOC_WITHOUT_GL: &str = "-gl";
+
+/// Variables this system needs before OpenFOAM loads, read once
+/// ([`crate::solver_setup::Distro::environment_defaults`]).
+pub fn host_defaults() -> &'static [(&'static str, &'static str)] {
+    static DEFAULTS: std::sync::OnceLock<&'static [(&'static str, &'static str)]> =
+        std::sync::OnceLock::new();
+    DEFAULTS.get_or_init(|| crate::solver_setup::Distro::host().environment_defaults())
+}
 
 tokio::task_local! { static ENVIRONMENT: Arc<Environment>; }
 
@@ -42,6 +59,15 @@ impl Environment {
     /// runs unreported and without the operation defaults: a bashrc that
     /// chooses `OMPI_MCA_accelerator` conditionally sees the user's own value.
     pub async fn from_bashrc(bashrc: &Path) -> Result<Self> {
+        Self::from_bashrc_with(bashrc, host_defaults()).await
+    }
+
+    /// [`from_bashrc`](Self::from_bashrc) with `defaults` set before the
+    /// bashrc loads, each unless the user's environment sets it.
+    pub async fn from_bashrc_with(
+        bashrc: &Path,
+        defaults: &[(&str, &str)],
+    ) -> Result<Self> {
         anyhow::ensure!(
             bashrc.is_absolute(),
             "OpenFOAM environment file must be an absolute path: {} (Preferences → OpenFOAM)",
@@ -52,7 +78,7 @@ impl Environment {
             "OpenFOAM environment file not found: {} (Preferences → OpenFOAM)",
             bashrc.display()
         );
-        let argv = loader_argv(bashrc);
+        let argv = loader_argv(bashrc, &unset_defaults(defaults));
         let output = crate::cancellation::output_unreported(&argv, None)
             .await
             .context("cannot run bash to load the OpenFOAM environment")?;
@@ -103,9 +129,20 @@ impl Environment {
             .map(|(_, v)| v.as_os_str())
     }
 
-    /// Set these variables, then the accelerator default, on `command`.
+    /// Set these variables, then the accelerator default and this system's
+    /// defaults, on `command`.
     pub fn apply(&self, command: &mut std::process::Command) {
+        self.apply_with(command, host_defaults());
+    }
+
+    /// [`apply`](Self::apply) with `defaults` for this system's.
+    pub fn apply_with(&self, command: &mut std::process::Command, defaults: &[(&str, &str)]) {
         command.envs(self.vars.iter().map(|(n, v)| (n, v)));
+        for (name, value) in unset_defaults(defaults) {
+            if self.get(name).is_none() {
+                command.env(name, value);
+            }
+        }
         if let Some(value) = accelerator_default(
             std::env::var_os(ACCELERATOR_VAR).as_deref(),
             self.get(ACCELERATOR_VAR),
@@ -119,21 +156,35 @@ impl Environment {
 /// own install from BASH_SOURCE. Its stdout is discarded and its stderr kept
 /// for the error; `env -0` reports the result. BASH_ENV would run another file
 /// first, so it is cleared.
-fn loader_argv(bashrc: &Path) -> Vec<String> {
-    [
-        "env",
-        "-u",
-        "BASH_ENV",
+/// `defaults` (NAME=VALUE) are set for the bashrc and so reach the dump.
+fn loader_argv(bashrc: &Path, defaults: &[(&str, &str)]) -> Vec<String> {
+    let start = ["env", "-u", "BASH_ENV"].map(String::from);
+    let set = defaults
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"));
+    let shell = [
         "bash",
         "--noprofile",
         "--norc",
         "-c",
         ". \"$0\" >/dev/null </dev/null || exit $?; exec env -0",
     ]
-    .map(String::from)
-    .into_iter()
-    .chain([bashrc.to_string_lossy().into_owned()])
-    .collect()
+    .map(String::from);
+    start
+        .into_iter()
+        .chain(set)
+        .chain(shell)
+        .chain([bashrc.to_string_lossy().into_owned()])
+        .collect()
+}
+
+/// The `defaults` the user's own environment doesn't set.
+fn unset_defaults<'a>(defaults: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    defaults
+        .iter()
+        .copied()
+        .filter(|(name, _)| std::env::var_os(name).is_none())
+        .collect()
 }
 
 /// The last lines the bashrc wrote to stderr, as ": …" for an error message.
@@ -476,11 +527,48 @@ mod tests {
         assert!(run(&["bash", "-c", "true"].map(String::from)).success());
         assert!(marker.exists(), "bash runs BASH_ENV");
         std::fs::remove_file(&marker).unwrap();
-        assert!(run(&loader_argv(&good)).success());
+        assert!(run(&loader_argv(&good, &[])).success());
         assert!(
             !marker.exists(),
             "BASH_ENV ran while loading the environment"
         );
+    }
+
+    /// The newest LTS's workaround is set before the bashrc runs (the
+    /// bashrc sees it) and reaches every tool; a sourced choice is kept.
+    #[tokio::test]
+    async fn a_system_default_is_set_before_the_environment_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "FLUIDCRAFT_TEST_HWLOC";
+        let bashrc = fake_bashrc(
+            dir.path(),
+            &format!("export WM_PROJECT_DIR=/of\nexport SEEN=\"${{{name}-unset}}\"\n"),
+        );
+        let defaults = [(name, "-gl")];
+        let env = Environment::from_bashrc_with(&bashrc, &defaults)
+            .await
+            .unwrap();
+        assert_eq!(env.get("SEEN"), Some(OsStr::new("-gl")));
+        assert_eq!(child_env(env, name).await, "-gl");
+        // No OpenFOAM loaded (already sourced, or none): tools still get it.
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", &format!("printf %s \"${{{name}-unset}}\"")]);
+        Environment::default().apply_with(&mut command, &defaults);
+        assert_eq!(command.output().unwrap().stdout, b"-gl");
+        // A bashrc that chooses its own value keeps it.
+        let other = tempfile::tempdir().unwrap();
+        let own = fake_bashrc(
+            other.path(),
+            &format!("export WM_PROJECT_DIR=/of\nexport {name}=all\n"),
+        );
+        let env = Environment::from_bashrc_with(&own, &defaults).await.unwrap();
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", &format!("printf %s \"${{{name}-unset}}\"")]);
+        env.apply_with(&mut command, &defaults);
+        assert_eq!(command.output().unwrap().stdout, b"all");
+        // Without the default (other systems) nothing is set.
+        let env = Environment::from_bashrc_with(&bashrc, &[]).await.unwrap();
+        assert_eq!(env.get("SEEN"), Some(OsStr::new("unset")));
     }
 
     #[tokio::test]

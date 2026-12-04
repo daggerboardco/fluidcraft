@@ -242,3 +242,13 @@ The manifest is signed by the release scripts (`scripts/update_manifest.py`) wit
 OpenSSL 3.5 or newer (Apache-2.0), an external tool on the maintainer's machine and in
 CI; it is not bundled. The app downloads the manifest with the system `curl`, as it
 downloads Example packs.
+
+## Solver setup (Set up solver on Ubuntu, #108)
+
+| Item | Source | Terms | Used as |
+|---|---|---|---|
+| openfoam.org's repository signing key (`data/openfoam-org.asc`) | `https://dl.openfoam.org/gpg.key`, fingerprint `678184F120A87A475F6569726C0DAC728B29D817` | A public key: data, not a program; published by the OpenFOAM Foundation for adding its repository | Written into the apt package source that Set up solver adds, so apt trusts it for openfoam.org's repository only |
+| `openfoam14` (pack 20261008) | openfoam.org's apt repository | GPL-v3 | Installed on the user's computer by apt from openfoam.org; not bundled or redistributed (docs/adr/0018) |
+
+The setup runs the system's own tools (`pkexec` from polkit, `apt-get`, `apt-mark`,
+`dpkg-query`); none is bundled. No new crate.
