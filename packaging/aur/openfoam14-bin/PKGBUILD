@@ -30,22 +30,23 @@ sha256sums=('a8f00077c7b14054cce2689eb91cdcfb7f7497045b88cc91568fb173dd55fba7'
 noextract=("openfoam14_${_pack}_amd64.deb")
 
 prepare() {
-  rm -rf deb root
-  mkdir deb root
+  rm -rf deb tree
+  mkdir deb tree
   bsdtar -xf "openfoam14_${_pack}_amd64.deb" -C deb
-  bsdtar -xf deb/data.tar.* -C root
+  bsdtar -xf deb/data.tar.* -C tree
+  rm -rf deb
   # The ParaView reader plugins need Ubuntu's ParaView; the solver doesn't.
-  rm -rf root/opt/openfoam14/platforms/linux64GccDPInt32Opt/lib/paraview-*
+  rm -rf tree/opt/openfoam14/platforms/linux64GccDPInt32Opt/lib/paraview-*
   # Debian's packaging notes mean nothing on Arch.
-  rm -rf root/usr
+  rm -rf tree/usr
 }
 
 check() {
   # Arch is rolling: a library that changed since this package was made
   # shows here, when it is built, not later when it solves.
-  bash check-libraries.sh "$srcdir/root/opt/openfoam14"
+  bash check-libraries.sh "$srcdir/tree/opt/openfoam14"
 }
 
 package() {
-  cp -a root/. "$pkgdir/"
+  cp -a tree/. "$pkgdir/"
 }

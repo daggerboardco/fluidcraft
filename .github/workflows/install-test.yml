@@ -212,7 +212,7 @@ jobs:
           sudo -u tester -H python3 scripts/install_solve.py \
             --program /usr/bin/fluidcraft \
             --example tests/fixtures/install-pipe --solidcraft "$SOLIDCRAFT" \
-            --work /home/tester/solve --ranks 1
+            --work /tmp/install-solve --ranks 1
 
       - name: Show what Set up solver installed
         if: always()
