@@ -823,7 +823,10 @@ mod tests {
         assert!(r.outlet_mean_velocity.relative_tolerance <= 0.05);
         // The midplane peak lies between the mean speed (plug flow) and twice
         // it (developed laminar flow).
-        let (m, t) = (r.midplane_max_speed.value, r.midplane_max_speed.relative_tolerance);
+        let (m, t) = (
+            r.midplane_max_speed.value,
+            r.midplane_max_speed.relative_tolerance,
+        );
         assert!((m * (1. - t) - 0.1).abs() < 0.002 && (m * (1. + t) - 0.2).abs() < 0.002);
         let catalogue = std::fs::read_to_string(root.join("examples/catalogue.json")).unwrap();
         assert!(!catalogue.contains(&case.id));
