@@ -331,3 +331,27 @@ fn notes_drop_markdown_heading_marks_and_show_bullets() {
         "Added\n\n• One.\n  • Two `code`.\n• Three\nPlain #3 - text"
     );
 }
+
+#[test]
+fn closing_the_dialog_returns_focus_to_help() {
+    let signer = Signer::new();
+    let ctx = context();
+    let mut app = app_at(&published(&signer, "0.2.0"), signer.public());
+    frame(&mut app, &ctx, vec![]);
+    checked(&mut app, &ctx);
+    assert_eq!(
+        focus_label(frame(&mut app, &ctx, vec![])).as_deref(),
+        Some("Close")
+    );
+    frame(
+        &mut app,
+        &ctx,
+        vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+    );
+    let mut focused = None;
+    for _ in 0..6 {
+        focused = focus_label(frame(&mut app, &ctx, vec![]));
+    }
+    assert!(!app.update_check.is_open());
+    assert_eq!(focused.as_deref(), Some("Help"));
+}
