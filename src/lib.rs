@@ -38,4 +38,5 @@ pub mod study;
 #[doc(hidden)]
 pub mod test_mesh;
 pub mod units;
+pub mod wall_forces;
 pub mod workspace;
