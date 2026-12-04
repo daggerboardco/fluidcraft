@@ -182,7 +182,7 @@ class ReleaseFiles(Base):
     def files(self, version=VERSION):
         return self.run_main('files', '--dist', str(self.dist), '--version', version,
                              '--root', str(self.root), '--out', str(self.dir / 'draft'),
-                             '--aur', str(self.dir / 'aur'), '--notes', str(self.dir / 'notes.md'))
+                             '--aur', str(self.dir / 'aur'))
 
     def assertRefused(self, reason, version=VERSION):
         code, out, err = self.files(version)
@@ -214,7 +214,6 @@ class ReleaseFiles(Base):
         self.assertFalse((draft / 'latest.json.sig').exists(), 'never signed')
         # The pre-publish check's own reading of these files passes.
         rd.check_downloads(rd.read_manifest(draft / 'latest.json'), draft, VERSION)
-        self.assertEqual((self.dir / 'notes.md').read_text(), NOTES + '\n')
 
     def test_fluidcraft_bins_recipe_names_the_archives_release_address_and_sha256(self):
         code, out, err = self.files()
@@ -266,12 +265,10 @@ class CreateTheDraft(Base):
                                            [self.files / n for n in DOWNLOADS],
                                            rd.download_base(VERSION))
         (self.files / 'latest.json').write_text(json.dumps(data, indent=2) + '\n')
-        self.notes = self.dir / 'notes.md'
-        self.notes.write_text(NOTES + '\n')
 
     def draft(self):
         return self.run_main('draft', '--version', VERSION, '--commit', self.COMMIT,
-                             '--files', str(self.files), '--notes', str(self.notes))
+                             '--files', str(self.files))
 
     def assertNothingCreated(self, code, out, err, reason):
         self.assertEqual(code, 1, out + err)

@@ -1,8 +1,8 @@
 """The release workflow's steps (.github/workflows/release.yml, docs/adr/0022 step 2).
 
     release_workflow.py check --commit SHA [--root .]
-    release_workflow.py files --dist dist --version V --out draft --aur aur --notes notes.md
-    release_workflow.py draft --version V --commit SHA --files draft --notes notes.md
+    release_workflow.py files --dist dist --version V --out draft --aur aur
+    release_workflow.py draft --version V --commit SHA --files draft
 
 `check` runs first, on the checked-out release commit: the commit is given as its
 full SHA, its Cargo.toml version is a release version (no pre-release part) with a
@@ -23,7 +23,7 @@ for the release commit's full SHA with exactly the files in --files (latest.json
 the downloads it lists, which must match it), then reads the draft back. If creating
 it fails part way, it deletes that incomplete draft, so nothing is left. It never
 signs, never publishes and never creates a tag: a draft has no tag until the owner
-publishes it.
+publishes it. The draft's notes are latest.json's: that version's CHANGELOG section.
 
 Every GitHub call goes through release_draft.GitHub (`gh`).
 """
@@ -166,7 +166,6 @@ def files(args, github, say):
     aur.mkdir(parents=True, exist_ok=True)
     (aur / 'PKGBUILD').write_text(pkgbuild)
     (aur / '.SRCINFO').write_text(srcinfo)
-    Path(args.notes).write_text(text + '\n', encoding='utf-8')
     say(f'OK  {rd.MANIFEST} (unsigned): version {version}, date {date}, '
         f'{len(names)} downloads: {", ".join(names)}')
     say(f'OK  fluidcraft-bin PKGBUILD and .SRCINFO in {aur}')
@@ -193,8 +192,11 @@ def draft(args, github, say):
         f'{rd.tag(version)} yet')
     tag = rd.tag(version)
     try:
-        github.create_draft(tag, commit, f'Fluidcraft {version}', args.notes,
-                            [folder / n for n in expected])
+        with rd.work_folder() as work:
+            notes_file = Path(work) / 'notes.md'
+            notes_file.write_text(manifest['notes'] + '\n', encoding='utf-8')
+            github.create_draft(tag, commit, f'Fluidcraft {version}', notes_file,
+                                [folder / n for n in expected])
         made = github.release(tag)
         if made is None:
             raise rd.ReleaseError(f'the draft {tag} can not be read back')
@@ -242,12 +244,10 @@ def main(argv=None):
     p.add_argument('--root', default=str(ROOT), help='the release commit (its CHANGELOG.md)')
     p.add_argument('--out', required=True, help="a new folder for the draft's files")
     p.add_argument('--aur', required=True, help='a folder for PKGBUILD and .SRCINFO')
-    p.add_argument('--notes', required=True, help="where to write the release's notes")
     p = steps.add_parser('draft', help='create the draft release')
     p.add_argument('--version', required=True)
     p.add_argument('--commit', required=True, help='full SHA of the release commit')
     p.add_argument('--files', required=True, help="the draft's files (from `files`)")
-    p.add_argument('--notes', required=True, help="the release's notes")
     # Accept the global options after the step too.
     for sub in steps.choices.values():
         sub.add_argument('--repo', default=argparse.SUPPRESS)
