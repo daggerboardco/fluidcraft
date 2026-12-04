@@ -69,7 +69,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reason, with Try again; "No release has been published yet." before the first
   release) or Signature check failed (with Report an issue and Close). Only a signed
   version newer than the running one is offered, never a pre-release or an older
-  version. Downloading and installing an update comes later (#109).
+  version.
+- **Download and install** in Check for updates (#109, docs/adr/0021) updates an
+  AppImage install. The download goes to a hidden partial file next to the AppImage
+  (`.Fluidcraft.AppImage.part`) with a progress bar (megabytes done and total) and
+  Cancel, while the app keeps working and a running mesh or solve is left alone. Only
+  an https address of the file the signed manifest names is downloaded. Its SHA-256 is
+  checked against the signed manifest: a mismatch deletes it and says nothing changed,
+  and Cancel or any failure deletes it too. The verified file is marked executable and
+  renamed over the running AppImage, keeping its path. **Restart now** closes the app
+  the normal way (unsaved documents get the usual prompt, and Cancel there cancels the
+  restart) and then starts the new copy; it waits while a run is in progress. **Later**
+  keeps the old version until the app is closed. An install under `/usr` gets the
+  pacman message with **Copy package name**; any other install the app can't replace
+  links to the release page. The app never runs pacman.
 - `scripts/update_manifest.py` writes a release's `latest.json` (format number,
   version, date, that version's CHANGELOG section as notes, and each download's name,
   URL, SHA-256 and size) and signs it with ML-DSA-87 through OpenSSL 3.5 or newer.
