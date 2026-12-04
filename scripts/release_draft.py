@@ -129,6 +129,39 @@ class GitHub:
                         'databaseId,headSha,headBranch,displayTitle,status,conclusion,event,url')
         return json.loads(self._ok(done, f'listing the runs of {workflow}'))
 
+    def last_run(self, workflow, event, branch):
+        """The newest successful run of `workflow` started by `event` on `branch`, or None."""
+        done = self._gh('run', 'list', '--repo', self.repo, '--workflow', workflow,
+                        '--event', event, '--branch', branch, '--status', 'success',
+                        '--limit', '1', '--json', 'databaseId,headSha,url')
+        runs = json.loads(self._ok(done, f'listing the runs of {workflow}'))
+        return runs[0] if runs else None
+
+    def issues(self, title):
+        """Issues, open or closed, whose title is exactly `title`. GitHub's search also
+        finds titles that merely contain its words; those are left out here."""
+        done = self._gh('issue', 'list', '--repo', self.repo, '--state', 'all',
+                        '--search', f'"{title}" in:title', '--limit', '100',
+                        '--json', 'number,title,state,url')
+        found = json.loads(self._ok(done, f'looking for the issue "{title}"'))
+        return [i for i in found if i.get('title') == title]
+
+    def create_issue(self, title, body):
+        """Opens an issue; returns its address."""
+        return self._ok(self._gh('issue', 'create', '--repo', self.repo, '--title', title,
+                                 '--body-file', str(body)),
+                        f'opening the issue "{title}"').strip()
+
+    def reopen_issue(self, number):
+        self._ok(self._gh('issue', 'reopen', str(number), '--repo', self.repo),
+                 f'reopening issue #{number}')
+
+    def comment_issue(self, number, body):
+        """Comments on an issue; returns the comment's address."""
+        return self._ok(self._gh('issue', 'comment', str(number), '--repo', self.repo,
+                                 '--body-file', str(body)),
+                        f'commenting on issue #{number}').strip()
+
     def create_draft(self, name, commit, title, notes, paths):
         """Creates the draft release `name` for `commit` with these files. A draft has no
         tag: GitHub creates the tag when the draft is published."""

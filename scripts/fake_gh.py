@@ -10,6 +10,13 @@ The state folder (FAKE_GH_STATE) holds:
                    "lose_upload": name  (`release create` succeeds without that file),
                    "ignore_draft": true  (`release create` publishes even with --draft),
                    "fail_delete": true}  (`release delete` fails)
+                  Each run may also have "headBranch"; `run list` filters on
+                  --event, --branch and --status (a conclusion, as GitHub's own
+                  status filter takes one) and keeps the settings' order (newest first).
+                  "fail_issues": true makes every `issue` command fail.
+  issues.json     [{"number", "title", "state" (OPEN or CLOSED), "body", "comments"}];
+                  `issue list --search` finds every title holding the quoted words,
+                  as GitHub's search does, not only the exact title
   notes.md        the notes `release create` was given
   calls.log       one line per call, with a test's `fake-` GH_TOKEN (written here)
 Only the commands the release tools use are understood; anything else fails loudly.
@@ -65,6 +72,53 @@ def create(args, settings, assets):
     return 0
 
 
+def issue(args, settings):
+    """`issue list|create|reopen|comment ... --repo R`."""
+    if settings.get('fail_issues'):
+        print('HTTP 502: Bad Gateway', file=sys.stderr)
+        return 1
+    path = STATE / 'issues.json'
+    issues = json.loads(path.read_text()) if path.exists() else []
+    command = args[0]
+    if command == 'list':
+        state = option(args, '--state')
+        words = option(args, '--search').split('"')[1].lower().split()
+        fields = option(args, '--json').split(',')
+        found = [i for i in issues
+                 if all(w in i['title'].lower().split() for w in words)
+                 and state in ('all', i['state'].lower())]
+        print(json.dumps([{k: v for k, v in dict(i, url=url(i)).items() if k in fields}
+                          for i in found[:int(option(args, '--limit'))]]))
+        return 0
+    if command == 'create':
+        new = {'number': max([i['number'] for i in issues], default=0) + 1,
+               'title': option(args, '--title'), 'state': 'OPEN',
+               'body': Path(option(args, '--body-file')).read_text(), 'comments': []}
+        issues.append(new)
+        path.write_text(json.dumps(issues))
+        print(url(new))
+        return 0
+    found = [i for i in issues if str(i['number']) == args[1]]
+    if not found:
+        print(f'GraphQL: Could not resolve to an issue or pull request with the number of '
+              f'{args[1]}. (repository.issue)', file=sys.stderr)
+        return 1
+    if command == 'reopen':
+        found[0]['state'] = 'OPEN'
+    elif command == 'comment':
+        found[0]['comments'].append(Path(option(args, '--body-file')).read_text())
+        print(f'{url(found[0])}#issuecomment-{len(found[0]["comments"])}')
+    else:
+        print(f'fake gh does not know: issue {args}', file=sys.stderr)
+        return 3
+    path.write_text(json.dumps(issues))
+    return 0
+
+
+def url(issue):
+    return f'https://github.com/R/issues/{issue["number"]}'
+
+
 def main(args):
     with open(STATE / 'calls.log', 'a') as log:
         # Only a test's own marker token is logged, never a real one.
@@ -72,6 +126,8 @@ def main(args):
         marker = f'[gh-auth {marker}] ' if marker.startswith('fake-') else ''
         log.write(marker + ' '.join(args) + '\n')
     settings = json.loads((STATE / 'settings.json').read_text())
+    if args[0] == 'issue':
+        return issue(args[1:], settings)
     assets = STATE / 'assets'
     if args[:2] == ['release', 'view']:
         data = release(args[2:])
@@ -134,9 +190,14 @@ def main(args):
         workflow = option(args, '--workflow')
         commit = option(args, '--commit') if '--commit' in args else None
         fields = option(args, '--json').split(',')
+        wanted = {key: option(args, flag) for key, flag in (
+            ('event', '--event'), ('headBranch', '--branch'), ('conclusion', '--status'))
+            if flag in args}
+        runs = [r for r in settings.get('runs', [])
+                if r['workflow'] == workflow and commit in (None, r['headSha'])
+                and all(r.get(k) == v for k, v in wanted.items())]
         print(json.dumps([{k: v for k, v in r.items() if k in fields}
-                          for r in settings.get('runs', [])
-                          if r['workflow'] == workflow and commit in (None, r['headSha'])]))
+                          for r in runs[:int(option(args, '--limit'))]]))
         return 0
     print(f'fake gh does not know: {args}', file=sys.stderr)
     return 3
