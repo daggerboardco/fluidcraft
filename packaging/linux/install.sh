@@ -193,8 +193,8 @@ has_fuse_helper() {
 	set -f
 	for dir in $PATH; do
 		for helper in "$dir/fusermount3" "$dir/fusermount"; do
-			if [ -f "$helper" ] && [ -u "$helper" ] &&
-				[ "$(ls -nL -- "$helper" 2>/dev/null | awk '{ print $3 }')" = 0 ]; then
+			if [ -f "$helper" ] &&
+				[ -n "$(find -L "$helper" -prune -user 0 -perm -4000 2>/dev/null)" ]; then
 				IFS=$old_ifs
 				set +f
 				return 0
@@ -346,7 +346,9 @@ main() {
 	IFS=$old_ifs
 	set +f
 	if [ "${1:-}" != ok ] || [ $# -ne 6 ]; then
-		refuse "The release's file list (latest.json) can't be used: ${2:-it couldn't be read}."
+		reason=${2:-}
+		[ -n "$reason" ] || reason="it couldn't be read"
+		refuse "The release's file list (latest.json) can't be used: $reason."
 	fi
 	version=$2 url=$4 sha256=$5 size=$6
 
@@ -365,8 +367,9 @@ main() {
 		[ "$(sha256sum <"$part" | awk '{ print $1 }')" != "$sha256" ]; then
 		refuse "The download didn't match the SHA-256 in the release's file list, so it was deleted."
 	fi
-	chmod 755 -- "$part" && mv -f -- "$part" "$image" ||
+	if ! chmod 755 -- "$part" || ! mv -f -- "$part" "$image"; then
 		refuse "Couldn't put the AppImage in place as $image."
+	fi
 	part=
 
 	data=${XDG_DATA_HOME:-}
