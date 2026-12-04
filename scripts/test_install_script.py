@@ -1,0 +1,235 @@
+"""The install script (packaging/linux/install.sh, written by install_script.py)
+installs for one user from a set of release files, and refuses what doesn't check out.
+
+Each test serves release files from a loopback web server, runs the script as
+`… | sh` reads it (from standard input) with a fresh home folder, and looks at what
+the user would find: the AppImage, the menu entry, the icon and the messages.
+"""
+import functools
+import hashlib
+import http.server
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import threading
+import unittest
+
+import install_script
+import update_manifest
+
+ROOT = Path(__file__).resolve().parent.parent
+NAME = 'Fluidcraft.AppImage'
+ML_DSA = update_manifest.supports_ml_dsa()
+FUSE_HELPERS = ('fusermount', 'fusermount3')
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+class Release:
+    """A folder of release files on a loopback web server."""
+
+    def __init__(self, root):
+        self.dir = Path(root)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        handler = functools.partial(Quiet, directory=str(self.dir))
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}'
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def publish(self, image, version='0.1.0', served=None, key=None):
+        """Lists `image` in latest.json; serves `served` (default `image`) as the
+        download. Signs latest.json with `key` when given."""
+        listed = self.dir / f'Fluidcraft-{version}-x86_64.AppImage'
+        listed.write_bytes(image)
+        manifest = update_manifest.manifest(version, '2027-01-15', 'Notes.', [listed], self.url)
+        if served is not None:
+            listed.write_bytes(served)
+        path = self.dir / 'latest.json'
+        path.write_text(update_manifest.json.dumps(manifest, indent=2) + '\n')
+        (self.dir / 'latest.json.sig').unlink(missing_ok=True)
+        if key:
+            update_manifest.sign(path, key)
+        return manifest
+
+
+def tool_folder(folder, leave_out=(), extra=None):
+    """A folder of links to every program on PATH except `leave_out`, plus
+    `extra` stand-in programs ({name: shell script body})."""
+    folder.mkdir(parents=True)
+    for directory in os.environ.get('PATH', '/usr/bin:/bin').split(':'):
+        if not os.path.isdir(directory):
+            continue
+        for name in os.listdir(directory):
+            target = Path(directory) / name
+            link = folder / name
+            if name in leave_out or link.exists() or link.is_symlink():
+                continue
+            if target.is_file() and os.access(target, os.X_OK):
+                link.symlink_to(target)
+    for name, body in (extra or {}).items():
+        stand_in = folder / name
+        stand_in.unlink(missing_ok=True)
+        stand_in.write_text('#!/bin/sh\n' + body)
+        stand_in.chmod(0o755)
+    return str(folder)
+
+
+def setuid_helper_on_path():
+    for directory in os.environ.get('PATH', '').split(':'):
+        for name in FUSE_HELPERS:
+            path = Path(directory) / name
+            if path.is_file():
+                info = path.stat()
+                if info.st_uid == 0 and info.st_mode & stat.S_ISUID:
+                    return True
+    return False
+
+
+class InstallScript(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.release = Release(self.tmp / 'release')
+        self.addCleanup(self.release.close)
+        self.home = self.tmp / 'home'
+        self.home.mkdir()
+        self.script = self.write_script(key_text=(ROOT / 'data' / 'update-key.pem').read_text())
+        self.image = b'\x7fELF a stand-in AppImage ' + os.urandom(64)
+
+    def write_script(self, key_text):
+        script = self.tmp / 'install.sh'
+        script.write_text(install_script.render(install_script.TEMPLATE.read_text(),
+                                                key_text, install_script.ICON.read_text()))
+        return script
+
+    def install(self, path=None, test_key=None, release_url=True, **env):
+        environment = {'HOME': str(self.home), 'LANG': 'C.UTF-8',
+                       'PATH': path or os.environ.get('PATH', '/usr/bin:/bin')}
+        if release_url:
+            environment['FLUIDCRAFT_RELEASE_URL'] = self.release.url
+        if test_key:
+            environment['FLUIDCRAFT_TEST_PUBLIC_KEY'] = str(test_key)
+        environment.update(env)
+        run = subprocess.run(['sh'], input=self.script.read_bytes(), env=environment,
+                             capture_output=True, timeout=120)
+        run.stdout, run.stderr = run.stdout.decode(), run.stderr.decode()
+        return run
+
+    def installed(self):
+        return self.home / 'Applications' / NAME
+
+    def menu_entry(self):
+        return self.home / '.local' / 'share' / 'applications' / 'fluidcraft.desktop'
+
+    def entry_values(self):
+        values = {}
+        for line in self.menu_entry().read_text().splitlines():
+            key, sep, value = line.partition('=')
+            if sep:
+                values[key] = value
+        return values
+
+    def assert_ok(self, run):
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def assert_refused(self, run, words):
+        self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn(words, run.stderr)
+        self.assertIn('Nothing was installed', run.stderr)
+
+    # Installing
+
+    def test_installs_the_appimage_as_an_executable_in_the_applications_folder(self):
+        self.release.publish(self.image)
+        run = self.install()
+        self.assert_ok(run)
+        self.assertEqual(self.installed().read_bytes(), self.image)
+        self.assertTrue(os.access(self.installed(), os.X_OK))
+        self.assertIn('Fluidcraft 0.1.0 is installed', run.stdout)
+        self.assertEqual(sorted(p.name for p in self.installed().parent.iterdir()), [NAME])
+
+    def test_the_menu_entry_starts_the_appimage_by_its_absolute_path_with_its_icon(self):
+        self.release.publish(self.image)
+        self.assert_ok(self.install())
+        values = self.entry_values()
+        self.assertEqual(values['Exec'], f'"{self.installed()}"')
+        self.assertEqual(values['Name'], 'Fluidcraft')
+        icon = Path(values['Icon'])
+        self.assertTrue(icon.is_absolute())
+        self.assertEqual(icon, self.home / '.local/share/icons/hicolor/scalable/apps/fluidcraft.svg')
+        self.assertEqual(icon.read_text().strip(), install_script.ICON.read_text().strip())
+        if shutil.which('desktop-file-validate'):
+            checked = subprocess.run(['desktop-file-validate', str(self.menu_entry())],
+                                     capture_output=True, text=True)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_running_it_again_installs_the_newest_release_in_the_same_place(self):
+        self.release.publish(self.image)
+        self.assert_ok(self.install())
+        newer = b'\x7fELF the next release ' + os.urandom(64)
+        self.release.publish(newer, version='0.1.1')
+        run = self.install()
+        self.assert_ok(run)
+        self.assertIn('Fluidcraft 0.1.1 is installed', run.stdout)
+        self.assertEqual(self.installed().read_bytes(), newer)
+        self.assertEqual(sorted(p.name for p in self.installed().parent.iterdir()), [NAME])
+        self.assertEqual(self.entry_values()['Exec'], f'"{self.installed()}"')
+
+    # Refusing
+
+    def test_a_download_that_doesnt_match_its_sha256_is_deleted_and_nothing_is_installed(self):
+        self.release.publish(self.image, served=self.image[:-1] + b'!')
+        run = self.install()
+        self.assert_refused(run, "didn't match the SHA-256")
+        self.assertEqual(list((self.home / 'Applications').iterdir()), [])
+        self.assertFalse(self.menu_entry().exists())
+
+    def test_a_download_that_doesnt_match_leaves_the_installed_copy_as_it_was(self):
+        self.release.publish(self.image)
+        self.assert_ok(self.install())
+        self.release.publish(b'newer', version='0.1.1', served=b'newer, changed')
+        self.assert_refused(self.install(), "didn't match the SHA-256")
+        self.assertEqual(self.installed().read_bytes(), self.image)
+        self.assertEqual(sorted(p.name for p in self.installed().parent.iterdir()), [NAME])
+
+    def test_a_download_address_that_isnt_https_is_refused_before_downloading(self):
+        manifest = self.release.publish(self.image)
+        manifest['downloads'][0]['url'] = 'http://example.com/' + manifest['downloads'][0]['name']
+        (self.release.dir / 'latest.json').write_text(update_manifest.json.dumps(manifest))
+        self.assert_refused(self.install(), 'is not https')
+        self.assertFalse(self.installed().exists())
+
+    def test_a_release_folder_that_isnt_https_is_refused(self):
+        self.release.publish(self.image)
+        run = self.install(FLUIDCRAFT_RELEASE_URL='http://example.com/releases')
+        self.assert_refused(run, 'must be an https address')
+
+    def test_a_link_where_the_appimage_goes_is_left_alone(self):
+        self.release.publish(self.image)
+        (self.home / 'Applications').mkdir()
+        elsewhere = self.tmp / 'elsewhere'
+        elsewhere.write_bytes(b'mine')
+        self.installed().symlink_to(elsewhere)
+        self.assert_refused(self.install(), 'is a link or not a file')
+        self.assertTrue(self.installed().is_symlink())
+        self.assertEqual(elsewhere.read_bytes(), b'mine')
+
+    def test_it_refuses_to_run_as_root(self):
+        self.release.publish(self.image)
+        path = tool_folder(self.tmp / 'bin', extra={'id': 'echo 0\n'})
+        self.assert_refused(self.install(path=path), 'without sudo')
+        self.assertFalse(self.installed().exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
