@@ -18,6 +18,7 @@ import threading
 import unittest
 
 import install_script
+import install_test
 import linux_archive
 import update_manifest
 
@@ -190,6 +191,17 @@ class InstallScript(unittest.TestCase):
         self.assertTrue(icon.is_absolute())
         self.assertEqual(icon, self.home / '.local/share/icons/hicolor/scalable/apps/fluidcraft.svg')
         self.assertEqual(icon.read_text().strip(), install_script.ICON.read_text().strip())
+        if shutil.which('desktop-file-validate'):
+            checked = subprocess.run(['desktop-file-validate', str(self.menu_entry())],
+                                     capture_output=True, text=True)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_a_home_folder_with_spaces_and_signs_still_gives_a_working_menu_entry(self):
+        self.home = self.tmp / 'my home $HOME "x" `y` \\z'
+        self.home.mkdir()
+        self.release.publish(self.image)
+        self.assert_ok(self.install())
+        self.assertEqual(install_test.exec_path(self.menu_entry()), self.installed())
         if shutil.which('desktop-file-validate'):
             checked = subprocess.run(['desktop-file-validate', str(self.menu_entry())],
                                      capture_output=True, text=True)
@@ -370,6 +382,14 @@ class InstallScript(unittest.TestCase):
         self.release.publish(self.image)
         path = tool_folder(self.tmp / 'bin', leave_out=('curl', 'wget'))
         self.assert_refused(self.install(path=path), 'sudo apt install wget')
+
+    def test_a_home_folder_with_a_percent_sign_is_refused(self):
+        # GLib's menus can't start a program whose path has a % in it.
+        self.home = self.tmp / '100%'
+        self.home.mkdir()
+        self.release.publish(self.image)
+        self.assert_refused(self.install(), "line break or a %")
+        self.assertEqual(self.applications(), [])
 
     def test_it_refuses_to_run_as_root(self):
         self.release.publish(self.image)

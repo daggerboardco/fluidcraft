@@ -209,7 +209,7 @@ has_fuse_helper() {
 # A value for the menu entry's Exec key: the path in double quotes, with the
 # characters the desktop entry rules reserve escaped.
 exec_value() {
-	printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')"
+	printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g')"
 }
 
 menu_entry() {
@@ -276,9 +276,10 @@ main() {
 	/*) ;;
 	*) refuse "Your home folder isn't set (HOME), so there is nowhere to install Fluidcraft." ;;
 	esac
+	# GLib's menus look for the program before they turn %% back into %.
 	case "$HOME" in
 	*'
-'*) refuse "Your home folder's name has a line break, which a menu entry can't hold." ;;
+'* | *%*) refuse "Your home folder's name has a line break or a %, which a menu entry can't hold." ;;
 	esac
 	if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
 		refuse "Downloading needs wget or curl, and this system has neither." \
@@ -358,8 +359,10 @@ main() {
 	if ! fetch "$url" "$part"; then
 		refuse "Couldn't download $url." "Check your internet connection and try again."
 	fi
+	# The sum is read from standard input: for a file name with a backslash,
+	# sha256sum puts a backslash in front of the sum.
 	if [ "$(file_size "$part")" != "$size" ] ||
-		[ "$(sha256sum -- "$part" | awk '{ print $1 }')" != "$sha256" ]; then
+		[ "$(sha256sum <"$part" | awk '{ print $1 }')" != "$sha256" ]; then
 		refuse "The download didn't match the SHA-256 in the release's file list, so it was deleted."
 	fi
 	chmod 755 -- "$part" && mv -f -- "$part" "$image" ||
