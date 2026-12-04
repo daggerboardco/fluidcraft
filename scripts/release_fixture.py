@@ -65,7 +65,8 @@ class FakeRelease:
              'url': 'https://github.com/example/runs/1'}]}
         self.save_settings()
         for name, data in ((f'Fluidcraft-{VERSION}-x86_64.AppImage', b'appimage'),
-                           (f'fluidcraft-{VERSION}-x86_64.tar.gz', b'archive')):
+                           (f'fluidcraft-{VERSION}-x86_64.tar.gz', b'archive'),
+                           ('install.sh', b'#!/bin/sh\n')):
             (self.assets / name).write_bytes(data)
         self.write_manifest()
         if packs:
@@ -93,7 +94,7 @@ runpy.run_path({str(HERE / 'fake_gh.py')!r}, run_name='__main__')
 
     def write_manifest(self, version=VERSION, notes=NOTES):
         files = sorted(p for p in self.assets.iterdir()
-                       if p.name.startswith(('Fluidcraft-', 'fluidcraft-')))
+                       if p.name.startswith(('Fluidcraft-', 'fluidcraft-')) or p.name == 'install.sh')
         data = update_manifest.manifest(version, '2027-01-15', notes, files,
                                         rd.download_base(VERSION))
         (self.assets / rd.MANIFEST).write_text(json.dumps(data, indent=2) + '\n')
