@@ -21,6 +21,8 @@ pub(crate) const ARCH_FAILED_CHECK: &str = "printf 'fluidcraft:started\\nfluidcr
 pub(crate) const ARCH_INSTALLING_LIBRARIES: &str =
     "printf 'fluidcraft:started\\nfluidcraft:step 3\\n'; cat >/dev/null; exit 0";
 pub(crate) const FAILED: &str = "printf 'fluidcraft:started\\nfluidcraft:step 2\\n'; echo 'E: The repository is not signed.' >&2; printf 'fluidcraft:failed 2\\n'; exit 1";
+/// The package lists were read, but openfoam.org's source doesn't list the package.
+pub(crate) const NOT_OFFERED: &str = "printf 'fluidcraft:started\\nfluidcraft:step 3\\nReading package lists...\\n'; echo 'E: Unable to locate package openfoam14' >&2; printf 'fluidcraft:removed-source\\nfluidcraft:failed 3\\n'; exit 1";
 
 pub(crate) struct Scripted {
     pub(crate) distro: Distro,
@@ -266,6 +268,34 @@ fn a_finished_setup_selects_the_new_solver() {
     assert_eq!(
         app.status,
         "OpenFOAM 14 is set up. Meshing and solving use it now."
+    );
+}
+
+#[test]
+fn a_package_the_source_doesnt_offer_points_to_openfoam_org_instead_of_try_again() {
+    let ctx = context();
+    let mut app = app_with(NOT_OFFERED);
+    app.request_solver_setup(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    click_named(&mut app, &ctx, SIZES[0], "Set up solver");
+    let shown = until(&mut app, &ctx, "the failure", |s| {
+        has(
+            s,
+            "openfoam.org's package source doesn't offer OpenFOAM 14 for this system.",
+        )
+    });
+    assert!(
+        has(&shown, "Details: E: Unable to locate package openfoam14"),
+        "{shown:?}"
+    );
+    assert!(
+        has(&shown, "Download OpenFOAM from openfoam.org"),
+        "{shown:?}"
+    );
+    assert!(!has(&shown, "Try again"), "{shown:?}");
+    assert_eq!(
+        focus_label(frame(&mut app, &ctx, vec![])).as_deref(),
+        Some("Close")
     );
 }
 

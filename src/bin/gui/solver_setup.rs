@@ -385,7 +385,7 @@ impl Workspace {
                         Outcome::Installed => {
                             controls.push((ui.button("Close"), Clicked::Close));
                         }
-                        Outcome::Unsupported(_) => {
+                        Outcome::Unsupported(_) | Outcome::NotOffered(_) => {
                             controls.push((
                                 ui.link("Download OpenFOAM from openfoam.org"),
                                 Clicked::Link(fluidcraft::of::install::DOWNLOAD_URL),

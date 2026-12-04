@@ -808,6 +808,7 @@ fn update_check_scenes() {
 fn solver_setup_scenes() {
     use crate::solver_setup::tests::{
         app_with, ARCH_BUILDING, ARCH_FAILED_CHECK, DOWNLOADING, FAILED, INSTALLED, INSTALLING,
+        NOT_OFFERED,
     };
     use fluidcraft::solver_setup::Solver;
     let dir = std::path::PathBuf::from(
@@ -869,6 +870,11 @@ fn solver_setup_scenes() {
     for (name, script, headline) in [
         ("solver-05-installed", INSTALLED, "OpenFOAM 14 is set up."),
         ("solver-06-failed", FAILED, "Set up solver failed"),
+        (
+            "solver-11-not-offered",
+            NOT_OFFERED,
+            "openfoam.org's package source doesn't offer",
+        ),
     ] {
         let mut shot = Shot::new();
         let mut app = app_with(script);
