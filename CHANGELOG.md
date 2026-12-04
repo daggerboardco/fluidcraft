@@ -91,8 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a throwaway key, refuses a tampered AppImage and a tampered `latest.json`, and
   starts the installed app on a virtual display (`.github/workflows/install-test.yml`).
   With the installed app's own program it then runs Set up solver, trying a failed
-  openfoam.org download again, meshes and solves the pipe example on one rank and checks
-  the result against the example's stated tolerances (#111).
+  openfoam.org download again, meshes and solves a small test case on one rank (the pipe
+  on a coarse mesh, `tests/fixtures/install-pipe`) and checks that it is steady and
+  within loose ranges, such as flow out equal to flow in (#111).
 - Help → **Check for updates…** (#107, docs/adr/0021) says whether a newer Fluidcraft
   exists. It reads the latest release's `latest.json` and its ML-DSA-87 signature
   (`latest.json.sig`) with no GitHub API call, and trusts nothing in it until the

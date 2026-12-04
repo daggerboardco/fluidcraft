@@ -143,12 +143,14 @@ program (`--appimage-extract usr/bin/fluidcraft`) and runs, as a user's clicks w
 `fluidcraft setup-solver --status` (the solver must be missing), `fluidcraft
 setup-solver --admin sudo` (Set up solver; a failed download, exit status 75, is tried
 again up to 3 times, 2 minutes apart), `--status` again (now ready), and `fluidcraft
-example build examples/pipe --ranks 1`, which meshes and solves the pipe example in the
-OpenFOAM the app finds and checks it (the job's `SOLVE_RANKS` sets the ranks; one rank
-takes hours, so the job may run up to GitHub's 6-hour limit); the script then checks `reference.json` against
-`example.json`'s stated tolerances itself. The STEP converter the build reads the
-example's faces with is not part of the app: the workflow downloads upstream's pinned
+example build tests/fixtures/install-pipe --ranks 1`, which meshes and solves a small
+test case (the pipe on a coarse 2 mm mesh, about 6,600 cells; about a minute on one
+desktop core) in the OpenFOAM the app finds and checks that it is steady and within its
+loose ranges (the case's README.md gives each range and why); the script then checks
+`reference.json` against those ranges itself. The STEP converter the build reads the
+case's faces with is not part of the app: the workflow downloads upstream's pinned
 `solidcraft-cli` release and checks its SHA-256 (LICENSES/DEPENDENCIES.md). The
-workflow runs on changes to packaging, the install script, solver setup
+workflow runs on changes to packaging, the install script, the test case, solver setup
 (`src/solver_setup*.rs`, `src/launch.rs`, the openfoam.org key) and workflows.
-The 4-rank pipe verification belongs to the release workflow.
+The full pipe example and its reference check, on 4 ranks, belong to the release
+workflow.
