@@ -72,8 +72,17 @@ pub enum Offer {
     /// manifest).
     UpToDate { running: String },
     Update(Update),
+    /// The manifest couldn't be fetched or read.
+    CantCheck(Unreachable),
     /// The manifest's signature didn't check out: nothing was used.
     SignatureFailed { detail: String },
+}
+
+/// Why the check couldn't say whether there is a newer version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unreachable {
+    /// The signed manifest is one this version can't read.
+    Unreadable(String),
 }
 
 #[derive(Deserialize)]
@@ -93,13 +102,46 @@ pub fn decide(
     running: &str,
     install: &Install,
 ) -> Offer {
-    if !key.is_some_and(|key| key.verifies(manifest, signature)) {
+    let Some(key) = key else {
         return Offer::SignatureFailed {
-            detail: "the signature does not match".into(),
+            detail: "this build has no update signing key".into(),
+        };
+    };
+    if !key.verifies(manifest, signature) {
+        return Offer::SignatureFailed {
+            detail: format!(
+                "the ML-DSA-87 signature ({} bytes) does not match the update information ({} bytes)",
+                signature.len(),
+                manifest.len()
+            ),
         };
     }
-    let manifest: Manifest = serde_json::from_slice(manifest).unwrap();
-    let _ = manifest.format;
+    let unreadable = |why: String| Offer::CantCheck(Unreachable::Unreadable(why));
+    let manifest: Manifest = match serde_json::from_slice(manifest) {
+        Ok(manifest) => manifest,
+        Err(e) => return unreadable(format!("the update information isn't valid: {e}")),
+    };
+    if manifest.format != FORMAT {
+        return unreadable(format!(
+            "the update information has format {}, and this version reads only format {FORMAT}",
+            manifest.format
+        ));
+    }
+    let signed = match semver::Version::parse(&manifest.version) {
+        Ok(version) => version,
+        Err(_) => {
+            return unreadable(format!(
+                "the update information names version `{}`, which isn't a version number",
+                manifest.version
+            ))
+        }
+    };
+    let newer = semver::Version::parse(running).is_ok_and(|running| signed > running);
+    if !signed.pre.is_empty() || !newer {
+        return Offer::UpToDate {
+            running: running.into(),
+        };
+    }
     Offer::Update(Update {
         version: manifest.version,
         running: running.into(),
