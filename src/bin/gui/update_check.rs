@@ -61,6 +61,7 @@ impl UpdateCheck {
         !matches!(self.state, State::Closed)
     }
 
+    #[cfg(test)]
     pub(super) fn checking(&self) -> bool {
         matches!(self.state, State::Checking(_))
     }

@@ -61,7 +61,7 @@ impl PublicKey {
 /// Decodes standard base64 (RFC 4648), ignoring whitespace.
 fn base64(text: &str) -> Option<Vec<u8>> {
     let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if digits.len() % 4 != 0 {
+    if !digits.len().is_multiple_of(4) {
         return None;
     }
     let value = |b: u8| match b {
