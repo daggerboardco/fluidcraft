@@ -3,7 +3,8 @@
 
 Each pull request adds one fragment, changes/<PR-or-issue>-<slug>.md, instead
 of editing CHANGELOG.md, so parallel pull requests never conflict there. A
-fragment holds Keep a Changelog sections and their list items only:
+fragment holds Keep a Changelog sections (or this project's Repository) and
+their list items only:
 
     ### Added
 
@@ -30,7 +31,10 @@ import re
 import sys
 from pathlib import Path
 
-SECTIONS = ['Added', 'Changed', 'Deprecated', 'Removed', 'Fixed', 'Security']
+# This project's own section first (changes to the repository and how to
+# contribute, not to the app), as CHANGELOG.md has it; then Keep a
+# Changelog's.
+SECTIONS = ['Repository', 'Added', 'Changed', 'Deprecated', 'Removed', 'Fixed', 'Security']
 NAME = re.compile(r'^(\d+)-[a-z0-9]+(?:-[a-z0-9]+)*\.md$')
 UNRELEASED = '## [Unreleased]'
 VERSION = re.compile(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')
@@ -120,8 +124,8 @@ def split_sections(text):
 
 def block(found, existing=''):
     """The fragments' entries merged with the `existing` block (what is
-    under Unreleased): one section per name, in Keep a Changelog order (any
-    other heading after them, as it came), the fragments' entries first,
+    under Unreleased): one section per name, in SECTIONS order (any other
+    heading after them, as it came), the fragments' entries first,
     newest first. Text before the first heading stays on top."""
     preamble, sections = split_sections(existing)
     names = SECTIONS + [n for n in sections if n not in SECTIONS]

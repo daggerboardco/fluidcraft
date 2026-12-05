@@ -149,6 +149,20 @@ Intro.
         released = text.split('## [0.2.0] - 2027-01-15\n\n', 1)[1].split('## [0.1.0]')[0]
         self.assertEqual(released, unreleased)
 
+    def test_a_repository_section_goes_first(self):
+        changelog = CHANGELOG.replace(
+            '### Added\n\n- Older entry.\n',
+            '### Added\n\n- Older entry.\n\n### Repository\n\n- Old move.\n')
+        f = Folder(self, {'7-a.md': '### Added\n\n- Seven added.\n\n'
+                                    '### Repository\n\n- Seven contributors.\n'},
+                   changelog)
+        code, out, _ = f.run()
+        self.assertEqual(code, 0)
+        unreleased = out.split('## [Unreleased]\n\n', 1)[1].split('## [0.1.0]')[0]
+        self.assertEqual(unreleased,
+                         '### Repository\n\n- Seven contributors.\n- Old move.\n\n'
+                         '### Added\n\n- Seven added.\n- Older entry.\n\n')
+
     def test_a_bad_fragment_stops_everything(self):
         f = Folder(self, {'7-ok.md': '### Fixed\n\n- ok\n', 'oops.md': '- no section\n'})
         code, out, err = f.run('--write')

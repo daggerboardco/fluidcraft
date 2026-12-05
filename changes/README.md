@@ -6,8 +6,10 @@ requests that run in parallel never conflict over it:
 Use the pull request's number once it has one.
 
 A fragment holds [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) sections
-(`### Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`) and their list
-items only; continuation lines are indented by two spaces:
+(`### Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`), or this
+project's `### Repository` for changes to the repository and how to contribute rather
+than to the app (it is assembled first, as in `CHANGELOG.md`), and their list items
+only; continuation lines are indented by two spaces:
 
 ```markdown
 ### Added

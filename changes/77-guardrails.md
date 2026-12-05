@@ -1,4 +1,4 @@
-### Added
+### Repository
 
 - Contributor guardrails (#77): the setup-command check covers every saved setting by
   default; studies, preferences and My Materials saved by earlier releases are kept as
