@@ -83,10 +83,10 @@ class Checks(unittest.TestCase):
 
 class Block(unittest.TestCase):
     def test_the_whole_block(self):
-        text = ev.evidence('abc', 'origin/master', 'def', [('test.log', LOG)],
+        text = ev.evidence('abc', 'origin/main', 'def', [('test.log', LOG)],
                            [('lint', 'SUCCESS')], pr=7)
         self.assertEqual(text, '## Evidence\n\n'
-                         '- Head: `abc`; base: `origin/master` (merge base `def`)\n'
+                         '- Head: `abc`; base: `origin/main` (merge base `def`)\n'
                          '- `test.log`: ok: 5 passed, 0 failed, 1 ignored (2 test binaries)\n'
                          '- CI: success: lint\n')
 

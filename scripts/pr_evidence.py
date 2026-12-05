@@ -103,7 +103,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--log', action='append', default=[], type=Path,
                         help='a cargo test log (repeatable)')
-    parser.add_argument('--base', default='origin/master')
+    parser.add_argument('--base', default='origin/main')
     parser.add_argument('--pr', type=int)
     args = parser.parse_args(argv)
     head = git('rev-parse', '--short=12', 'HEAD')

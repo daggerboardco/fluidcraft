@@ -84,7 +84,7 @@ Run it before pushing:
 
 ~~~sh
 cargo install --locked cargo-mutants@27.1.0
-git diff origin/master...HEAD > pr.diff
+git diff origin/main...HEAD > pr.diff
 cargo mutants --in-diff pr.diff
 ~~~
 
