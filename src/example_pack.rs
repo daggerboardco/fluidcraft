@@ -109,7 +109,7 @@ fn loopback_http(url: &str) -> bool {
     })
 }
 
-fn allowed_url(url: &str) -> bool {
+pub(crate) fn allowed_url(url: &str) -> bool {
     (url.starts_with("https://") || loopback_http(url))
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }

@@ -46,7 +46,8 @@ pub struct Launch {
 }
 impl Launch {
     /// The launch for `command`: OpenFOAM operations (Check, Mesh, Solve,
-    /// Parallel) source `bashrc`; case creation and geometry conversion do not.
+    /// Parallel, and building an example, which meshes and solves) source
+    /// `bashrc`; case creation, geometry conversion and Set up solver do not.
     pub fn for_command(command: &cli::Command, bashrc: Option<std::path::PathBuf>) -> Self {
         let openfoam = matches!(
             command,
@@ -54,10 +55,34 @@ impl Launch {
                 | cli::Command::Mesh { .. }
                 | cli::Command::Solve { .. }
                 | cli::Command::Parallel { .. }
+                | cli::Command::Example {
+                    command: cli::ExampleCommand::Build { .. }
+                }
         );
         Self {
             bashrc: bashrc.filter(|_| openfoam),
         }
+    }
+
+    /// The launch for `command` run from the command line: the OpenFOAM the
+    /// app finds when Preferences names none (an already-loaded OpenFOAM,
+    /// else the first common install location, [`crate::launch::select_for_host`]).
+    pub fn for_this_process(command: &cli::Command) -> Self {
+        let install = crate::launch::select_for_host(None);
+        Self::for_command(command, install.bashrc().map(Into::into))
+    }
+
+    /// Runs `command`, first loading the OpenFOAM environment this launch
+    /// names; every tool it starts gets that environment.
+    pub async fn run(self, command: cli::Command) -> anyhow::Result<()> {
+        let environment = match &self.bashrc {
+            Some(bashrc) => {
+                crate::progress::begin_step(crate::progress::LOADING_ENVIRONMENT);
+                crate::launch::Environment::from_bashrc(bashrc).await?
+            }
+            None => crate::launch::Environment::default(),
+        };
+        crate::launch::with_environment(environment, cli::run(cli::Args { command })).await
     }
 }
 pub struct Job {
@@ -82,17 +107,7 @@ impl Job {
                 .build()?;
             runtime.block_on(cancellation::with_receiver(
                 receiver,
-                crate::progress::with_sink(sink, async move {
-                    let environment = match &launch.bashrc {
-                        Some(bashrc) => {
-                            crate::progress::begin_step(crate::progress::LOADING_ENVIRONMENT);
-                            crate::launch::Environment::from_bashrc(bashrc).await?
-                        }
-                        None => crate::launch::Environment::default(),
-                    };
-                    crate::launch::with_environment(environment, cli::run(cli::Args { command }))
-                        .await
-                }),
+                crate::progress::with_sink(sink, launch.run(command)),
             ))
         })
     }
@@ -430,6 +445,55 @@ mod tests {
             },
         };
         assert_eq!(super::Launch::for_command(&new, Some(bashrc)).bashrc, None);
+    }
+
+    #[test]
+    fn building_an_example_sources_openfoam_and_setting_up_the_solver_does_not() {
+        let bashrc = std::path::PathBuf::from("/opt/openfoam14/etc/bashrc");
+        let build = crate::cli::Command::Example {
+            command: crate::cli::ExampleCommand::Build {
+                dir: "examples/pipe".into(),
+                out: "out".into(),
+                ranks: Some(1),
+                solidcraft: None,
+                no_check: false,
+                keep_work: false,
+            },
+        };
+        assert_eq!(
+            super::Launch::for_command(&build, Some(bashrc.clone())).bashrc,
+            Some(bashrc.clone())
+        );
+        let setup = crate::cli::Command::SetupSolver {
+            admin: None,
+            status: false,
+            bashrc: None,
+        };
+        assert_eq!(
+            super::Launch::for_command(&setup, Some(bashrc)).bashrc,
+            None
+        );
+    }
+
+    /// The command line runs an operation as the app does (`main.rs`): in
+    /// the OpenFOAM the launch names, without a job or a progress sink.
+    #[tokio::test]
+    async fn the_command_line_meshes_in_the_selected_openfoam() {
+        let root = tempfile::tempdir().unwrap();
+        let (bashrc, log) = fake_install(root.path());
+        let case = root.path().join("case");
+        std::fs::create_dir(&case).unwrap();
+        let mesh = crate::cli::Command::Mesh { path: case };
+        super::Launch::for_command(&mesh, Some(bashrc))
+            .run(mesh)
+            .await
+            .unwrap();
+        let tools: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| l.split_whitespace().next().unwrap().to_string())
+            .collect();
+        assert_eq!(tools, ["blockMesh", "snappyHexMesh", "checkMesh"]);
     }
 
     /// The environment the bashrc produces (here a multi-line variable with a

@@ -56,13 +56,50 @@ accelerated CFD evidence. See [performance scope](roadmap.md#gui-examples-and-pe
 
 ## Installation
 
-### Prerequisites
+### Ubuntu
+
+Paste this command into a terminal. It installs Fluidcraft for you alone, with no
+admin rights.
+
+```bash
+wget -qO- https://github.com/daggerboardco/fluidcraft/releases/download/v0.1.0/install.sh | sh
+```
+
+It puts the app in `~/Applications/Fluidcraft.AppImage` and adds Fluidcraft to your
+applications menu. It checks the download against the release's SHA-256 list, and
+also checks that list's signature when your OpenSSL is 3.5 or newer. Run the same
+command again to repair or reinstall; Help → Check for updates… keeps the app up to
+date. On the first start, Fluidcraft offers to set up the solver.
+
+### Arch Linux
+
+Install the AUR package `fluidcraft-bin` with your AUR helper, for example:
+
+```bash
+yay -S fluidcraft-bin
+```
+
+Or without a helper (you need `base-devel` and `git`):
+
+```bash
+git clone https://aur.archlinux.org/fluidcraft-bin.git
+cd fluidcraft-bin
+makepkg -si
+```
+
+The package installs the release's own programs, checked against the release's
+SHA-256, and pacman owns the files: update Fluidcraft as you update your other AUR
+packages. On the first start, Fluidcraft offers to set up the solver.
+
+### Build from source
+
+#### Prerequisites
 
 - Rust toolchain (edition 2021+, tested on 1.98).
 - OpenFOAM — install a distro build (`openfoam` / `distro-clean`) and **source
   its `bashrc`** so `blockMesh`, solvers, etc. are on `PATH`.
 
-### Build
+#### Build
 
 Build and launch the native application:
 

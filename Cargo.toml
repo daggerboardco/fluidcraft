@@ -16,6 +16,25 @@ default-run = "fluidcraft"
 name = "fluidcraft"
 path = "src/main.rs"
 
+# The AppImage, built by `cargo packager --release` (cargo-packager 0.11.8, a
+# build tool, not a dependency) after `cargo build --release --features gui`.
+# The version comes from this file. See packaging/linux/README.md.
+[package.metadata.packager]
+product-name = "Fluidcraft"
+identifier = "io.github.daggerboardco.fluidcraft"
+formats = ["appimage"]
+binaries = [
+  { path = "fluidcraft-gui", main = true },
+  { path = "fluidcraft" },
+]
+icons = ["packaging/linux/icons/*.png"]
+license-file = "LICENSE"
+deb = { desktop-template = "packaging/linux/fluidcraft-gui.desktop" }
+
+[package.metadata.packager.appimage.files]
+"LICENSE" = "usr/share/licenses/fluidcraft/LICENSE"
+"LICENSES" = "usr/share/licenses/fluidcraft/LICENSES"
+
 [dependencies]
 # Phase 0 stack (buildable baseline); GPU/CAD/mpi crates added in later phases.
 tokio = { version = "1", features = ["full"] }
@@ -29,6 +48,8 @@ rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled
 flate2 = "=1.1.11"
 sha2 = "=0.11.1"
 tempfile = "=3.27.0"
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
+semver = "=1.0.28"
 
 [dev-dependencies]
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }

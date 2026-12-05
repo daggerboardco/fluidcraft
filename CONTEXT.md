@@ -147,7 +147,7 @@ The folder created once, from the study's name in the chosen location, when a **
 _Avoid_: Case directory, destination, case path field
 
 **Case folder**:
-The OpenFOAM case folder of one **Scenario**, created and named automatically inside the **Study folder** (for example `Design 1/Scenario 2/`). The user never chooses it; renaming a Design or Scenario does not move it.
+The OpenFOAM case folder of one **Scenario**, created and named automatically inside the **Study folder** (for example `Design 1/Scenario 2/`). The user never chooses it; renaming a Design or Scenario does not move it. Its path may have spaces: Fluidcraft lets OpenFOAM accept them (docs/adr/0024).
 _Avoid_: Case directory
 
 **Unit system**:
@@ -232,6 +232,10 @@ _Avoid_: auto-update, upgrade
 **Update check**:
 The optional background check, off by default, that looks for a newer release at start and once a day and only tells the user about it. It never downloads anything. Turned on and off in Preferences → Security.
 _Avoid_: auto-update
+
+**Set up solver**:
+Installs the solver this Fluidcraft is tested with (openfoam.org's OpenFOAM 14, a pinned pack) with one admin password prompt, and shows its progress (docs/adr/0018). Offered at start when no supported OpenFOAM is found, and in Preferences → OpenFOAM, where running it again repairs the installation. When an app release pins a newer pack, it asks before upgrading the solver; the installed one keeps working until the user agrees. On Ubuntu (apt, from openfoam.org's package source) and Arch Linux (the `openfoam14-bin` package, built on the user's machine from openfoam.org's package); elsewhere Preferences links to openfoam.org.
+_Avoid_: install OpenFOAM wizard, solver update
 
 ## Later features
 

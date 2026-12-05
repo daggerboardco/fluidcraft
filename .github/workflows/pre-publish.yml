@@ -1,0 +1,47 @@
+name: Pre-publish check
+
+# Reads the draft release v<version> and passes only when it can be published
+# (docs/adr/0022, step 4): scripts/check_release.py prints each condition with its
+# result. Started by hand after the signing script. It only reads: it never uploads,
+# signs, tags or publishes.
+#
+# Drafts are visible only to tokens with push access, hence contents: write, given to
+# the one job only. GitHub's immutable-releases setting needs Administration read,
+# which this workflow's own token can't have: store a fine-grained token with only
+# "Administration: read" on this repository as the secret RELEASE_SETTINGS_TOKEN. Only
+# the step that runs the check gets it. Without it, that condition fails.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version of the draft to check, like 0.1.0"
+        required: true
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    # ML-DSA-87 needs OpenSSL 3.5 or newer; Ubuntu 26.04 has it, the runner image doesn't.
+    container: ubuntu:26.04
+    steps:
+      - name: Install gh, OpenSSL and Python
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates gh openssl python3
+          openssl version
+          gh --version
+      - uses: actions/checkout@v7
+        with:
+          # The write token stays out of .git/config; only the check's step has it.
+          persist-credentials: false
+      - name: Check the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SETTINGS_TOKEN: ${{ secrets.RELEASE_SETTINGS_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
+        run: python3 scripts/check_release.py --version "$VERSION" --repo "$REPO"

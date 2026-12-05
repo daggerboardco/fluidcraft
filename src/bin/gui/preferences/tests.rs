@@ -397,8 +397,9 @@ mod table {
 
     #[test]
     fn every_setting_has_a_page_and_restore_resets_only_that_page() {
-        // Not settings: the format, the recent list, the last flow type, granted
-        // trust and saved profiles.
+        // Not settings: the format, the recent list, the last flow type, the
+        // answers to Set up solver's start-up offers, granted trust and saved
+        // profiles.
         let pageless: Vec<&str> = settings::FIELD_PAGES
             .iter()
             .filter(|(_, page)| page.is_none())
@@ -411,6 +412,8 @@ mod table {
                 "written_by",
                 "recent",
                 "internal_flow",
+                "solver_setup_declined",
+                "solver_upgrade_declined",
                 "trusted_environments",
                 "profiles"
             ]

@@ -45,6 +45,7 @@ pub(super) enum MenuCommand {
     WorkflowHelp,
     OpenFoamSite,
     ReportIssue,
+    CheckForUpdates,
     About,
 }
 
@@ -70,7 +71,7 @@ pub(super) struct State {
     /// The `etc/bashrc` the probe ran in (None: the app's own environment).
     openfoam_probed: Option<Option<std::path::PathBuf>>,
     pub(super) home: Option<egui::Id>,
-    help: Option<egui::Id>,
+    pub(super) help: Option<egui::Id>,
     pub(super) edit: Option<egui::Id>,
     // Last focused text field: Cut/Copy/Paste act on it after the menu closes.
     last_text: Option<egui::Id>,
@@ -368,6 +369,7 @@ impl Workspace {
             }
             MenuCommand::OpenFoamSite => self.open_link(OPENFOAM_URL),
             MenuCommand::ReportIssue => self.open_link(REPORT_URL),
+            MenuCommand::CheckForUpdates => self.check_for_updates(ctx),
         }
     }
 
@@ -668,6 +670,13 @@ impl Workspace {
                 ui.separator();
                 item(
                     ui,
+                    "Check for updates…",
+                    MenuCommand::CheckForUpdates,
+                    true,
+                    &mut chosen,
+                );
+                item(
+                    ui,
                     "About Fluidcraft",
                     MenuCommand::About,
                     true,
@@ -699,6 +708,8 @@ impl Workspace {
         }
         self.dialog(&ctx);
         self.preferences_dialog(&ctx);
+        // After Preferences: opened from it, the dialog is above it.
+        self.solver_setup_dialog(&ctx);
         if let Some((frames, item, target)) = self.commands_return.take() {
             let focused = ctx.memory(|m| m.focused());
             // Drop the return if a menu reopened or another control took focus.

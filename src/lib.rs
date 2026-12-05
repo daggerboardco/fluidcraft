@@ -31,6 +31,7 @@ pub mod progress;
 pub mod reports;
 pub mod section;
 pub mod slices;
+pub mod solver_setup;
 pub mod step_faces;
 pub mod step_units;
 pub mod study;
@@ -38,4 +39,5 @@ pub mod study;
 #[doc(hidden)]
 pub mod test_mesh;
 pub mod units;
+pub mod update;
 pub mod workspace;

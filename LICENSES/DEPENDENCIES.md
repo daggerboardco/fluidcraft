@@ -92,6 +92,26 @@ Current upstream license headings are not a complete component inventory. Any
 future bundling, direct linking or asset reuse needs exact-revision license and
 notice review. No unrestricted special grant is evidenced in this repository.
 
+## Linux packaging tools
+
+The Linux release files are built by these tools (packaging/linux/README.md). They
+are not compiled into or linked with Fluidcraft's programs. cargo-packager
+downloads its AppImage tools at build time; only the AppImage runtime and `AppRun`
+end up inside the shipped AppImage, next to Fluidcraft's own files.
+
+| Tool | Exact pin | License | In the shipped AppImage |
+|---|---|---|---|
+| cargo-packager | 0.11.8 (crates.io) | Apache-2.0 OR MIT (registry manifest of 0.11.8) | No: build tool, installed with `cargo install --locked` |
+| linuxdeploy | the `linuxdeploy` release of tauri-apps/binary-releases, which cargo-packager 0.11.8 downloads | MIT ([linuxdeploy LICENSE](https://github.com/linuxdeploy/linuxdeploy/blob/master/LICENSE)) | No: build tool |
+| linuxdeploy-plugin-appimage, with appimagetool | its `continuous` release, which cargo-packager 0.11.8 downloads; not pinned | MIT ([plugin](https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/blob/master/LICENSE), [appimagetool](https://github.com/AppImage/appimagetool/blob/main/LICENSE)) | No: build tool |
+| AppImage type 2 runtime | the one appimagetool embeds at build time | MIT ([type2-runtime LICENSE](https://github.com/AppImage/type2-runtime/blob/main/LICENSE)); it is statically linked with libfuse and squashfuse, whose terms are part of the release review below | Yes: the start of the AppImage file |
+| AppRun | the `apprun-old` release of tauri-apps/binary-releases (a copy of AppImageKit's AppRun) | MIT ([AppImageKit LICENSE](https://github.com/AppImage/AppImageKit/blob/main/LICENSE)) | Yes: `AppRun` |
+
+Release gate: the runtime and `AppRun` are not pinned by cargo-packager and are
+distributed in every AppImage. Before the first release, record the exact runtime
+build in the release files, collect its notices (including the statically linked
+libraries) and review their distribution obligations.
+
 ## How to add a dependency
 
 When adding a crate, update this table with its version and license, and confirm
@@ -204,3 +224,70 @@ flate2 1.1.11, sha2 0.11.1 and tempfile 3.27.0 (MIT OR Apache-2.0).
 The bundled SQLite engine is public domain; libsqlite3-sys retains its MIT wrapper.
 zip 9.5.1 (MIT) is a development-only format comparison dependency.
 Cargo.lock records transitive versions; distribution notice review remains required.
+
+## Update signatures (Check for updates, #107)
+
+Exact registry manifests and LICENSE files inspected before use (docs/adr/0019):
+
+| Crate | Exact pin | License | Notes |
+|---|---|---|---|
+| `aws-lc-rs` | 1.19.0 | ISC AND (Apache-2.0 OR ISC) | Verifies the update manifest's ML-DSA-87 signature (`signature::ML_DSA_87`). Built with `default-features = false, features = ["aws-lc-sys"]` (non-FIPS; needs only a C compiler on Linux, no CMake, Go or bindgen) |
+| `aws-lc-sys` | 0.47.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | AWS-LC, the C library aws-lc-rs wraps (a fork of BoringSSL, itself a fork of OpenSSL); its LICENSE lists each part's terms |
+| `semver` | 1.0.28 | MIT OR Apache-2.0 | Compares the signed version with the running one; already in Cargo.lock through other crates |
+| `cmake` | 0.1.58 | MIT OR Apache-2.0 | Build dependency of aws-lc-sys (not linked) |
+| `dunce` | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | Build dependency of aws-lc-sys (not linked) |
+| `fs_extra` | 1.3.0 | MIT | Build dependency of aws-lc-sys (not linked) |
+
+The manifest is signed by the release scripts (`scripts/update_manifest.py`) with
+OpenSSL 3.5 or newer (Apache-2.0), an external tool on the maintainer's machine and in
+CI; it is not bundled. The app downloads the manifest with the system `curl`, as it
+downloads Example packs.
+
+## Solver setup (Set up solver on Ubuntu, #108)
+
+| Item | Source | Terms | Used as |
+|---|---|---|---|
+| openfoam.org's repository signing key (`data/openfoam-org.asc`) | `https://dl.openfoam.org/gpg.key`, fingerprint `678184F120A87A475F6569726C0DAC728B29D817` | A public key: data, not a program; published by the OpenFOAM Foundation for adding its repository | Written into the apt package source that Set up solver adds, so apt trusts it for openfoam.org's repository only |
+| `openfoam14` (pack 20261008) | openfoam.org's apt repository | GPL-v3 | Installed on the user's computer by apt from openfoam.org; not bundled or redistributed (docs/adr/0018) |
+
+The setup runs the system's own tools (`pkexec` from polkit, `apt-get`, `apt-mark`,
+`dpkg-query`); none is bundled. No new crate.
+
+## Arch packaging (Set up solver on Arch #112, fluidcraft-bin #113)
+
+Licences as archlinux.org's package pages give them (its package search API, read
+2026-12-04). Arch packages are not pinned: pacman installs the repository's current
+build; the versions are the ones current on that date. None of them is bundled with
+Fluidcraft or redistributed by the project.
+
+| Item | Source | Licence | Used as |
+|---|---|---|---|
+| `openfoam14-bin` 14.20261008-1 (`packaging/aur/openfoam14-bin`) | Fluidcraft's own recipe, also submitted to the AUR. It repackages openfoam.org's `openfoam14_20261008_amd64.deb` from `https://dl.openfoam.org/ubuntu/dists/resolute/main/binary-amd64/`, SHA-256 pinned in the recipe (`a8f00077c7b14054cce2689eb91cdcfb7f7497045b88cc91568fb173dd55fba7`, the SHA-256 openfoam.org's signed package index gives) | GPL-3.0-or-later (OpenFOAM 14's source headers: "version 3 of the License, or (at your option) any later version"; the recipe's `license`) | Built and installed on the user's computer by Set up solver from the recipe built into Fluidcraft; the project never publishes the package's files |
+| `bash` 5.3.20-1 | Arch core | GPL-3.0-or-later | Solver dependency (recipe `depends`), installed by pacman |
+| `glibc` 2.44+r78-1 | Arch core | GPL-2.0-or-later, LGPL-2.1-or-later | Solver and fluidcraft-bin dependency |
+| `gcc-libs` 16.2.1+r23-1 | Arch core | GFDL-1.3-or-later, GPL-3.0-or-later WITH GCC-exception-3.1 | Solver and fluidcraft-bin dependency |
+| `libgomp` 16.2.1+r23-1 | Arch core (from `gcc`) | GFDL-1.3-or-later, GPL-3.0-or-later WITH GCC-exception-3.1 | Solver dependency |
+| `zlib` 1.4-1 | Arch core | Zlib | Solver dependency |
+| `openmpi` 5.0.11-2 | Arch extra | BSD-3-Clause AND LicenseRef-MPICH | Solver dependency (the Ubuntu 26.04 build links Open MPI 5) |
+| `scotch` 7.0.17-1 | Arch extra | CECILL-C | Solver dependency |
+| `pacman` (with `makepkg`) 7.1.0.r9-4 | Arch core | GPL-2.0-or-later | The system's own tools: `makepkg` builds the solver package, `pacman` installs it and its libraries |
+| `util-linux` (with `setpriv`) 2.42.4-1 | Arch core | BSD-2-Clause, BSD-3-Clause, BSD-4-Clause-UC, GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-or-later, ISC, LGPL-2.1-or-later, LicenseRef-PublicDomain (per file) | The system's `setpriv` runs makepkg as `nobody` |
+| `fakeroot` 1.37.2-1 | Arch core | GPL-3.0-or-later | Build tool makepkg needs; installed for the build and removed again if the setup installed it |
+| `fluidcraft-bin` (`packaging/aur/fluidcraft-bin`) | Fluidcraft's own recipe for the AUR; it packages the release's binary archive `fluidcraft-<version>-x86_64.tar.gz`, SHA-256 from the release's `SHA256SUMS` (`scripts/aur_package.py`) | Apache-2.0 (the recipe's `license`, Cargo.toml); the third-party terms of what the programs contain are this file and `LICENSES/`, installed under `/usr/share/licenses/fluidcraft-bin` | The AUR package of Fluidcraft's own programs |
+| `libx11` 1.8.14-1 | Arch extra | MIT AND X11 | fluidcraft-bin dependency (loaded by the GUI on X11) |
+| `libxcursor` 1.2.3-1 | Arch extra | HPND-sell-variant | fluidcraft-bin dependency |
+| `libxi` 1.8.4-1 | Arch extra | MIT, MIT-open-group, SMLNJ | fluidcraft-bin dependency |
+| `libxkbcommon`, `libxkbcommon-x11` 1.13.2-1 | Arch extra | MIT | fluidcraft-bin dependencies |
+| `wayland` 1.26.0-1 | Arch extra | MIT | fluidcraft-bin dependency |
+| `libglvnd` 1.7.0-3 | Arch extra | custom:BSD-like (as Arch lists it) | fluidcraft-bin dependency (EGL/GL) |
+| `vulkan-icd-loader` 1.4.363.0-1 | Arch extra | Apache-2.0 | fluidcraft-bin dependency |
+| `dbus` 1.16.4-1 | Arch core | AFL-2.1 OR GPL-2.0-or-later | fluidcraft-bin dependency (the file dialogs' portal) |
+| `polkit` 128-1 | Arch extra | LGPL-2.0-or-later | fluidcraft-bin dependency (`pkexec` for Set up solver) |
+| `hicolor-icon-theme` 0.18-1 | Arch extra | GPL-2.0-or-later | fluidcraft-bin dependency (the icon's folders) |
+| `xdg-desktop-portal-impl` (optional; for example `xdg-desktop-portal-gtk` 1.15.3-2) | Arch extra | LGPL-2.0-or-later (`xdg-desktop-portal-gtk`; other providers have their own) | fluidcraft-bin optional dependency (file dialogs) |
+
+## Install test tools (#111)
+
+| Tool | Exact pin | License | Used as |
+|---|---|---|---|
+| `solidcraft-cli` (the STEP converter) | 0.54.1, upstream's `solidcraft-cli-0.54.1-linux-x86_64.tar.gz` from tangency-labs/solidcraft's v0.54.1 release, SHA-256 `1307018e1ff9d4b783f4e2b6bb3535dc55bc2e67484cfca24a7a05d1e07b77d2` (as in that release's `SHA256SUMS.txt`) | MIT OR Apache-2.0 (the archive's `NOTICE`, `LICENSE-MIT`, `LICENSE-APACHE`; dependencies in its `THIRD-PARTY-LICENSES.txt`) | Downloaded by the install test (`.github/workflows/package.yml`) to read the install test case's faces, and by the release workflow (`.github/workflows/release.yml`) to read the pipe example's; run as an external program, never bundled with or linked into Fluidcraft |

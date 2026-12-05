@@ -1,0 +1,74 @@
+name: Nightly
+
+# The nightly install test (docs/adr/0020): every night, when main has new commits since
+# the last nightly run that passed, run the whole install test on main
+# (install-test.yml: the release build, the start check and the Ubuntu and Arch install
+# tests). A failure opens or updates one tracking issue, "The nightly install test fails
+# on main": a comment with the run's address, reopening the issue if it was closed
+# (scripts/nightly.py).
+#
+# GitHub runs scheduled workflows only on the default branch (main), from the workflow
+# file there, and may start them late at busy times. In a public repository it turns
+# them off after 60 days without any activity in the repository; turn this one on again
+# under Actions → Nightly. Started by hand it decides and tests the same way, but never
+# touches the tracking issue.
+on:
+  schedule:
+    # 03:17 UTC: off the hour, when GitHub's schedule is busiest.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: new commits since the last nightly run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      test: ${{ steps.changes.outputs.test }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/nightly.py changes --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
+
+  install-test:
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
+    uses: ./.github/workflows/install-test.yml
+    with:
+      ref: ${{ github.sha }}
+
+  report:
+    name: open or update the tracking issue
+    needs: [changes, install-test]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/nightly.py report --repo "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" --run-url "$RUN_URL"

@@ -73,3 +73,58 @@ reviews. Do not bypass policy because the UI permits it.
 
 Follow [privacy](docs/privacy.md) before external writes. Publication and releases require
 explicit owner authorization. Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Releases
+
+A release follows [ADR 0022](docs/adr/0022-ci-builds-and-tests-releases-and-the-owner-signs-and-publishes-them.md).
+The commands, workflows and checks are in
+[packaging/linux/README.md](packaging/linux/README.md); this list says who does what.
+
+Once, before the first release (the owner):
+
+- Create the ML-DSA-87 signing key on your own machine, with a password and a backup
+  ([ADR 0019](docs/adr/0019-linux-installs-are-a-user-level-appimage-and-updates-are-signed-with-ml-dsa.md)),
+  and add its public block to `data/update-key.pem` by pull request. A release can't be
+  made without it: the install script refuses to be written and the release workflow
+  refuses the commit.
+- Turn on immutable releases in the repository settings.
+- Store a fine-grained token with only "Administration: read" on this repository as the
+  secret `RELEASE_SETTINGS_TOKEN` (the pre-publish check reads the immutable-releases
+  setting with it).
+- Create an AUR account and submit `openfoam14-bin` (`packaging/aur/openfoam14-bin`).
+- Do one full dry run of the release workflow, the signing script and the pre-publish
+  check with a throwaway key and a draft release, then delete the draft.
+
+Each release:
+
+1. **Release pull request** (an agent prepares it, the owner merges it): the version in
+   `Cargo.toml`, `[Unreleased]` in CHANGELOG.md turned into that version's dated
+   section, and the README's install command pointing at the version. Its merge commit
+   is the **release commit**. Check the build runner's label here too (below).
+2. **Release workflow** (CI, started by hand on `main` with the release commit's full
+   SHA): builds, runs the install tests and the pipe verification, and only then
+   creates the draft release.
+3. **Signing** (the owner, on your own machine): `scripts/sign_release.py` checks the
+   draft, uploads the example packs, signs `latest.json` and uploads its signature.
+4. **Pre-publish check** (CI, started by hand): passes only when the draft can be
+   published.
+5. **Publish** (the owner; it can't be undone): publish the draft as the latest
+   release.
+6. **Download check** (CI, runs when the release is published): installs the
+   published release as a user would and solves the small test case.
+7. **AUR** (the owner): push `fluidcraft-bin` with the PKGBUILD the release workflow
+   wrote, then start the Arch download check by hand.
+8. **Close-out** (an agent): record the release and its runs on the release issue.
+
+**Build runner.** The release files are built on the oldest Ubuntu LTS runner GitHub
+offers, named by a fixed label in `.github/workflows/package.yml` (`ubuntu-22.04`).
+GitHub retires that runner on 2027-04-17 (brownouts from 2027-03-23); the label doesn't
+move on its own. The release pull request moves it, and the start check's matrix, to
+the next oldest LTS (`ubuntu-24.04`) once GitHub has announced the retirement, and in
+any case before that date.
+
+**A broken published release** can't be changed or deleted. The owner marks it as a
+pre-release and adds a line to its notes pointing to the fix; the update button and
+the install script then skip it. The fix ships as the next patch version through the
+same steps. Never delete a published release or try a failed download check again
+quietly.

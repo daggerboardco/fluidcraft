@@ -1,0 +1,31 @@
+name: Install test
+
+# Installs Fluidcraft from scratch the way a user does (docs/adr/0020), on a clean newest
+# Ubuntu LTS and a clean Arch, from the release files the commit builds, signed with a
+# throwaway key: the jobs are in package.yml (release-build, starts, ubuntu and arch), which
+# pull requests and pushes run with the tests path-filtered. This workflow runs all of them
+# whatever changed: started by hand, or called by the release workflow with the release
+# commit in `ref`.
+#
+# The pre-publish check (scripts/check_release.py) requires the install test to have
+# passed on the release commit: a run of this workflow, by this file name, on that
+# commit, or the release workflow's run for it (which calls this one; a called workflow
+# has no run of its own).
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to build and test (empty: the commit the workflow runs on)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/package.yml
+    with:
+      ref: ${{ inputs.ref }}
+      install-test: true

@@ -19,6 +19,23 @@ pub enum Command {
     /// Locate and validate the OpenFOAM installation.
     Check,
 
+    /// Set up solver: install openfoam.org's pinned OpenFOAM on Ubuntu or
+    /// Arch with one admin prompt (docs/adr/0018), or report whether it is
+    /// needed.
+    SetupSolver {
+        /// How to get admin rights: the desktop's password prompt
+        /// (pkexec), `sudo -n` (never asks; for headless runs), or none
+        /// when already root. Default: none as root, else pkexec.
+        #[arg(long, value_enum)]
+        admin: Option<AdminArg>,
+        /// Only report the solver's state; exit status 0 when it is ready.
+        #[arg(long)]
+        status: bool,
+        /// The OpenFOAM etc/bashrc Preferences → OpenFOAM names, if any.
+        #[arg(long)]
+        bashrc: Option<std::path::PathBuf>,
+    },
+
     /// Evaluate a custom sourced fluid table without creating a case.
     Fluid {
         #[arg(long, conflicts_with = "name", required_unless_present = "name")]
@@ -370,6 +387,11 @@ pub async fn run(args: Args) -> Result<()> {
     crate::cancellation::check()?;
     match args.command {
         Command::Check => check().await,
+        Command::SetupSolver {
+            admin,
+            status,
+            bashrc,
+        } => setup_solver(admin, status, bashrc.as_deref()).await,
         Command::Fluid {
             definition,
             name,
@@ -612,6 +634,121 @@ pub async fn run(args: Args) -> Result<()> {
 }
 
 /// Verify OpenFOAM is available and report the version.
+/// `setup-solver --admin`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum AdminArg {
+    Pkexec,
+    Sudo,
+    None,
+}
+
+async fn setup_solver(
+    admin: Option<AdminArg>,
+    status_only: bool,
+    bashrc: Option<&std::path::Path>,
+) -> Result<()> {
+    use crate::solver_setup::{self, Elevation, Host, Solver};
+    let elevation = match admin {
+        Some(AdminArg::Pkexec) => Elevation::Pkexec,
+        Some(AdminArg::Sudo) => Elevation::Sudo,
+        Some(AdminArg::None) => Elevation::AlreadyRoot,
+        None => Elevation::for_this_process(),
+    };
+    let host = solver_setup::System { elevation };
+    if status_only {
+        let install = crate::launch::select_for_host(bashrc);
+        let state = solver_setup::status(&install, || host.installed_pack());
+        println!("{}", install.describe());
+        return match state {
+            Solver::Ready => {
+                println!("The solver is ready.");
+                Ok(())
+            }
+            Solver::Missing => anyhow::bail!("No supported OpenFOAM found: run fluidcraft setup-solver."),
+            Solver::Unsupported(text) => anyhow::bail!("{text}"),
+            Solver::Outdated { installed } => anyhow::bail!(
+                "OpenFOAM 14 pack {installed} is installed; this Fluidcraft is tested with pack {}. Run fluidcraft setup-solver to upgrade it.",
+                solver_setup::PACK
+            ),
+        };
+    }
+    let sink = crate::progress::Sink::default();
+    let printer = {
+        let sink = sink.clone();
+        tokio::spawn(async move {
+            let (mut step, mut line) = (None, None);
+            loop {
+                let progress = sink.lock().map(|p| p.clone()).unwrap_or_default();
+                if progress.step != step {
+                    step = progress.step.clone();
+                    if let Some(step) = &step {
+                        eprintln!("==> {step}");
+                    }
+                }
+                let last = progress.tail.back().cloned();
+                if last.is_some() && last != line {
+                    line = last;
+                    eprintln!("    {}", line.as_deref().unwrap_or_default());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+    };
+    let outcome = crate::progress::with_sink(sink, solver_setup::run(&host)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    printer.abort();
+    setup_result(outcome?)
+}
+
+/// Exit status of a run that may pass when tried again later: a download
+/// failed (`EX_TEMPFAIL` in sysexits.h). Every other failure exits with 1.
+pub const EXIT_TRY_AGAIN: u8 = 75;
+
+/// A failure that may pass when tried again later ([`EXIT_TRY_AGAIN`]).
+#[derive(Debug)]
+pub struct TryAgain(pub String);
+
+impl std::fmt::Display for TryAgain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TryAgain {}
+
+/// The process exit status for `error`.
+pub fn exit_code(error: &anyhow::Error) -> u8 {
+    if error.chain().any(|e| e.is::<TryAgain>()) {
+        EXIT_TRY_AGAIN
+    } else {
+        1
+    }
+}
+
+/// Set up solver's outcome as the command's result: its sentences, printed
+/// on success, else the error; a failed download is [`TryAgain`].
+fn setup_result(outcome: crate::solver_setup::Outcome) -> Result<()> {
+    let mut text = outcome.headline();
+    for more in [
+        outcome.explanation(),
+        outcome.detail().map(|d| format!("Details: {d}")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        text.push(' ');
+        text.push_str(&more);
+    }
+    match outcome {
+        crate::solver_setup::Outcome::Installed => {
+            println!("{text}");
+            Ok(())
+        }
+        outcome if outcome.download_failed() => Err(TryAgain(text).into()),
+        _ => anyhow::bail!("{text}"),
+    }
+}
+
 async fn check() -> Result<()> {
     let version = of::openfoam_version().await.map_err(|e| {
         if matches!(
@@ -1021,5 +1158,82 @@ mod internal_flow_tests {
                 "{text}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod setup_solver_tests {
+    use super::*;
+    use crate::solver_setup::{Outcome, UBUNTU_STEPS};
+
+    fn failed(step: usize) -> Outcome {
+        let step = UBUNTU_STEPS[step];
+        Outcome::Failed {
+            step: Some(step.label),
+            installing: !step.can_cancel,
+            downloading: step.downloads,
+            detail: "E: Failed to fetch".into(),
+        }
+    }
+
+    #[test]
+    fn a_failed_download_exits_with_its_own_status() {
+        // The install test tries a download failure again (docs/adr/0020).
+        let error = setup_result(failed(2)).unwrap_err();
+        assert_eq!(exit_code(&error), EXIT_TRY_AGAIN);
+        assert!(
+            error
+                .to_string()
+                .starts_with("Set up solver failed at this step: Downloading"),
+            "{error}"
+        );
+        let error = setup_result(failed(1)).unwrap_err();
+        assert_eq!(exit_code(&error), EXIT_TRY_AGAIN);
+    }
+
+    #[test]
+    fn any_other_failure_exits_with_status_1() {
+        for outcome in [
+            failed(0),
+            failed(3),
+            Outcome::Dismissed,
+            Outcome::NotAllowed("sudo: a password is required".into()),
+        ] {
+            let error = setup_result(outcome).unwrap_err();
+            assert_eq!(exit_code(&error), 1, "{error}");
+        }
+        assert!(setup_result(Outcome::Installed).is_ok());
+        assert_eq!(exit_code(&anyhow::anyhow!("anything else")), 1);
+    }
+
+    #[test]
+    fn a_package_the_source_doesnt_offer_is_not_tried_again() {
+        // Trying again can't pass (#108): exit 1, and the text doesn't
+        // blame the network.
+        let error = setup_result(Outcome::NotOffered(
+            "E: Unable to locate package openfoam14".into(),
+        ))
+        .unwrap_err();
+        assert_eq!(exit_code(&error), 1);
+        let text = error.to_string();
+        assert!(
+            text.starts_with(
+                "openfoam.org's package source doesn't offer OpenFOAM 14 for this system."
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("Details: E: Unable to locate package openfoam14"),
+            "{text}"
+        );
+        assert!(!text.contains("network"), "{text}");
+    }
+
+    #[test]
+    fn the_status_survives_added_context() {
+        let error = setup_result(failed(2))
+            .unwrap_err()
+            .context("while testing");
+        assert_eq!(exit_code(&error), EXIT_TRY_AGAIN);
     }
 }

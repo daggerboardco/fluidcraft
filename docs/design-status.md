@@ -29,6 +29,7 @@ Last updated: 2026-12-03.
 | First release: Linux install (user-level AppImage on Ubuntu, AUR on Arch) and ML-DSA-87 update signatures | ADR 0019 |
 | Release testing: install from scratch and solve the pipe example on Arch and the newest Ubuntu LTS | ADR 0020 |
 | Release steps: CI builds and tests, the owner signs offline and publishes, the download check runs after publishing, and a broken release is fixed forward | ADR 0022 |
+| Case folders whose path has a space, tab or quote run in place: the case's `system/configDict` lets OpenFOAM accept the path; folder names keep their spaces | CONTEXT.md (Case folder); [ADR 0024](adr/0024-cases-with-spaces-in-their-path-run-in-place.md). Implemented (#122) |
 | Boundary condition rules: direction, Static or Total pressure, per-body checks, external box size and faces | CONTEXT.md (Boundary condition, External volume); ADR 0010 |
 | Inlet turbulence: intensity definition, external viscosity ratio; near-wall treatment and y+ warning | CONTEXT.md (Inlet turbulence, Output bar); ADR 0011, ADR 0013 |
 | Wall layers: whole-stack layer factor, one gradation (Auto 1.2) | CONTEXT.md (Wall layers); ADR 0012 |

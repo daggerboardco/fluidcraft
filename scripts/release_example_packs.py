@@ -11,6 +11,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import update_manifest
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -35,7 +37,7 @@ def main(argv=None):
     parser.add_argument('--version', required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--catalogue', type=Path, default=ROOT / 'examples/catalogue.json')
-    parser.add_argument('--repo', default='daggerboardco/fluidcraft')
+    parser.add_argument('--repo', default=update_manifest.REPO)
     parser.add_argument('--gh', default='gh')
     parser.add_argument('--publish', action='store_true',
                         help='upload (owner only); the release must already exist')

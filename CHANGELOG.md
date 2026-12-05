@@ -55,6 +55,124 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Set up solver** (#108, docs/adr/0018). On Ubuntu, Fluidcraft offers it at start when
+  no supported OpenFOAM is found, and Preferences → OpenFOAM has it to install or repair
+  the solver. It installs openfoam.org's `openfoam14` package at the pinned pack
+  20261008 without recommended packages and holds it with `apt-mark hold`, asking for
+  the admin password once (one `pkexec` for the whole setup). It adds openfoam.org's
+  package source, trusting openfoam.org's key for that source only, unless the system
+  already has one. The dialog shows each step and apt's own progress; Cancel stops it
+  before the installation and puts back what it changed (the source it added, a hold it
+  lifted). A failure names the step that failed and the system's message, with Try
+  again. When this Fluidcraft pins a newer pack than the one installed, it asks before
+  upgrading; the installed solver keeps working until then. Other systems are pointed
+  to openfoam.org. `fluidcraft setup-solver` runs the same setup without the window
+  (`--admin sudo` for headless runs) and `--status` reports whether it is needed; it
+  exits with status 75 when a download failed, so a script can try again (#111).
+- **Set up solver on Arch** (#112, docs/adr/0018). It builds the solver package
+  `openfoam14-bin`, which repackages openfoam.org's Ubuntu 26.04 build of pack 20261008
+  (pinned SHA-256) with Arch's own libraries and no ParaView, and installs it with
+  pacman, asking for the admin password once. makepkg runs as `nobody`, never as root
+  or as the user, in a new folder only `nobody` can open, so none of the user's
+  processes can change the recipe or the sources while it builds; root installs only
+  its own copy of the built package, in a folder only root can change, and only when
+  its `.PKGINFO` names `openfoam14-bin` at the pinned version.
+  The libraries the solver needs are installed first, so the package's library check
+  runs while it is built; if the build fails or is cancelled they are removed again.
+  The AUR's source-built `openfoam-org` package is found and used when it is installed.
+  The recipe is in `packaging/aur/openfoam14-bin`, ready for the AUR. The install test
+  runs on a clean Arch container too: Set up solver as a normal user, then the small
+  test case meshed, solved and checked.
+- On Ubuntu 26.04 every OpenFOAM environment load and tool gets
+  `HWLOC_COMPONENTS=-gl` unless the user's environment sets it: OpenFOAM hangs while it
+  starts there otherwise (#108, docs/adr/0018).
+- A Linux AppImage of Fluidcraft, with its icon and menu entry, and a binary archive
+  of both programs for the AUR package (#106, docs/adr/0019). CI builds them on the
+  oldest Ubuntu LTS runner, starts the AppImage there and on the newest Ubuntu LTS,
+  and keeps the files and a screenshot as workflow artifacts; nothing is published.
+  `bash packaging/linux/build.sh` builds the same files (packaging/linux/README.md).
+- One-command install on Ubuntu (#110, docs/adr/0019), shown in the README:
+  `wget -qO- …/install.sh | sh`. It installs for the current user with no admin
+  rights: the AppImage as `~/Applications/Fluidcraft.AppImage` (the file Download and
+  install replaces) and a menu entry and icon under `~/.local/share`. It checks the
+  download's size and SHA-256 against the release's `latest.json` before marking it
+  executable, and `latest.json`'s ML-DSA-87 signature when the system's OpenSSL is 3.5
+  or newer; otherwise it says plainly that the signature wasn't checked, and why, and
+  that the download was checked against the SHA-256 in the release's file list, which
+  came over HTTPS. A release's script always holds the release key: it isn't written
+  without one, and it reads no variables that change where it downloads from or which
+  key it trusts (tests write a test script with a throwaway key). It explains how to add FUSE when there is no
+  setuid `fusermount3`/`fusermount`. Running it again installs the newest release in
+  the same place. The release files now include `install.sh`. A new CI install test
+  runs the README's command on the newest Ubuntu LTS against CI's own build, signed
+  with a throwaway key, refuses a tampered AppImage and a tampered `latest.json`, and
+  starts the installed app on a virtual display (`.github/workflows/install-test.yml`).
+  With the installed app's own program it then runs Set up solver, trying a failed
+  openfoam.org download again, meshes and solves a small test case on one rank (the pipe
+  on a coarse mesh, `tests/fixtures/install-pipe`) and checks that it is steady and
+  within loose ranges, such as flow out equal to flow in (#111).
+- Help → **Check for updates…** (#107, docs/adr/0021) says whether a newer Fluidcraft
+  exists. It reads the latest release's `latest.json` and its ML-DSA-87 signature
+  (`latest.json.sig`) with no GitHub API call, and trusts nothing in it until the
+  signature checks out against the public key built into the app. The dialog shows
+  Checking… (with Cancel), Up to date, Update available (the version, What's new as
+  plain text, the download size and a link to all release notes), Can't check (the
+  reason, with Try again; it names "the release server"; before the first release
+  it says only "No release has been published yet.") or Signature check failed (in plain words,
+  with Report an issue and Close; the technical detail goes to the log). Only a signed
+  version newer than the running one is offered, never a pre-release or an older
+  version.
+- **Download and install** in Check for updates (#109, docs/adr/0021) updates an
+  AppImage install. The download goes to a new hidden partial file next to the AppImage
+  (`.Fluidcraft.AppImage.<process>-<n>.part`, never a file that was already there) with
+  a progress bar (megabytes done and total) and
+  Cancel, while the app keeps working and a running mesh or solve is left alone. Only
+  an https address of the file the signed manifest names is downloaded. Its SHA-256 is
+  checked against the signed manifest: a mismatch deletes it and says nothing changed,
+  and Cancel or any failure deletes it too. The verified file is marked executable and
+  renamed over the running AppImage, keeping its path. **Restart now** closes the app
+  the normal way (unsaved documents get the usual prompt, and Cancel there cancels the
+  restart) and then starts the new copy; it waits while a run is in progress. **Later**
+  keeps the old version until the app is closed. An install under `/usr` gets the
+  pacman message with **Copy package name**; any other install the app can't replace
+  links to the release page. The app never runs pacman.
+- `scripts/update_manifest.py` writes a release's `latest.json` (format number,
+  version, date, that version's CHANGELOG section as notes, and each download's name,
+  URL, SHA-256 and size) and signs it with ML-DSA-87 through OpenSSL 3.5 or newer.
+- The maintainer's signing script and the pre-publish check (#114, docs/adr/0022).
+  `scripts/sign_release.py` downloads the draft release and stops at the first
+  problem: a file whose SHA-256 differs from `latest.json`, a version that differs from
+  the tag or the release commit's `Cargo.toml`, notes that differ from that version's
+  CHANGELOG section, or an example pack that, packed again, differs from its catalogue
+  pin. Only then does it sign `latest.json`, check the signature against the release
+  commit's public key, and upload the packs and `latest.json.sig`. The **Pre-publish
+  check** workflow (`scripts/check_release.py`, also runnable locally) reads the draft
+  and prints each condition with PASS or FAIL: exactly the expected files, each
+  matching the signed `latest.json`, the signature, the packs, a passed install test on
+  the release commit, immutable releases on, and no tag yet. Neither one publishes.
+- The download check and the nightly install test (#116, docs/adr/0020, docs/adr/0022).
+  When a release is published, the **Download check** workflow installs it on the
+  newest Ubuntu LTS with the README's command as it is written (no GitHub account, no
+  test settings, the real public key), starts the app, sets up the solver and solves the
+  install test's small case; it also checks that every example pack downloads
+  anonymously at its pinned size (`scripts/check_pack_downloads.py`, #73's check) and
+  that `gh release verify` accepts the release attestation. Started by hand with the
+  version after the AUR push, it installs `fluidcraft-bin` from the AUR on Arch with the
+  README's commands and solves the same case. The **Nightly** workflow runs the install
+  test on `main` every night when there are new commits since the last nightly run that
+  passed; a failure opens or updates one tracking issue, "The nightly install test fails
+  on main".
+- The Arch install: the AUR package `fluidcraft-bin` (#113, docs/adr/0019), shown in the
+  README (`yay -S fluidcraft-bin`, or `git clone` and `makepkg -si`). It installs the
+  release's binary archive under `/usr`, checked against its pinned SHA-256, so pacman
+  owns the files and Check for updates… says to update with pacman. The solver is an
+  optional dependency: Set up solver installs it. `scripts/aur_package.py` writes the
+  `PKGBUILD` and `.SRCINFO` from one template for a set of release files (version,
+  download address and the archive's SHA-256, which must match `SHA256SUMS`), for CI
+  and for the release. The Arch install test now builds the package from CI's archive
+  with makepkg as a normal user, installs it with `pacman -U`, checks that every file is
+  under `/usr`, and starts the app on a virtual display with a screenshot before it sets
+  up the solver and solves the small test case.
 - Boundary conditions on faces (#150, docs/adr/0010). On Boundary conditions, click faces
   in the 3D view (Shift or Ctrl+click adds), right-click → **Boundary condition…**: a
   dialog with the condition's name (its OpenFOAM patch name), type, value with its unit,
@@ -397,6 +515,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The command-line program's `check`, `mesh`, `solve`, `parallel` and `example build`
+  find OpenFOAM as the app does when none is sourced in the shell: the first common
+  install location, such as `/opt/openfoam14` from Set up solver, loaded the same way
+  (#111). An OpenFOAM already sourced is used as before.
 - A pressure condition's velocity is now `pressureInletOutletVelocity` (docs/adr/0010),
   instead of `inletOutlet` with zero inflow: flow may cross a Static pressure surface
   either way. Types read "Velocity" and "Pressure" (were "Velocity inlet" and "Pressure
@@ -524,6 +646,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Set up solver works on Ubuntu 26.04 with the amd64v3 architecture variant enabled
+  (#108). The package source it adds names this system's architecture, so apt reads
+  openfoam.org's amd64 package list; before, apt looked only for an amd64v3 list that
+  openfoam.org doesn't publish and couldn't find `openfoam14`. When openfoam.org's
+  package source doesn't offer the package, Set up solver now says so, with a link to
+  openfoam.org instead of Try again, and `fluidcraft setup-solver` exits with status 1
+  rather than 75 (it isn't a download failure, so the install test doesn't retry it).
+- A New case can be meshed and solved when its folders have spaces, as every New case's
+  `Design 1/Scenario 1` does, and when the study is in a folder such as `My Studies`
+  (#122). OpenFOAM refuses a path with a space, tab or quote unless the case allows it;
+  Fluidcraft now writes the case's `system/configDict` that does, just before running
+  OpenFOAM (docs/adr/0024). Older studies open unchanged and get the file on their next
+  mesh or solve.
 - A case could stay locked after Generate mesh or Solve finished normally: if any other
   program on the computer exited while Fluidcraft was confirming that the run's
   processes had stopped, it could not confirm it and kept the case lock (#102).

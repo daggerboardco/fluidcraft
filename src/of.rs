@@ -4,6 +4,7 @@
 //! invokes `blockMesh`, `snappyHexMesh`, `decomposePar`, and solvers as
 //! subprocesses. No FFI.
 
+pub mod case_paths;
 pub mod install;
 
 use crate::error::FluidcraftError;
@@ -888,8 +889,15 @@ async fn run_mpi(
 /// Any other spawn error propagates immediately, and a non-zero exit is
 /// reported as an `OpenfoamFailed` error. Building a fresh `Command` on every
 /// attempt (never reusing a `Command`) is what makes the retry safe.
+///
+/// `cwd` is the Case folder: OpenFOAM reads the case's `system/configDict`
+/// from its working folder, which lets it run a case whose path has a space
+/// (docs/adr/0024).
 async fn spawn_with(argv: &[String], cwd: Option<&Path>) -> Result<std::process::Output> {
     const MAX_SPAWN_RETRIES: u32 = 5;
+    if let Some(case) = cwd {
+        case_paths::allow_case_path(case)?;
+    }
     let mut attempt: u32 = 0;
     loop {
         attempt += 1;
@@ -898,12 +906,18 @@ async fn spawn_with(argv: &[String], cwd: Option<&Path>) -> Result<std::process:
             Ok(output) => {
                 if !output.status.success() {
                     let message = String::from_utf8_lossy(&output.stderr);
-                    return Err(FluidcraftError::OpenfoamFailed {
+                    let failed: anyhow::Error = FluidcraftError::OpenfoamFailed {
                         command: argv.join(" "),
                         code: output.status.code().unwrap_or(-1),
                         message: message.trim().to_string(),
                     }
-                    .into());
+                    .into();
+                    let hint = cwd
+                        .and_then(|case| case_paths::refusal_hint(case, &combined_stream(&output)));
+                    return Err(match hint {
+                        Some(hint) => failed.context(hint),
+                        None => failed,
+                    });
                 }
                 return Ok(output);
             }
@@ -2132,6 +2146,55 @@ fn with_surface_bc(base: &str, entry: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every OpenFOAM tool runs in its Case folder; one whose path OpenFOAM
+    /// refuses gets the case's configDict first (docs/adr/0024), and the
+    /// MPI launcher's ranks too.
+    #[tokio::test]
+    async fn a_tool_run_in_a_case_with_a_space_lets_openfoam_accept_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, mpi) in [
+            ("Design 1/Scenario 1", false),
+            ("Design 2/Scenario 1", true),
+        ] {
+            let case = dir.path().join(name);
+            std::fs::create_dir_all(case.join("system")).unwrap();
+            let seen = if mpi {
+                spawn_with(
+                    &["sh".into(), "-c".into(), "cat system/configDict".into()],
+                    Some(&case),
+                )
+                .await
+            } else {
+                run_tool("cat", &["system/configDict"], Some(&case)).await
+            }
+            .unwrap();
+            assert_eq!(
+                String::from_utf8(seen.stdout).unwrap(),
+                case_paths::CONFIG_TEXT,
+                "{name}"
+            );
+        }
+    }
+
+    /// OpenFOAM's own refusal of a path is explained in plain words.
+    #[tokio::test]
+    async fn openfoams_refusal_of_a_path_says_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let case = dir.path().join("My case");
+        std::fs::create_dir_all(case.join("system")).unwrap();
+        let script =
+            "echo 'fileName::stripInvalid() called for invalid fileName /x/Mycase' >&2; exit 134";
+        let error = run_tool("sh", &["-c", script], Some(&case))
+            .await
+            .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("OpenFOAM refused the path"), "{text}");
+        assert!(
+            text.contains("stripInvalid"),
+            "the tool's own output is kept: {text}"
+        );
+    }
 
     /// The command line converts outlet pressures with the default
     /// properties' density when it has no fluid: it must be theirs.

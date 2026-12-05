@@ -1,0 +1,229 @@
+name: Download check
+
+# The download check (docs/adr/0022, steps 6 and 7): after the owner publishes a
+# release, install it from GitHub the way a user does and solve a case with it.
+#
+# - On publish (`release: published`; a published pre-release is skipped: the install
+#   script and the update button never take one):
+#   - ubuntu: on a clean newest Ubuntu LTS, the README's command installs the published
+#     release with no GitHub account, no token and no test variable, so the install
+#     script reads GitHub's latest release and checks its signature with the real public
+#     key built into it (scripts/download_check.py install). The installed app starts on
+#     a virtual display, then its own command-line program runs Set up solver and solves
+#     the install test's small case (the pipe on a coarse mesh,
+#     tests/fixtures/install-pipe) and checks its result (scripts/install_solve.py). The
+#     full pipe example already ran on the release commit in the release workflow.
+#   - release-files: each example pack in the catalogue downloads anonymously at its
+#     pinned size (scripts/check_pack_downloads.py --strict, #73's check), and
+#     `gh release verify` accepts the release attestation GitHub recorded on publish.
+# - Started by hand (Actions → Download check → Run workflow) with the version, after
+#   the owner has pushed fluidcraft-bin to the AUR (step 7):
+#   - arch: on a clean Arch (archlinux:latest), the README's Arch commands without a
+#     helper (`git clone https://aur.archlinux.org/fluidcraft-bin.git`, `makepkg -si`)
+#     install the AUR's fluidcraft-bin, which must be that version; the app starts on
+#     a virtual display, Set up solver installs the solver and the small case is solved
+#     and checked as on Ubuntu.
+#
+# A failed download check is not tried again quietly: it is handled as ADR 0022 says
+# (the release is marked as a pre-release and the fix ships as the next patch).
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The published version to check from the AUR, e.g. 0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    # The newest Ubuntu LTS. Its OpenSSL (3.5 or newer) checks the ML-DSA-87 signature.
+    runs-on: ubuntu-latest
+    # Set up solver downloads for a few minutes; the small case solves in about a minute.
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      # As in the install test (package.yml): the STEP converter the test case's faces
+      # are read with, upstream's own release, pinned.
+      SOLIDCRAFT_VERSION: "0.54.1"
+      SOLIDCRAFT_SHA256: "1307018e1ff9d4b783f4e2b6bb3535dc55bc2e67484cfca24a7a05d1e07b77d2"
+    steps:
+      # The release's own commit (the tag). No credentials are kept in the checkout.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            README.md
+            scripts
+            tests/fixtures/install-pipe
+
+      - id: version
+        run: python3 scripts/download_check.py version --tag "$TAG"
+
+      # As the install test: a virtual display, a screenshot tool, the CPU graphics
+      # drivers and FUSE 3, whose setuid fusermount3 the AppImage mounts itself with.
+      - name: Install display packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth imagemagick fuse3 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+            libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libx11-xcb1 \
+            desktop-file-utils wget openssl
+
+      # The README's command, as it is written, with only HOME, PATH and LANG.
+      - name: Install the published release with the README's command, start the app
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          openssl version
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            python3 scripts/download_check.py install --version "$VERSION" \
+              --home "$HOME" --shots shots
+
+      - name: Get the STEP converter
+        run: |
+          name="solidcraft-cli-$SOLIDCRAFT_VERSION-linux-x86_64"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/tangency-labs/solidcraft/releases/download/v$SOLIDCRAFT_VERSION/$name.tar.gz"
+          echo "$SOLIDCRAFT_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          echo "SOLIDCRAFT=$RUNNER_TEMP/$name/solidcraft-cli" >> "$GITHUB_ENV"
+
+      - name: Set up solver, then solve the test case and check its result
+        run: |
+          python3 scripts/install_solve.py \
+            --appimage "$HOME/Applications/Fluidcraft.AppImage" \
+            --example tests/fixtures/install-pipe --solidcraft "$SOLIDCRAFT" \
+            --work "$RUNNER_TEMP/solve" --ranks 1
+
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: download-check-ubuntu
+          path: shots/
+          if-no-files-found: ignore
+
+  release-files:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # gh release verify reads the tag and the release attestation through the API.
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            examples/catalogue.json
+
+      # Anonymous: curl without credentials, a HEAD request per pack, after redirects.
+      - name: Each example pack downloads anonymously at its pinned size
+        run: python3 scripts/check_pack_downloads.py --strict --catalogue examples/catalogue.json
+
+      # The attestation GitHub records when an immutable release is published: it binds
+      # the tag's commit and each file's SHA-256 (gh 2.81 or newer).
+      - name: The release attestation checks out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh --version
+          gh release verify "$TAG" --repo "$GITHUB_REPOSITORY"
+
+  arch:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # Docker Hub's official Arch image (docker.io/library/archlinux), rolling.
+    container: archlinux:latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version }}
+      SOLIDCRAFT_VERSION: "0.54.1"
+      SOLIDCRAFT_SHA256: "1307018e1ff9d4b783f4e2b6bb3535dc55bc2e67484cfca24a7a05d1e07b77d2"
+    steps:
+      # An up-to-date system with what the README says an AUR install without a helper
+      # needs (base-devel and git); sudo stands in for the password prompt, python runs
+      # the checks.
+      - name: Update the system and add the AUR tools
+        run: pacman -Syu --noconfirm --needed base-devel git sudo python
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            tests/fixtures/install-pipe
+
+      - name: Refuse anything but a release version
+        run: python3 scripts/download_check.py version --version "$VERSION"
+
+      # makepkg refuses root, and a user installs as themselves: a normal account that
+      # may use sudo without a password.
+      - name: Add a user
+        run: |
+          useradd --create-home tester
+          echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
+          chmod 440 /etc/sudoers.d/tester
+
+      # The README's commands; --noconfirm only answers pacman's questions.
+      - name: Install fluidcraft-bin from the AUR with the README's commands
+        run: |
+          sudo -u tester -H git -C /tmp clone https://aur.archlinux.org/fluidcraft-bin.git
+          python3 scripts/download_check.py aur --srcinfo /tmp/fluidcraft-bin/.SRCINFO \
+            --version "$VERSION"
+          cd /tmp/fluidcraft-bin
+          sudo -u tester -H makepkg -si --noconfirm
+          pacman -Qi fluidcraft-bin
+          pacman -Qkk fluidcraft-bin
+          said=$(fluidcraft --version)
+          case " $said " in
+            *" $VERSION "*) echo "$said" ;;
+            *) echo "The installed fluidcraft says '$said', not $VERSION"; exit 1 ;;
+          esac
+
+      - name: Start the app on a virtual display
+        run: |
+          pacman -S --noconfirm --needed xorg-server-xvfb xorg-xauth imagemagick \
+            mesa vulkan-swrast
+          install -d -o tester shots
+          sudo -u tester -H xvfb-run -a -s "-screen 0 1280x800x24" \
+            python3 scripts/check_app_starts.py --seconds 15 \
+              --screenshot shots/download-check-arch.png -- fluidcraft-gui
+
+      - name: Get the STEP converter
+        run: |
+          name="solidcraft-cli-$SOLIDCRAFT_VERSION-linux-x86_64"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/tangency-labs/solidcraft/releases/download/v$SOLIDCRAFT_VERSION/$name.tar.gz"
+          echo "$SOLIDCRAFT_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C /opt
+          echo "SOLIDCRAFT=/opt/$name/solidcraft-cli" >> "$GITHUB_ENV"
+
+      - name: Set up solver, then solve the test case and check its result
+        run: |
+          sudo -u tester -H python3 scripts/install_solve.py \
+            --program /usr/bin/fluidcraft \
+            --example tests/fixtures/install-pipe --solidcraft "$SOLIDCRAFT" \
+            --work /tmp/install-solve --ranks 1
+
+      - name: Show what was installed
+        if: always()
+        run: pacman -Qi fluidcraft-bin openfoam14-bin openmpi scotch || true
+
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: download-check-arch
+          path: shots/
+          if-no-files-found: ignore
