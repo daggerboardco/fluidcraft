@@ -66,6 +66,10 @@ mod template_tests;
 #[cfg(test)]
 #[path = "../test_dirs.rs"]
 mod test_dirs;
+/// The converter a test's Workspace names by default: none is there, as on
+/// CI, whatever this machine has installed.
+#[cfg(test)]
+const NO_CONVERTER: &str = "/nonexistent/solidcraft-cli";
 #[path = "gui/toolbar.rs"]
 mod toolbar;
 #[path = "gui/unit_fields.rs"]
@@ -556,7 +560,9 @@ struct Workspace {
     geometry: String,
     /// The STEP converter, when one is named: None finds it as
     /// `locate_solidcraft` does (`$FLUIDCRAFT_SOLIDCRAFT`, then `PATH`).
-    /// Tests name a stand-in, so they never depend on the one installed.
+    /// In tests it is [`NO_CONVERTER`] unless a test names a stand-in
+    /// (`fake_converter`), or None to use the one installed (opt-in tests),
+    /// so no test depends on the machine's converter by accident.
     converter: Option<std::path::PathBuf>,
     /// Counts imports of a model, so a command can tell a model imported
     /// since, even the same file again, from the one it resized.
@@ -711,7 +717,10 @@ impl Default for Workspace {
             browser: Default::default(),
             case: String::new(),
             geometry: String::new(),
+            #[cfg(not(test))]
             converter: None,
+            #[cfg(test)]
+            converter: Some(NO_CONVERTER.into()),
             geometry_imports: 0,
             unsettled_import: None,
             scale: 1.0,

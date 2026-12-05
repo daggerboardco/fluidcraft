@@ -536,7 +536,11 @@ fn an_opened_example_populates_every_stage() {
 fn the_pipe_example_populates_every_stage() {
     let built = std::env::var("FLUIDCRAFT_PIPE_BUILT").expect("FLUIDCRAFT_PIPE_BUILT");
     let ctx = context();
-    let mut app = Workspace::default();
+    // The real converter, should the example's model be previewed again.
+    let mut app = Workspace {
+        converter: None,
+        ..Default::default()
+    };
     app.examples.dir = None;
     let path = std::path::Path::new(&built).join("pipe.flc");
     app.request_document_action(documents::Action::OpenExample(path), &ctx);

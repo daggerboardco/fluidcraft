@@ -136,6 +136,8 @@ pub(super) fn read_display_surface_within(
         limit >> 20
     );
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // The app's own working folder, not a test folder (see clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     let root = std::env::temp_dir().join(format!(
         "fluidcraft-display-{}-{}",
         std::process::id(),
@@ -476,6 +478,8 @@ impl Workspace {
             return None;
         }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        // The app's own working folder, not a test folder (see clippy.toml).
+        #[allow(clippy::disallowed_methods)]
         let root = std::env::temp_dir().join(format!(
             "fluidcraft-preview-{}-{}",
             std::process::id(),
@@ -1470,7 +1474,9 @@ endsolid test
         preview: &str,
         scale: f32,
     ) -> (Workspace, std::path::PathBuf) {
-        fixture_in(&std::env::temp_dir(), name, preview, scale)
+        // Kept, as the fixture's folders always were: nothing here owns it.
+        let parent = crate::test_dirs::tempdir().unwrap().keep();
+        fixture_in(&parent, name, preview, scale)
     }
     /// As [`fixture_with`], with the fixture's folder made inside `parent`.
     pub(in super::super) fn fixture_in(
@@ -1715,7 +1721,7 @@ endsolid test
         assert_eq!(app.route(), Route::Setup(0));
         // A chooser result outside the New case dialog changes nothing.
         app.navigate(Route::New);
-        app.finish_folder_pick(Ok(Some(std::env::temp_dir())));
+        app.finish_folder_pick(Ok(Some(location.path().to_path_buf())));
         assert_eq!(app.route(), Route::New);
         assert_eq!(app.case, second.to_string_lossy());
         let (recent, recent_root) =
@@ -1978,6 +1984,8 @@ endsolid test
             geometry: original.to_string_lossy().into_owned(),
             scale: 0.001,
             case: root.join("created-case").to_string_lossy().into_owned(),
+            // The real converter, found as the app finds it.
+            converter: None,
             ..Default::default()
         };
         app.preview_geometry();

@@ -806,7 +806,11 @@ fn openfoam_cases_from_both_templates_mesh_and_solve() {
             continue;
         }
         let root = crate::test_dirs::tempdir().unwrap();
-        let mut app = Workspace::default();
+        // The real converter, for the pipe's STEP model.
+        let mut app = Workspace {
+            converter: None,
+            ..Default::default()
+        };
         app.prefs.openfoam_bashrc = bashrc.clone();
         app.allow_openfoam_environment();
         app.start_new_study(home::NewStudy {

@@ -611,7 +611,8 @@ mod tests {
 
     #[test]
     fn rejects_invalid_scale_without_overwriting_output() {
-        let path = std::env::temp_dir().join(format!("scale-reject-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let path = test_dir.path().join("scale-reject");
         for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             std::fs::write(&path, "preserved").unwrap();
             assert!(write_stl_ascii(&path, &sample_mesh(), scale).is_err());
@@ -639,7 +640,8 @@ mod tests {
 
     #[test]
     fn overflow_preserves_output_and_scaling_preserves_normal() {
-        let path = std::env::temp_dir().join(format!("scale-overflow-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let path = test_dir.path().join("scale-overflow");
         let mut mesh = sample_mesh();
         mesh.triangles[0].v1[0] = f32::MAX;
         std::fs::write(&path, "preserved").unwrap();
@@ -718,7 +720,8 @@ STL
         // Regression for the self-deletion defect: after the fix the normalized
         // `output` must remain on disk and the temp STL must be removed.
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("fc-step-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("fc-step");
         std::fs::create_dir_all(&dir).unwrap();
         let input = dir.join("part.step");
         std::fs::write(&input, b"FAKE STEP").unwrap();
@@ -748,7 +751,8 @@ STL
 
     #[test]
     fn ascii_roundtrip_preserves_triangle() {
-        let dir = std::env::temp_dir().join(format!("fc-stl-ascii-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("fc-stl-ascii");
         let path = dir.join("tri.stl");
         std::fs::create_dir_all(&dir).unwrap();
         write_stl_ascii(&path, &sample_mesh(), 1.0).unwrap();
@@ -790,7 +794,8 @@ STL
 
     #[test]
     fn scale_rescales_vertices() {
-        let dir = std::env::temp_dir().join(format!("fc-stl-scale-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("fc-stl-scale");
         let path = dir.join("scaled.stl");
         std::fs::create_dir_all(&dir).unwrap();
         write_stl_ascii(&path, &sample_mesh(), 0.001).unwrap();
@@ -813,7 +818,8 @@ STL
         // The parser must read the literal "normal" keyword and its three
         // components. Earlier code consumed the keyword as a component, zeroing
         // every normal (audit 2026-11-05).
-        let dir = std::env::temp_dir().join(format!("fc-stl-norm-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("fc-stl-norm");
         let path = dir.join("tri.stl");
         std::fs::create_dir_all(&dir).unwrap();
         write_stl_ascii(&path, &sample_mesh(), 1.0).unwrap();
@@ -828,7 +834,8 @@ STL
         // A truncated final vertex (missing coordinates) must return an error,
         // not panic on an out-of-bounds index.
         let text = "solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0";
-        let dir = std::env::temp_dir().join(format!("fc-stl-trunc-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("fc-stl-trunc");
         let path = dir.join("trunc.stl");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, text).unwrap();
@@ -843,7 +850,8 @@ STL
         // Invalid numeric coordinates must surface an error, not silently
         // become zero (audit 2026-11-05).
         let text = "solid x\nfacet normal 0 0 1\nouter loop\nvertex a b c\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid x\n";
-        let dir = std::env::temp_dir().join(format!("fc-stl-bad-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("fc-stl-bad");
         let path = dir.join("bad.stl");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, text).unwrap();

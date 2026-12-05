@@ -487,6 +487,8 @@ pub async fn step_to_faces(input: &Path, solidcraft_bin: &Path) -> Result<Vec<Fa
         ))
         .into());
     }
+    // The app's own working folder, not a test folder (see clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     let staging = tempfile::Builder::new()
         .prefix(".fluidcraft-faces-")
         .tempdir()

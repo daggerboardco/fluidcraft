@@ -38,6 +38,9 @@ pub mod study;
 pub mod template;
 #[cfg(test)]
 mod test_dirs;
+#[cfg(test)]
+#[path = "test_dirs_tests.rs"]
+mod test_dirs_tests;
 #[cfg(any(test, feature = "gui-tests"))]
 #[doc(hidden)]
 pub mod test_mesh;

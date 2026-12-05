@@ -223,7 +223,8 @@ mod tests {
     }
     fn converter_cleanup(mode: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("gui-cancel-{}-{mode}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let root = test_dir.path().join(format!("gui-cancel-{mode}"));
         std::fs::create_dir_all(&root).unwrap();
         let source = root.join("source.step");
         std::fs::write(&source, "fixture").unwrap();
@@ -232,7 +233,7 @@ mod tests {
         std::fs::write(
             &converter,
             format!(
-                "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+                "#!/bin/sh\necho $$ > \"{}\"\nexec sleep 60\n",
                 pid_file.display()
             ),
         )

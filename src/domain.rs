@@ -219,6 +219,8 @@ impl Staging {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         for _ in 0..100 {
             let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // The app's own working folder, not a test folder (see clippy.toml).
+            #[allow(clippy::disallowed_methods)]
             let path =
                 std::env::temp_dir().join(format!("fluidcraft-domain-{}-{id}", std::process::id()));
             match std::fs::DirBuilder::new().mode(0o700).create(&path) {
@@ -376,7 +378,8 @@ STL
     }
     #[tokio::test]
     async fn explicit_case_files_and_rejection() {
-        let root = std::env::temp_dir().join(format!("domain-generation-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let root = test_dir.path().join("domain-generation");
         let setup = Setup {
             envelope_max: [2., 1., 1.],
             inlet_velocity: [0.25, 0.01, 0.],

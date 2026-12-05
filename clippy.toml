@@ -1,4 +1,11 @@
+# Test folders must contain a space and an apostrophe, as users' folders do
+# (#122 slipped through because none did): tests use `test_dirs::tempdir()`
+# (src/test_dirs.rs). The app's own working folders allow these with a reason.
+# A folder made inside a test folder (`tempdir_in`, `new_in`) needs nothing.
 disallowed-methods = [
-    { path = "tempfile::tempdir", reason = "test folders must contain a space and an apostrophe, as users' do: use `test_dirs::tempdir()` (src/test_dirs.rs)" },
-    { path = "tempfile::TempDir::new", reason = "test folders must contain a space and an apostrophe, as users' do: use `test_dirs::tempdir()` (src/test_dirs.rs)" },
+    { path = "tempfile::tempdir", reason = "test folders need a space and an apostrophe: use `test_dirs::tempdir()`" },
+    { path = "tempfile::TempDir::new", reason = "test folders need a space and an apostrophe: use `test_dirs::tempdir()`" },
+    { path = "tempfile::TempDir::with_prefix", reason = "test folders need a space and an apostrophe: use `test_dirs::tempdir()`" },
+    { path = "tempfile::Builder::tempdir", reason = "test folders need a space and an apostrophe: use `test_dirs::tempdir()`" },
+    { path = "std::env::temp_dir", reason = "test folders need a space and an apostrophe: use `test_dirs::tempdir()`" },
 ]

@@ -766,6 +766,44 @@ pub(super) mod gui_tests {
         drain(&mut app);
     }
 
+    /// A STEP file that states its unit, imported with a converter other
+    /// than the checked one, asks to check the model's dimensions, before
+    /// and after its preview; with the checked one it does not (#173).
+    #[test]
+    fn another_converter_version_asks_to_check_the_dimensions() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let model = step_in_unit(dir.path(), "part.step", MM);
+        let caution = format!(
+            "Check the model's dimensions: the STEP converter is version 9.8.7, and the size of a model whose file states its unit was checked with version {}.",
+            fluidcraft::step_units::CHECKED_CONVERTER
+        );
+        for (converter, cautioned) in [
+            (fake_converter_version(dir.path(), "9.8.7"), true),
+            (fake_converter(dir.path()), false),
+        ] {
+            let mut app = Workspace {
+                case: dir.path().join("case").to_string_lossy().into_owned(),
+                converter: Some(converter),
+                ..Default::default()
+            };
+            app.finish_geometry_pick(Ok(Some(model.clone())));
+            assert_eq!(
+                app.status.starts_with(&caution),
+                cautioned,
+                "{}",
+                app.status
+            );
+            drain(&mut app);
+            assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+            assert_eq!(app.status.ends_with(&caution), cautioned, "{}", app.status);
+            assert!(
+                cautioned || !app.status.contains("Check the model's dimensions"),
+                "{}",
+                app.status
+            );
+        }
+    }
+
     /// A replacement import that changes the model's size says so, before
     /// and after its preview; Undo puts back the model and its scale, Redo
     /// the new ones (#173).
@@ -821,7 +859,11 @@ pub(super) mod gui_tests {
         ] {
             let dir = crate::test_dirs::tempdir().unwrap();
             let model = step_in_unit(dir.path(), "inch.step", unit);
-            let mut app = Workspace::default();
+            // The real converter, found as the app finds it.
+            let mut app = Workspace {
+                converter: None,
+                ..Default::default()
+            };
             app.start_new_study(super::super::home::NewStudy {
                 model: model.to_string_lossy().into_owned(),
                 name: "Inch".into(),
@@ -1052,9 +1094,13 @@ pub(super) mod gui_tests {
     /// [`step_faces_text`]'s cylinder for any STEP file, as the converter's
     /// face-tagged 3MF.
     pub(in super::super) fn fake_converter(dir: &std::path::Path) -> std::path::PathBuf {
+        fake_converter_version(dir, fluidcraft::step_units::CHECKED_CONVERTER)
+    }
+    /// As [`fake_converter`], answering `--version` with `version`.
+    fn fake_converter_version(dir: &std::path::Path, version: &str) -> std::path::PathBuf {
         use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
-        let folder = dir.join("stand-in converter");
+        let folder = dir.join(format!("stand-in converter {version}"));
         std::fs::create_dir(&folder).unwrap();
         // The model, its vertices shared between the faces that meet.
         let mut vertices: Vec<[f64; 3]> = Vec::new();
@@ -1091,7 +1137,7 @@ pub(super) mod gui_tests {
         let script = format!(
             r#"#!/bin/sh
 case "$1" in
---version) echo "solidcraft-cli {}"; exit 0 ;;
+--version) echo "solidcraft-cli {version}"; exit 0 ;;
 run) [ "$3" = --in ] || exit 9 ;;
 *) exit 9 ;;
 esac
@@ -1099,8 +1145,7 @@ head -n 1 "$4" | grep -q '^ISO-10303-21;' || {{ echo "$4 is not a STEP file" >&2
 grep -q 3mf-tagged "$2" || exit 8
 out=$(sed 's/.*"path":"\([^"]*\)".*/\1/' "$2")
 cp "$(dirname "$0")/faces.3mf" "$out"
-"#,
-            fluidcraft::step_units::CHECKED_CONVERTER
+"#
         );
         let converter = folder.join("solidcraft-cli");
         std::fs::write(&converter, script).unwrap();
@@ -1109,7 +1154,9 @@ cp "$(dirname "$0")/faces.3mf" "$out"
     }
 
     pub(in super::super) fn step_pipe(name: &str) -> (Workspace, std::path::PathBuf) {
-        step_pipe_in(&std::env::temp_dir(), name)
+        // Kept, as the fixture's folders always were: nothing here owns it.
+        let parent = crate::test_dirs::tempdir().unwrap().keep();
+        step_pipe_in(&parent, name)
     }
     /// As [`step_pipe`], with the fixture's folder made inside `parent`.
     pub(in super::super) fn step_pipe_in(

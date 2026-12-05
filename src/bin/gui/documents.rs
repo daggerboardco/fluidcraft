@@ -445,11 +445,12 @@ impl Documents {
         let own = self.source_directory.as_ref().map(|d| d.path());
         folder.is_some() && folder == own
     }
-    // The app's own working folder, not a test folder (see clippy.toml).
-    #[allow(clippy::disallowed_methods)]
     pub(super) fn private_folder(&mut self) -> anyhow::Result<std::path::PathBuf> {
         if self.source_directory.is_none() {
-            self.source_directory = Some(tempfile::tempdir()?);
+            // The app's own working folder, not a test folder (see clippy.toml).
+            #[allow(clippy::disallowed_methods)]
+            let folder = tempfile::tempdir()?;
+            self.source_directory = Some(folder);
         }
         Ok(self.source_directory.as_ref().unwrap().path().to_owned())
     }

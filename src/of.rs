@@ -2322,7 +2322,8 @@ mod tests {
 
     #[tokio::test]
     async fn create_case_rejects_existing_non_empty_case() {
-        let dir = std::env::temp_dir().join(format!("oc-test-exist-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("oc-test-exist");
         let _ = tokio::fs::remove_dir_all(&dir).await;
         tokio::fs::create_dir_all(&dir).await.unwrap();
         // Seed an existing file so the case is non-empty.
@@ -2346,7 +2347,8 @@ mod tests {
 
     #[tokio::test]
     async fn create_case_overwrites_when_flagged() {
-        let dir = std::env::temp_dir().join(format!("oc-test-over-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("oc-test-over");
         let _ = tokio::fs::remove_dir_all(&dir).await;
         tokio::fs::create_dir_all(&dir).await.unwrap();
         tokio::fs::create_dir_all(dir.join("system")).await.unwrap();
@@ -2365,7 +2367,8 @@ mod tests {
 
     #[tokio::test]
     async fn create_case_in_empty_dir_succeeds() {
-        let dir = std::env::temp_dir().join(format!("oc-test-empty-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("oc-test-empty");
         let _ = tokio::fs::remove_dir_all(&dir).await;
         // Create an existing but empty target directory.
         tokio::fs::create_dir_all(&dir).await.unwrap();
@@ -2434,7 +2437,8 @@ mod tests {
         // The generated case must be a complete, runnable baseline: every
         // dictionary brace-balanced, and the patch set agreeing across
         // blockMeshDict, U, and p so OpenFOAM will not reject unknown patches.
-        let dir = std::env::temp_dir().join(format!("oc-test-baseline-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("oc-test-baseline");
         let _ = tokio::fs::remove_dir_all(&dir).await;
         tokio::fs::create_dir_all(&dir).await.unwrap();
 
