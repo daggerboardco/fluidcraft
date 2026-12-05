@@ -313,22 +313,15 @@ fn screenshot_scenes() {
         app
     };
     let pipe = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/pipe/fluid.step").to_string();
-    let mut app = from_template(
-        fluidcraft::template::INTERNAL_FLOW,
-        pipe.clone(),
-        "Internal",
-    );
+    let mut app = from_template(fluidcraft::template::INTERNAL_FLOW, pipe, "Internal");
     app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
     Shot::new().save(&mut app, &dir, "02d-internal-flow-case-pipe");
-    // A model whose faces are not guessed: the template's conditions wait.
-    let mut app = from_template(fluidcraft::template::INTERNAL_FLOW, pipe, "Waiting");
-    let walls = vec!["wall".to_string(); app.face_names.len()];
-    app.execute(
-        "Name faces",
-        crate::commands::Change::FaceNames(crate::commands::FaceNaming {
-            names: walls,
-            choices: Vec::new(),
-        }),
+    // A model none of whose faces is guessed as an inlet or an outlet (a
+    // capsule, every face a wall): the template's conditions wait.
+    let mut app = from_template(
+        fluidcraft::template::INTERNAL_FLOW,
+        crate::template_tests::capsule(),
+        "Waiting",
     );
     app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
     Shot::new().save(&mut app, &dir, "02e-internal-flow-conditions-waiting");

@@ -20,6 +20,16 @@ fn pipe_fluid() -> String {
     concat!(env!("CARGO_MANIFEST_DIR"), "/examples/pipe/fluid.step").into()
 }
 
+/// A capsule with no flat face (tests/fixtures/templates/README.md): none
+/// of its three faces is guessed as an inlet or an outlet.
+pub(super) fn capsule() -> String {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/templates/capsule.step"
+    )
+    .into()
+}
+
 /// Start a New case from built-in template `template` through the start
 /// page's Templates section and the New case dialog, in `root`.
 fn start(template: usize, root: &std::path::Path) -> Workspace {
@@ -165,24 +175,17 @@ fn the_internal_flow_template_puts_its_conditions_on_a_pipe_s_open_ends() {
     );
 }
 
-/// A model whose faces are not guessed as an inlet and an outlet: the
-/// template's conditions wait, Solve says to put them on faces, and the
-/// Boundary condition dialog offers them by name with their values.
+/// A model none of whose faces is guessed as an inlet or an outlet (the
+/// capsule: every face a wall): the template's conditions wait, Solve says
+/// to put them on faces, and the Boundary condition dialog offers them by
+/// name with their values.
 #[test]
 fn waiting_conditions_are_put_on_faces_or_removed() {
     let root = tempfile::tempdir().unwrap();
-    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_fluid());
-    let inlet_face = app.face_names.iter().position(|n| n == "inlet").unwrap();
-    let outlet_face = app.face_names.iter().position(|n| n == "outlet").unwrap();
-    // No face guessed: every face a wall.
-    let walls = vec!["wall".to_string(); app.face_names.len()];
-    app.execute(
-        "Name faces",
-        commands::Change::FaceNames(commands::FaceNaming {
-            names: walls,
-            choices: Vec::new(),
-        }),
-    );
+    let mut app = start_with(INTERNAL_FLOW, root.path(), &capsule());
+    assert_eq!(app.face_names, ["wall", "wall", "wall"]);
+    // The capsule's rounded ends.
+    let (inlet_face, outlet_face) = (1, 2);
     let waiting: Vec<&str> = app
         .domain
         .waiting()
