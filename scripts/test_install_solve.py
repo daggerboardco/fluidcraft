@@ -109,11 +109,21 @@ class Solve(unittest.TestCase):
             'setup-solver --status',
             'setup-solver --admin sudo',
             'setup-solver --status',
-            f'example build {self.example.resolve()} --out {(self.dir / "work/pipe").resolve()} '
+            f'example build {self.example.resolve()} --out {(self.dir / "work/My Studies/pipe").resolve()} '
             f'--ranks 1 --solidcraft {(self.dir / "solidcraft-cli").resolve()}',
         ])
         self.assertIn('PASS  the result is within the stated tolerances', out)
         self.assertIn('PASS  pressure_drop: 0.019582 (stated 0.01957 ± 3 %', out)
+
+    def test_the_case_is_built_under_a_folder_with_a_space(self):
+        # OpenFOAM refuses a path with a space unless the app allows it
+        # (docs/adr/0024); users' folders often have one.
+        code, out, err = self.solve()
+        self.assertEqual(code, 0, out + err)
+        build = next(line for line in self.log() if line.startswith('example build'))
+        built = Path(build.split(' --out ')[1].split(' --ranks ')[0])
+        self.assertIn(' ', str(built.relative_to((self.dir / 'work').resolve())))
+        self.assertTrue((built / 'reference.json').is_file())
 
     def test_the_rank_count_can_be_given(self):
         code, out, err = self.solve('--ranks', '4')

@@ -18,7 +18,10 @@ it on the system (--program, as on Arch):
   4. `fluidcraft example build <case> --ranks N` meshes and solves the case
      (an example definition; the install test's is tests/fixtures/install-pipe,
      the pipe on a coarse mesh) on --ranks ranks (default one) in the OpenFOAM
-     the app finds, and checks that it is steady and within its ranges;
+     the app finds, and checks that it is steady and within its ranges. The
+     case is built in --work under `My Studies`, a folder with a space, as
+     users' folders often have: OpenFOAM refuses such a path unless the app
+     allows it (docs/adr/0024);
   5. the result (reference.json) is checked here again against the case's
      stated tolerances (example.json's `reference`).
 
@@ -36,6 +39,8 @@ import tempfile
 import time
 
 TRY_AGAIN = 75  # fluidcraft's exit status for a failed download (cli::EXIT_TRY_AGAIN)
+# The folder in --work the case is built in: with a space (docs/adr/0024).
+STUDIES = 'My Studies'
 QUANTITIES = ('pressure_drop', 'outlet_mean_velocity', 'midplane_max_speed')
 
 
@@ -134,8 +139,8 @@ def main(argv=None):
         print(f'install_solve: {args.work} exists; use a new folder', file=sys.stderr)
         return 2
     if args.example:
-        args.work.mkdir(parents=True)
-        built = args.work / args.example.name
+        built = args.work / STUDIES / args.example.name
+        built.parent.mkdir(parents=True)
     timings = {}
 
     def step(name, action):
