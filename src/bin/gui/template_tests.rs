@@ -330,7 +330,7 @@ fn a_case_from_a_template_saves_as_a_template_with_the_same_setup() -> anyhow::R
 
 /// A 20 mm cube as an ASCII STL with one unnamed solid: a simple body for
 /// External flow.
-fn cube_stl(dir: &std::path::Path) -> String {
+pub(super) fn cube_stl(dir: &std::path::Path) -> String {
     let s = 20.0_f64;
     let p = |x: u8, y: u8, z: u8| [f64::from(x) * s, f64::from(y) * s, f64::from(z) * s];
     // Each face as two triangles, wound outward.
@@ -375,7 +375,9 @@ fn finish_job(app: &mut Workspace) {
 /// on faces (the pipe's open ends take the Internal flow template's inlet
 /// and outlet; the External flow template's box is fitted around the cube).
 /// Each run is the generated one, not shortened. FLUIDCRAFT_TEMPLATE_RANKS
-/// (default 8) sets the cores.
+/// (default 8) sets the cores, FLUIDCRAFT_TEMPLATE_ONLY one template's id,
+/// FLUIDCRAFT_TEMPLATE_KEEP a folder that keeps the studies, and
+/// FLUIDCRAFT_TEMPLATE_LINK runs the case through a path without spaces.
 #[test]
 #[ignore = "requires OpenFOAM 14 via FLUIDCRAFT_OPENFOAM_BASHRC; takes minutes"]
 fn openfoam_cases_from_both_templates_mesh_and_solve() {
@@ -422,7 +424,17 @@ fn openfoam_cases_from_both_templates_mesh_and_solve() {
             app.status,
             app.detail
         );
-        let case = std::path::PathBuf::from(&app.case);
+        // OpenFOAM 14 refuses a case path with spaces (fileName::
+        // stripInvalid), and a New case's folder is `Design 1/Scenario 1`:
+        // with FLUIDCRAFT_TEMPLATE_LINK set, the case is meshed and solved
+        // through a link without spaces to the same folder.
+        let mut case = std::path::PathBuf::from(&app.case);
+        if std::env::var_os("FLUIDCRAFT_TEMPLATE_LINK").is_some() {
+            let link = models.path().join(format!("{id}-case"));
+            std::os::unix::fs::symlink(&case, &link).unwrap();
+            app.case = link.to_string_lossy().into_owned();
+            case = link;
+        }
         app.start(Command::Mesh { path: case.clone() });
         finish_job(&mut app);
         assert!(

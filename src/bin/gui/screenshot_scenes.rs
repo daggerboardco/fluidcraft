@@ -276,6 +276,69 @@ fn screenshot_scenes() {
     app.choose_home(HomeAction::Blank, &shot.ctx);
     shot.save(&mut app, &dir, "02-new-case-dialog");
 
+    // The built-in templates (#121): the Templates page, the New case
+    // dialog for each, and a case started from each with a model.
+    let shot = Shot::new();
+    let mut app = Workspace::default();
+    app.run_menu_command(menu_bar::MenuCommand::Templates, &shot.ctx);
+    shot.save(&mut app, &dir, "02a-templates-page");
+    for (template, name) in [
+        (
+            fluidcraft::template::INTERNAL_FLOW,
+            "02b-new-from-internal-flow-template",
+        ),
+        (
+            fluidcraft::template::EXTERNAL_FLOW,
+            "02c-new-from-external-flow-template",
+        ),
+    ] {
+        let shot = Shot::new();
+        let mut app = Workspace::default();
+        app.run_menu_command(menu_bar::MenuCommand::Templates, &shot.ctx);
+        app.choose_home(HomeAction::Template(template), &shot.ctx);
+        shot.save(&mut app, &dir, name);
+    }
+    let from_template = |template: usize, model: String, study: &str| {
+        let mut app = Workspace::default();
+        app.start_new_study(crate::home::NewStudy {
+            model,
+            name: study.into(),
+            location: fixtures.to_string_lossy().into_owned(),
+            template: Some(template),
+        });
+        if app.unit_dialog.is_some() {
+            app.accept_import();
+        }
+        crate::home::tests::drain(&mut app);
+        app
+    };
+    let pipe = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/pipe/fluid.step").to_string();
+    let mut app = from_template(
+        fluidcraft::template::INTERNAL_FLOW,
+        pipe.clone(),
+        "Internal",
+    );
+    app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+    Shot::new().save(&mut app, &dir, "02d-internal-flow-case-pipe");
+    // A model whose faces are not guessed: the template's conditions wait.
+    let mut app = from_template(fluidcraft::template::INTERNAL_FLOW, pipe, "Waiting");
+    let walls = vec!["wall".to_string(); app.face_names.len()];
+    app.execute(
+        "Name faces",
+        crate::commands::Change::FaceNames(crate::commands::FaceNaming {
+            names: walls,
+            choices: Vec::new(),
+        }),
+    );
+    app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+    Shot::new().save(&mut app, &dir, "02e-internal-flow-conditions-waiting");
+    let cube = crate::template_tests::cube_stl(fixtures);
+    let mut app = from_template(fluidcraft::template::EXTERNAL_FLOW, cube, "External");
+    app.navigate(Route::Setup(GEOMETRY));
+    Shot::new().save(&mut app, &dir, "02f-external-flow-case-cube");
+    app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+    Shot::new().save(&mut app, &dir, "02g-external-flow-case-conditions");
+
     for (stage, name) in [
         (GEOMETRY, "03-geometry"),
         (PHYSICS, "04-materials"),
