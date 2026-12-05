@@ -209,12 +209,19 @@ impl Editor {
     /// Put back a condition table kept with no model (Undo of the first
     /// Import geometry, docs/adr/0023) into the table in use now, wherever
     /// a flow switch since has moved it: the rows that import filled go, so
-    /// a condition it took waits again in one place only. The model's
-    /// regions go with the model.
+    /// a condition it took waits again in one place only. A table a flow
+    /// switch built since from the model's regions loses the rows of the
+    /// conditions waiting again: a waiting condition is on no faces. The
+    /// model's regions go with the model.
     pub(super) fn put_condition_table(&mut self, table: Option<&ConditionTable>) {
         self.regions.clear();
-        if let (Some(flow), Some(table)) = (self.active_flow(), table) {
-            flow.boundaries = table.clone();
+        let waiting = self.unplaced.clone();
+        if let Some(flow) = self.active_flow() {
+            if let Some(table) = table {
+                flow.boundaries = table.clone();
+            }
+            flow.boundaries
+                .retain(|name, _| !waiting.contains_key(name));
         }
     }
     /// The internal-flow settings kept while External flow is selected.
@@ -381,6 +388,10 @@ impl Editor {
             momentum(ui, flow, &mut self.units);
         }
     }
+    /// Internal flow with no table kept builds one from the model's named
+    /// regions: a region named as a waiting condition takes it, which then
+    /// no longer waits, as with Import geometry (docs/adr/0023). The switch
+    /// is not a command (#125), so it records nothing.
     pub fn set_internal(&mut self, internal: bool) {
         if internal {
             // Internal flow is always an explicit setup.
@@ -389,6 +400,7 @@ impl Editor {
                 let mut flow = self.internal_draft.take().unwrap_or_default();
                 if !self.regions.is_empty() {
                     flow.assign_regions_with(&self.regions, &self.unplaced);
+                    (self.unplaced).retain(|name, _| !flow.boundaries.contains_key(name));
                 }
                 self.setup.internal = Some(flow);
             }

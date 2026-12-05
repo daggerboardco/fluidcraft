@@ -57,6 +57,27 @@ fn start_with(template: usize, root: &std::path::Path, model: &str) -> Workspace
     app
 }
 
+/// docs/adr/0023: a condition waits for faces or is a row on them, never
+/// both: no waiting condition is also a row of the table in use, in memory
+/// and in the setup Save writes. `step` names the step for the message.
+fn each_condition_in_one_place(app: &Workspace, step: &str) {
+    let rows = app.domain.condition_table().unwrap_or_default();
+    let both: Vec<&String> = (app.domain.unplaced.keys())
+        .filter(|n| rows.contains_key(*n))
+        .collect();
+    assert!(both.is_empty(), "{step}: {both:?} wait and are rows");
+    let setup = app.setup_value();
+    let waiting = setup[fluidcraft::template::UNPLACED_CONDITIONS].as_object();
+    let rows = setup["domain_setup"]["internal"]["boundaries"].as_object();
+    if let (Some(waiting), Some(rows)) = (waiting, rows) {
+        let both: Vec<&String> = waiting.keys().filter(|n| rows.contains_key(*n)).collect();
+        assert!(
+            both.is_empty(),
+            "{step}: saved {both:?} as waiting and rows"
+        );
+    }
+}
+
 fn texts(needs: &[toolbar::Need]) -> Vec<&str> {
     needs.iter().map(|n| n.text.as_str()).collect()
 }
@@ -150,6 +171,8 @@ fn a_case_from_the_internal_flow_template_waits_for_a_model() {
     let mut again = Workspace::default();
     again.apply_setup_value(&setup, false);
     assert_eq!(again.domain.unplaced, waiting);
+    each_condition_in_one_place(&app, "template");
+    each_condition_in_one_place(&again, "read back");
 }
 
 /// The pipe example's geometry: its open ends are guessed as the inlet and
@@ -159,6 +182,7 @@ fn a_case_from_the_internal_flow_template_waits_for_a_model() {
 fn the_internal_flow_template_puts_its_conditions_on_a_pipe_s_open_ends() {
     let root = tempfile::tempdir().unwrap();
     let app = start_with(INTERNAL_FLOW, root.path(), &pipe_fluid());
+    each_condition_in_one_place(&app, "pipe");
     let flow = app.domain.setup.internal.as_ref().unwrap();
     assert_eq!(flow.boundaries.get("inlet"), Some(&Boundary::velocity(0.1)));
     assert_eq!(flow.boundaries.get("outlet"), Some(&Boundary::pressure(0.)));
@@ -184,6 +208,7 @@ fn waiting_conditions_are_put_on_faces_or_removed() {
     let root = tempfile::tempdir().unwrap();
     let mut app = start_with(INTERNAL_FLOW, root.path(), &capsule());
     assert_eq!(app.face_names, ["wall", "wall", "wall"]);
+    each_condition_in_one_place(&app, "capsule");
     // The capsule's rounded ends.
     let (inlet_face, outlet_face) = (1, 2);
     let waiting: Vec<&str> = app
@@ -211,6 +236,7 @@ fn waiting_conditions_are_put_on_faces_or_removed() {
     assert_eq!(dialog.name, "inlet");
     assert_eq!(dialog.boundary, Boundary::velocity(0.1));
     assert!(app.apply_boundary(&dialog));
+    each_condition_in_one_place(&app, "inlet placed");
     assert_eq!(app.face_names[inlet_face], "inlet");
     let want = "Boundary conditions: Put outlet on faces: select it in the 3D view, then right-click → Boundary condition… Or remove a condition you do not need.";
     assert!(
@@ -220,8 +246,10 @@ fn waiting_conditions_are_put_on_faces_or_removed() {
     );
     // Undo puts it back to waiting; Redo places it again.
     app.undo();
+    each_condition_in_one_place(&app, "placing undone");
     assert_eq!(app.domain.waiting().len(), 2);
     app.redo();
+    each_condition_in_one_place(&app, "placing redone");
     assert_eq!(app.domain.waiting().len(), 1);
     // A waiting condition's row edits it where it waits.
     app.open_boundary_dialog(
@@ -241,6 +269,7 @@ fn waiting_conditions_are_put_on_faces_or_removed() {
     );
     // Removed is removed: it neither waits nor comes back.
     assert!(app.remove_condition("outlet"));
+    each_condition_in_one_place(&app, "outlet removed");
     assert!(app.domain.waiting().is_empty());
     assert!(!app.domain.unplaced.contains_key("outlet"));
     assert!(
@@ -264,6 +293,7 @@ fn waiting_conditions_are_put_on_faces_or_removed() {
         ("outlet", &Boundary::pressure(5.))
     );
     assert!(app.apply_boundary(&dialog));
+    each_condition_in_one_place(&app, "outlet placed");
     assert!(app.domain.waiting().is_empty());
     assert!(app.domain.unplaced.is_empty(), "placed: no longer waiting");
     assert_eq!(
@@ -287,6 +317,7 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
         assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
         app.undo();
         drain(&mut app);
+        each_condition_in_one_place(&app, "import undone");
         let names: Vec<&str> = app
             .domain
             .waiting()
@@ -313,6 +344,7 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
         );
         app.redo();
         drain(&mut app);
+        each_condition_in_one_place(&app, "import redone");
         assert!(app.domain.unplaced.is_empty());
         let flow = app.domain.setup.internal.as_ref().unwrap();
         assert!(flow.boundaries.contains_key("inlet"), "{flow:?}");
@@ -330,6 +362,7 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
         app.import_model_command(capsule(), None);
         drain(&mut app);
         assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+        each_condition_in_one_place(&app, "replaced");
         assert!(app.domain.waiting().is_empty(), "edited: {edited}");
         let flow = app.domain.setup.internal.as_ref().unwrap();
         assert!(!flow.boundaries.contains_key("inlet"), "edited: {edited}");
@@ -345,6 +378,7 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
         // nothing waiting.
         app.undo();
         drain(&mut app);
+        each_condition_in_one_place(&app, "replacement undone");
         assert!(app.domain.waiting().is_empty(), "edited: {edited}");
         let flow = app.domain.setup.internal.as_ref().unwrap();
         assert!(flow.boundaries.contains_key("inlet"), "edited: {edited}");
@@ -361,11 +395,14 @@ fn undo_of_the_import_after_a_flow_switch_leaves_each_condition_in_one_place() {
     let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_fluid());
     assert!(app.domain.unplaced.is_empty(), "taken by the pipe's ends");
     app.set_flow_type(false);
+    each_condition_in_one_place(&app, "external");
     assert!(!app.domain.internal());
     assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
     app.undo();
     drain(&mut app);
+    each_condition_in_one_place(&app, "undone");
     app.set_flow_type(true);
+    each_condition_in_one_place(&app, "internal");
     assert!(app.domain.internal());
     let waiting: Vec<&str> = (app.domain.waiting().iter())
         .map(|(n, _)| n.as_str())
@@ -385,6 +422,67 @@ fn undo_of_the_import_after_a_flow_switch_leaves_each_condition_in_one_place() {
             .is_some();
         assert!(waits && !row, "{name}: {setup}");
     }
+}
+
+/// The flow switch that builds Internal flow's table from a model's regions
+/// puts a waiting condition on the faces of its name, as Import geometry
+/// does, and it waits no more. Reached with no Undo: the Internal flow
+/// template with no model, External flow, Save, reopen (the kept table is
+/// not saved), the pipe imported while External flow has no table, then
+/// Internal flow.
+#[test]
+fn internal_flow_built_after_a_reopen_takes_the_waiting_conditions() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = start(INTERNAL_FLOW, root.path());
+    each_condition_in_one_place(&app, "template");
+    app.set_flow_type(false);
+    each_condition_in_one_place(&app, "external");
+    let path = root.path().join("study.flc");
+    drain(&mut app);
+    app.save_document(path.clone())?;
+    drain(&mut app);
+    let mut app = Workspace::default();
+    app.open_document(path, false)?;
+    drain(&mut app);
+    assert!(!app.domain.internal() && app.domain.internal_draft().is_none());
+    assert_eq!(app.domain.unplaced.len(), 2, "saved as waiting");
+    each_condition_in_one_place(&app, "reopened");
+    app.import_model_command(pipe_fluid(), None);
+    drain(&mut app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    assert_eq!(app.domain.condition_table(), None, "no table to fill");
+    each_condition_in_one_place(&app, "imported");
+    app.set_flow_type(true);
+    let flow = app.domain.setup.internal.as_ref().unwrap();
+    assert_eq!(flow.boundaries.get("inlet"), Some(&Boundary::velocity(0.1)));
+    assert_eq!(flow.boundaries.get("outlet"), Some(&Boundary::pressure(0.)));
+    assert!(app.domain.unplaced.is_empty(), "{:?}", app.domain.unplaced);
+    assert!(app.domain.waiting().is_empty());
+    let setup = app.setup_value();
+    assert_eq!(
+        setup[fluidcraft::template::UNPLACED_CONDITIONS],
+        serde_json::json!({})
+    );
+    for name in ["inlet", "outlet"] {
+        let row = &setup["domain_setup"]["internal"]["boundaries"][name];
+        assert!(!row.is_null(), "{name}: {setup}");
+    }
+    each_condition_in_one_place(&app, "internal");
+    // Undo of the import: the model and its rows go, and the conditions
+    // its faces held wait again, in one place.
+    assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
+    app.undo();
+    drain(&mut app);
+    each_condition_in_one_place(&app, "undone");
+    let names: Vec<&str> = (app.domain.waiting().iter())
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(names, ["inlet", "outlet"]);
+    app.redo();
+    drain(&mut app);
+    each_condition_in_one_place(&app, "redone");
+    assert!(app.domain.waiting().is_empty());
+    Ok(())
 }
 
 /// A condition already on faces is not saved as waiting: neither in the
@@ -408,6 +506,7 @@ fn conditions_on_faces_are_not_saved_as_waiting() -> anyhow::Result<()> {
     let mut opened = Workspace::default();
     opened.open_document(file, false)?;
     drain(&mut opened);
+    each_condition_in_one_place(&opened, "template opened");
     assert!(opened.domain.unplaced.is_empty());
     assert!(opened.domain.waiting().is_empty());
     let flow = opened.domain.setup.internal.as_ref().unwrap();

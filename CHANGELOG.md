@@ -183,7 +183,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   aluminium in the part and the box's inlet and outlet. A template's boundary
   conditions that no face has yet are listed as "Not on any faces yet", offered first
   for the selected faces, and listed by Solve until they are put on faces or removed.
-  Undo of Import geometry puts back what the import did to the template's setup: the
+  Switching to Internal flow with a model puts such a condition on the faces of its
+  name, as an import does, and it no longer waits. Undo of Import geometry puts back what the import did to the template's setup: the
   conditions its faces took and the flow box fitted around it.
 - Boundary conditions on faces (#150, docs/adr/0010). On Boundary conditions, click faces
   in the 3D view (Shift or Ctrl+click adds), right-click → **Boundary condition…**: a
