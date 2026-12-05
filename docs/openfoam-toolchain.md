@@ -101,9 +101,12 @@ writes the recipe into and removes when it ends:
 3. Installs them as dependencies.
 4. Builds the package (`makepkg --check`): its library check runs `ldd` over every
    program and library with the OpenFOAM `etc/bashrc` library path, and fails the
-   build if one is missing. If this step fails or is cancelled, the packages step 3
-   installed are removed again.
-5. Installs it with `pacman -U`, then removes `fakeroot` if step 3 installed it.
+   build if one is missing. The user's own processes can change the build folder, so
+   root then copies the built package into a new folder only root can change and
+   checks that the copy's `.PKGINFO` names `openfoam14-bin` at the recipe's version
+   (`pacman -Qp`). If this step fails or is cancelled, the packages step 3 installed
+   are removed again.
+5. Installs that copy with `pacman -U`, then removes `fakeroot` if step 3 installed it.
 
 The package installs `/opt/openfoam14`, so it is found like the Ubuntu package.
 Steps 3 and 5 are never interrupted; a cancel asked for during step 3 takes effect
