@@ -44,12 +44,20 @@ pub fn path_refused(path: &Path) -> bool {
     path.to_string_lossy().chars().any(refused)
 }
 
-/// Let OpenFOAM run the case in `case` where it is: when its path holds a
-/// refused character, write [`CONFIG`] unless a file is already there. A file
-/// already there (Fluidcraft's, or the user's own) is never changed. A link
-/// where the file or `system` should be is refused.
+/// OpenFOAM refuses the Case folder `case` by default: its path as given, or
+/// its real path, holds a [`refused`] character. OpenFOAM takes its working
+/// folder from `getcwd`, which returns the real path, so a case reached
+/// through a link without spaces to a folder with spaces is refused too.
+pub fn case_refused(case: &Path) -> bool {
+    path_refused(case) || fs::canonicalize(case).is_ok_and(|real| path_refused(&real))
+}
+
+/// Let OpenFOAM run the case in `case` where it is: when [`case_refused`],
+/// write [`CONFIG`] unless a file is already there. A file already there
+/// (Fluidcraft's, or the user's own) is never changed. A link where the file
+/// or `system` should be is refused.
 pub fn allow_case_path(case: &Path) -> Result<()> {
-    if !path_refused(case) {
+    if !case_refused(case) {
         return Ok(());
     }
     let system = case.join("system");
@@ -148,6 +156,20 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["configDict"]);
+    }
+
+    #[test]
+    fn a_case_reached_through_a_link_without_spaces_is_checked_by_its_real_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let case = case_in(dir.path(), "My Studies/Design 1/Scenario 1");
+        let link = dir.path().join("case_link");
+        std::os::unix::fs::symlink(&case, &link).unwrap();
+        if path_refused(&link) {
+            return; // The temporary folder itself has a space.
+        }
+        assert!(case_refused(&link));
+        allow_case_path(&link).unwrap();
+        assert_eq!(fs::read_to_string(case.join(CONFIG)).unwrap(), CONFIG_TEXT);
     }
 
     #[test]
