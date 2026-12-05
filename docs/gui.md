@@ -18,8 +18,8 @@ the companion CLI remains buildable without display support for headless use.
 The workspace uses the actual SolidCraft start page, browser (as the Design study tree),
 compass, icon buttons, theme, icon set and fonts, pinned to revision
 
-eb7932b7ff6b622c20181bdb9e089c1daa2e7373 from the [reviewed fork](https://github.com/PapaEcho13/solidcraft/commit/eb7932b7ff6b622c20181bdb9e089c1daa2e7373).
-The focus-scroll repair is submitted as [upstream PR #17505](https://github.com/tangency-labs/solidcraft/pull/17505); a fork pin does not imply upstream merge or distribution permission.
+eb7932b7ff6b622c20181bdb9e089c1daa2e7373 on [upstream SolidCraft](https://github.com/tangency-labs/solidcraft/commit/eb7932b7ff6b622c20181bdb9e089c1daa2e7373).
+The focus-scroll repair is included: it merged upstream in [PR #17505](https://github.com/tangency-labs/solidcraft/pull/17505). A pin does not imply distribution permission.
 
 Geometry, material inputs, case creation, meshing and CPU execution use the shared
 Fluidcraft library, not a second dictionary generator. Operations run on a worker.
@@ -286,8 +286,8 @@ LICENSE-BRAND section 3 requires the SolidCraft maintainers' written permission
 for use in another application and distribution outside SolidCraft. Third-party
 material retains its own terms, including SIL OFL 1.1 for IBM Plex fonts.
 
-See the pinned [NOTICE](https://github.com/PapaEcho13/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/NOTICE),
-[interface license](https://github.com/PapaEcho13/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/LICENSE-BRAND)
-and [attribution](https://github.com/PapaEcho13/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/ATTRIBUTION.md).
+See the pinned [NOTICE](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/NOTICE),
+[interface license](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/LICENSE-BRAND)
+and [attribution](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/ATTRIBUTION.md).
 The dependency also brings its pinned egui 0.37.0 and winit patches and viewport dependencies.
 Cargo.lock records the full resolved graph. Distribution requires the complete applicable licenses and notices.
