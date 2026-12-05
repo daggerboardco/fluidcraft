@@ -151,11 +151,16 @@ jobs:
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/pr.diff"
           set +e
           cargo mutants --in-place --in-diff "$RUNNER_TEMP/pr.diff" --shard "$SHARD/$SHARDS" \
-            --no-shuffle --timeout-multiplier 3
-          code=$?
+            --no-shuffle --timeout-multiplier 3 2>&1 | tee "$RUNNER_TEMP/mutants.log"
+          code=${PIPESTATUS[0]}
           set -e
           case $code in
-            0) echo "Every mutant in this shard was caught." ;;
+            0)
+              if grep -q "No mutants to filter" "$RUNNER_TEMP/mutants.log"; then
+                echo "No mutants: this pull request changes no code that is mutated (library or CLI), so nothing was tested."
+              else
+                echo "Every mutant in this shard was caught."
+              fi ;;
             2) echo "::error::Mutants survived: no test noticed them (mutants.out/missed.txt). Add the test that catches each, or a justified exclude_re in .cargo/mutants.toml." ;;
             3) echo "::error::Mutant tests TIMED OUT (exit 3). This is not a survived mutant: the mutation probably made a loop endless, or the timeout is too low (mutants.out/timeout.txt)." ;;
             4) echo "::error::The tests fail or hang without any mutation (exit 4): fix the baseline first; no mutant was tested." ;;
