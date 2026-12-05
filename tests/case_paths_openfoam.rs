@@ -1,0 +1,77 @@
+//! Opt-in: a **New case** whose Study folder path and Design and Scenario
+//! folders have spaces meshes and solves in place with OpenFOAM 14
+//! (docs/adr/0024, #122).
+//!
+//! Source the OpenFOAM Foundation 14 environment, then run
+//! `cargo test --release --test case_paths_openfoam -- --ignored --nocapture`.
+use fluidcraft::{
+    domain::Setup,
+    internal_flow::{fixtures, InternalFlow},
+    of::{self, case_paths, GeometryProfile},
+    study::Study,
+};
+use std::path::{Path, PathBuf};
+
+/// A new study named `name` in `location`, as the New case dialog makes it:
+/// its Case folder is `<location>/<name>/Design 1/Scenario 1`.
+fn new_study(location: &Path, name: &str) -> PathBuf {
+    let (study, root) = Study::create(location, name).unwrap();
+    let case = study.case_folder(&root);
+    assert!(case.ends_with("Design 1/Scenario 1"), "{}", case.display());
+    assert!(case_paths::path_refused(&case));
+    // `create_case_with_setup` refuses a folder that is already a case; the
+    // new study's Case folder is empty.
+    std::fs::remove_dir(&case).unwrap();
+    case
+}
+
+async fn mesh_and_solve(case: &Path, ranks: usize) {
+    {
+        let mut lock = fluidcraft::reports::RunLock::acquire(case).unwrap();
+        let result = of::mesh(case).await;
+        lock.retain_on_uncertain_cleanup(&result);
+        result.unwrap_or_else(|e| panic!("meshing {} failed: {e:#}", case.display()));
+    }
+    assert_eq!(
+        std::fs::read_to_string(case.join(case_paths::CONFIG)).unwrap(),
+        case_paths::CONFIG_TEXT
+    );
+    let run = fluidcraft::reports::execute(case, "foamRun", ranks)
+        .await
+        .unwrap_or_else(|e| panic!("solving {} failed: {e:#}", case.display()));
+    assert!(!run.residuals.is_empty(), "no residuals: {run:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires OpenFOAM 14 tools on PATH"]
+async fn a_new_case_under_folders_with_spaces_meshes_and_solves() {
+    let dir = tempfile::tempdir().unwrap();
+    let location = dir.path().join("My Studies");
+    let surface = fixtures::cylinder(5., 30., 32);
+    let stl = dir.path().join("fluid.stl");
+    std::fs::write(&stl, surface.to_ascii()).unwrap();
+    for (name, ranks) in [("Pump test", 1), ("Bob's pump", 2)] {
+        let case = new_study(&location, name);
+        let setup = Setup {
+            internal: Some(InternalFlow::default()),
+            ..Default::default()
+        };
+        let profile = GeometryProfile {
+            input: stl.clone(),
+            scale: 0.001,
+            solidcraft: None,
+            add_layers: false,
+        };
+        of::create_case_with_setup(
+            &case,
+            false,
+            Some(profile),
+            Some(&setup),
+            &fluidcraft::initial::FieldInputs::default(),
+        )
+        .await
+        .unwrap();
+        mesh_and_solve(&case, ranks).await;
+        println!("{}: meshed and solved on {ranks} rank(s)", case.display());
+    }
+}

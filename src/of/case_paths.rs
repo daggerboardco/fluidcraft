@@ -1,0 +1,209 @@
+//! Case folders whose path OpenFOAM refuses by default (docs/adr/0024).
+//!
+//! OpenFOAM 14 treats a file name holding a space, tab, newline, carriage
+//! return or quote as invalid (`fileName::valid` and `Foam::isspace`), and its
+//! installed `etc/configDict` makes that fatal (`DebugSwitches { fileName 2; }`).
+//! Every **New case** lives in `<Study folder>/Design 1/Scenario 1`, and the
+//! user's own folders often have spaces, so such a case is run in place with a
+//! `system/configDict` that sets the level to 0, OpenFOAM's own built-in
+//! default. OpenFOAM reads that file from the working folder, so every tool is
+//! run with the Case folder as its working folder.
+use anyhow::{bail, Context, Result};
+use std::{fs, io::Write, path::Path};
+
+/// The case's own OpenFOAM settings file, relative to the Case folder.
+pub const CONFIG: &str = "system/configDict";
+
+/// What Fluidcraft writes to [`CONFIG`].
+pub const CONFIG_TEXT: &str = r#"FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      configDict;
+}
+
+// Written by Fluidcraft. The path to this case has a space, tab or quote,
+// which OpenFOAM refuses unless the fileName debug switch is 0 (it is 2 in
+// OpenFOAM's own etc/configDict). OpenFOAM reads this file only when a tool
+// runs with the case as its working folder.
+
+DebugSwitches
+{
+    fileName        0;
+}
+"#;
+
+/// A character OpenFOAM 14 refuses in a file name.
+pub fn refused(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '"' | '\'')
+}
+
+/// OpenFOAM refuses `path` by default: it holds a [`refused`] character.
+pub fn path_refused(path: &Path) -> bool {
+    path.to_string_lossy().chars().any(refused)
+}
+
+/// Let OpenFOAM run the case in `case` where it is: when its path holds a
+/// refused character, write [`CONFIG`] unless a file is already there. A file
+/// already there (Fluidcraft's, or the user's own) is never changed. A link
+/// where the file or `system` should be is refused.
+pub fn allow_case_path(case: &Path) -> Result<()> {
+    if !path_refused(case) {
+        return Ok(());
+    }
+    let system = case.join("system");
+    match fs::symlink_metadata(&system) {
+        Ok(meta) if meta.file_type().is_symlink() => bail!(
+            "The case's system folder {} is a link, so Fluidcraft did not write to it. Replace the link with a folder.",
+            system.display()
+        ),
+        Ok(meta) if meta.is_dir() => {}
+        // Not a case yet; OpenFOAM says what is missing.
+        _ => return Ok(()),
+    }
+    let config = case.join(CONFIG);
+    match fs::symlink_metadata(&config) {
+        Ok(meta) if meta.file_type().is_symlink() => bail!(
+            "{} is a link, so Fluidcraft did not use it. Replace the link with a file, or remove it.",
+            config.display()
+        ),
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("reading {}", config.display())),
+    }
+    // Written beside it and linked into place, so the file is never seen
+    // half written and nothing that appeared meanwhile is replaced.
+    let temporary = system.join(format!(".configDict.fluidcraft-{}", std::process::id()));
+    let written = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(CONFIG_TEXT.as_bytes())?;
+        file.sync_all()?;
+        match fs::hard_link(&temporary, &config) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            linked => linked,
+        }
+    })();
+    let _ = fs::remove_file(&temporary);
+    written.with_context(|| format!("writing {}", config.display()))
+}
+
+/// The plain explanation for an OpenFOAM failure in `case`, when its output
+/// shows OpenFOAM refused the path.
+pub fn refusal_hint(case: &Path, output: &str) -> Option<String> {
+    output.contains("fileName::stripInvalid()").then(|| {
+        format!(
+            "OpenFOAM refused the path {}: it has a space, tab or quote, and the case's {CONFIG} does not allow them. Add `DebugSwitches {{ fileName 0; }}` to that file, or move the study to a folder whose path has none of these characters.",
+            case.display()
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openfoam_refuses_spaces_tabs_line_ends_and_quotes_only() {
+        for c in [' ', '\t', '\n', '\r', '"', '\''] {
+            assert!(refused(c), "{c:?}");
+        }
+        // Accepted by OpenFOAM 14 (checked with blockMesh): its own isspace
+        // is narrower than C's, and non-ASCII spaces are other bytes.
+        for c in [
+            '_', '-', '.', '(', ')', '&', '$', ';', '#', '{', '}', ',', 'é', '\u{0B}', '\u{0C}',
+            '\u{A0}', '\u{3000}',
+        ] {
+            assert!(!refused(c), "{c:?}");
+        }
+        assert!(path_refused(Path::new("/data/My Studies/Pump")));
+        assert!(path_refused(Path::new("/x/Design 1/Scenario 1")));
+        assert!(path_refused(Path::new("/x/Bob's/c")));
+        assert!(!path_refused(Path::new("/data/studies/pump_1")));
+    }
+
+    fn case_in(dir: &Path, name: &str) -> std::path::PathBuf {
+        let case = dir.join(name);
+        fs::create_dir_all(case.join("system")).unwrap();
+        case
+    }
+
+    #[test]
+    fn a_case_whose_path_has_a_space_gets_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let case = case_in(dir.path(), "Design 1/Scenario 1");
+        allow_case_path(&case).unwrap();
+        assert_eq!(fs::read_to_string(case.join(CONFIG)).unwrap(), CONFIG_TEXT);
+        // Again: unchanged, and no temporary file left.
+        allow_case_path(&case).unwrap();
+        let names: Vec<_> = fs::read_dir(case.join("system"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["configDict"]);
+    }
+
+    #[test]
+    fn a_case_whose_path_openfoam_accepts_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let case = case_in(dir.path(), "Design_1/Scenario_1");
+        if path_refused(&case) {
+            return; // The temporary folder itself has a space.
+        }
+        allow_case_path(&case).unwrap();
+        assert!(!case.join(CONFIG).exists());
+    }
+
+    #[test]
+    fn the_users_own_config_is_never_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let case = case_in(dir.path(), "My case");
+        let own = "DebugSwitches { level 0; }\n";
+        fs::write(case.join(CONFIG), own).unwrap();
+        allow_case_path(&case).unwrap();
+        assert_eq!(fs::read_to_string(case.join(CONFIG)).unwrap(), own);
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_config_or_system_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere");
+        fs::write(&target, "x").unwrap();
+        let case = case_in(dir.path(), "My case");
+        std::os::unix::fs::symlink(&target, case.join(CONFIG)).unwrap();
+        let error = allow_case_path(&case).unwrap_err().to_string();
+        assert!(error.contains("is a link"), "{error}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "x");
+
+        let other = dir.path().join("Other case");
+        fs::create_dir(&other).unwrap();
+        let real = dir.path().join("real-system");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, other.join("system")).unwrap();
+        let error = allow_case_path(&other).unwrap_err().to_string();
+        assert!(error.contains("is a link"), "{error}");
+        assert!(fs::read_dir(&real).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_folder_without_system_is_not_made_a_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Not a case");
+        fs::create_dir(&folder).unwrap();
+        allow_case_path(&folder).unwrap();
+        assert!(!folder.join("system").exists());
+    }
+
+    #[test]
+    fn openfoams_refusal_is_explained() {
+        let case = Path::new("/s/Design 1/Scenario 1");
+        let output = "fileName::stripInvalid() called for invalid fileName /s/Design1/Scenario1\n";
+        let hint = refusal_hint(case, output).unwrap();
+        assert!(hint.contains("/s/Design 1/Scenario 1"), "{hint}");
+        assert!(hint.contains("system/configDict"), "{hint}");
+        assert!(refusal_hint(case, "FOAM FATAL ERROR: something else").is_none());
+    }
+}
