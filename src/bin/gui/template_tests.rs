@@ -294,9 +294,28 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
             .map(|(n, _)| n.as_str())
             .collect();
         assert_eq!(names, ["inlet", "outlet"]);
+        // Back to no model: each condition is in one place, waiting, not
+        // also a row of the table the import filled.
+        let flow = app.domain.setup.internal.as_ref().unwrap();
+        assert!(!flow.boundaries.contains_key("inlet"), "{flow:?}");
+        let setup = app.setup_value();
+        assert!(
+            setup[fluidcraft::template::UNPLACED_CONDITIONS]
+                .get("inlet")
+                .is_some(),
+            "{setup}"
+        );
+        assert!(
+            setup["domain_setup"]["internal"]["boundaries"]
+                .get("inlet")
+                .is_none(),
+            "{setup}"
+        );
         app.redo();
         drain(&mut app);
         assert!(app.domain.unplaced.is_empty());
+        let flow = app.domain.setup.internal.as_ref().unwrap();
+        assert!(flow.boundaries.contains_key("inlet"), "{flow:?}");
         if edited {
             app.open_boundary_dialog(
                 Some(Subject::Region {

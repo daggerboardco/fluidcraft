@@ -19,6 +19,9 @@ pub(super) fn outlet_pressure_key(name: &str) -> String {
     format!("{OUTLET_PRESSURE_KEY}:{name}")
 }
 
+/// The Internal flow condition tables of [`Editor::condition_tables`].
+pub(super) type ConditionTables = [Option<std::collections::BTreeMap<String, Boundary>>; 2];
+
 #[derive(Default)]
 pub struct Editor {
     pub enabled: bool,
@@ -187,6 +190,26 @@ impl Editor {
         }
         if assigned {
             self.unplaced.retain(|name, _| !taken.contains_key(name));
+        }
+    }
+    /// The condition tables: Internal flow's and the kept draft's.
+    pub(super) fn condition_tables(&self) -> ConditionTables {
+        [&self.setup.internal, &self.internal_draft]
+            .map(|flow| flow.as_ref().map(|flow| flow.boundaries.clone()))
+    }
+    /// Put back condition tables kept with no model (Undo of the first
+    /// Import geometry, docs/adr/0023): the rows that import filled go, so a
+    /// condition it took waits again in one place only. The model's regions
+    /// go with the model.
+    pub(super) fn put_condition_tables(&mut self, tables: &ConditionTables) {
+        self.regions.clear();
+        for (flow, table) in [&mut self.setup.internal, &mut self.internal_draft]
+            .into_iter()
+            .zip(tables)
+        {
+            if let (Some(flow), Some(table)) = (flow, table) {
+                flow.boundaries = table.clone();
+            }
         }
     }
     /// The internal-flow settings kept while External flow is selected.

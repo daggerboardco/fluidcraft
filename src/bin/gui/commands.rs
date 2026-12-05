@@ -161,6 +161,10 @@ pub(super) struct ModelState {
     /// The conditions waiting for faces (docs/adr/0023): the model's regions
     /// take those of their names, so Undo of the import puts them back.
     pub(super) unplaced: std::collections::BTreeMap<String, fluidcraft::internal_flow::Boundary>,
+    /// With no model only: the condition tables, which the first import
+    /// fills from its regions, so Undo of it leaves each condition in one
+    /// place (waiting, not also a row).
+    pub(super) conditions: Option<super::domain_editor::ConditionTables>,
 }
 
 /// The flow box as a template fits it around the first model previewed
@@ -193,6 +197,7 @@ impl std::fmt::Debug for ModelState {
             .field("materials", &self.materials)
             .field("flow_box", &self.flow_box)
             .field("unplaced", &self.unplaced)
+            .field("conditions", &self.conditions)
             .finish()
     }
 }
@@ -406,6 +411,7 @@ impl Workspace {
             copy: PrivateCopy::default(),
             flow_box: self.flow_box_fit(),
             unplaced: self.domain.unplaced.clone(),
+            conditions: (self.geometry.is_empty()).then(|| self.domain.condition_tables()),
         }
     }
 
@@ -498,6 +504,9 @@ impl Workspace {
         self.materials = state.materials.clone();
         self.domain.unplaced = state.unplaced.clone();
         if self.geometry.is_empty() {
+            if let Some(tables) = &state.conditions {
+                self.domain.put_condition_tables(tables);
+            }
             return;
         }
         let stl = fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
