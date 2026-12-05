@@ -72,7 +72,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Set up solver on Arch** (#112, docs/adr/0018). It builds the solver package
   `openfoam14-bin`, which repackages openfoam.org's Ubuntu 26.04 build of pack 20261008
   (pinned SHA-256) with Arch's own libraries and no ParaView, and installs it with
-  pacman, asking for the admin password once. makepkg runs as the user, never as root.
+  pacman, asking for the admin password once. makepkg runs as the user, never as root;
+  root installs only its own copy of the built package, in a folder only root can
+  change, and only when its `.PKGINFO` names `openfoam14-bin` at the pinned version.
   The libraries the solver needs are installed first, so the package's library check
   runs while it is built; if the build fails or is cancelled they are removed again.
   The AUR's source-built `openfoam-org` package is found and used when it is installed.
@@ -116,7 +118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Checking… (with Cancel), Up to date, Update available (the version, What's new as
   plain text, the download size and a link to all release notes), Can't check (the
   reason, with Try again; "No release has been published yet." before the first
-  release) or Signature check failed (with Report an issue and Close). Only a signed
+  release; it names "the release server") or Signature check failed (in plain words,
+  with Report an issue and Close; the technical detail goes to the log). Only a signed
   version newer than the running one is offered, never a pre-release or an older
   version.
 - **Download and install** in Check for updates (#109, docs/adr/0021) updates an
