@@ -83,8 +83,12 @@ pub fn allow_case_path(case: &Path) -> Result<()> {
         file.write_all(CONFIG_TEXT.as_bytes())?;
         file.sync_all()?;
         match fs::hard_link(&temporary, &config) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-            linked => linked,
+            Ok(()) => Ok(()),
+            // A file appeared meanwhile: it is left as it is.
+            Err(_) if fs::symlink_metadata(&config).is_ok() => Ok(()),
+            // A file system without hard links (such as a FAT or exFAT
+            // drive): renamed into place instead.
+            Err(_) => fs::rename(&temporary, &config),
         }
     })();
     let _ = fs::remove_file(&temporary);
