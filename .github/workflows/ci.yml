@@ -158,7 +158,7 @@ jobs:
             0)
               # cargo-mutants 27.1.0 exits 0 with nothing tested for an empty
               # diff, a diff with no Rust source, no mutant in the diff, and a
-              # shard left with none (src/in_diff.rs, src/lab.rs).
+              # shard left with none (cargo-mutants' own src/in_diff.rs and src/lab.rs).
               if grep -qE "No mutants to filter|Diff file is empty|Diff changes no Rust source files|No mutants found under the active filters" "$RUNNER_TEMP/mutants.log"; then
                 echo "No mutants tested: this shard has no mutant in the code this pull request changes (library or CLI)."
               else
