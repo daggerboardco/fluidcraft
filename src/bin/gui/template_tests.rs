@@ -351,6 +351,42 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
     }
 }
 
+/// Undo of the first import after a switch to External flow: the kept
+/// condition table goes back to wherever the switch moved it, so back in
+/// Internal flow each condition is in one place only, waiting and not also
+/// a row the import filled, on screen and in the saved setup.
+#[test]
+fn undo_of_the_import_after_a_flow_switch_leaves_each_condition_in_one_place() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_fluid());
+    assert!(app.domain.unplaced.is_empty(), "taken by the pipe's ends");
+    app.set_flow_type(false);
+    assert!(!app.domain.internal());
+    assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
+    app.undo();
+    drain(&mut app);
+    app.set_flow_type(true);
+    assert!(app.domain.internal());
+    let waiting: Vec<&str> = (app.domain.waiting().iter())
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(waiting, ["inlet", "outlet"]);
+    let flow = app.domain.setup.internal.as_ref().unwrap();
+    for name in ["inlet", "outlet", "wall"] {
+        assert!(!flow.boundaries.contains_key(name), "{name}: {flow:?}");
+    }
+    let setup = app.setup_value();
+    for name in ["inlet", "outlet"] {
+        let waits = setup[fluidcraft::template::UNPLACED_CONDITIONS]
+            .get(name)
+            .is_some();
+        let row = setup["domain_setup"]["internal"]["boundaries"]
+            .get(name)
+            .is_some();
+        assert!(waits && !row, "{name}: {setup}");
+    }
+}
+
 /// A condition already on faces is not saved as waiting: neither in the
 /// study's document nor by Save setup as template….
 #[test]

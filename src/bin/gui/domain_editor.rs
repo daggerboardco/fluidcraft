@@ -19,8 +19,8 @@ pub(super) fn outlet_pressure_key(name: &str) -> String {
     format!("{OUTLET_PRESSURE_KEY}:{name}")
 }
 
-/// The Internal flow condition tables of [`Editor::condition_tables`].
-pub(super) type ConditionTables = [Option<std::collections::BTreeMap<String, Boundary>>; 2];
+/// The Internal flow condition table of [`Editor::condition_table`].
+pub(super) type ConditionTable = std::collections::BTreeMap<String, Boundary>;
 
 #[derive(Default)]
 pub struct Editor {
@@ -192,24 +192,29 @@ impl Editor {
             self.unplaced.retain(|name, _| !taken.contains_key(name));
         }
     }
-    /// The condition tables: Internal flow's and the kept draft's.
-    pub(super) fn condition_tables(&self) -> ConditionTables {
-        [&self.setup.internal, &self.internal_draft]
-            .map(|flow| flow.as_ref().map(|flow| flow.boundaries.clone()))
+    /// The table [`Editor::set_internal`] keeps the conditions in: Internal
+    /// flow's, or the kept draft's while External flow is selected.
+    fn active_flow(&mut self) -> Option<&mut InternalFlow> {
+        match self.setup.internal {
+            Some(ref mut flow) => Some(flow),
+            None => self.internal_draft.as_mut(),
+        }
     }
-    /// Put back condition tables kept with no model (Undo of the first
-    /// Import geometry, docs/adr/0023): the rows that import filled go, so a
-    /// condition it took waits again in one place only. The model's regions
-    /// go with the model.
-    pub(super) fn put_condition_tables(&mut self, tables: &ConditionTables) {
+    /// The condition table in use: Internal flow's, or the kept draft's.
+    pub(super) fn condition_table(&self) -> Option<ConditionTable> {
+        (self.setup.internal.as_ref())
+            .or(self.internal_draft.as_ref())
+            .map(|flow| flow.boundaries.clone())
+    }
+    /// Put back a condition table kept with no model (Undo of the first
+    /// Import geometry, docs/adr/0023) into the table in use now, wherever
+    /// a flow switch since has moved it: the rows that import filled go, so
+    /// a condition it took waits again in one place only. The model's
+    /// regions go with the model.
+    pub(super) fn put_condition_table(&mut self, table: Option<&ConditionTable>) {
         self.regions.clear();
-        for (flow, table) in [&mut self.setup.internal, &mut self.internal_draft]
-            .into_iter()
-            .zip(tables)
-        {
-            if let (Some(flow), Some(table)) = (flow, table) {
-                flow.boundaries = table.clone();
-            }
+        if let (Some(flow), Some(table)) = (self.active_flow(), table) {
+            flow.boundaries = table.clone();
         }
     }
     /// The internal-flow settings kept while External flow is selected.
