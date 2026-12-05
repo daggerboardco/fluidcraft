@@ -230,9 +230,13 @@ fn no_published_release_cant_check_and_try_again_checks_again() {
     let mut app = app_at(&serve(vec![]), Signer::new().public());
     let shown = checked(&mut app, &ctx);
     assert!(
-        has(&shown, "Couldn't reach GitHub to check for updates."),
+        has(
+            &shown,
+            "Couldn't reach the release server to check for updates."
+        ),
         "{shown:?}"
     );
+    assert!(!shown.iter().any(|s| s.contains("GitHub")), "{shown:?}");
     assert!(
         has(&shown, "No release has been published yet."),
         "{shown:?}"
@@ -262,7 +266,10 @@ fn offline_cant_check_with_the_reason() {
     let mut app = app_at(&format!("http://127.0.0.1:{port}"), Signer::new().public());
     let shown = checked(&mut app, &ctx);
     assert!(
-        has(&shown, "Couldn't reach GitHub to check for updates."),
+        has(
+            &shown,
+            "Couldn't reach the release server to check for updates."
+        ),
         "{shown:?}"
     );
     assert!(

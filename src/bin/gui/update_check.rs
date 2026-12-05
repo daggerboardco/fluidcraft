@@ -239,7 +239,7 @@ fn headline(offer: &Offer, running: &str) -> String {
         Offer::CantCheck(Unreachable::Unreadable(_)) => {
             "Couldn't read the update information.".into()
         }
-        Offer::CantCheck(_) => "Couldn't reach GitHub to check for updates.".into(),
+        Offer::CantCheck(_) => "Couldn't reach the release server to check for updates.".into(),
         Offer::SignatureFailed { .. } => "The update information didn't pass its signature \
             check, so nothing was downloaded and nothing changed."
             .into(),
@@ -250,7 +250,7 @@ fn headline(offer: &Offer, running: &str) -> String {
 fn reason(why: &Unreachable) -> String {
     match why {
         Unreachable::NotPublished => "No release has been published yet.".into(),
-        Unreachable::Http(code) => format!("GitHub answered HTTP {code}."),
+        Unreachable::Http(code) => format!("The release server answered HTTP {code}."),
         Unreachable::Network(text) | Unreachable::Unreadable(text) => sentence(text),
     }
 }
