@@ -25,7 +25,7 @@ The top-of-window row of standard desktop menus (File, Edit, View, Help, …) th
 _Avoid_: Workspace commands, file window
 
 **File menu**:
-The **Menu bar** menu for document lifecycle: New, New from template…, Open, Open Recent, Box baseline example, Save, Save As, Save setup as template…, Recover…, Close, Quit.
+The **Menu bar** menu for document lifecycle: New, New from template…, Open, Open Recent, Save, Save As, Save setup as template…, Recover…, Close, Quit.
 _Avoid_: File screen, Backstage
 
 **Edit menu**:
@@ -111,11 +111,11 @@ The panel along the bottom with a **Messages** tab and a **Convergence plot** ta
 _Avoid_: Status line (for logs)
 
 **Template**:
-A reusable starting setup for a **New case** (it fills the first **Scenario**), without geometry or results. Box baseline is the only one; File → New from template… and the start page offer it first. Save setup as template… writes the current setup as a template file.
+A reusable starting setup for a **New case** (it fills the first **Scenario**), without geometry or results. Two are built in, **Internal flow** (water in the model's body, laminar, the pipe example's mesh sizes, and an `inlet` Velocity 0.1 m/s and an `outlet` Pressure 0) and **External flow** (air in the flow box, a Default solid in the part, laminar, the flow box fitted around the first model, with its inlet and outlet); File → New from template… and the start page offer them first, each with a one-line description (docs/adr/0023). A template holds what does not need the model: the flow type, materials by body, the Environment, the momentum model, mesh sizes and boundary-condition values. Its boundary conditions are named and on no faces: a face or region of the same name takes one when the model is imported (a pipe's open ends are guessed as `inlet` and `outlet`); otherwise it waits, listed under Boundary conditions as "Not on any faces yet", offered first by the Boundary condition dialog for the selected faces, and Solve lists it until it is put on faces or removed. Save setup as template… writes the current setup as a template file, which opens as an unsaved copy. Box baseline, the engine's default setup with External flow, was the only template before; the External flow template replaced it.
 _Avoid_: Example case (see below)
 
 **New case**:
-A new **Design study** started from a **Template** or from the default setup ("New case"), with one **Design** holding one **Scenario**. The New case dialog asks for a model (optional, STEP or STL), a name and a location, and creates the **Study folder** from the name in that location (an existing folder with files is refused). It replaces the in-memory setup with the start's setup (Box baseline's setup is the default setup). A model chosen here is imported as **Import geometry** does; without one, geometry is imported afterwards or comes with a saved document.
+A new **Design study** started from a **Template** or from the default setup ("New case"), with one **Design** holding one **Scenario**. The New case dialog asks for a model (optional, STEP or STL), a name and a location, and creates the **Study folder** from the name in that location (an existing folder with files is refused). It replaces the in-memory setup with the start's setup: the template's, or the default setup with the flow type chosen in the dialog. A model chosen here is imported as **Import geometry** does; without one, geometry is imported afterwards or comes with a saved document.
 _Avoid_: STEP start (as a separate kind of start)
 
 **Import geometry**:
@@ -216,7 +216,7 @@ Flow inside a **Fluid region**, such as a pipe bore, meshed from the region itse
 _Avoid_: Box mode (that is external flow)
 
 **External flow**:
-Flow around a part, inside an **External volume** whose faces take the inlet, outlet and other conditions. This is the original Box baseline mode.
+Flow around a part, inside an **External volume** whose faces take the inlet, outlet and other conditions. This was the original Box baseline mode; the External flow **Template** starts it.
 
 **Geometry piece**:
 One body of the imported model, listed under Geometry in the **Design study tree** with a show/hide eye (for example the fluid region and the solid it flows through or around, and the **External volume** once it exists). A hidden body or boundary region of the imported model is left out of the 3D view on every Setup branch and of face picking, and the hidden set is saved with the document. Its material is set with right-click → Edit material… (see **Body material**).

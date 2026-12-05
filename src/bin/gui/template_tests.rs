@@ -327,3 +327,141 @@ fn a_case_from_a_template_saves_as_a_template_with_the_same_setup() -> anyhow::R
     }
     Ok(())
 }
+
+/// A 20 mm cube as an ASCII STL with one unnamed solid: a simple body for
+/// External flow.
+fn cube_stl(dir: &std::path::Path) -> String {
+    let s = 20.0_f64;
+    let p = |x: u8, y: u8, z: u8| [f64::from(x) * s, f64::from(y) * s, f64::from(z) * s];
+    // Each face as two triangles, wound outward.
+    let quads = [
+        [p(0, 0, 0), p(0, 1, 0), p(1, 1, 0), p(1, 0, 0)],
+        [p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1)],
+        [p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1)],
+        [p(0, 1, 0), p(0, 1, 1), p(1, 1, 1), p(1, 1, 0)],
+        [p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0)],
+        [p(1, 0, 0), p(1, 1, 0), p(1, 1, 1), p(1, 0, 1)],
+    ];
+    let mut text = String::from("solid cube\n");
+    for q in quads {
+        for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            text += "facet normal 0 0 0\nouter loop\n";
+            for v in t {
+                text += &format!("vertex {} {} {}\n", v[0], v[1], v[2]);
+            }
+            text += "endloop\nendfacet\n";
+        }
+    }
+    text += "endsolid cube\n";
+    let path = dir.join("cube.stl");
+    std::fs::write(&path, text).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// Wait for the running operation, however long a real mesh or solve takes.
+fn finish_job(app: &mut Workspace) {
+    let ctx = egui::Context::default();
+    while app.job.is_some() || app.preview_read.is_some() || app.documents.persisting() {
+        let outcome = app.job.as_mut().and_then(Job::poll);
+        app.lifecycle(&ctx, outcome);
+        app.poll_persistence(&ctx);
+        app.poll_preview();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// #121 acceptance: a case from each template, with a matching model,
+/// meshes and solves with OpenFOAM with nothing set beyond the conditions
+/// on faces (the pipe's open ends take the Internal flow template's inlet
+/// and outlet; the External flow template's box is fitted around the cube).
+/// Each run is the generated one, not shortened. FLUIDCRAFT_TEMPLATE_RANKS
+/// (default 8) sets the cores.
+#[test]
+#[ignore = "requires OpenFOAM 14 via FLUIDCRAFT_OPENFOAM_BASHRC; takes minutes"]
+fn openfoam_cases_from_both_templates_mesh_and_solve() {
+    let bashrc = std::env::var("FLUIDCRAFT_OPENFOAM_BASHRC").expect("FLUIDCRAFT_OPENFOAM_BASHRC");
+    let ranks: usize = std::env::var("FLUIDCRAFT_TEMPLATE_RANKS").map_or(8, |v| v.parse().unwrap());
+    let only = std::env::var("FLUIDCRAFT_TEMPLATE_ONLY").ok();
+    let models = tempfile::tempdir().unwrap();
+    for (template, model) in [
+        (INTERNAL_FLOW, pipe_fluid()),
+        (EXTERNAL_FLOW, cube_stl(models.path())),
+    ] {
+        let id = &built_in()[template].id;
+        if only.as_ref().is_some_and(|o| o != id) {
+            continue;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut app = Workspace::default();
+        app.prefs.openfoam_bashrc = bashrc.clone();
+        app.allow_openfoam_environment();
+        app.start_new_study(home::NewStudy {
+            model: model.clone(),
+            name: "Study 1".into(),
+            location: root.path().to_string_lossy().into_owned(),
+            template: Some(template),
+        });
+        // An STL asks for its unit: millimetres, as offered.
+        if app.unit_dialog.is_some() {
+            app.accept_import();
+        }
+        finish_job(&mut app);
+        assert!(app.preview_ready(), "{id}: {} {}", app.status, app.detail);
+        app.ranks = ranks;
+        assert_eq!(
+            texts(&app.solve_needs()),
+            ["Mesh: Create the case in Geometry."],
+            "{id}: nothing to set"
+        );
+        let started = std::time::Instant::now();
+        app.start(app.create_command());
+        finish_job(&mut app);
+        assert!(
+            app.status.contains("completed"),
+            "{id}: {} {}",
+            app.status,
+            app.detail
+        );
+        let case = std::path::PathBuf::from(&app.case);
+        app.start(Command::Mesh { path: case.clone() });
+        finish_job(&mut app);
+        assert!(
+            app.status.contains("completed"),
+            "{id}: {} {}",
+            app.status,
+            app.detail
+        );
+        let owner = std::fs::read_to_string(case.join("constant/polyMesh/owner")).unwrap();
+        let cells = owner
+            .lines()
+            .find(|l| l.contains("note"))
+            .unwrap_or_default()
+            .to_owned();
+        println!(
+            "{id}: case and mesh {:.1} s, {cells}",
+            started.elapsed().as_secs_f64()
+        );
+        let started = std::time::Instant::now();
+        app.start(app.solve_command());
+        finish_job(&mut app);
+        assert!(
+            app.status.starts_with("Solve completed"),
+            "{id}: {} {}",
+            app.status,
+            app.detail
+        );
+        println!(
+            "{id}: solve {:.1} s on {ranks} ranks: {}",
+            started.elapsed().as_secs_f64(),
+            app.status
+        );
+        let report = std::fs::read_to_string(case.join("fluidcraft-run.json")).unwrap();
+        println!("{id}: fluidcraft-run.json {report}");
+        // Kept for inspection when asked.
+        if let Ok(keep) = std::env::var("FLUIDCRAFT_TEMPLATE_KEEP") {
+            let to = std::path::Path::new(&keep).join(id);
+            let _ = std::fs::remove_dir_all(&to);
+            std::fs::rename(root.keep(), &to).unwrap();
+        }
+    }
+}
