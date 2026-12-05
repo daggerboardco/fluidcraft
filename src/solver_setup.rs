@@ -253,24 +253,16 @@ pub struct Paths {
     /// Arch: the folder the package is built in, in a new folder of its
     /// own that the setup removes again.
     pub build: PathBuf,
-    /// Arch: the user the package is built as (makepkg refuses root; when
-    /// Fluidcraft runs as root, `nobody` builds it).
-    pub uid: u32,
-    pub gid: u32,
 }
 
 impl Default for Paths {
     fn default() -> Self {
-        // SAFETY: getuid and getgid have no preconditions.
-        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         Self {
             apt: PathBuf::from("/etc/apt"),
             path: "/usr/sbin:/usr/bin:/sbin:/bin".into(),
             // Not /tmp: that is memory on Arch, and the build needs about
             // 1 GB for a few minutes.
             build: PathBuf::from("/var/tmp"),
-            uid,
-            gid,
         }
     }
 }
@@ -429,7 +421,6 @@ trap '' PIPE
 umask 022
 PATH={path}; export PATH
 LC_ALL=C.UTF-8; export LC_ALL
-uid={uid}; gid={gid}
 parent={parent}
 recipe={recipe}
 check_libraries={check_libraries}
@@ -489,11 +480,14 @@ run() {{
 # process (exec), so cancel stops it and what it started, such as
 # makepkg's download.
 in_group() {{ exec setsid "$@"; }}
-# Runs makepkg as the user who builds, in the build folder, with only
-# makepkg's system configuration and every output in the build folder.
-makepkg_as_user() {{
-  exec setsid setpriv --reuid="$builder" --regid="$builder_group" --clear-groups -- \
-    env -i PATH="$PATH" HOME="$build" LC_ALL=C.UTF-8 \
+# Runs makepkg as nobody (makepkg refuses root), in the build folder, with
+# only makepkg's system configuration and everything it writes in the build
+# folder. The user's account never builds: a process of the user's could
+# change the recipe or the sources while makepkg runs.
+makepkg_as_builder() {{
+  exec setsid setpriv --reuid="$builder" --regid="$builder_group" --clear-groups --reset-env -- \
+    env -i PATH="$PATH" HOME="$build" LC_ALL=C.UTF-8 TMPDIR="$build" \
+    XDG_CONFIG_HOME="$build/.config" XDG_CACHE_HOME="$build/.cache" GNUPGHOME="$build/.gnupg" \
     BUILDDIR="$build" PKGDEST="$build" SRCDEST="$build" SRCPKGDEST="$build" LOGDEST="$build" \
     makepkg --nocolor "$@"
 }}
@@ -504,17 +498,16 @@ unbusy() {{ busy=0; if [ "$pending" = 1 ]; then cancelled=1; check; fi; }}
 say "started"
 
 begin 1
-builder=$uid; builder_group=$gid
-if [ "$uid" = 0 ]; then
-  # makepkg refuses to run as root.
-  builder=$(id -u nobody) && builder_group=$(id -g nobody) || fail
-fi
+builder=$(id -u nobody) && builder_group=$(id -g nobody) || fail
+# A new folder (mktemp -d: mode 0700) that only nobody can open, with this
+# Fluidcraft's own recipe and library check in it, written by root.
 build=$(mktemp -d "$parent/fluidcraft-solver.XXXXXX") || fail
+chmod 700 "$build" || fail
 printf '%s' "$recipe" > "$build/PKGBUILD" || fail
 printf '%s' "$check_libraries" > "$build/check-libraries.sh" || fail
 chown "$builder:$builder_group" "$build" || fail
 cd "$build" || fail
-run makepkg_as_user --verifysource --nodeps
+run makepkg_as_builder --verifysource --nodeps
 
 begin 2
 # shellcheck disable=SC2086
@@ -534,15 +527,14 @@ if [ -n "$missing" ]; then
 fi
 
 begin 4
-run makepkg_as_user --check --nosign --noconfirm
-package=$(makepkg_as_user --packagelist | head -n 1) || fail
+run makepkg_as_builder --check --nosign --noconfirm
+package=$(makepkg_as_builder --packagelist | head -n 1) || fail
 if [ ! -f "$package" ]; then
   echo "makepkg didn't make $package" >&2
   fail
 fi
-# The user's processes can change the build folder at any time, so root
-# installs only its own copy, in a folder only root can change, and only
-# once that copy's .PKGINFO names the pinned solver package.
+# Root installs only its own copy, in a folder only root can change, and
+# only once that copy's .PKGINFO names the pinned solver package.
 copy=$(mktemp -d "$parent/fluidcraft-package.XXXXXX") || fail
 case "${{package##*/}}" in
   "$package_name"-*) copied="$copy/${{package##*/}}" ;;
@@ -570,8 +562,6 @@ say "done"
 finish 0
 "#,
         path = quote(&paths.path),
-        uid = paths.uid,
-        gid = paths.gid,
         parent = quote(&paths.build.to_string_lossy()),
         recipe = quote(PKGBUILD),
         check_libraries = quote(CHECK_LIBRARIES),

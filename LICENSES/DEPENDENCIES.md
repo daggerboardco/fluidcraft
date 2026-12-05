@@ -271,7 +271,7 @@ Fluidcraft or redistributed by the project.
 | `openmpi` 5.0.11-2 | Arch extra | BSD-3-Clause AND LicenseRef-MPICH | Solver dependency (the Ubuntu 26.04 build links Open MPI 5) |
 | `scotch` 7.0.17-1 | Arch extra | CECILL-C | Solver dependency |
 | `pacman` (with `makepkg`) 7.1.0.r9-4 | Arch core | GPL-2.0-or-later | The system's own tools: `makepkg` builds the solver package, `pacman` installs it and its libraries |
-| `util-linux` (with `setpriv`) 2.42.4-1 | Arch core | BSD-2-Clause, BSD-3-Clause, BSD-4-Clause-UC, GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-or-later, ISC, LGPL-2.1-or-later, LicenseRef-PublicDomain (per file) | The system's `setpriv` runs makepkg as the user |
+| `util-linux` (with `setpriv`) 2.42.4-1 | Arch core | BSD-2-Clause, BSD-3-Clause, BSD-4-Clause-UC, GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-or-later, ISC, LGPL-2.1-or-later, LicenseRef-PublicDomain (per file) | The system's `setpriv` runs makepkg as `nobody` |
 | `fakeroot` 1.37.2-1 | Arch core | GPL-3.0-or-later | Build tool makepkg needs; installed for the build and removed again if the setup installed it |
 | `fluidcraft-bin` (`packaging/aur/fluidcraft-bin`) | Fluidcraft's own recipe for the AUR; it packages the release's binary archive `fluidcraft-<version>-x86_64.tar.gz`, SHA-256 from the release's `SHA256SUMS` (`scripts/aur_package.py`) | Apache-2.0 (the recipe's `license`, Cargo.toml); the third-party terms of what the programs contain are this file and `LICENSES/`, installed under `/usr/share/licenses/fluidcraft-bin` | The AUR package of Fluidcraft's own programs |
 | `libx11` 1.8.14-1 | Arch extra | MIT AND X11 | fluidcraft-bin dependency (loaded by the GUI on X11) |

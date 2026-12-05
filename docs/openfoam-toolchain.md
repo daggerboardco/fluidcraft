@@ -87,9 +87,16 @@ keeps the installed solver and isn't asked again for that pin.
 On Arch it builds the solver package `openfoam14-bin`
 (`packaging/aur/openfoam14-bin`, the same recipe as the AUR's) and installs it with
 pacman, in one script as root after one admin password prompt. makepkg refuses to run
-as root, so the script runs it as the user who started Fluidcraft (`setpriv`; `nobody`
-when Fluidcraft itself runs as root), in a new folder under `/var/tmp` that the script
-writes the recipe into and removes when it ends:
+as root, so the script runs it as `nobody` (`setpriv --reuid --regid --clear-groups
+--reset-env`), never as the user who started Fluidcraft: a process of the user's could
+otherwise change the recipe or the sources while makepkg runs, and root would install
+the result. Root makes a new folder under `/var/tmp` (`mktemp -d`, mode 0700), writes
+this Fluidcraft's own recipe and library check into it, and gives the folder to
+`nobody`, so the user can't open it. makepkg runs there with a cleared environment:
+`HOME`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `GNUPGHOME`, `BUILDDIR`,
+`SRCDEST`, `PKGDEST`, `SRCPKGDEST` and `LOGDEST` all point into that folder, so it
+reads only `/etc/makepkg.conf` and writes nowhere else. The script removes the folder
+when it ends:
 
 1. Downloads openfoam.org's Ubuntu 26.04 package of pack 20261008 and checks its
    pinned SHA-256 (`makepkg --verifysource`).
@@ -101,10 +108,9 @@ writes the recipe into and removes when it ends:
 3. Installs them as dependencies.
 4. Builds the package (`makepkg --check`): its library check runs `ldd` over every
    program and library with the OpenFOAM `etc/bashrc` library path, and fails the
-   build if one is missing. The user's own processes can change the build folder, so
-   root then copies the built package into a new folder only root can change and
-   checks that the copy's `.PKGINFO` names `openfoam14-bin` at the recipe's version
-   (`pacman -Qp`). If this step fails or is cancelled, the packages step 3 installed
+   build if one is missing. Root then copies the built package into a new folder
+   only root can change and checks that the copy's `.PKGINFO` names `openfoam14-bin`
+   at the recipe's version (`pacman -Qp`). If this step fails or is cancelled, the packages step 3 installed
    are removed again.
 5. Installs that copy with `pacman -U`, then removes `fakeroot` if step 3 installed it.
 

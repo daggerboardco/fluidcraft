@@ -72,9 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Set up solver on Arch** (#112, docs/adr/0018). It builds the solver package
   `openfoam14-bin`, which repackages openfoam.org's Ubuntu 26.04 build of pack 20261008
   (pinned SHA-256) with Arch's own libraries and no ParaView, and installs it with
-  pacman, asking for the admin password once. makepkg runs as the user, never as root;
-  root installs only its own copy of the built package, in a folder only root can
-  change, and only when its `.PKGINFO` names `openfoam14-bin` at the pinned version.
+  pacman, asking for the admin password once. makepkg runs as `nobody`, never as root
+  or as the user, in a new folder only `nobody` can open, so none of the user's
+  processes can change the recipe or the sources while it builds; root installs only
+  its own copy of the built package, in a folder only root can change, and only when
+  its `.PKGINFO` names `openfoam14-bin` at the pinned version.
   The libraries the solver needs are installed first, so the package's library check
   runs while it is built; if the build fails or is cancelled they are removed again.
   The AUR's source-built `openfoam-org` package is found and used when it is installed.

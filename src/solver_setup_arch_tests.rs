@@ -72,14 +72,15 @@ exit 0
 
 /// Drops the new user and runs the rest, logging who it would run as.
 const SETPRIV: &str = r#"
-echo "setpriv $1 $2" >> "$FAKE/log"
+echo "setpriv $*" | sed 's/ -- .*//' >> "$FAKE/log"
 while [ "$1" != "--" ]; do shift; done
 shift
 exec "$@"
 "#;
 
+/// Logs the new owner and the folder's mode.
 const CHOWN: &str = r#"
-echo "chown $1" >> "$FAKE/log"
+echo "chown $1 $(stat -c %a "$2")" >> "$FAKE/log"
 "#;
 
 const ID: &str = r#"
@@ -95,7 +96,6 @@ enum Admin {
 struct Fake {
     dir: tempfile::TempDir,
     admin: Admin,
-    uid: u32,
 }
 
 impl Fake {
@@ -118,7 +118,6 @@ impl Fake {
         Self {
             dir,
             admin: Admin::Runs,
-            uid: 1000,
         }
     }
     fn file(&self, name: &str) -> PathBuf {
@@ -192,8 +191,6 @@ impl Host for Fake {
             apt: self.file("apt"),
             path: format!("{}:/usr/bin:/bin", self.file("bin").display()),
             build: self.file("tmp"),
-            uid: self.uid,
-            gid: 1000,
         }
     }
 }
@@ -221,7 +218,9 @@ async fn set_up(fake: &Fake, cancel_when: Option<&str>) -> (Outcome, crate::prog
     (outcome.unwrap(), progress)
 }
 
-const AS_USER: &str = "setpriv --reuid=1000 --regid=1000";
+/// makepkg runs as `nobody`, never as the user: the user's processes
+/// can't change what root installs.
+const AS_BUILDER: &str = "setpriv --reuid=65534 --regid=65534 --clear-groups --reset-env";
 /// The copy root installs: in a folder only root can change.
 const PACKAGE_COPY: &str = "COPY/openfoam14-bin-14.20261008-1-x86_64.pkg.tar.zst";
 const NEEDS: &str = "pacman -T bash glibc gcc-libs libgomp zlib openmpi scotch fakeroot";
@@ -231,7 +230,7 @@ fn makepkg(args: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_fresh_setup_builds_the_package_as_the_user_and_installs_it_with_pacman() {
+async fn a_fresh_setup_builds_the_package_as_nobody_and_installs_it_with_pacman() {
     let fake = Fake::new();
     fake.missing(&["openmpi", "scotch", "fakeroot"]);
     let (outcome, progress) = set_up(&fake, None).await;
@@ -239,15 +238,16 @@ async fn a_fresh_setup_builds_the_package_as_the_user_and_installs_it_with_pacma
     assert_eq!(
         fake.steps(),
         [
-            "chown 1000:1000".to_owned(),
-            AS_USER.into(),
+            // A new folder only nobody can open.
+            "chown 65534:65534 700".to_owned(),
+            AS_BUILDER.into(),
             makepkg("--verifysource --nodeps"),
             NEEDS.into(),
             "pacman -Sw --noconfirm --needed openmpi scotch fakeroot".into(),
             "pacman -S --noconfirm --needed --asdeps openmpi scotch fakeroot".into(),
-            AS_USER.into(),
+            AS_BUILDER.into(),
             makepkg("--check --nosign --noconfirm"),
-            AS_USER.into(),
+            AS_BUILDER.into(),
             makepkg("--packagelist"),
             format!("pacman -Qp {PACKAGE_COPY}"),
             format!("pacman -U --noconfirm {PACKAGE_COPY}"),
@@ -286,10 +286,10 @@ async fn nothing_missing_installs_no_libraries() {
 }
 
 #[tokio::test]
-async fn root_installs_its_own_copy_of_the_package_the_user_built() {
-    // makepkg runs as the user, in a folder the user owns: another of the
-    // user's processes can swap the built file at any time. Root installs
-    // the copy it checked, not the file in that folder.
+async fn root_installs_its_own_copy_of_the_package_nobody_built() {
+    // Only nobody can change the build folder; even so, root installs the
+    // copy it checked, not the file in that folder, which a process of
+    // nobody's could swap.
     let fake = Fake::new();
     fake.set("swap", "evil 1-1\n");
     let (outcome, _) = set_up(&fake, None).await;
@@ -339,15 +339,29 @@ async fn a_built_package_that_isnt_the_pinned_solver_is_not_installed() {
 }
 
 #[tokio::test]
-async fn when_fluidcraft_runs_as_root_nobody_builds() {
-    let mut fake = Fake::new();
-    fake.uid = 0;
+async fn the_recipe_and_sources_are_in_a_folder_the_user_cant_change() {
+    // makepkg used to run as the user, in a folder the user owned: a process
+    // of the user's could change the recipe or the sources while it ran,
+    // and root would install what came out.
+    let fake = Fake::new();
     let (outcome, _) = set_up(&fake, None).await;
     assert_eq!(outcome, Outcome::Installed);
     let log = fake.log();
-    assert!(log.contains(&"chown 65534:65534".to_owned()), "{log:?}");
+    assert!(log.contains(&"chown 65534:65534 700".to_owned()), "{log:?}");
     assert!(
-        log.contains(&"setpriv --reuid=65534 --regid=65534".to_owned()),
+        !log.iter()
+            .any(|l| l.contains("1000:1000") || l.contains("--reuid=1000")),
+        "the user's account was used: {log:?}"
+    );
+    let built_as: Vec<&String> = log.iter().filter(|l| l.starts_with("setpriv")).collect();
+    assert_eq!(built_as.len(), 3, "{log:?}");
+    assert!(built_as.iter().all(|l| *l == AS_BUILDER), "{log:?}");
+    // makepkg's configuration, cache and temporary files stay in that folder.
+    let makepkg_runs: Vec<&String> = log.iter().filter(|l| l.starts_with("makepkg")).collect();
+    assert!(
+        makepkg_runs
+            .iter()
+            .all(|l| l.contains("as HOME=") && l.contains("fluidcraft-solver.")),
         "{log:?}"
     );
 }
