@@ -28,6 +28,21 @@ pub const FLOW_BOX_FITS_MODEL: &str = "flow_box_fits_model";
 /// The template files' format.
 const FORMAT: u64 = 1;
 
+/// The setup entries a built-in template may hold: those of a saved setup
+/// that do not need a model (docs/adr/0023). The model's scale, its face
+/// names and the older forms of the fluid and the temperature are left out.
+const SETUP_KEYS: [&str; 9] = [
+    "domain_enabled",
+    "domain_setup",
+    UNPLACED_CONDITIONS,
+    FLOW_BOX_FITS_MODEL,
+    "materials",
+    "initial_conditions",
+    "ranks",
+    "unit_system",
+    "field_units",
+];
+
 /// The built-in template files, in the order they are offered.
 const FILES: [&str; 2] = [
     include_str!("../templates/internal-flow.json"),
@@ -86,11 +101,33 @@ fn parse(text: &str) -> Result<BuiltIn> {
         template.id,
         template.format
     );
-    ensure!(
-        template.setup.is_object(),
-        "built-in template {} has no setup",
-        template.id
-    );
+    let setup = (template.setup.as_object())
+        .with_context(|| format!("built-in template {} has no setup", template.id))?;
+    for key in setup.keys() {
+        ensure!(
+            SETUP_KEYS.contains(&key.as_str()),
+            "built-in template {} has the setup entry {key}, which a template does not hold",
+            template.id
+        );
+    }
+    if let Some(unplaced) = setup.get(UNPLACED_CONDITIONS) {
+        serde_json::from_value::<
+            std::collections::BTreeMap<String, crate::internal_flow::Boundary>,
+        >(unplaced.clone())
+        .with_context(|| {
+            format!(
+                "built-in template {} has {UNPLACED_CONDITIONS} that are not boundary conditions",
+                template.id
+            )
+        })?;
+    }
+    if let Some(fits) = setup.get(FLOW_BOX_FITS_MODEL) {
+        ensure!(
+            fits.is_boolean(),
+            "built-in template {} has {FLOW_BOX_FITS_MODEL} {fits}, not true or false",
+            template.id
+        );
+    }
     if let Some(assignments) = template.setup["materials"]["assignments"].as_object() {
         for reference in assignments.values() {
             let known = reference.as_str().and_then(material_library::lookup);
@@ -228,5 +265,60 @@ mod tests {
         .is_err());
         let unknown = r#"{"materials":{"assignments":{"body":"default/fluid/no-such"}}}"#;
         assert!(parse(&file(1, unknown)).is_err());
+    }
+
+    /// Why the file with `setup` is refused.
+    fn refusal(setup: &str) -> String {
+        let file =
+            format!(r#"{{"format":1,"id":"x","title":"X","description":"x","setup":{setup}}}"#);
+        format!("{:#}", parse(&file).expect_err(setup))
+    }
+
+    #[test]
+    fn waiting_conditions_that_are_not_boundary_conditions_are_refused() {
+        let file = |unplaced: &str| {
+            format!(
+                r#"{{"format":1,"id":"x","title":"X","description":"x","setup":{{"unplaced_conditions":{unplaced}}}}}"#
+            )
+        };
+        let good = r#"{"inlet":{"type":"velocity_inlet","speed":0.1}}"#;
+        assert!(parse(&file(good)).is_ok());
+        for bad in [
+            r#"{"inlet":{"type":"no_such_type"}}"#,
+            r#"{"inlet":{"type":"velocity_inlet","speed":"fast"}}"#,
+            r#"["inlet"]"#,
+            "true",
+        ] {
+            let said = refusal(&format!(r#"{{"unplaced_conditions":{bad}}}"#));
+            assert!(said.contains("not boundary conditions"), "{bad}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_flow_box_fit_flag_that_is_not_true_or_false_is_refused() {
+        for good in ["true", "false"] {
+            let file = format!(
+                r#"{{"format":1,"id":"x","title":"X","description":"x","setup":{{"flow_box_fits_model":{good}}}}}"#
+            );
+            assert!(parse(&file).is_ok(), "{good}");
+        }
+        for bad in ["1", r#""true""#, "null"] {
+            let said = refusal(&format!(r#"{{"flow_box_fits_model":{bad}}}"#));
+            assert!(said.contains("not true or false"), "{bad}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_setup_entry_a_template_does_not_hold_is_refused() {
+        for key in [
+            "face_names",
+            "scale",
+            "fluid",
+            "flow_box_fit",
+            "no_such_entry",
+        ] {
+            let said = refusal(&format!(r#"{{"{key}":[]}}"#));
+            assert!(said.contains("a template does not hold"), "{key}: {said}");
+        }
     }
 }
