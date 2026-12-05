@@ -14,10 +14,24 @@ import sys
 import tempfile
 import unittest
 
+import install_script
 import release_draft as rd
 import release_workflow as rw
 
 HERE = Path(__file__).resolve().parent
+KEY = HERE.parent / 'tests' / 'fixtures' / 'update' / 'public.pem'
+
+
+def write_key(root, key=KEY):
+    """The release commit's data/update-key.pem: explanation text and the key."""
+    (root / 'data').mkdir(exist_ok=True)
+    (root / 'data' / 'update-key.pem').write_text(
+        'The release key.\n\n' + (key.read_text() if key else ''))
+
+
+def release_script(key=KEY, releases=install_script.RELEASES):
+    return install_script.render(install_script.TEMPLATE.read_text(), key.read_text(),
+                                 install_script.ICON.read_text(), releases)
 VERSION = '0.1.0'
 NOTES = '### Added\n\n- The first release.'
 CHANGELOG = f'# Changelog\n\n## [Unreleased]\n\n## [{VERSION}] - 2027-01-15\n\n{NOTES}\n\n## [0.0.9]\n\n- Old.\n'
@@ -96,6 +110,8 @@ class CheckTheReleaseCommit(Base):
         (self.repo / 'Cargo.toml').write_text(
             f'[package]\nname = "fluidcraft"\nversion = "{version}"\n')
         (self.repo / 'CHANGELOG.md').write_text(changelog)
+        if not (self.repo / 'data').exists():
+            write_key(self.repo)
         git(self.repo, 'add', '-A')
         git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'release')
         return git(self.repo, 'rev-parse', 'HEAD')
@@ -120,6 +136,7 @@ class CheckTheReleaseCommit(Base):
         self.assertEqual(output, f'version={VERSION}\ntag=v{VERSION}\n')
         self.assertIn(f'OK  the release commit {self.commit} says version {VERSION}', out)
         self.assertIn(f'OK  CHANGELOG.md has a section [{VERSION}]', out)
+        self.assertIn('OK  data/update-key.pem holds the release key', out)
         self.assertIn(f'OK  there is no tag v{VERSION}', out)
         self.assertIn(f'OK  there is no release v{VERSION}', out)
         self.assertFalse([c for c in self.fake.calls() if 'create' in c or 'upload' in c])
@@ -142,6 +159,12 @@ class CheckTheReleaseCommit(Base):
     def test_an_empty_changelog_section_is_refused(self):
         self.commit = self.write(changelog=f'## [{VERSION}] - 2027-01-15\n\n## [0.0.9]\n- x\n')
         self.assertRefused(f'the CHANGELOG section for {VERSION} is empty')
+
+    def test_a_commit_without_the_release_key_is_refused(self):
+        # A release's install.sh must hold the release key (install_script.py).
+        write_key(self.repo, key=None)
+        self.commit = self.write()
+        self.assertRefused('data/update-key.pem holds no release key yet')
 
     def test_a_pre_release_version_is_refused(self):
         self.commit = self.write(version='0.2.0-rc.1',
@@ -170,8 +193,10 @@ class ReleaseFiles(Base):
         self.root = self.dir / 'root'
         self.root.mkdir()
         (self.root / 'CHANGELOG.md').write_text(CHANGELOG)
+        write_key(self.root)
         for name in DOWNLOADS:
             (self.dist / name).write_bytes(name.encode() * 3)
+        (self.dist / 'install.sh').write_text(release_script())
         self.sums()
 
     def sums(self):
@@ -234,6 +259,17 @@ class ReleaseFiles(Base):
         manifest = json.loads((self.dir / 'draft/latest.json').read_text())
         self.assertEqual(manifest['date'],
                          datetime.datetime.now(datetime.timezone.utc).date().isoformat())
+
+    def test_an_install_script_without_the_release_key_is_refused(self):
+        other = self.dir / 'other.pem'
+        other.write_text(KEY.read_text().replace('A', 'B', 1))
+        for script, reason in (
+                (release_script(key=other), 'does not hold the release key'),
+                (release_script(releases='http://127.0.0.1:8000/x'), 'does not read the newest')):
+            with self.subTest(reason):
+                (self.dist / 'install.sh').write_text(script)
+                self.sums()
+                self.assertRefused(reason)
 
     def test_a_file_that_does_not_match_sha256sums_is_refused(self):
         (self.dist / 'install.sh').write_bytes(b'changed')

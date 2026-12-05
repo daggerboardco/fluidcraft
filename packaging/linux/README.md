@@ -114,8 +114,10 @@ root. In order, it:
    which skips pre-releases);
 2. checks `latest.json.sig` with ML-DSA-87 against the key built into it, when the
    system's OpenSSL lists ML-DSA-87 (3.5 or newer); a bad or missing signature
-   stops it. With an older OpenSSL, or while `data/update-key.pem` holds no key, it
-   says the signature wasn't checked and why;
+   stops it. With an older OpenSSL it says, before the download and again at the
+   end, that the signature wasn't checked and why, and that the download was checked
+   against the SHA-256 in the release's file list, which came over HTTPS. A script
+   with no key refuses to install;
 3. downloads the first `*.AppImage` that `latest.json` lists (https only) to a hidden
    file in `~/Applications`, checks its size and SHA-256, and only then marks it
    executable and renames it to `~/Applications/Fluidcraft.AppImage`, the file
@@ -127,16 +129,21 @@ root. In order, it:
    the AppImage runtime does, and explains `sudo apt install fuse3` and
    `--appimage-extract-and-run` when there is none.
 
-`packaging/linux/install.sh` is a template: `scripts/install_script.py` puts in the
-public key block of `data/update-key.pem` and `fluidcraft.svg` from the same commit
-and writes `dist/install.sh` (`build.sh` runs it). A new release key therefore
-reaches the script with the next release.
+`packaging/linux/install.sh` is a template: `scripts/install_script.py` puts in
+GitHub's latest-release address, the public key block of `data/update-key.pem` and
+`fluidcraft.svg` from the same commit, and writes `dist/install.sh` (`build.sh` runs
+it). It refuses to write a release script while `data/update-key.pem` holds no key.
+A new release key therefore reaches the script with the next release.
 
-For tests only, `FLUIDCRAFT_RELEASE_URL` points it at another folder of release
-files (https, or http on this computer), and `FLUIDCRAFT_TEST_PUBLIC_KEY` at a
-public key to check the signature with; the test key works only together with
-`FLUIDCRAFT_RELEASE_URL`, and then the signature must be checked. Without them it
-always reads GitHub's release and uses the built-in key.
+The script reads no variables that change where it downloads from or which key it
+trusts. Tests write a test script instead:
+`install_script.py --test-key public.pem [--release-url URL] --out install.sh` puts
+in a throwaway key and another release folder (https, or http on this computer).
+Until the release key is in `data/update-key.pem`, `build.sh` writes such a test
+script with `tests/fixtures/update/public.pem` (its private half was deleted, so it
+can't check a real release); the release workflow refuses a commit without the
+key, and its `files` step refuses an `install.sh` that doesn't hold that key and
+GitHub's address.
 
 Tests: `scripts/test_install_script.py` (unit tests against a local web server).
 The install test (the `ubuntu` and `arch` jobs of `.github/workflows/package.yml`; the

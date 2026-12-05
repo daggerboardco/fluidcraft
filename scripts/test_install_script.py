@@ -50,6 +50,7 @@ class Release:
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f'http://127.0.0.1:{self.server.server_address[1]}'
+        self.key = None  # the private key latest.json is signed with
 
     def close(self):
         self.server.shutdown()
@@ -57,7 +58,10 @@ class Release:
 
     def publish(self, image, version='0.1.0', served=None, key=None):
         """Lists `image` in latest.json; serves `served` (default `image`) as the
-        download. Signs latest.json with `key` when given (and OpenSSL can)."""
+        download. Signs latest.json with `key` (default: the test's key) when
+        OpenSSL can; key=False leaves it unsigned."""
+        if key is None:
+            key = self.key
         listed = self.dir / f'Fluidcraft-{version}-x86_64.AppImage'
         listed.write_bytes(image)
         manifest = update_manifest.manifest(version, '2027-01-15', 'Notes.', [listed], self.url)
@@ -66,9 +70,15 @@ class Release:
         path = self.dir / 'latest.json'
         path.write_text(update_manifest.json.dumps(manifest, indent=2) + '\n')
         (self.dir / 'latest.json.sig').unlink(missing_ok=True)
-        if key and ML_DSA:
-            update_manifest.sign(path, key)
+        if key:
+            self.sign(key)
         return manifest
+
+    def sign(self, key=None):
+        """Signs latest.json as it is now (when OpenSSL can)."""
+        if ML_DSA:
+            (self.dir / 'latest.json.sig').unlink(missing_ok=True)
+            update_manifest.sign(self.dir / 'latest.json', key or self.key)
 
 
 def tool_folder(folder, leave_out=(), extra=None):
@@ -112,7 +122,11 @@ class InstallScript(unittest.TestCase):
         self.addCleanup(self.release.close)
         self.home = self.tmp / 'home'
         self.home.mkdir()
-        self.script = self.write_script(key_text=(ROOT / 'data' / 'update-key.pem').read_text())
+        # A test script: the throwaway key and this server put in when it is
+        # written, as install_script.py --test-key does.
+        self.keys = self.throwaway_keys()
+        self.release.key = self.keys / 'key.pem'
+        self.script = self.write_script((self.keys / 'public.pem').read_text())
         self.image = b'\x7fELF a stand-in AppImage ' + os.urandom(64)
 
     def throwaway_keys(self, name='keys'):
@@ -125,19 +139,16 @@ class InstallScript(unittest.TestCase):
         shutil.copy(ROOT / 'tests' / 'fixtures' / 'update' / 'public.pem', self.tmp / name)
         (self.tmp / name / 'key.pem').write_text('')
 
-    def write_script(self, key_text):
+    def write_script(self, key_text, releases=None):
         script = self.tmp / 'install.sh'
         script.write_text(install_script.render(install_script.TEMPLATE.read_text(),
-                                                key_text, install_script.ICON.read_text()))
+                                                key_text, install_script.ICON.read_text(),
+                                                releases or self.release.url))
         return script
 
-    def install(self, path=None, test_key=None, release_url=True, **env):
+    def install(self, path=None, **env):
         environment = {'HOME': str(self.home), 'LANG': 'C.UTF-8',
                        'PATH': path or os.environ.get('PATH', '/usr/bin:/bin')}
-        if release_url:
-            environment['FLUIDCRAFT_RELEASE_URL'] = self.release.url
-        if test_key:
-            environment['FLUIDCRAFT_TEST_PUBLIC_KEY'] = str(test_key)
         environment.update(env)
         run = subprocess.run(['sh'], input=self.script.read_bytes(), env=environment,
                              capture_output=True, timeout=120)
@@ -245,13 +256,28 @@ class InstallScript(unittest.TestCase):
         manifest = self.release.publish(self.image)
         manifest['downloads'][0]['url'] = 'http://example.com/' + manifest['downloads'][0]['name']
         (self.release.dir / 'latest.json').write_text(update_manifest.json.dumps(manifest))
+        self.release.sign()
         self.assert_refused(self.install(), 'is not https')
         self.assertFalse(self.installed().exists())
 
-    def test_a_release_folder_that_isnt_https_is_refused(self):
+    def test_a_release_folder_that_isnt_https_is_refused_when_the_script_is_written(self):
+        with self.assertRaisesRegex(install_script.ScriptError, 'https'):
+            self.write_script((self.keys / 'public.pem').read_text(),
+                              'http://example.com/releases')
+
+    def test_the_script_reads_no_variables_that_change_where_or_what_it_trusts(self):
+        # Earlier test builds read the release folder and a test key from the
+        # environment; a shipped script must not.
         self.release.publish(self.image)
-        run = self.install(FLUIDCRAFT_RELEASE_URL='http://example.com/releases')
-        self.assert_refused(run, 'must be an https address')
+        other = Release(self.tmp / 'other')
+        self.addCleanup(other.close)
+        other.key = self.release.key
+        other.publish(b'\x7fELF someone else ' + os.urandom(64))
+        run = self.install(FLUIDCRAFT_RELEASE_URL=other.url,
+                           FLUIDCRAFT_TEST_PUBLIC_KEY=str(self.tmp / 'nothing.pem'))
+        self.assert_ok(run)
+        self.assertEqual(self.installed().read_bytes(), self.image)
+        self.assertNotRegex(install_script.TEMPLATE.read_text(), r'\$\{?FLUIDCRAFT_')
 
     def test_a_link_where_the_appimage_goes_is_left_alone(self):
         self.release.publish(self.image)
@@ -265,63 +291,39 @@ class InstallScript(unittest.TestCase):
 
     # The signature
 
-    def test_with_no_signing_key_yet_it_says_the_signature_wasnt_checked(self):
-        # data/update-key.pem holds only explanatory text until the release key exists.
+    def test_a_script_without_a_key_installs_nothing(self):
+        # install_script.py never writes one; a script with an empty key
+        # block, however made, must not install unchecked.
+        self.script.write_text(self.script.read_text().replace(
+            (self.keys / 'public.pem').read_text().strip(), ''))
         self.release.publish(self.image)
-        run = self.install()
-        self.assert_ok(run)
-        self.assertIn("signature wasn't checked: this install script has no signing key yet",
-                      run.stdout)
-        self.assertNotIn('Checked the release', run.stdout)
+        self.assert_refused(self.install(), 'holds no release key')
+        self.assertEqual(self.applications(), [])
 
-    def test_an_openssl_older_than_3_5_installs_and_says_the_signature_wasnt_checked(self):
-        keys = self.throwaway_keys()
-        self.script = self.write_script((keys / 'public.pem').read_text())
-        self.release.publish(self.image, key=keys / 'key.pem')
+    def test_an_openssl_older_than_3_5_installs_and_says_plainly_what_was_checked(self):
+        self.release.publish(self.image)
         path = tool_folder(self.tmp / 'bin', extra={'openssl': OLD_OPENSSL})
         run = self.install(path=path)
         self.assert_ok(run)
-        self.assertIn("signature wasn't checked: that needs OpenSSL 3.5 or newer, and this "
-                      'system has OpenSSL 3.0.13', run.stdout)
-
-    def test_a_test_key_needs_an_openssl_that_can_check_it(self):
-        keys = self.throwaway_keys()
-        self.release.publish(self.image, key=keys / 'key.pem')
-        path = tool_folder(self.tmp / 'bin', extra={'openssl': OLD_OPENSSL})
-        self.assert_refused(self.install(path=path, test_key=keys / 'public.pem'),
-                            'needs OpenSSL 3.5 or newer')
-        self.assertFalse(self.installed().exists())
-
-    def test_a_test_key_without_other_release_files_is_refused(self):
-        # The real default (GitHub and the built-in key) can't be given another key.
-        self.release.publish(self.image)
-        run = self.install(release_url=False, test_key=self.tmp / 'public.pem')
-        self.assert_refused(run, 'works only with FLUIDCRAFT_RELEASE_URL')
+        self.assertIn("The release's signature wasn't checked: that needs OpenSSL 3.5 or "
+                      'newer, and this system has OpenSSL 3.0.13.', run.stdout)
+        self.assertIn("The download was checked against the SHA-256 checksum in the "
+                      "release's file list, which came over HTTPS.", run.stdout)
+        self.assertNotIn('Checked the release', run.stdout)
 
     @unittest.skipUnless(ML_DSA, 'needs OpenSSL 3.5 or newer (ML-DSA-87)')
     def test_a_signed_release_installs_and_says_its_signature_was_checked(self):
-        keys = self.throwaway_keys()
-        self.release.publish(self.image, key=keys / 'key.pem')
-        run = self.install(test_key=keys / 'public.pem')
-        self.assert_ok(run)
-        self.assertIn("Checked the release's signature.", run.stdout)
-        self.assertEqual(self.installed().read_bytes(), self.image)
-
-    @unittest.skipUnless(ML_DSA, 'needs OpenSSL 3.5 or newer (ML-DSA-87)')
-    def test_the_built_in_key_checks_the_signature(self):
-        keys = self.throwaway_keys()
-        self.script = self.write_script((keys / 'public.pem').read_text())
-        self.release.publish(self.image, key=keys / 'key.pem')
+        self.release.publish(self.image)
         run = self.install()
         self.assert_ok(run)
         self.assertIn("Checked the release's signature.", run.stdout)
+        self.assertNotIn("wasn't checked", run.stdout)
+        self.assertEqual(self.installed().read_bytes(), self.image)
 
     @unittest.skipUnless(ML_DSA, 'needs OpenSSL 3.5 or newer (ML-DSA-87)')
     def test_a_file_list_changed_after_signing_is_refused(self):
         # The dangerous change: a different AppImage, with the list changed to match it.
-        keys = self.throwaway_keys()
-        self.script = self.write_script((keys / 'public.pem').read_text())
-        self.release.publish(self.image, key=keys / 'key.pem')
+        self.release.publish(self.image)
         other = b'\x7fELF someone else ' + os.urandom(64)
         listed = self.release.dir / 'latest.json'
         manifest = update_manifest.json.loads(listed.read_text())
@@ -335,18 +337,15 @@ class InstallScript(unittest.TestCase):
 
     @unittest.skipUnless(ML_DSA, 'needs OpenSSL 3.5 or newer (ML-DSA-87)')
     def test_a_release_signed_with_another_key_is_refused(self):
-        keys, other = self.throwaway_keys('release'), self.throwaway_keys('other')
+        other = self.throwaway_keys('other')
         self.release.publish(self.image, key=other / 'key.pem')
-        self.assert_refused(self.install(test_key=keys / 'public.pem'),
-                            "doesn't match its signature")
+        self.assert_refused(self.install(), "doesn't match its signature")
         self.assertFalse(self.installed().exists())
 
     @unittest.skipUnless(ML_DSA, 'needs OpenSSL 3.5 or newer (ML-DSA-87)')
     def test_a_missing_signature_is_refused_when_it_can_be_checked(self):
-        keys = self.throwaway_keys()
-        self.release.publish(self.image)
-        self.assert_refused(self.install(test_key=keys / 'public.pem'),
-                            "Couldn't download the release's signature")
+        self.release.publish(self.image, key=False)
+        self.assert_refused(self.install(), "Couldn't download the release's signature")
         self.assertFalse(self.installed().exists())
 
     # The FUSE helper and the downloader
@@ -402,14 +401,43 @@ def built_in_key(script):
 class ScriptFile(unittest.TestCase):
     """install_script.py puts the release key and the icon of the same commit in."""
 
-    def render(self, key_text):
+    def render(self, key_text, releases=install_script.RELEASES):
         return install_script.render(install_script.TEMPLATE.read_text(), key_text,
-                                     install_script.ICON.read_text())
+                                     install_script.ICON.read_text(), releases)
 
-    def test_a_key_file_without_a_key_yet_gives_a_script_without_one(self):
-        script = self.render((ROOT / 'data' / 'update-key.pem').read_text())
-        self.assertEqual(built_in_key(script), '')
+    def test_a_release_script_is_refused_while_the_key_file_holds_no_key(self):
+        # data/update-key.pem holds only explanatory text until the release key exists.
+        with self.assertRaisesRegex(install_script.ScriptError, 'no public key'):
+            self.render((ROOT / 'data' / 'update-key.pem').read_text())
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'install.sh'
+            self.assertEqual(install_script.main(['--out', str(out)]), 1)
+            self.assertFalse(out.exists())
+
+    def test_a_release_script_reads_the_newest_release_on_github(self):
+        key = (ROOT / 'tests' / 'fixtures' / 'update' / 'public.pem').read_text()
+        script = self.render(key)
+        self.assertIn('\nRELEASES=https://github.com/daggerboardco/fluidcraft/releases/'
+                      'latest/download\n', script)
         self.assertIn(install_script.ICON.read_text().strip(), script)
+
+    def test_a_test_script_holds_the_test_key_and_release_folder(self):
+        key = ROOT / 'tests' / 'fixtures' / 'update' / 'public.pem'
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'install.sh'
+            self.assertEqual(install_script.main(['--test-key', str(key), '--release-url',
+                                                  'http://127.0.0.1:8000/release',
+                                                  '--out', str(out)]), 0)
+            script = out.read_text()
+        self.assertEqual(built_in_key(script), key.read_text().strip())
+        self.assertIn('\nRELEASES=http://127.0.0.1:8000/release\n', script)
+
+    def test_only_a_test_script_reads_another_release_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'install.sh'
+            self.assertEqual(install_script.main(['--release-url', 'https://example.com/x',
+                                                  '--out', str(out)]), 2)
+            self.assertFalse(out.exists())
 
     def test_the_key_block_is_put_in_without_the_text_around_it(self):
         key = (ROOT / 'tests' / 'fixtures' / 'update' / 'public.pem').read_text().strip()
@@ -424,9 +452,10 @@ class ScriptFile(unittest.TestCase):
             self.render(key.split('-----END')[0])
 
     def test_the_written_script_is_executable(self):
+        key = ROOT / 'tests' / 'fixtures' / 'update' / 'public.pem'
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder) / 'install.sh'
-            self.assertEqual(install_script.main(['--out', str(out)]), 0)
+            self.assertEqual(install_script.main(['--key', str(key), '--out', str(out)]), 0)
             self.assertTrue(os.access(out, os.X_OK))
             self.assertTrue(out.read_text().startswith('#!/bin/sh\n'))
 

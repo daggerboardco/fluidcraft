@@ -49,6 +49,14 @@ cp "$target_dir/release/fluidcraft-gui_${version}_x86_64.AppImage" \
    "dist/Fluidcraft-${version}-x86_64.AppImage"
 chmod 755 "dist/Fluidcraft-${version}-x86_64.AppImage"
 python3 scripts/linux_archive.py --bin-dir "$target_dir/release" --out dist --version "$version"
-# The install script the README's command runs, with this commit's update key and icon.
-python3 scripts/install_script.py --out dist/install.sh
+# The install script the README's command runs, with this commit's update key and
+# icon. Until data/update-key.pem holds the release key, a build gets a TEST
+# script with a committed key whose private half was deleted, so it can't check
+# a real release; the release workflow refuses to release without the key.
+if grep -q -- '-----BEGIN PUBLIC KEY-----' data/update-key.pem; then
+  python3 scripts/install_script.py --out dist/install.sh
+else
+  echo "data/update-key.pem holds no release key yet: dist/install.sh is a test script." >&2
+  python3 scripts/install_script.py --test-key tests/fixtures/update/public.pem --out dist/install.sh
+fi
 (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)

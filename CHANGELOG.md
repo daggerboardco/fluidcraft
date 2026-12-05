@@ -95,8 +95,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   install replaces) and a menu entry and icon under `~/.local/share`. It checks the
   download's size and SHA-256 against the release's `latest.json` before marking it
   executable, and `latest.json`'s ML-DSA-87 signature when the system's OpenSSL is 3.5
-  or newer; otherwise it says the signature wasn't checked, and why (an older OpenSSL,
-  or no signing key in the script yet). It explains how to add FUSE when there is no
+  or newer; otherwise it says plainly that the signature wasn't checked, and why, and
+  that the download was checked against the SHA-256 in the release's file list, which
+  came over HTTPS. A release's script always holds the release key: it isn't written
+  without one, and it reads no variables that change where it downloads from or which
+  key it trusts (tests write a test script with a throwaway key). It explains how to add FUSE when there is no
   setuid `fusermount3`/`fusermount`. Running it again installs the newest release in
   the same place. The release files now include `install.sh`. A new CI install test
   runs the README's command on the newest Ubuntu LTS against CI's own build, signed
