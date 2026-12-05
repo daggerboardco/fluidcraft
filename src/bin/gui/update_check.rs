@@ -248,6 +248,8 @@ fn headline(offer: &Offer, running: &str) -> String {
         Offer::CantCheck(Unreachable::Unreadable(_)) => {
             "Couldn't read the update information.".into()
         }
+        // The server answered; it just has nothing to offer yet.
+        Offer::CantCheck(Unreachable::NotPublished) => "No release has been published yet.".into(),
         Offer::CantCheck(_) => "Couldn't reach the release server to check for updates.".into(),
         Offer::SignatureFailed { .. } => "The update information didn't pass its signature \
             check, so nothing was downloaded and nothing changed."
@@ -255,12 +257,13 @@ fn headline(offer: &Offer, running: &str) -> String {
     }
 }
 
-/// Why the check couldn't answer, as a sentence.
-fn reason(why: &Unreachable) -> String {
+/// Why the check couldn't answer, as a sentence, when the headline
+/// doesn't already say it.
+fn reason(why: &Unreachable) -> Option<String> {
     match why {
-        Unreachable::NotPublished => "No release has been published yet.".into(),
-        Unreachable::Http(code) => format!("The release server answered HTTP {code}."),
-        Unreachable::Network(text) | Unreachable::Unreadable(text) => sentence(text),
+        Unreachable::NotPublished => None,
+        Unreachable::Http(code) => Some(format!("The release server answered HTTP {code}.")),
+        Unreachable::Network(text) | Unreachable::Unreadable(text) => Some(sentence(text)),
     }
 }
 
@@ -593,7 +596,9 @@ impl UpdateCheck {
                         });
                     }
                     Offer::CantCheck(why) => {
-                        ui.label(reason(why));
+                        if let Some(reason) = reason(why) {
+                            ui.label(reason);
+                        }
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             controls.push((ui.button("Try again"), Clicked::TryAgain));

@@ -115,8 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signature checks out against the public key built into the app. The dialog shows
   Checking… (with Cancel), Up to date, Update available (the version, What's new as
   plain text, the download size and a link to all release notes), Can't check (the
-  reason, with Try again; "No release has been published yet." before the first
-  release; it names "the release server") or Signature check failed (in plain words,
+  reason, with Try again; it names "the release server"; before the first release
+  it says only "No release has been published yet.") or Signature check failed (in plain words,
   with Report an issue and Close; the technical detail goes to the log). Only a signed
   version newer than the running one is offered, never a pre-release or an older
   version.
