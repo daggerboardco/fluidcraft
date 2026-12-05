@@ -377,7 +377,8 @@ fn finish_job(app: &mut Workspace) {
 /// Each run is the generated one, not shortened. FLUIDCRAFT_TEMPLATE_RANKS
 /// (default 8) sets the cores, FLUIDCRAFT_TEMPLATE_ONLY one template's id,
 /// FLUIDCRAFT_TEMPLATE_KEEP a folder that keeps the studies, and
-/// FLUIDCRAFT_TEMPLATE_LINK runs the case through a path without spaces.
+/// FLUIDCRAFT_TEMPLATE_COPY meshes and solves a copy of the case at a path
+/// without spaces.
 #[test]
 #[ignore = "requires OpenFOAM 14 via FLUIDCRAFT_OPENFOAM_BASHRC; takes minutes"]
 fn openfoam_cases_from_both_templates_mesh_and_solve() {
@@ -426,14 +427,21 @@ fn openfoam_cases_from_both_templates_mesh_and_solve() {
         );
         // OpenFOAM 14 refuses a case path with spaces (fileName::
         // stripInvalid), and a New case's folder is `Design 1/Scenario 1`:
-        // with FLUIDCRAFT_TEMPLATE_LINK set, the case is meshed and solved
-        // through a link without spaces to the same folder.
+        // with FLUIDCRAFT_TEMPLATE_COPY set, the created case is copied to a
+        // path without spaces (OpenFOAM follows a link back to the spaces)
+        // and meshed and solved there.
         let mut case = std::path::PathBuf::from(&app.case);
-        if std::env::var_os("FLUIDCRAFT_TEMPLATE_LINK").is_some() {
-            let link = models.path().join(format!("{id}-case"));
-            std::os::unix::fs::symlink(&case, &link).unwrap();
-            app.case = link.to_string_lossy().into_owned();
-            case = link;
+        if std::env::var_os("FLUIDCRAFT_TEMPLATE_COPY").is_some() {
+            let copy = models.path().join(format!("{id}-case"));
+            let copied = std::process::Command::new("cp")
+                .arg("-a")
+                .arg(&case)
+                .arg(&copy)
+                .status()
+                .unwrap();
+            assert!(copied.success());
+            app.case = copy.to_string_lossy().into_owned();
+            case = copy;
         }
         app.start(Command::Mesh { path: case.clone() });
         finish_job(&mut app);
@@ -474,6 +482,7 @@ fn openfoam_cases_from_both_templates_mesh_and_solve() {
             let to = std::path::Path::new(&keep).join(id);
             let _ = std::fs::remove_dir_all(&to);
             std::fs::rename(root.keep(), &to).unwrap();
+            let _ = std::fs::rename(&case, to.join("case-copy"));
         }
     }
 }
