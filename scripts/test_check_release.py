@@ -132,8 +132,11 @@ class PrePublishCheck(unittest.TestCase):
         self.assertIn('PASS  the install test passed on this exact commit: the release '
                       f'workflow (release.yml), which runs install-test.yml, passed for '
                       f'{fx.COMMIT}: https://github.com/example/runs/2', out)
+        # A run from another branch runs that branch's workflow files, which may
+        # skip the tests; only a run on main, started by hand, counts.
         for change in ({'conclusion': 'failure'}, {'displayTitle': f'Release {"f" * 40}'},
-                       {'workflow': 'ci.yml'}):
+                       {'workflow': 'ci.yml'}, {'headBranch': 'try-release'},
+                       {'headBranch': None}, {'event': 'push'}, {'event': 'workflow_call'}):
             with self.subTest(change):
                 self.release.settings['runs'] = [dict(release_run, **change)]
                 self.release.save_settings()

@@ -27,6 +27,8 @@ INSTALL_TEST_WORKFLOW = 'install-test.yml'
 # It calls the install test, so its successful run is the release commit's install test.
 RELEASE_WORKFLOW = 'release.yml'
 RELEASE_RUN_NAME = 'Release {commit}'
+# The release workflow's run counts only from this branch, started by hand.
+RELEASE_BRANCH = 'main'
 MANIFEST = 'latest.json'
 SIGNATURE = 'latest.json.sig'
 PUBLIC_KEY = 'data/update-key.pem'
@@ -360,7 +362,9 @@ def check_install_test(github, commit):
     """A successful install test on `commit`: a run of the install test workflow itself
     on that commit, or the release workflow's run for it, which calls the install test.
     A workflow another one calls has no run of its own (its jobs belong to the caller's
-    run), so the release workflow's install test is found through the release run."""
+    run), so the release workflow's install test is found through the release run.
+    That run counts only if it was started by hand on main: a run from another branch
+    runs that branch's workflow files, which need not run the tests."""
     def url(run):
         return f': {run["url"]}' if run.get('url') else ''
 
@@ -370,12 +374,14 @@ def check_install_test(github, commit):
         return f'{INSTALL_TEST_WORKFLOW} passed on {commit}{url(passed[0])}'
     name = RELEASE_RUN_NAME.format(commit=commit)
     passed = [r for r in github.runs(RELEASE_WORKFLOW)
-              if r.get('displayTitle') == name and r.get('conclusion') == 'success']
+              if r.get('displayTitle') == name and r.get('conclusion') == 'success'
+              and r.get('headBranch') == RELEASE_BRANCH and r.get('event') == 'workflow_dispatch']
     if passed:
         return (f'the release workflow ({RELEASE_WORKFLOW}), which runs {INSTALL_TEST_WORKFLOW}, '
                 f'passed for {commit}{url(passed[0])}')
     raise ReleaseError(f'no successful run of {INSTALL_TEST_WORKFLOW} on {commit}, and no '
-                       f'successful run "{name}" of the release workflow ({RELEASE_WORKFLOW})')
+                       f'successful run "{name}" of the release workflow ({RELEASE_WORKFLOW}) '
+                       f'started by hand on {RELEASE_BRANCH}')
 
 
 def work_folder():

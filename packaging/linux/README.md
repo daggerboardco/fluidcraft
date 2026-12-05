@@ -191,7 +191,8 @@ job passed does it create the draft release `v<version>` for that commit, with
 `latest.json` and exactly the downloads it lists (`release_workflow.py draft`); a draft
 it can't finish is deleted again. It never signs, publishes or creates a tag. Its
 successful run is what the pre-publish check accepts as the release commit's install
-test.
+test, but only a run started by hand on `main`: a run from another branch runs that
+branch's workflow files.
 
 ## Download check
 
