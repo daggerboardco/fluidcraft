@@ -237,13 +237,18 @@ def main(argv=None):
 
     if args.no_start:
         return 0
+    return start_from_menu_entry(home, args.shots / 'install-test-ubuntu.png', args.seconds)
+
+
+def start_from_menu_entry(home, shot, seconds):
+    """Starts the installed app by its menu entry's command with HOME = `home`; it must
+    still run after `seconds`. Keeps a screenshot. Returns the exit status (0 = it ran)."""
     print('== the app starts from its menu entry', flush=True)
     program = exec_path(menu_entry(home))
-    shot = args.shots / 'install-test-ubuntu.png'
     env_home = os.environ.get('HOME')
     os.environ['HOME'] = str(home)
     try:
-        code = check_app_starts.main(['--seconds', str(args.seconds),
+        code = check_app_starts.main(['--seconds', str(seconds),
                                       '--screenshot', str(shot), '--', str(program)])
     finally:
         if env_home is not None:

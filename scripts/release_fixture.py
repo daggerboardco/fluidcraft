@@ -34,6 +34,39 @@ def executable(path, body):
     return path
 
 
+def fake_gh(path, state):
+    """A stand-in `gh` at `path` serving the state folder `state` (fake_gh.py)."""
+    return executable(path, f'''
+import os, runpy, sys
+os.environ['FAKE_GH_STATE'] = {str(state)!r}
+sys.path.insert(0, {str(HERE)!r})
+runpy.run_path({str(HERE / 'fake_gh.py')!r}, run_name='__main__')
+''')
+
+
+class FakeRepo:
+    """The state behind fake_gh.py for the repository's workflow runs and issues only
+    (no draft, no keys): `runs` and `issues` as fake_gh.py describes them."""
+
+    def __init__(self, runs=(), issues=(), **settings):
+        self.dir = Path(tempfile.mkdtemp(prefix='fake-repo-'))
+        self.state = self.dir / 'state'
+        (self.state / 'assets').mkdir(parents=True)
+        (self.state / 'settings.json').write_text(json.dumps(dict(settings, runs=list(runs))))
+        (self.state / 'issues.json').write_text(json.dumps(list(issues)))
+        self.gh = fake_gh(self.dir / 'gh', self.state)
+
+    def issues(self):
+        return json.loads((self.state / 'issues.json').read_text())
+
+    def calls(self):
+        log = self.state / 'calls.log'
+        return log.read_text().splitlines() if log.exists() else []
+
+    def remove(self):
+        shutil.rmtree(self.dir)
+
+
 class Keys:
     """Two throwaway key pairs: the release's and another one."""
 
@@ -73,12 +106,7 @@ class FakeRelease:
             (self.assets / PACK_NAME).write_bytes(PACK)
         if signed:
             self.sign()
-        self.gh = executable(self.dir / 'gh', f'''
-import os, runpy, sys
-os.environ['FAKE_GH_STATE'] = {str(self.state)!r}
-sys.path.insert(0, {str(HERE)!r})
-runpy.run_path({str(HERE / 'fake_gh.py')!r}, run_name='__main__')
-''')
+        self.gh = fake_gh(self.dir / 'gh', self.state)
 
     def write_commit(self, version=VERSION, changelog=CHANGELOG, public=None, catalogue=None):
         self.commit.mkdir(parents=True, exist_ok=True)
