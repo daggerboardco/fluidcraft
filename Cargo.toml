@@ -75,42 +75,42 @@ features = ["accesskit", "wgpu", "x11", "wayland", "default_fonts"]
 optional = true
 
 [dependencies.solidcraft-ui-kit]
-git = "https://github.com/PapaEcho13/solidcraft.git"
+git = "https://github.com/tangency-labs/solidcraft.git"
 rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
 optional = true
 
 [dependencies.solidcraft-look]
-git = "https://github.com/PapaEcho13/solidcraft.git"
+git = "https://github.com/tangency-labs/solidcraft.git"
 rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
 optional = true
 
 [dependencies.solidcraft-theme]
-git = "https://github.com/PapaEcho13/solidcraft.git"
+git = "https://github.com/tangency-labs/solidcraft.git"
 rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
 optional = true
 
 [dependencies.solidcraft-ui-text]
-git = "https://github.com/PapaEcho13/solidcraft.git"
+git = "https://github.com/tangency-labs/solidcraft.git"
 rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
 optional = true
 
 [dependencies.solidcraft-ui-registry]
-git = "https://github.com/PapaEcho13/solidcraft.git"
+git = "https://github.com/tangency-labs/solidcraft.git"
 rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
 optional = true
 
 [patch.crates-io]
 # Mirror SolidCraft's own patch set: its vendored egui 0.37.0 and winit 0.30.
-ecolor = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
-eframe = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
-egui = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
-egui-wgpu = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
-egui-winit = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
-egui_glow = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
-emath = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
-epaint = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
-epaint_default_fonts = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
-winit = { git = "https://github.com/PapaEcho13/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+ecolor = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+eframe = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+egui = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+egui-wgpu = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+egui-winit = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+egui_glow = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+emath = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+epaint = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+epaint_default_fonts = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
+winit = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373" }
 
 [profile.dev]
 opt-level = 0

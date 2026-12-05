@@ -30,7 +30,7 @@ are program output, not OpenFOAM code ([OpenFOAM note](#openfoam-note)).
 ## SolidCraft interface components
 
 The pinned SolidCraft UI kit, look and theme retain their
-[LICENSE-BRAND](https://github.com/PapaEcho13/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/LICENSE-BRAND)
+[LICENSE-BRAND](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/LICENSE-BRAND)
 terms; they are not Apache-2.0 components. Section 3 requires the maintainers'
 written permission for use in another application and distribution outside
 SolidCraft. Third-party material keeps its own license, including SIL OFL 1.1
