@@ -98,6 +98,8 @@ fn retained_case(
     simulation: &fluidcraft::history::Simulation,
     setup_only: bool,
 ) -> anyhow::Result<tempfile::TempDir> {
+    // The app's own working folder, not a test folder (see clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     let root = tempfile::tempdir()?;
     for (name, asset) in simulation.assets() {
         let Some(relative) = name.strip_prefix("case/") else {
@@ -544,6 +546,8 @@ impl Workspace {
                             .flatten()
                     });
             if let Some((name, extension)) = stored {
+                // The app's own working folder, not a test folder (see clippy.toml).
+                #[allow(clippy::disallowed_methods)]
                 let source = tempfile::tempdir()?;
                 let path = source.path().join(format!("geometry.{extension}"));
                 doc.read_asset(&name, std::fs::File::create(&path)?)?;
@@ -558,6 +562,8 @@ impl Workspace {
                 paths.insert(*id, folder.to_string_lossy().into_owned());
                 continue;
             }
+            // The app's own working folder, not a test folder (see clippy.toml).
+            #[allow(clippy::disallowed_methods)]
             let root = tempfile::tempdir()?;
             let prefix = format!("scenarios/{id}/");
             let mut found = false;
@@ -710,6 +716,8 @@ impl Workspace {
                 .insert(current, self.geometry.clone());
         }
         self.start_history_work(move |doc| {
+            // The app's own working folder, not a test folder (see clippy.toml).
+            #[allow(clippy::disallowed_methods)]
             let source_root = tempfile::tempdir()?;
             let assets = history.simulations()[&id].assets();
             let geometry = if let Some((name, extension)) =
@@ -1190,7 +1198,7 @@ mod tests {
         assert_eq!(app.selected_branch(), Branch::Note);
         app.finish_history_work(HistoryCompletion::Results {
             id: 1,
-            root: tempfile::tempdir()?,
+            root: crate::test_dirs::tempdir()?,
             source: "run 1".into(),
         });
         assert_eq!(app.stage, super::super::RESULTS);
@@ -1244,7 +1252,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn uncertain_cleanup_retains_scenario_case_after_workspace_drop() -> anyhow::Result<()> {
-        let parent = tempfile::tempdir()?;
+        let parent = crate::test_dirs::tempdir()?;
         let root = tempfile::tempdir_in(parent.path())?;
         let path = root.path().to_owned();
         std::fs::write(path.join(".fluidcraft.lock"), "owned process")?;
@@ -1269,7 +1277,7 @@ mod tests {
     #[test]
     fn native_geometry_editor_requires_review_without_changing_retained_evidence(
     ) -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let source = root.path().join("source.step");
         std::fs::write(&source, b"original geometry")?;
         let mut app = Workspace {
@@ -1351,7 +1359,7 @@ mod tests {
 
     #[test]
     fn geometry_review_confirmation_persists_from_clean_reopened_document() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let source = root.path().join("source.step");
         std::fs::write(&source, b"original geometry")?;
         let mut app = Workspace {
@@ -1770,7 +1778,7 @@ mod tests {
     }
     #[test]
     fn cleared_run_variation_has_no_source_but_older_run_retains_source() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let source = root.path().join("source.step");
         std::fs::write(&source, "source A")?;
         let mut app = Workspace {
@@ -1821,7 +1829,7 @@ mod tests {
     #[test]
     fn history_payload_worker_is_exclusive_and_keeps_failed_variation_dialog() -> anyhow::Result<()>
     {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         std::fs::create_dir(root.path().join("system"))?;
         std::fs::write(root.path().join("system/controlDict"), "original")?;
         let mut app = Workspace {
@@ -1903,7 +1911,7 @@ mod tests {
         let selected = app.simulations.scenario;
         app.materials.environment.temperature_k = 355.0;
         let case = app.case.clone();
-        let locked = tempfile::tempdir()?;
+        let locked = crate::test_dirs::tempdir()?;
         app.simulations
             .case_paths
             .insert(original, locked.path().to_string_lossy().into_owned());
@@ -1986,7 +1994,7 @@ mod tests {
     }
     #[test]
     fn metadata_persistence_does_not_capture_locked_case() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = Workspace {
             case: root.path().to_string_lossy().into(),
             ..Default::default()
@@ -2008,7 +2016,7 @@ mod tests {
     }
     #[test]
     fn variation_isolated_and_old_results_stay_bound() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         for (name, value) in [
             ("system/controlDict", "setup"),
             ("constant/polyMesh/points", "mesh"),
@@ -2064,7 +2072,7 @@ mod tests {
             .rename_simulation(id, "Reference run")?;
         app.persist_history()?;
         wait_history(&mut app)?;
-        let saved = tempfile::tempdir()?;
+        let saved = crate::test_dirs::tempdir()?;
         let file = saved.path().join("history.flc");
         app.documents.document.as_mut().unwrap().save(&file)?;
         let reopened = fluidcraft::document::Document::open(&file, Default::default())?;
@@ -2091,7 +2099,7 @@ mod tests {
     }
     #[test]
     fn template_export_contains_setup_without_results_or_history() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         std::fs::create_dir_all(root.path().join("1"))?;
         std::fs::write(root.path().join("1/p"), "output")?;
         let mut app = Workspace {
@@ -2105,7 +2113,7 @@ mod tests {
         wait_history(&mut app)?;
         app.history_finish(Status::Completed)?;
         wait_history(&mut app)?;
-        let saved = tempfile::tempdir()?;
+        let saved = crate::test_dirs::tempdir()?;
         let file = saved.path().join("template.flc");
         app.export_template(file.clone())?;
         wait_history(&mut app)?;
@@ -2117,7 +2125,7 @@ mod tests {
     }
     #[test]
     fn scenario_deletions_and_recovery_keep_correct_case() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         std::fs::create_dir_all(root.path().join("system"))?;
         std::fs::write(root.path().join("system/controlDict"), "A")?;
         let mut app = Workspace {
@@ -2146,7 +2154,7 @@ mod tests {
         wait_history(&mut app)?;
         app.activate_scenario(variation)?;
         wait_history(&mut app)?;
-        let saved = tempfile::tempdir()?;
+        let saved = crate::test_dirs::tempdir()?;
         let path = saved.path().join("recovery.flc");
         capture_scenarios(
             app.documents.document.as_mut().unwrap(),

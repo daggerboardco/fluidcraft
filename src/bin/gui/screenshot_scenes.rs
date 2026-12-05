@@ -160,10 +160,20 @@ impl Shot {
     }
 }
 
+/// A Workspace that uses the STEP converter installed, if any, as the
+/// scenes always have (a test's Workspace names none by default).
+fn workspace() -> Workspace {
+    Workspace {
+        converter: None,
+        ..Default::default()
+    }
+}
+
 /// A study with an imported STEP pipe as the Fluid region (internal flow),
 /// on `stage`, its fixture's files inside `fixtures`.
 fn pipe_on(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
     let (mut app, _) = step_pipe_in(fixtures, &format!("shots-{name}"));
+    app.converter = None;
     app.domain.enabled = true;
     app.domain.set_internal(true);
     app.navigate(Route::Setup(stage));
@@ -174,6 +184,7 @@ fn pipe_on(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
 /// around it, both Unassigned.
 fn external_on(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
     let (mut app, _) = step_pipe_in(fixtures, &format!("shots-{name}"));
+    app.converter = None;
     app.domain.enabled = true;
     app.domain.set_internal(false);
     app.navigate(Route::Setup(stage));
@@ -196,6 +207,7 @@ fn results_of(shot: &mut Shot, fixtures: &std::path::Path, pressure: Option<f64>
     std::fs::create_dir_all(case.join("1")).unwrap();
     let case = case.to_string_lossy().into_owned();
     let mut app = Workspace {
+        converter: None,
         stage: SOLVE,
         home_page: false,
         case: case.clone(),
@@ -263,15 +275,15 @@ fn screenshot_scenes() {
     std::fs::create_dir_all(&dir).unwrap();
     // Every fixture is made in here; it is removed when this test ends,
     // whether a scene passed or panicked.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_dirs::tempdir().unwrap();
     let fixtures = tmp.path();
 
-    let mut app = Workspace::default();
+    let mut app = workspace();
     app.navigate(Route::Home);
     Shot::new().save(&mut app, &dir, "01-start-page");
 
     let shot = Shot::new();
-    let mut app = Workspace::default();
+    let mut app = workspace();
     app.run_menu_command(menu_bar::MenuCommand::New, &shot.ctx);
     app.choose_home(HomeAction::Blank, &shot.ctx);
     shot.save(&mut app, &dir, "02-new-case-dialog");
@@ -279,7 +291,7 @@ fn screenshot_scenes() {
     // The built-in templates (#121): the Templates page, the New case
     // dialog for each, and a case started from each with a model.
     let shot = Shot::new();
-    let mut app = Workspace::default();
+    let mut app = workspace();
     app.run_menu_command(menu_bar::MenuCommand::Templates, &shot.ctx);
     shot.save(&mut app, &dir, "02a-templates-page");
     for (template, name) in [
@@ -293,13 +305,13 @@ fn screenshot_scenes() {
         ),
     ] {
         let shot = Shot::new();
-        let mut app = Workspace::default();
+        let mut app = workspace();
         app.run_menu_command(menu_bar::MenuCommand::Templates, &shot.ctx);
         app.choose_home(HomeAction::Template(template), &shot.ctx);
         shot.save(&mut app, &dir, name);
     }
     let from_template = |template: usize, model: String, study: &str| {
-        let mut app = Workspace::default();
+        let mut app = workspace();
         app.start_new_study(crate::home::NewStudy {
             model,
             name: study.into(),
@@ -384,7 +396,7 @@ fn screenshot_scenes() {
         "inch-part.step",
         crate::geometry_import::gui_tests::INCH,
     );
-    let mut app = Workspace::default();
+    let mut app = workspace();
     app.start_new_study(crate::home::NewStudy {
         model: model.to_string_lossy().into_owned(),
         name: "Inch study".into(),
@@ -405,7 +417,7 @@ fn screenshot_scenes() {
         "inch-complex.step",
         "fixture:inch-complex",
     );
-    let mut app = Workspace::default();
+    let mut app = workspace();
     app.start_new_study(crate::home::NewStudy {
         model: model.to_string_lossy().into_owned(),
         name: "Complex inch study".into(),

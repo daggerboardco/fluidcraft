@@ -55,7 +55,7 @@ struct Fake {
 
 impl Fake {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(dir.path().join("apt/sources.list.d")).unwrap();
@@ -583,7 +583,7 @@ fn bashrc(dir: &Path, version: &str) -> PathBuf {
 
 #[test]
 fn the_solver_status_follows_the_selected_install() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let never = || -> Option<String> { panic!("asked for the package version") };
     assert_eq!(status(&Install::None, never), Solver::Missing);
     let missing = Install::Preferred(dir.path().join("gone/etc/bashrc"));

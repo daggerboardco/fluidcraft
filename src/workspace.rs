@@ -223,7 +223,8 @@ mod tests {
     }
     fn converter_cleanup(mode: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("gui-cancel-{}-{mode}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let root = test_dir.path().join(format!("gui-cancel-{mode}"));
         std::fs::create_dir_all(&root).unwrap();
         let source = root.join("source.step");
         std::fs::write(&source, "fixture").unwrap();
@@ -232,7 +233,7 @@ mod tests {
         std::fs::write(
             &converter,
             format!(
-                "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+                "#!/bin/sh\necho $$ > \"{}\"\nexec sleep 60\n",
                 pid_file.display()
             ),
         )
@@ -377,7 +378,7 @@ mod tests {
         std::fs::write(
             &bashrc,
             format!(
-                "export WM_PROJECT_DIR={}\nexport PATH={}:$PATH\nexport FLUIDCRAFT_TEST_TOOL_LOG={}\n",
+                "export WM_PROJECT_DIR=\"{}\"\nexport PATH=\"{}:$PATH\"\nexport FLUIDCRAFT_TEST_TOOL_LOG=\"{}\"\n",
                 home.display(),
                 bin.display(),
                 log.display()
@@ -389,7 +390,7 @@ mod tests {
 
     #[test]
     fn mesh_and_solve_dispatch_through_the_selected_openfoam() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let (bashrc, log) = fake_install(root.path());
         let home = root.path().join("OpenFOAM-14").display().to_string();
         let case = root.path().join("case");
@@ -479,7 +480,7 @@ mod tests {
     /// the OpenFOAM the launch names, without a job or a progress sink.
     #[tokio::test]
     async fn the_command_line_meshes_in_the_selected_openfoam() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let (bashrc, log) = fake_install(root.path());
         let case = root.path().join("case");
         std::fs::create_dir(&case).unwrap();
@@ -503,7 +504,7 @@ mod tests {
     fn the_loaded_environment_never_reaches_progress() {
         use std::os::unix::fs::PermissionsExt;
         const SECRET: &str = "fake-secret-0d1e";
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let bin = root.path().join("OpenFOAM-14/platforms/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let tool = bin.join("blockMesh");
@@ -515,7 +516,7 @@ mod tests {
         std::fs::write(
             &bashrc,
             format!(
-                "export WM_PROJECT_DIR={}\nexport PATH={}:$PATH\nexport FLUIDCRAFT_TEST_TOKEN='line one\n{SECRET}\nline three'\n",
+                "export WM_PROJECT_DIR=\"{}\"\nexport PATH=\"{}:$PATH\"\nexport FLUIDCRAFT_TEST_TOKEN='line one\n{SECRET}\nline three'\n",
                 root.path().join("OpenFOAM-14").display(),
                 bin.display()
             ),
@@ -555,7 +556,7 @@ mod tests {
     #[test]
     fn jobs_run_tools_from_the_selected_openfoam_environment() {
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let bin = root.path().join("OpenFOAM-14/platforms/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let tool = bin.join("blockMesh");
@@ -571,7 +572,7 @@ mod tests {
         std::fs::write(
             &bashrc,
             format!(
-                "export WM_PROJECT_DIR={}\nexport PATH={}:$PATH\n",
+                "export WM_PROJECT_DIR=\"{}\"\nexport PATH=\"{}:$PATH\"\n",
                 root.path().join("OpenFOAM-14").display(),
                 bin.display()
             ),

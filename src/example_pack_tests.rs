@@ -30,8 +30,8 @@ const SYNTHETIC_SHA256: &str = "8b2123eff9f778fba9a4853173d49b0245390c516ff6265c
 
 #[test]
 fn pack_is_reproducible_and_pinned() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
+    let a = crate::test_dirs::tempdir().unwrap();
+    let b = crate::test_dirs::tempdir().unwrap();
     let first = pack(a.path(), &synthetic(a.path()));
     // Same contents written later, in another order, with other mtimes.
     let other = b.path().join("built");
@@ -82,7 +82,7 @@ fn pack_is_reproducible_and_pinned() {
 
 #[test]
 fn pack_round_trips_and_refuses_links_and_leftovers() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let built = synthetic(dir.path());
     let written = pack(dir.path(), &built);
     let target = dir.path().join("unpacked");
@@ -133,7 +133,7 @@ fn raw_tar(entries: &[(&str, u8, &[u8])]) -> Vec<u8> {
 }
 
 fn unpack_raw(bytes: &[u8], limits: &Limits) -> Result<tempfile::TempDir> {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let archive = dir.path().join("a.tar.gz");
     std::fs::write(&archive, bytes).unwrap();
     let root = dir.path().join("root");
@@ -273,7 +273,7 @@ fn leftovers(dir: &Path) -> Vec<String> {
 
 #[test]
 fn install_verifies_unpacks_and_removes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let (entry, bytes) = served(dir.path());
     let base = serve(vec![(format!("/{}", entry.file_name()), reply(&bytes))]);
     let url = entry.download_url_with(Some(&base));
@@ -298,7 +298,7 @@ fn install_verifies_unpacks_and_removes() {
 
 #[test]
 fn mismatches_and_refusals_install_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let (entry, bytes) = served(dir.path());
     let mut flipped = (*bytes).clone();
     let last = flipped.len() - 1;
@@ -368,7 +368,7 @@ fn mismatches_and_refusals_install_nothing() {
 
 #[test]
 fn cancel_stops_the_download_and_installs_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let (entry, bytes) = served(dir.path());
     // Big enough to observe progress: the pinned size is the served length.
     let body = Arc::new(vec![1u8; 400_000]);
@@ -417,7 +417,7 @@ fn pinned_pipe_pack_regenerates() {
         .expect("set FLUIDCRAFT_PIPE_BUILT to the built pipe example");
     let pinned = Catalogue::pinned();
     let pipe = pinned.examples.iter().find(|e| e.id == "pipe").unwrap();
-    let out = tempfile::tempdir().unwrap();
+    let out = crate::test_dirs::tempdir().unwrap();
     let written = write_pack(Path::new(&built), out.path(), &pipe.version, RELEASE_URL).unwrap();
     assert_eq!(&written.entry, pipe);
     assert_eq!(
@@ -499,7 +499,7 @@ fn curl_ignores_curlrc_and_confines_protocols_and_redirects() {
 
 #[test]
 fn redirects_to_other_protocols_are_refused_and_install_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let (entry, bytes) = served(dir.path());
     let redirect = |to: &str| Reply {
         status: 302,
@@ -542,7 +542,7 @@ fn redirects_to_other_protocols_are_refused_and_install_nothing() {
 
 #[test]
 fn cancel_while_unpacking_installs_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let (entry, bytes) = served(dir.path());
     let base = serve(vec![(format!("/{}", entry.file_name()), reply(&bytes))]);
     let examples = dir.path().join("examples");
@@ -573,7 +573,7 @@ fn cancel_while_unpacking_installs_nothing() {
 fn the_verified_bytes_are_the_unpacked_bytes() {
     // Swapping the downloaded file after it was hashed must not change what is
     // unpacked: hashing and unpacking read one open file.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let (entry, bytes) = served(dir.path());
     let base = serve(vec![(format!("/{}", entry.file_name()), reply(&bytes))]);
     let examples = dir.path().join("examples");
@@ -604,7 +604,7 @@ fn the_verified_bytes_are_the_unpacked_bytes() {
 
 #[test]
 fn a_failed_replacement_keeps_the_old_install() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let root = dir.path().join("tiny-0.1.0");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("old"), "old").unwrap();
@@ -624,7 +624,7 @@ fn a_failed_replacement_keeps_the_old_install() {
 
 #[test]
 fn sweep_removes_stale_work_of_dead_processes_only() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let dead = 999_999_999u32; // above any pid_max
     let me = std::process::id();
     for name in [
@@ -658,7 +658,7 @@ fn sweep_removes_stale_work_of_dead_processes_only() {
 
 #[test]
 fn write_pack_applies_the_unpack_rules_and_leaves_no_partial() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let built = synthetic(dir.path());
     let deep = built.join("a/b/c/d/e/f/g/h");
     std::fs::create_dir_all(&deep).unwrap();

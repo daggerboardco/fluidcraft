@@ -455,7 +455,7 @@ fn on_arch_installing_the_libraries_cant_be_cancelled() {
 fn on_arch_a_found_source_built_openfoam_offers_nothing() {
     // The AUR's source-built openfoam-org package installs under
     // /opt/OpenFOAM/OpenFOAM-14; found and supported, it is used as it is.
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let etc = root.path().join("opt/OpenFOAM/OpenFOAM-14/etc");
     std::fs::create_dir_all(&etc).unwrap();
     std::fs::write(

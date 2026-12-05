@@ -29,7 +29,7 @@ fn density_at_20c(m: &Material) -> f64 {
 /// Apply; editing it later in the editor leaves the study's Local copy.
 #[test]
 fn a_copy_is_saved_chosen_and_assigned_and_the_study_keeps_its_local_copy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let mut app = app_in(dir.path());
     assert_eq!(
         app.my_store,
@@ -88,7 +88,7 @@ fn a_copy_is_saved_chosen_and_assigned_and_the_study_keeps_its_local_copy() {
 /// and an in-place edit changes only that material.
 #[test]
 fn two_windows_saving_keep_each_others_materials() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let file = dir.path().join(fluidcraft::my_materials::FILE_NAME);
     let editor = |name: &str, editing: Option<String>, density: f64| MaterialEditor {
         editing,
@@ -266,7 +266,7 @@ fn a_unit_chosen_in_the_editor_stays_in_the_editor() {
 /// already used is refused.
 #[test]
 fn a_failed_save_changes_nothing_and_says_why() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let mut app = app_in(dir.path());
     let editor = || MaterialEditor {
         editing: None,
@@ -306,7 +306,7 @@ fn a_failed_save_changes_nothing_and_says_why() {
 /// read is left as it is and new materials are kept for the session.
 #[test]
 fn start_up_reads_my_materials_and_never_overwrites_a_file_it_cannot_read() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let file = dir.path().join(fluidcraft::my_materials::FILE_NAME);
     let mut my = MyMaterials::default();
     let resin = my

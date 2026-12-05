@@ -1,5 +1,7 @@
 //! Real SIGKILL regression, with no storage mocks or production fault hooks.
 #![cfg(target_os = "linux")]
+#[path = "../src/test_dirs.rs"]
+mod test_dirs;
 use fluidcraft::document::{AssetKind, Document, Limits};
 use std::{
     fs,
@@ -66,7 +68,7 @@ fn wait_until(mut check: impl FnMut() -> bool, child: &mut std::process::Child) 
 #[test]
 fn atomic_save_survives_sigkill() {
     for phase in ["before", "copy", "published"] {
-        let root = tempfile::tempdir().unwrap();
+        let root = test_dirs::tempdir().unwrap();
         let staging = root.path().join("staging");
         fs::create_dir(&staging).unwrap();
         let path = root.path().join("artifact.flc");
@@ -161,7 +163,7 @@ fn killed_capture() {
 /// is gone and clears it. No lock is cleared while its owner runs.
 #[test]
 fn killed_capture_leaves_no_stale_lock() {
-    let root = tempfile::tempdir().unwrap();
+    let root = test_dirs::tempdir().unwrap();
     let case = root.path().join("case");
     fs::create_dir_all(case.join("1")).unwrap();
     std::io::copy(

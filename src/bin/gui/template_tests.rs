@@ -183,7 +183,7 @@ fn the_templates_page_and_the_dialog_name_each_template() {
 /// mesh sizes, and an inlet and an outlet that wait for faces.
 #[test]
 fn a_case_from_the_internal_flow_template_waits_for_a_model() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mut app = start(INTERNAL_FLOW, root.path());
     app.prefs.internal_flow = false;
     assert!(app.domain.internal());
@@ -240,7 +240,7 @@ fn a_case_from_the_internal_flow_template_waits_for_a_model() {
 /// the template's conditions, so Solve needs only the case and its mesh.
 #[test]
 fn the_internal_flow_template_puts_its_conditions_on_a_pipe_s_open_ends() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mut app = start(INTERNAL_FLOW, root.path());
     let pipe = crate::geometry_import::gui_tests::step_faces_text();
     with_step_faces(&mut app, root.path(), &pipe);
@@ -267,7 +267,7 @@ fn the_internal_flow_template_puts_its_conditions_on_a_pipe_s_open_ends() {
 /// name with their values.
 #[test]
 fn waiting_conditions_are_put_on_faces_or_removed() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mut app = start(INTERNAL_FLOW, root.path());
     let capsule = fluidcraft::step_faces::tagged_surface(&capsule_faces()).to_ascii();
     with_step_faces(&mut app, root.path(), &capsule);
@@ -374,7 +374,7 @@ fn waiting_conditions_are_put_on_faces_or_removed() {
 #[test]
 fn a_replaced_model_does_not_bring_back_a_template_condition() {
     for edited in [false, true] {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
         assert!(app.domain.unplaced.is_empty(), "taken by the pipe's ends");
         // Undo of the import puts the template's conditions back to wait.
@@ -455,7 +455,7 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
 /// a row the import filled, on screen and in the saved setup.
 #[test]
 fn undo_of_the_import_after_a_flow_switch_leaves_each_condition_in_one_place() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
     assert!(app.domain.unplaced.is_empty(), "taken by the pipe's ends");
     app.set_flow_type(false);
@@ -496,7 +496,7 @@ fn undo_of_the_import_after_a_flow_switch_leaves_each_condition_in_one_place() {
 /// Internal flow.
 #[test]
 fn internal_flow_built_after_a_reopen_takes_the_waiting_conditions() -> anyhow::Result<()> {
-    let root = tempfile::tempdir()?;
+    let root = crate::test_dirs::tempdir()?;
     let mut app = start(INTERNAL_FLOW, root.path());
     each_condition_in_one_place(&app, "template");
     app.set_flow_type(false);
@@ -553,7 +553,7 @@ fn internal_flow_built_after_a_reopen_takes_the_waiting_conditions() -> anyhow::
 /// study's document nor by Save setup as template….
 #[test]
 fn conditions_on_faces_are_not_saved_as_waiting() -> anyhow::Result<()> {
-    let root = tempfile::tempdir()?;
+    let root = crate::test_dirs::tempdir()?;
     let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
     let setup = app.setup_value();
     assert_eq!(
@@ -583,7 +583,7 @@ fn conditions_on_faces_are_not_saved_as_waiting() -> anyhow::Result<()> {
 /// first model.
 #[test]
 fn a_case_from_the_external_flow_template_fits_its_box_around_the_model() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let app = start(EXTERNAL_FLOW, root.path());
     assert!(app.domain.enabled && !app.domain.internal());
     assert!(app.domain.fit_to_model, "no model yet");
@@ -592,7 +592,7 @@ fn a_case_from_the_external_flow_template_fits_its_box_around_the_model() {
     let rows: Vec<String> = app.condition_rows().into_iter().map(|r| r.label).collect();
     assert_eq!(rows, ["inlet · Velocity", "outlet · Pressure"]);
     // With a model: the box is fitted around it, once.
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let app = start_with(EXTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
     assert!(!app.domain.fit_to_model);
     let bounds = app.preview_bounds().unwrap();
@@ -618,7 +618,7 @@ fn a_case_from_the_external_flow_template_fits_its_box_around_the_model() {
 /// and the next model imported is fitted in its turn.
 #[test]
 fn undo_of_the_import_puts_back_the_flow_box_and_its_fit() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mut app = start(EXTERNAL_FLOW, root.path());
     let unfitted = app.domain.setup.clone();
     let cube = cube_stl(root.path());
@@ -670,7 +670,7 @@ fn undo_of_the_import_puts_back_the_flow_box_and_its_fit() {
 /// flow template) leaves the flow box alone, and so do its Undo and Redo.
 #[test]
 fn an_import_with_nothing_to_fit_leaves_the_flow_box_alone() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mut app = start(EXTERNAL_FLOW, root.path());
     app.domain.fit_to_model = false;
     let before = app.domain.setup.clone();
@@ -720,7 +720,7 @@ fn set_field(app: &mut Workspace, stage: usize, label: &str, value: f64) {
 #[test]
 fn a_case_from_a_template_saves_as_a_template_with_the_same_setup() -> anyhow::Result<()> {
     for template in [INTERNAL_FLOW, EXTERNAL_FLOW] {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = start(template, root.path());
         let file = root.path().join("again.flc");
         app.sync_document(false)?;
@@ -796,7 +796,7 @@ fn openfoam_cases_from_both_templates_mesh_and_solve() {
     let bashrc = std::env::var("FLUIDCRAFT_OPENFOAM_BASHRC").expect("FLUIDCRAFT_OPENFOAM_BASHRC");
     let ranks: usize = std::env::var("FLUIDCRAFT_TEMPLATE_RANKS").map_or(8, |v| v.parse().unwrap());
     let only = std::env::var("FLUIDCRAFT_TEMPLATE_ONLY").ok();
-    let models = tempfile::tempdir().unwrap();
+    let models = crate::test_dirs::tempdir().unwrap();
     for (template, model) in [
         (INTERNAL_FLOW, pipe_fluid()),
         (EXTERNAL_FLOW, cube_stl(models.path())),
@@ -805,8 +805,12 @@ fn openfoam_cases_from_both_templates_mesh_and_solve() {
         if only.as_ref().is_some_and(|o| o != id) {
             continue;
         }
-        let root = tempfile::tempdir().unwrap();
-        let mut app = Workspace::default();
+        let root = crate::test_dirs::tempdir().unwrap();
+        // The real converter, for the pipe's STEP model.
+        let mut app = Workspace {
+            converter: None,
+            ..Default::default()
+        };
         app.prefs.openfoam_bashrc = bashrc.clone();
         app.allow_openfoam_environment();
         app.start_new_study(home::NewStudy {

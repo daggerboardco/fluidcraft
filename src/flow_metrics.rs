@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn vectors_load_with_their_components() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let mesh = duct();
         test_mesh::write_mesh(dir.path(), &mesh, test_mesh::Style::Ascii, false);
         let u: Vec<[f64; 3]> = (0..mesh.cells).map(|c| [c as f64, -1., 0.5]).collect();

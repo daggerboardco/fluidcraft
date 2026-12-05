@@ -10,6 +10,8 @@
 //! document and writes a recovery snapshot, as the app does every interval:
 //! the first round is the initial snapshot, rounds 1 and 2 follow a setup
 //! edit, and round 3 follows no change.
+#[path = "../src/test_dirs.rs"]
+mod test_dirs;
 use std::time::Instant;
 
 #[test]
@@ -18,7 +20,7 @@ fn recovery_snapshot_rounds_on_a_solved_case() {
     let case = std::path::PathBuf::from(
         std::env::var("FLUIDCRAFT_SNAPSHOT_CASE").expect("FLUIDCRAFT_SNAPSHOT_CASE"),
     );
-    let out = tempfile::tempdir().unwrap();
+    let out = test_dirs::tempdir().unwrap();
     let path = out.path().join("recovery.flc");
     let mut doc = fluidcraft::document::Document::new("bench", Default::default()).unwrap();
     for round in 0..4 {

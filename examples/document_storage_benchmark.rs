@@ -23,6 +23,8 @@ fn field(step: usize) -> Vec<u8> {
 }
 fn main() -> Result<()> {
     let mode = std::env::args().nth(1).unwrap_or("sqlite".into());
+    // A benchmark's scratch folder, not a test folder (see clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("sample");
     let start = Instant::now();

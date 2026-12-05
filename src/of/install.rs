@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_read_up_to_its_entry_limit() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         for i in 0..MAX_ENTRIES + 5 {
             std::fs::create_dir(root.path().join(format!("d{i}")))?;
         }
@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn a_chosen_folder_finds_its_bashrc() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let of14 = root.path().join("OpenFOAM/OpenFOAM-14");
         let bashrc = install(&of14, ORG);
         assert_eq!(bashrc_in(&of14), Some(bashrc.clone()));
@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn scan_finds_system_and_home_builds_newest_first() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let opt = root.path().join("opt");
         let home = root.path().join("home");
         install(&opt.join("openfoam13"), "export WM_PROJECT_VERSION=13\n");

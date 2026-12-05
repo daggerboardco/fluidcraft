@@ -157,7 +157,7 @@ mod tests {
     }
     #[test]
     fn selected_case_source_not_gui_material_or_snapshot() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         for &(_, path) in FILES {
             let path = root.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -181,7 +181,7 @@ mod tests {
     }
     #[test]
     fn higher_priority_material_candidates_are_never_hidden() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         for &(_, path) in FILES {
             let path = root.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -211,7 +211,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dangling_fallback_is_reported_even_with_readable_preferred_source() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         std::fs::create_dir(root.path().join("constant")).unwrap();
         std::fs::write(root.path().join("constant/physicalProperties"), "nu 9e-6;").unwrap();
         std::os::unix::fs::symlink("missing", root.path().join("constant/transportProperties"))
@@ -224,7 +224,7 @@ mod tests {
     }
     #[test]
     fn unavailable_inputs_are_not_silently_truncated_or_defaulted() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let path = root.path().join("dictionary");
         assert!(read_source(&path).is_err());
         assert!(read_source(root.path()).is_err());

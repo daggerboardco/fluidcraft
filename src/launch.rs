@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn detection_finds_a_source_build_under_home_newest_first() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::test_dirs::tempdir().unwrap();
         for release in [12, 14] {
             let etc = home.path().join(format!("OpenFOAM/OpenFOAM-{release}/etc"));
             std::fs::create_dir_all(&etc).unwrap();
@@ -409,7 +409,7 @@ mod tests {
 
     #[tokio::test]
     async fn sourced_environment_reaches_children_with_the_accelerator_default() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let bashrc = fake_bashrc(
             dir.path(),
             "export WM_PROJECT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\" && pwd)\"\nexport FLUIDCRAFT_TEST_SOURCED=yes\necho noise\n",
@@ -438,7 +438,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_sourced_accelerator_choice_is_kept() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let bashrc = fake_bashrc(
             dir.path(),
             "export WM_PROJECT_DIR=/of\nexport OMPI_MCA_accelerator=cuda\n",
@@ -449,7 +449,7 @@ mod tests {
 
     #[tokio::test]
     async fn loading_the_environment_reports_nothing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let bashrc = fake_bashrc(
             dir.path(),
             "export WM_PROJECT_DIR=/of\nexport FLUIDCRAFT_TEST_TOKEN='a\nfake-secret-0d1e\nb'\n",
@@ -469,7 +469,7 @@ mod tests {
     async fn a_conditional_accelerator_in_the_bashrc_sees_the_users_choice() {
         // `${OMPI_MCA_accelerator:-cuda}` keeps its own fallback unless the
         // user chose one: the env-loading child gets no operation default.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let bashrc = fake_bashrc(
             dir.path(),
             "export WM_PROJECT_DIR=/of\nexport OMPI_MCA_accelerator=\"${OMPI_MCA_accelerator:-cuda}\"\n",
@@ -481,7 +481,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failing_bashrc_fails_with_its_errors_and_bash_env_is_not_run() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let bashrc = fake_bashrc(
             dir.path(),
             "export WM_PROJECT_DIR=/of\necho 'first problem' >&2\necho 'compiler not found' >&2\nfalse\n",
@@ -511,7 +511,7 @@ mod tests {
         // BASH_ENV names a file bash runs first; the loader must not run it.
         let marker = dir.path().join("bash_env_ran");
         let hook = dir.path().join("hook.sh");
-        std::fs::write(&hook, format!("touch '{}'\n", marker.display())).unwrap();
+        std::fs::write(&hook, format!("touch \"{}\"\n", marker.display())).unwrap();
         let good = fake_bashrc(dir.path(), "export WM_PROJECT_DIR=/of\n");
         let run = |argv: &[String]| {
             std::process::Command::new(&argv[0])
@@ -535,7 +535,7 @@ mod tests {
     /// bashrc sees it) and reaches every tool; a sourced choice is kept.
     #[tokio::test]
     async fn a_system_default_is_set_before_the_environment_loads() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let name = "FLUIDCRAFT_TEST_HWLOC";
         let bashrc = fake_bashrc(
             dir.path(),
@@ -553,7 +553,7 @@ mod tests {
         Environment::default().apply_with(&mut command, &defaults);
         assert_eq!(command.output().unwrap().stdout, b"-gl");
         // A bashrc that chooses its own value keeps it.
-        let other = tempfile::tempdir().unwrap();
+        let other = crate::test_dirs::tempdir().unwrap();
         let own = fake_bashrc(
             other.path(),
             &format!("export WM_PROJECT_DIR=/of\nexport {name}=all\n"),
@@ -572,7 +572,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_file_that_is_not_an_openfoam_bashrc_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let bashrc = fake_bashrc(dir.path(), "export SOMETHING=else\n");
         let error = Environment::from_bashrc(&bashrc)
             .await

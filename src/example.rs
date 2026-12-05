@@ -954,7 +954,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_build_leaves_no_output_directory() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pipe");
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let out = root.path().join("pipe");
         let options = BuildOptions {
             solidcraft: Some(root.path().join("missing-solidcraft-cli")),
@@ -972,7 +972,7 @@ mod tests {
     #[tokio::test]
     async fn an_existing_output_is_refused() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pipe");
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         std::fs::write(root.path().join("keep"), "x").unwrap();
         let err = build(&dir, root.path(), &BuildOptions::default())
             .await

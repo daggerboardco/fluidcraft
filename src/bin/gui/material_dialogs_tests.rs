@@ -391,7 +391,7 @@ fn an_environment_outside_the_fluid_data_warns_without_blocking() {
 /// library changes: values come only from its Local copy.
 #[test]
 fn a_study_opens_with_its_local_copy_after_the_library_changes() -> anyhow::Result<()> {
-    let root = tempfile::tempdir()?;
+    let root = crate::test_dirs::tempdir()?;
     let path = root.path().join("study.flc");
     let mut app = Workspace::default();
     assert!(app.apply_material(&["flow_box".into()], "default/fluid/water"));

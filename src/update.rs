@@ -303,6 +303,8 @@ pub fn check(
     install: &Install,
     cancel: &AtomicBool,
 ) -> Option<Offer> {
+    // The app's own working folder, not a test folder (see clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     let folder = match tempfile::tempdir() {
         Ok(folder) => folder,
         Err(e) => {

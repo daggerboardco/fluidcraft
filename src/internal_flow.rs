@@ -2032,7 +2032,7 @@ mod tests {
 
     #[test]
     fn binary_stl_is_refused_with_a_reason() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let path = dir.path().join("fluid.stl");
         let mut bytes = vec![0u8; 84 + 50];
         bytes[80] = 1;
@@ -2667,7 +2667,7 @@ mod review_tests {
 
     #[tokio::test]
     async fn internal_case_numerics_and_run_length() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let stl = dir.path().join("fluid.stl");
         let surface = cylinder(5., 30., 32);
         std::fs::write(&stl, surface.to_ascii()).unwrap();
@@ -2740,7 +2740,7 @@ mod review_tests {
 
     #[test]
     fn oversized_stl_is_refused_before_parsing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let path = dir.path().join("fluid.stl");
         let text = cylinder(5., 20., 16).to_ascii();
         std::fs::write(&path, &text).unwrap();

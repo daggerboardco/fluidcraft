@@ -777,7 +777,7 @@ mod lock_tests {
 
     #[test]
     fn a_lock_names_its_owner_and_is_removed_with_it() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         let lock = RunLock::acquire_for_capture(case.path()).unwrap();
         let owner: LockOwner =
             serde_json::from_slice(&std::fs::read(case.path().join(LOCK_FILE)).unwrap()).unwrap();
@@ -793,7 +793,7 @@ mod lock_tests {
 
     #[test]
     fn a_lock_left_by_an_exited_process_is_cleared_on_the_next_acquire() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         write_lock(case.path(), &dead_owner(LockPurpose::Capture));
         assert_eq!(dead_owner(LockPurpose::Capture).liveness(), Liveness::Dead);
         let lock = RunLock::acquire(case.path()).expect("stale lock cleared");
@@ -823,7 +823,7 @@ mod lock_tests {
 
     #[test]
     fn a_lock_without_an_owner_or_with_a_tool_in_the_case_is_kept() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         std::fs::write(case.path().join(LOCK_FILE), "").unwrap();
         assert_eq!(clear_stale_lock(case.path()).unwrap(), StaleLock::Unknown);
         assert!(RunLock::acquire(case.path()).is_err());
@@ -846,7 +846,7 @@ mod lock_tests {
     /// the PID was reused, so the owner is gone.
     #[test]
     fn a_reused_pid_with_another_start_time_is_dead() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         let reused = LockOwner {
             start: Some(own_start() + 1),
             ..LockOwner::current(LockPurpose::Mutation)
@@ -864,7 +864,7 @@ mod lock_tests {
     /// in another PID namespace, or names no machine (an older record).
     #[test]
     fn a_lock_from_another_machine_or_namespace_is_kept() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         let dead = dead_owner(LockPurpose::Mutation);
         assert_eq!(dead.liveness(), Liveness::Dead);
         let elsewhere = [
@@ -909,7 +909,7 @@ mod lock_tests {
     /// may still run: the lock is kept.
     #[test]
     fn a_lock_is_kept_when_processes_cannot_be_seen() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
         for probe in [
             TestProbe {
@@ -936,7 +936,7 @@ mod lock_tests {
     /// cleared automatically. One on a known local file system is judged.
     #[test]
     fn only_a_lock_on_a_known_local_file_system_is_judged() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         // NFS, SMB2, FUSE, Ceph, 9P, and a type this version does not know.
         for magic in [
             0x6969,
@@ -970,7 +970,7 @@ mod lock_tests {
     /// its owner: the lock is Unknown and kept.
     #[test]
     fn an_empty_or_unreadable_clearing_record_is_unknown() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
         let clearing = case.path().join(format!("{LOCK_FILE}.clearing"));
         for text in [&b""[..], b"{not json"] {
@@ -983,7 +983,7 @@ mod lock_tests {
     /// The `.clearing` record is never seen empty: it appears with its owner.
     #[test]
     fn the_clearing_record_appears_with_its_owner() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
         let clearing = case.path().join(format!("{LOCK_FILE}.clearing"));
         let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -1003,7 +1003,7 @@ mod lock_tests {
     /// `.clearing`), acquiring waits briefly for it instead of failing.
     #[test]
     fn acquire_waits_while_this_process_clears_the_lock() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
         let clearing = case.path().join(format!("{LOCK_FILE}.clearing"));
         std::fs::write(
@@ -1041,7 +1041,7 @@ mod lock_tests {
     /// again. Acquiring tries again and gets the case.
     #[test]
     fn acquire_tries_again_when_this_process_finishes_clearing_mid_check() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
         let clearing = case.path().join(format!("{LOCK_FILE}.clearing"));
         std::fs::write(
@@ -1067,7 +1067,7 @@ mod lock_tests {
     /// clear). The lock is gone, so acquiring tries again and gets the case.
     #[test]
     fn acquire_tries_again_when_another_clearer_removed_the_lock_mid_check() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
         let clearing = case.path().join(format!("{LOCK_FILE}.clearing"));
         std::fs::write(
@@ -1095,7 +1095,7 @@ mod lock_tests {
     /// must find the new lock and keep it.
     #[test]
     fn a_late_clearer_never_removes_the_lock_that_replaced_a_stale_one() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
         let mut fresh = None;
         let late = clear_stale_lock_then(case.path(), || {
@@ -1125,7 +1125,7 @@ mod lock_tests {
     /// mid-way leaves the lock to the user.
     #[test]
     fn only_one_process_clears_at_a_time() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
         let clearing = case.path().join(format!("{LOCK_FILE}.clearing"));
         std::fs::write(
@@ -1151,7 +1151,7 @@ mod lock_tests {
     #[test]
     fn concurrent_clearers_and_owners_never_share_the_case() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         let holders = AtomicUsize::new(0);
         let taken = AtomicUsize::new(0);
         let stale = serde_json::to_vec(&dead_owner(LockPurpose::Mutation)).unwrap();
@@ -1194,7 +1194,7 @@ mod lock_tests {
 
     #[test]
     fn only_a_capture_lock_lets_inspection_read_the_case() {
-        let case = tempfile::tempdir().unwrap();
+        let case = crate::test_dirs::tempdir().unwrap();
         assert!(!locked_for_reading(case.path()));
         let capture = RunLock::acquire_for_capture(case.path()).unwrap();
         assert!(!locked_for_reading(case.path()));

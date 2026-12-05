@@ -240,7 +240,7 @@ fn undo_and_redo_restore_what_save_writes_and_save_keeps_the_history() -> anyhow
 
 #[test]
 fn open_recovery_and_new_clear_the_history() -> anyhow::Result<()> {
-    let root = tempfile::tempdir()?;
+    let root = crate::test_dirs::tempdir()?;
     let path = root.path().join("study.flc");
     let mut app = Workspace::default();
     app.save_document(path.clone())?;
@@ -324,7 +324,7 @@ fn type_ranks(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, text: 
 fn typed_ranks_are_committed_by_ctrl_s_and_saved() -> anyhow::Result<()> {
     let ctx = context();
     for size in SIZES {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("study.flc");
         let mut app = Workspace::default();
         app.save_document(path.clone())?;
@@ -357,7 +357,7 @@ fn typed_ranks_are_committed_by_ctrl_s_and_saved() -> anyhow::Result<()> {
 fn typed_ranks_are_committed_before_a_solve_starts() {
     let ctx = context();
     for size in SIZES {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _case) = crate::stages::tests::open_case(dir.path());
         frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(app.solve_needs(), vec![], "{size:?}: {}", app.status);
@@ -687,7 +687,7 @@ fn undoing_a_resize_of_a_step_model_runs_no_tool() {
 /// older one still puts back its file, unit and names.
 #[test]
 fn only_the_newest_imports_keep_the_replaced_model_in_memory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let mut app = Workspace {
         case: dir.path().join("case").to_string_lossy().into_owned(),
         ..Default::default()

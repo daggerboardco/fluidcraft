@@ -358,7 +358,8 @@ mod tests {
 
     #[test]
     fn a_cases_density_is_its_material_snapshots_and_a_link_is_refused() {
-        let dir = std::env::temp_dir().join(format!("pressure-case-{}", std::process::id()));
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("pressure-case");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("constant")).unwrap();
         // No material: no density (the default transport properties).

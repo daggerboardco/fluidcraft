@@ -68,6 +68,8 @@ fn rss() -> String {
         .join(" ")
 }
 fn main() -> Result<()> {
+    // A benchmark's scratch folder, not a test folder (see clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     let root = tempfile::tempdir()?;
     let path = root.path().join("scale.flc");
     println!("baseline {}", rss());

@@ -487,6 +487,8 @@ pub async fn step_to_faces(input: &Path, solidcraft_bin: &Path) -> Result<Vec<Fa
         ))
         .into());
     }
+    // The app's own working folder, not a test folder (see clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     let staging = tempfile::Builder::new()
         .prefix(".fluidcraft-faces-")
         .tempdir()
@@ -1113,16 +1115,15 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn step_faces_come_through_the_converter_script() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
+        // The 3MF beside the script, which finds it whatever the folder's
+        // name (it has a space and an apostrophe).
         let prepared = dir.path().join("prepared.3mf");
         std::fs::write(&prepared, tagged_cylinder(true)).unwrap();
         let fake = dir.path().join("fake-solidcraft");
         std::fs::write(
             &fake,
-            format!(
-                "#!/bin/sh\n# args: run <script> --in <step> --quiet\n[ \"$1\" = run ] && [ \"$3\" = --in ] || exit 9\nout=$(sed 's/.*\"path\":\"\\([^\"]*\\)\".*/\\1/' \"$2\")\ngrep -q 3mf-tagged \"$2\" || exit 8\ncp {} \"$out\"\n",
-                prepared.display()
-            ),
+            "#!/bin/sh\n# args: run <script> --in <step> --quiet\n[ \"$1\" = run ] && [ \"$3\" = --in ] || exit 9\nout=$(sed 's/.*\"path\":\"\\([^\"]*\\)\".*/\\1/' \"$2\")\ngrep -q 3mf-tagged \"$2\" || exit 8\ncp \"$(dirname \"$0\")/prepared.3mf\" \"$out\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();

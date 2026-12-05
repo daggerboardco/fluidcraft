@@ -87,7 +87,7 @@ struct Fixture {
 /// A workspace whose catalogue pins one synthetic pack, served by a local
 /// server at `path` (or not at all: `None` answers 404).
 fn fixture(reply: impl FnOnce(&Arc<Vec<u8>>) -> Option<Reply>) -> Fixture {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let built = built_example(root.path());
     let written = pack::write_pack(
         &built,
@@ -536,7 +536,11 @@ fn an_opened_example_populates_every_stage() {
 fn the_pipe_example_populates_every_stage() {
     let built = std::env::var("FLUIDCRAFT_PIPE_BUILT").expect("FLUIDCRAFT_PIPE_BUILT");
     let ctx = context();
-    let mut app = Workspace::default();
+    // The real converter, should the example's model be previewed again.
+    let mut app = Workspace {
+        converter: None,
+        ..Default::default()
+    };
     app.examples.dir = None;
     let path = std::path::Path::new(&built).join("pipe.flc");
     app.request_document_action(documents::Action::OpenExample(path), &ctx);

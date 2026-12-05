@@ -8,6 +8,8 @@
 //! the pressure drop. The generated case runs three flow-through times; this
 //! test overrides that with `FLUIDCRAFT_PIPE_END_TIME` (default 0.2 s) and
 //! `FLUIDCRAFT_PIPE_RANKS` (default 1) control that solve.
+#[path = "../src/test_dirs.rs"]
+mod test_dirs;
 use fluidcraft::{
     domain::Setup,
     internal_flow::{fixtures, InternalFlow},
@@ -16,11 +18,13 @@ use fluidcraft::{
 use std::path::Path;
 use std::process::Command;
 
+/// Run an OpenFOAM tool on `case` as the app does: in the Case folder, so
+/// the case's own `system/configDict` lets a path with spaces through
+/// (docs/adr/0024); `-case` with such a path is refused.
 fn tool(case: &Path, program: &str, args: &[&str]) -> String {
     let output = Command::new(program)
         .args(args)
-        .arg("-case")
-        .arg(case)
+        .current_dir(case)
         .output()
         .unwrap_or_else(|e| {
             panic!("{program} unavailable ({e}); source the OpenFOAM 14 environment")
@@ -104,7 +108,7 @@ async fn mesh(case: &Path, stl: &Path, flow: InternalFlow) -> Mesh {
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn generated_cylinder_meshes_its_fluid_region() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_dirs::tempdir().unwrap();
     let (radius, length, segments) = (5., 30., 64);
     let surface = fixtures::cylinder(radius, length, segments);
     let stl = dir.path().join("fluid.stl");
@@ -126,7 +130,7 @@ async fn pipe_example_meshes_and_solves() {
     let ranks: usize = std::env::var("FLUIDCRAFT_PIPE_RANKS")
         .map(|r| r.parse().unwrap())
         .unwrap_or(1);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_dirs::tempdir().unwrap();
     let case = dir.path().join("pipe");
     let mesh = mesh(&case, Path::new(&stl), InternalFlow::default()).await;
     // Pipe example (CONTEXT.md): about 170,000 cells at 0.5 mm with 3 layers;
@@ -213,7 +217,7 @@ fn patch_flow(case: &Path, patch: &str) -> f64 {
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn boundary_conditions_drive_the_flow_as_set() {
     use fluidcraft::internal_flow::{Boundary, Profile};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_dirs::tempdir().unwrap();
     let (radius, length, segments) = (5., 30., 48);
     let surface = fixtures::cylinder(radius, length, segments);
     let stl = dir.path().join("fluid.stl");

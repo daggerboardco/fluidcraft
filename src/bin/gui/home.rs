@@ -136,6 +136,8 @@ pub(super) fn read_display_surface_within(
         limit >> 20
     );
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // The app's own working folder, not a test folder (see clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     let root = std::env::temp_dir().join(format!(
         "fluidcraft-display-{}-{}",
         std::process::id(),
@@ -429,7 +431,7 @@ impl Workspace {
             command: fluidcraft::cli::GeometryCommand::Faces {
                 input: staged,
                 out: out.clone(),
-                solidcraft: None,
+                solidcraft: self.converter.clone(),
             },
         });
         if self.job.is_some() || self.documents.persisting() {
@@ -476,6 +478,8 @@ impl Workspace {
             return None;
         }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        // The app's own working folder, not a test folder (see clippy.toml).
+        #[allow(clippy::disallowed_methods)]
         let root = std::env::temp_dir().join(format!(
             "fluidcraft-preview-{}-{}",
             std::process::id(),
@@ -1470,7 +1474,15 @@ endsolid test
         preview: &str,
         scale: f32,
     ) -> (Workspace, std::path::PathBuf) {
-        fixture_in(&std::env::temp_dir(), name, preview, scale)
+        fixture_in(&kept_parent(), name, preview, scale)
+    }
+    /// One test folder for the whole test run, never removed, for the
+    /// fixtures that leave their own folders in it (`fixture_with`,
+    /// `step_pipe`); their names hold the process id and the test's name.
+    pub(in super::super) fn kept_parent() -> std::path::PathBuf {
+        static PARENT: std::sync::LazyLock<std::path::PathBuf> =
+            std::sync::LazyLock::new(|| crate::test_dirs::tempdir().unwrap().keep());
+        PARENT.clone()
     }
     /// As [`fixture_with`], with the fixture's folder made inside `parent`.
     pub(in super::super) fn fixture_in(
@@ -1543,7 +1555,7 @@ endsolid test
     }
     #[test]
     fn failed_generated_surface_read_replaces_reading_status() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let mut app = Workspace {
             case: root.path().to_string_lossy().into_owned(),
             ..Default::default()
@@ -1573,7 +1585,7 @@ endsolid test
                 app.choose_home(HomeAction::New, &egui::Context::default());
             }
             app.choose_home(HomeAction::Blank, &egui::Context::default());
-            let location = tempfile::tempdir().unwrap();
+            let location = crate::test_dirs::tempdir().unwrap();
             let case = location.path().join("Study 1/Design 1/Scenario 1");
             let case = case.to_string_lossy();
             app.finish_folder_pick(Ok(Some(location.path().into())));
@@ -1651,7 +1663,7 @@ endsolid test
     }
     #[test]
     fn the_new_case_check_is_kept_until_an_input_changes_or_start() {
-        let location = tempfile::tempdir().unwrap();
+        let location = crate::test_dirs::tempdir().unwrap();
         let mut app = Workspace::default();
         app.choose_home(HomeAction::Blank, &egui::Context::default());
         app.pending_location = location.path().to_string_lossy().into_owned();
@@ -1689,7 +1701,7 @@ endsolid test
         // Start needs the location the dialog asks for.
         app.accept_selection();
         assert_eq!(app.route(), Route::Templates);
-        let location = tempfile::tempdir().unwrap();
+        let location = crate::test_dirs::tempdir().unwrap();
         app.pending_location = location
             .path()
             .join("box-case")
@@ -1715,7 +1727,7 @@ endsolid test
         assert_eq!(app.route(), Route::Setup(0));
         // A chooser result outside the New case dialog changes nothing.
         app.navigate(Route::New);
-        app.finish_folder_pick(Ok(Some(std::env::temp_dir())));
+        app.finish_folder_pick(Ok(Some(location.path().to_path_buf())));
         assert_eq!(app.route(), Route::New);
         assert_eq!(app.case, second.to_string_lossy());
         let (recent, recent_root) =
@@ -1978,6 +1990,8 @@ endsolid test
             geometry: original.to_string_lossy().into_owned(),
             scale: 0.001,
             case: root.join("created-case").to_string_lossy().into_owned(),
+            // The real converter, found as the app finds it.
+            converter: None,
             ..Default::default()
         };
         app.preview_geometry();

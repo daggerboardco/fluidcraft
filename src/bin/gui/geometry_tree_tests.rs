@@ -531,7 +531,7 @@ fn nested_geometry_pieces_fold_and_left_goes_to_the_parent_piece() {
 /// view and picking, and the hidden set is saved with the document.
 #[test]
 fn each_body_of_a_step_model_is_a_piece_that_hides_its_own_faces() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let mut app = two_bodies(dir.path());
     let labels: Vec<String> = app
         .geometry_pieces()
@@ -581,7 +581,7 @@ fn each_body_of_a_step_model_is_a_piece_that_hides_its_own_faces() {
 /// model stays hidden and each body can be shown again from its row.
 #[test]
 fn a_hidden_model_from_before_bodies_were_pieces_hides_every_body() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let mut app = two_bodies(dir.path());
     app.geometry_tree.hidden = fluidcraft::geometry_tree::Hidden::from_value(
         &serde_json::json!({"version": 1, "hidden": ["body"]}),
@@ -612,7 +612,7 @@ fn a_hidden_model_from_before_bodies_were_pieces_hides_every_body() {
 /// saving again keeps them.
 #[test]
 fn the_material_of_a_model_from_before_bodies_were_pieces_is_each_bodys() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let mut app = two_bodies(dir.path());
     let steel = fluidcraft::material_library::lookup("default/solid/stainless-steel-304").unwrap();
     app.materials = Default::default();
@@ -654,7 +654,7 @@ fn the_material_of_a_model_from_before_bodies_were_pieces_is_each_bodys() {
 #[test]
 fn a_hidden_model_with_a_full_hidden_list_stays_hidden_whole() {
     use fluidcraft::geometry_tree::{Hidden, MAX_HIDDEN};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let mut app = two_bodies(dir.path());
     let mut hidden = Hidden::default();
     assert!(hidden.set_visible(&Key::Body, false));

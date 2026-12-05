@@ -125,7 +125,7 @@ fn a_set_initial_velocity_is_a_named_command_that_reaches_the_case() {
 /// New command, run as the window runs it.
 #[test]
 fn the_case_is_written_with_the_set_initial_condition() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let mut app = Workspace {
         case: dir.path().join("case").to_string_lossy().into_owned(),
         ..Default::default()
@@ -344,7 +344,7 @@ fn an_unreadable_entry_of_a_fluid_body_blocks_the_case_until_it_is_set() {
         study_tree::Mark::Needs(_)
     ));
     // Saved and opened again: kept, and the open status says so.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let path = dir.path().join("unreadable.flc");
     app.save_document(path.clone()).unwrap();
     crate::home::tests::drain(&mut app);

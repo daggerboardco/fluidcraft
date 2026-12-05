@@ -27,6 +27,12 @@ Terms are those of the [domain glossary](CONTEXT.md).
 - Each rule above has a test of its failure path (a link, a non-empty folder, a failed
   rename, a shared folder), not only of the success path.
 
+## Undo
+
+- Every change you can see in a **Scenario**'s setup is a **Setup command** that Undo
+  reverses, including follow-on changes the app makes itself (a fit to the model, a
+  value carried over, a table re-sorted). Its test does the change, Undo, and Redo.
+
 ## User-visible text
 
 - Use the glossary terms in [CONTEXT.md](CONTEXT.md): the **Design study tree** branch

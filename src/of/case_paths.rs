@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_case_whose_path_has_a_space_gets_the_config() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let case = case_in(dir.path(), "Design 1/Scenario 1");
         allow_case_path(&case).unwrap();
         assert_eq!(fs::read_to_string(case.join(CONFIG)).unwrap(), CONFIG_TEXT);
@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn a_case_reached_through_a_link_without_spaces_is_checked_by_its_real_path() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let case = case_in(dir.path(), "My Studies/Design 1/Scenario 1");
         let link = dir.path().join("case_link");
         std::os::unix::fs::symlink(&case, &link).unwrap();
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn a_case_whose_path_openfoam_accepts_is_left_alone() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let case = case_in(dir.path(), "Design_1/Scenario_1");
         if path_refused(&case) {
             return; // The temporary folder itself has a space.
@@ -211,7 +211,7 @@ mod tests {
     /// with any other name, does not stop the file being written.
     #[test]
     fn a_leftover_temporary_file_does_not_get_in_the_way() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let case = case_in(dir.path(), "My case");
         let leftover = case
             .join("system")
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn runs_at_the_same_time_write_the_file_once_and_leave_nothing_else() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let case = case_in(dir.path(), "My case");
         let barrier = std::sync::Barrier::new(8);
         std::thread::scope(|scope| {
@@ -246,7 +246,7 @@ mod tests {
     /// A file that appears after the check is never replaced.
     #[test]
     fn a_file_already_there_is_never_replaced_and_nothing_is_left() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let path = dir.path().join("configDict");
         fs::write(&path, "own").unwrap();
         write_new(&path, CONFIG_TEXT).unwrap();
@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn the_users_own_config_is_never_changed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let case = case_in(dir.path(), "My case");
         let own = "DebugSwitches { level 0; }\n";
         fs::write(case.join(CONFIG), own).unwrap();
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_link_in_place_of_the_config_or_system_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let target = dir.path().join("elsewhere");
         fs::write(&target, "x").unwrap();
         let case = case_in(dir.path(), "My case");
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn a_folder_without_system_is_not_made_a_case() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let folder = dir.path().join("Not a case");
         fs::create_dir(&folder).unwrap();
         allow_case_path(&folder).unwrap();
@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn a_case_reached_through_a_link_is_blamed_by_its_real_path() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let case = case_in(dir.path(), "My Studies/Scenario 1");
         let link = dir.path().join("case_link");
         std::os::unix::fs::symlink(&case, &link).unwrap();

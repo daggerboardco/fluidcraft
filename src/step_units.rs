@@ -978,7 +978,7 @@ mod tests {
     #[test]
     fn the_converter_version_is_asked_of_the_converter() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.path().join(name);
             std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -1050,7 +1050,7 @@ mod tests {
         // checked one: set CHECKED_CONVERTER to the version printed here.
         println!("CONVERTER version: {:?}", converter_version(&converter));
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         // Metres per number of each fixture, as its file means them.
         let meant = |name: &str| match name {
             "inch-factor" | "inch-complex" | "inch-complex-reversed" | "inch-name-only" => 0.0254,
@@ -1270,7 +1270,7 @@ mod tests {
     /// is not, and counts as not read.
     #[test]
     fn the_end_of_a_large_file_is_read_too() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let mm = "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
         let padding = "#100=PRODUCT('it''s a ;\n#2=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));','','',());\n".repeat(2000);
         // The context and its unit after the padding, at the end.

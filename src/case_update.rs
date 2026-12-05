@@ -414,7 +414,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_same_settings_rewrite_nothing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (case, setup) = internal_case(dir.path()).await;
         let material = water(293.15);
         let update = update_case(&case, &settings(Some(&setup), &material)).unwrap();
@@ -442,7 +442,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_external_part_case_is_reproduced_and_its_wall_layers_follow_the_setting() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let stl = dir.path().join("part.stl");
         let mut part = cylinder(5., 30., 16);
         let triangles = part.regions.drain(..).flat_map(|r| r.triangles).collect();
@@ -498,7 +498,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_temperature_edit_rewrites_the_fluid_properties_only() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (case, setup) = internal_case(dir.path()).await;
         let before = std::fs::read_to_string(case.join("constant/transportProperties")).unwrap();
         let material = water(313.15);
@@ -518,7 +518,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_inlet_edit_rewrites_the_fields_and_run_length_but_not_the_mesh() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (case, mut setup) = internal_case(dir.path()).await;
         setup
             .internal
@@ -539,7 +539,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cell_size_edit_keeps_the_mesh_and_results_and_says_they_are_stale() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (case, mut setup) = internal_case(dir.path()).await;
         // A meshed and solved case.
         std::fs::create_dir_all(case.join("constant/polyMesh")).unwrap();
@@ -563,7 +563,7 @@ mod tests {
 
     #[tokio::test]
     async fn renamed_regions_replace_the_fluid_region() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (case, mut setup) = internal_case(dir.path()).await;
         let mut surface = cylinder(5., 30., 32);
         for region in &mut surface.regions {
@@ -612,7 +612,7 @@ mod tests {
         // folder). Whatever was replaced before it is named in the message.
         let mut any_replaced = false;
         for blocked in ["constant/transportProperties", "fluidcraft-material.json"] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::test_dirs::tempdir().unwrap();
             let (case, setup) = internal_case(dir.path()).await;
             update_case(&case, &settings(Some(&setup), &water(293.15))).unwrap();
             let other = if blocked == "fluidcraft-material.json" {
@@ -654,7 +654,7 @@ mod tests {
     #[tokio::test]
     async fn leftover_temporary_files_are_removed_by_the_next_update() {
         // A crash between writing and renaming leaves temporary files.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (case, setup) = internal_case(dir.path()).await;
         for stray in [
             "constant/.transportProperties.fluidcraft-update",
@@ -671,7 +671,7 @@ mod tests {
         // A temperature change rewrites two files; whichever one cannot be
         // written, the other must not have been replaced either.
         for blocked in ["constant/transportProperties", "fluidcraft-material.json"] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::test_dirs::tempdir().unwrap();
             let (case, setup) = internal_case(dir.path()).await;
             let material = water(293.15);
             update_case(&case, &settings(Some(&setup), &material)).unwrap();
@@ -706,7 +706,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_created_and_unlocked_cases_are_updated() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let material = water(293.15);
         let error = update_case(dir.path(), &settings(None, &material)).unwrap_err();
         assert!(error.to_string().contains("not been created"), "{error}");
