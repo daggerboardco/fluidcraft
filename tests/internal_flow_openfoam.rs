@@ -18,11 +18,13 @@ use fluidcraft::{
 use std::path::Path;
 use std::process::Command;
 
+/// Run an OpenFOAM tool on `case` as the app does: in the Case folder, so
+/// the case's own `system/configDict` lets a path with spaces through
+/// (docs/adr/0024); `-case` with such a path is refused.
 fn tool(case: &Path, program: &str, args: &[&str]) -> String {
     let output = Command::new(program)
         .args(args)
-        .arg("-case")
-        .arg(case)
+        .current_dir(case)
         .output()
         .unwrap_or_else(|e| {
             panic!("{program} unavailable ({e}); source the OpenFOAM 14 environment")

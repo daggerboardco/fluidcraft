@@ -111,7 +111,11 @@ async fn a_case_opened_through_a_link_without_spaces_meshes() {
     std::fs::write(&stl, fixtures::cylinder(5., 30., 32).to_ascii()).unwrap();
     let case = new_study(&dir.path().join("My Studies"), "Linked pump");
     create_case(&case, &stl).await;
-    let link = dir.path().join("linked_case");
+    // The link itself in a folder without spaces: the case it reaches is
+    // still under "My Studies".
+    #[allow(clippy::disallowed_methods)] // this test needs a path without spaces
+    let plain = tempfile::tempdir().unwrap();
+    let link = plain.path().join("linked_case");
     std::os::unix::fs::symlink(&case, &link).unwrap();
     assert!(!case_paths::path_refused(&link), "{}", link.display());
     {
