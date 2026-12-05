@@ -80,27 +80,29 @@ pub fn allow_case_path(case: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e).with_context(|| format!("reading {}", config.display())),
     }
-    // Written beside it and linked into place, so the file is never seen
-    // half written and nothing that appeared meanwhile is replaced.
-    let temporary = system.join(format!(".configDict.fluidcraft-{}", std::process::id()));
-    let written = (|| -> std::io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(CONFIG_TEXT.as_bytes())?;
-        file.sync_all()?;
-        match fs::hard_link(&temporary, &config) {
-            Ok(()) => Ok(()),
-            // A file appeared meanwhile: it is left as it is.
-            Err(_) if fs::symlink_metadata(&config).is_ok() => Ok(()),
-            // A file system without hard links (such as a FAT or exFAT
-            // drive): renamed into place instead.
-            Err(_) => fs::rename(&temporary, &config),
-        }
-    })();
-    let _ = fs::remove_file(&temporary);
-    written.with_context(|| format!("writing {}", config.display()))
+    write_new(&config, CONFIG_TEXT).with_context(|| format!("writing {}", config.display()))
+}
+
+/// Write `text` to `path` unless something is there by then; a file that is
+/// there is never replaced. The text is written to a temporary file with a
+/// fresh random name beside `path` and moved into place without replacing
+/// (`persist_noclobber`), so `path` is never seen half written and neither a
+/// leftover temporary file nor another writer gets in the way. On Linux that
+/// is `renameat2` with `RENAME_NOREPLACE`, else a hard link; where neither
+/// works the write fails rather than replace anything.
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
+    temporary.write_all(text.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    match temporary.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        // Something appeared meanwhile: it is left as it is, and the
+        // temporary file is removed as the error is dropped.
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(_) if fs::symlink_metadata(path).is_ok() => Ok(()),
+        Err(e) => Err(e.error),
+    }
 }
 
 /// OpenFOAM's own line when it refuses a file name (`fileName::stripInvalid`
@@ -203,6 +205,53 @@ mod tests {
         }
         allow_case_path(&case).unwrap();
         assert!(!case.join(CONFIG).exists());
+    }
+
+    /// The temporary file of the earlier version, left by a crash, or one
+    /// with any other name, does not stop the file being written.
+    #[test]
+    fn a_leftover_temporary_file_does_not_get_in_the_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let case = case_in(dir.path(), "My case");
+        let leftover = case
+            .join("system")
+            .join(format!(".configDict.fluidcraft-{}", std::process::id()));
+        fs::write(&leftover, "half").unwrap();
+        allow_case_path(&case).unwrap();
+        assert_eq!(fs::read_to_string(case.join(CONFIG)).unwrap(), CONFIG_TEXT);
+        assert_eq!(fs::read_to_string(&leftover).unwrap(), "half");
+    }
+
+    #[test]
+    fn runs_at_the_same_time_write_the_file_once_and_leave_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let case = case_in(dir.path(), "My case");
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    allow_case_path(&case).unwrap();
+                });
+            }
+        });
+        assert_eq!(fs::read_to_string(case.join(CONFIG)).unwrap(), CONFIG_TEXT);
+        let names: Vec<_> = fs::read_dir(case.join("system"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["configDict"]);
+    }
+
+    /// A file that appears after the check is never replaced.
+    #[test]
+    fn a_file_already_there_is_never_replaced_and_nothing_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("configDict");
+        fs::write(&path, "own").unwrap();
+        write_new(&path, CONFIG_TEXT).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "own");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
