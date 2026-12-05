@@ -147,7 +147,7 @@ The folder created once, from the study's name in the chosen location, when a **
 _Avoid_: Case directory, destination, case path field
 
 **Case folder**:
-The OpenFOAM case folder of one **Scenario**, created and named automatically inside the **Study folder** (for example `Design 1/Scenario 2/`). The user never chooses it; renaming a Design or Scenario does not move it.
+The OpenFOAM case folder of one **Scenario**, created and named automatically inside the **Study folder** (for example `Design 1/Scenario 2/`). The user never chooses it; renaming a Design or Scenario does not move it. Its path may have spaces: Fluidcraft lets OpenFOAM accept them (docs/adr/0024).
 _Avoid_: Case directory
 
 **Unit system**:
