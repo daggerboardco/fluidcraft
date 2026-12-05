@@ -328,15 +328,15 @@ fn screenshot_scenes() {
     let shot = Shot::new();
     let mut app = workspace();
     app.run_menu_command(menu_bar::MenuCommand::Templates, &shot.ctx);
-    shot.save(&mut app, &dir, "02a-templates-page");
+    shot.save(&mut app, &dir, "templates-page");
     for (template, name) in [
         (
             fluidcraft::template::INTERNAL_FLOW,
-            "02b-new-from-internal-flow-template",
+            "new-from-internal-flow-template",
         ),
         (
             fluidcraft::template::EXTERNAL_FLOW,
-            "02c-new-from-external-flow-template",
+            "new-from-external-flow-template",
         ),
     ] {
         let shot = Shot::new();
@@ -362,7 +362,7 @@ fn screenshot_scenes() {
     let pipe = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/pipe/fluid.step").to_string();
     let mut app = from_template(fluidcraft::template::INTERNAL_FLOW, pipe, "Internal");
     app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
-    Shot::new().save(&mut app, &dir, "02d-internal-flow-case-pipe");
+    Shot::new().save(&mut app, &dir, "internal-flow-case-pipe");
     // A model none of whose faces is guessed as an inlet or an outlet (a
     // capsule, every face a wall): the template's conditions wait.
     let mut app = from_template(
@@ -371,13 +371,13 @@ fn screenshot_scenes() {
         "Waiting",
     );
     app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
-    Shot::new().save(&mut app, &dir, "02e-internal-flow-conditions-waiting");
+    Shot::new().save(&mut app, &dir, "internal-flow-conditions-waiting");
     let cube = crate::template_tests::cube_stl(fixtures);
     let mut app = from_template(fluidcraft::template::EXTERNAL_FLOW, cube, "External");
     app.navigate(Route::Setup(GEOMETRY));
-    Shot::new().save(&mut app, &dir, "02f-external-flow-case-cube");
+    Shot::new().save(&mut app, &dir, "external-flow-case-cube");
     app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
-    Shot::new().save(&mut app, &dir, "02g-external-flow-case-conditions");
+    Shot::new().save(&mut app, &dir, "external-flow-case-conditions");
 
     for (stage, name) in [
         (GEOMETRY, "geometry"),

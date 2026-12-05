@@ -6,6 +6,8 @@
 //! `cargo test --release --test case_paths_openfoam -- --ignored --nocapture`.
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
+mod common;
+
 use fluidcraft::{
     domain::Setup,
     internal_flow::{fixtures, InternalFlow},
@@ -66,6 +68,7 @@ async fn mesh_and_solve(case: &Path, ranks: usize) {
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn a_new_case_under_folders_with_spaces_meshes_and_solves() {
+    let _lock = common::openfoam_lock::openfoam_lock();
     let dir = test_dirs::tempdir().unwrap();
     let location = dir.path().join("My Studies");
     let surface = fixtures::cylinder(5., 30., 32);
@@ -106,6 +109,7 @@ async fn create_case(case: &Path, stl: &Path) {
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn a_case_opened_through_a_link_without_spaces_meshes() {
+    let _lock = common::openfoam_lock::openfoam_lock();
     let dir = test_dirs::tempdir().unwrap();
     let stl = dir.path().join("fluid.stl");
     std::fs::write(&stl, fixtures::cylinder(5., 30., 32).to_ascii()).unwrap();
