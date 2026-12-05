@@ -4,6 +4,7 @@
 //! condition waiting for faces is listed and holds Solve back; and Save
 //! setup as template… keeps the template's setup.
 use super::boundary_conditions::{Subject, NOT_ON_FACES};
+use super::geometry_import::DEFAULT_SCALE;
 use super::home::tests::drain;
 use super::stage_layout_tests::{context, frame, labels};
 use super::*;
@@ -15,7 +16,8 @@ const WATER: &str = "default/fluid/water";
 const AIR: &str = "default/fluid/dry_air";
 const ALUMINIUM: &str = "default/solid/aluminium-6061-t6";
 
-/// The pipe example's fluid region (a bent 10 mm bore, in mm).
+/// The pipe example's fluid region (a bent 10 mm bore, in mm). A STEP
+/// file: only the OpenFOAM run, which needs the STEP converter, imports it.
 fn pipe_fluid() -> String {
     concat!(env!("CARGO_MANIFEST_DIR"), "/examples/pipe/fluid.step").into()
 }
@@ -28,6 +30,59 @@ pub(super) fn capsule() -> String {
         "/tests/fixtures/templates/capsule.step"
     )
     .into()
+}
+
+/// A pipe's fluid region as a named-region STL in `dir`: a capped 10 mm ×
+/// 30 mm cylinder in millimetres whose open ends are the regions inlet and
+/// outlet and its side wall. An STL needs no STEP converter, which CI does
+/// not have.
+fn pipe_stl(dir: &std::path::Path) -> String {
+    let surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32);
+    let path = dir.join("pipe.stl");
+    std::fs::write(&path, surface.to_ascii()).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// The faces of a capsule as the STEP converter gives them: the side of a
+/// 10 mm × 30 mm cylinder in millimetres, then its two ends, each a cone
+/// 5 mm high. No face is flat, so none is guessed as an inlet or an outlet
+/// (as [`capsule`]).
+fn capsule_faces() -> Vec<fluidcraft::step_faces::FaceGroup> {
+    use fluidcraft::step_faces::FaceGroup;
+    let surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32);
+    let region = |name: &str| {
+        let region = surface.regions.iter().find(|r| r.name == name).unwrap();
+        region.triangles.clone()
+    };
+    // Each flat end's fan centre, pushed out along the axis.
+    let domed = |name: &str, centre: [f64; 3], tip: [f64; 3]| FaceGroup {
+        triangles: region(name)
+            .into_iter()
+            .map(|t| t.map(|v| if v == centre { tip } else { v }))
+            .collect(),
+    };
+    vec![
+        FaceGroup {
+            triangles: region("wall"),
+        },
+        domed("inlet", [0., 0., 0.], [0., 0., -5.]),
+        domed("outlet", [0., 0., 30.], [0., 0., 35.]),
+    ]
+}
+
+/// Put a STEP model in `app` whose converter output is `faces`, with no
+/// converter run, as `geometry_import`'s `step_pipe` does: the preview is
+/// read and its faces guessed as after Import geometry.
+fn with_step_faces(app: &mut Workspace, root: &std::path::Path, faces: &str) {
+    let (mut model, _) =
+        home::tests::fixture_with_model(root, "template", faces, DEFAULT_SCALE, false);
+    app.geometry = std::mem::take(&mut model.geometry);
+    app.scale = model.scale;
+    app.preview_source = model.preview_source.take();
+    app.preview_file = model.preview_file.take();
+    app.finish_preview(true);
+    drain(app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
 }
 
 /// Start a New case from built-in template `template` through the start
@@ -53,6 +108,11 @@ fn start_with(template: usize, root: &std::path::Path, model: &str) -> Workspace
         template: Some(template),
     });
     drain(&mut app);
+    // An STL's unit is chosen once its size is read: millimetres.
+    if app.unit_dialog.is_some() {
+        app.accept_import();
+        drain(&mut app);
+    }
     assert!(app.preview_ready(), "{} {}", app.status, app.detail);
     app
 }
@@ -175,13 +235,15 @@ fn a_case_from_the_internal_flow_template_waits_for_a_model() {
     each_condition_in_one_place(&again, "read back");
 }
 
-/// The pipe example's geometry: its open ends are guessed as the inlet and
-/// the outlet, which take the template's conditions, so Solve needs only
-/// the case and its mesh.
+/// A pipe's STEP model (a capped cylinder's faces, as the converter gives
+/// them): its open ends are guessed as the inlet and the outlet, which take
+/// the template's conditions, so Solve needs only the case and its mesh.
 #[test]
 fn the_internal_flow_template_puts_its_conditions_on_a_pipe_s_open_ends() {
     let root = tempfile::tempdir().unwrap();
-    let app = start_with(INTERNAL_FLOW, root.path(), &pipe_fluid());
+    let mut app = start(INTERNAL_FLOW, root.path());
+    let pipe = crate::geometry_import::gui_tests::step_faces_text();
+    with_step_faces(&mut app, root.path(), &pipe);
     each_condition_in_one_place(&app, "pipe");
     let flow = app.domain.setup.internal.as_ref().unwrap();
     assert_eq!(flow.boundaries.get("inlet"), Some(&Boundary::velocity(0.1)));
@@ -206,7 +268,9 @@ fn the_internal_flow_template_puts_its_conditions_on_a_pipe_s_open_ends() {
 #[test]
 fn waiting_conditions_are_put_on_faces_or_removed() {
     let root = tempfile::tempdir().unwrap();
-    let mut app = start_with(INTERNAL_FLOW, root.path(), &capsule());
+    let mut app = start(INTERNAL_FLOW, root.path());
+    let capsule = fluidcraft::step_faces::tagged_surface(&capsule_faces()).to_ascii();
+    with_step_faces(&mut app, root.path(), &capsule);
     assert_eq!(app.face_names, ["wall", "wall", "wall"]);
     each_condition_in_one_place(&app, "capsule");
     // The capsule's rounded ends.
@@ -311,7 +375,7 @@ fn waiting_conditions_are_put_on_faces_or_removed() {
 fn a_replaced_model_does_not_bring_back_a_template_condition() {
     for edited in [false, true] {
         let root = tempfile::tempdir().unwrap();
-        let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_fluid());
+        let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
         assert!(app.domain.unplaced.is_empty(), "taken by the pipe's ends");
         // Undo of the import puts the template's conditions back to wait.
         assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
@@ -359,7 +423,7 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
             dialog.boundary = Boundary::velocity(0.3);
             assert!(app.apply_boundary(&dialog), "{}", app.status);
         }
-        app.import_model_command(capsule(), None);
+        app.import_model_command(cube_stl(root.path()), None);
         drain(&mut app);
         assert!(app.preview_ready(), "{} {}", app.status, app.detail);
         each_condition_in_one_place(&app, "replaced");
@@ -392,7 +456,7 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
 #[test]
 fn undo_of_the_import_after_a_flow_switch_leaves_each_condition_in_one_place() {
     let root = tempfile::tempdir().unwrap();
-    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_fluid());
+    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
     assert!(app.domain.unplaced.is_empty(), "taken by the pipe's ends");
     app.set_flow_type(false);
     each_condition_in_one_place(&app, "external");
@@ -447,7 +511,7 @@ fn internal_flow_built_after_a_reopen_takes_the_waiting_conditions() -> anyhow::
     assert!(!app.domain.internal() && app.domain.internal_draft().is_none());
     assert_eq!(app.domain.unplaced.len(), 2, "saved as waiting");
     each_condition_in_one_place(&app, "reopened");
-    app.import_model_command(pipe_fluid(), None);
+    app.import_model_command(pipe_stl(root.path()), None);
     drain(&mut app);
     assert!(app.preview_ready(), "{} {}", app.status, app.detail);
     assert_eq!(app.domain.condition_table(), None, "no table to fill");
@@ -490,7 +554,7 @@ fn internal_flow_built_after_a_reopen_takes_the_waiting_conditions() -> anyhow::
 #[test]
 fn conditions_on_faces_are_not_saved_as_waiting() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
-    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_fluid());
+    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
     let setup = app.setup_value();
     assert_eq!(
         setup[fluidcraft::template::UNPLACED_CONDITIONS],
@@ -529,7 +593,7 @@ fn a_case_from_the_external_flow_template_fits_its_box_around_the_model() {
     assert_eq!(rows, ["inlet · Velocity", "outlet · Pressure"]);
     // With a model: the box is fitted around it, once.
     let root = tempfile::tempdir().unwrap();
-    let app = start_with(EXTERNAL_FLOW, root.path(), &pipe_fluid());
+    let app = start_with(EXTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
     assert!(!app.domain.fit_to_model);
     let bounds = app.preview_bounds().unwrap();
     let setup = &app.domain.setup;
