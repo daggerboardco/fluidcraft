@@ -70,13 +70,9 @@ def release_version(root):
     except (OSError, tomllib.TOMLDecodeError, KeyError) as e:
         raise Refused(f'Cargo.toml has no package version ({e})')
     try:
-        update_manifest.check_version(version)
+        return update_manifest.release_version(version)
     except update_manifest.ManifestError as e:
         raise Refused(str(e))
-    if '-' in version:
-        raise Refused(f'{version} is a pre-release version; the update button never offers '
-                      'one and fluidcraft-bin can\'t package one, so it is not released')
-    return version
 
 
 def notes(root, version):
@@ -173,7 +169,7 @@ def files(args, github, say):
     date = release_date(args.root, version)
     names = downloads(version)
     data = update_manifest.manifest(version, date, text, [Path(args.dist) / n for n in names],
-                                    rd.download_base(version))
+                                    update_manifest.release_url(version))
     try:
         pkgbuild, srcinfo = aur_package.render(aur_package.fields(args.dist))
     except aur_package.Refused as e:

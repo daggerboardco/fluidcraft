@@ -17,6 +17,7 @@ import unittest
 import install_script
 import release_draft as rd
 import release_workflow as rw
+import update_manifest
 
 HERE = Path(__file__).resolve().parent
 KEY = HERE.parent / 'tests' / 'fixtures' / 'update' / 'public.pem'
@@ -299,7 +300,7 @@ class CreateTheDraft(Base):
             (self.files / name).write_bytes(name.encode())
         data = rd.update_manifest.manifest(VERSION, '2027-01-15', NOTES,
                                            [self.files / n for n in DOWNLOADS],
-                                           rd.download_base(VERSION))
+                                           update_manifest.release_url(VERSION))
         (self.files / 'latest.json').write_text(json.dumps(data, indent=2) + '\n')
 
     def draft(self):

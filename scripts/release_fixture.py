@@ -24,7 +24,7 @@ KEY_FILE_TEXT = 'The release public key (ML-DSA-87). Text outside the block is i
 def pin(data=PACK):
     sha256 = __import__('hashlib').sha256(data).hexdigest()
     return {'id': 'tiny', 'title': 'Tiny', 'description': 'Synthetic.', 'version': VERSION,
-            'url': f'{rd.download_base(VERSION)}/{PACK_NAME}', 'size': len(data),
+            'url': f'{update_manifest.release_url(VERSION)}/{PACK_NAME}', 'size': len(data),
             'sha256': sha256}
 
 
@@ -124,7 +124,7 @@ class FakeRelease:
         files = sorted(p for p in self.assets.iterdir()
                        if p.name.startswith(('Fluidcraft-', 'fluidcraft-')) or p.name == 'install.sh')
         data = update_manifest.manifest(version, '2027-01-15', notes, files,
-                                        rd.download_base(VERSION))
+                                        update_manifest.release_url(VERSION))
         (self.assets / rd.MANIFEST).write_text(json.dumps(data, indent=2) + '\n')
 
     def sign(self, key=None):

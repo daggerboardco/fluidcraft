@@ -19,12 +19,14 @@ from pathlib import Path
 import re
 import sys
 
+import update_manifest
+
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / 'packaging' / 'linux' / 'install.sh'
 KEY = ROOT / 'data' / 'update-key.pem'
 ICON = ROOT / 'packaging' / 'linux' / 'fluidcraft.svg'
 # The newest release's files; GitHub's latest release skips pre-releases.
-RELEASES = 'https://github.com/daggerboardco/fluidcraft/releases/latest/download'
+RELEASES = f'https://github.com/{update_manifest.REPO}/releases/latest/download'
 KEY_MARK = '@UPDATE_KEY@'
 ICON_MARK = '@ICON_SVG@'
 RELEASES_MARK = '@RELEASES@'

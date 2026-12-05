@@ -53,10 +53,6 @@ def tag(version):
     return f'v{version}'
 
 
-def download_base(version):
-    return f'https://github.com/{REPO}/releases/download/{tag(version)}'
-
-
 class GitHub:
     """The repository's releases, settings and workflow runs, through `gh`."""
 
@@ -238,7 +234,7 @@ class Commit:
 
 def pins(catalogue_text, version):
     """{asset name: catalogue entry} for the example packs released with `version`."""
-    prefix = download_base(version) + '/'
+    prefix = update_manifest.release_url(version) + '/'
     try:
         examples = json.loads(catalogue_text)['examples']
     except (json.JSONDecodeError, KeyError, TypeError) as e:
@@ -283,7 +279,7 @@ def check_downloads(manifest, folder, version):
         name = d['name']
         if name in (MANIFEST, SIGNATURE) or '/' in name or name.startswith('.'):
             raise ReleaseError(f'{MANIFEST} lists `{name}`, which is not a download')
-        url = f'{download_base(version)}/{name}'
+        url = update_manifest.release_url(version, name)
         if d['url'] != url:
             raise ReleaseError(f'{MANIFEST} gives {name} the address {d["url"]}, not {url}')
         path = Path(folder) / name

@@ -37,7 +37,6 @@ import install_test
 import update_manifest
 
 ROOT = Path(__file__).resolve().parent.parent
-RELEASE = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')
 COMMAND = re.compile(r'^wget -qO- https://github\.com/' + re.escape(update_manifest.REPO)
                      + r'/releases/download/v(?P<version>[^/\s]+)/install\.sh \| sh$')
 # What a user's terminal passes on; nothing else reaches the install.
@@ -50,11 +49,10 @@ class Failed(Exception):
 
 def release_version(version):
     """`version` (or `v<version>`) if it is a release version."""
-    version = version.removeprefix('v')
-    if not RELEASE.match(version):
-        raise Failed(f'`{version}` is not a release version (major.minor.patch, no '
-                     'pre-release part)')
-    return version
+    try:
+        return update_manifest.release_version(version.removeprefix('v'))
+    except update_manifest.ManifestError as e:
+        raise Failed(str(e))
 
 
 def readme_command(readme, version):
