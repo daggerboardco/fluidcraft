@@ -700,9 +700,9 @@ pub(super) mod gui_tests {
                 "saved with the study"
             );
             drain(&mut app);
+            assert!(app.preview_ready(), "{said}: {} {}", app.status, app.detail);
             assert_eq!(app.unit_system, system, "{said}: the preview keeps it");
-            // Said again after what the preview read, whether the converter
-            // ran or not, once.
+            // Said again after what the preview read, once.
             assert!(
                 app.status.ends_with(&format!(". {said}")),
                 "{said} in {}",
@@ -1154,9 +1154,7 @@ cp "$(dirname "$0")/faces.3mf" "$out"
     }
 
     pub(in super::super) fn step_pipe(name: &str) -> (Workspace, std::path::PathBuf) {
-        // Kept, as the fixture's folders always were: nothing here owns it.
-        let parent = crate::test_dirs::tempdir().unwrap().keep();
-        step_pipe_in(&parent, name)
+        step_pipe_in(&super::super::home::tests::kept_parent(), name)
     }
     /// As [`step_pipe`], with the fixture's folder made inside `parent`.
     pub(in super::super) fn step_pipe_in(

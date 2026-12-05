@@ -1474,9 +1474,15 @@ endsolid test
         preview: &str,
         scale: f32,
     ) -> (Workspace, std::path::PathBuf) {
-        // Kept, as the fixture's folders always were: nothing here owns it.
-        let parent = crate::test_dirs::tempdir().unwrap().keep();
-        fixture_in(&parent, name, preview, scale)
+        fixture_in(&kept_parent(), name, preview, scale)
+    }
+    /// One test folder for the whole test run, never removed, for the
+    /// fixtures that leave their own folders in it (`fixture_with`,
+    /// `step_pipe`); their names hold the process id and the test's name.
+    pub(in super::super) fn kept_parent() -> std::path::PathBuf {
+        static PARENT: std::sync::LazyLock<std::path::PathBuf> =
+            std::sync::LazyLock::new(|| crate::test_dirs::tempdir().unwrap().keep());
+        PARENT.clone()
     }
     /// As [`fixture_with`], with the fixture's folder made inside `parent`.
     pub(in super::super) fn fixture_in(

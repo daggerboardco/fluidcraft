@@ -2746,7 +2746,15 @@ mod tests {
         // in its own directory (rather than sharing a `proc-<pid>` parent) means
         // one test's `remove_dir_all` cleanup can never race another parallel
         // test's exec of a sibling file in the same directory tree.
-        private_test_root().join(format!("{}-{}-{}", tag, nanos, n))
+        // Named like a user's folder (a space and an apostrophe), as every
+        // test folder is (src/test_dirs.rs).
+        private_test_root().join(format!(
+            "{}{}-{}-{}",
+            crate::test_dirs::PREFIX,
+            tag,
+            nanos,
+            n
+        ))
     }
 
     /// A directory created for a test, removed on drop — even if the test panics.
