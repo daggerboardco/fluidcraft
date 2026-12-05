@@ -478,12 +478,42 @@ fn an_import_with_nothing_to_fit_leaves_the_flow_box_alone() {
     app.import_model_command(cube_stl(root.path()), Some(0.001));
     drain(&mut app);
     assert_eq!(app.domain.setup, before);
-    // An edit to the box after the import is not undone with it.
-    app.domain.setup.cell_size = 0.003;
+    // An edit to the box after the import, typed into the Mesh stage's
+    // Background cell size field, is not undone with it.
+    set_field(&mut app, MESH, "Background cell size [mm]", 3.);
+    assert_eq!(app.domain.setup.cell_size, 0.003);
     app.undo();
     drain(&mut app);
     assert_eq!(app.domain.setup.cell_size, 0.003);
     assert!(!app.domain.fit_to_model);
+}
+
+/// Type `value` into the field labelled `label` on `stage`, as a screen
+/// reader sets it (AccessKit SetValue).
+fn set_field(app: &mut Workspace, stage: usize, label: &str, value: f64) {
+    use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
+    let ctx = context();
+    app.stage = stage;
+    frame(app, &ctx, vec![]);
+    let tree = frame(app, &ctx, vec![])
+        .platform_output
+        .accesskit_update
+        .expect("an AccessKit tree");
+    let id = (tree.nodes.iter())
+        .find(|(_, n)| n.label().is_some_and(|name| name == label))
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("no field {label}"));
+    frame(
+        app,
+        &ctx,
+        vec![egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: Some(ActionData::NumericValue(value)),
+        })],
+    );
+    frame(app, &ctx, vec![]);
 }
 
 /// Save setup as template… writes the template's setup, and opening that
