@@ -44,6 +44,9 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/check_privacy.py --base <base-commit>
 ~~~
 
+CI has no STEP converter: also run the tests with `solidcraft-cli` off `PATH` and
+`FLUIDCRAFT_SOLIDCRAFT` unset. A test that needs the real converter is `#[ignore]`d.
+
 GUI changes also run `cargo clippy --features gui-tests --all-targets -- -D warnings` and
 `cargo test --features gui-tests`. Attach screenshots for GUI changes: produce them with
 `FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests --bin fluidcraft-gui screenshot_scenes -- --ignored`
