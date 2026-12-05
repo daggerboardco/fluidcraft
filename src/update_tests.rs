@@ -579,10 +579,12 @@ fn cancel_mid_download_stops_at_once_and_deletes_the_partial_file() {
         assert!(started.elapsed().as_secs() < 20, "no progress");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(partial_path(&image).exists(), "the hidden partial file");
-    assert_eq!(
-        partial_path(&image).file_name().unwrap(),
-        ".Fluidcraft.AppImage.part"
+    // One hidden partial file, in the AppImage's folder, made by this run.
+    let partials = partial_files(&image);
+    assert_eq!(partials.len(), 1, "{partials:?}");
+    assert!(
+        partials[0].starts_with(".Fluidcraft.AppImage.") && partials[0].ends_with(".part"),
+        "{partials:?}"
     );
     let cancelled = std::time::Instant::now();
     transfer.cancel.store(true, Ordering::Relaxed);
@@ -680,26 +682,60 @@ fn an_appimage_folder_that_is_not_writable_is_left_as_it_was() {
     }
 }
 
+/// The hidden partial files next to `image`, by name.
+fn partial_files(image: &Path) -> Vec<String> {
+    folder_entries(image)
+        .into_iter()
+        .filter(|n| n.starts_with(".Fluidcraft.AppImage.") && n.ends_with(".part"))
+        .collect()
+}
+
 #[test]
-fn a_leftover_partial_file_is_replaced_and_a_link_in_its_place_is_refused() {
+fn files_already_next_to_the_appimage_are_left_alone() {
+    // A file this run didn't make is never removed or written, whatever its
+    // name: an earlier version's partial file, or someone else's file.
     let new = served(b"the new 0.3.0".to_vec());
     let (root, image) = installed_image();
-    // A partial file left by a crash.
-    std::fs::write(partial_path(&image), b"half").unwrap();
-    assert_eq!(install(&new.download, &image, &Transfer::default()), Ok(()));
-    assert_eq!(folder_entries(&image), ["Fluidcraft.AppImage"]);
-    // A link where the partial file goes is never followed or removed.
-    let (_root, image) = installed_image();
+    let folder = image.parent().unwrap();
+    std::fs::write(folder.join(".Fluidcraft.AppImage.part"), b"half").unwrap();
     let target = root.path().join("elsewhere");
     std::fs::write(&target, b"keep").unwrap();
-    std::os::unix::fs::symlink(&target, partial_path(&image)).unwrap();
-    let error = install(&new.download, &image, &Transfer::default());
-    assert!(
-        matches!(&error, Err(InstallError::Failed(why)) if why.contains("isn't a file")),
-        "{error:?}"
+    std::os::unix::fs::symlink(&target, folder.join(".Fluidcraft.AppImage.1-1.part")).unwrap();
+    assert_eq!(install(&new.download, &image, &Transfer::default()), Ok(()));
+    assert_eq!(std::fs::read(&image).unwrap(), b"the new 0.3.0");
+    assert_eq!(
+        std::fs::read(folder.join(".Fluidcraft.AppImage.part")).unwrap(),
+        b"half"
     );
     assert_eq!(std::fs::read(&target).unwrap(), b"keep");
-    assert_eq!(std::fs::read(&image).unwrap(), b"the running 0.2.0");
+    assert_eq!(
+        folder_entries(&image),
+        [
+            ".Fluidcraft.AppImage.1-1.part",
+            ".Fluidcraft.AppImage.part",
+            "Fluidcraft.AppImage",
+            "elsewhere"
+        ]
+    );
+    // A failed run removes only its own partial file.
+    let (_root, image) = installed_image();
+    let folder = image.parent().unwrap();
+    std::fs::write(folder.join(".Fluidcraft.AppImage.part"), b"half").unwrap();
+    let mut wrong = new.download.clone();
+    wrong.sha256 = "0".repeat(64);
+    assert_eq!(
+        install(&wrong, &image, &Transfer::default()),
+        Err(InstallError::Checksum)
+    );
+    assert_eq!(
+        folder_entries(&image),
+        [".Fluidcraft.AppImage.part", "Fluidcraft.AppImage"]
+    );
+}
+
+#[test]
+fn a_link_in_place_of_the_appimage_is_refused() {
+    let new = served(b"the new 0.3.0".to_vec());
     // A link in place of the AppImage isn't replaced either.
     let (_root, image) = installed_image();
     let real = image.with_file_name("Real.AppImage");
@@ -708,7 +744,7 @@ fn a_leftover_partial_file_is_replaced_and_a_link_in_its_place_is_refused() {
     let error = install(&new.download, &image, &Transfer::default());
     assert!(matches!(error, Err(InstallError::Failed(_))), "{error:?}");
     assert_eq!(std::fs::read(&real).unwrap(), b"the running 0.2.0");
-    assert!(!partial_path(&image).exists());
+    assert!(partial_files(&image).is_empty());
 }
 
 // ----------------------------------------------------------------- restart

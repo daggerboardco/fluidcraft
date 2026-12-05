@@ -120,8 +120,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version newer than the running one is offered, never a pre-release or an older
   version.
 - **Download and install** in Check for updates (#109, docs/adr/0021) updates an
-  AppImage install. The download goes to a hidden partial file next to the AppImage
-  (`.Fluidcraft.AppImage.part`) with a progress bar (megabytes done and total) and
+  AppImage install. The download goes to a new hidden partial file next to the AppImage
+  (`.Fluidcraft.AppImage.<process>-<n>.part`, never a file that was already there) with
+  a progress bar (megabytes done and total) and
   Cancel, while the app keeps working and a running mesh or solve is left alone. Only
   an https address of the file the signed manifest names is downloaded. Its SHA-256 is
   checked against the signed manifest: a mismatch deletes it and says nothing changed,

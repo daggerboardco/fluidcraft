@@ -448,12 +448,32 @@ pub enum InstallError {
     Failed(String),
 }
 
-/// The hidden partial file next to `image`: `.Fluidcraft.AppImage.part` for
-/// the install script's `Fluidcraft.AppImage`. Being in the same folder, the
-/// final rename stays on one file system.
-pub fn partial_path(image: &Path) -> PathBuf {
+/// A new hidden partial file next to `image`, made by this call and by no
+/// one else: `.Fluidcraft.AppImage.<process>-<n>.part` for the install
+/// script's `Fluidcraft.AppImage`. Being in the same folder, the final rename
+/// stays on one file system. Whatever is already there, under any name, is
+/// left alone: the name is only ever created new, never opened or removed.
+fn new_partial(image: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let name = image.file_name().unwrap_or_default().to_string_lossy();
-    image.with_file_name(format!(".{name}.part"))
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = image.with_file_name(format!(".{name}.{}-{n}.part", std::process::id()));
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path);
+        match opened {
+            Ok(file) => return Ok((path, file)),
+            // Taken (a file or a link of that name): the next number.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < u64::from(u16::MAX) => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Downloads the signed manifest's AppImage next to `image`, checks its size
@@ -461,29 +481,11 @@ pub fn partial_path(image: &Path) -> PathBuf {
 /// `image`, keeping its path. The running copy keeps its mounted image until
 /// it exits. Cancel and every failure delete the partial file.
 pub fn install(download: &Download, image: &Path, transfer: &Transfer) -> Result<(), InstallError> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let failed = |why: String| InstallError::Failed(why);
     allowed_download(download).map_err(failed)?;
     regular_file(image)?;
-    let partial = partial_path(image);
-    match std::fs::symlink_metadata(&partial) {
-        Ok(m) if m.file_type().is_file() => std::fs::remove_file(&partial)
-            .map_err(|e| failed(format!("couldn't remove an earlier partial download: {e}")))?,
-        Ok(_) => {
-            return Err(failed(format!(
-                "{} is in the way of the download and isn't a file; remove it and try again",
-                partial.display()
-            )))
-        }
-        Err(_) => {}
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&partial)
+    let (partial, mut file) = new_partial(image)
         .map_err(|e| failed(format!("couldn't write in the AppImage's folder: {e}")))?;
     let cleanup = Partial(Some(partial.clone()));
     download_into(download, &file, transfer)?;
@@ -524,7 +526,7 @@ fn regular_file(image: &Path) -> Result<(), InstallError> {
     }
 }
 
-/// Deletes the partial file unless the install completed.
+/// Deletes the partial file this install made, unless the install completed.
 struct Partial(Option<PathBuf>);
 impl Partial {
     fn keep(mut self) {
