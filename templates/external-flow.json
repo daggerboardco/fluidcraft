@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "external-flow",
+  "title": "External flow",
+  "description": "Flow around a part, such as a car or wing: air, laminar, a box fitted around the part.",
+  "setup": {
+    "domain_enabled": true,
+    "flow_box_fits_model": true,
+    "domain_setup": {
+      "internal": null,
+      "inlet_velocity": [0.1, 0.0, 0.0],
+      "outlet_pressure_pa": 0.0
+    },
+    "materials": {
+      "assignments": {
+        "flow_box": "default/fluid/dry_air",
+        "body": "default/solid/aluminium-6061-t6"
+      }
+    }
+  }
+}

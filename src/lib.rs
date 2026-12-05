@@ -35,6 +35,7 @@ pub mod solver_setup;
 pub mod step_faces;
 pub mod step_units;
 pub mod study;
+pub mod template;
 #[cfg(any(test, feature = "gui-tests"))]
 #[doc(hidden)]
 pub mod test_mesh;

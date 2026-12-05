@@ -19,6 +19,9 @@ pub(super) fn outlet_pressure_key(name: &str) -> String {
     format!("{OUTLET_PRESSURE_KEY}:{name}")
 }
 
+/// The Internal flow condition table of [`Editor::condition_table`].
+pub(super) type ConditionTable = std::collections::BTreeMap<String, Boundary>;
+
 #[derive(Default)]
 pub struct Editor {
     pub enabled: bool,
@@ -30,6 +33,15 @@ pub struct Editor {
     /// The units values are shown and typed in, and the units chosen in
     /// the field selectors this frame (#148); the setup stays in SI.
     pub units: FieldUnits,
+    /// Named Internal flow conditions not on any faces (a template's,
+    /// docs/adr/0023), saved as the setup's `unplaced_conditions`: each is
+    /// listed under Boundary conditions and holds Solve back. A region of
+    /// the same name, from an imported model or the Boundary condition
+    /// dialog, takes the condition, which then no longer waits.
+    pub unplaced: std::collections::BTreeMap<String, Boundary>,
+    /// Fit the flow box around the next model previewed, as Fit envelope
+    /// around preview bounds does (a template's `flow_box_fits_model`).
+    pub fit_to_model: bool,
 }
 
 /// A length field: metres, stepping by `speed` and shown to `precision`.
@@ -105,11 +117,40 @@ impl Editor {
         }
         let mut setup: Setup = serde_json::from_value(known)?;
         setup.internal = internal;
+        let unplaced = match metadata.get(fluidcraft::template::UNPLACED_CONDITIONS) {
+            None | Some(serde_json::Value::Null) => Default::default(),
+            Some(value) => serde_json::from_value(value.clone())?,
+        };
+        let fit_to_model = match metadata.get(fluidcraft::template::FLOW_BOX_FITS_MODEL) {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| anyhow::anyhow!("invalid flow box fit flag"))?,
+        };
         Ok(Self {
             enabled,
             setup,
+            unplaced,
+            fit_to_model,
             ..Default::default()
         })
+    }
+    /// The named conditions waiting for faces (Internal flow only).
+    pub fn waiting(&self) -> Vec<(&String, &Boundary)> {
+        if !self.internal() {
+            return Vec::new();
+        }
+        self.unplaced.iter().collect()
+    }
+    /// The flow box around a model with these bounds: half its largest size
+    /// clear on every side, a tenth of it per background cell, and the kept
+    /// fluid point outside the model.
+    pub fn fit_around(&mut self, s: BoundingBox) {
+        let margin = s.max_extent() * 0.5;
+        self.setup.envelope_min = s.min.map(|v| v - margin);
+        self.setup.envelope_max = s.max.map(|v| v + margin);
+        self.setup.fluid_point = s.min.map(|v| v - margin * 0.5);
+        self.setup.cell_size = s.max_extent() / 10.;
     }
     /// The setup as document metadata. `internal` is always present (null for
     /// External flow), so switching back to External flow is saved too.
@@ -124,16 +165,63 @@ impl Editor {
     /// the one kept while External flow is selected) gets exactly these
     /// regions, keeping the type of any region already in it and guessing
     /// the others from their names. No named regions leaves the table alone.
+    ///
+    /// A region named as a condition waiting for faces takes that condition,
+    /// which no longer waits (docs/adr/0023): the command that brought the
+    /// regions (Import geometry) keeps what waited, so its Undo puts it
+    /// back. A waiting condition is on no faces, so a row of its name left
+    /// in the table from an earlier model gives way to it.
     pub fn import_regions(&mut self, regions: &[String]) {
         self.regions = regions.to_vec();
         if regions.is_empty() {
             return;
         }
+        let taken: std::collections::BTreeMap<String, Boundary> = (regions.iter())
+            .filter_map(|name| Some((name.clone(), self.unplaced.get(name)?.clone())))
+            .collect();
+        let mut assigned = false;
         for flow in [&mut self.setup.internal, &mut self.internal_draft]
             .into_iter()
             .flatten()
         {
-            flow.assign_regions(regions);
+            flow.boundaries.retain(|name, _| !taken.contains_key(name));
+            flow.assign_regions_with(regions, &taken);
+            assigned = true;
+        }
+        if assigned {
+            self.unplaced.retain(|name, _| !taken.contains_key(name));
+        }
+    }
+    /// The table [`Editor::set_internal`] keeps the conditions in: Internal
+    /// flow's, or the kept draft's while External flow is selected.
+    fn active_flow(&mut self) -> Option<&mut InternalFlow> {
+        match self.setup.internal {
+            Some(ref mut flow) => Some(flow),
+            None => self.internal_draft.as_mut(),
+        }
+    }
+    /// The condition table in use: Internal flow's, or the kept draft's.
+    pub(super) fn condition_table(&self) -> Option<ConditionTable> {
+        (self.setup.internal.as_ref())
+            .or(self.internal_draft.as_ref())
+            .map(|flow| flow.boundaries.clone())
+    }
+    /// Put back a condition table kept with no model (Undo of the first
+    /// Import geometry, docs/adr/0023) into the table in use now, wherever
+    /// a flow switch since has moved it: the rows that import filled go, so
+    /// a condition it took waits again in one place only. A table a flow
+    /// switch built since from the model's regions loses the rows of the
+    /// conditions waiting again: a waiting condition is on no faces. The
+    /// model's regions go with the model.
+    pub(super) fn put_condition_table(&mut self, table: Option<&ConditionTable>) {
+        self.regions.clear();
+        let waiting = self.unplaced.clone();
+        if let Some(flow) = self.active_flow() {
+            if let Some(table) = table {
+                flow.boundaries = table.clone();
+            }
+            flow.boundaries
+                .retain(|name, _| !waiting.contains_key(name));
         }
     }
     /// The internal-flow settings kept while External flow is selected.
@@ -241,11 +329,7 @@ impl Editor {
         );
         if let Some(s) = solid {
             if ui.button("Fit envelope around preview bounds").clicked() {
-                let margin = s.max_extent() * 0.5;
-                self.setup.envelope_min = s.min.map(|v| v - margin);
-                self.setup.envelope_max = s.max.map(|v| v + margin);
-                self.setup.fluid_point = s.min.map(|v| v - margin * 0.5);
-                self.setup.cell_size = s.max_extent() / 10.;
+                self.fit_around(s);
             }
         }
         self.problem(ui, solid);
@@ -304,6 +388,10 @@ impl Editor {
             momentum(ui, flow, &mut self.units);
         }
     }
+    /// Internal flow with no table kept builds one from the model's named
+    /// regions: a region named as a waiting condition takes it, which then
+    /// no longer waits, as with Import geometry (docs/adr/0023). The switch
+    /// is not a command (#125), so it records nothing.
     pub fn set_internal(&mut self, internal: bool) {
         if internal {
             // Internal flow is always an explicit setup.
@@ -311,7 +399,8 @@ impl Editor {
             if self.setup.internal.is_none() {
                 let mut flow = self.internal_draft.take().unwrap_or_default();
                 if !self.regions.is_empty() {
-                    flow.assign_regions(&self.regions);
+                    flow.assign_regions_with(&self.regions, &self.unplaced);
+                    (self.unplaced).retain(|name, _| !flow.boundaries.contains_key(name));
                 }
                 self.setup.internal = Some(flow);
             }

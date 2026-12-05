@@ -1230,7 +1230,10 @@ fn asks_for_the_study_once(template: bool) {
     let mut app = Workspace::default();
     if template {
         app.run_menu_command(menu_bar::MenuCommand::Templates, &ctx);
-        app.choose_home(HomeAction::Box, &ctx);
+        app.choose_home(
+            HomeAction::Template(fluidcraft::template::EXTERNAL_FLOW),
+            &ctx,
+        );
     } else {
         app.run_menu_command(menu_bar::MenuCommand::New, &ctx);
         app.choose_home(HomeAction::Blank, &ctx);
@@ -1336,7 +1339,7 @@ fn new_case_asks_for_the_study_once() {
 }
 
 /// The New case dialog asks for the flow type, defaulting to the last one
-/// used; the Box baseline template sets External flow.
+/// used; a template sets its own flow type.
 #[test]
 fn new_case_asks_for_the_flow_type_and_remembers_it() {
     let ctx = context();
@@ -1378,11 +1381,14 @@ fn new_case_asks_for_the_flow_type_and_remembers_it() {
         assert_eq!(app.prefs.internal_flow, choose_internal);
         prefs = app.prefs.clone();
     }
-    // A template sets the flow type: Box baseline is External flow.
+    // A template sets the flow type: the External flow template.
     let mut app = Workspace::default();
     app.prefs.internal_flow = true;
     app.run_menu_command(menu_bar::MenuCommand::Templates, &ctx);
-    app.choose_home(HomeAction::Box, &ctx);
+    app.choose_home(
+        HomeAction::Template(fluidcraft::template::EXTERNAL_FLOW),
+        &ctx,
+    );
     frame(&mut app, &ctx, vec![]);
     let names = labels(frame(&mut app, &ctx, vec![]));
     assert!(names
@@ -1410,7 +1416,7 @@ fn new_case_asks_for_the_flow_type_and_remembers_it() {
 fn picked_folder_fills_the_dialog_and_focus_returns_to_browse() {
     let ctx = context();
     let mut app = Workspace {
-        pending_box: true,
+        pending_template: Some(fluidcraft::template::EXTERNAL_FLOW),
         ..Default::default()
     };
     frame(&mut app, &ctx, vec![]);
@@ -1493,25 +1499,32 @@ fn template_start_loads_the_template_setup() {
     app.domain.enabled = true;
     app.give_water();
     app.run_menu_command(menu_bar::MenuCommand::Templates, &ctx);
-    app.choose_home(HomeAction::Box, &ctx);
+    app.choose_home(
+        HomeAction::Template(fluidcraft::template::EXTERNAL_FLOW),
+        &ctx,
+    );
     let root = tempfile::tempdir().unwrap();
     app.pending_location = root.path().to_string_lossy().into_owned();
     app.request_setup_selection(&ctx);
     assert!(!app.selection_pending());
     assert!(app.case.ends_with("Scenario 1"), "{}", app.case);
     let template = Workspace::default();
-    // The template's materials: every body Unassigned at the default
-    // Environment.
-    assert_eq!(app.materials, template.materials);
+    // The template's materials replace the case's: air in the flow box at
+    // the default Environment (docs/adr/0023).
+    assert_eq!(
+        app.materials.reference_of("flow_box"),
+        Some("default/fluid/dry_air")
+    );
+    assert_eq!(app.materials.environment, template.materials.environment);
     assert_eq!(app.ranks, app.prefs.solver_cores());
     assert_eq!(app.layers, template.layers);
-    assert!(!app.domain.enabled);
+    assert!(app.domain.enabled && !app.domain.internal());
 }
 
 fn dialog_with_study(location: &std::path::Path, name: &str) -> (Workspace, Vec<String>, bool) {
     let ctx = context();
     let mut app = Workspace {
-        pending_box: true,
+        pending_template: Some(fluidcraft::template::EXTERNAL_FLOW),
         pending_name: name.into(),
         pending_location: location.to_string_lossy().into_owned(),
         ..Default::default()

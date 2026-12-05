@@ -684,6 +684,7 @@ pub(super) mod gui_tests {
                 model: model.to_string_lossy().into_owned(),
                 name: "Study 1".into(),
                 location: dir.path().to_string_lossy().into_owned(),
+                template: None,
             });
             assert_eq!(app.geometry, model.to_string_lossy(), "{said}");
             assert_eq!(app.unit_system, system, "{said}");
@@ -817,6 +818,7 @@ pub(super) mod gui_tests {
                 model: model.to_string_lossy().into_owned(),
                 name: "Inch".into(),
                 location: dir.path().to_string_lossy().into_owned(),
+                template: None,
             });
             drain(&mut app);
             assert!(app.preview_ready(), "{} {}", app.status, app.detail);
@@ -2275,6 +2277,7 @@ pub(super) mod gui_tests {
                         model: String::new(),
                         name: "Other".into(),
                         location: dir.path().to_string_lossy().into_owned(),
+                        template: None,
                     });
                     dir.path().join("Other/Other.flc")
                 }

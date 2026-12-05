@@ -155,6 +155,31 @@ pub(super) struct ModelState {
     pub(super) materials: fluidcraft::material_library::StudyMaterials,
     /// Where `source` was last put back as a private copy.
     pub(super) copy: PrivateCopy,
+    /// The flow box and whether it is still to be fitted around the model
+    /// (a template's, docs/adr/0023): the fit is part of the import.
+    pub(super) flow_box: FlowBoxFit,
+    /// The conditions waiting for faces (docs/adr/0023): the model's regions
+    /// take those of their names, so Undo of the import puts them back.
+    pub(super) unplaced: std::collections::BTreeMap<String, fluidcraft::internal_flow::Boundary>,
+    /// With no model only: the condition table in use (Internal flow's or
+    /// the kept draft's), which the first import fills from its regions, so
+    /// Undo of it leaves each condition in one place (waiting, not also a
+    /// row). The outer `None` is a model; the inner one, no table.
+    pub(super) conditions: Option<Option<super::domain_editor::ConditionTable>>,
+}
+
+/// The flow box as a template fits it around the first model previewed
+/// (docs/adr/0023). Import geometry keeps it before and after, so Undo of
+/// the import puts back the box and the wish to fit it, and the next import
+/// fits again. An import that fitted nothing has the same box at both ends
+/// and leaves the box alone.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FlowBoxFit {
+    pub(super) fits_model: bool,
+    pub(super) envelope_min: [f64; 3],
+    pub(super) envelope_max: [f64; 3],
+    pub(super) fluid_point: [f64; 3],
+    pub(super) cell_size: f64,
 }
 
 impl std::fmt::Debug for ModelState {
@@ -171,6 +196,9 @@ impl std::fmt::Debug for ModelState {
             .field("names", &self.names)
             .field("hidden", &self.hidden)
             .field("materials", &self.materials)
+            .field("flow_box", &self.flow_box)
+            .field("unplaced", &self.unplaced)
+            .field("conditions", &self.conditions)
             .finish()
     }
 }
@@ -382,6 +410,61 @@ impl Workspace {
             hidden: self.geometry_tree.hidden.clone(),
             materials: self.materials.clone(),
             copy: PrivateCopy::default(),
+            flow_box: self.flow_box_fit(),
+            unplaced: self.domain.unplaced.clone(),
+            conditions: (self.geometry.is_empty()).then(|| self.domain.condition_table()),
+        }
+    }
+
+    /// The flow box and its fit flag, as Import geometry keeps them.
+    fn flow_box_fit(&self) -> FlowBoxFit {
+        let setup = &self.domain.setup;
+        FlowBoxFit {
+            fits_model: self.domain.fit_to_model,
+            envelope_min: setup.envelope_min,
+            envelope_max: setup.envelope_max,
+            fluid_point: setup.fluid_point,
+            cell_size: setup.cell_size,
+        }
+    }
+
+    /// What the model just previewed changes in the setup, as part of the
+    /// Import geometry that brought it (docs/adr/0015, docs/adr/0023): its
+    /// regions have taken the waiting conditions of their names, and the
+    /// External flow template's flow box is fitted around it, once. Both
+    /// are kept in the command's result, so Undo of the import puts back the
+    /// conditions, the box and the wish to fit it, and Redo the import's
+    /// result. Only an import's first preview settles it: a model put back
+    /// by Undo or Redo, or read again, is as its import left the setup.
+    pub(super) fn settle_import_setup(&mut self) {
+        let (model, geometry) = (self.geometry_imports, self.geometry.clone());
+        if self.unsettled_import != Some(model) {
+            return;
+        }
+        let imported = (self.history.undo.iter().rev())
+            .find_map(|command| match &command.after {
+                Change::Model(after) => Some(after.model == model && after.geometry == geometry),
+                _ => None,
+            })
+            .unwrap_or(false);
+        if !imported {
+            return;
+        }
+        self.unsettled_import = None;
+        if self.domain.fit_to_model && !self.domain.internal() {
+            if let Some(bounds) = self.preview_bounds() {
+                self.domain.fit_around(bounds);
+                self.domain.fit_to_model = false;
+            }
+        }
+        let (fit, unplaced) = (self.flow_box_fit(), self.domain.unplaced.clone());
+        let after = (self.history.undo.iter_mut().rev()).find_map(|c| match &mut c.after {
+            Change::Model(after) => Some(after),
+            _ => None,
+        });
+        if let Some(after) = after {
+            after.flow_box = fit;
+            after.unplaced = unplaced;
         }
     }
 
@@ -420,7 +503,11 @@ impl Workspace {
         self.geometry_tree.hidden = state.hidden.clone();
         self.geometry_tree.selected = None;
         self.materials = state.materials.clone();
+        self.domain.unplaced = state.unplaced.clone();
         if self.geometry.is_empty() {
+            if let Some(table) = &state.conditions {
+                self.domain.put_condition_table(table.as_ref());
+            }
             return;
         }
         let stl = fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
@@ -475,6 +562,7 @@ impl Workspace {
             self.scale = scale;
         }
         self.import_model(path);
+        self.unsettled_import = Some(self.geometry_imports);
         let after = self.model_state();
         self.record(
             IMPORT_GEOMETRY,
@@ -606,7 +694,21 @@ impl Workspace {
                 self.domain.import_regions(&regions);
                 self.regions = Some(regions);
             }
-            Change::Model(state) => self.put_model(state),
+            Change::Model(state) => {
+                self.put_model(state);
+                // The flow box only where the import fitted it.
+                if let Change::Model(from) = from {
+                    if from.flow_box != state.flow_box {
+                        let fit = &state.flow_box;
+                        self.domain.fit_to_model = fit.fits_model;
+                        let setup = &mut self.domain.setup;
+                        setup.envelope_min = fit.envelope_min;
+                        setup.envelope_max = fit.envelope_max;
+                        setup.fluid_point = fit.fluid_point;
+                        setup.cell_size = fit.cell_size;
+                    }
+                }
+            }
             Change::Boundaries(state) => self.put_boundaries(state),
             Change::Several(changes) => {
                 let Change::Several(from) = from else {

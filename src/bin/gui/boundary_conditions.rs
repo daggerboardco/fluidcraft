@@ -34,6 +34,8 @@ pub(super) const WALLS_TEXT: &str =
 /// Why the dialog has nothing to apply to.
 pub(super) const NO_FACES: &str =
     "No faces selected: click faces in the 3D view on Boundary conditions (Shift or Ctrl+click adds), or tick them in the dialog.";
+/// What a condition waiting for faces says of itself.
+pub(super) const NOT_ON_FACES: &str = "Not on any faces yet.";
 /// The name faces without a condition take.
 const WALL: &str = "wall";
 /// The Velocity, Volume flow rate, Mass flow rate, Pressure and
@@ -97,6 +99,8 @@ pub(super) fn mass_flow_key(name: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoundaryState {
     pub(super) internal: Option<BTreeMap<String, Boundary>>,
+    /// Named conditions not on any faces (a template's, docs/adr/0023).
+    pub(super) unplaced: BTreeMap<String, Boundary>,
     pub(super) inlet_velocity: [f64; 3],
     pub(super) outlet_pressure_pa: f64,
 }
@@ -148,6 +152,7 @@ impl Workspace {
     pub(super) fn boundary_state(&self) -> BoundaryState {
         BoundaryState {
             internal: (self.domain.setup.internal.as_ref()).map(|flow| flow.boundaries.clone()),
+            unplaced: self.domain.unplaced.clone(),
             inlet_velocity: self.domain.setup.inlet_velocity,
             outlet_pressure_pa: self.domain.setup.outlet_pressure_pa,
         }
@@ -158,6 +163,7 @@ impl Workspace {
         if let (Some(flow), Some(map)) = (&mut self.domain.setup.internal, &state.internal) {
             flow.boundaries = map.clone();
         }
+        self.domain.unplaced = state.unplaced.clone();
         self.domain.setup.inlet_velocity = state.inlet_velocity;
         self.domain.setup.outlet_pressure_pa = state.outlet_pressure_pa;
     }
@@ -286,6 +292,21 @@ impl Workspace {
         let Some(flow) = &self.domain.setup.internal else {
             return Vec::new();
         };
+        let waiting = self
+            .domain
+            .waiting()
+            .into_iter()
+            .map(|(name, boundary)| ConditionRow {
+                subject: Subject::Region {
+                    original: Some(name.clone()),
+                },
+                name: name.clone(),
+                label: format!("{name} · {}", boundary.label()),
+                description: format!(
+                    "{}. {NOT_ON_FACES} Shift+F10 to edit or remove.",
+                    self.condition_text(name, boundary)
+                ),
+            });
         (flow.boundaries.iter())
             .filter(|(name, boundary)| self.listed(name, boundary))
             .map(|(name, boundary)| {
@@ -309,7 +330,30 @@ impl Workspace {
                     ),
                 }
             })
+            .chain(waiting)
             .collect()
+    }
+
+    /// What Solve still needs from Boundary conditions for the named
+    /// conditions waiting for faces (a template's): None when there are
+    /// none, or before a model gives the faces.
+    pub(super) fn waiting_missing(&self) -> Option<String> {
+        let names: Vec<&str> = (self.domain.waiting().into_iter())
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let has_regions =
+            (self.domain.setup.internal.as_ref()).is_some_and(|flow| !flow.boundaries.is_empty());
+        if names.is_empty() || !has_regions {
+            return None;
+        }
+        let (list, them) = match names.as_slice() {
+            [one] => (one.to_string(), "it"),
+            [first @ .., last] => (format!("{} and {last}", first.join(", ")), "them"),
+            [] => unreachable!("not empty"),
+        };
+        Some(format!(
+            "Put {list} on faces: select {them} in the 3D view, then right-click → {BOUNDARY_CONDITION_ITEM} Or remove a condition you do not need."
+        ))
     }
 
     /// The branch's inline text: how many conditions, or the flow box.
@@ -402,8 +446,9 @@ impl Workspace {
             Subject::Region {
                 original: Some(name),
             } => {
-                let boundary = flow
-                    .and_then(|f| f.boundaries.get(name))
+                // A waiting condition is on no faces: its own values.
+                let boundary = (self.domain.unplaced.get(name))
+                    .or_else(|| flow.and_then(|f| f.boundaries.get(name)))
                     .cloned()
                     .unwrap_or_else(|| Boundary::velocity(0.1));
                 // A wall opened from an STL's list starts as a velocity.
@@ -421,12 +466,18 @@ impl Workspace {
                 (name.clone(), boundary, faces)
             }
             Subject::Region { original: None } => {
-                let name = self.free_name();
-                let boundary = internal_flow::guess_boundary(&name);
-                let boundary = match boundary {
-                    Boundary::Wall {} => Boundary::velocity(0.1),
-                    other => other,
-                };
+                // A condition waiting for faces comes first, with its values.
+                let waiting = (self.domain.waiting().into_iter())
+                    .find(|(name, _)| !self.face_names.contains(name))
+                    .map(|(name, boundary)| (name.clone(), boundary.clone()));
+                let (name, boundary) = waiting.unwrap_or_else(|| {
+                    let name = self.free_name();
+                    let boundary = match internal_flow::guess_boundary(&name) {
+                        Boundary::Wall {} => Boundary::velocity(0.1),
+                        other => other,
+                    };
+                    (name, boundary)
+                });
                 (name, boundary, self.face_selection.faces().to_vec())
             }
             Subject::FlowBoxInlet => ("inlet".into(), Boundary::Slip {}, Vec::new()),
@@ -471,6 +522,29 @@ impl Workspace {
                     .internal
                     .as_mut()
                     .ok_or("Boundary conditions are set on Internal flow's regions.")?;
+                // A condition waiting for faces, still on none: its values
+                // (and name) change where it waits.
+                let waiting = original
+                    .as_ref()
+                    .filter(|o| state.unplaced.contains_key(*o));
+                if let Some(waiting) = waiting.filter(|_| dialog.faces.is_empty()) {
+                    internal_flow::validate_region_name(&name).map_err(|e| e.to_string())?;
+                    if name == WALL {
+                        return Err(
+                            "wall is the name of the automatic walls: give the condition another name."
+                                .into(),
+                        );
+                    }
+                    let taken = map.contains_key(&name) || state.unplaced.contains_key(&name);
+                    if *waiting != name && taken {
+                        return Err(format!(
+                            "A condition named {name} exists: give this one another name."
+                        ));
+                    }
+                    state.unplaced.remove(waiting);
+                    state.unplaced.insert(name, dialog.boundary.clone());
+                    return Ok((state, None));
+                }
                 if !self.faces_named() {
                     // An STL's regions keep their names.
                     let original = original.as_ref().ok_or(NO_FACES)?;
@@ -484,8 +558,14 @@ impl Workspace {
                             .into(),
                     );
                 }
-                let taken = map.contains_key(&name) || self.face_names.contains(&name);
-                if original.as_ref() != Some(&name) && taken {
+                let taken = map.contains_key(&name)
+                    || self.face_names.contains(&name)
+                    || (state.unplaced.contains_key(&name) && original.as_ref() != Some(&name));
+                // The waiting condition being placed is not another one.
+                let placing = state.unplaced.contains_key(&name)
+                    && !map.contains_key(&name)
+                    && original.is_none();
+                if original.as_ref() != Some(&name) && taken && !placing {
                     return Err(format!(
                         "A condition named {name} exists: give this one another name."
                     ));
@@ -514,6 +594,11 @@ impl Workspace {
                     next.insert(region.clone(), boundary);
                 }
                 *map = next;
+                // On faces now, with the dialog's values: no longer waiting.
+                state.unplaced.remove(&name);
+                if let Some(original) = original {
+                    state.unplaced.remove(original);
+                }
                 Ok((state, Some(names)))
             }
         }
@@ -578,8 +663,18 @@ impl Workspace {
     /// faces become walls (an STL's region becomes a wall).
     pub(super) fn remove_condition(&mut self, name: &str) -> bool {
         let mut state = self.boundary_state();
+        // Removed is removed: a template's condition of that name does not
+        // come back to wait for faces.
+        let was_waiting = state.unplaced.remove(name).is_some();
         let Some(map) = state.internal.as_mut().filter(|m| m.contains_key(name)) else {
-            return false;
+            if !was_waiting {
+                return false;
+            }
+            let removed = self.set_boundaries(commands::REMOVE_BOUNDARY_CONDITION, state, None);
+            if removed {
+                self.status = format!("Boundary condition {name} removed.");
+            }
+            return removed;
         };
         let names = if self.faces_named() {
             let names: Vec<String> = (self.face_names.iter())

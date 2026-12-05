@@ -13,7 +13,6 @@ pub(super) enum MenuCommand {
     Open,
     Recent(usize),
     Templates,
-    BoxExample,
     Save,
     SaveAs,
     SaveTemplate,
@@ -295,7 +294,6 @@ impl Workspace {
             MenuCommand::Open => self.file_open(ctx),
             MenuCommand::Recent(index) => self.choose_home(HomeAction::Recent(index), ctx),
             MenuCommand::Templates => self.choose_home(HomeAction::Templates, ctx),
-            MenuCommand::BoxExample => self.choose_home(HomeAction::Box, ctx),
             MenuCommand::Save => self.file_save(ctx),
             MenuCommand::SaveAs => self.file_save_as(ctx),
             MenuCommand::SaveTemplate => self.save_template(ctx),
@@ -477,13 +475,6 @@ impl Workspace {
                     });
                     trigger(ui, &sub);
                 });
-                item(
-                    ui,
-                    "Box baseline example",
-                    MenuCommand::BoxExample,
-                    navigation,
-                    &mut chosen,
-                );
                 ui.separator();
                 item(
                     ui,

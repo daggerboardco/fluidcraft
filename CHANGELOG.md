@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The Box baseline template, its start page walkthrough and File → Box baseline
+  example (#121): the External flow template replaces them.
 - The Boundary conditions task pane panel and the separate region naming (#150): the
   region table, Geometry → **Name faces…**, the view's "Assign selection to …" toolbar and
   Add region name are gone. Faces are named by the boundary condition they get, in the
@@ -173,6 +175,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with makepkg as a normal user, installs it with `pacman -U`, checks that every file is
   under `/usr`, and starts the app on a virtual display with a screenshot before it sets
   up the solver and solves the small test case.
+- Two built-in templates, Internal flow and External flow, on the start page and in
+  File → New from template…, each with a one-line description (#121, docs/adr/0023).
+  Internal flow starts with water, laminar flow, the pipe example's mesh sizes and an
+  inlet (Velocity 0.1 m/s) and an outlet (Pressure 0 Pa) that a pipe's open ends take
+  on import. External flow starts with air in a flow box fitted around the first model,
+  aluminium in the part and the box's inlet and outlet. A template's boundary
+  conditions that no face has yet are listed as "Not on any faces yet", offered first
+  for the selected faces, and listed by Solve until they are put on faces or removed.
+  Switching to Internal flow with a model puts such a condition on the faces of its
+  name, as an import does, and it no longer waits. Undo of Import geometry puts back
+  what the import did to the template's setup: the conditions its faces took and the
+  flow box fitted around it.
 - Boundary conditions on faces (#150, docs/adr/0010). On Boundary conditions, click faces
   in the 3D view (Shift or Ctrl+click adds), right-click → **Boundary condition…**: a
   dialog with the condition's name (its OpenFOAM patch name), type, value with its unit,

@@ -55,8 +55,7 @@ residual diagnostics and physical accuracy are distinct. No new physics is quali
 The setup panels are Geometry, Materials, Boundary conditions, Mesh, Solve and Results
 (#100), each opened from its branch of the Design study tree or from the Ribbon (#146).
 Materials (the Physics stage before #146) holds the flow type (Internal or External flow, first chosen in the
-New case dialog, which defaults to the last one used; the Box baseline template sets
-External flow), a read-only summary of the materials in use, the Environment and the
+New case dialog, which defaults to the last one used; a template sets its own), a read-only summary of the materials in use, the Environment and the
 fluid's properties with buttons for Edit material… and Edit scenario environment… (#149),
 and the momentum model (laminar; turbulence models are not available yet). Geometry imports the model, names
 its boundary regions and, for External flow, holds the Flow box. Boundary conditions
@@ -126,8 +125,7 @@ save the nearest older `stage` index for earlier versions.
 
 Home uses the pinned upstream start_page component. A case starts from a template
 (the first choice on the start page and the New page, and File → New from template…)
-or as a new case with the default setup (the Box baseline template's setup is that
-default setup too). Either opens the New case dialog, which asks once for an optional
+(Internal flow or External flow, docs/adr/0023) or as a new case with the default setup. Either opens the New case dialog, which asks once for an optional
 model (a STEP or STL file), a name and a location (typed, or chosen with the native
 choosers). Start new case creates the **Study folder** from the name in the location,
 with the first Scenario's **Case folder** `Design 1/Scenario 1/` inside it; a Study
@@ -191,11 +189,11 @@ the Design study tree and the Ribbon each name their destination. Navigation is 
 the New case dialog, a worker, preview reader, closing or cleanup recovery is pending.
 Resume current setup returns to the current stage and never replaces the setup.
 
-There are no worked simulation-result assets. The one available template is the existing engine-generated box baseline
-(1 m cube, 10 × 10 × 10 base cells); the Examples card explains that baseline rather
-than inventing a qualified example. Creating it generates an independent working case
-using the shared engine with overwrite disabled. It is not an archive-copy service or
-a validated CFD example. Rich worked examples and personal templates remain pending.
+The built-in templates are the Internal flow and External flow setups in `templates/`
+(docs/adr/0023); a template's boundary conditions that no face has yet wait under
+Boundary conditions until they are put on faces or removed. Starting from one creates
+an independent working case using the shared engine with overwrite disabled. Neither is
+a validated CFD example; the examples are the Example packs.
 
 Home Open and Open document select a native document, validate it and restore
 setup, view and retained assets without invoking tools. Save and Save As publish a

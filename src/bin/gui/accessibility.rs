@@ -725,9 +725,10 @@ mod tests {
             for _ in 0..32 {
                 let output = draw(vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
                 let tree = output.platform_output.accesskit_update.unwrap();
-                found = tree.nodes.iter().any(|(id, node)| {
-                    *id == tree.focus && node.label() == Some("Box baseline walkthrough")
-                });
+                found = tree
+                    .nodes
+                    .iter()
+                    .any(|(id, node)| *id == tree.focus && node.label() == Some("Pipe flow"));
                 let mut release = key(egui::Key::Tab, egui::Modifiers::NONE);
                 if let egui::Event::Key { pressed, .. } = &mut release {
                     *pressed = false;
@@ -745,12 +746,9 @@ mod tests {
         }
         let tree = output.platform_output.accesskit_update.unwrap();
         let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
-        // Reverse Tab from the top reaches the last card: the pinned example.
-        let card = if reverse {
-            "Pipe flow"
-        } else {
-            "Box baseline walkthrough"
-        };
+        // Forward Tab reaches the example card; reverse Tab from the top
+        // reaches the last card. Both are the pinned example, the only one.
+        let card = "Pipe flow";
         assert_eq!(node.1.label(), Some(card));
         let focused = ctx.memory(|m| m.focused()).unwrap();
         let response = ctx.read_response(focused).unwrap();
@@ -889,7 +887,7 @@ mod tests {
         }
         let mut app = Workspace::default();
         app.navigate(Route::New);
-        app.pending_box = true;
+        app.pending_template = Some(fluidcraft::template::EXTERNAL_FLOW);
         frame(&mut app, &ctx, vec![]);
         let tree = frame(&mut app, &ctx, vec![])
             .platform_output
@@ -905,7 +903,7 @@ mod tests {
             &ctx,
             vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
         );
-        assert!(!app.pending_box);
+        assert!(app.pending_template.is_none());
         assert_eq!(app.route(), Route::New);
     }
     #[test]
@@ -918,7 +916,7 @@ mod tests {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
         let mut app = Workspace {
-            pending_box: true,
+            pending_template: Some(fluidcraft::template::EXTERNAL_FLOW),
             pending_location: "new-case".into(),
             ..Default::default()
         };
@@ -1074,7 +1072,7 @@ mod tests {
             .iter()
             .any(|(_, n)| n.role() == egui::accesskit::Role::Status
                 && n.label() == Some("Operation failed: fixture")));
-        app.pending_box = true;
+        app.pending_template = Some(fluidcraft::template::EXTERNAL_FLOW);
         frame(&mut app, &ctx, vec![]);
         let output = frame(&mut app, &ctx, vec![]);
         assert!(output

@@ -60,6 +60,9 @@ mod stages;
 mod start_summary;
 #[path = "gui/study_tree.rs"]
 mod study_tree;
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "gui/template_tests.rs"]
+mod template_tests;
 #[path = "gui/toolbar.rs"]
 mod toolbar;
 #[path = "gui/unit_fields.rs"]
@@ -390,7 +393,8 @@ enum HomeAction {
     New,
     Open,
     Templates,
-    Box,
+    /// A built-in template, by its place in `fluidcraft::template::built_in`.
+    Template(usize),
     Recent(usize),
     Resume,
     Blank,
@@ -448,10 +452,11 @@ struct Workspace {
     operation_hold_released: bool,
     // Keyboard-activated Cancel operation disappears with its job.
     cancel_return: Option<egui::Id>,
-    // A start proposal awaiting the New case dialog: a template or a new case,
-    // and the optional model, the study's name and the location typed or
-    // picked there. The Study folder is `location/name`.
-    pending_box: bool,
+    // A start proposal awaiting the New case dialog: a built-in template
+    // (its place in `fluidcraft::template::built_in`) or a new case, and the
+    // optional model, the study's name and the location typed or picked
+    // there. The Study folder is `location/name`.
+    pending_template: Option<usize>,
     pending_blank: bool,
     pending_model: String,
     /// A model and a sentence said again after what its first preview
@@ -549,6 +554,9 @@ struct Workspace {
     /// Counts imports of a model, so a command can tell a model imported
     /// since, even the same file again, from the one it resized.
     geometry_imports: u64,
+    /// The import (see `geometry_imports`) whose first preview has yet to
+    /// settle what it changes in the setup (`settle_import_setup`).
+    unsettled_import: Option<u64>,
     scale: f32,
     /// The study's Unit system (#148): changed only by Change length units.
     unit_system: fluidcraft::units::UnitSystem,
@@ -645,7 +653,7 @@ impl Default for Workspace {
             operation_focus_captured: false,
             operation_hold_released: false,
             cancel_return: None,
-            pending_box: false,
+            pending_template: None,
             pending_blank: false,
             pending_model: String::new(),
             after_preview: None,
@@ -697,6 +705,7 @@ impl Default for Workspace {
             case: String::new(),
             geometry: String::new(),
             geometry_imports: 0,
+            unsettled_import: None,
             scale: 1.0,
             unit_system: Default::default(),
             field_units: Default::default(),
@@ -786,7 +795,7 @@ impl Workspace {
         }
     }
     fn selection_pending(&self) -> bool {
-        self.pending_box || self.pending_blank
+        self.pending_template.is_some() || self.pending_blank
     }
     fn navigation_enabled(&self) -> bool {
         self.case_editable() && !self.selection_pending()
@@ -2422,13 +2431,16 @@ mod tests {
         app.zoom = 4.0;
         let ctx = egui::Context::default();
         app.choose_home(HomeAction::New, &ctx);
-        app.choose_home(HomeAction::Box, &ctx);
+        app.choose_home(
+            HomeAction::Template(fluidcraft::template::EXTERNAL_FLOW),
+            &ctx,
+        );
         app.pending_location = "next-case".into();
         assert_eq!(app.case, "old-case");
         assert_eq!(app.geometry, "part.step");
         assert_eq!(app.zoom, 4.0);
         assert!(app.mesh.is_some());
-        app.pending_box = false;
+        app.pending_template = None;
         app.navigate(Route::Home);
         assert_eq!(app.route(), Route::Home);
         assert_eq!(app.zoom, 4.0);
@@ -2462,7 +2474,7 @@ mod tests {
     fn both_picker_cancellations_are_neutral() {
         for proposing in [false, true] {
             let mut app = case_with_evidence();
-            app.pending_box = proposing;
+            app.pending_template = proposing.then_some(fluidcraft::template::EXTERNAL_FLOW);
             let route = app.route();
             app.finish_folder_pick(Ok(None));
             assert_eq!(app.status, "saved status");
