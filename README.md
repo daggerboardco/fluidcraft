@@ -65,10 +65,6 @@ admin rights.
 wget -qO- https://github.com/daggerboardco/fluidcraft/releases/download/v0.1.0/install.sh | sh
 ```
 
-The install downloads Fluidcraft with `curl`. Ubuntu's desktop doesn't include it;
-if the command says so, add it once with `sudo apt install curl` (this needs admin
-rights) and run the command again.
-
 It puts the app in `~/Applications/Fluidcraft.AppImage` and adds Fluidcraft to your
 applications menu. It checks the download against the release's SHA-256 list, and
 also checks that list's signature when your OpenSSL is 3.5 or newer. Run the same

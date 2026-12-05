@@ -16,8 +16,9 @@
 # release is, the update key and the icon, and writes the release's install.sh.
 # Nothing in the environment changes where it downloads from or which key it
 # trusts: a test script is written with a test key and a test address instead.
-# Downloads use curl only: it refuses redirects away from https and stops at the
-# listed size, which wget can't be told to do.
+# Downloads use curl when it is there, else wget (Ubuntu's desktop has wget and
+# not curl). Either way a redirect must stay on https, at most 5 are followed, and
+# a download stops past the size the release lists.
 #
 # Everything runs inside main, called on the last line, so a download that stops
 # halfway runs nothing.
@@ -150,16 +151,76 @@ read_manifest() {
 	}' </dev/null
 }
 
-# fetch <url> <file> <limit in bytes>: downloads with curl, following redirects
-# only to the same kind of address (https), and stops past the limit.
+MAX_REDIRECTS=5
+
+# fetch <url> <file> <limit in bytes>: downloads <url> into <file>. Redirects
+# are followed only to the same kind of address (https stays https), at most
+# MAX_REDIRECTS of them. Returns 63 when the download is larger than the limit,
+# another non-zero status on any other failure.
 fetch() {
-	case "$1" in
-	https://*) proto=https ;;
-	*) proto=http ;;
-	esac
-	curl -q --fail --silent --show-error --location --retry 3 \
-		--proto "=$proto" --proto-redir "=$proto" \
-		--max-filesize "$3" --output "$2" -- "$1"
+	if command -v curl >/dev/null 2>&1; then
+		case "$1" in
+		https://*) proto=https ;;
+		*) proto=http ;;
+		esac
+		curl -q --fail --silent --show-error --location --max-redirs "$MAX_REDIRECTS" \
+			--retry 3 --proto "=$proto" --proto-redir "=$proto" \
+			--max-filesize "$3" --output "$2" -- "$1"
+	else
+		fetch_with_wget "$@"
+	fi
+}
+
+# The same with GNU Wget, which can't be told to keep a single file's redirects
+# on https or to stop at a size: it is asked for one address at a time
+# (--max-redirect=0), this follows each redirect after checking where it goes,
+# and head stops the download one byte past the limit.
+fetch_with_wget() {
+	address=$1
+	scheme=${1%%:*}
+	hops=0
+	while :; do
+		{
+			wget --no-config --quiet --server-response --max-redirect=0 --tries=3 \
+				--output-document=- -- "$address" 2>"$work/wget.log"
+			echo $? >"$work/wget.status"
+		} | head -c "$(($3 + 1))" >"$2"
+		if [ "$(file_size "$2")" -gt "$3" ]; then
+			return 63
+		fi
+		status=$(cat "$work/wget.status")
+		[ "$status" = 0 ] && return 0
+		# wget exits 8 for any answer other than success, a redirect among them:
+		# --server-response printed the headers of each answer, the last one last.
+		location=$(awk '
+			/^  HTTP\// { code = $2; location = "" }
+			tolower($0) ~ /^  location: / { location = substr($0, 13) }
+			END { if (code ~ /^30[12378]$/) print location }' "$work/wget.log")
+		if [ "$status" != 8 ] || [ -z "$location" ]; then
+			awk -v a="$address" '/^  HTTP\// { line = substr($0, 3) }
+				END { if (line != "") print "The server answered " line " for " a "." }' \
+				"$work/wget.log" >&2
+			return 1
+		fi
+		hops=$((hops + 1))
+		if [ "$hops" -gt "$MAX_REDIRECTS" ]; then
+			say "The server sent the download on more than $MAX_REDIRECTS times, so it was stopped." >&2
+			return 1
+		fi
+		case "$location" in
+		//*) location="$scheme:$location" ;;
+		/*) location="$(printf '%s' "$address" | sed 's|^\([a-z]*://[^/]*\).*|\1|')$location" ;;
+		esac
+		case "$location" in
+		"$scheme"://*) ;;
+		*) location= ;;
+		esac
+		if [ -z "$location" ] || ! check_release_url "$location"; then
+			say "The server sent the download on to an address that isn't $scheme, so it was stopped." >&2
+			return 1
+		fi
+		address=$location
+	done
 }
 
 # The download size as the app shows it: 14.9 MB, 512 kB, 900 bytes.
@@ -272,10 +333,9 @@ main() {
 	*'
 '* | *%*) refuse "Your home folder's name has a line break or a %, which a menu entry can't hold." ;;
 	esac
-	if ! command -v curl >/dev/null 2>&1; then
-		refuse "The install downloads Fluidcraft with curl, and this system doesn't have it." \
-			"Someone with admin rights can add it with: sudo apt install curl" \
-			"Then run the same install command again."
+	if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+		refuse "Downloading needs wget or curl, and this system has neither." \
+			"Someone with admin rights can add one with: sudo apt install wget"
 	fi
 
 	releases=$RELEASES

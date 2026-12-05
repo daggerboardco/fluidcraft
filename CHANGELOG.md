@@ -91,9 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bash packaging/linux/build.sh` builds the same files (packaging/linux/README.md).
 - One-command install on Ubuntu (#110, docs/adr/0019), shown in the README:
   `wget -qO- …/install.sh | sh`. It installs for the current user with no admin
-  rights. It downloads only with `curl`, which keeps every redirect on https and stops
-  a download past its listed size (Ubuntu's desktop lacks curl: the script then says
-  to run `sudo apt install curl` first). It installs the AppImage as `~/Applications/Fluidcraft.AppImage` (the file Download and
+  rights: the AppImage as `~/Applications/Fluidcraft.AppImage` (the file Download and
   install replaces) and a menu entry and icon under `~/.local/share`. It checks the
   download's size and SHA-256 against the release's `latest.json` before marking it
   executable, and `latest.json`'s ML-DSA-87 signature when the system's OpenSSL is 3.5

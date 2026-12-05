@@ -103,11 +103,15 @@ wget -qO- https://github.com/daggerboardco/fluidcraft/releases/download/v<versio
 ```
 
 It uses `wget` because Ubuntu's desktop installs it and not `curl`. The script
-itself downloads only with `curl` (`--proto-redir` keeps every redirect on https,
-`--max-filesize` stops a download past the listed size) and asks for
-`sudo apt install curl` when there is none: GNU Wget can't do either for a single
-file (its `--https-only` applies to recursive downloads and `--quota` never limits
-a single file; wget 1.25 manual). It is POSIX `sh`
+itself downloads with `curl` when it is there, else with `wget`. Either way it
+follows at most 5 redirects, each only to the same kind of address (https stays
+https), and stops a download one byte past the size `latest.json` lists. curl does
+this with `--max-redirs`, `--proto-redir` and `--max-filesize`. GNU Wget can't be
+told either for a single file (its `--https-only` applies only to recursive
+downloads and `--quota` never limits a single file), so the script asks wget for
+one address at a time (`--max-redirect=0 --server-response`), reads the
+`Location` of a redirect from the answer's headers, checks it and asks again,
+and pipes the download through `head -c` with the listed size plus one byte. It is POSIX `sh`
 (Ubuntu's `/bin/sh` is dash), reads nothing from its own input, and runs only
 once it has been read to the end. It needs no admin rights and refuses to run as
 root. In order, it:

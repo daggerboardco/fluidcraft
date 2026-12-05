@@ -24,8 +24,10 @@ running after --seconds, and a screenshot is kept.
 Later steps (setting up the solver, the pipe example) use the installed
 AppImage, `installed_appimage(home)`.
 
-Needs OpenSSL 3.5 or newer (ML-DSA-87), wget (the README's command), curl (the
-script's downloads) and, for the start, a display.
+The command runs with curl left off PATH, as on Ubuntu's desktop, so the script
+downloads with wget too.
+
+Needs OpenSSL 3.5 or newer (ML-DSA-87), wget and, for the start, a display.
 """
 import argparse
 import datetime
@@ -125,13 +127,30 @@ def tamper_manifest(folder, manifest):
     (folder / 'latest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 
+def without_curl(folder):
+    """A PATH of links to every program on PATH but curl: Ubuntu's desktop
+    has wget and not curl."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for directory in os.environ.get('PATH', '/usr/bin:/bin').split(':'):
+        if not os.path.isdir(directory):
+            continue
+        for name in os.listdir(directory):
+            link, target = folder / name, Path(directory) / name
+            if name == 'curl' or link.exists() or link.is_symlink():
+                continue
+            if target.is_file() and os.access(target, os.X_OK):
+                link.symlink_to(target)
+    return str(folder)
+
+
 def run_install(base, home):
-    """The README's command, against the release folder `base`."""
+    """The README's command, against the release folder `base`, without curl."""
     env = {k: v for k, v in os.environ.items() if not k.startswith('FLUIDCRAFT_')}
-    env.update(HOME=str(home))
-    run = subprocess.run(['sh', '-c', 'wget -qO- "$1" | sh', 'install', f'{base}/install.sh'],
-                         env=env, capture_output=True, text=True, timeout=600)
-    print(f'$ wget -qO- {base}/install.sh | sh   (exit {run.returncode})')
+    with tempfile.TemporaryDirectory() as folder:
+        env.update(HOME=str(home), PATH=without_curl(Path(folder) / 'bin'))
+        run = subprocess.run(['sh', '-c', 'wget -qO- "$1" | sh', 'install', f'{base}/install.sh'],
+                             env=env, capture_output=True, text=True, timeout=600)
+    print(f'$ wget -qO- {base}/install.sh | sh   (no curl; exit {run.returncode})')
     print(run.stdout + run.stderr, end='', flush=True)
     return run
 

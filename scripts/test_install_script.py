@@ -36,8 +36,29 @@ esac
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    """Serves the release folder. /hop/N/<path> redirects N times before
+    serving <path> (/hop-relative/N/… with a Location without the host);
+    /to-https/<path> redirects to the same server's https address."""
+
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        parts = self.path.split('/', 3)
+        if len(parts) == 4 and parts[1] in ('hop', 'hop-relative') and parts[2].isdigit():
+            hops = int(parts[2])
+            rest = (f'/{parts[1]}/{hops - 1}/' if hops > 1 else '/') + parts[3]
+            origin = '' if parts[1] == 'hop-relative' else f'http://{self.headers["Host"]}'
+            return self.redirect(origin + rest)
+        if self.path.startswith('/to-https/'):
+            return self.redirect(f'https://{self.headers["Host"]}/{self.path[10:]}')
+        return super().do_GET()
+
+    def redirect(self, location):
+        self.send_response(302)
+        self.send_header('Location', location)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
 
 
 class Release:
@@ -73,6 +94,14 @@ class Release:
         if key:
             self.sign(key)
         return manifest
+
+    def serve_from(self, manifest, url):
+        """Changes latest.json's AppImage address to `url` + its name, and
+        signs it again."""
+        download = manifest['downloads'][0]
+        download['url'] = url + download['name']
+        (self.dir / 'latest.json').write_text(update_manifest.json.dumps(manifest, indent=2) + '\n')
+        self.sign()
 
     def sign(self, key=None):
         """Signs latest.json as it is now (when OpenSSL can)."""
@@ -233,7 +262,7 @@ class InstallScript(unittest.TestCase):
     # Refusing
 
     def test_a_download_that_doesnt_match_its_sha256_is_deleted_and_nothing_is_installed(self):
-        self.release.publish(self.image, served=self.image[:-1] + b'!')
+        self.release.publish(self.image, served=self.image[:-1] + bytes([self.image[-1] ^ 1]))
         run = self.install()
         self.assert_refused(run, "didn't match the SHA-256")
         self.assertEqual(self.applications(), [])
@@ -368,15 +397,129 @@ class InstallScript(unittest.TestCase):
         self.assert_ok(run)
         self.assertNotIn('FUSE', run.stdout + run.stderr)
 
-    def test_without_curl_it_says_what_to_add_even_with_wget(self):
-        # wget can't be told to refuse a redirect away from https, or to stop
-        # a single download at a size (GNU Wget 1.25: --https-only applies to
-        # recursive downloads, --quota never to a single file), so the
-        # script downloads only with curl. wget fetches only the script.
+    def test_without_wget_or_curl_it_says_what_to_add(self):
         self.release.publish(self.image)
-        path = tool_folder(self.tmp / 'bin', leave_out=('curl',))
-        self.assert_refused(self.install(path=path), 'sudo apt install curl')
+        path = tool_folder(self.tmp / 'bin', leave_out=('curl', 'wget'))
+        self.assert_refused(self.install(path=path), 'sudo apt install wget')
         self.assertEqual(self.applications(), [])
+
+    # Redirects, with either downloader
+
+    def downloaders(self):
+        """PATH folders that make the script download with curl, then wget."""
+        found = []
+        if shutil.which('curl'):
+            found.append(('curl', None))
+        if shutil.which('wget'):
+            found.append(('wget', tool_folder(self.tmp / 'wget-only', leave_out=('curl',))))
+        return found
+
+    def test_a_download_redirected_up_to_five_times_installs(self):
+        for name, path in self.downloaders():
+            with self.subTest(name):
+                manifest = self.release.publish(self.image)
+                self.release.serve_from(manifest, f'{self.release.url}/hop/5/')
+                self.assert_ok(self.install(path=path))
+                self.assertEqual(self.installed().read_bytes(), self.image)
+                self.installed().unlink()
+
+    def test_a_download_redirected_more_than_five_times_is_stopped(self):
+        for name, path in self.downloaders():
+            with self.subTest(name):
+                manifest = self.release.publish(self.image)
+                self.release.serve_from(manifest, f'{self.release.url}/hop/6/')
+                self.assert_refused(self.install(path=path), "Couldn't download")
+                self.assertEqual(self.applications(), [])
+
+    def test_a_redirect_to_another_kind_of_address_is_stopped(self):
+        # The script follows a redirect only to the kind of address it
+        # started with. Here that is an http address on this computer, which
+        # a test script may use, sent on to https; a release starts at https,
+        # and the same check stops a redirect to http (the stand-in test below).
+        for name, path in self.downloaders():
+            with self.subTest(name):
+                manifest = self.release.publish(self.image)
+                self.release.serve_from(manifest, f'{self.release.url}/to-https/')
+                self.assert_refused(self.install(path=path), "Couldn't download")
+                self.assertEqual(self.applications(), [])
+
+    # wget (Ubuntu's desktop has no curl)
+
+    def wget_only(self, extra=None):
+        return tool_folder(self.tmp / 'bin', leave_out=('curl',), extra=extra)
+
+    @unittest.skipUnless(shutil.which('wget'), 'needs wget')
+    def test_it_downloads_with_wget_when_there_is_no_curl(self):
+        self.release.publish(self.image)
+        run = self.install(path=self.wget_only())
+        self.assert_ok(run)
+        self.assertEqual(self.installed().read_bytes(), self.image)
+
+    @unittest.skipUnless(shutil.which('wget'), 'needs wget')
+    def test_with_wget_a_download_that_doesnt_match_is_refused(self):
+        self.release.publish(self.image, served=self.image[:-1] + bytes([self.image[-1] ^ 1]))
+        self.assert_refused(self.install(path=self.wget_only()), "didn't match the SHA-256")
+        self.assertEqual(self.applications(), [])
+
+    @unittest.skipUnless(shutil.which('wget'), 'needs wget')
+    def test_with_wget_a_download_larger_than_listed_is_stopped(self):
+        self.release.publish(b'listed', served=b'listed, and more after it')
+        self.assert_refused(self.install(path=self.wget_only()),
+                            'larger than the size the release lists')
+        self.assertEqual(self.applications(), [])
+
+    @unittest.skipUnless(shutil.which('wget'), 'needs wget')
+    def test_with_wget_a_relative_redirect_is_followed_on_the_same_server(self):
+        manifest = self.release.publish(self.image)
+        self.release.serve_from(manifest, f'{self.release.url}/hop-relative/2/')
+        self.assert_ok(self.install(path=self.wget_only()))
+        self.assertEqual(self.installed().read_bytes(), self.image)
+
+    def https_stand_in(self, redirects):
+        """A wget that answers https addresses itself, from `redirects`
+        ({https address: where it redirects}, or the release file it serves),
+        and hands the rest to the real wget. It logs every address."""
+        cases = ''.join(
+            f"'{address}') printf '  HTTP/1.1 302 Found\\n  Location: %s\\n' '{target}' >&2; exit 8 ;;\n"
+            if not target.startswith('file:') else
+            f"'{address}') printf '  HTTP/1.1 200 OK\\n' >&2; cat '{self.release.dir / target[5:]}'; exit 0 ;;\n"
+            for address, target in redirects.items())
+        body = (f'for a; do address=$a; done\necho "$address" >> "{self.tmp}/wget.log"\n'
+                f'case "$address" in\n{cases}https://*) exit 4 ;;\nesac\n'
+                f'exec {shutil.which("wget")} "$@"\n')
+        return self.wget_only(extra={'wget': body})
+
+    def asked(self):
+        return (self.tmp / 'wget.log').read_text().split()
+
+    @unittest.skipUnless(shutil.which('wget'), 'needs wget')
+    def test_with_wget_an_https_download_redirected_to_http_is_stopped(self):
+        # No https server here: a stand-in wget answers the https address
+        # with a redirect to the real (http) release server.
+        manifest = self.release.publish(self.image)
+        name = manifest['downloads'][0]['name']
+        self.release.serve_from(manifest, 'https://downloads.invalid/')
+        path = self.https_stand_in({f'https://downloads.invalid/{name}':
+                                    f'{self.release.url}/{name}'})
+        run = self.install(path=path)
+        self.assert_refused(run, "sent the download on to an address that isn't https")
+        self.assertNotIn(f'{self.release.url}/{name}', self.asked())
+        self.assertEqual(self.applications(), [])
+
+    @unittest.skipUnless(shutil.which('wget'), 'needs wget')
+    def test_with_wget_an_https_download_redirected_on_https_is_followed(self):
+        manifest = self.release.publish(self.image)
+        name = manifest['downloads'][0]['name']
+        self.release.serve_from(manifest, 'https://downloads.invalid/')
+        path = self.https_stand_in({
+            f'https://downloads.invalid/{name}': f'https://assets.invalid/x/{name}',
+            f'https://assets.invalid/x/{name}': '/y/' + name,
+            f'https://assets.invalid/y/{name}': 'file:' + name})
+        self.assert_ok(self.install(path=path))
+        self.assertEqual(self.installed().read_bytes(), self.image)
+        self.assertEqual(self.asked()[-3:], [f'https://downloads.invalid/{name}',
+                                             f'https://assets.invalid/x/{name}',
+                                             f'https://assets.invalid/y/{name}'])
 
     def test_a_home_folder_with_a_percent_sign_is_refused(self):
         # GLib's menus can't start a program whose path has a % in it.
