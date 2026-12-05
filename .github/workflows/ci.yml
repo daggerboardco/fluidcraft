@@ -156,8 +156,11 @@ jobs:
           set -e
           case $code in
             0)
-              if grep -q "No mutants to filter" "$RUNNER_TEMP/mutants.log"; then
-                echo "No mutants: this pull request changes no code that is mutated (library or CLI), so nothing was tested."
+              # cargo-mutants 27.1.0 exits 0 with nothing tested for an empty
+              # diff, a diff with no Rust source, no mutant in the diff, and a
+              # shard left with none (src/in_diff.rs, src/lab.rs).
+              if grep -qE "No mutants to filter|Diff file is empty|Diff changes no Rust source files|No mutants found under the active filters" "$RUNNER_TEMP/mutants.log"; then
+                echo "No mutants tested: this shard has no mutant in the code this pull request changes (library or CLI)."
               else
                 echo "Every mutant in this shard was caught."
               fi ;;
