@@ -524,6 +524,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A New case can be meshed and solved when its folders have spaces, as every New case's
+  `Design 1/Scenario 1` does, and when the study is in a folder such as `My Studies`
+  (#122). OpenFOAM refuses a path with a space, tab or quote unless the case allows it;
+  Fluidcraft now writes the case's `system/configDict` that does, just before running
+  OpenFOAM (docs/adr/0024). Older studies open unchanged and get the file on their next
+  mesh or solve.
+
 - A case could stay locked after Generate mesh or Solve finished normally: if any other
   program on the computer exited while Fluidcraft was confirming that the run's
   processes had stopped, it could not confirm it and kept the case lock (#102).

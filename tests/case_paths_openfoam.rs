@@ -25,7 +25,26 @@ fn new_study(location: &Path, name: &str) -> PathBuf {
     case
 }
 
+/// No generated dictionary names the case's own path, so its spaces never
+/// reach OpenFOAM's dictionary reader.
+fn no_dictionary_names_the_path(case: &Path) {
+    let path = case.to_string_lossy();
+    for folder in ["system", "constant", "0"] {
+        for entry in std::fs::read_dir(case.join(folder)).unwrap() {
+            let file = entry.unwrap().path();
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                assert!(
+                    !text.contains(path.as_ref()),
+                    "{} names the case path",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
 async fn mesh_and_solve(case: &Path, ranks: usize) {
+    no_dictionary_names_the_path(case);
     {
         let mut lock = fluidcraft::reports::RunLock::acquire(case).unwrap();
         let result = of::mesh(case).await;
