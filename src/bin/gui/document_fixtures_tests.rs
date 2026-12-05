@@ -252,31 +252,59 @@ fn a_study_saved_before_boundary_condition_types_150_opens_and_saves() {
     });
 }
 
+/// The setup of `current` before the templates (#123): flow rates, Total
+/// pressure and Slip.
+fn assert_flow_rates_total_and_slip(app: &Workspace) {
+    assert_common(app);
+    assert_units(app, true);
+    assert_pressures(app, false);
+    assert_initial(app, true);
+    let flow = app.domain.setup.internal.as_ref().unwrap();
+    assert_eq!(
+        flow.boundaries.get("inlet"),
+        Some(&Boundary::VolumeFlowRate {
+            volume_flow_m3_s: 0.0001,
+            profile: Default::default(),
+            reverse: false
+        })
+    );
+    assert_eq!(
+        flow.boundaries.get("outlet"),
+        Some(&Boundary::PressureOutlet {
+            pressure_pa: 150.0,
+            absolute: false,
+            total: true
+        })
+    );
+    assert_eq!(flow.boundaries.get("side"), Some(&Boundary::Slip {}));
+}
+
+#[test]
+fn a_study_saved_before_templates_123_opens_and_saves() {
+    round_trip("before-123-templates", |app| {
+        assert_flow_rates_total_and_slip(app);
+        // No waiting conditions and no flow box fit were saved then.
+        assert!(app.domain.unplaced.is_empty());
+        assert!(!app.domain.fit_to_model);
+    });
+}
+
 #[test]
 fn a_study_saved_by_this_release_opens_and_saves() {
     round_trip("current", |app| {
-        assert_common(app);
-        assert_units(app, true);
-        assert_pressures(app, false);
-        assert_initial(app, true);
-        let flow = app.domain.setup.internal.as_ref().unwrap();
+        assert_flow_rates_total_and_slip(app);
+        // A condition waiting for a face named `vent`, and the wish to fit
+        // the flow box around the next model (#123).
         assert_eq!(
-            flow.boundaries.get("inlet"),
-            Some(&Boundary::VolumeFlowRate {
-                volume_flow_m3_s: 0.0001,
-                profile: Default::default(),
-                reverse: false
-            })
-        );
-        assert_eq!(
-            flow.boundaries.get("outlet"),
+            app.domain.unplaced.get("vent"),
             Some(&Boundary::PressureOutlet {
-                pressure_pa: 150.0,
+                pressure_pa: 20.0,
                 absolute: false,
-                total: true
+                total: false
             })
         );
-        assert_eq!(flow.boundaries.get("side"), Some(&Boundary::Slip {}));
+        assert_eq!(app.domain.unplaced.len(), 1);
+        assert!(app.domain.fit_to_model);
     });
 }
 
@@ -293,6 +321,7 @@ fn every_fixture_folder_is_tested() {
     assert_eq!(
         eras,
         [
+            "before-123-templates",
             "before-148-units",
             "before-149-materials",
             "before-150-boundary-conditions",
@@ -385,7 +414,7 @@ fn preferences_version_2_open_and_save() {
 
 #[test]
 fn preferences_version_3_open_and_save() {
-    for era in ["before-149-materials", "current"] {
+    for era in ["before-149-materials", "before-123-templates", "current"] {
         let saved = preferences(era, |value| {
             assert_preferences_common(value);
             assert_eq!(value["startup_length_units"], "cm");

@@ -18,6 +18,8 @@
     "setup_units": {
       "pressure": "kilopascal"
     },
+    "solver_setup_declined": false,
+    "solver_upgrade_declined": "",
     "startup_length_units": "cm",
     "theme": "Dark",
     "trusted_environments": [],
@@ -85,6 +87,7 @@
       "inlet_velocity": "millimetre_per_second",
       "outlet_pressure": "kilopascal"
     },
+    "flow_box_fits_model": true,
     "fluid": "water",
     "initial_conditions": {
       "body": {
@@ -585,6 +588,12 @@
     "ranks": 3,
     "scale": 0.0010000000474974513,
     "temperature": 300.0,
-    "unit_system": "cm"
+    "unit_system": "cm",
+    "unplaced_conditions": {
+      "vent": {
+        "pressure_pa": 20.0,
+        "type": "pressure_outlet"
+      }
+    }
   }
 }

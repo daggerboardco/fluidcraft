@@ -20,6 +20,8 @@
     "velocity": "millimetre_per_second"
   },
   "openfoam_bashrc": "",
+  "solver_setup_declined": false,
+  "solver_upgrade_declined": "",
   "default_ranks": 3,
   "confirm_openfoam_environment": true,
   "trusted_environments": [],

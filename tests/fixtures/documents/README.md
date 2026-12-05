@@ -18,12 +18,18 @@ version 2's `unit_system`; My Materials reads, saves and reads again.
 | `before-182-initial-conditions` | cfd6427^ (`d450315`) | pressures in Pa, the outlet pressure's unit |
 | `before-189-material-sources` | 6365cfb^ (`cfd6427`) | initial conditions; Local copies without value sources |
 | `before-150-boundary-conditions` | 63612f8^ (`b463bb3`) | the three boundary types (velocity inlet, pressure outlet, wall) |
-| `current` | `63612f8` | flow rates, Total pressure, Slip; My Materials version 1; preferences version 3 |
+| `before-123-templates` | `63612f8` | flow rates, Total pressure, Slip; preferences version 3 before the solver setup answers (#108), which `current` has |
+| `current` | `b9c3a75` | conditions waiting for a face (`unplaced_conditions`) and the flow box fit (`flow_box_fits_model`); My Materials version 1; preferences version 3 with the solver setup answers (`solver_setup_declined`, `solver_upgrade_declined`, #108) |
+
+The numbers in the folder names before `before-123-templates` are pull requests and
+issues of the previous repository ([previous numbers](../../../docs/previous-numbers.md));
+`before-123-templates` is this repository's #123.
 
 Every study is the same: internal flow with inlet, outlet and wall regions, 3 ranks, a
 model in mm (`scale` 0.001), wall layers on, water at 300 K on the body, a 0.004 m cell
 size, a 0.25 m/s inlet velocity; from #148 the Unit system cm and the inlet velocity in
-mm/s; from #182 the outlet pressure in kPa; from #151 an initial condition on the body.
+mm/s; from #182 the outlet pressure in kPa; from #151 an initial condition on the body; in `current`, a
+pressure outlet waiting for a face named `vent` (20 Pa) and the flow box fit on.
 A file is the study's document (`study.flc`) and its Study folder's marker
 (`study/.fluidcraft-study`); the tests copy both to a temporary folder before opening.
 Each folder's `patch.json` holds what regenerates it: `setup`, the study's whole saved
