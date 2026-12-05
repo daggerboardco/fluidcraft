@@ -4,9 +4,9 @@
 //! `cargo test --release --test example_openfoam -- --ignored --nocapture`
 //!
 //! `FLUIDCRAFT_EXAMPLE_RANKS` (default 4) sets the base run's ranks.
+mod common;
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
-mod common;
 
 use fluidcraft::{
     document::Document,

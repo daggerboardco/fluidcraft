@@ -38,6 +38,8 @@ pub fn default_lock_path() -> PathBuf {
     if cfg!(unix) {
         PathBuf::from("/tmp/fluidcraft-openfoam.lock")
     } else {
+        // One file shared by every run on the machine, not a test's own folder.
+        #[allow(clippy::disallowed_methods)]
         std::env::temp_dir().join("fluidcraft-openfoam.lock")
     }
 }

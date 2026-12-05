@@ -23,7 +23,7 @@ fn finish(app: &mut Workspace) {
 /// A copy of fixture `era`'s study (its document and Study folder), so a
 /// fixture is never opened or written in place.
 fn copy(era: &str) -> (tempfile::TempDir, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_dirs::tempdir().unwrap();
     let from = fixtures().join(era);
     std::fs::create_dir_all(tmp.path().join("study/Design 1/Scenario 1")).unwrap();
     std::fs::copy(from.join("study.flc"), tmp.path().join("study.flc")).unwrap();
@@ -376,7 +376,7 @@ fn every_fixture_has_the_patch_that_regenerates_it() {
 /// saved file read again the same. It keeps version 2's `unit_system` for
 /// an older release. Returns the saved file.
 fn preferences(era: &str, check: impl Fn(&serde_json::Value)) -> serde_json::Value {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_dirs::tempdir().unwrap();
     let path = tmp.path().join("preferences.json");
     std::fs::copy(fixtures().join(era).join("preferences.json"), &path).unwrap();
     let (prefs, note, _) = super::super::preferences::load(&path);
@@ -431,7 +431,7 @@ fn preferences_version_3_open_and_save() {
 fn my_materials_open_and_save() {
     use fluidcraft::material_library::MaterialType;
     use fluidcraft::my_materials::MyMaterials;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_dirs::tempdir().unwrap();
     let path = tmp.path().join("my-materials.json");
     std::fs::copy(fixtures().join("current/my-materials.json"), &path).unwrap();
     for _ in 0..2 {

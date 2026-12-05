@@ -4,9 +4,9 @@
 //!
 //! Source the OpenFOAM Foundation 14 environment, then run
 //! `cargo test --release --test case_paths_openfoam -- --ignored --nocapture`.
+mod common;
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
-mod common;
 
 use fluidcraft::{
     domain::Setup,

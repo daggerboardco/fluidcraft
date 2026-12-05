@@ -7,9 +7,9 @@
 //! `FLUIDCRAFT_VERIFY_RANKS` (default 4) sets the rank count. Each test meshes
 //! a capped 10 mm pipe through the app's internal-flow engine, solves three
 //! flow-through times and measures sections in the developed part.
+mod common;
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
-mod common;
 
 use fluidcraft::{
     domain::Setup,

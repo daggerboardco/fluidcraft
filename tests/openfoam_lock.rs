@@ -1,6 +1,8 @@
 //! The OpenFOAM lock the `*_openfoam` tests take (tests/common): one
 //! holder at a time, the next one waits and says so. No OpenFOAM is run.
 mod common;
+#[path = "../src/test_dirs.rs"]
+mod test_dirs;
 
 use common::openfoam_lock::{acquire, default_lock_path, lock_path, lock_path_from};
 use std::sync::{mpsc, Arc, Mutex};
@@ -10,7 +12,7 @@ use std::time::{Duration, Instant};
 /// holds the lock.
 #[test]
 fn a_second_run_waits_for_the_first() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_dirs::tempdir().unwrap();
     let path = dir.path().join("openfoam.lock");
     let first = acquire(&path, |m| panic!("the first holder waited: {m}")).unwrap();
     let said = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -43,7 +45,7 @@ fn a_second_run_waits_for_the_first() {
 /// once released.
 #[test]
 fn a_free_lock_is_taken_without_waiting() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_dirs::tempdir().unwrap();
     let path = dir.path().join("openfoam.lock");
     for _ in 0..2 {
         let lock = acquire(&path, |m| panic!("waited on a free lock: {m}")).unwrap();
@@ -55,7 +57,7 @@ fn a_free_lock_is_taken_without_waiting() {
 /// A lock file that cannot be opened is an error, not a pass.
 #[test]
 fn an_unopenable_lock_is_an_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_dirs::tempdir().unwrap();
     let path = dir.path().join("missing-folder").join("openfoam.lock");
     assert!(acquire(&path, |_| {}).is_err());
 }
@@ -67,7 +69,7 @@ fn an_unopenable_lock_is_an_error() {
 /// process environment while the others run.
 #[test]
 fn the_lock_file_comes_from_the_environment() {
-    let named = std::env::temp_dir().join("named-openfoam.lock");
+    let named = std::path::PathBuf::from("named-openfoam.lock");
     assert_eq!(lock_path_from(Some(named.clone().into())), named);
     #[cfg(unix)]
     let default = std::path::PathBuf::from("/tmp/fluidcraft-openfoam.lock");

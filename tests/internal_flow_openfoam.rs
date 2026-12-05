@@ -8,9 +8,9 @@
 //! the pressure drop. The generated case runs three flow-through times; this
 //! test overrides that with `FLUIDCRAFT_PIPE_END_TIME` (default 0.2 s) and
 //! `FLUIDCRAFT_PIPE_RANKS` (default 1) control that solve.
+mod common;
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
-mod common;
 
 use fluidcraft::{
     domain::Setup,
