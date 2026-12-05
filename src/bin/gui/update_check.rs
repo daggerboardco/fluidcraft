@@ -220,6 +220,10 @@ impl UpdateCheck {
             return;
         }
         let answer = worker.handle.take().and_then(|h| h.join().ok()).flatten();
+        if let Some(Offer::SignatureFailed { detail }) = &answer {
+            // The technical detail is for the log (and the report), not the dialog.
+            eprintln!("Fluidcraft: update check: {detail}");
+        }
         self.state = match answer {
             Some(offer) => State::Answered(offer),
             None => State::Closed,
@@ -227,6 +231,11 @@ impl UpdateCheck {
         self.focus = true;
     }
 }
+
+/// What a failed signature check may mean, and what to do.
+const SIGNATURE_FAILED: &str = "The release files may have been changed after they were \
+    signed, or damaged on the way. Report it, so it can be looked into; this copy of \
+    Fluidcraft keeps working.";
 
 /// The dialog's text for an answer: its headline, then lines of detail.
 fn headline(offer: &Offer, running: &str) -> String {
@@ -239,19 +248,22 @@ fn headline(offer: &Offer, running: &str) -> String {
         Offer::CantCheck(Unreachable::Unreadable(_)) => {
             "Couldn't read the update information.".into()
         }
-        Offer::CantCheck(_) => "Couldn't reach GitHub to check for updates.".into(),
+        // The server answered; it just has nothing to offer yet.
+        Offer::CantCheck(Unreachable::NotPublished) => "No release has been published yet.".into(),
+        Offer::CantCheck(_) => "Couldn't reach the release server to check for updates.".into(),
         Offer::SignatureFailed { .. } => "The update information didn't pass its signature \
             check, so nothing was downloaded and nothing changed."
             .into(),
     }
 }
 
-/// Why the check couldn't answer, as a sentence.
-fn reason(why: &Unreachable) -> String {
+/// Why the check couldn't answer, as a sentence, when the headline
+/// doesn't already say it.
+fn reason(why: &Unreachable) -> Option<String> {
     match why {
-        Unreachable::NotPublished => "No release has been published yet.".into(),
-        Unreachable::Http(code) => format!("GitHub answered HTTP {code}."),
-        Unreachable::Network(text) | Unreachable::Unreadable(text) => sentence(text),
+        Unreachable::NotPublished => None,
+        Unreachable::Http(code) => Some(format!("The release server answered HTTP {code}.")),
+        Unreachable::Network(text) | Unreachable::Unreadable(text) => Some(sentence(text)),
     }
 }
 
@@ -584,15 +596,17 @@ impl UpdateCheck {
                         });
                     }
                     Offer::CantCheck(why) => {
-                        ui.label(reason(why));
+                        if let Some(reason) = reason(why) {
+                            ui.label(reason);
+                        }
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             controls.push((ui.button("Try again"), Clicked::TryAgain));
                             controls.push((ui.button("Close"), Clicked::Close));
                         });
                     }
-                    Offer::SignatureFailed { detail } => {
-                        ui.label(egui::RichText::new(format!("Details: {detail}.")).weak());
+                    Offer::SignatureFailed { .. } => {
+                        ui.label(SIGNATURE_FAILED);
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             controls.push((ui.button("Report an issue"), Clicked::Report));

@@ -57,8 +57,12 @@ jobs:
   release-build:
     name: release build
     # The oldest Ubuntu LTS that GitHub's hosted runners offer (ADR 0019), so the
-    # AppImage runs on every newer one. ubuntu-22.04 is retired on 2027-04-17
-    # (actions/runner-images#14254): move this to ubuntu-24.04 before then.
+    # AppImage runs on every newer one. A fixed label: it doesn't move on its own,
+    # and no step can check that it is still the oldest LTS offered. Reminder
+    # (written 2026-12-04): ubuntu-22.04 is retired on 2027-04-17, with brownouts
+    # from 2027-03-23 (actions/runner-images#14254); the release pull request moves
+    # this and the start check's matrix to ubuntu-24.04 before then
+    # (CONTRIBUTING.md, Releases).
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -201,8 +205,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
+          # packaging/linux: the install script's template, which the test
+          # writes its test install.sh from (scripts/install_test.py).
           sparse-checkout: |
             scripts
+            packaging/linux
             tests/fixtures/install-pipe
 
       - uses: actions/download-artifact@v8
@@ -219,7 +226,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             xvfb xauth imagemagick fuse3 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
             libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libx11-xcb1 \
-            desktop-file-utils wget openssl
+            desktop-file-utils wget curl openssl
 
       - name: Check the download
         working-directory: dist

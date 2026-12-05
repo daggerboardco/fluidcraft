@@ -11,7 +11,8 @@ It prints each condition with PASS or FAIL and exits 0 only when every one passe
 - latest.json.sig checks out against data/update-key.pem of the release commit;
 - the example packs match the pins in examples/catalogue.json of the release commit;
 - the install test passed on the release commit: a run of the install test workflow
-  on it, or the release workflow's run for it (which runs the install test);
+  on it, or the release workflow's run for it (which runs the install test), started
+  by hand on main;
 - immutable releases are on;
 - the tag v<version> doesn't exist yet.
 

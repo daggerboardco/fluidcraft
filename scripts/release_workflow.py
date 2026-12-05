@@ -6,11 +6,13 @@
 
 `check` runs first, on the checked-out release commit: the commit is given as its
 full SHA, its Cargo.toml version is a release version (no pre-release part) with a
-section in CHANGELOG.md, and neither the tag v<version> nor a release of that name
+section in CHANGELOG.md, data/update-key.pem holds the release key (a release's
+install.sh must hold it), and neither the tag v<version> nor a release of that name
 exists yet. It writes `version` and `tag` to GITHUB_OUTPUT.
 
 `files` takes the built release files (packaging/linux/build.sh's dist/), checks
-them against their SHA256SUMS, and writes the draft's files into --out: the
+them against their SHA256SUMS, checks that install.sh is a release script (the
+release commit's key, GitHub's latest release), and writes the draft's files into --out: the
 downloads (the AppImage, the binary archive and install.sh) and an unsigned
 latest.json listing them, with that version's CHANGELOG section as its notes and
 the section's date (today's when the heading has none). The `fluidcraft-bin`
@@ -39,6 +41,7 @@ import sys
 import tomllib
 
 import aur_package
+import install_script
 import release_draft as rd
 import update_manifest
 
@@ -67,13 +70,9 @@ def release_version(root):
     except (OSError, tomllib.TOMLDecodeError, KeyError) as e:
         raise Refused(f'Cargo.toml has no package version ({e})')
     try:
-        update_manifest.check_version(version)
+        return update_manifest.release_version(version)
     except update_manifest.ManifestError as e:
         raise Refused(str(e))
-    if '-' in version:
-        raise Refused(f'{version} is a pre-release version; the update button never offers '
-                      'one and fluidcraft-bin can\'t package one, so it is not released')
-    return version
 
 
 def notes(root, version):
@@ -104,6 +103,20 @@ def no_release_yet(github, version):
                       'delete that draft first if it is not wanted, then run this again')
 
 
+def release_key(root):
+    """The release commit's public key block; refuses when there is none yet."""
+    path = Path(root) / install_script.KEY.relative_to(install_script.ROOT)
+    try:
+        key = install_script.key_block(path.read_text(encoding='utf-8'))
+    except (OSError, install_script.ScriptError) as e:
+        raise Refused(f'data/update-key.pem: {e}')
+    if not key:
+        raise Refused('data/update-key.pem holds no release key yet: add the release key\'s '
+                      'public PEM block by pull request first (docs/adr/0022), so the '
+                      'release\'s install.sh can check what it installs')
+    return path.read_text(encoding='utf-8')
+
+
 def check(args, github, say):
     commit = full_sha(args.commit)
     head = subprocess.run(['git', '-C', str(args.root), 'rev-parse', 'HEAD'],
@@ -115,6 +128,8 @@ def check(args, github, say):
     say(f'OK  the release commit {commit} says version {version}')
     notes(args.root, version)
     say(f'OK  CHANGELOG.md has a section [{version}]')
+    release_key(args.root)
+    say('OK  data/update-key.pem holds the release key')
     no_release_yet(github, version)
     say(f'OK  there is no tag {rd.tag(version)}')
     say(f'OK  there is no release {rd.tag(version)}')
@@ -145,11 +160,16 @@ def files(args, github, say):
     version = args.version
     update_manifest.check_version(version)
     check_dist(args.dist, version)
+    try:
+        install_script.check_release_script(
+            (Path(args.dist) / 'install.sh').read_text(encoding='utf-8'), release_key(args.root))
+    except install_script.ScriptError as e:
+        raise Refused(str(e))
     text = notes(args.root, version)
     date = release_date(args.root, version)
     names = downloads(version)
     data = update_manifest.manifest(version, date, text, [Path(args.dist) / n for n in names],
-                                    rd.download_base(version))
+                                    update_manifest.release_url(version))
     try:
         pkgbuild, srcinfo = aur_package.render(aur_package.fields(args.dist))
     except aur_package.Refused as e:

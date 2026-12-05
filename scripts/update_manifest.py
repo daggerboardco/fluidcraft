@@ -52,7 +52,14 @@ def changelog_section(text, version):
     return notes
 
 
+def release_url(version, name=''):
+    """The address of the release file `name` of `version` on GitHub; without a
+    name, the folder the release's files download from (no slash at the end)."""
+    return f'https://github.com/{REPO}/releases/download/v{version}/{name}'.rstrip('/')
+
+
 def digest(path):
+    """The SHA-256 (hex) and size in bytes of the file at `path`."""
     sha = hashlib.sha256()
     size = 0
     with open(path, 'rb') as f:
@@ -65,6 +72,17 @@ def digest(path):
 def check_version(version):
     if not VERSION.match(version):
         raise ManifestError(f'`{version}` is not a version number like 0.1.0')
+
+
+def release_version(version):
+    """`version` if it can be released: a version number with no pre-release part.
+    The update button never offers a pre-release and fluidcraft-bin can't package one."""
+    check_version(version)
+    if '-' in version:
+        raise ManifestError(f'{version} is a pre-release version; the update button never '
+                            'offers one and fluidcraft-bin can\'t package one, so it is not '
+                            'released')
+    return version
 
 
 def manifest(version, date, notes, files, base_url):
@@ -90,7 +108,7 @@ def manifest(version, date, notes, files, base_url):
 def write(args):
     check_version(args.version)
     changelog = Path(args.changelog).read_text(encoding='utf-8')
-    base = args.base_url or f'https://github.com/{REPO}/releases/download/v{args.version}'
+    base = args.base_url or release_url(args.version)
     data = manifest(args.version, args.date, changelog_section(changelog, args.version),
                     args.files, base)
     out = Path(args.out)

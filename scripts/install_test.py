@@ -4,17 +4,18 @@ release files the way a user does, and refuse tampered ones.
     xvfb-run -a -s '-screen 0 1280x800x24' \\
         python3 install_test.py --dist dist --home "$HOME" --shots shots
 
-`dist` holds the release files (packaging/linux/build.sh: the AppImage and
-install.sh). The test signs a latest.json for them with a throwaway key made
-for this run (the release key never reaches CI) and serves three release
-folders from this computer:
+`dist` holds the release files (packaging/linux/build.sh: the AppImage). The
+test signs a latest.json for it with a throwaway key made for this run (the
+release key never reaches CI), writes a test install.sh from this commit's
+template with that key and each folder's address put in (install_script.py
+--test-key: the shipped script reads no variables that change either), and
+serves three release folders from this computer:
   tampered-appimage/  a signed latest.json, but the AppImage was changed after it;
   tampered-manifest/  a changed AppImage, and latest.json changed to match it
                       after it was signed;
   release/            the files as built.
-For each it runs the README's command, `wget -qO- …/install.sh | sh`, with
-FLUIDCRAFT_RELEASE_URL and FLUIDCRAFT_TEST_PUBLIC_KEY pointing at that folder
-and the throwaway key. The first two must be refused with nothing installed;
+For each it runs the README's command, `wget -qO- …/install.sh | sh`, against
+that folder's install.sh. The first two must be refused with nothing installed;
 the third must install with its signature checked, and again in the same
 place. Then the app is started by its menu entry's command, must still be
 running after --seconds, and a screenshot is kept.
@@ -22,6 +23,9 @@ running after --seconds, and a screenshot is kept.
 `--home` is the home folder to install into; it must not hold an install yet.
 Later steps (setting up the solver, the pipe example) use the installed
 AppImage, `installed_appimage(home)`.
+
+The command runs with curl left off PATH, as on Ubuntu's desktop, so the script
+downloads with wget too.
 
 Needs OpenSSL 3.5 or newer (ML-DSA-87), wget and, for the start, a display.
 """
@@ -40,6 +44,7 @@ import tempfile
 import threading
 
 import check_app_starts
+import install_script
 import update_manifest
 
 NAME = 'Fluidcraft.AppImage'
@@ -83,19 +88,23 @@ def exec_path(entry):
     raise Failed(f'{entry} has no Exec line')
 
 
-def release_folder(site, name, url, image, install_script, version, key, change=None):
-    """A folder of release files: the AppImage and a signed latest.json, then
+def release_folder(site, name, url, image, version, keys, change=None):
+    """A folder of release files: a test install.sh reading this folder with the
+    throwaway public key, the AppImage and a signed latest.json, then
     `change(folder, manifest)` to tamper with it."""
     folder = site / name
     folder.mkdir()
-    shutil.copy(install_script, folder / 'install.sh')
+    (folder / 'install.sh').write_text(install_script.render(
+        install_script.TEMPLATE.read_text(encoding='utf-8'),
+        (keys / 'public.pem').read_text(encoding='utf-8'),
+        install_script.ICON.read_text(encoding='utf-8'), f'{url}/{name}'))
     listed = folder / image.name
     shutil.copy(image, listed)
     manifest = update_manifest.manifest(version, datetime.date.today().isoformat(),
                                         'Install test.', [listed], f'{url}/{name}')
     path = folder / 'latest.json'
     path.write_text(json.dumps(manifest, indent=2) + '\n')
-    update_manifest.sign(path, key)
+    update_manifest.sign(path, keys / 'key.pem')
     if change:
         change(folder, manifest)
     return f'{url}/{name}'
@@ -118,14 +127,30 @@ def tamper_manifest(folder, manifest):
     (folder / 'latest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 
-def run_install(base, home, public_key):
-    """The README's command, against the release folder `base`."""
+def without_curl(folder):
+    """A PATH of links to every program on PATH but curl: Ubuntu's desktop
+    has wget and not curl."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for directory in os.environ.get('PATH', '/usr/bin:/bin').split(':'):
+        if not os.path.isdir(directory):
+            continue
+        for name in os.listdir(directory):
+            link, target = folder / name, Path(directory) / name
+            if name == 'curl' or link.exists() or link.is_symlink():
+                continue
+            if target.is_file() and os.access(target, os.X_OK):
+                link.symlink_to(target)
+    return str(folder)
+
+
+def run_install(base, home):
+    """The README's command, against the release folder `base`, without curl."""
     env = {k: v for k, v in os.environ.items() if not k.startswith('FLUIDCRAFT_')}
-    env.update(HOME=str(home), FLUIDCRAFT_RELEASE_URL=base,
-               FLUIDCRAFT_TEST_PUBLIC_KEY=str(public_key))
-    run = subprocess.run(['sh', '-c', 'wget -qO- "$1" | sh', 'install', f'{base}/install.sh'],
-                         env=env, capture_output=True, text=True, timeout=600)
-    print(f'$ wget -qO- {base}/install.sh | sh   (exit {run.returncode})')
+    with tempfile.TemporaryDirectory() as folder:
+        env.update(HOME=str(home), PATH=without_curl(Path(folder) / 'bin'))
+        run = subprocess.run(['sh', '-c', 'wget -qO- "$1" | sh', 'install', f'{base}/install.sh'],
+                             env=env, capture_output=True, text=True, timeout=600)
+    print(f'$ wget -qO- {base}/install.sh | sh   (no curl; exit {run.returncode})')
     print(run.stdout + run.stderr, end='', flush=True)
     return run
 
@@ -181,9 +206,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     images = sorted(args.dist.glob('Fluidcraft-*-x86_64.AppImage'))
-    if len(images) != 1 or not (args.dist / 'install.sh').is_file():
-        print(f'install_test: {args.dist} must hold one Fluidcraft-<version>-x86_64.AppImage '
-              'and install.sh', file=sys.stderr)
+    if len(images) != 1:
+        print(f'install_test: {args.dist} must hold one Fluidcraft-<version>-x86_64.AppImage',
+              file=sys.stderr)
         return 2
     image = images[0]
     version = image.name[len('Fluidcraft-'):-len('-x86_64.AppImage')]
@@ -199,7 +224,7 @@ def main(argv=None):
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        _, public = update_manifest.throwaway_key(tmp / 'keys')
+        update_manifest.throwaway_key(tmp / 'keys')
         site = tmp / 'site'
         site.mkdir()
         handler = functools.partial(Quiet, directory=str(site))
@@ -207,22 +232,22 @@ def main(argv=None):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f'http://127.0.0.1:{server.server_address[1]}'
         try:
-            folders = {name: release_folder(site, name, url, image, args.dist / 'install.sh',
-                                            version, tmp / 'keys' / 'key.pem', change)
+            folders = {name: release_folder(site, name, url, image, version, tmp / 'keys',
+                                            change)
                        for name, change in (('tampered-appimage', tamper_appimage),
                                             ('tampered-manifest', tamper_manifest),
                                             ('release', None))}
             steps = (
                 ('a tampered AppImage is refused', lambda: expect_refused(
-                    run_install(folders['tampered-appimage'], home, public),
+                    run_install(folders['tampered-appimage'], home),
                     "didn't match the SHA-256", home)),
                 ('a tampered latest.json is refused', lambda: expect_refused(
-                    run_install(folders['tampered-manifest'], home, public),
+                    run_install(folders['tampered-manifest'], home),
                     "doesn't match its signature", home)),
                 ('the release installs', lambda: expect_installed(
-                    run_install(folders['release'], home, public), image, version, home)),
+                    run_install(folders['release'], home), image, version, home)),
                 ('running it again installs in the same place', lambda: expect_installed(
-                    run_install(folders['release'], home, public), image, version, home)),
+                    run_install(folders['release'], home), image, version, home)),
             )
             for name, step in steps:
                 print(f'== {name}', flush=True)

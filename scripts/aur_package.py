@@ -10,14 +10,14 @@ The same templates serve CI and the release: the install test passes the
 archive's `file://` address, the release its GitHub download (the default).
 """
 import argparse
-import hashlib
 from pathlib import Path
 import re
 import sys
 
+import update_manifest
+
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / 'packaging/aur/fluidcraft-bin'
-REPO = 'daggerboardco/fluidcraft'
 ARCHIVE = re.compile(r'^fluidcraft-(?P<version>.+)-x86_64\.tar\.gz$')
 # makepkg's pkgver: letters, digits, periods, underscores and plus signs; no
 # hyphen, so a pre-release version (0.2.0-rc.1) can't be packaged.
@@ -27,10 +27,6 @@ SHA256 = re.compile(r'^[0-9a-f]{64}$')
 
 class Refused(Exception):
     """The release files can't be packaged; the message says why."""
-
-
-def release_url(version, name):
-    return f'https://github.com/{REPO}/releases/download/v{version}/{name}'
 
 
 def find_archive(dist):
@@ -53,14 +49,6 @@ def listed_sha256(sums_file, name):
     raise Refused(f'SHA256SUMS does not list {name}')
 
 
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, 'rb') as file:
-        for block in iter(lambda: file.read(1 << 20), b''):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def fields(dist, url=None, pkgrel='1'):
     """The template's values for the release files in `dist`."""
     archive = find_archive(dist)
@@ -70,12 +58,12 @@ def fields(dist, url=None, pkgrel='1'):
                       'or a version with a hyphen is not packaged')
     if not re.fullmatch(r'[1-9][0-9]*', str(pkgrel)):
         raise Refused(f'pkgrel must be a whole number from 1, not {pkgrel}')
-    digest = sha256(archive)
+    digest = update_manifest.digest(archive)[0]
     listed = listed_sha256(archive.parent / 'SHA256SUMS', archive.name)
     if digest != listed:
         raise Refused(f'{archive.name} does not match SHA256SUMS '
                       f'(file {digest}, listed {listed})')
-    url = url or release_url(version, archive.name)
+    url = url or update_manifest.release_url(version, archive.name)
     if not (url.startswith('https://') or url.startswith('file:///')):
         raise Refused(f'the download address must be https:// (or file:/// for a test): {url}')
     if not url.endswith('/' + archive.name):

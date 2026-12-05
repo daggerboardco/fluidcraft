@@ -253,24 +253,16 @@ pub struct Paths {
     /// Arch: the folder the package is built in, in a new folder of its
     /// own that the setup removes again.
     pub build: PathBuf,
-    /// Arch: the user the package is built as (makepkg refuses root; when
-    /// Fluidcraft runs as root, `nobody` builds it).
-    pub uid: u32,
-    pub gid: u32,
 }
 
 impl Default for Paths {
     fn default() -> Self {
-        // SAFETY: getuid and getgid have no preconditions.
-        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         Self {
             apt: PathBuf::from("/etc/apt"),
             path: "/usr/sbin:/usr/bin:/sbin:/bin".into(),
             // Not /tmp: that is memory on Arch, and the build needs about
             // 1 GB for a few minutes.
             build: PathBuf::from("/var/tmp"),
-            uid,
-            gid,
         }
     }
 }
@@ -429,13 +421,13 @@ trap '' PIPE
 umask 022
 PATH={path}; export PATH
 LC_ALL=C.UTF-8; export LC_ALL
-uid={uid}; gid={gid}
 parent={parent}
 recipe={recipe}
 check_libraries={check_libraries}
 needs={needs}
 tools={tools}
-build=; missing=; installed=; built_with=
+package_name={package_name}; package_version={package_version}
+build=; copy=; missing=; installed=; built_with=
 cancelled=0; pending=0; busy=0; child=; step=0
 say() {{ printf 'fluidcraft:%s\n' "$*"; }}
 stop() {{
@@ -463,6 +455,7 @@ put_back() {{
 finish() {{
   cd /
   if [ -n "$build" ]; then rm -rf "$build"; fi
+  if [ -n "$copy" ]; then rm -rf "$copy"; fi
   kill "$watcher" 2>/dev/null
   exit "$1"
 }}
@@ -487,11 +480,14 @@ run() {{
 # process (exec), so cancel stops it and what it started, such as
 # makepkg's download.
 in_group() {{ exec setsid "$@"; }}
-# Runs makepkg as the user who builds, in the build folder, with only
-# makepkg's system configuration and every output in the build folder.
-makepkg_as_user() {{
-  exec setsid setpriv --reuid="$builder" --regid="$builder_group" --clear-groups -- \
-    env -i PATH="$PATH" HOME="$build" LC_ALL=C.UTF-8 \
+# Runs makepkg as nobody (makepkg refuses root), in the build folder, with
+# only makepkg's system configuration and everything it writes in the build
+# folder. The user's account never builds: a process of the user's could
+# change the recipe or the sources while makepkg runs.
+makepkg_as_builder() {{
+  exec setsid setpriv --reuid="$builder" --regid="$builder_group" --clear-groups --reset-env -- \
+    env -i PATH="$PATH" HOME="$build" LC_ALL=C.UTF-8 TMPDIR="$build" \
+    XDG_CONFIG_HOME="$build/.config" XDG_CACHE_HOME="$build/.cache" GNUPGHOME="$build/.gnupg" \
     BUILDDIR="$build" PKGDEST="$build" SRCDEST="$build" SRCPKGDEST="$build" LOGDEST="$build" \
     makepkg --nocolor "$@"
 }}
@@ -502,17 +498,16 @@ unbusy() {{ busy=0; if [ "$pending" = 1 ]; then cancelled=1; check; fi; }}
 say "started"
 
 begin 1
-builder=$uid; builder_group=$gid
-if [ "$uid" = 0 ]; then
-  # makepkg refuses to run as root.
-  builder=$(id -u nobody) && builder_group=$(id -g nobody) || fail
-fi
+builder=$(id -u nobody) && builder_group=$(id -g nobody) || fail
+# A new folder (mktemp -d: mode 0700) that only nobody can open, with this
+# Fluidcraft's own recipe and library check in it, written by root.
 build=$(mktemp -d "$parent/fluidcraft-solver.XXXXXX") || fail
+chmod 700 "$build" || fail
 printf '%s' "$recipe" > "$build/PKGBUILD" || fail
 printf '%s' "$check_libraries" > "$build/check-libraries.sh" || fail
 chown "$builder:$builder_group" "$build" || fail
 cd "$build" || fail
-run makepkg_as_user --verifysource --nodeps
+run makepkg_as_builder --verifysource --nodeps
 
 begin 2
 # shellcheck disable=SC2086
@@ -532,10 +527,23 @@ if [ -n "$missing" ]; then
 fi
 
 begin 4
-run makepkg_as_user --check --nosign --noconfirm
-package=$(makepkg_as_user --packagelist | head -n 1) || fail
+run makepkg_as_builder --check --nosign --noconfirm
+package=$(makepkg_as_builder --packagelist | head -n 1) || fail
 if [ ! -f "$package" ]; then
   echo "makepkg didn't make $package" >&2
+  fail
+fi
+# Root installs only its own copy, in a folder only root can change, and
+# only once that copy's .PKGINFO names the pinned solver package.
+copy=$(mktemp -d "$parent/fluidcraft-package.XXXXXX") || fail
+case "${{package##*/}}" in
+  "$package_name"-*) copied="$copy/${{package##*/}}" ;;
+  *) echo "makepkg named its package $package" >&2; fail ;;
+esac
+run cp -- "$package" "$copied"
+found=$(pacman -Qp "$copied" 2>/dev/null)
+if [ "$found" != "$package_name $package_version" ]; then
+  echo "The built package is ${{found:-unreadable}}, not $package_name $package_version, so it wasn't installed." >&2
   fail
 fi
 for tool in $tools; do
@@ -544,7 +552,7 @@ done
 
 begin 5
 busy=1
-run pacman -U --noconfirm "$package"
+run pacman -U --noconfirm "$copied"
 installed=
 if [ -n "$built_with" ]; then
   # shellcheck disable=SC2086
@@ -554,14 +562,27 @@ say "done"
 finish 0
 "#,
         path = quote(&paths.path),
-        uid = paths.uid,
-        gid = paths.gid,
         parent = quote(&paths.build.to_string_lossy()),
         recipe = quote(PKGBUILD),
         check_libraries = quote(CHECK_LIBRARIES),
         needs = quote(&ARCH_DEPENDS.join(" ")),
         tools = quote(&ARCH_BUILD_TOOLS.join(" ")),
+        package_name = quote(ARCH_PACKAGE),
+        package_version = quote(&arch_package_version()),
     )
+}
+
+/// The solver package's full version, `pkgver-pkgrel`, as its recipe
+/// gives it and its `.PKGINFO` names it.
+pub fn arch_package_version() -> String {
+    let field = |name: &str| {
+        PKGBUILD
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+            .unwrap_or_default()
+    };
+    let pkgver = field("pkgver").replace("${_pack}", PACK);
+    format!("{pkgver}-{}", field("pkgrel"))
 }
 
 /// The script that sets up the solver on `distro`, if Fluidcraft can.

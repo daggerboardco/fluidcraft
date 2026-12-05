@@ -229,14 +229,21 @@ fn no_published_release_cant_check_and_try_again_checks_again() {
     let ctx = context();
     let mut app = app_at(&serve(vec![]), Signer::new().public());
     let shown = checked(&mut app, &ctx);
-    assert!(
-        has(&shown, "Couldn't reach GitHub to check for updates."),
+    // The server answered: it has no release yet. That is all the dialog
+    // says, not that the server couldn't be reached.
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|s| s.contains("No release has been published yet."))
+            .count(),
+        1,
         "{shown:?}"
     );
     assert!(
-        has(&shown, "No release has been published yet."),
+        !shown.iter().any(|s| s.contains("Couldn't reach")),
         "{shown:?}"
     );
+    assert!(!shown.iter().any(|s| s.contains("GitHub")), "{shown:?}");
     assert!(
         has(&shown, "Try again") && has(&shown, "Close"),
         "{shown:?}"
@@ -262,7 +269,10 @@ fn offline_cant_check_with_the_reason() {
     let mut app = app_at(&format!("http://127.0.0.1:{port}"), Signer::new().public());
     let shown = checked(&mut app, &ctx);
     assert!(
-        has(&shown, "Couldn't reach GitHub to check for updates."),
+        has(
+            &shown,
+            "Couldn't reach the release server to check for updates."
+        ),
         "{shown:?}"
     );
     assert!(
@@ -283,6 +293,17 @@ fn a_bad_signature_offers_report_an_issue_and_close_but_no_try_again() {
     let shown = checked(&mut app, &ctx);
     assert!(
         has(&shown, "The update information didn't pass its signature check, so nothing was downloaded and nothing changed."),
+        "{shown:?}"
+    );
+    // Plain words; the signature's details go to the log, not the dialog.
+    assert!(
+        has(&shown, "The release files may have been changed after they were signed, or damaged on the way. Report it, so it can be looked into; this copy of Fluidcraft keeps working."),
+        "{shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|s| s.contains("bytes") || s.contains("ML-DSA")),
         "{shown:?}"
     );
     assert!(

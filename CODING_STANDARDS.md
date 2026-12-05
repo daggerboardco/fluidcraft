@@ -9,7 +9,13 @@ Terms are those of the [domain glossary](CONTEXT.md).
   before reading, writing, renaming or removing, and refuse a link where a file or folder
   is expected.
 - Never write outside the **Study folder**, except the document the user chose and the
-  app's own settings.
+  app's own settings. Two documented exceptions replace the app itself, and follow the
+  other rules here (no links followed, a new hidden file renamed into place, only what
+  they made removed on failure):
+  - Help → Check for updates…'s **Download and install** replaces the running AppImage
+    and writes its hidden partial file next to it ([ADR 0021](docs/adr/0021-the-update-button-replaces-only-an-appimage-and-trusts-only-the-signed-manifest.md)).
+  - The install script writes the AppImage in `~/Applications`, the menu entry and the
+    icon under the user's data folder ([ADR 0019](docs/adr/0019-linux-installs-are-a-user-level-appimage-and-updates-are-signed-with-ml-dsa.md)).
 - Refuse a folder that is not empty when something new is created in it (a **New case**,
   a **Save As** copy, an unpacked **Share file**).
 - Build a new folder in a temporary sibling and rename it into place when complete. On

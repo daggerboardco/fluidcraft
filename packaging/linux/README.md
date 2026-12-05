@@ -17,7 +17,9 @@ How the Linux release files are built (ADR 0019). CI builds them in
 
 The files are built on the oldest Ubuntu LTS that GitHub's hosted runners offer
 (`ubuntu-22.04` until it is retired on 2027-04-17), so the programs need no
-newer C library than that release has, and run on every newer one. CI then starts
+newer C library than that release has, and run on every newer one. The label is
+fixed: the release pull request moves it by hand before the retirement
+(CONTRIBUTING.md, Releases). CI then starts
 the same AppImage on that runner and on `ubuntu-latest`.
 
 ## What the build needs
@@ -100,8 +102,16 @@ The README's Ubuntu install is one command (docs/adr/0019):
 wget -qO- https://github.com/daggerboardco/fluidcraft/releases/download/v<version>/install.sh | sh
 ```
 
-It uses `wget` because Ubuntu's desktop installs it and not `curl`; the script
-itself downloads with `curl` when it is there, else `wget`. It is POSIX `sh`
+It uses `wget` because Ubuntu's desktop installs it and not `curl`. The script
+itself downloads with `curl` when it is there, else with `wget`. Either way it
+follows at most 5 redirects, each only to the same kind of address (https stays
+https), and stops a download one byte past the size `latest.json` lists. curl does
+this with `--max-redirs`, `--proto-redir` and `--max-filesize`. GNU Wget can't be
+told either for a single file (its `--https-only` applies only to recursive
+downloads and `--quota` never limits a single file), so the script asks wget for
+one address at a time (`--max-redirect=0 --server-response`), reads the
+`Location` of a redirect from the answer's headers, checks it and asks again,
+and pipes the download through `head -c` with the listed size plus one byte. It is POSIX `sh`
 (Ubuntu's `/bin/sh` is dash), reads nothing from its own input, and runs only
 once it has been read to the end. It needs no admin rights and refuses to run as
 root. In order, it:
@@ -110,8 +120,10 @@ root. In order, it:
    which skips pre-releases);
 2. checks `latest.json.sig` with ML-DSA-87 against the key built into it, when the
    system's OpenSSL lists ML-DSA-87 (3.5 or newer); a bad or missing signature
-   stops it. With an older OpenSSL, or while `data/update-key.pem` holds no key, it
-   says the signature wasn't checked and why;
+   stops it. With an older OpenSSL it says, before the download and again at the
+   end, that the signature wasn't checked and why, and that the download was checked
+   against the SHA-256 in the release's file list, which came over HTTPS. A script
+   with no key refuses to install;
 3. downloads the first `*.AppImage` that `latest.json` lists (https only) to a hidden
    file in `~/Applications`, checks its size and SHA-256, and only then marks it
    executable and renames it to `~/Applications/Fluidcraft.AppImage`, the file
@@ -123,16 +135,21 @@ root. In order, it:
    the AppImage runtime does, and explains `sudo apt install fuse3` and
    `--appimage-extract-and-run` when there is none.
 
-`packaging/linux/install.sh` is a template: `scripts/install_script.py` puts in the
-public key block of `data/update-key.pem` and `fluidcraft.svg` from the same commit
-and writes `dist/install.sh` (`build.sh` runs it). A new release key therefore
-reaches the script with the next release.
+`packaging/linux/install.sh` is a template: `scripts/install_script.py` puts in
+GitHub's latest-release address, the public key block of `data/update-key.pem` and
+`fluidcraft.svg` from the same commit, and writes `dist/install.sh` (`build.sh` runs
+it). It refuses to write a release script while `data/update-key.pem` holds no key.
+A new release key therefore reaches the script with the next release.
 
-For tests only, `FLUIDCRAFT_RELEASE_URL` points it at another folder of release
-files (https, or http on this computer), and `FLUIDCRAFT_TEST_PUBLIC_KEY` at a
-public key to check the signature with; the test key works only together with
-`FLUIDCRAFT_RELEASE_URL`, and then the signature must be checked. Without them it
-always reads GitHub's release and uses the built-in key.
+The script reads no variables that change where it downloads from or which key it
+trusts. Tests write a test script instead:
+`install_script.py --test-key public.pem [--release-url URL] --out install.sh` puts
+in a throwaway key and another release folder (https, or http on this computer).
+Until the release key is in `data/update-key.pem`, `build.sh` writes such a test
+script with `tests/fixtures/update/public.pem` (its private half was deleted, so it
+can't check a real release); the release workflow refuses a commit without the
+key, and its `files` step refuses an `install.sh` that doesn't hold that key and
+GitHub's address.
 
 Tests: `scripts/test_install_script.py` (unit tests against a local web server).
 The install test (the `ubuntu` and `arch` jobs of `.github/workflows/package.yml`; the
@@ -180,7 +197,8 @@ job passed does it create the draft release `v<version>` for that commit, with
 `latest.json` and exactly the downloads it lists (`release_workflow.py draft`); a draft
 it can't finish is deleted again. It never signs, publishes or creates a tag. Its
 successful run is what the pre-publish check accepts as the release commit's install
-test.
+test, but only a run started by hand on `main`: a run from another branch runs that
+branch's workflow files.
 
 ## Download check
 

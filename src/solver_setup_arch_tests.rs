@@ -10,6 +10,13 @@ const FAKE_DIR: &str = r#"FAKE=$(cd "$(dirname "$0")/.." && pwd)"#;
 
 const PACMAN: &str = r#"
 echo "pacman $*" >> "$FAKE/log"
+# Another process of the user's swaps the built file for the content of
+# "swap" once root looks at it.
+swap() {
+  if [ -f "$FAKE/swap" ]; then
+    for built in "$FAKE"/tmp/fluidcraft-solver.*/*.pkg.tar.zst; do cp "$FAKE/swap" "$built"; done
+  fi
+}
 case "$1" in
   -T) shift
       for need in "$@"; do
@@ -19,7 +26,9 @@ case "$1" in
       exit 0 ;;
   -Sw) what=download-libraries ;;
   -S) what=install-libraries ;;
-  -U) what=install ;;
+  # The package file's own name and version (its .PKGINFO).
+  -Qp) cat "$2"; swap; exit 0 ;;
+  -U) what=install; swap; cat "$3" > "$FAKE/installed" ;;
   *) exit 0 ;;
 esac
 if [ "$(cat "$FAKE/fail" 2>/dev/null)" = "$what" ]; then
@@ -55,20 +64,23 @@ if [ "$(cat "$FAKE/block" 2>/dev/null)" = "$what" ]; then
   echo $$ > "$FAKE/blocked"
   wait
 fi
-[ "$what" = build ] && : > "$package"
+if [ "$what" = build ]; then
+  cat "$FAKE/pkginfo" > "$package" 2>/dev/null || echo "openfoam14-bin 14.20261008-1" > "$package"
+fi
 exit 0
 "#;
 
 /// Drops the new user and runs the rest, logging who it would run as.
 const SETPRIV: &str = r#"
-echo "setpriv $1 $2" >> "$FAKE/log"
+echo "setpriv $*" | sed 's/ -- .*//' >> "$FAKE/log"
 while [ "$1" != "--" ]; do shift; done
 shift
 exec "$@"
 "#;
 
+/// Logs the new owner and the folder's mode.
 const CHOWN: &str = r#"
-echo "chown $1" >> "$FAKE/log"
+echo "chown $1 $(stat -c %a "$2")" >> "$FAKE/log"
 "#;
 
 const ID: &str = r#"
@@ -84,7 +96,6 @@ enum Admin {
 struct Fake {
     dir: tempfile::TempDir,
     admin: Admin,
-    uid: u32,
 }
 
 impl Fake {
@@ -107,7 +118,6 @@ impl Fake {
         Self {
             dir,
             admin: Admin::Runs,
-            uid: 1000,
         }
     }
     fn file(&self, name: &str) -> PathBuf {
@@ -123,14 +133,21 @@ impl Fake {
             .map(str::to_owned)
             .collect()
     }
-    /// The log with the build folder's random name replaced by BUILD.
+    /// The log with the build folder's random name replaced by BUILD, and
+    /// the root-owned folder's that holds the package's copy by COPY.
     fn steps(&self) -> Vec<String> {
-        let prefix = format!("{}/fluidcraft-solver.", self.file("tmp").display());
+        let tmp = self.file("tmp");
+        let folders = [
+            (format!("{}/fluidcraft-solver.", tmp.display()), "BUILD"),
+            (format!("{}/fluidcraft-package.", tmp.display()), "COPY"),
+        ];
         self.log()
             .into_iter()
             .map(|mut line| {
-                while let Some(at) = line.find(&prefix) {
-                    line.replace_range(at..at + prefix.len() + 6, "BUILD");
+                for (prefix, name) in &folders {
+                    while let Some(at) = line.find(prefix.as_str()) {
+                        line.replace_range(at..at + prefix.len() + 6, name);
+                    }
                 }
                 line
             })
@@ -174,8 +191,6 @@ impl Host for Fake {
             apt: self.file("apt"),
             path: format!("{}:/usr/bin:/bin", self.file("bin").display()),
             build: self.file("tmp"),
-            uid: self.uid,
-            gid: 1000,
         }
     }
 }
@@ -203,8 +218,11 @@ async fn set_up(fake: &Fake, cancel_when: Option<&str>) -> (Outcome, crate::prog
     (outcome.unwrap(), progress)
 }
 
-const AS_USER: &str = "setpriv --reuid=1000 --regid=1000";
-const PACKAGE_FILE: &str = "BUILD/openfoam14-bin-14.20261008-1-x86_64.pkg.tar.zst";
+/// makepkg runs as `nobody`, never as the user: the user's processes
+/// can't change what root installs.
+const AS_BUILDER: &str = "setpriv --reuid=65534 --regid=65534 --clear-groups --reset-env";
+/// The copy root installs: in a folder only root can change.
+const PACKAGE_COPY: &str = "COPY/openfoam14-bin-14.20261008-1-x86_64.pkg.tar.zst";
 const NEEDS: &str = "pacman -T bash glibc gcc-libs libgomp zlib openmpi scotch fakeroot";
 
 fn makepkg(args: &str) -> String {
@@ -212,7 +230,7 @@ fn makepkg(args: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_fresh_setup_builds_the_package_as_the_user_and_installs_it_with_pacman() {
+async fn a_fresh_setup_builds_the_package_as_nobody_and_installs_it_with_pacman() {
     let fake = Fake::new();
     fake.missing(&["openmpi", "scotch", "fakeroot"]);
     let (outcome, progress) = set_up(&fake, None).await;
@@ -220,17 +238,19 @@ async fn a_fresh_setup_builds_the_package_as_the_user_and_installs_it_with_pacma
     assert_eq!(
         fake.steps(),
         [
-            "chown 1000:1000".to_owned(),
-            AS_USER.into(),
+            // A new folder only nobody can open.
+            "chown 65534:65534 700".to_owned(),
+            AS_BUILDER.into(),
             makepkg("--verifysource --nodeps"),
             NEEDS.into(),
             "pacman -Sw --noconfirm --needed openmpi scotch fakeroot".into(),
             "pacman -S --noconfirm --needed --asdeps openmpi scotch fakeroot".into(),
-            AS_USER.into(),
+            AS_BUILDER.into(),
             makepkg("--check --nosign --noconfirm"),
-            AS_USER.into(),
+            AS_BUILDER.into(),
             makepkg("--packagelist"),
-            format!("pacman -U --noconfirm {PACKAGE_FILE}"),
+            format!("pacman -Qp {PACKAGE_COPY}"),
+            format!("pacman -U --noconfirm {PACKAGE_COPY}"),
             // The build tool goes again; the libraries stay for the solver.
             "pacman -Rs --noconfirm fakeroot".into(),
         ]
@@ -261,20 +281,87 @@ async fn nothing_missing_installs_no_libraries() {
     );
     assert_eq!(
         log.last().map(String::as_str),
-        Some(format!("pacman -U --noconfirm {PACKAGE_FILE}").as_str())
+        Some(format!("pacman -U --noconfirm {PACKAGE_COPY}").as_str())
     );
 }
 
 #[tokio::test]
-async fn when_fluidcraft_runs_as_root_nobody_builds() {
-    let mut fake = Fake::new();
-    fake.uid = 0;
+async fn root_installs_its_own_copy_of_the_package_nobody_built() {
+    // Only nobody can change the build folder; even so, root installs the
+    // copy it checked, not the file in that folder, which a process of
+    // nobody's could swap.
+    let fake = Fake::new();
+    fake.set("swap", "evil 1-1\n");
+    let (outcome, _) = set_up(&fake, None).await;
+    assert_eq!(outcome, Outcome::Installed);
+    assert_eq!(
+        std::fs::read_to_string(fake.file("installed")).unwrap(),
+        "openfoam14-bin 14.20261008-1\n"
+    );
+    assert!(fake.tmp_is_empty(), "a folder was left");
+}
+
+#[tokio::test]
+async fn a_built_package_that_isnt_the_pinned_solver_is_not_installed() {
+    for pkginfo in [
+        "something-else 14.20261008-1\n",
+        "openfoam14-bin 14.20270101-1\n",
+        "openfoam14-bin 14.20261008-2\n",
+        "",
+    ] {
+        let fake = Fake::new();
+        fake.missing(&["openmpi"]);
+        fake.set("pkginfo", pkginfo);
+        let (outcome, _) = set_up(&fake, None).await;
+        let Outcome::Failed {
+            step,
+            installing: false,
+            detail,
+            ..
+        } = &outcome
+        else {
+            panic!("{pkginfo:?}: {outcome:?}");
+        };
+        assert_eq!(*step, Some(ARCH_STEPS[3].label), "{pkginfo:?}");
+        assert!(
+            detail.contains("not openfoam14-bin 14.20261008-1"),
+            "{pkginfo:?}: {detail}"
+        );
+        let log = fake.log();
+        assert!(!log.iter().any(|l| l.starts_with("pacman -U")), "{log:?}");
+        // The libraries this setup installed go again.
+        assert_eq!(
+            log.last().map(String::as_str),
+            Some("pacman -Rs --noconfirm openmpi")
+        );
+        assert!(fake.tmp_is_empty(), "a folder was left");
+    }
+}
+
+#[tokio::test]
+async fn the_recipe_and_sources_are_in_a_folder_the_user_cant_change() {
+    // makepkg used to run as the user, in a folder the user owned: a process
+    // of the user's could change the recipe or the sources while it ran,
+    // and root would install what came out.
+    let fake = Fake::new();
     let (outcome, _) = set_up(&fake, None).await;
     assert_eq!(outcome, Outcome::Installed);
     let log = fake.log();
-    assert!(log.contains(&"chown 65534:65534".to_owned()), "{log:?}");
+    assert!(log.contains(&"chown 65534:65534 700".to_owned()), "{log:?}");
     assert!(
-        log.contains(&"setpriv --reuid=65534 --regid=65534".to_owned()),
+        !log.iter()
+            .any(|l| l.contains("1000:1000") || l.contains("--reuid=1000")),
+        "the user's account was used: {log:?}"
+    );
+    let built_as: Vec<&String> = log.iter().filter(|l| l.starts_with("setpriv")).collect();
+    assert_eq!(built_as.len(), 3, "{log:?}");
+    assert!(built_as.iter().all(|l| *l == AS_BUILDER), "{log:?}");
+    // makepkg's configuration, cache and temporary files stay in that folder.
+    let makepkg_runs: Vec<&String> = log.iter().filter(|l| l.starts_with("makepkg")).collect();
+    assert!(
+        makepkg_runs
+            .iter()
+            .all(|l| l.contains("as HOME=") && l.contains("fluidcraft-solver.")),
         "{log:?}"
     );
 }

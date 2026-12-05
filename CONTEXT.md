@@ -234,7 +234,7 @@ The optional background check, off by default, that looks for a newer release at
 _Avoid_: auto-update
 
 **Set up solver**:
-Installs the solver this Fluidcraft is tested with (openfoam.org's OpenFOAM 14, a pinned pack) with one admin password prompt, and shows its progress (docs/adr/0018). Offered at start when no supported OpenFOAM is found, and in Preferences → OpenFOAM, where running it again repairs the installation. When an app release pins a newer pack, it asks before upgrading the solver; the installed one keeps working until the user agrees. Ubuntu only for now.
+Installs the solver this Fluidcraft is tested with (openfoam.org's OpenFOAM 14, a pinned pack) with one admin password prompt, and shows its progress (docs/adr/0018). Offered at start when no supported OpenFOAM is found, and in Preferences → OpenFOAM, where running it again repairs the installation. When an app release pins a newer pack, it asks before upgrading the solver; the installed one keeps working until the user agrees. On Ubuntu (apt, from openfoam.org's package source) and Arch Linux (the `openfoam14-bin` package, built on the user's machine from openfoam.org's package); elsewhere Preferences links to openfoam.org.
 _Avoid_: install OpenFOAM wizard, solver update
 
 ## Later features

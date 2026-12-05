@@ -72,7 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Set up solver on Arch** (#112, docs/adr/0018). It builds the solver package
   `openfoam14-bin`, which repackages openfoam.org's Ubuntu 26.04 build of pack 20261008
   (pinned SHA-256) with Arch's own libraries and no ParaView, and installs it with
-  pacman, asking for the admin password once. makepkg runs as the user, never as root.
+  pacman, asking for the admin password once. makepkg runs as `nobody`, never as root
+  or as the user, in a new folder only `nobody` can open, so none of the user's
+  processes can change the recipe or the sources while it builds; root installs only
+  its own copy of the built package, in a folder only root can change, and only when
+  its `.PKGINFO` names `openfoam14-bin` at the pinned version.
   The libraries the solver needs are installed first, so the package's library check
   runs while it is built; if the build fails or is cancelled they are removed again.
   The AUR's source-built `openfoam-org` package is found and used when it is installed.
@@ -93,8 +97,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   install replaces) and a menu entry and icon under `~/.local/share`. It checks the
   download's size and SHA-256 against the release's `latest.json` before marking it
   executable, and `latest.json`'s ML-DSA-87 signature when the system's OpenSSL is 3.5
-  or newer; otherwise it says the signature wasn't checked, and why (an older OpenSSL,
-  or no signing key in the script yet). It explains how to add FUSE when there is no
+  or newer; otherwise it says plainly that the signature wasn't checked, and why, and
+  that the download was checked against the SHA-256 in the release's file list, which
+  came over HTTPS. A release's script always holds the release key: it isn't written
+  without one, and it reads no variables that change where it downloads from or which
+  key it trusts (tests write a test script with a throwaway key). It explains how to add FUSE when there is no
   setuid `fusermount3`/`fusermount`. Running it again installs the newest release in
   the same place. The release files now include `install.sh`. A new CI install test
   runs the README's command on the newest Ubuntu LTS against CI's own build, signed
@@ -110,13 +117,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signature checks out against the public key built into the app. The dialog shows
   Checking… (with Cancel), Up to date, Update available (the version, What's new as
   plain text, the download size and a link to all release notes), Can't check (the
-  reason, with Try again; "No release has been published yet." before the first
-  release) or Signature check failed (with Report an issue and Close). Only a signed
+  reason, with Try again; it names "the release server"; before the first release
+  it says only "No release has been published yet.") or Signature check failed (in plain words,
+  with Report an issue and Close; the technical detail goes to the log). Only a signed
   version newer than the running one is offered, never a pre-release or an older
   version.
 - **Download and install** in Check for updates (#109, docs/adr/0021) updates an
-  AppImage install. The download goes to a hidden partial file next to the AppImage
-  (`.Fluidcraft.AppImage.part`) with a progress bar (megabytes done and total) and
+  AppImage install. The download goes to a new hidden partial file next to the AppImage
+  (`.Fluidcraft.AppImage.<process>-<n>.part`, never a file that was already there) with
+  a progress bar (megabytes done and total) and
   Cancel, while the app keeps working and a running mesh or solve is left alone. Only
   an https address of the file the signed manifest names is downloaded. Its SHA-256 is
   checked against the signed manifest: a mismatch deletes it and says nothing changed,

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 import update_manifest as um
+import update_manifest
 
 CHANGELOG = """# Changelog
 
@@ -152,6 +153,42 @@ class NoMlDsa(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('OpenSSL 3.5 or newer', err)
         self.assertFalse((tmp / 'latest.json.sig').exists())
+
+class SharedPieces(unittest.TestCase):
+    """The release scripts' one place for the repository, download addresses,
+    checksums and release versions (aur_package, release_draft, release_workflow,
+    download_check and install_script use these)."""
+
+    def test_release_url_is_the_versions_download_folder_and_file(self):
+        base = f'https://github.com/{update_manifest.REPO}/releases/download/v0.1.0'
+        self.assertEqual(update_manifest.release_url('0.1.0'), base)
+        self.assertEqual(update_manifest.release_url('0.1.0', 'install.sh'), base + '/install.sh')
+
+    def test_digest_is_the_sha256_and_size(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'f'
+            path.write_bytes(b'abc')
+            self.assertEqual(update_manifest.digest(path),
+                             (hashlib.sha256(b'abc').hexdigest(), 3))
+
+    def test_a_release_version_has_no_pre_release_part(self):
+        self.assertEqual(update_manifest.release_version('1.2.3'), '1.2.3')
+        for version in ('1.2.3-rc.1', 'v1.2.3', '1.2', 'main'):
+            with self.subTest(version), self.assertRaises(update_manifest.ManifestError):
+                update_manifest.release_version(version)
+
+    def test_the_scripts_use_the_shared_pieces(self):
+        import aur_package
+        import download_check
+        import install_script
+        import release_draft
+        self.assertFalse(hasattr(aur_package, 'REPO') or hasattr(aur_package, 'release_url')
+                         or hasattr(aur_package, 'sha256'))
+        self.assertFalse(hasattr(release_draft, 'download_base'))
+        self.assertIs(release_draft.REPO, update_manifest.REPO)
+        self.assertIn(update_manifest.REPO, install_script.RELEASES)
+        with self.assertRaisesRegex(download_check.Failed, 'pre-release'):
+            download_check.release_version('v1.2.3-rc.1')
 
 
 if __name__ == '__main__':

@@ -2,7 +2,7 @@
 
 The first release is Linux-only (ADR 0018). The app must install with one command or one click and at most one admin prompt, and that prompt already belongs to the first-run "Set up solver" step. Help → Check for updates… must also be able to prove that a download really comes from this project.
 
-- **Ubuntu (the newest LTS, ADR 0018):** an AppImage, built on the oldest Ubuntu LTS that GitHub's hosted runners still offer, so one download also runs on older releases (a build made on a rolling distribution needs a newer glibc than any LTS has). The build host moves forward on its own as old runners are retired. The documented install is one command that runs a user-level script, with no admin rights. The script:
+- **Ubuntu (the newest LTS, ADR 0018):** an AppImage, built on the oldest Ubuntu LTS that GitHub's hosted runners still offer, so one download also runs on older releases (a build made on a rolling distribution needs a newer glibc than any LTS has). The build host is a fixed runner label: it is moved by hand, in a release pull request, when GitHub announces that runner's retirement (CONTRIBUTING.md, Releases; amended 2026-12-04). The documented install is one command that runs a user-level script, with no admin rights. The script:
   - downloads the AppImage into the user's home folder;
   - checks it against the SHA-256 in the release manifest before marking it executable, and also checks the manifest's ML-DSA-87 signature when the system OpenSSL can (version 3.5 or newer);
   - writes a menu entry and icon under `~/.local/share` with an absolute path;
