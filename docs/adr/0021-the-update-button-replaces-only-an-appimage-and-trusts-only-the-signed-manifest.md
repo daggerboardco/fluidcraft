@@ -31,5 +31,5 @@ Help → Check for updates… is the release's manual update path (#82). It upda
 
 - The release steps add the CHANGELOG section of the version to the manifest before it's signed.
 - The install script saves the AppImage as `Fluidcraft.AppImage`, whatever the release's download is called, so updates keep one path. The version lives in the manifest.
-- Release testing (ADR 0020) covers a refused manifest signature and a refused download checksum through the button as well as through the install script.
+- The button's refused manifest signature and refused download checksum are tested against a local test server in the update module's tests and the dialog's tests, which point the app at a test key. The install test (ADR 0020) covers the same refusals through the install script. An installed release build can't be pointed at a test key or another server, by design, so the button isn't driven against the install test's release files (amended 2026-12-04).
 - `problem_report::RELEASE_CHANNEL` from #53 becomes the `latest.json` URL above.
