@@ -304,6 +304,78 @@ fn a_case_from_the_external_flow_template_fits_its_box_around_the_model() {
     );
 }
 
+/// The flow box fit is part of Import geometry (docs/adr/0015): Undo of
+/// the import puts back the box and the wish to fit it, Redo fits it again,
+/// and the next model imported is fitted in its turn.
+#[test]
+fn undo_of_the_import_puts_back_the_flow_box_and_its_fit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = start(EXTERNAL_FLOW, root.path());
+    let unfitted = app.domain.setup.clone();
+    let cube = cube_stl(root.path());
+    app.import_model_command(cube, Some(0.001));
+    drain(&mut app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    assert!(!app.domain.fit_to_model);
+    let fitted = app.domain.setup.clone();
+    assert_ne!(fitted, unfitted);
+    // 20 mm cube (read in single precision): 10 mm clear on every side,
+    // 2 mm cells.
+    assert!((fitted.envelope_min[0] + 0.01).abs() < 1e-6, "{fitted:?}");
+    assert!((fitted.envelope_max[0] - 0.03).abs() < 1e-6, "{fitted:?}");
+    assert!((fitted.cell_size - 0.002).abs() < 1e-6, "{fitted:?}");
+    assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
+    app.undo();
+    drain(&mut app);
+    assert!(app.geometry.is_empty());
+    assert_eq!(app.domain.setup, unfitted);
+    assert!(app.domain.fit_to_model, "the next import fits again");
+    app.redo();
+    drain(&mut app);
+    assert_eq!(app.domain.setup, fitted);
+    assert!(!app.domain.fit_to_model);
+    // Undo, then another model: fitted around it, and undone the same way.
+    app.undo();
+    drain(&mut app);
+    let pipe = root.path().join("pipe.stl");
+    std::fs::write(
+        &pipe,
+        fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32).to_ascii(),
+    )
+    .unwrap();
+    app.import_model_command(pipe.to_string_lossy().into_owned(), Some(0.001));
+    drain(&mut app);
+    assert!(!app.domain.fit_to_model);
+    let bounds = app.preview_bounds().unwrap();
+    let other = app.domain.setup.clone();
+    assert!((0..3)
+        .all(|i| other.envelope_min[i] < bounds.min[i] && other.envelope_max[i] > bounds.max[i]));
+    assert_ne!(other, fitted);
+    app.undo();
+    drain(&mut app);
+    assert_eq!(app.domain.setup, unfitted);
+    assert!(app.domain.fit_to_model);
+}
+
+/// A model imported with no fit to make (a case not from the External
+/// flow template) leaves the flow box alone, and so do its Undo and Redo.
+#[test]
+fn an_import_with_nothing_to_fit_leaves_the_flow_box_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = start(EXTERNAL_FLOW, root.path());
+    app.domain.fit_to_model = false;
+    let before = app.domain.setup.clone();
+    app.import_model_command(cube_stl(root.path()), Some(0.001));
+    drain(&mut app);
+    assert_eq!(app.domain.setup, before);
+    // An edit to the box after the import is not undone with it.
+    app.domain.setup.cell_size = 0.003;
+    app.undo();
+    drain(&mut app);
+    assert_eq!(app.domain.setup.cell_size, 0.003);
+    assert!(!app.domain.fit_to_model);
+}
+
 /// Save setup as template… writes the template's setup, and opening that
 /// file starts an unsaved copy with it, as before.
 #[test]

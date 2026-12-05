@@ -36,5 +36,6 @@ Box baseline is replaced by the External flow template, not kept beside it: it s
 
 - The Internal flow template's cell size is a length: a model much larger than the pipe example needs a larger cell size (Mesh) until Autosize (#28, #29) sizes the mesh from the model.
 - A model of several bodies gets a template's `body` material on every body, as an older document's does; the user changes the solids.
+- Fitting the External flow template's flow box is part of the Import geometry that brings the model (ADR 0015): Undo of that import puts back the box and the wish to fit it, so the next model imported is fitted.
 - Solve dialog settings (#30) and the External volume (#17) join the templates when they exist, through the same setup.
 - A template saved from a case keeps its face names, as before, so it fits the model it came from; its conditions do not wait for faces.

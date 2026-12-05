@@ -922,17 +922,6 @@ impl Workspace {
             }
         }
     }
-    /// External flow from a template (docs/adr/0023): the flow box is
-    /// fitted around the first model previewed, once.
-    pub(super) fn fit_flow_box_to_model(&mut self) {
-        if !self.domain.fit_to_model || self.domain.internal() {
-            return;
-        }
-        if let Some(bounds) = self.preview_bounds() {
-            self.domain.fit_around(bounds);
-            self.domain.fit_to_model = false;
-        }
-    }
     // Opens the New case dialog for built-in template `template` (none: a
     // new case), which asks for an optional model, a name and a location.
     fn propose_start(&mut self, template: Option<usize>) {
