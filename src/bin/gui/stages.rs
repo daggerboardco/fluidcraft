@@ -198,6 +198,7 @@ impl Workspace {
                 Some(flow) if flow.boundaries.is_empty() => {
                     Some("Import a model in Geometry first.".into())
                 }
+                Some(_) if self.waiting_missing().is_some() => self.waiting_missing(),
                 // Said once, under the branch's own name.
                 Some(flow) => flow.validate().err().map(|e| {
                     let text = e.to_string();

@@ -30,6 +30,14 @@ pub struct Editor {
     /// The units values are shown and typed in, and the units chosen in
     /// the field selectors this frame (#148); the setup stays in SI.
     pub units: FieldUnits,
+    /// Named Internal flow conditions not on any faces (a template's,
+    /// docs/adr/0023), saved as the setup's `unplaced_conditions`. A region
+    /// of the same name starts with its condition; one with no region yet
+    /// is listed under Boundary conditions and holds Solve back.
+    pub unplaced: std::collections::BTreeMap<String, Boundary>,
+    /// Fit the flow box around the next model previewed, as Fit envelope
+    /// around preview bounds does (a template's `flow_box_fits_model`).
+    pub fit_to_model: bool,
 }
 
 /// A length field: metres, stepping by `speed` and shown to `precision`.
@@ -105,11 +113,43 @@ impl Editor {
         }
         let mut setup: Setup = serde_json::from_value(known)?;
         setup.internal = internal;
+        let unplaced = match metadata.get(fluidcraft::template::UNPLACED_CONDITIONS) {
+            None | Some(serde_json::Value::Null) => Default::default(),
+            Some(value) => serde_json::from_value(value.clone())?,
+        };
+        let fit_to_model = match metadata.get(fluidcraft::template::FLOW_BOX_FITS_MODEL) {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| anyhow::anyhow!("invalid flow box fit flag"))?,
+        };
         Ok(Self {
             enabled,
             setup,
+            unplaced,
+            fit_to_model,
             ..Default::default()
         })
+    }
+    /// The named conditions waiting for faces: the unplaced ones no region
+    /// of the model has yet (Internal flow only).
+    pub fn waiting(&self) -> Vec<(&String, &Boundary)> {
+        let Some(flow) = self.setup.internal.as_ref().filter(|_| self.internal()) else {
+            return Vec::new();
+        };
+        (self.unplaced.iter())
+            .filter(|(name, _)| !flow.boundaries.contains_key(*name))
+            .collect()
+    }
+    /// The flow box around a model with these bounds: half its largest size
+    /// clear on every side, a tenth of it per background cell, and the kept
+    /// fluid point outside the model.
+    pub fn fit_around(&mut self, s: BoundingBox) {
+        let margin = s.max_extent() * 0.5;
+        self.setup.envelope_min = s.min.map(|v| v - margin);
+        self.setup.envelope_max = s.max.map(|v| v + margin);
+        self.setup.fluid_point = s.min.map(|v| v - margin * 0.5);
+        self.setup.cell_size = s.max_extent() / 10.;
     }
     /// The setup as document metadata. `internal` is always present (null for
     /// External flow), so switching back to External flow is saved too.
@@ -133,7 +173,7 @@ impl Editor {
             .into_iter()
             .flatten()
         {
-            flow.assign_regions(regions);
+            flow.assign_regions_with(regions, &self.unplaced);
         }
     }
     /// The internal-flow settings kept while External flow is selected.
@@ -241,11 +281,7 @@ impl Editor {
         );
         if let Some(s) = solid {
             if ui.button("Fit envelope around preview bounds").clicked() {
-                let margin = s.max_extent() * 0.5;
-                self.setup.envelope_min = s.min.map(|v| v - margin);
-                self.setup.envelope_max = s.max.map(|v| v + margin);
-                self.setup.fluid_point = s.min.map(|v| v - margin * 0.5);
-                self.setup.cell_size = s.max_extent() / 10.;
+                self.fit_around(s);
             }
         }
         self.problem(ui, solid);
@@ -311,7 +347,7 @@ impl Editor {
             if self.setup.internal.is_none() {
                 let mut flow = self.internal_draft.take().unwrap_or_default();
                 if !self.regions.is_empty() {
-                    flow.assign_regions(&self.regions);
+                    flow.assign_regions_with(&self.regions, &self.unplaced);
                 }
                 self.setup.internal = Some(flow);
             }

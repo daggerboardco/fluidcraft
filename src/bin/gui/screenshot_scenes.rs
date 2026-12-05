@@ -333,6 +333,7 @@ fn screenshot_scenes() {
         model: model.to_string_lossy().into_owned(),
         name: "Inch study".into(),
         location: fixtures.to_string_lossy().into_owned(),
+        template: None,
     });
     crate::home::tests::drain(&mut app);
     shot.snap(&mut app, &dir, "03d-new-study-from-inch-step");
@@ -353,6 +354,7 @@ fn screenshot_scenes() {
         model: model.to_string_lossy().into_owned(),
         name: "Complex inch study".into(),
         location: fixtures.to_string_lossy().into_owned(),
+        template: None,
     });
     crate::home::tests::drain(&mut app);
     app.navigate(Route::Setup(GEOMETRY));

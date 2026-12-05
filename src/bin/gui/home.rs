@@ -13,12 +13,15 @@ pub(super) type PendingKey = (String, String, String);
 pub(super) const NOT_A_STUDY: &str = "This folder is not the Case folder of a design study, so it was not opened. Open the study's document, or start a new case with File → New.";
 
 /// A study accepted in the New case dialog.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct NewStudy {
     /// A STEP or STL file to import into Design 1; empty for none.
     pub(super) model: String,
     pub(super) name: String,
     pub(super) location: String,
+    /// The built-in template it starts from (its place in
+    /// `fluidcraft::template::built_in`); None for a new case.
+    pub(super) template: Option<usize>,
 }
 /// The New case dialog's location as an absolute path: a relative one
 /// is taken from the current folder, as it was checked, so the study is
@@ -771,6 +774,7 @@ impl Workspace {
                 }
                 self.say_after_preview();
                 self.refresh_preview();
+                self.fit_flow_box_to_model();
             }
             Err(error) => {
                 if self.reading_preview {
@@ -823,8 +827,8 @@ impl Workspace {
             }
             HomeAction::Resume => self.navigate(Route::Setup(self.stage)),
             HomeAction::Open => self.request_document_open(ctx),
-            HomeAction::Box => self.propose_start(false),
-            HomeAction::Blank => self.propose_start(true),
+            HomeAction::Template(index) => self.propose_start(Some(index)),
+            HomeAction::Blank => self.propose_start(None),
             HomeAction::Start => self.navigate(Route::Home),
             HomeAction::New => self.navigate(Route::New),
             HomeAction::Templates => self.navigate(Route::Templates),
@@ -918,19 +922,35 @@ impl Workspace {
             }
         }
     }
-    // Opens the New case dialog, which asks for an optional model, a name
-    // and a location.
-    fn propose_start(&mut self, blank: bool) {
-        self.pending_box = !blank;
-        self.pending_blank = blank;
+    /// External flow from a template (docs/adr/0023): the flow box is
+    /// fitted around the first model previewed, once.
+    pub(super) fn fit_flow_box_to_model(&mut self) {
+        if !self.domain.fit_to_model || self.domain.internal() {
+            return;
+        }
+        if let Some(bounds) = self.preview_bounds() {
+            self.domain.fit_around(bounds);
+            self.domain.fit_to_model = false;
+        }
+    }
+    // Opens the New case dialog for built-in template `template` (none: a
+    // new case), which asks for an optional model, a name and a location.
+    fn propose_start(&mut self, template: Option<usize>) {
+        let template = template.filter(|t| *t < fluidcraft::template::built_in().len());
+        self.pending_template = template;
+        self.pending_blank = template.is_none();
         self.pending_model.clear();
         self.pending_name = DEFAULT_STUDY_NAME.into();
         self.pending_location.clear();
-        // The last flow type used; the Box baseline template is External flow.
-        self.pending_internal = blank && self.prefs.internal_flow;
+        // A template sets its flow type; a new case starts with the last one
+        // used.
+        self.pending_internal = match template {
+            Some(t) => fluidcraft::template::built_in()[t].internal(),
+            None => self.prefs.internal_flow,
+        };
     }
     pub(super) fn cancel_selection(&mut self) {
-        self.pending_box = false;
+        self.pending_template = None;
         self.pending_blank = false;
         self.pending_model.clear();
         self.pending_name = DEFAULT_STUDY_NAME.into();
@@ -1008,13 +1028,14 @@ impl Workspace {
             model: std::mem::take(&mut self.pending_model).trim().to_owned(),
             name: std::mem::take(&mut self.pending_name).trim().to_owned(),
             location: absolute_location(std::mem::take(&mut self.pending_location).trim()),
+            template: self.pending_template,
         };
         // Remember only a flow type chosen in the dialog; a template sets its own.
-        if !self.pending_box && self.prefs.internal_flow != self.pending_internal {
+        if self.pending_template.is_none() && self.prefs.internal_flow != self.pending_internal {
             self.prefs.internal_flow = self.pending_internal;
             self.save_recent();
         }
-        self.pending_box = false;
+        self.pending_template = None;
         self.pending_blank = false;
         self.finish_selection_prompt();
         // A recovery snapshot holds the document: the new case starts as one
@@ -1027,8 +1048,8 @@ impl Workspace {
         self.start_new_study(new);
     }
     /// The New case dialog's Start: the Study folder and its first Case
-    /// folder are created, the default setup is loaded, and a chosen model
-    /// is imported into Design 1.
+    /// folder are created, the template's setup (or the default setup) is
+    /// loaded, and a chosen model is imported into Design 1.
     pub(super) fn start_new_study(&mut self, new: NewStudy) {
         let (study, root) = match fluidcraft::study::Study::create(
             std::path::Path::new(&new.location),
@@ -1043,10 +1064,18 @@ impl Workspace {
         let case = study.case_folder(&root).to_string_lossy().into_owned();
         self.geometry.clear();
         self.forget_model_preview();
-        // Both starts load their setup: the Box baseline template's setup is
-        // the default setup (the engine's box baseline), as is a new case's.
-        self.apply_setup_value(&serde_json::Value::Null, true);
-        self.domain.set_internal(self.pending_internal);
+        // A template's setup is as a saved template holds it; a new case
+        // has the default setup with the flow type chosen in the dialog.
+        match new
+            .template
+            .and_then(|t| fluidcraft::template::built_in().get(t))
+        {
+            Some(template) => self.apply_setup_value(&template.setup(), true),
+            None => {
+                self.apply_setup_value(&serde_json::Value::Null, true);
+                self.domain.set_internal(self.pending_internal);
+            }
+        }
         self.set_case(case, Some((study, root)));
         self.marks = Default::default();
         self.settle_case_files();
@@ -1105,7 +1134,10 @@ impl Workspace {
                 Some(self.commands_focus.or_else(|| ctx.memory(|m| m.focused())));
             self.documents.selection_prompt_focused = true;
         }
-        let title = if self.pending_box {
+        let template = self
+            .pending_template
+            .and_then(|t| fluidcraft::template::built_in().get(t));
+        let title = if template.is_some() {
             "New case from template"
         } else {
             "New case"
@@ -1125,9 +1157,16 @@ impl Workspace {
                 node.set_label(title);
             });
             let mut controls = Vec::new();
-            if self.pending_box {
-                ui.label("Template: Box baseline, a generated box domain around the fluid.");
-                ui.label("Flow type: External flow (set by the template).");
+            if let Some(template) = template {
+                ui.label(format!("Template: {}. {}", template.title, template.description));
+                ui.label(format!(
+                    "Flow type: {} (set by the template).",
+                    if template.internal() {
+                        "Internal flow"
+                    } else {
+                        "External flow"
+                    }
+                ));
             } else {
                 ui.label("Flow type");
                 for (internal, text) in [
@@ -1270,7 +1309,7 @@ impl Workspace {
             "home:templates",
             "box",
             "New from template",
-            "Start from the Box baseline setup",
+            "Start from the Internal flow or External flow setup",
             true,
             HomeAction::Templates,
         );
@@ -1285,14 +1324,16 @@ impl Workspace {
         let tiles = if examples {
             example_tiles
         } else if templates {
-            vec![tile(
-                "home:box",
-                "box",
-                "Box baseline",
-                "A generated box domain; no geometry or results",
-                true,
-                HomeAction::Box,
-            )]
+            (fluidcraft::template::built_in().iter().enumerate())
+                .map(|(i, template)| h::Tile {
+                    id: h::Label::from(format!("home:template:{}", template.id)),
+                    icon: h::Icon::Kit(if template.internal() { "new" } else { "box" }),
+                    title: h::Label::from(template.title.clone()),
+                    hint: h::Label::from(template.description.clone()),
+                    primary: i == 0,
+                    chosen: HomeAction::Template(i),
+                })
+                .collect()
         } else if new {
             vec![
                 template,
@@ -1343,8 +1384,7 @@ impl Workspace {
             })
         })
         .collect();
-        let mut samples = vec![h::Sample { title:"Box baseline walkthrough".into(), description:"The built-in box setup. Meshing and solving need OpenFOAM Foundation 14; no results are bundled.".into(), icon:h::Icon::Kit("box"), thumbnail:None, chosen:HomeAction::Box }];
-        samples.extend((0..self.examples.catalogue.len()).map(|i| h::Sample {
+        let samples = Vec::from_iter((0..self.examples.catalogue.len()).map(|i| h::Sample {
             title: self.examples.catalogue[i].title.clone().into(),
             description: self.examples.card_hint(i).into(),
             icon: h::Icon::Kit("open"),
@@ -1600,7 +1640,10 @@ endsolid test
         }
         app.finish_folder_pick(Ok(Some("replacement-case".into())));
         app.cancel_selection();
-        app.choose_home(HomeAction::Box, &egui::Context::default());
+        app.choose_home(
+            HomeAction::Template(fluidcraft::template::EXTERNAL_FLOW),
+            &egui::Context::default(),
+        );
         app.cancel_selection();
         assert_eq!(app.route(), Route::New);
         app.navigate(Route::Setup(0));
@@ -1650,7 +1693,10 @@ endsolid test
         app.choose_home(HomeAction::New, &ctx);
         app.choose_home(HomeAction::Templates, &ctx);
         assert_eq!(app.route(), Route::Templates);
-        app.choose_home(HomeAction::Box, &ctx);
+        app.choose_home(
+            HomeAction::Template(fluidcraft::template::EXTERNAL_FLOW),
+            &ctx,
+        );
         // Start needs the location the dialog asks for.
         app.accept_selection();
         assert_eq!(app.route(), Route::Templates);
@@ -1664,7 +1710,10 @@ endsolid test
         assert_eq!(app.route(), Route::Setup(0));
         app.choose_home(HomeAction::Start, &ctx); // Examples link.
         assert_eq!(app.route(), Route::Home);
-        app.choose_home(HomeAction::Box, &ctx);
+        app.choose_home(
+            HomeAction::Template(fluidcraft::template::EXTERNAL_FLOW),
+            &ctx,
+        );
         app.pending_location = location
             .path()
             .join("box-case-2")
@@ -1693,7 +1742,7 @@ endsolid test
         app.navigate(Route::New);
         app.choose_home(HomeAction::Resume, &ctx);
         assert!(matches!(app.route(), Route::Setup(_)));
-        assert!(app.folder_pick.is_none() && !app.pending_box);
+        assert!(app.folder_pick.is_none() && app.pending_template.is_none());
     }
     #[test]
     fn navigation_is_blocked_during_picker_preview_close_and_recovery() {
@@ -1712,9 +1761,12 @@ endsolid test
             }
             app.navigate(Route::Home);
             app.run_menu_command(menu_bar::MenuCommand::Home, &egui::Context::default());
-            app.choose_home(HomeAction::Box, &egui::Context::default());
+            app.choose_home(
+                HomeAction::Template(fluidcraft::template::EXTERNAL_FLOW),
+                &egui::Context::default(),
+            );
             assert_eq!(app.route(), Route::New);
-            assert!(!app.pending_box);
+            assert!(app.pending_template.is_none());
         }
     }
     pub(in super::super) fn drain(app: &mut Workspace) {

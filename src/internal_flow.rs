@@ -425,11 +425,22 @@ impl InternalFlow {
     /// type and value; a new one gets the type its name suggests
     /// ([`guess_boundary`]); a name the STL does not have is dropped.
     pub fn assign_regions<S: AsRef<str>>(&mut self, regions: &[S]) {
+        self.assign_regions_with(regions, &BTreeMap::new());
+    }
+    /// As [`assign_regions`](Self::assign_regions), with a region new to
+    /// the table starting from `starts`' condition of the same name (a
+    /// template's conditions not yet on any faces) before the guess.
+    pub fn assign_regions_with<S: AsRef<str>>(
+        &mut self,
+        regions: &[S],
+        starts: &BTreeMap<String, Boundary>,
+    ) {
         let mut previous = std::mem::take(&mut self.boundaries);
         for name in regions {
             let name = name.as_ref();
             let boundary = previous
                 .remove(name)
+                .or_else(|| starts.get(name).cloned())
                 .unwrap_or_else(|| guess_boundary(name));
             self.boundaries.insert(name.to_string(), boundary);
         }
@@ -1866,6 +1877,32 @@ mod tests {
     /// The pipe example's run: 3 flow-throughs = 7.862826 s, writes every
     /// 1.310471 s. timePrecision 6 cannot name 7.862826, so OpenFOAM printed a
     /// precision warning in every later tool's output (foamListTimes).
+    /// A region new to the table starts from the named condition waiting
+    /// for faces (a template's, docs/adr/0023) before the guess; a region
+    /// already in the table keeps its own; a waiting one with no region is
+    /// not added.
+    #[test]
+    fn a_new_region_starts_from_a_waiting_condition_of_its_name() {
+        let mut flow = InternalFlow {
+            boundaries: BTreeMap::from([("outlet".into(), Boundary::pressure(3.))]),
+            ..Default::default()
+        };
+        let waiting = BTreeMap::from([
+            ("inlet".to_string(), Boundary::velocity(0.7)),
+            ("outlet".to_string(), Boundary::pressure(9.)),
+            ("vent".to_string(), Boundary::Slip {}),
+        ]);
+        flow.assign_regions_with(&["inlet", "outlet", "wall"], &waiting);
+        assert_eq!(
+            flow.boundaries,
+            BTreeMap::from([
+                ("inlet".into(), Boundary::velocity(0.7)),
+                ("outlet".into(), Boundary::pressure(3.)),
+                ("wall".into(), Boundary::Wall {}),
+            ])
+        );
+    }
+
     #[test]
     fn time_precision_names_every_write_time() {
         assert_eq!(time_precision("7.862826e0", "1.310471e0", 1e-5), 7);

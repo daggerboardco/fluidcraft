@@ -545,6 +545,8 @@ impl Workspace {
                 "unit_system": self.unit_system,
                 "field_units": self.field_units,
                 "domain_enabled": self.domain.enabled,
+                "unplaced_conditions": self.domain.unplaced,
+                "flow_box_fits_model": self.domain.fit_to_model,
                 "face_names": self.face_names,
                 "face_name_choices": self.face_name_choices,
                 "face_fingerprints": self.face_fingerprints,
@@ -3137,7 +3139,7 @@ mod tests {
                 app.documents.study = Some((study, study_root));
                 app.sync_document(false)?;
                 app.documents.last_recovery = Some(Instant::now());
-                app.pending_box = !blank;
+                app.pending_template = (!blank).then_some(fluidcraft::template::EXTERNAL_FLOW);
                 app.pending_blank = blank;
                 app.pending_location = home.path().to_string_lossy().into_owned();
                 gui_frame(&mut app, &ctx, vec![]);
@@ -3172,7 +3174,7 @@ mod tests {
                 gui_frame(&mut app, &ctx, vec![]);
                 let tree = gui_frame(&mut app, &ctx, vec![]);
                 assert_eq!(focused(&tree), Some("File"));
-                app.pending_box = true;
+                app.pending_template = Some(fluidcraft::template::EXTERNAL_FLOW);
                 gui_frame(&mut app, &ctx, vec![]);
                 let tree = gui_frame(&mut app, &ctx, vec![]);
                 assert_eq!(focused(&tree), Some("Cancel — keep current setup"));
@@ -3210,7 +3212,7 @@ mod tests {
                 app.sync_document(false)?;
                 app.documents.path = Some(path.clone());
                 app.documents.last_recovery = Some(Instant::now());
-                app.pending_box = !blank;
+                app.pending_template = (!blank).then_some(fluidcraft::template::EXTERNAL_FLOW);
                 app.pending_blank = blank;
                 let location = root.path().to_string_lossy().into_owned();
                 app.pending_location = location.clone();
@@ -3229,7 +3231,7 @@ mod tests {
                         );
                         assert!(matches!(app.documents.pending, Some(Action::Selection)));
                         assert_eq!(app.pending_blank, blank);
-                        assert_eq!(app.pending_box, !blank);
+                        assert_eq!(app.pending_template.is_some(), !blank);
                         assert_eq!(app.pending_location, location);
                     }
                 }
@@ -3251,7 +3253,7 @@ mod tests {
                 gui_frame(&mut app, &ctx, vec![]);
                 let tree = gui_frame(&mut app, &ctx, vec![]);
                 assert_eq!(focused(&tree), Some("File"));
-                app.pending_box = true;
+                app.pending_template = Some(fluidcraft::template::EXTERNAL_FLOW);
                 gui_frame(&mut app, &ctx, vec![]);
                 let tree = gui_frame(&mut app, &ctx, vec![]);
                 assert_eq!(focused(&tree), Some("Cancel — keep current setup"));
@@ -4589,6 +4591,7 @@ mod tests {
             model: String::new(),
             name: name.into(),
             location: location.to_string_lossy().into_owned(),
+            template: None,
         });
     }
     /// A branch with no panel (the Note) selected and a branch closed in the
