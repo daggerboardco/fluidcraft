@@ -103,15 +103,37 @@ pub fn allow_case_path(case: &Path) -> Result<()> {
     written.with_context(|| format!("writing {}", config.display()))
 }
 
+/// OpenFOAM's own line when it refuses a file name (`fileName::stripInvalid`
+/// in fileNameI.H); the name follows, with the refused characters taken out.
+const STRIP_INVALID: &str = "fileName::stripInvalid() called for invalid fileName";
+
 /// The plain explanation for an OpenFOAM failure in `case`, when its output
-/// shows OpenFOAM refused the path.
+/// shows OpenFOAM refused a file name. The case's path is blamed only when it
+/// or its real path holds a [`refused`] character; otherwise the name
+/// OpenFOAM printed is quoted.
 pub fn refusal_hint(case: &Path, output: &str) -> Option<String> {
-    output.contains("fileName::stripInvalid()").then(|| {
-        format!(
-            "OpenFOAM refused the path {}: it has a space, tab or quote, and the case's {CONFIG} does not allow them. Add `DebugSwitches {{ fileName 0; }}` to that file, or move the study to a folder whose path has none of these characters.",
-            case.display()
-        )
-    })
+    let name = output
+        .lines()
+        .find_map(|line| line.split_once(STRIP_INVALID))
+        .map(|(_, name)| name.trim())?;
+    if case_refused(case) {
+        let real = fs::canonicalize(case).ok().filter(|real| real != case);
+        let path = match real {
+            Some(real) => format!("{} (a link to {})", case.display(), real.display()),
+            None => case.display().to_string(),
+        };
+        return Some(format!(
+            "OpenFOAM refused the path {path}: it has a space, tab or quote, and the case's {CONFIG} does not allow them. Add `DebugSwitches {{ fileName 0; }}` to that file, or move the study to a folder whose path has none of these characters."
+        ));
+    }
+    let name = if name.is_empty() {
+        String::from("a file name")
+    } else {
+        format!("the file name \"{name}\"")
+    };
+    Some(format!(
+        "OpenFOAM refused {name} (shown with its spaces, tabs and quotes taken out): a file or folder name, or a name in one of the case's settings, has a space, tab or quote. Rename it so it has none of these characters."
+    ))
 }
 
 #[cfg(test)]
@@ -231,5 +253,36 @@ mod tests {
         assert!(hint.contains("/s/Design 1/Scenario 1"), "{hint}");
         assert!(hint.contains("system/configDict"), "{hint}");
         assert!(refusal_hint(case, "FOAM FATAL ERROR: something else").is_none());
+    }
+
+    #[test]
+    fn a_refused_name_elsewhere_is_quoted_and_the_case_path_not_blamed() {
+        let case = Path::new("/s/studies/pump_1/Design_1/Scenario_1");
+        let output = "Create time\n\nfileName::stripInvalid() called for invalid fileName constant/geometry/inletpart.stl\n    For debug level (= 2) > 1 this is considered fatal\n";
+        let hint = refusal_hint(case, output).unwrap();
+        assert!(
+            hint.contains("\"constant/geometry/inletpart.stl\""),
+            "{hint}"
+        );
+        assert!(!hint.contains("pump_1"), "{hint}");
+        assert!(!hint.contains("configDict"), "{hint}");
+        assert!(!hint.contains("DebugSwitches"), "{hint}");
+    }
+
+    #[test]
+    fn a_case_reached_through_a_link_is_blamed_by_its_real_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let case = case_in(dir.path(), "My Studies/Scenario 1");
+        let link = dir.path().join("case_link");
+        std::os::unix::fs::symlink(&case, &link).unwrap();
+        if path_refused(&link) {
+            return; // The temporary folder itself has a space.
+        }
+        let output =
+            "fileName::stripInvalid() called for invalid fileName /x/MyStudies/Scenario1\n";
+        let hint = refusal_hint(&link, output).unwrap();
+        let real = fs::canonicalize(&case).unwrap();
+        assert!(hint.contains(&*real.to_string_lossy()), "{hint}");
+        assert!(hint.contains("system/configDict"), "{hint}");
     }
 }
