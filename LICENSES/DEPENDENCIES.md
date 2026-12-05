@@ -253,6 +253,39 @@ downloads Example packs.
 The setup runs the system's own tools (`pkexec` from polkit, `apt-get`, `apt-mark`,
 `dpkg-query`); none is bundled. No new crate.
 
+## Arch packaging (Set up solver on Arch #112, fluidcraft-bin #113)
+
+Licences as archlinux.org's package pages give them (its package search API, read
+2026-12-04). Arch packages are not pinned: pacman installs the repository's current
+build; the versions are the ones current on that date. None of them is bundled with
+Fluidcraft or redistributed by the project.
+
+| Item | Source | Licence | Used as |
+|---|---|---|---|
+| `openfoam14-bin` 14.20261008-1 (`packaging/aur/openfoam14-bin`) | Fluidcraft's own recipe, also submitted to the AUR. It repackages openfoam.org's `openfoam14_20261008_amd64.deb` from `https://dl.openfoam.org/ubuntu/dists/resolute/main/binary-amd64/`, SHA-256 pinned in the recipe (`a8f00077c7b14054cce2689eb91cdcfb7f7497045b88cc91568fb173dd55fba7`, the SHA-256 openfoam.org's signed package index gives) | GPL-3.0-or-later (OpenFOAM 14's source headers: "version 3 of the License, or (at your option) any later version"; the recipe's `license`) | Built and installed on the user's computer by Set up solver from the recipe built into Fluidcraft; the project never publishes the package's files |
+| `bash` 5.3.20-1 | Arch core | GPL-3.0-or-later | Solver dependency (recipe `depends`), installed by pacman |
+| `glibc` 2.44+r78-1 | Arch core | GPL-2.0-or-later, LGPL-2.1-or-later | Solver and fluidcraft-bin dependency |
+| `gcc-libs` 16.2.1+r23-1 | Arch core | GFDL-1.3-or-later, GPL-3.0-or-later WITH GCC-exception-3.1 | Solver and fluidcraft-bin dependency |
+| `libgomp` 16.2.1+r23-1 | Arch core (from `gcc`) | GFDL-1.3-or-later, GPL-3.0-or-later WITH GCC-exception-3.1 | Solver dependency |
+| `zlib` 1.4-1 | Arch core | Zlib | Solver dependency |
+| `openmpi` 5.0.11-2 | Arch extra | BSD-3-Clause AND LicenseRef-MPICH | Solver dependency (the Ubuntu 26.04 build links Open MPI 5) |
+| `scotch` 7.0.17-1 | Arch extra | CECILL-C | Solver dependency |
+| `pacman` (with `makepkg`) 7.1.0.r9-4 | Arch core | GPL-2.0-or-later | The system's own tools: `makepkg` builds the solver package, `pacman` installs it and its libraries |
+| `util-linux` (with `setpriv`) 2.42.4-1 | Arch core | BSD-2-Clause, BSD-3-Clause, BSD-4-Clause-UC, GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-or-later, ISC, LGPL-2.1-or-later, LicenseRef-PublicDomain (per file) | The system's `setpriv` runs makepkg as the user |
+| `fakeroot` 1.37.2-1 | Arch core | GPL-3.0-or-later | Build tool makepkg needs; installed for the build and removed again if the setup installed it |
+| `fluidcraft-bin` (`packaging/aur/fluidcraft-bin`) | Fluidcraft's own recipe for the AUR; it packages the release's binary archive `fluidcraft-<version>-x86_64.tar.gz`, SHA-256 from the release's `SHA256SUMS` (`scripts/aur_package.py`) | Apache-2.0 (the recipe's `license`, Cargo.toml); the third-party terms of what the programs contain are this file and `LICENSES/`, installed under `/usr/share/licenses/fluidcraft-bin` | The AUR package of Fluidcraft's own programs |
+| `libx11` 1.8.14-1 | Arch extra | MIT AND X11 | fluidcraft-bin dependency (loaded by the GUI on X11) |
+| `libxcursor` 1.2.3-1 | Arch extra | HPND-sell-variant | fluidcraft-bin dependency |
+| `libxi` 1.8.4-1 | Arch extra | MIT, MIT-open-group, SMLNJ | fluidcraft-bin dependency |
+| `libxkbcommon`, `libxkbcommon-x11` 1.13.2-1 | Arch extra | MIT | fluidcraft-bin dependencies |
+| `wayland` 1.26.0-1 | Arch extra | MIT | fluidcraft-bin dependency |
+| `libglvnd` 1.7.0-3 | Arch extra | custom:BSD-like (as Arch lists it) | fluidcraft-bin dependency (EGL/GL) |
+| `vulkan-icd-loader` 1.4.363.0-1 | Arch extra | Apache-2.0 | fluidcraft-bin dependency |
+| `dbus` 1.16.4-1 | Arch core | AFL-2.1 OR GPL-2.0-or-later | fluidcraft-bin dependency (the file dialogs' portal) |
+| `polkit` 128-1 | Arch extra | LGPL-2.0-or-later | fluidcraft-bin dependency (`pkexec` for Set up solver) |
+| `hicolor-icon-theme` 0.18-1 | Arch extra | GPL-2.0-or-later | fluidcraft-bin dependency (the icon's folders) |
+| `xdg-desktop-portal-impl` (optional; for example `xdg-desktop-portal-gtk` 1.15.3-2) | Arch extra | LGPL-2.0-or-later (`xdg-desktop-portal-gtk`; other providers have their own) | fluidcraft-bin optional dependency (file dialogs) |
+
 ## Install test tools (#111)
 
 | Tool | Exact pin | License | Used as |
