@@ -220,6 +220,10 @@ impl UpdateCheck {
             return;
         }
         let answer = worker.handle.take().and_then(|h| h.join().ok()).flatten();
+        if let Some(Offer::SignatureFailed { detail }) = &answer {
+            // The technical detail is for the log (and the report), not the dialog.
+            eprintln!("Fluidcraft: update check: {detail}");
+        }
         self.state = match answer {
             Some(offer) => State::Answered(offer),
             None => State::Closed,
@@ -227,6 +231,11 @@ impl UpdateCheck {
         self.focus = true;
     }
 }
+
+/// What a failed signature check may mean, and what to do.
+const SIGNATURE_FAILED: &str = "The release files may have been changed after they were \
+    signed, or damaged on the way. Report it, so it can be looked into; this copy of \
+    Fluidcraft keeps working.";
 
 /// The dialog's text for an answer: its headline, then lines of detail.
 fn headline(offer: &Offer, running: &str) -> String {
@@ -591,8 +600,8 @@ impl UpdateCheck {
                             controls.push((ui.button("Close"), Clicked::Close));
                         });
                     }
-                    Offer::SignatureFailed { detail } => {
-                        ui.label(egui::RichText::new(format!("Details: {detail}.")).weak());
+                    Offer::SignatureFailed { .. } => {
+                        ui.label(SIGNATURE_FAILED);
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             controls.push((ui.button("Report an issue"), Clicked::Report));

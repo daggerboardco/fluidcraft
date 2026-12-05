@@ -292,6 +292,17 @@ fn a_bad_signature_offers_report_an_issue_and_close_but_no_try_again() {
         has(&shown, "The update information didn't pass its signature check, so nothing was downloaded and nothing changed."),
         "{shown:?}"
     );
+    // Plain words; the signature's details go to the log, not the dialog.
+    assert!(
+        has(&shown, "The release files may have been changed after they were signed, or damaged on the way. Report it, so it can be looked into; this copy of Fluidcraft keeps working."),
+        "{shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|s| s.contains("bytes") || s.contains("ML-DSA")),
+        "{shown:?}"
+    );
     assert!(
         has(&shown, "Report an issue") && has(&shown, "Close"),
         "{shown:?}"
