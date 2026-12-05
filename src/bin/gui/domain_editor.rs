@@ -31,9 +31,10 @@ pub struct Editor {
     /// the field selectors this frame (#148); the setup stays in SI.
     pub units: FieldUnits,
     /// Named Internal flow conditions not on any faces (a template's,
-    /// docs/adr/0023), saved as the setup's `unplaced_conditions`. A region
-    /// of the same name starts with its condition; one with no region yet
-    /// is listed under Boundary conditions and holds Solve back.
+    /// docs/adr/0023), saved as the setup's `unplaced_conditions`: each is
+    /// listed under Boundary conditions and holds Solve back. A region of
+    /// the same name, from an imported model or the Boundary condition
+    /// dialog, takes the condition, which then no longer waits.
     pub unplaced: std::collections::BTreeMap<String, Boundary>,
     /// Fit the flow box around the next model previewed, as Fit envelope
     /// around preview bounds does (a template's `flow_box_fits_model`).
@@ -131,15 +132,12 @@ impl Editor {
             ..Default::default()
         })
     }
-    /// The named conditions waiting for faces: the unplaced ones no region
-    /// of the model has yet (Internal flow only).
+    /// The named conditions waiting for faces (Internal flow only).
     pub fn waiting(&self) -> Vec<(&String, &Boundary)> {
-        let Some(flow) = self.setup.internal.as_ref().filter(|_| self.internal()) else {
+        if !self.internal() {
             return Vec::new();
-        };
-        (self.unplaced.iter())
-            .filter(|(name, _)| !flow.boundaries.contains_key(*name))
-            .collect()
+        }
+        self.unplaced.iter().collect()
     }
     /// The flow box around a model with these bounds: half its largest size
     /// clear on every side, a tenth of it per background cell, and the kept
@@ -164,16 +162,31 @@ impl Editor {
     /// the one kept while External flow is selected) gets exactly these
     /// regions, keeping the type of any region already in it and guessing
     /// the others from their names. No named regions leaves the table alone.
+    ///
+    /// A region named as a condition waiting for faces takes that condition,
+    /// which no longer waits (docs/adr/0023): the command that brought the
+    /// regions (Import geometry) keeps what waited, so its Undo puts it
+    /// back. A waiting condition is on no faces, so a row of its name left
+    /// in the table from an earlier model gives way to it.
     pub fn import_regions(&mut self, regions: &[String]) {
         self.regions = regions.to_vec();
         if regions.is_empty() {
             return;
         }
+        let taken: std::collections::BTreeMap<String, Boundary> = (regions.iter())
+            .filter_map(|name| Some((name.clone(), self.unplaced.get(name)?.clone())))
+            .collect();
+        let mut assigned = false;
         for flow in [&mut self.setup.internal, &mut self.internal_draft]
             .into_iter()
             .flatten()
         {
-            flow.assign_regions_with(regions, &self.unplaced);
+            flow.boundaries.retain(|name, _| !taken.contains_key(name));
+            flow.assign_regions_with(regions, &taken);
+            assigned = true;
+        }
+        if assigned {
+            self.unplaced.retain(|name, _| !taken.contains_key(name));
         }
     }
     /// The internal-flow settings kept while External flow is selected.

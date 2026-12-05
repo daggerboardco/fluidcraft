@@ -774,7 +774,7 @@ impl Workspace {
                 }
                 self.say_after_preview();
                 self.refresh_preview();
-                self.fit_flow_box_to_model();
+                self.settle_import_setup();
             }
             Err(error) => {
                 if self.reading_preview {

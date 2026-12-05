@@ -446,9 +446,9 @@ impl Workspace {
             Subject::Region {
                 original: Some(name),
             } => {
-                let boundary = flow
-                    .and_then(|f| f.boundaries.get(name))
-                    .or_else(|| self.domain.unplaced.get(name))
+                // A waiting condition is on no faces: its own values.
+                let boundary = (self.domain.unplaced.get(name))
+                    .or_else(|| flow.and_then(|f| f.boundaries.get(name)))
                     .cloned()
                     .unwrap_or_else(|| Boundary::velocity(0.1));
                 // A wall opened from an STL's list starts as a velocity.
@@ -526,7 +526,7 @@ impl Workspace {
                 // (and name) change where it waits.
                 let waiting = original
                     .as_ref()
-                    .filter(|o| !map.contains_key(*o) && state.unplaced.contains_key(*o));
+                    .filter(|o| state.unplaced.contains_key(*o));
                 if let Some(waiting) = waiting.filter(|_| dialog.faces.is_empty()) {
                     internal_flow::validate_region_name(&name).map_err(|e| e.to_string())?;
                     if name == WALL {

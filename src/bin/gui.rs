@@ -554,6 +554,9 @@ struct Workspace {
     /// Counts imports of a model, so a command can tell a model imported
     /// since, even the same file again, from the one it resized.
     geometry_imports: u64,
+    /// The import (see `geometry_imports`) whose first preview has yet to
+    /// settle what it changes in the setup (`settle_import_setup`).
+    unsettled_import: Option<u64>,
     scale: f32,
     /// The study's Unit system (#148): changed only by Change length units.
     unit_system: fluidcraft::units::UnitSystem,
@@ -702,6 +705,7 @@ impl Default for Workspace {
             case: String::new(),
             geometry: String::new(),
             geometry_imports: 0,
+            unsettled_import: None,
             scale: 1.0,
             unit_system: Default::default(),
             field_units: Default::default(),

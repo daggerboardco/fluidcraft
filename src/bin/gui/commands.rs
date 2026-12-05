@@ -158,6 +158,9 @@ pub(super) struct ModelState {
     /// The flow box and whether it is still to be fitted around the model
     /// (a template's, docs/adr/0023): the fit is part of the import.
     pub(super) flow_box: FlowBoxFit,
+    /// The conditions waiting for faces (docs/adr/0023): the model's regions
+    /// take those of their names, so Undo of the import puts them back.
+    pub(super) unplaced: std::collections::BTreeMap<String, fluidcraft::internal_flow::Boundary>,
 }
 
 /// The flow box as a template fits it around the first model previewed
@@ -189,6 +192,7 @@ impl std::fmt::Debug for ModelState {
             .field("hidden", &self.hidden)
             .field("materials", &self.materials)
             .field("flow_box", &self.flow_box)
+            .field("unplaced", &self.unplaced)
             .finish()
     }
 }
@@ -401,6 +405,7 @@ impl Workspace {
             materials: self.materials.clone(),
             copy: PrivateCopy::default(),
             flow_box: self.flow_box_fit(),
+            unplaced: self.domain.unplaced.clone(),
         }
     }
 
@@ -416,19 +421,19 @@ impl Workspace {
         }
     }
 
-    /// External flow from a template: fit the flow box around the model
-    /// just previewed, once, as part of the Import geometry that brought
-    /// the model, so Undo of it puts the box and the flag back. A model
-    /// that no recorded import brought (Undo or Redo put it back with the
-    /// flag already as its import left it) is not fitted.
-    pub(super) fn fit_flow_box_to_model(&mut self) {
-        if !self.domain.fit_to_model || self.domain.internal() {
+    /// What the model just previewed changes in the setup, as part of the
+    /// Import geometry that brought it (docs/adr/0015, docs/adr/0023): its
+    /// regions have taken the waiting conditions of their names, and the
+    /// External flow template's flow box is fitted around it, once. Both
+    /// are kept in the command's result, so Undo of the import puts back the
+    /// conditions, the box and the wish to fit it, and Redo the import's
+    /// result. Only an import's first preview settles it: a model put back
+    /// by Undo or Redo, or read again, is as its import left the setup.
+    pub(super) fn settle_import_setup(&mut self) {
+        let (model, geometry) = (self.geometry_imports, self.geometry.clone());
+        if self.unsettled_import != Some(model) {
             return;
         }
-        let Some(bounds) = self.preview_bounds() else {
-            return;
-        };
-        let (model, geometry) = (self.geometry_imports, self.geometry.clone());
         let imported = (self.history.undo.iter().rev())
             .find_map(|command| match &command.after {
                 Change::Model(after) => Some(after.model == model && after.geometry == geometry),
@@ -438,14 +443,21 @@ impl Workspace {
         if !imported {
             return;
         }
-        self.domain.fit_around(bounds);
-        self.domain.fit_to_model = false;
-        let fit = self.flow_box_fit();
-        for command in self.history.undo.iter_mut().rev() {
-            if let Change::Model(after) = &mut command.after {
-                after.flow_box = fit;
-                return;
+        self.unsettled_import = None;
+        if self.domain.fit_to_model && !self.domain.internal() {
+            if let Some(bounds) = self.preview_bounds() {
+                self.domain.fit_around(bounds);
+                self.domain.fit_to_model = false;
             }
+        }
+        let (fit, unplaced) = (self.flow_box_fit(), self.domain.unplaced.clone());
+        let after = (self.history.undo.iter_mut().rev()).find_map(|c| match &mut c.after {
+            Change::Model(after) => Some(after),
+            _ => None,
+        });
+        if let Some(after) = after {
+            after.flow_box = fit;
+            after.unplaced = unplaced;
         }
     }
 
@@ -484,6 +496,7 @@ impl Workspace {
         self.geometry_tree.hidden = state.hidden.clone();
         self.geometry_tree.selected = None;
         self.materials = state.materials.clone();
+        self.domain.unplaced = state.unplaced.clone();
         if self.geometry.is_empty() {
             return;
         }
@@ -539,6 +552,7 @@ impl Workspace {
             self.scale = scale;
         }
         self.import_model(path);
+        self.unsettled_import = Some(self.geometry_imports);
         let after = self.model_state();
         self.record(
             IMPORT_GEOMETRY,

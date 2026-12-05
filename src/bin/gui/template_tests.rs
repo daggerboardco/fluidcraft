@@ -272,6 +272,94 @@ fn waiting_conditions_are_put_on_faces_or_removed() {
     );
 }
 
+/// One rule for waiting conditions (docs/adr/0023): the import whose faces
+/// take a condition takes it out of the waiting ones, and Undo of that
+/// import puts it back. Replacing the model then never brings a template's
+/// condition back to wait, edited or not: a condition whose faces are gone
+/// goes as any placed condition does.
+#[test]
+fn a_replaced_model_does_not_bring_back_a_template_condition() {
+    for edited in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_fluid());
+        assert!(app.domain.unplaced.is_empty(), "taken by the pipe's ends");
+        // Undo of the import puts the template's conditions back to wait.
+        assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
+        app.undo();
+        drain(&mut app);
+        let names: Vec<&str> = app
+            .domain
+            .waiting()
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect();
+        assert_eq!(names, ["inlet", "outlet"]);
+        app.redo();
+        drain(&mut app);
+        assert!(app.domain.unplaced.is_empty());
+        if edited {
+            app.open_boundary_dialog(
+                Some(Subject::Region {
+                    original: Some("inlet".into()),
+                }),
+                None,
+            );
+            let mut dialog = app.boundary_dialog.take().expect("opened");
+            dialog.boundary = Boundary::velocity(0.3);
+            assert!(app.apply_boundary(&dialog), "{}", app.status);
+        }
+        app.import_model_command(capsule(), None);
+        drain(&mut app);
+        assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+        assert!(app.domain.waiting().is_empty(), "edited: {edited}");
+        let flow = app.domain.setup.internal.as_ref().unwrap();
+        assert!(!flow.boundaries.contains_key("inlet"), "edited: {edited}");
+        assert!(
+            !texts(&app.solve_needs())
+                .iter()
+                .any(|t| t.contains("on faces")),
+            "edited: {edited}: {:?}",
+            app.solve_needs()
+        );
+        // Undo of the replacement: the pipe, its inlet on its faces again
+        // (with the guessed value, as any placed condition today) and
+        // nothing waiting.
+        app.undo();
+        drain(&mut app);
+        assert!(app.domain.waiting().is_empty(), "edited: {edited}");
+        let flow = app.domain.setup.internal.as_ref().unwrap();
+        assert!(flow.boundaries.contains_key("inlet"), "edited: {edited}");
+    }
+}
+
+/// A condition already on faces is not saved as waiting: neither in the
+/// study's document nor by Save setup as template….
+#[test]
+fn conditions_on_faces_are_not_saved_as_waiting() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_fluid());
+    let setup = app.setup_value();
+    assert_eq!(
+        setup[fluidcraft::template::UNPLACED_CONDITIONS],
+        serde_json::json!({})
+    );
+    let mut again = Workspace::default();
+    again.apply_setup_value(&setup, false);
+    assert!(again.domain.unplaced.is_empty());
+    let file = root.path().join("again.flc");
+    app.sync_document(false)?;
+    app.export_template(file.clone())?;
+    drain(&mut app);
+    let mut opened = Workspace::default();
+    opened.open_document(file, false)?;
+    drain(&mut opened);
+    assert!(opened.domain.unplaced.is_empty());
+    assert!(opened.domain.waiting().is_empty());
+    let flow = opened.domain.setup.internal.as_ref().unwrap();
+    assert_eq!(flow.boundaries.get("inlet"), Some(&Boundary::velocity(0.1)));
+    Ok(())
+}
+
 /// External flow: air in the flow box, the first Default solid in the
 /// part, the flow box's inlet and outlet, and the box fitted around the
 /// first model.
