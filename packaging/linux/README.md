@@ -17,7 +17,9 @@ How the Linux release files are built (ADR 0019). CI builds them in
 
 The files are built on the oldest Ubuntu LTS that GitHub's hosted runners offer
 (`ubuntu-22.04` until it is retired on 2027-04-17), so the programs need no
-newer C library than that release has, and run on every newer one. CI then starts
+newer C library than that release has, and run on every newer one. The label is
+fixed: the release pull request moves it by hand before the retirement
+(CONTRIBUTING.md, Releases). CI then starts
 the same AppImage on that runner and on `ubuntu-latest`.
 
 ## What the build needs

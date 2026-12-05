@@ -57,8 +57,12 @@ jobs:
   release-build:
     name: release build
     # The oldest Ubuntu LTS that GitHub's hosted runners offer (ADR 0019), so the
-    # AppImage runs on every newer one. ubuntu-22.04 is retired on 2027-04-17
-    # (actions/runner-images#14254): move this to ubuntu-24.04 before then.
+    # AppImage runs on every newer one. A fixed label: it doesn't move on its own,
+    # and no step can check that it is still the oldest LTS offered. Reminder
+    # (written 2026-12-04): ubuntu-22.04 is retired on 2027-04-17, with brownouts
+    # from 2027-03-23 (actions/runner-images#14254); the release pull request moves
+    # this and the start check's matrix to ubuntu-24.04 before then
+    # (CONTRIBUTING.md, Releases).
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
