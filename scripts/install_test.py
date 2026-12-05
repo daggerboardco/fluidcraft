@@ -23,7 +23,8 @@ running after --seconds, and a screenshot is kept.
 Later steps (setting up the solver, the pipe example) use the installed
 AppImage, `installed_appimage(home)`.
 
-Needs OpenSSL 3.5 or newer (ML-DSA-87), wget and, for the start, a display.
+Needs OpenSSL 3.5 or newer (ML-DSA-87), wget (the README's command), curl (the
+script's downloads) and, for the start, a display.
 """
 import argparse
 import datetime

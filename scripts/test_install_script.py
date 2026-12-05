@@ -231,10 +231,15 @@ class InstallScript(unittest.TestCase):
     def test_a_download_that_doesnt_match_leaves_the_installed_copy_as_it_was(self):
         self.release.publish(self.image)
         self.assert_ok(self.install())
-        self.release.publish(b'newer', version='0.1.1', served=b'newer, changed')
+        self.release.publish(b'newer', version='0.1.1', served=b'newe!')
         self.assert_refused(self.install(), "didn't match the SHA-256")
         self.assertEqual(self.installed().read_bytes(), self.image)
         self.assertEqual(sorted(p.name for p in self.installed().parent.iterdir()), [NAME])
+
+    def test_a_download_larger_than_listed_is_stopped_and_nothing_is_installed(self):
+        self.release.publish(b'listed', served=b'listed, and more after it')
+        self.assert_refused(self.install(), 'larger than the size the release lists')
+        self.assertEqual(self.applications(), [])
 
     def test_a_download_address_that_isnt_https_is_refused_before_downloading(self):
         manifest = self.release.publish(self.image)
@@ -364,24 +369,15 @@ class InstallScript(unittest.TestCase):
         self.assert_ok(run)
         self.assertNotIn('FUSE', run.stdout + run.stderr)
 
-    @unittest.skipUnless(shutil.which('wget'), 'needs wget')
-    def test_it_downloads_with_wget_when_there_is_no_curl(self):
-        # Ubuntu's desktop has wget but not curl.
+    def test_without_curl_it_says_what_to_add_even_with_wget(self):
+        # wget can't be told to refuse a redirect away from https, or to stop
+        # a single download at a size (GNU Wget 1.25: --https-only applies to
+        # recursive downloads, --quota never to a single file), so the
+        # script downloads only with curl. wget fetches only the script.
         self.release.publish(self.image)
-        self.assert_ok(self.install(path=tool_folder(self.tmp / 'bin', leave_out=('curl',))))
-        self.assertEqual(self.installed().read_bytes(), self.image)
-
-    @unittest.skipUnless(shutil.which('wget'), 'needs wget')
-    def test_with_wget_a_download_that_doesnt_match_is_refused(self):
-        self.release.publish(self.image, served=self.image[:-1] + b'!')
         path = tool_folder(self.tmp / 'bin', leave_out=('curl',))
-        self.assert_refused(self.install(path=path), "didn't match the SHA-256")
+        self.assert_refused(self.install(path=path), 'sudo apt install curl')
         self.assertEqual(self.applications(), [])
-
-    def test_without_wget_or_curl_it_says_what_to_add(self):
-        self.release.publish(self.image)
-        path = tool_folder(self.tmp / 'bin', leave_out=('curl', 'wget'))
-        self.assert_refused(self.install(path=path), 'sudo apt install wget')
 
     def test_a_home_folder_with_a_percent_sign_is_refused(self):
         # GLib's menus can't start a program whose path has a % in it.

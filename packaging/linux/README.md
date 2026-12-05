@@ -100,8 +100,12 @@ The README's Ubuntu install is one command (docs/adr/0019):
 wget -qO- https://github.com/daggerboardco/fluidcraft/releases/download/v<version>/install.sh | sh
 ```
 
-It uses `wget` because Ubuntu's desktop installs it and not `curl`; the script
-itself downloads with `curl` when it is there, else `wget`. It is POSIX `sh`
+It uses `wget` because Ubuntu's desktop installs it and not `curl`. The script
+itself downloads only with `curl` (`--proto-redir` keeps every redirect on https,
+`--max-filesize` stops a download past the listed size) and asks for
+`sudo apt install curl` when there is none: GNU Wget can't do either for a single
+file (its `--https-only` applies to recursive downloads and `--quota` never limits
+a single file; wget 1.25 manual). It is POSIX `sh`
 (Ubuntu's `/bin/sh` is dash), reads nothing from its own input, and runs only
 once it has been read to the end. It needs no admin rights and refuses to run as
 root. In order, it:

@@ -15,6 +15,9 @@
 # This file is a template: scripts/install_script.py puts in the update key and
 # the icon and writes the release's install.sh.
 #
+# Downloads use curl only: it refuses redirects away from https and stops at the
+# listed size, which wget can't be told to do.
+#
 # For tests only, two variables point it at other release files:
 #   FLUIDCRAFT_RELEASE_URL       the folder that holds latest.json (https, or http
 #                                on this computer)
@@ -155,20 +158,16 @@ read_manifest() {
 	}' </dev/null
 }
 
-# fetch <url> <file> [<limit in bytes>]: downloads with curl, or wget when there
-# is no curl (Ubuntu's desktop has wget but not curl).
+# fetch <url> <file> <limit in bytes>: downloads with curl, following redirects
+# only to the same kind of address (https), and stops past the limit.
 fetch() {
 	case "$1" in
 	https://*) proto=https ;;
 	*) proto=http ;;
 	esac
-	if command -v curl >/dev/null 2>&1; then
-		curl -q --fail --silent --show-error --location --retry 3 \
-			--proto "=$proto" --proto-redir "=$proto" \
-			${3:+--max-filesize "$3"} --output "$2" -- "$1"
-	else
-		wget --no-config --quiet --tries=3 --output-document="$2" -- "$1"
-	fi
+	curl -q --fail --silent --show-error --location --retry 3 \
+		--proto "=$proto" --proto-redir "=$proto" \
+		--max-filesize "$3" --output "$2" -- "$1"
 }
 
 # The download size as the app shows it: 14.9 MB, 512 kB, 900 bytes.
@@ -281,9 +280,10 @@ main() {
 	*'
 '* | *%*) refuse "Your home folder's name has a line break or a %, which a menu entry can't hold." ;;
 	esac
-	if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-		refuse "Downloading needs wget or curl, and this system has neither." \
-			"Someone with admin rights can add one with: sudo apt install wget"
+	if ! command -v curl >/dev/null 2>&1; then
+		refuse "The install downloads Fluidcraft with curl, and this system doesn't have it." \
+			"Someone with admin rights can add it with: sudo apt install curl" \
+			"Then run the same install command again."
 	fi
 
 	releases=${FLUIDCRAFT_RELEASE_URL:-$RELEASES}
@@ -358,7 +358,11 @@ main() {
 	refuse_link "$image"
 	part=$(mktemp "$folder/.Fluidcraft.AppImage.XXXXXX") || refuse "Couldn't write in $folder."
 	say "Downloading Fluidcraft $version ($(size_label "$size"))…"
-	if ! fetch "$url" "$part"; then
+	fetch "$url" "$part" "$size"
+	fetched=$?
+	if [ "$fetched" = 63 ]; then
+		refuse "The download is larger than the size the release lists for it, so it was stopped and deleted."
+	elif [ "$fetched" != 0 ]; then
 		refuse "Couldn't download $url." "Check your internet connection and try again."
 	fi
 	# The sum is read from standard input: for a file name with a backslash,
