@@ -626,8 +626,12 @@ fn only_an_https_address_of_the_signed_file_name_is_downloaded() {
     let (_root, image) = installed_image();
     let refused = |download: Download| {
         let error = install(&download, &image, &Transfer::default());
+        // Plain words that say what to do instead; the address and the
+        // numbers go to the log only.
         assert!(
-            matches!(&error, Err(InstallError::Failed(_))),
+            matches!(&error, Err(InstallError::Failed(why))
+                if why.ends_with("so nothing was downloaded. Report it with Help → Report an issue.")
+                    && !why.contains("bytes") && !why.contains("://")),
             "{download:?}: {error:?}"
         );
         unchanged(&image);
@@ -742,7 +746,11 @@ fn a_link_in_place_of_the_appimage_is_refused() {
     std::fs::rename(&image, &real).unwrap();
     std::os::unix::fs::symlink(&real, &image).unwrap();
     let error = install(&new.download, &image, &Transfer::default());
-    assert!(matches!(error, Err(InstallError::Failed(_))), "{error:?}");
+    assert!(
+        matches!(&error, Err(InstallError::Failed(why))
+            if why.contains("run the install command again")),
+        "{error:?}"
+    );
     assert_eq!(std::fs::read(&real).unwrap(), b"the running 0.2.0");
     assert!(partial_files(&image).is_empty());
 }

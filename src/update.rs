@@ -520,7 +520,8 @@ fn regular_file(image: &Path) -> Result<(), InstallError> {
         Ok(())
     } else {
         Err(InstallError::Failed(format!(
-            "{} is no longer a file, so it wasn't replaced",
+            "{} is no longer a file, so it wasn't replaced. To put Fluidcraft back there, \
+             run the install command again",
             image.display()
         )))
     }
@@ -543,8 +544,17 @@ impl Drop for Partial {
 
 /// The manifest's AppImage entry is downloaded only from https (or the
 /// loopback test server), only under the file name the signed manifest
-/// gives it, with a well-formed checksum and a sane size.
+/// gives it, with a well-formed checksum and a sane size. A refusal is in
+/// plain words for the dialog; what was wrong exactly goes to the log
+/// (standard error).
 fn allowed_download(download: &Download) -> Result<(), String> {
+    let refuse = |what: &str, detail: String| {
+        eprintln!("Fluidcraft: update refused: {detail}");
+        Err(format!(
+            "The update information {what}, so nothing was downloaded. \
+             Report it with Help → Report an issue."
+        ))
+    };
     let name = &download.name;
     let name_ok = name.ends_with(".AppImage")
         && !name.starts_with('.')
@@ -553,24 +563,29 @@ fn allowed_download(download: &Download) -> Result<(), String> {
             .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b));
     let url = &download.url;
     if !name_ok {
-        return Err(format!(
-            "the update information names the file `{name}`, which isn't an AppImage name"
-        ));
+        return refuse(
+            "names a file that isn't an AppImage",
+            format!("the file name `{name}` isn't an AppImage name"),
+        );
     }
     if !crate::example_pack::allowed_url(url) || !url.ends_with(&format!("/{name}")) {
-        return Err(format!(
-            "refusing to download from `{url}`: only an https address of the file `{name}` is allowed"
-        ));
+        return refuse(
+            "gives a download address that isn't the AppImage's secure (https) address",
+            format!("`{url}` isn't an https address of the file `{name}`"),
+        );
     }
     let hex = download.sha256.len() == 64 && download.sha256.bytes().all(|b| b.is_ascii_hexdigit());
     if !hex {
-        return Err("the update information has no valid SHA-256 checksum".into());
+        return refuse(
+            "has no valid checksum for the AppImage",
+            format!("the SHA-256 `{}` isn't 64 hex digits", download.sha256),
+        );
     }
     if download.size == 0 || download.size > DOWNLOAD_LIMIT {
-        return Err(format!(
-            "the update information gives a download size of {} bytes, which isn't plausible",
-            download.size
-        ));
+        return refuse(
+            "gives a download size that can't be right",
+            format!("a download size of {} bytes", download.size),
+        );
     }
     Ok(())
 }
