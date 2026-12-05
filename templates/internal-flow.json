@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "internal-flow",
+  "title": "Internal flow",
+  "description": "Flow through a part, such as a pipe or duct: water, laminar, an inlet and an outlet.",
+  "setup": {
+    "domain_enabled": true,
+    "domain_setup": {
+      "internal": {
+        "cell_size": 0.0005,
+        "wall_layers": 3,
+        "boundaries": {}
+      }
+    },
+    "unplaced_conditions": {
+      "inlet": { "type": "velocity_inlet", "speed": 0.1 },
+      "outlet": { "type": "pressure_outlet", "pressure_pa": 0.0 }
+    },
+    "materials": { "assignments": { "body": "default/fluid/water" } }
+  }
+}
