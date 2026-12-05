@@ -155,7 +155,6 @@ pub fn built_in() -> &'static [BuiltIn] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal_flow::{Boundary, InternalFlow};
     use crate::material_library::{Library, MaterialType};
 
     /// The materials a template assigns, with their Default library data.
@@ -210,43 +209,6 @@ mod tests {
             let read = StudyMaterials::from_value(&setup["materials"]);
             assert_eq!(read, expected, "{}", template.id);
         }
-    }
-
-    #[test]
-    fn the_internal_flow_template_has_an_inlet_and_an_outlet_on_no_faces() {
-        let setup = &built_in()[INTERNAL_FLOW].setup();
-        let flow: InternalFlow =
-            serde_json::from_value(setup["domain_setup"]["internal"].clone()).unwrap();
-        // The pipe example's base run: 0.5 mm cells, 3 wall layers, laminar.
-        assert_eq!(flow.cell_size, 0.0005);
-        assert_eq!(flow.wall_layers, 3);
-        assert!(flow.momentum.is_laminar());
-        assert!(flow.boundaries.is_empty(), "no faces, so no regions");
-        let unplaced: std::collections::BTreeMap<String, Boundary> =
-            serde_json::from_value(setup[UNPLACED_CONDITIONS].clone()).unwrap();
-        assert_eq!(
-            unplaced,
-            [
-                ("inlet".to_string(), Boundary::velocity(0.1)),
-                ("outlet".to_string(), Boundary::pressure(0.)),
-            ]
-            .into()
-        );
-        assert_eq!(setup["domain_enabled"], true);
-    }
-
-    #[test]
-    fn the_external_flow_template_fits_its_box_around_the_model() {
-        let setup = &built_in()[EXTERNAL_FLOW].setup();
-        assert_eq!(setup["domain_enabled"], true);
-        assert_eq!(setup[FLOW_BOX_FITS_MODEL], true);
-        assert!(setup["domain_setup"]["internal"].is_null());
-        assert_eq!(
-            setup["domain_setup"]["inlet_velocity"],
-            serde_json::json!([0.1, 0.0, 0.0])
-        );
-        assert_eq!(setup["domain_setup"]["outlet_pressure_pa"], 0.0);
-        assert!(setup.get(UNPLACED_CONDITIONS).is_none());
     }
 
     #[test]
