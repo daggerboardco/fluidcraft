@@ -23,6 +23,7 @@
 # Python tooling bytecode (may embed local source paths)
 __pycache__/
 *.py[cod]
+mutants.out*/
 
 # Linux release files (packaging/linux/build.sh)
 /dist

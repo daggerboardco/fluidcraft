@@ -2869,6 +2869,7 @@ cp "$(dirname "$0")/faces.3mf" "$out"
     #[test]
     #[ignore = "requires OpenFOAM 14 via FLUIDCRAFT_OPENFOAM_BASHRC"]
     fn openfoam_imported_fluid_region_meshes_and_solves_through_the_app() {
+        let _lock = crate::openfoam_lock::openfoam_lock();
         let env = |name: &str| std::env::var(name).ok();
         let bashrc = env("FLUIDCRAFT_OPENFOAM_BASHRC").expect("FLUIDCRAFT_OPENFOAM_BASHRC");
         let cell: f64 = env("FLUIDCRAFT_PIPE_CELL").map_or(0.001, |v| v.parse().unwrap());

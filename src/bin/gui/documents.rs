@@ -5918,3 +5918,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "document_fixtures_tests.rs"]
+mod fixtures_tests;

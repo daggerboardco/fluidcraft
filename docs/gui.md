@@ -278,6 +278,11 @@ files into the folder named by FLUIDCRAFT_SHOTS_DIR; the test is ignored otherwi
 
     FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests --bin fluidcraft-gui screenshot_scenes -- --ignored
 
+Each scene is named in the source by a slug (lower-case words joined by `-`, used once);
+the files are numbered only as they are written, in the order the scenes run
+(`07-results-slice.png`), so adding a scene never renumbers the others in the source or
+collides with another pull request's number.
+
 ## Third-party provenance
 
 SolidCraft components retain their original terms, including LICENSE-BRAND for the

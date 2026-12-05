@@ -8,8 +8,10 @@
 //! the pressure drop. The generated case runs three flow-through times; this
 //! test overrides that with `FLUIDCRAFT_PIPE_END_TIME` (default 0.2 s) and
 //! `FLUIDCRAFT_PIPE_RANKS` (default 1) control that solve.
+mod common;
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
+
 use fluidcraft::{
     domain::Setup,
     internal_flow::{fixtures, InternalFlow},
@@ -108,6 +110,7 @@ async fn mesh(case: &Path, stl: &Path, flow: InternalFlow) -> Mesh {
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn generated_cylinder_meshes_its_fluid_region() {
+    let _lock = common::openfoam_lock::openfoam_lock();
     let dir = test_dirs::tempdir().unwrap();
     let (radius, length, segments) = (5., 30., 64);
     let surface = fixtures::cylinder(radius, length, segments);
@@ -125,6 +128,7 @@ async fn generated_cylinder_meshes_its_fluid_region() {
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools and FLUIDCRAFT_PIPE_STL"]
 async fn pipe_example_meshes_and_solves() {
+    let _lock = common::openfoam_lock::openfoam_lock();
     let stl = std::env::var_os("FLUIDCRAFT_PIPE_STL").expect("FLUIDCRAFT_PIPE_STL");
     let end_time = std::env::var("FLUIDCRAFT_PIPE_END_TIME").unwrap_or_else(|_| "0.2".into());
     let ranks: usize = std::env::var("FLUIDCRAFT_PIPE_RANKS")
@@ -216,6 +220,7 @@ fn patch_flow(case: &Path, patch: &str) -> f64 {
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn boundary_conditions_drive_the_flow_as_set() {
+    let _lock = common::openfoam_lock::openfoam_lock();
     use fluidcraft::internal_flow::{Boundary, Profile};
     let dir = test_dirs::tempdir().unwrap();
     let (radius, length, segments) = (5., 30., 48);

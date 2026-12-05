@@ -33,6 +33,15 @@ for exact-version terms and packaging; update [dependency records](LICENSES/DEPE
 as appropriate. Other projects' CAD-specific restrictions do not transfer here.
 
 Install Rust and the supported OpenFOAM environment for real-tool tests; record versions.
+Tests that run OpenFOAM take the machine's OpenFOAM lock first (`tests/common/openfoam_lock.rs`):
+an exclusive lock on the file `FLUIDCRAFT_OPENFOAM_LOCK` names, by default
+`/tmp/fluidcraft-openfoam.lock` on Unix (fixed, not under `TMPDIR`, so every shell on the
+machine shares it; elsewhere, one in the temporary folder), so two runs never overlap; a
+test waits, saying so, while another holds it. Set `FLUIDCRAFT_OPENFOAM_LOCK` to use
+another file (every run that should share the lock must name the same one). Wrap
+OpenFOAM commands run by hand in the same lock with
+`flock "${FLUIDCRAFT_OPENFOAM_LOCK:-/tmp/fluidcraft-openfoam.lock}" <command>`. A new OpenFOAM test takes it as its first
+statement; `tests/openfoam_lock.rs` checks that.
 Run existing CI checks and the privacy guard:
 
 ~~~sh
@@ -50,11 +59,45 @@ CI has no STEP converter: also run the tests with `solidcraft-cli` off `PATH` an
 GUI changes also run `cargo clippy --features gui-tests --all-targets -- -D warnings` and
 `cargo test --features gui-tests`. Attach screenshots for GUI changes: produce them with
 `FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests --bin fluidcraft-gui screenshot_scenes -- --ignored`
-([details](docs/gui.md)), check them for private content and attach the relevant ones.
+([details](docs/gui.md)), check them for private content and attach the relevant ones. A new scene is
+named by a slug (`"boundary-condition-dialog"`), never a number: the files are numbered
+in the order they are written.
+
+A user-visible change adds one changelog fragment, `changes/<PR-or-issue>-<slug>.md`,
+instead of editing `CHANGELOG.md`; [changes/README.md](changes/README.md) gives the format,
+and `scripts/assemble_changelog.py` assembles the fragments into `CHANGELOG.md` at a release.
 
 Read [validation](docs/validation.md) for numerical, geometry and real-tool changes.
 Report commands, versions, results and gaps: skipped, unavailable and failed checks are
-not passes. Explain omitted application checks on documentation changes; CI still runs.
+not passes. `scripts/pr_evidence.py --log <cargo test log> --pr <number>` prints an
+Evidence block (head, base, test counts, CI checks) to paste into the pull request; print
+it again after every push. Explain omitted application checks on documentation changes; CI still runs.
+
+### Mutation testing
+
+CI's `mutants` job runs [cargo-mutants](https://mutants.rs) on the lines a pull request
+changes: it breaks each changed function in small ways (a `+` becomes `-`, a result
+becomes its default) and fails when no test notices. The library and CLI are mutated;
+the GUI binary is not yet: it needs the `gui` feature and its whole GUI test suite for
+each mutant (`.cargo/mutants.toml`).
+Run it before pushing:
+
+~~~sh
+cargo install --locked cargo-mutants@27.1.0
+git diff origin/main...HEAD > pr.diff
+cargo mutants --in-diff pr.diff
+~~~
+
+CI mutates the checkout in place (`--in-place`, so the cached build is reused) and splits
+the mutants into four shards, one runner each (`--shard k/4`). Locally, `--in-place`
+reuses your `target` too, but do not edit or build the tree while it runs.
+
+`mutants.out/missed.txt` lists the mutants no test caught: add the test that catches
+each. A timeout (exit code 3, `mutants.out/timeout.txt`) is not a surviving mutant: the
+mutation usually made a loop endless, or the timeout is too low; the job says which it
+was. A job cut short by its time limit gives no verdict at all. When none should be written (logging, a message's wording, a mutant equivalent
+to the original), add its regex to `exclude_re` in `.cargo/mutants.toml` with the reason
+on the line above, and say so in the pull request; the reviewer checks the reason.
 
 ## Independent review and merge
 

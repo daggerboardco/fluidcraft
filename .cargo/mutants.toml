@@ -1,0 +1,15 @@
+# cargo-mutants (https://mutants.rs): CI's `mutants` job mutates the code a pull
+# request changes and fails when a test suite does not notice a mutant.
+# See CONTRIBUTING.md ("Mutation testing").
+
+# The GUI binary (src/bin/gui.rs, src/bin/gui/) needs the `gui` feature and its
+# whole GUI test suite for each mutant; it is not mutated (yet). The library, the
+# CLI and their tests are.
+exclude_globs = ["src/bin/**"]
+
+# Justified exceptions: one regex per mutant (or function) that no test should be
+# written for, each with the reason on the line above. Match the mutant's name as
+# `cargo mutants --list` prints it, e.g.
+#   # Logging only: what it prints is not behaviour.
+#   "src/progress.rs:.*replace log_line",
+exclude_re = []

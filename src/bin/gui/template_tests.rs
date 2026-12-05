@@ -793,6 +793,7 @@ fn finish_job(app: &mut Workspace) {
 #[test]
 #[ignore = "requires OpenFOAM 14 via FLUIDCRAFT_OPENFOAM_BASHRC; takes minutes"]
 fn openfoam_cases_from_both_templates_mesh_and_solve() {
+    let _lock = crate::openfoam_lock::openfoam_lock();
     let bashrc = std::env::var("FLUIDCRAFT_OPENFOAM_BASHRC").expect("FLUIDCRAFT_OPENFOAM_BASHRC");
     let ranks: usize = std::env::var("FLUIDCRAFT_TEMPLATE_RANKS").map_or(8, |v| v.parse().unwrap());
     let only = std::env::var("FLUIDCRAFT_TEMPLATE_ONLY").ok();
