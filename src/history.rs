@@ -354,7 +354,7 @@ mod tests {
         h.save_to(&mut doc)?;
         value["scenarios"]["1"]["setup"]["temperature"] = serde_json::json!(315);
         value["simulations"]["2"]["name"] = serde_json::json!("renamed");
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("history.flc");
         doc.save(&path)?;
         let reopened = Document::open(&path, Limits::default())?;
@@ -429,7 +429,7 @@ mod tests {
         doc.add_reader("mesh", AssetKind::Mesh, &b"replacement"[..])?;
         doc.delete_asset("mesh");
         h.save_to(&mut doc)?;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("study.flc");
         doc.save(&path)?;
         let reopened = Document::open(&path, Limits::default())?;

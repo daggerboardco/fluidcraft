@@ -4,7 +4,7 @@ use crate::test_mesh::{self, Style};
 use std::io::BufReader;
 
 fn case() -> tempfile::TempDir {
-    tempfile::tempdir().unwrap()
+    crate::test_dirs::tempdir().unwrap()
 }
 /// A 3×2×2 grid case with U and p at time 1.
 fn fixture(style: Style, gzip: bool) -> (tempfile::TempDir, Mesh, Vec<[f64; 3]>, Vec<f64>) {

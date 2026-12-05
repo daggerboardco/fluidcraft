@@ -751,7 +751,7 @@ mod tests {
 
     #[test]
     fn a_copy_keeps_the_values_and_is_saved_and_read_back() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let path = dir.path().join("cfg").join(FILE_NAME);
         let mut my = MyMaterials::default();
         let draft = Draft::copy_of(&water());
@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     fn a_damaged_entry_is_kept_and_written_back_and_a_bad_file_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         let mut my = MyMaterials::default();
         my.add(&Draft::template("Good", MaterialType::Solid))
@@ -951,7 +951,7 @@ mod tests {
     /// material, so neither loses the other's (#114 review).
     #[test]
     fn two_windows_saving_keep_each_others_materials() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         let mut seed = MyMaterials::default();
         let resin = seed
@@ -1021,7 +1021,7 @@ mod tests {
     /// older than a save could take, is cleared.
     #[test]
     fn a_held_lock_refuses_and_a_stale_lock_is_cleared() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         let add = |name: &str| {
             let draft = Draft::template(name, MaterialType::Solid);
@@ -1073,7 +1073,7 @@ mod tests {
     /// for good.
     #[test]
     fn a_lock_whose_owner_cannot_be_checked_is_cleared_once_old() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         let lock = lock_path(&path);
         let mut elsewhere: Value =
@@ -1118,7 +1118,7 @@ mod tests {
             assert_eq!(draft.problem(), None, "{}", m.name);
             my.add(&draft).unwrap();
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         my.save(&path).unwrap();
         let loaded = MyMaterials::load(&path).unwrap();
@@ -1130,7 +1130,7 @@ mod tests {
     /// new material gets neither, so writing it back never makes two.
     #[test]
     fn an_unreadable_entry_keeps_its_reference_and_name() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         std::fs::write(
             &path,

@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn stl_import_normalizes_to_one_scaled_ascii_surface() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let input = dir.path().join("fluid.stl");
         std::fs::write(
             &input,

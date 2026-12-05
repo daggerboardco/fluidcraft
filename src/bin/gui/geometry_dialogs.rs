@@ -593,7 +593,7 @@ mod tests {
 
     /// A 10 × 10 × 30 cylinder STL with no unit, and an app on Geometry.
     fn stl() -> (tempfile::TempDir, std::path::PathBuf, Workspace) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let stl = dir.path().join("pipe.stl");
         let surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32);
         std::fs::write(&stl, surface.to_ascii()).unwrap();
@@ -706,7 +706,7 @@ mod tests {
     fn model_unit_says_the_unit_a_step_file_states() {
         for size in SIZES {
             let ctx = context();
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::test_dirs::tempdir().unwrap();
             let model = super::super::geometry_import::gui_tests::step_in_unit(
                 dir.path(),
                 "part.step",

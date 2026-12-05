@@ -4,6 +4,8 @@
 //! `cargo test --release --test example_openfoam -- --ignored --nocapture`
 //!
 //! `FLUIDCRAFT_EXAMPLE_RANKS` (default 4) sets the base run's ranks.
+#[path = "../src/test_dirs.rs"]
+mod test_dirs;
 use fluidcraft::{
     document::Document,
     example::{self, BuildOptions, Definition},
@@ -16,7 +18,7 @@ use std::path::Path;
 async fn pipe_example_reproduces_its_reference_values() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pipe");
     let definition = Definition::read(&dir).unwrap();
-    let out = tempfile::tempdir().unwrap();
+    let out = test_dirs::tempdir().unwrap();
     let ranks = std::env::var("FLUIDCRAFT_EXAMPLE_RANKS")
         .map(|r| r.parse().expect("FLUIDCRAFT_EXAMPLE_RANKS"))
         .unwrap_or(4);

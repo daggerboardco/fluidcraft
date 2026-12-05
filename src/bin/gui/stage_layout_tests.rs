@@ -1219,7 +1219,7 @@ fn type_text(app: &mut Workspace, ctx: &egui::Context, text: &str) {
 
 fn asks_for_the_study_once(template: bool) {
     let ctx = context();
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let location = root.path().to_string_lossy().into_owned();
     let study = root.path().join(home::DEFAULT_STUDY_NAME);
     let case = study
@@ -1343,7 +1343,7 @@ fn new_case_asks_for_the_study_once() {
 #[test]
 fn new_case_asks_for_the_flow_type_and_remembers_it() {
     let ctx = context();
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mut prefs = preferences::Preferences::default();
     for (round, choose_internal) in [(0, true), (1, false)] {
         // The preference is what carries over to the next new case.
@@ -1503,7 +1503,7 @@ fn template_start_loads_the_template_setup() {
         HomeAction::Template(fluidcraft::template::EXTERNAL_FLOW),
         &ctx,
     );
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     app.pending_location = root.path().to_string_lossy().into_owned();
     app.request_setup_selection(&ctx);
     assert!(!app.selection_pending());
@@ -1555,7 +1555,7 @@ fn dialog_with_study(location: &std::path::Path, name: &str) -> (Workspace, Vec<
 fn non_empty_folder_is_refused_with_an_announced_message() {
     const NOT_EMPTY: &str =
         "A folder with this name already has files. Choose another name or location.";
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let full = root.path().join("full");
     std::fs::create_dir(&full).unwrap();
     std::fs::write(full.join("system"), b"x").unwrap();
@@ -1792,7 +1792,7 @@ fn every_branch_row_is_a_tree_item_with_its_state_as_description() {
 /// unfinished one is marked Next, by text and in its description.
 #[test]
 fn the_first_unfinished_branch_is_marked_next() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let (mut app, _case) = stages::tests::open_case(dir.path());
     let ctx = context();
     frame(&mut app, &ctx, vec![]);
@@ -1980,7 +1980,7 @@ fn no_visible_text_says_stage() {
     let ctx = context();
     ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
     let size = SIZES[0];
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let new = || {
         let mut app = Workspace {
             case: "case".into(),
@@ -2188,7 +2188,7 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
         assert_eq!(app.ribbon.tab, ribbon::Tab::Results, "no results: stays");
     }
     // Results appear: the tab switches once, and may be switched back.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dirs::tempdir().unwrap();
     let (mut app, _case) = stages::tests::open_case(dir.path());
     let ctx = context();
     assert_eq!(app.ribbon.tab, ribbon::Tab::Setup);
@@ -2208,7 +2208,7 @@ fn new_case_dialog_keyboard_route_creates_the_study_at_both_sizes() {
     for size in SIZES {
         for with_model in [true, false] {
             let ctx = context();
-            let place = tempfile::tempdir().unwrap();
+            let place = crate::test_dirs::tempdir().unwrap();
             let model = place.path().join("part.stl");
             std::fs::write(
                 &model,
@@ -2327,7 +2327,7 @@ fn new_case_dialog_keyboard_route_creates_the_study_at_both_sizes() {
 /// disabled and says why.
 #[test]
 fn new_case_model_must_be_a_step_or_stl_file() {
-    let place = tempfile::tempdir().unwrap();
+    let place = crate::test_dirs::tempdir().unwrap();
     let text = place.path().join("notes.txt");
     std::fs::write(&text, "x").unwrap();
     for (model, said) in [

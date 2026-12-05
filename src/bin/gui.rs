@@ -63,6 +63,9 @@ mod study_tree;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/template_tests.rs"]
 mod template_tests;
+#[cfg(test)]
+#[path = "../test_dirs.rs"]
+mod test_dirs;
 #[path = "gui/toolbar.rs"]
 mod toolbar;
 #[path = "gui/unit_fields.rs"]
@@ -551,6 +554,10 @@ struct Workspace {
     browser: kit::browser::BrowserState,
     case: String,
     geometry: String,
+    /// The STEP converter, when one is named: None finds it as
+    /// `locate_solidcraft` does (`$FLUIDCRAFT_SOLIDCRAFT`, then `PATH`).
+    /// Tests name a stand-in, so they never depend on the one installed.
+    converter: Option<std::path::PathBuf>,
     /// Counts imports of a model, so a command can tell a model imported
     /// since, even the same file again, from the one it resized.
     geometry_imports: u64,
@@ -704,6 +711,7 @@ impl Default for Workspace {
             browser: Default::default(),
             case: String::new(),
             geometry: String::new(),
+            converter: None,
             geometry_imports: 0,
             unsettled_import: None,
             scale: 1.0,
@@ -1311,7 +1319,7 @@ impl Workspace {
             scale: self.scale,
             // Internal flow sets its own wall layers.
             layers: self.layers && !self.domain.internal(),
-            solidcraft: None,
+            solidcraft: self.converter.clone(),
         }
     }
     /// Solve stage → Start simulation, on the case's rank count.
@@ -2088,7 +2096,7 @@ mod tests {
     /// and a lock without an owner record (older versions) is kept.
     #[test]
     fn a_stale_case_lock_is_cleared_when_its_case_is_opened() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let (a, b) = (root.path().join("a"), root.path().join("b"));
         write_stale_lock(&a);
         write_stale_lock(&b);
@@ -2120,7 +2128,7 @@ mod tests {
     #[test]
     fn opening_a_case_never_waits_on_a_hung_lock_check() {
         use std::os::unix::ffi::OsStrExt;
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let lock = root.path().join(".fluidcraft-run.lock");
         let name = std::ffi::CString::new(lock.as_os_str().as_bytes()).unwrap();
         // SAFETY: name is a valid NUL-terminated path; mkfifo retains no pointer.
@@ -2154,7 +2162,10 @@ mod tests {
     }
     #[test]
     fn picked_and_typed_directories_share_invalidation() {
-        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (
+            crate::test_dirs::tempdir().unwrap(),
+            crate::test_dirs::tempdir().unwrap(),
+        );
         let mut picked = case_with_evidence();
         picked.pending_blank = true;
         picked.finish_folder_pick(Ok(Some(a.path().into())));

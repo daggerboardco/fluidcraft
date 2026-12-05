@@ -443,7 +443,7 @@ pub(crate) fn installed_app(
     base: &str,
     key: PublicKey,
 ) -> (Workspace, tempfile::TempDir, std::path::PathBuf) {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = crate::test_dirs::tempdir().unwrap();
     let image = folder.path().join("Fluidcraft.AppImage");
     std::fs::write(&image, b"the running 0.2.0").unwrap();
     let mut app = app_at(base, key);
@@ -799,7 +799,7 @@ fn an_appimage_in_a_folder_that_is_not_writable_links_to_the_release_page() {
     let signer = Signer::new();
     let ctx = context();
     let mut app = app_at(&published(&signer, "0.3.0"), signer.public());
-    let folder = tempfile::tempdir().unwrap();
+    let folder = crate::test_dirs::tempdir().unwrap();
     let image = folder.path().join("Fluidcraft.AppImage");
     std::fs::write(&image, b"the running 0.2.0").unwrap();
     std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o555)).unwrap();

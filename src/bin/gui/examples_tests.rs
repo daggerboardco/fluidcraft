@@ -87,7 +87,7 @@ struct Fixture {
 /// A workspace whose catalogue pins one synthetic pack, served by a local
 /// server at `path` (or not at all: `None` answers 404).
 fn fixture(reply: impl FnOnce(&Arc<Vec<u8>>) -> Option<Reply>) -> Fixture {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let built = built_example(root.path());
     let written = pack::write_pack(
         &built,

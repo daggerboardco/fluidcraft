@@ -236,7 +236,7 @@ fn numbers_keep_four_significant_figures() {
 #[cfg(feature = "gui-tests")]
 #[test]
 fn files_load_off_the_ui_thread_with_progress_and_announcement() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mesh = test_mesh::grid([6, 2, 3], [0.0; 3], [3.0, 0.5, 1.5]);
     test_mesh::write_mesh(root.path(), &mesh, Style::Binary { label64: false }, true);
     let u: Vec<[f64; 3]> = (0..mesh.cells).map(|c| [0.0, 0.0, c as f64]).collect();
@@ -292,7 +292,7 @@ fn files_load_off_the_ui_thread_with_progress_and_announcement() {
 #[test]
 fn the_solvers_pressure_is_shown_as_gage_pressure_in_a_pressure_unit() {
     use fluidcraft::units::{Phase, Quantity, Unit, UnitSystem, Units};
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mesh = test_mesh::grid([2, 2, 2], [0.0; 3], [1.0; 3]);
     test_mesh::write_mesh(root.path(), &mesh, Style::Ascii, false);
     let kinematic: Vec<f64> = (0..8).map(|c| c as f64 * 0.25).collect();
@@ -372,7 +372,7 @@ fn the_solvers_pressure_is_shown_as_gage_pressure_in_a_pressure_unit() {
 #[cfg(feature = "gui-tests")]
 #[test]
 fn cancel_loading_stops_the_worker_and_is_announced() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mesh = test_mesh::grid([2, 2, 2], [0.0; 3], [1.0; 3]);
     test_mesh::write_mesh(root.path(), &mesh, Style::Ascii, false);
     test_mesh::write_field(root.path(), "1", "p", Style::Ascii, false, &[0.0; 8], &[]);
@@ -398,7 +398,7 @@ fn cancel_loading_stops_the_worker_and_is_announced() {
 #[test]
 fn results_controls_bind_retained_case_not_active_setup() {
     let ctx = solidcraft_ui_kit::test_support::context();
-    let retained = tempfile::tempdir().unwrap();
+    let retained = crate::test_dirs::tempdir().unwrap();
     let mut app = super::super::Workspace {
         stage: 5,
         case: "mutable-case".into(),
@@ -646,7 +646,7 @@ fn full_workspace_results_rotation_and_canvas_remain_visible() {
 fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<()> {
     let ctx = solidcraft_ui_kit::test_support::context();
     ctx.enable_accesskit();
-    let root = tempfile::tempdir()?;
+    let root = crate::test_dirs::tempdir()?;
     let mut app = crate::Workspace {
         stage: 5,
         home_page: false,
@@ -739,7 +739,7 @@ fn operation_outside_results_discards_cached_field() {
 
 #[test]
 fn discover_announces_outcome_in_status() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let case = root.path().to_string_lossy().into_owned();
     let ctx = egui::Context::default();
     let mut view = View::default();
@@ -763,7 +763,7 @@ fn discover_announces_outcome_in_status() {
 #[cfg(feature = "gui-tests")]
 #[test]
 fn missing_field_load_fails_with_announcement() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     std::fs::create_dir(root.path().join("0.5")).unwrap();
     let case = root.path().to_string_lossy().into_owned();
     let ctx = egui::Context::default();
@@ -887,7 +887,7 @@ fn a_worker_cut_announces_only_the_summary_after_loading() {
 #[cfg(feature = "gui-tests")]
 #[test]
 fn keyboard_load_returns_focus_to_load_saved_field() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 0.5, 1.0]);
     test_mesh::write_mesh(root.path(), &mesh, Style::Ascii, false);
     let u: Vec<[f64; 3]> = (0..mesh.cells).map(|c| [c as f64, 0.0, 0.0]).collect();

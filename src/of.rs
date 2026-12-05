@@ -2152,7 +2152,7 @@ mod tests {
     /// MPI launcher's ranks too.
     #[tokio::test]
     async fn a_tool_run_in_a_case_with_a_space_lets_openfoam_accept_the_path() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         for (name, mpi) in [
             ("Design 1/Scenario 1", false),
             ("Design 2/Scenario 1", true),
@@ -2180,7 +2180,7 @@ mod tests {
     /// OpenFOAM's own refusal of a path is explained in plain words.
     #[tokio::test]
     async fn openfoams_refusal_of_a_path_says_what_to_do() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let case = dir.path().join("My case");
         std::fs::create_dir_all(case.join("system")).unwrap();
         let script =

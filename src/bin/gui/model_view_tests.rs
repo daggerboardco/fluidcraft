@@ -645,7 +645,7 @@ fn external(root: &std::path::Path) -> Workspace {
 
 #[test]
 fn with_no_geometry_the_view_says_to_import_it() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     for internal in [true, false] {
         let mut app = external(root.path());
         app.domain.set_internal(internal);
@@ -683,7 +683,7 @@ fn with_no_geometry_the_view_says_to_import_it() {
 
 #[test]
 fn with_no_geometry_external_flow_draws_its_flow_box() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let mut app = external(root.path());
     write_generated(&app);
     app.load_surface();

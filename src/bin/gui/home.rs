@@ -429,7 +429,7 @@ impl Workspace {
             command: fluidcraft::cli::GeometryCommand::Faces {
                 input: staged,
                 out: out.clone(),
-                solidcraft: None,
+                solidcraft: self.converter.clone(),
             },
         });
         if self.job.is_some() || self.documents.persisting() {
@@ -1543,7 +1543,7 @@ endsolid test
     }
     #[test]
     fn failed_generated_surface_read_replaces_reading_status() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let mut app = Workspace {
             case: root.path().to_string_lossy().into_owned(),
             ..Default::default()
@@ -1573,7 +1573,7 @@ endsolid test
                 app.choose_home(HomeAction::New, &egui::Context::default());
             }
             app.choose_home(HomeAction::Blank, &egui::Context::default());
-            let location = tempfile::tempdir().unwrap();
+            let location = crate::test_dirs::tempdir().unwrap();
             let case = location.path().join("Study 1/Design 1/Scenario 1");
             let case = case.to_string_lossy();
             app.finish_folder_pick(Ok(Some(location.path().into())));
@@ -1651,7 +1651,7 @@ endsolid test
     }
     #[test]
     fn the_new_case_check_is_kept_until_an_input_changes_or_start() {
-        let location = tempfile::tempdir().unwrap();
+        let location = crate::test_dirs::tempdir().unwrap();
         let mut app = Workspace::default();
         app.choose_home(HomeAction::Blank, &egui::Context::default());
         app.pending_location = location.path().to_string_lossy().into_owned();
@@ -1689,7 +1689,7 @@ endsolid test
         // Start needs the location the dialog asks for.
         app.accept_selection();
         assert_eq!(app.route(), Route::Templates);
-        let location = tempfile::tempdir().unwrap();
+        let location = crate::test_dirs::tempdir().unwrap();
         app.pending_location = location
             .path()
             .join("box-case")

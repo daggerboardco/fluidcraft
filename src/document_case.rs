@@ -85,6 +85,8 @@ fn capture_locked(document: &mut Document, case: &Path, reuse: bool) -> Result<(
 /// Restore into a fresh private directory without evaluating dictionaries or
 /// restoring executable permissions. Open never invokes a solver or converter.
 pub fn materialize(document: &Document) -> Result<tempfile::TempDir> {
+    // The app's own working folder, not a test folder (see clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     let root = tempfile::tempdir()?;
     for name in document.manifest().assets.keys() {
         let Some(relative) = name.strip_prefix("case/") else {
@@ -113,7 +115,7 @@ mod tests {
     use super::*;
     #[test]
     fn removed_timesteps_are_archived_without_resurrection() -> Result<()> {
-        let case = tempfile::tempdir()?;
+        let case = crate::test_dirs::tempdir()?;
         fs::create_dir(case.path().join("1"))?;
         let field = case.path().join("1/p");
         let mut doc = Document::new("case", Default::default())?;
@@ -124,7 +126,7 @@ mod tests {
             capture(&mut doc, case.path())?;
             assert!(!doc.manifest().assets.contains_key("case/1/p"));
         }
-        let saved = tempfile::tempdir()?;
+        let saved = crate::test_dirs::tempdir()?;
         let path = saved.path().join("removed.flc");
         doc.save(&path)?;
         drop(doc);
@@ -142,7 +144,7 @@ mod tests {
     #[test]
     fn recovery_capture_reads_only_changed_files_and_skips_an_identical_snapshot() -> Result<()> {
         use std::os::unix::fs::MetadataExt;
-        let case = tempfile::tempdir()?;
+        let case = crate::test_dirs::tempdir()?;
         fs::create_dir_all(case.path().join("1"))?;
         let field = case.path().join("1/U");
         fs::write(&field, "first")?;
@@ -178,7 +180,7 @@ mod tests {
         // The capture lock is gone afterwards and inspection was never refused.
         assert!(!case.path().join(".fluidcraft-run.lock").exists());
         // An identical snapshot is not written again; a changed one is.
-        let out = tempfile::tempdir()?;
+        let out = crate::test_dirs::tempdir()?;
         let path = out.path().join("recovery.flc");
         capture_for_recovery(&mut doc, case.path())?;
         doc.save_snapshot(&path)?;
@@ -202,7 +204,7 @@ mod tests {
     }
     #[test]
     fn relocation_keeps_all_times_and_refuses_live_capture() -> Result<()> {
-        let case = tempfile::tempdir()?;
+        let case = crate::test_dirs::tempdir()?;
         for name in [
             "constant/polyMesh/points",
             "0/U",
@@ -220,7 +222,7 @@ mod tests {
         let lock = RunLock::acquire(case.path())?;
         assert!(capture(&mut d, case.path()).is_err());
         drop(lock);
-        let saved = tempfile::tempdir()?;
+        let saved = crate::test_dirs::tempdir()?;
         let p = saved.path().join("moved.flc");
         d.save(&p)?;
         drop(case);

@@ -339,7 +339,8 @@ impl Workspace {
             });
         // The scale rests on what the checked converter writes (#173).
         let caution = unit.converter_scale().and_then(|_| {
-            let converter = fluidcraft::geometry::locate_solidcraft(None).ok()?;
+            let converter =
+                fluidcraft::geometry::locate_solidcraft(self.converter.as_deref()).ok()?;
             let version = fluidcraft::step_units::converter_version_cached(&converter);
             fluidcraft::step_units::converter_caution(&unit, version.as_deref())
         });
@@ -493,7 +494,7 @@ pub(super) mod gui_tests {
     /// A capped 10 mm × 30 mm cylinder in millimetres with regions pipe_in,
     /// main_out and bore, and an app whose case directory is beside it.
     fn pipe() -> (tempfile::TempDir, std::path::PathBuf, Workspace) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let stl = dir.path().join("fluid.stl");
         // Names unlike the usual inlet/outlet/wall, so the table must come
         // from the file and the guess from each name.
@@ -676,9 +677,12 @@ pub(super) mod gui_tests {
                 "Unit system: foot, the Startup length units: part.step states no length unit.",
             ),
         ] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::test_dirs::tempdir().unwrap();
             let model = step_in_unit(dir.path(), "part.step", unit);
-            let mut app = Workspace::default();
+            let mut app = Workspace {
+                converter: Some(fake_converter(dir.path())),
+                ..Default::default()
+            };
             app.prefs.startup_length_units = startup;
             app.start_new_study(super::super::home::NewStudy {
                 model: model.to_string_lossy().into_owned(),
@@ -715,7 +719,7 @@ pub(super) mod gui_tests {
     #[test]
     fn a_step_import_keeps_the_study_unit_system_at_the_true_size() {
         use fluidcraft::units::UnitSystem;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let stated = step_in_unit(dir.path(), "stated.step", MM);
         let unstated = step_in_unit(dir.path(), "unstated.step", "");
         for (unit, scale) in [
@@ -728,11 +732,12 @@ pub(super) mod gui_tests {
             ("fixture:foot-factor", 0.001),
             ("", 0.0254),
         ] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::test_dirs::tempdir().unwrap();
             let model = step_in_unit(dir.path(), "first.step", unit);
             let mut app = Workspace {
                 case: dir.path().join("case").to_string_lossy().into_owned(),
                 unit_system: UnitSystem::InchFahrenheit,
+                converter: Some(fake_converter(dir.path())),
                 ..Default::default()
             };
             app.finish_geometry_pick(Ok(Some(model.clone())));
@@ -744,6 +749,7 @@ pub(super) mod gui_tests {
         let mut app = Workspace {
             case: dir.path().join("case").to_string_lossy().into_owned(),
             unit_system: UnitSystem::InchFahrenheit,
+            converter: Some(fake_converter(dir.path())),
             ..Default::default()
         };
         app.finish_geometry_pick(Ok(Some(stated.clone())));
@@ -766,12 +772,14 @@ pub(super) mod gui_tests {
     #[test]
     fn a_replacement_that_changes_the_size_says_so_and_undoes() {
         use fluidcraft::units::UnitSystem;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let old = step_in_unit(dir.path(), "old.step", "");
         let new = step_in_unit(dir.path(), "part.step", MM);
         let mut app = Workspace {
             case: dir.path().join("case").to_string_lossy().into_owned(),
             unit_system: UnitSystem::InchFahrenheit,
+            // The checked converter, whatever is installed: no caution.
+            converter: Some(fake_converter(dir.path())),
             ..Default::default()
         };
         app.finish_geometry_pick(Ok(Some(old.clone())));
@@ -811,7 +819,7 @@ pub(super) mod gui_tests {
             "fixture:inch-complex-reversed",
             "fixture:inch-name-only",
         ] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::test_dirs::tempdir().unwrap();
             let model = step_in_unit(dir.path(), "inch.step", unit);
             let mut app = Workspace::default();
             app.start_new_study(super::super::home::NewStudy {
@@ -1011,6 +1019,9 @@ pub(super) mod gui_tests {
     /// halves. The outlet cap (z = 30) comes first, so the guess must come
     /// from the geometry, not the order.
     pub(in super::super) fn step_faces_text() -> String {
+        fluidcraft::step_faces::tagged_surface(&step_faces()).to_ascii()
+    }
+    fn step_faces() -> Vec<fluidcraft::step_faces::FaceGroup> {
         use fluidcraft::step_faces::FaceGroup;
         let surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32);
         let mut faces = vec![
@@ -1030,7 +1041,71 @@ pub(super) mod gui_tests {
                 faces[face].triangles.push(*t);
             }
         }
-        fluidcraft::step_faces::tagged_surface(&faces).to_ascii()
+        faces
+    }
+
+    /// A stand-in STEP converter in a folder of its own in `dir`, for the
+    /// tests that import a STEP model: they must not depend on the
+    /// converter installed, if any (CI has none). It answers `--version` as
+    /// the checked version ([`fluidcraft::step_units::CHECKED_CONVERTER`]),
+    /// refuses a file that is not STEP, and exports the faces of
+    /// [`step_faces_text`]'s cylinder for any STEP file, as the converter's
+    /// face-tagged 3MF.
+    pub(in super::super) fn fake_converter(dir: &std::path::Path) -> std::path::PathBuf {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let folder = dir.join("stand-in converter");
+        std::fs::create_dir(&folder).unwrap();
+        // The model, its vertices shared between the faces that meet.
+        let mut vertices: Vec<[f64; 3]> = Vec::new();
+        let mut triangles = String::new();
+        for (face, group) in step_faces().iter().enumerate() {
+            for t in &group.triangles {
+                let [a, b, c] = t.map(|v| match vertices.iter().position(|w| *w == v) {
+                    Some(i) => i,
+                    None => {
+                        vertices.push(v);
+                        vertices.len() - 1
+                    }
+                });
+                triangles +=
+                    &format!("<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\" ft:face=\"{face}\"/>\n");
+            }
+        }
+        let vertices: String = vertices
+            .iter()
+            .map(|[x, y, z]| format!("<vertex x=\"{x}\" y=\"{y}\" z=\"{z}\"/>\n"))
+            .collect();
+        let model = format!(
+            "<?xml version=\"1.0\"?>\n<model unit=\"millimeter\" xmlns:ft=\"x\"><resources>\n<object id=\"2\" type=\"model\" ft:faces=\"4\"><mesh>\n<vertices>\n{vertices}</vertices>\n<triangles>\n{triangles}</triangles>\n</mesh></object></resources></model>\n"
+        );
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(folder.join("faces.3mf")).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("[Content_Types].xml", options).unwrap();
+        zip.write_all(b"<Types/>").unwrap();
+        zip.start_file("3D/3dmodel.model", options).unwrap();
+        zip.write_all(model.as_bytes()).unwrap();
+        zip.finish().unwrap();
+        // `run <script> --in <step> --quiet`: the export's path is the one
+        // the script names.
+        let script = format!(
+            r#"#!/bin/sh
+case "$1" in
+--version) echo "solidcraft-cli {}"; exit 0 ;;
+run) [ "$3" = --in ] || exit 9 ;;
+*) exit 9 ;;
+esac
+head -n 1 "$4" | grep -q '^ISO-10303-21;' || {{ echo "$4 is not a STEP file" >&2; exit 1; }}
+grep -q 3mf-tagged "$2" || exit 8
+out=$(sed 's/.*"path":"\([^"]*\)".*/\1/' "$2")
+cp "$(dirname "$0")/faces.3mf" "$out"
+"#,
+            fluidcraft::step_units::CHECKED_CONVERTER
+        );
+        let converter = folder.join("solidcraft-cli");
+        std::fs::write(&converter, script).unwrap();
+        std::fs::set_permissions(&converter, std::fs::Permissions::from_mode(0o755)).unwrap();
+        converter
     }
 
     pub(in super::super) fn step_pipe(name: &str) -> (Workspace, std::path::PathBuf) {
@@ -1047,8 +1122,9 @@ pub(super) mod gui_tests {
     /// outlives the preview's snapshot (a user's file): for tests that
     /// read the model again. The returned folder holds both.
     pub(in super::super) fn step_model(name: &str) -> (Workspace, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let (app, _) = step_pipe_with(dir.path(), name, true);
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, _) = step_pipe_with(dir.path(), name, true);
+        app.converter = Some(fake_converter(dir.path()));
         (app, dir)
     }
     fn step_pipe_with(
@@ -1759,7 +1835,7 @@ pub(super) mod gui_tests {
     /// listed and can be named, and the pane says why.
     #[test]
     fn a_model_too_large_to_draw_still_lists_its_faces() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let path = root.path().join("faces.stl");
         std::fs::write(&path, step_faces_text()).unwrap();
         let read = |drawn| {
@@ -2137,7 +2213,7 @@ pub(super) mod gui_tests {
     #[test]
     fn a_reopened_step_study_lists_its_faces_and_pieces_with_no_tool_run() {
         use fluidcraft::geometry_tree::Key;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _root) = step_pipe_in(dir.path(), "reopen-faces");
         app.domain.enabled = true;
         app.domain.set_internal(true);
@@ -2185,7 +2261,7 @@ pub(super) mod gui_tests {
     /// no longer match the record is not used.
     #[test]
     fn an_older_or_mismatched_step_document_opens_and_runs_no_tool() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _root) = step_pipe_in(dir.path(), "older-faces");
         let path = dir.path().join("older.flc");
         app.save_document(path.clone()).unwrap();
@@ -2255,7 +2331,7 @@ pub(super) mod gui_tests {
         use super::super::documents::Action;
         let ctx = egui::Context::default();
         for how in ["Close", "New", "New case", "Open study"] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::test_dirs::tempdir().unwrap();
             let (mut app, _root) = step_pipe_in(dir.path(), "leak");
             // The STEP study itself keeps its preview.
             let own = dir.path().join("own.flc");
@@ -2307,7 +2383,7 @@ pub(super) mod gui_tests {
     /// model replaced behind it (no preview run since), Save keeps none.
     #[test]
     fn a_preview_is_kept_only_for_the_source_it_was_made_from() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, root) = step_pipe_in(dir.path(), "other-source");
         let other = root.join("other.step");
         std::fs::write(&other, b"another model").unwrap();
@@ -2326,7 +2402,7 @@ pub(super) mod gui_tests {
     fn a_model_file_changed_in_place_saves_no_preview() {
         use fluidcraft::document::Document;
         for how in ["Save", "Capture", "Checked"] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::test_dirs::tempdir().unwrap();
             let (mut app, _root) = step_pipe_in(dir.path(), "in-place");
             assert!(app.kept_store().is_some(), "{how}");
             std::fs::write(&app.geometry, b"another model, same path").unwrap();
@@ -2364,7 +2440,7 @@ pub(super) mod gui_tests {
     fn a_damaged_missing_or_oversized_stored_preview_is_not_used() {
         use fluidcraft::document::{AssetKind, Document};
         use fluidcraft::geometry_preview::{Record, ASSET, VIEW_KEY};
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _root) = step_pipe_in(dir.path(), "damaged");
         let path = dir.path().join("damaged.flc");
         app.save_document(path.clone()).unwrap();
@@ -2506,7 +2582,7 @@ pub(super) mod gui_tests {
         std::fs::write(
             &bashrc,
             format!(
-                "export WM_PROJECT_DIR={}\nexport PATH={}:$PATH\n",
+                "export WM_PROJECT_DIR=\"{}\"\nexport PATH=\"{}:$PATH\"\n",
                 home.display(),
                 bin.display()
             ),
@@ -2524,7 +2600,7 @@ pub(super) mod gui_tests {
         let mut text = std::fs::read_to_string(&bashrc).unwrap();
         text.push_str(&format!(
             "export FLUIDCRAFT_TEST_TOKEN='line one\n{SECRET}\nline three'\n\
-             n=0; while [ ! -e '{}' ] && [ $n -lt 60000 ]; do sleep 0.01; n=$((n+1)); done\n",
+             n=0; while [ ! -e \"{}\" ] && [ $n -lt 60000 ]; do sleep 0.01; n=$((n+1)); done\n",
             root.join("go").display()
         ));
         std::fs::write(&bashrc, text).unwrap();
@@ -2534,7 +2610,7 @@ pub(super) mod gui_tests {
 
     #[test]
     fn the_loaded_environment_never_reaches_the_status_or_the_tree() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let mut app = Workspace::default();
         app.prefs.openfoam_bashrc = fake_openfoam_with_secret(root.path())
             .to_string_lossy()
@@ -2590,7 +2666,7 @@ pub(super) mod gui_tests {
     #[test]
     fn a_short_step_stays_announced_and_the_operation_is_not_slowed() {
         use std::time::{Duration, Instant};
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let bashrc = fake_openfoam(root.path());
         let tool = root.path().join("OpenFOAM-14/platforms/bin/blockMesh");
         std::fs::write(&tool, "#!/bin/sh\nsleep 2.5\necho 'foamVersion : 14'\n").unwrap();
@@ -2647,7 +2723,7 @@ pub(super) mod gui_tests {
     #[test]
     fn about_reports_the_selected_openfoam() {
         use super::super::menu_bar::{MenuCommand, Probe};
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let bashrc = fake_openfoam(root.path());
         // This install's blockMesh reports release 77.
         let tool = root.path().join("OpenFOAM-14/platforms/bin/blockMesh");
@@ -2692,7 +2768,7 @@ pub(super) mod gui_tests {
 
     #[test]
     fn operations_use_the_preferred_openfoam_and_announce_each_step() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_dirs::tempdir().unwrap();
         let mut app = Workspace::default();
         app.prefs.openfoam_bashrc = fake_openfoam(root.path()).to_string_lossy().into_owned();
         app.allow_openfoam_environment();

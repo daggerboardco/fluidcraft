@@ -666,7 +666,7 @@ pub(super) mod tests {
 
     #[test]
     fn an_edit_applies_to_the_open_case_and_marks_mesh_and_results_stale() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case) = open_case(dir.path());
         let ctx = context();
         frame(&mut app, &ctx, vec![]);
@@ -717,7 +717,7 @@ pub(super) mod tests {
 
     #[test]
     fn mesh_and_solve_write_pending_edits_first() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case) = open_case(dir.path());
         let ctx = context();
         frame(&mut app, &ctx, vec![]);
@@ -734,7 +734,7 @@ pub(super) mod tests {
     fn a_loaded_setup_that_disagrees_with_the_case_files_is_written_before_mesh() {
         // An older document opens with 40 °C while its case files were written
         // at 20 °C: loading must not assume they match.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case) = open_case(dir.path());
         let before = std::fs::read_to_string(case.join("constant/transportProperties")).unwrap();
         app.materials.environment.temperature_k = 313.15;
@@ -754,7 +754,7 @@ pub(super) mod tests {
 
     #[test]
     fn an_update_blocked_by_the_case_lock_is_retried_on_its_own() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case) = open_case(dir.path());
         let ctx = context();
         let read = |path: &str| std::fs::read_to_string(case.join(path)).unwrap();
@@ -787,7 +787,7 @@ pub(super) mod tests {
 
     #[test]
     fn edits_before_the_case_exists_write_nothing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let mut app = Workspace {
             case: dir.path().join("new").to_string_lossy().into_owned(),
             ..Default::default()
@@ -952,7 +952,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_changed_setup_restarts_the_backoff_and_the_status_is_not_rewritten() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _case) = open_case(dir.path());
         let first = app.fingerprint();
         app.finish_case_update(first.clone(), Err(busy()));
@@ -976,7 +976,7 @@ pub(super) mod tests {
 
     #[test]
     fn no_case_file_is_written_while_a_job_runs() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case) = open_case(dir.path());
         let ctx = context();
         frame(&mut app, &ctx, vec![]);

@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn drm_cards_are_listed_once_with_memory_and_named_by_nvidia_smi() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let card = |name: &str, vendor: &str, device: &str, slot: &str, vram: Option<&str>| {
             let dir = root.path().join(name).join("device");
             std::fs::create_dir_all(&dir).unwrap();

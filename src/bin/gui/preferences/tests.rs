@@ -5,7 +5,7 @@ mod unit {
 
     #[test]
     fn round_trip_through_a_config_file() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("fluidcraft").join(FILE_NAME);
         let prefs = Preferences {
             theme: Theme::Dark,
@@ -35,7 +35,7 @@ mod unit {
 
     #[test]
     fn missing_file_gives_defaults_without_notice() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("absent").join(FILE_NAME);
         assert_eq!(
             load(&path),
@@ -47,7 +47,7 @@ mod unit {
 
     #[test]
     fn corrupt_file_resets_to_defaults_announces_and_keeps_the_file() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join(FILE_NAME);
         std::fs::write(&path, "{ not json")?;
         let (prefs, notice, store) = load(&path);
@@ -78,7 +78,7 @@ mod unit {
 
     #[test]
     fn startup_announces_a_reset_and_restores_recent_files() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join(FILE_NAME);
         std::fs::write(&path, "garbage")?;
         let (prefs, notice, store) = load(&path);
@@ -105,7 +105,7 @@ mod unit {
 
     #[test]
     fn invalid_utf8_is_treated_as_corrupt_and_kept_aside() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join(FILE_NAME);
         std::fs::write(&path, [0xff, 0xfe, 0x00])?;
         let (prefs, notice, store) = load(&path);
@@ -122,7 +122,7 @@ mod unit {
 
     #[test]
     fn unreadable_file_stops_saving_for_the_session() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         // A directory where the file should be: reading fails, and not NotFound.
         let path = root.path().join(FILE_NAME);
         std::fs::create_dir(&path)?;
@@ -147,7 +147,7 @@ mod unit {
     #[test]
     fn permission_denied_stops_saving_for_the_session() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join(FILE_NAME);
         std::fs::write(&path, "{}")?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))?;
@@ -164,7 +164,7 @@ mod unit {
 
     #[test]
     fn repeated_corruption_keeps_every_earlier_file() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join(FILE_NAME);
         std::fs::write(&path, "first")?;
         load(&path);
@@ -214,7 +214,7 @@ mod unit {
 
     #[test]
     fn recent_list_is_deduplicated_and_marks_missing_folders() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let here = root.path().to_string_lossy().into_owned();
         let gone = root.path().join("gone").to_string_lossy().into_owned();
         let prefs = Preferences {
@@ -332,7 +332,7 @@ mod migration {
     #[test]
     fn a_version_1_file_keeps_every_value_and_is_written_as_the_current_version(
     ) -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join(FILE_NAME);
         std::fs::write(&path, VERSION_1)?;
         let (prefs, notice, store) = load(&path);
@@ -372,7 +372,7 @@ mod migration {
 
     #[test]
     fn keys_from_a_newer_fluidcraft_survive_a_save() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join(FILE_NAME);
         std::fs::write(
             &path,
@@ -512,7 +512,7 @@ mod table {
     #[test]
     fn an_older_fluidcraft_can_still_read_the_units() -> anyhow::Result<()> {
         use fluidcraft::units::UnitSystem;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join(FILE_NAME);
         for (system, key, family) in [
             (UnitSystem::Millimetre, "mm", "si"),
@@ -544,7 +544,7 @@ mod table {
     #[test]
     fn version_2_units_still_load() -> anyhow::Result<()> {
         use fluidcraft::units::{Quantity, Unit, UnitSystem};
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join(FILE_NAME);
         // SI with kelvin: the startup system is mm, and kelvin, which mm
         // would not choose, becomes the setup and result default.
@@ -733,7 +733,7 @@ mod table {
         }
         assert_eq!(prefs.profiles, list, "Restore page defaults keeps profiles");
         // A hand-edited file is checked like an import.
-        let dir = tempfile::tempdir()?;
+        let dir = crate::test_dirs::tempdir()?;
         let path = dir.path().join(FILE_NAME);
         std::fs::write(
             &path,
@@ -805,7 +805,7 @@ mod graphics {
 
     #[test]
     fn the_start_attempt_is_recorded_and_cleared_after_the_first_frame() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::test_dirs::tempdir()?;
         let marker = dir.path().join(CARD_ATTEMPT);
         assert_eq!(read_card_attempt(&marker), None);
         record_card_attempt(&marker, "Example card B");
@@ -849,7 +849,7 @@ mod trust {
 
     #[test]
     fn a_new_or_changed_environment_file_must_be_allowed() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let bashrc = root.path().join("bashrc");
         std::fs::write(&bashrc, "export WM_PROJECT_DIR=/x\n")?;
         let mut prefs = Preferences::default();
@@ -887,7 +887,7 @@ mod trust {
     /// etc/prefs.sh and every file in etc/config.sh.
     #[test]
     fn trust_covers_the_files_bashrc_sources_from_etc() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let etc = root.path().join("etc");
         std::fs::create_dir_all(etc.join("config.sh"))?;
         let bashrc = etc.join("bashrc");
@@ -941,7 +941,7 @@ mod trust {
     /// times), not every frame.
     #[test]
     fn the_environment_hash_is_cached_until_a_file_changes() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let bashrc = root.path().join("bashrc");
         std::fs::write(&bashrc, "x\n")?;
         let prefs = Preferences::default();
@@ -964,7 +964,7 @@ mod trust {
 
     #[test]
     fn an_operation_waits_for_the_answer_and_cancel_starts_nothing() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let bashrc = root.path().join("etc/bashrc");
         std::fs::create_dir_all(bashrc.parent().unwrap())?;
         std::fs::write(&bashrc, "export WM_PROJECT_DIR=/x\n")?;
@@ -1206,7 +1206,7 @@ mod gui_tests {
     #[test]
     fn cancel_puts_back_apply_saves_and_ok_saves_and_closes() -> anyhow::Result<()> {
         let ctx = context();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("cfg").join(FILE_NAME);
         let mut app = Workspace::with_preferences(
             Preferences::default(),
@@ -1350,7 +1350,7 @@ mod gui_tests {
     #[test]
     fn browse_to_an_installation_shows_its_version_and_support() -> anyhow::Result<()> {
         let ctx = context();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let install = root.path().join("OpenFOAM").join("OpenFOAM-14");
         std::fs::create_dir_all(install.join("etc"))?;
         std::fs::write(
@@ -1450,7 +1450,7 @@ mod gui_tests {
     #[test]
     fn the_environment_question_is_named_and_escape_starts_nothing() -> anyhow::Result<()> {
         let ctx = context();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let bashrc = root.path().join("etc/bashrc");
         std::fs::create_dir_all(bashrc.parent().unwrap())?;
         std::fs::write(&bashrc, "export WM_PROJECT_DIR=/x\n")?;
@@ -1490,7 +1490,7 @@ mod gui_tests {
     fn recovery_snapshot_follows_the_interval() -> anyhow::Result<()> {
         for (interval, due) in [(120, false), (30, true)] {
             let ctx = context();
-            let root = tempfile::tempdir()?;
+            let root = crate::test_dirs::tempdir()?;
             let mut app = Workspace::default();
             app.prefs.recovery_interval_secs = interval;
             app.sync_document(false)?;

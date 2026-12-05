@@ -263,7 +263,7 @@ fn screenshot_scenes() {
     std::fs::create_dir_all(&dir).unwrap();
     // Every fixture is made in here; it is removed when this test ends,
     // whether a scene passed or panicked.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::test_dirs::tempdir().unwrap();
     let fixtures = tmp.path();
 
     let mut app = Workspace::default();

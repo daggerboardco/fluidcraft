@@ -187,6 +187,8 @@ fn now() -> std::time::SystemTime {
 }
 impl Document {
     pub fn new(title: &str, limits: Limits) -> Result<Self> {
+        // The app's own working folder, not a test folder (see clippy.toml).
+        #[allow(clippy::disallowed_methods)]
         let staging = tempfile::tempdir()?;
         let db = Connection::open(staging.path().join("document"))?;
         configure(&db)?;
@@ -668,6 +670,8 @@ impl Document {
         limits: Limits,
     ) -> Result<(tempfile::TempDir, std::path::PathBuf, Connection, Manifest)> {
         Self::check_file(path, limits)?;
+        // The app's own working folder, not a test folder (see clippy.toml).
+        #[allow(clippy::disallowed_methods)]
         let staging = tempfile::tempdir()?;
         #[cfg(test)]
         STAGED.with(|n| n.set(n.get() + 1));
@@ -850,7 +854,7 @@ mod tests {
     /// same timestamp tick without changing its stamp: it is read again.
     #[test]
     fn a_racy_clean_file_is_read_again() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("U");
         fs::write(&path, "first")?;
         let mut doc = Document::new("Test", Limits::default())?;
@@ -884,7 +888,7 @@ mod tests {
     /// from the file: one replaced under that name meanwhile is read again.
     #[test]
     fn a_replaced_asset_is_read_again_from_its_unchanged_file() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("U");
         fs::write(&path, "on disk")?;
         let mut doc = Document::new("Test", Limits::default())?;
@@ -901,7 +905,7 @@ mod tests {
     /// stamp is taken before the read, so the next check sees the change.
     #[test]
     fn a_write_during_the_read_is_read_next_time() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("U");
         fs::write(&path, "before")?;
         let mut doc = Document::new("Test", Limits::default())?;
@@ -922,7 +926,7 @@ mod tests {
     }
     #[test]
     fn lossless_relocation_dedup_and_recovery() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("saved.flc");
         let mut doc = Document::new("Test", Limits::default())?;
         let bytes: Vec<u8> = (0..CHUNK + 17).map(|i| (i % 251) as u8).collect();
@@ -952,7 +956,7 @@ mod tests {
                 .manifest()
                 .interrupted
         );
-        let moved = tempfile::tempdir()?;
+        let moved = crate::test_dirs::tempdir()?;
         fs::rename(&path, moved.path().join("renamed.flc"))?;
         drop(doc);
         drop(root);
@@ -965,7 +969,7 @@ mod tests {
     }
     #[test]
     fn malformed_paths_limits_and_failed_save_preserve_previous() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("saved.flc");
         let mut doc = Document::new("Test", Limits::default())?;
         doc.save(&path)?;
@@ -995,7 +999,7 @@ mod tests {
     }
     #[test]
     fn rejects_wal_and_reclaims_deleted_chunks() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("study.flc");
         let mut doc = Document::new("Test", Limits::default())?;
         doc.add_reader("one", AssetKind::Output, &b"shared"[..])?;
@@ -1045,7 +1049,7 @@ mod tests {
     }
     #[test]
     fn rejects_attacker_defined_schema() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("schema.flc");
         let mut doc = Document::new("Test", Limits::default())?;
         doc.save(&path)?;
@@ -1056,7 +1060,7 @@ mod tests {
     }
     #[test]
     fn corrupt_and_expansion_bomb_chunks_are_rejected() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("saved.flc");
         let mut doc = Document::new("Test", Limits::default())?;
         doc.add_reader("output", AssetKind::Output, &b"data"[..])?;
@@ -1072,7 +1076,7 @@ mod tests {
     }
     #[test]
     fn the_study_record_is_read_in_place_without_a_copy() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("study.flc");
         let mut doc = Document::new("Study", Limits::default())?;
         let study = crate::study::Study {
@@ -1129,7 +1133,7 @@ mod tests {
     /// `-wal`/`-shm` files appear and the file is unchanged.
     #[test]
     fn reading_the_study_of_a_wal_file_writes_nothing() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("study.flc");
         let mut doc = Document::new("Study", Limits::default())?;
         doc.set_study(Some(crate::study::Study::new("Study")));
@@ -1152,7 +1156,7 @@ mod tests {
     /// never rolled back, and the journal is left in place.
     #[test]
     fn reading_the_study_of_a_file_with_a_hot_journal_writes_nothing() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("study.flc");
         let mut doc = Document::new("Study", Limits::default())?;
         doc.set_study(Some(crate::study::Study::new("Study")));
@@ -1163,7 +1167,7 @@ mod tests {
         let db = Connection::open(&path)?;
         db.pragma_update(None, "cache_size", 1)?;
         db.execute_batch("BEGIN; UPDATE chunks SET data=zeroblob(length(data));")?;
-        let copy = tempfile::tempdir()?;
+        let copy = crate::test_dirs::tempdir()?;
         let copied = copy.path().join("study.flc");
         fs::copy(&path, &copied)?;
         fs::copy(
@@ -1184,7 +1188,7 @@ mod tests {
     }
     #[test]
     fn a_study_record_round_trips_and_a_malformed_one_is_refused() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("study.flc");
         let mut doc = Document::new("Study", Limits::default())?;
         assert!(doc.manifest().study.is_none());

@@ -951,7 +951,7 @@ mod internal_flow_tests {
 
     #[tokio::test]
     async fn internal_flow_requires_a_fluid_and_creates_nothing_without_one() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let stl = dir.path().join("fluid.stl");
         std::fs::write(
             &stl,
@@ -1018,7 +1018,7 @@ mod internal_flow_tests {
     /// its meaning and is written as given.
     #[tokio::test]
     async fn outlet_pressure_in_pa_is_written_with_the_fluids_density() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let rho = crate::materials::builtin("water")
             .unwrap()
             .evaluate(293.15, None)
@@ -1099,7 +1099,7 @@ mod internal_flow_tests {
     /// temperatures, and --fluid cannot be given with it.
     #[tokio::test]
     async fn an_evaluated_material_is_written_as_given() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let case = dir.path().join("case");
         let snapshot = crate::materials::builtin("water")
             .unwrap()

@@ -388,7 +388,7 @@ fn the_release_check_uses_only_the_latest_download_address() {
 
 #[test]
 fn the_install_kind_follows_the_appimage_path_and_the_executable() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let folder = root.path().join("apps");
     std::fs::create_dir(&folder).unwrap();
     let image = folder.join("Fluidcraft.AppImage");
@@ -427,7 +427,7 @@ fn the_install_kind_follows_the_appimage_path_and_the_executable() {
 #[test]
 fn an_appimage_in_a_folder_that_is_not_writable_cannot_replace_itself() {
     use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let folder = root.path().join("locked");
     std::fs::create_dir(&folder).unwrap();
     let image = folder.join("Fluidcraft.AppImage");
@@ -481,7 +481,7 @@ fn served(body: Vec<u8>) -> Release {
 /// An installed AppImage (old bytes, mode 0755) in its own folder.
 fn installed_image() -> (tempfile::TempDir, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let image = root.path().join("Fluidcraft.AppImage");
     std::fs::write(&image, b"the running 0.2.0").unwrap();
     std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -798,7 +798,7 @@ fn the_new_copy_starts_without_the_old_mounts_folders_in_its_environment() {
 #[test]
 fn the_new_copy_starts_in_the_original_folder_and_inherits_no_open_files() {
     use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_dirs::tempdir().unwrap();
     let report = root.path().join("report");
     let image = root.path().join("Fluidcraft.AppImage");
     // Stands in for the new AppImage: says where it started, what it was
@@ -807,7 +807,7 @@ fn the_new_copy_starts_in_the_original_folder_and_inherits_no_open_files() {
         &image,
         format!(
             "#!/bin/sh\n{{ pwd; echo \"PATH=$PATH\"; echo \"APPDIR=${{APPDIR-unset}}\"; \
-             if [ -e /proc/$$/fd/900 ]; then echo inherited; else echo closed; fi; }} > '{}'\n",
+             if [ -e /proc/$$/fd/900 ]; then echo inherited; else echo closed; fi; }} > \"{}\"\n",
             report.display()
         ),
     )

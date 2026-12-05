@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn solve_when_ready_starts_the_solve_after_writing_the_case_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case) = super::super::stages::tests::open_case(dir.path());
         let ctx = context();
         frame_at(&mut app, &ctx, SIZES[0], vec![]);
@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn a_mesh_setting_changed_after_meshing_blocks_solve_until_the_mesh_is_generated_again() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _case, ctx) = ready_case(dir.path());
         // Not yet written to the case: Solve writes it, then sees the mesh is stale.
         app.domain.setup.internal.as_mut().unwrap().wall_layers = 2;
@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn start_simulation_on_the_solve_stage_follows_the_same_needs() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _case, ctx) = ready_case(dir.path());
         app.navigate(Route::Setup(SOLVE));
         app.marks.mesh_stale = true;
@@ -764,7 +764,7 @@ mod tests {
 
     #[test]
     fn solve_while_busy_announces_the_wait_and_opens_no_list() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _case, ctx) = ready_case(dir.path());
         let (_keep, pick) = std::sync::mpsc::channel();
         app.folder_pick = Some(pick);
@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn solve_start_checks_refuse_a_case_without_its_dictionaries() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case, ctx) = ready_case(dir.path());
         std::fs::remove_file(case.join("system/fvSolution")).unwrap();
         f8(&mut app, &ctx);
@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn f8_on_home_does_nothing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _case, ctx) = ready_case(dir.path());
         app.navigate(Route::Home);
         assert!(app.home_page);
@@ -919,7 +919,7 @@ mod tests {
 
     #[test]
     fn f7_on_geometry_previews_then_creates_or_says_what_blocks_it() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let ctx = context();
         // No study: the stage's own blocker is announced.
         let mut app = Workspace::default();
@@ -949,7 +949,7 @@ mod tests {
 
     #[test]
     fn f7_on_geometry_creates_the_case_when_ready() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let ctx = context();
         let mut app = Workspace {
             case: dir.path().join("case").to_string_lossy().into_owned(),
@@ -977,7 +977,7 @@ mod tests {
         f7(&mut app, &ctx);
         assert_eq!(app.status, "Create the case in Geometry first.");
         assert!(app.capture_dispatch().is_none());
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case, ctx) = ready_case(dir.path());
         app.navigate(Route::Setup(MESH));
         f7(&mut app, &ctx);
@@ -987,7 +987,7 @@ mod tests {
             app.status
         );
         // The Mesh button's own check: the mesh dictionaries.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case, ctx) = ready_case(dir.path());
         app.navigate(Route::Setup(MESH));
         std::fs::remove_file(case.join("system/blockMeshDict")).unwrap();
@@ -1010,7 +1010,7 @@ mod tests {
         ] {
             for stage in [GEOMETRY, MESH] {
                 // A case with nothing to wait for: Mesh would generate it.
-                let dir = tempfile::tempdir().unwrap();
+                let dir = crate::test_dirs::tempdir().unwrap();
                 let (mut app, _case, ctx) = ready_case(dir.path());
                 app.navigate(Route::Setup(stage));
                 app.select_branch(branch);
@@ -1028,7 +1028,7 @@ mod tests {
             }
         }
         // Selecting Mesh again builds the mesh.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _case, ctx) = ready_case(dir.path());
         app.navigate(Route::Setup(MESH));
         app.select_branch(Branch::Note);
@@ -1049,7 +1049,7 @@ mod tests {
         f7(&mut app, &ctx);
         assert!(app.toolbar.readiness_open);
         assert!(app.status.starts_with("Solve needs: "), "{}", app.status);
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _case, ctx) = ready_case(dir.path());
         app.navigate(Route::Setup(SOLVE));
         f7(&mut app, &ctx);
@@ -1086,7 +1086,7 @@ mod tests {
         assert!(ctx.text_edit_focused());
         f7(&mut app, &ctx);
         assert_ne!(app.status, NOTHING_TO_BUILD);
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _case, ctx) = ready_case(dir.path());
         app.navigate(Route::Setup(MESH));
         app.navigate(Route::Home);
@@ -1109,7 +1109,7 @@ mod tests {
     fn f7_while_a_job_or_a_preview_runs_announces_the_wait_and_dispatches_nothing() {
         for stage in [GEOMETRY, MESH] {
             for kind in ["job", "preview"] {
-                let dir = tempfile::tempdir().unwrap();
+                let dir = crate::test_dirs::tempdir().unwrap();
                 let (mut app, _case, ctx) = ready_case(dir.path());
                 app.navigate(Route::Setup(stage));
                 let (_keep, read) = std::sync::mpsc::channel();
@@ -1145,7 +1145,7 @@ mod tests {
 
     #[test]
     fn f7_does_not_rerun_a_preview_that_failed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_dirs::tempdir().unwrap();
         let ctx = context();
         let mut app = Workspace {
             case: dir.path().join("case").to_string_lossy().into_owned(),

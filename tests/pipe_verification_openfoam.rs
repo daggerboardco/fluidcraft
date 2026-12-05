@@ -7,6 +7,8 @@
 //! `FLUIDCRAFT_VERIFY_RANKS` (default 4) sets the rank count. Each test meshes
 //! a capped 10 mm pipe through the app's internal-flow engine, solves three
 //! flow-through times and measures sections in the developed part.
+#[path = "../src/test_dirs.rs"]
+mod test_dirs;
 use fluidcraft::{
     domain::Setup,
     fields::{self, Limits, Progress},
@@ -125,7 +127,7 @@ fn developed(s: &Solved, z0: f64, z1: f64) -> Developed {
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn laminar_poiseuille_pipe_matches_theory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_dirs::tempdir().unwrap();
     let speed = 0.01;
     let solved = solve(dir.path(), 150., pipe(speed, 3, Momentum::Laminar {})).await;
     let d = developed(&solved, 0.08, 0.13);
@@ -183,7 +185,7 @@ fn y_plus(case: &Path, patch: &str) -> [f64; 3] {
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn turbulent_pipe_friction_factor_matches_blasius() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_dirs::tempdir().unwrap();
     let solved = solve(dir.path(), 600., pipe(1.0, 5, Momentum::SST_DEFAULT)).await;
     let d = developed(&solved, 0.35, 0.50);
     let upstream = developed(&solved, 0.30, 0.35).centreline;

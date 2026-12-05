@@ -335,6 +335,8 @@ impl OpenedDocument {
             }
         };
         let working = match &study {
+            // The app's own working folder, not a test folder (see clippy.toml).
+            #[allow(clippy::disallowed_methods)]
             Some(_) => tempfile::tempdir()?,
             None => document_case::materialize(&document)?,
         };
@@ -347,6 +349,8 @@ impl OpenedDocument {
             &mut case,
             study.as_ref().map(|(study, root)| (study, root.as_path())),
         )?;
+        // The app's own working folder, not a test folder (see clippy.toml).
+        #[allow(clippy::disallowed_methods)]
         let source_directory = tempfile::tempdir()?;
         if let Some((name, extension)) = stored_source(&document.manifest().assets, "source/") {
             document.read_asset(
@@ -441,6 +445,8 @@ impl Documents {
         let own = self.source_directory.as_ref().map(|d| d.path());
         folder.is_some() && folder == own
     }
+    // The app's own working folder, not a test folder (see clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     pub(super) fn private_folder(&mut self) -> anyhow::Result<std::path::PathBuf> {
         if self.source_directory.is_none() {
             self.source_directory = Some(tempfile::tempdir()?);
@@ -2071,7 +2077,7 @@ mod tests {
     }
     #[test]
     fn opening_exported_template_instantiates_unsaved_copy() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let source = root.path().join("template.flc");
         let saved_copy = root.path().join("copy.flc");
         let mut app = Workspace {
@@ -2141,7 +2147,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         app.documents.recovery_path = Some(root.path().join("recovery.flc"));
         let mut text = String::new();
         let mut output = ctx.run_ui(Default::default(), |ui| {
@@ -2189,7 +2195,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         app.documents.recovery_path = Some(root.path().join("keyboard.flc"));
         app.documents.last_recovery = Some(Instant::now());
         gui_frame(&mut app, &ctx, vec![]);
@@ -2277,7 +2283,7 @@ mod tests {
     fn recovery_snapshot_disables_nothing_and_defers_operations() -> anyhow::Result<()> {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let case = root.path().join("case");
         std::fs::create_dir_all(case.join("1"))?;
         std::fs::write(case.join("1/U"), vec![7_u8; 3 << 20])?;
@@ -2379,7 +2385,7 @@ mod tests {
         use fluidcraft::geometry_preview::{ASSET, VIEW_KEY};
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let dir = tempfile::tempdir()?;
+        let dir = crate::test_dirs::tempdir()?;
         let (mut app, _root) =
             crate::geometry_import::gui_tests::step_pipe_in(dir.path(), "recovery-in-place");
         app.sync_document(false)?;
@@ -2422,7 +2428,7 @@ mod tests {
     fn requests_during_a_recovery_snapshot_all_run_in_order() -> anyhow::Result<()> {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
         // A study's Save writes the document and leaves the case where it is.
         app.documents.study = Some(fluidcraft::study::Study::create(root.path(), "Study")?);
@@ -2491,7 +2497,7 @@ mod tests {
     fn a_full_recovery_queue_refuses_operations_but_never_a_save() -> anyhow::Result<()> {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
         for _ in 0..super::AFTER_RECOVERY_LIMIT {
             app.after_recovery(AfterRecovery::Command(Command::Check));
@@ -2549,7 +2555,7 @@ mod tests {
     fn queued_operations_never_run_on_the_case_switched_to() -> anyhow::Result<()> {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
         let saved = root.path().join("saved.flc");
         app.documents.path = Some(saved.clone());
@@ -2569,7 +2575,7 @@ mod tests {
         assert!(saved.exists(), "the Save was dropped");
         // A case replaced without set_case (opening a document) is caught
         // when the request would run.
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
         app.start(Command::Check);
         app.case = other.to_string_lossy().into_owned();
@@ -2586,7 +2592,7 @@ mod tests {
     fn a_case_switch_during_a_recovery_snapshot_waits_without_blocking() -> anyhow::Result<()> {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
         let old = app.case.clone();
         let other = root.path().join("other");
@@ -2627,10 +2633,10 @@ mod tests {
     fn requests_after_a_queued_switch_run_on_the_new_case() -> anyhow::Result<()> {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
         // A study's Case folder, so Open Recent opens it below.
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (study, study_root) = fluidcraft::study::Study::create(place.path(), "B")?;
         let b = study
             .case_folder(&study_root)
@@ -2660,7 +2666,7 @@ mod tests {
         }
         super::super::home::tests::drain(&mut app);
         // Open Recent, queued, is a switch target as well.
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
         app.recent = vec![b.clone()];
         app.choose_home(HomeAction::Recent(0), &ctx);
@@ -2688,7 +2694,7 @@ mod tests {
     fn a_new_case_accepted_during_a_snapshot_switches_as_one_step() -> anyhow::Result<()> {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
         app.materials.environment.temperature_k = 333.0;
         app.start(Command::Check);
@@ -2725,9 +2731,9 @@ mod tests {
     fn a_queued_open_recent_opens_the_case_chosen() -> anyhow::Result<()> {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let case_of = |name: &str| -> anyhow::Result<PathBuf> {
             let (study, root) = fluidcraft::study::Study::create(place.path(), name)?;
             Ok(study.case_folder(&root))
@@ -2748,7 +2754,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         app.documents.recovery_path = Some(root.path().join("bounded.flc"));
         app.documents.last_recovery = Some(Instant::now());
         gui_frame(&mut app, &ctx, vec![]);
@@ -2801,7 +2807,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         app.documents.recovery_path = Some(root.path().join("reading.flc"));
         app.documents.last_recovery = Some(Instant::now() - Duration::from_secs(31));
         let reading = app.fields.start_test_reading();
@@ -2831,7 +2837,7 @@ mod tests {
         let mut app = Workspace::default();
         app.navigate(Route::Setup(0));
         app.sync_document(false)?;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         app.documents.recovery_path = Some(root.path().join("off-results.flc"));
         app.documents.last_recovery = Some(Instant::now() - Duration::from_secs(31));
         let reading = app.fields.start_test_reading();
@@ -2857,7 +2863,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         app.documents.path = Some(root.path().join("saved.flc"));
         app.documents.last_recovery = Some(Instant::now());
         gui_frame(&mut app, &ctx, vec![]);
@@ -2902,7 +2908,7 @@ mod tests {
             ctx.enable_accesskit();
             let mut app = Workspace::default();
             app.sync_document(false)?;
-            let root = tempfile::tempdir()?;
+            let root = crate::test_dirs::tempdir()?;
             app.documents.last_recovery = Some(Instant::now());
             gui_frame(&mut app, &ctx, vec![]);
             let mut found = false;
@@ -2953,7 +2959,7 @@ mod tests {
             ctx.enable_accesskit();
             let mut app = Workspace::default();
             app.sync_document(false)?;
-            let root = tempfile::tempdir()?;
+            let root = crate::test_dirs::tempdir()?;
             app.documents.last_recovery = Some(Instant::now());
             gui_frame(&mut app, &ctx, vec![]);
             let mut found = false;
@@ -3012,7 +3018,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         app.documents.path = Some(root.path().join("moved.flc"));
         app.documents.last_recovery = Some(Instant::now());
         gui_frame(&mut app, &ctx, vec![]);
@@ -3038,7 +3044,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         app.documents.recovery_path = Some(root.path().join("closing.flc"));
         app.perform_document_action(Action::Close, &ctx);
         assert!(app.documents.allow_close);
@@ -3124,7 +3130,7 @@ mod tests {
             for escape in [false, true] {
                 let ctx = kit::test_support::context();
                 ctx.enable_accesskit();
-                let home = tempfile::tempdir()?;
+                let home = crate::test_dirs::tempdir()?;
                 let (study, study_root) =
                     fluidcraft::study::Study::create(home.path(), "Original")?;
                 let original = study
@@ -3198,7 +3204,7 @@ mod tests {
     fn dirty_selection_save_discard_and_keyboard_cycle() -> anyhow::Result<()> {
         for blank in [false, true] {
             for save in [false, true] {
-                let root = tempfile::tempdir()?;
+                let root = crate::test_dirs::tempdir()?;
                 let original = root.path().join("original.step");
                 std::fs::write(&original, b"original geometry")?;
                 let path = root.path().join("saved.flc");
@@ -3314,7 +3320,7 @@ mod tests {
     fn history_worker_join_precedes_case_cleanup_and_close_keeps_unsaved_prompt(
     ) -> anyhow::Result<()> {
         let mut app = Workspace::default();
-        app.documents.working = Some(tempfile::tempdir()?);
+        app.documents.working = Some(crate::test_dirs::tempdir()?);
         app.case = app
             .documents
             .working
@@ -3363,7 +3369,7 @@ mod tests {
     }
     #[test]
     fn retained_validation_is_worker_owned_for_save_rename_and_terminal() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = Workspace {
             case: root.path().to_string_lossy().into_owned(),
             ..Default::default()
@@ -3400,7 +3406,7 @@ mod tests {
     #[test]
     fn old_simulation_variation_keeps_exact_geometry_across_switch_save_open() -> anyhow::Result<()>
     {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let a = root.path().join("a.step");
         let b = root.path().join("b.step");
         std::fs::write(&a, b"exact geometry A")?;
@@ -3445,7 +3451,7 @@ mod tests {
     #[test]
     fn blocked_save_retains_newer_view_and_pending_close_or_new() -> anyhow::Result<()> {
         for action in [Action::Close, Action::New] {
-            let root = tempfile::tempdir()?;
+            let root = crate::test_dirs::tempdir()?;
             let path = root.path().join("saved.flc");
             let mut app = Workspace {
                 home_page: false,
@@ -3507,7 +3513,7 @@ mod tests {
     }
     #[test]
     fn running_save_close_waits_for_terminal_capture_and_new_decision() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         let case = std::path::PathBuf::from(give_study(&mut app, root.path())?);
         std::fs::write(case.join("p"), "frozen")?;
@@ -3563,7 +3569,7 @@ mod tests {
             Err(JobFailure::Cancelled),
             Err(JobFailure::Operation("fixture".into())),
         ] {
-            let root = tempfile::tempdir()?;
+            let root = crate::test_dirs::tempdir()?;
             let mut app = Workspace {
                 case: root.path().to_string_lossy().into(),
                 ..Default::default()
@@ -3599,7 +3605,7 @@ mod tests {
     }
     #[test]
     fn capture_failure_does_not_dispatch_or_replace_retained_assets() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = Workspace {
             case: root.path().to_string_lossy().into(),
             ..Default::default()
@@ -3672,7 +3678,7 @@ mod tests {
     }
     #[test]
     fn terminal_capture_defers_completion_and_retains_selected_source() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let source = root.path().join("selected.step");
         std::fs::write(&source, "selected bytes")?;
         let mut app = Workspace {
@@ -3705,7 +3711,7 @@ mod tests {
     fn cancelled_dispatch_is_never_launched_and_drop_joins_before_cleanup() -> anyhow::Result<()> {
         let mut app = Workspace::default();
         app.sync_document(false)?;
-        let working = tempfile::tempdir()?;
+        let working = crate::test_dirs::tempdir()?;
         let path = working.path().to_owned();
         app.documents.working = Some(working);
         let worker_path = path.clone();
@@ -3751,7 +3757,7 @@ mod tests {
     }
     #[test]
     fn asynchronous_open_replaces_only_complete_valid_state() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("valid.flc");
         let (study, study_root) = fluidcraft::study::Study::create(root.path(), "Study")?;
         let mut doc = Document::new("opened", Default::default())?;
@@ -3863,7 +3869,7 @@ mod tests {
     }
     #[test]
     fn failed_scenario_materialization_preserves_entire_active_document() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = Workspace {
             materials: fluidcraft::material_library::StudyMaterials::at(315.0),
             ..Default::default()
@@ -3912,7 +3918,7 @@ mod tests {
     #[test]
     fn cleared_geometry_stays_absent_after_capture_save_and_reopen() -> anyhow::Result<()> {
         for mode in 0..3 {
-            let root = tempfile::tempdir()?;
+            let root = crate::test_dirs::tempdir()?;
             let source = root.path().join("part.step");
             std::fs::write(&source, "source A")?;
             let mut app = Workspace {
@@ -3949,7 +3955,7 @@ mod tests {
     /// rescales its model unasked.
     #[test]
     fn a_saved_scale_reopens_unchanged_for_a_step_that_states_its_unit() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let source = root.path().join("part.step");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pipe/fluid.step"),
@@ -3983,7 +3989,7 @@ mod tests {
     }
     #[test]
     fn autosave_captures_current_case_and_source_without_clearing_dirty() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let case = root.path().join("case");
         std::fs::create_dir(&case)?;
         std::fs::write(case.join("p"), "new field")?;
@@ -4027,7 +4033,7 @@ mod tests {
     }
     #[test]
     fn incomplete_metadata_opens_clean_and_patches_only_edits() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let (study, study_root) = fluidcraft::study::Study::create(root.path(), "Study")?;
         for setup in [serde_json::Value::Null, serde_json::json!({"future":42})] {
             let path = root.path().join("partial.flc");
@@ -4099,7 +4105,7 @@ mod tests {
         // Opening alone changes nothing in the document.
         assert_eq!(app.setup_value(), older);
         // The case it writes: 0/p is 2.0 m²/s² again.
-        let dir = tempfile::tempdir()?;
+        let dir = crate::test_dirs::tempdir()?;
         app.case = dir.path().join("case").to_string_lossy().into_owned();
         tokio::runtime::Runtime::new()?.block_on(fluidcraft::cli::run(fluidcraft::cli::Args {
             command: app.create_command(),
@@ -4147,7 +4153,7 @@ mod tests {
     }
     #[test]
     fn domain_controls_round_trip() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("domain.flc");
         let mut app = Workspace::default();
         app.domain.enabled = true;
@@ -4184,7 +4190,7 @@ mod tests {
     #[test]
     fn hidden_geometry_pieces_are_saved_and_older_documents_migrate() -> anyhow::Result<()> {
         use fluidcraft::geometry_tree::Key;
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("geometry.flc");
         let mut app = Workspace::default();
         let wall = Key::Region("wall".into());
@@ -4259,7 +4265,7 @@ mod tests {
     /// alone changes nothing.
     #[test]
     fn slices_are_saved_with_the_document_and_older_documents_migrate() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("slices.flc");
         let bounds = [[0.0, 0.0, 0.0], [4.0, 1.0, 2.0]];
         let mut app = Workspace::default();
@@ -4331,7 +4337,7 @@ mod tests {
     /// Physics, Boundary conditions and Mesh, and unchanged until edited.
     #[test]
     fn documents_from_before_the_study_order_open_on_the_new_stages() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("old.flc");
         let mut app = Workspace::default();
         app.save_document(path.clone())?;
@@ -4418,7 +4424,7 @@ mod tests {
     }
     #[test]
     fn unknown_metadata_survives_inert_open_edit_and_save_as() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("original.flc");
         // Save As of a study to another document is refused until it copies
         // the whole study (#158): the edit is saved over the same document.
@@ -4484,7 +4490,7 @@ mod tests {
     }
     #[test]
     fn save_relocate_open_and_failed_open_preserve_active_setup() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let case = root.path().join("case");
         std::fs::create_dir_all(case.join("1"))?;
         std::fs::write(case.join("1/p"), "retained field")?;
@@ -4520,7 +4526,7 @@ mod tests {
         assert!(app.documents.pending.is_some());
         app.documents.pending = None;
         assert!(app.documents.document.as_ref().unwrap().dirty());
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("recovery.flc");
         app.documents
             .document
@@ -4534,7 +4540,7 @@ mod tests {
     }
     #[test]
     fn draft_source_and_case_switch_retain_evidence() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let source = root.path().join("part.step");
         std::fs::write(&source, "selected source")?;
         let mut app = Workspace {
@@ -4611,7 +4617,7 @@ mod tests {
             assert!(app.study_tree.closed.is_empty(), "{how}");
             assert_eq!(app.selected_branch(), Branch::for_stage(app.stage), "{how}");
         };
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         mark(&mut app);
         new_study(&mut app, place.path(), "Tree");
@@ -4638,7 +4644,7 @@ mod tests {
     /// the document inside it) still opens.
     #[test]
     fn a_study_reopens_from_its_case_folder_after_the_folder_moves() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Bend");
         let root = place.path().join("Bend");
@@ -4670,7 +4676,7 @@ mod tests {
             "the save copied the case"
         );
         drop(app);
-        let other = tempfile::tempdir()?;
+        let other = crate::test_dirs::tempdir()?;
         let moved = other.path().join("Renamed");
         std::fs::rename(&root, &moved)?;
         let mut app = Workspace::default();
@@ -4706,7 +4712,7 @@ mod tests {
     /// on the open worker too, and the open document stays.
     #[test]
     fn documents_from_before_design_studies_are_refused_with_a_message() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("older.flc");
         let mut doc = Document::new("older", Default::default())?;
         doc.add_reader("case/system/controlDict", AssetKind::Setup, &b"dict"[..])?;
@@ -4736,7 +4742,7 @@ mod tests {
     /// A folder of that name with files is refused.
     #[test]
     fn an_example_copy_gets_its_study_folder_on_first_save() -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let example = root.path().join("example.flc");
         let mut doc = Document::new("example", Default::default())?;
         doc.add_reader("case/system/controlDict", AssetKind::Setup, &b"dict"[..])?;
@@ -4749,7 +4755,7 @@ mod tests {
         open_copy(&mut app)?;
         assert!(app.documents.study.is_none() && app.documents.path.is_none());
         assert!(app.study_folder_label().contains("none yet"));
-        let saves = tempfile::tempdir()?;
+        let saves = crate::test_dirs::tempdir()?;
         let path = saves.path().join("Copy.flc");
         app.save_document(path.clone())?;
         finish(&mut app);
@@ -4791,13 +4797,13 @@ mod tests {
     /// it works on the Case folder again.
     #[test]
     fn a_study_recovery_snapshot_points_at_its_case_folder() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Recover");
         std::fs::write(std::path::Path::new(&app.case).join("p"), "field")?;
         app.materials.environment.temperature_k = 305.0;
         app.sync_document(false)?;
-        let snapshots = tempfile::tempdir()?;
+        let snapshots = crate::test_dirs::tempdir()?;
         let snapshot = snapshots.path().join("recovery.flc");
         app.start_persistence(snapshot.clone(), true)?;
         finish(&mut app);
@@ -4848,7 +4854,7 @@ mod tests {
     /// the status names it and Save does not make another one.
     #[test]
     fn open_recent_on_a_case_folder_finds_its_study() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut first = Workspace::default();
         new_study(&mut first, place.path(), "Again");
         let case = first.case.clone();
@@ -4867,7 +4873,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(place.path())?.count(), 1);
         // Any other folder is not opened: the study and case stay, and the
         // next Save makes no new Study folder.
-        let other = tempfile::tempdir()?;
+        let other = crate::test_dirs::tempdir()?;
         app.materials.environment.temperature_k = 301.0;
         app.open_recent(other.path().to_string_lossy().into_owned());
         assert_eq!(app.status, super::super::home::NOT_A_STUDY);
@@ -4886,7 +4892,7 @@ mod tests {
     /// the whole study, and saving to its own document still works.
     #[test]
     fn save_as_of_a_saved_study_to_another_document_is_refused() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Kept");
         let root = place.path().join("Kept");
@@ -4915,7 +4921,7 @@ mod tests {
     /// not make as a Study folder: the folder is named and nothing changes.
     #[test]
     fn a_document_naming_an_unmarked_folder_is_refused() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let victim = place.path().join("victim");
         std::fs::create_dir_all(victim.join("Design 1/Scenario 1"))?;
         std::fs::write(victim.join("Design 1/Scenario 1/keep"), "keep")?;
@@ -4952,7 +4958,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_snapshot_copies_the_case_when_its_study_cannot_be_recorded() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, &place.path().join("..."), "Odd");
         assert!(app.documents.study.is_some());
@@ -4983,9 +4989,9 @@ mod tests {
     fn a_queued_open_recent_changes_the_study_with_the_case() -> anyhow::Result<()> {
         let ctx = kit::test_support::context();
         ctx.enable_accesskit();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (old, old_root) = fluidcraft::study::Study::create(place.path(), "Old")?;
         app.documents.study = Some((old, old_root.clone()));
         app.documents.path = Some(old_root.join("Old.flc"));
@@ -5002,7 +5008,7 @@ mod tests {
         assert_eq!(app.documents.study.as_ref().unwrap().1, new_root);
         assert!(app.documents.path.is_none(), "a fresh document for New");
         // A queued switch carries its study too.
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
         let (third, third_root) = fluidcraft::study::Study::create(place.path(), "Third")?;
         let case = third
@@ -5042,7 +5048,7 @@ mod tests {
     /// working; a document beside the folder is recorded as `../`.
     #[test]
     fn a_new_study_records_its_document_on_first_save() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Inside");
         let root = place.path().join("Inside");
@@ -5050,7 +5056,7 @@ mod tests {
         finish(&mut app);
         assert!(app.documents.error.is_empty(), "{}", app.documents.error);
         assert_eq!(marker_document(&root)?.as_deref(), Some("Inside.flc"));
-        let other = tempfile::tempdir()?;
+        let other = crate::test_dirs::tempdir()?;
         let moved = other.path().join("Moved");
         std::fs::rename(&root, &moved)?;
         Workspace::default().open_document(moved.join("Inside.flc"), false)?;
@@ -5075,7 +5081,7 @@ mod tests {
     #[test]
     fn a_new_study_saves_to_its_default_document() -> anyhow::Result<()> {
         let ctx = egui::Context::default();
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Plain");
         let root = place.path().join("Plain");
@@ -5121,7 +5127,7 @@ mod tests {
     #[test]
     fn open_recent_then_save_never_writes_another_studys_document() -> anyhow::Result<()> {
         let ctx = egui::Context::default();
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (_, a) = saved_study(place.path(), "A", 301.0)?;
         let (b_case, b) = saved_study(place.path(), "B", 302.0)?;
         let a_bytes = std::fs::read(&a)?;
@@ -5170,7 +5176,7 @@ mod tests {
     #[test]
     fn open_recent_carries_no_setup_or_history_between_studies() -> anyhow::Result<()> {
         let ctx = egui::Context::default();
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (_, a) = saved_study(place.path(), "A", 301.0)?;
         let a_bytes = std::fs::read(&a)?;
         let (fresh, fresh_root) = fluidcraft::study::Study::create(place.path(), "Fresh")?;
@@ -5233,7 +5239,7 @@ mod tests {
     #[test]
     fn a_damaged_marker_refuses_save_and_open() -> anyhow::Result<()> {
         let ctx = egui::Context::default();
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (_, own) = saved_study(place.path(), "Mark", 300.0)?;
         let root = place.path().join("Mark");
         let bytes = std::fs::read(&own)?;
@@ -5273,7 +5279,7 @@ mod tests {
     #[test]
     fn a_renamed_document_opens_and_is_recorded_on_save() -> anyhow::Result<()> {
         let ctx = egui::Context::default();
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (_, own) = saved_study(place.path(), "Name", 300.0)?;
         let root = place.path().join("Name");
         let renamed = root.join("Renamed.flc");
@@ -5301,7 +5307,7 @@ mod tests {
     /// so another document cannot claim it.
     #[test]
     fn a_foreign_document_cannot_claim_an_unsaved_study() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Open");
         let root = place.path().join("Open");
@@ -5323,7 +5329,7 @@ mod tests {
     /// missing, naming it.
     #[test]
     fn a_study_folder_without_its_case_folder_says_so() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (_, own) = saved_study(place.path(), "Hollow", 300.0)?;
         let root = place.path().join("Hollow");
         std::fs::remove_dir_all(root.join("Design 1"))?;
@@ -5344,7 +5350,7 @@ mod tests {
     #[test]
     fn a_failed_first_save_retries_to_the_chosen_document() -> anyhow::Result<()> {
         let ctx = egui::Context::default();
-        let root = tempfile::tempdir()?;
+        let root = crate::test_dirs::tempdir()?;
         let example = root.path().join("example.flc");
         let mut doc = Document::new("example", Default::default())?;
         doc.add_reader("case/system/controlDict", AssetKind::Setup, &b"dict"[..])?;
@@ -5354,7 +5360,7 @@ mod tests {
             ..Default::default()
         };
         app.open_document(example, false)?;
-        let saves = tempfile::tempdir()?;
+        let saves = crate::test_dirs::tempdir()?;
         let chosen = saves.path().join("Copy.flc");
         // Something in the way: the document cannot be written there.
         std::fs::create_dir(&chosen)?;
@@ -5381,7 +5387,7 @@ mod tests {
     #[test]
     fn saving_a_study_to_another_document_than_its_recorded_one_is_refused() -> anyhow::Result<()> {
         let ctx = egui::Context::default();
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut first = Workspace::default();
         new_study(&mut first, place.path(), "Only");
         let root = place.path().join("Only");
@@ -5390,7 +5396,7 @@ mod tests {
         // Without a document path: a recovered study.
         first.materials.environment.temperature_k = 306.0;
         first.sync_document(false)?;
-        let snapshots = tempfile::tempdir()?;
+        let snapshots = crate::test_dirs::tempdir()?;
         let snapshot = snapshots.path().join("recovery.flc");
         first.start_persistence(snapshot.clone(), true)?;
         finish(&mut first);
@@ -5421,7 +5427,7 @@ mod tests {
     /// not opened; the message names both, and the study's own one opens.
     #[test]
     fn a_document_whose_marker_names_another_is_refused_on_open() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Own");
         let root = place.path().join("Own");
@@ -5460,7 +5466,7 @@ mod tests {
     #[test]
     fn a_recovered_study_saves_to_its_recorded_document() -> anyhow::Result<()> {
         let ctx = egui::Context::default();
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Lost");
         let root = place.path().join("Lost");
@@ -5469,7 +5475,7 @@ mod tests {
         finish(&mut app);
         app.materials.environment.temperature_k = 333.0;
         app.sync_document(false)?;
-        let snapshots = tempfile::tempdir()?;
+        let snapshots = crate::test_dirs::tempdir()?;
         let snapshot = snapshots.path().join("recovery.flc");
         app.start_persistence(snapshot.clone(), true)?;
         finish(&mut app);
@@ -5509,7 +5515,7 @@ mod tests {
     /// folder (an edit on disk is seen). The run keeps its evidence.
     #[test]
     fn a_run_leaves_the_case_in_its_case_folder() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Run");
         let root = place.path().join("Run");
@@ -5563,7 +5569,7 @@ mod tests {
     /// ignored, and the variation's stored case is never dropped for it.
     #[test]
     fn a_damaged_case_folder_record_never_drops_a_stored_case() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Run");
         let root = place.path().join("Run");
@@ -5644,7 +5650,7 @@ mod tests {
     /// the variation's stored case.
     #[test]
     fn a_case_folder_record_for_a_scenario_with_a_stored_case_is_ignored() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Run");
         let root = place.path().join("Run");
@@ -5721,7 +5727,7 @@ mod tests {
     /// evidence is captured by its history record when it ends.
     #[test]
     fn a_save_during_a_run_of_a_study_keeps_no_case_copy() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut app = Workspace::default();
         new_study(&mut app, place.path(), "Running");
         let root = place.path().join("Running");
@@ -5769,7 +5775,7 @@ mod tests {
     /// The first save of a copy is refused inside another study's folders.
     #[test]
     fn a_copy_is_not_first_saved_inside_another_study() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (case, _) = saved_study(place.path(), "Host", 300.0)?;
         let root = place.path().join("Host");
         for folder in [std::path::PathBuf::from(&case), root.clone()] {
@@ -5790,7 +5796,7 @@ mod tests {
     /// The first save of a copy never replaces another study's document.
     #[test]
     fn a_copy_is_not_first_saved_over_another_studys_document() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut other = Workspace::default();
         new_study(&mut other, place.path(), "Other");
         let document = place.path().join("Report.flc");
@@ -5819,14 +5825,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn links_inside_the_case_folder_refuse_open_and_recovery() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
-        let elsewhere = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
+        let elsewhere = crate::test_dirs::tempdir()?;
         let (case, document) = saved_study(place.path(), "Linked", 300.0)?;
         let mut app = Workspace::default();
         app.open_document(document.clone(), false)?;
         app.materials.environment.temperature_k = 301.0;
         app.sync_document(false)?;
-        let snapshots = tempfile::tempdir()?;
+        let snapshots = crate::test_dirs::tempdir()?;
         let snapshot = snapshots.path().join("recovery.flc");
         app.start_persistence(snapshot.clone(), true)?;
         finish(&mut app);
@@ -5846,7 +5852,7 @@ mod tests {
     /// A refused Save of an open study says what to do instead.
     #[test]
     fn a_refused_save_says_what_to_do() -> anyhow::Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut first = Workspace::default();
         new_study(&mut first, place.path(), "Guide");
         let root = place.path().join("Guide");
@@ -5854,7 +5860,7 @@ mod tests {
         finish(&mut first);
         first.materials.environment.temperature_k = 306.0;
         first.sync_document(false)?;
-        let snapshots = tempfile::tempdir()?;
+        let snapshots = crate::test_dirs::tempdir()?;
         let snapshot = snapshots.path().join("recovery.flc");
         first.start_persistence(snapshot.clone(), true)?;
         finish(&mut first);
@@ -5874,7 +5880,7 @@ mod tests {
     #[test]
     fn open_recent_follows_a_beside_document_only_back_to_its_study() -> anyhow::Result<()> {
         let ctx = egui::Context::default();
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let mut owner = Workspace::default();
         new_study(&mut owner, place.path(), "Owner");
         let shared = place.path().join("Shared.flc");

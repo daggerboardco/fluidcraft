@@ -36,6 +36,8 @@ pub mod step_faces;
 pub mod step_units;
 pub mod study;
 pub mod template;
+#[cfg(test)]
+mod test_dirs;
 #[cfg(any(test, feature = "gui-tests"))]
 #[doc(hidden)]
 pub mod test_mesh;

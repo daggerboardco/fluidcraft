@@ -1038,7 +1038,7 @@ mod tests {
 
     #[test]
     fn a_new_study_has_one_design_with_one_case_folder() -> Result<()> {
-        let location = tempfile::tempdir()?;
+        let location = crate::test_dirs::tempdir()?;
         let (study, root) = Study::create(location.path(), " Pipe bend ")?;
         assert_eq!(study.name, "Pipe bend");
         assert_eq!(root, location.path().join("Pipe bend"));
@@ -1055,7 +1055,7 @@ mod tests {
 
     #[test]
     fn a_folder_with_files_is_refused_and_an_empty_one_is_used() -> Result<()> {
-        let location = tempfile::tempdir()?;
+        let location = crate::test_dirs::tempdir()?;
         fs::create_dir(location.path().join("Used"))?;
         fs::write(location.path().join("Used/notes.txt"), "keep")?;
         let refused = Study::create(location.path(), "Used").unwrap_err();
@@ -1083,7 +1083,7 @@ mod tests {
     /// its Case folder, not beside its Designs, not anywhere below it.
     #[test]
     fn a_new_study_is_never_made_inside_another_study() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (_, outer) = Study::create(place.path(), "Outer")?;
         for (location, name) in [
             (outer.join("Design 1/Scenario 1"), "Inner"),
@@ -1106,7 +1106,7 @@ mod tests {
     /// folder.
     #[test]
     fn a_relative_location_not_made_yet_is_judged_from_the_current_folder() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (_, outer) = Study::create(place.path(), "Outer")?;
         let current = outer.join("Design 1/Scenario 1");
         assert!(inside_a_study_from(Path::new("not yet/made"), &current));
@@ -1140,7 +1140,7 @@ mod tests {
     /// removes exactly the folders it created.
     #[test]
     fn a_failed_recheck_removes_exactly_the_folders_it_created() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         fs::create_dir(place.path().join("kept"))?;
         fs::write(place.path().join("kept/notes.txt"), "keep")?;
         let before = made(place.path())?;
@@ -1158,7 +1158,7 @@ mod tests {
         );
         fs::remove_file(&marker)?;
         assert_eq!(made(place.path())?, before);
-        let case = tempfile::tempdir()?;
+        let case = crate::test_dirs::tempdir()?;
         simulate(marker.clone());
         let refused = Study::adopt(
             case.path(),
@@ -1182,8 +1182,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn adopt_rechecks_the_location_as_written() -> Result<()> {
-        let place = tempfile::tempdir()?;
-        let elsewhere = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
+        let elsewhere = crate::test_dirs::tempdir()?;
         let through = place.path().join("through");
         fs::create_dir(&through)?;
         std::os::unix::fs::symlink(elsewhere.path(), through.join("link"))?;
@@ -1192,7 +1192,7 @@ mod tests {
         BEFORE_RECHECK.with(|h| {
             *h.borrow_mut() = Some(Box::new(move || fs::write(hook, "{}").unwrap()));
         });
-        let case = tempfile::tempdir()?;
+        let case = crate::test_dirs::tempdir()?;
         let refused =
             Study::adopt(case.path(), &through.join("link/a"), "New", "New.flc").unwrap_err();
         assert!(
@@ -1260,7 +1260,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_record_that_could_not_be_reopened_is_never_located() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let dots = place.path().join("...");
         let (study, root) = Study::create(&dots, "Study")?;
         fs::create_dir(place.path().join("docs"))?;
@@ -1278,7 +1278,7 @@ mod tests {
 
     #[test]
     fn a_new_study_folder_is_marked_and_only_marked_folders_are_used() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (study, root) = Study::create(place.path(), "Marked")?;
         let marker: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(root.join(MARKER))?)?;
@@ -1317,7 +1317,7 @@ mod tests {
     #[test]
     fn study_folders_reached_through_links_are_refused() -> Result<()> {
         use std::os::unix::fs::symlink;
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (study, root) = Study::create(place.path(), "Real")?;
         // A document whose record names a link to the real folder.
         symlink(&root, place.path().join("Link"))?;
@@ -1336,7 +1336,7 @@ mod tests {
         };
         assert!(through.open_root(&document).is_err());
         // A linked Case folder.
-        let other = tempfile::tempdir()?;
+        let other = crate::test_dirs::tempdir()?;
         fs::remove_dir(study.case_folder(&root))?;
         symlink(other.path(), study.case_folder(&root))?;
         let direct = Study {
@@ -1350,8 +1350,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_new_study_never_follows_a_link_of_its_name() -> Result<()> {
-        let place = tempfile::tempdir()?;
-        let elsewhere = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
+        let elsewhere = crate::test_dirs::tempdir()?;
         std::os::unix::fs::symlink(elsewhere.path(), place.path().join("Linked"))?;
         let error = Study::create(place.path(), "Linked").unwrap_err();
         assert!(error.to_string().contains("link"), "{error}");
@@ -1363,12 +1363,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_adoption_leaves_nothing_and_a_retry_succeeds() -> Result<()> {
-        let case = tempfile::tempdir()?;
+        let case = crate::test_dirs::tempdir()?;
         fs::create_dir_all(case.path().join("system"))?;
         fs::write(case.path().join("system/controlDict"), "dict")?;
         let link = case.path().join("system/linked");
         std::os::unix::fs::symlink("/", &link)?;
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let error = Study::adopt(case.path(), place.path(), "Copy", "Copy.flc").unwrap_err();
         assert!(error.to_string().contains("system/linked"), "{error}");
         assert_eq!(fs::read_dir(place.path())?.count(), 0, "left behind");
@@ -1392,7 +1392,7 @@ mod tests {
     /// anywhere else is not used.
     #[test]
     fn the_marker_records_one_document_relative_to_the_study_folder() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (study, root) = Study::create(place.path(), "One")?;
         assert_eq!(study.document(&root)?, root.join("One.flc"));
         // Recorded, not yet saved: Save writes it; another may replace it.
@@ -1436,7 +1436,7 @@ mod tests {
     /// `<name>.flc` inside the Study folder or `../<name>.flc` beside it.
     #[test]
     fn markers_name_documents_only_as_fluidcraft_writes_them() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (_, root) = Study::create(place.path(), "Forms")?;
         let canonical = fs::canonicalize(place.path())?;
         for (good, expected) in [
@@ -1473,7 +1473,7 @@ mod tests {
     /// no other document can claim the study before its first save.
     #[test]
     fn a_new_study_records_its_default_document_unsaved() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (_, root) = Study::create(place.path(), "Fresh")?;
         let marker: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(root.join(MARKER))?)?;
@@ -1518,7 +1518,7 @@ mod tests {
     #[test]
     fn a_path_that_is_not_utf8_says_so() -> Result<()> {
         use std::os::unix::ffi::OsStrExt;
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let odd = place.path().join(std::ffi::OsStr::from_bytes(b"odd\xff"));
         let (study, root) = Study::create(&odd, "Study")?;
         fs::create_dir(place.path().join("docs"))?;
@@ -1535,8 +1535,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn link_messages_name_the_study_folder_plainly() -> Result<()> {
-        let place = tempfile::tempdir()?;
-        let elsewhere = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
+        let elsewhere = crate::test_dirs::tempdir()?;
         let (study, root) = Study::create(place.path(), "Plain")?;
         let saved = study.located(&root.join("Plain.flc"), &root)?;
         fs::remove_dir_all(root.join(FIRST_DESIGN))?;
@@ -1554,7 +1554,7 @@ mod tests {
 
     #[test]
     fn the_study_folder_is_relative_to_the_document_and_moves_with_it() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (study, root) = Study::create(place.path(), "Moved")?;
         // Inside the Study folder.
         let inside = study.located(&root.join("Moved.flc"), &root)?;
@@ -1567,7 +1567,7 @@ mod tests {
         let elsewhere = study.located(&place.path().join("docs/Moved.flc"), &root)?;
         assert_eq!(elsewhere.folder, "../Moved");
         // Moving the whole study folder keeps the document inside working.
-        let other = tempfile::tempdir()?;
+        let other = crate::test_dirs::tempdir()?;
         let moved = other.path().join("Renamed");
         fs::rename(&root, &moved)?;
         let found = inside.root(&moved.join("Moved.flc"))?;
@@ -1607,11 +1607,11 @@ mod tests {
 
     #[test]
     fn adopting_a_case_copies_its_files_into_the_first_case_folder() -> Result<()> {
-        let case = tempfile::tempdir()?;
+        let case = crate::test_dirs::tempdir()?;
         fs::create_dir_all(case.path().join("system"))?;
         fs::write(case.path().join("system/controlDict"), "dict")?;
         fs::write(case.path().join(crate::reports::LOCK_FILE), "")?;
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (study, root) = Study::adopt(
             case.path(),
             place.path(),
@@ -1641,7 +1641,7 @@ mod tests {
 
     #[test]
     fn a_first_case_folder_names_its_study() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (study, root) = Study::create(place.path(), "Recent")?;
         let found = Study::of_first_case_folder(&study.case_folder(&root));
         assert_eq!(found, Some((study, root)));
@@ -1657,7 +1657,7 @@ mod tests {
     /// or saved through it.
     #[test]
     fn a_marker_without_a_document_is_damaged() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (study, root) = Study::create(place.path(), "Bare")?;
         fs::write(
             root.join(MARKER),
@@ -1680,15 +1680,15 @@ mod tests {
     /// bidirectional control characters in study, Design and Scenario names.
     #[test]
     fn dot_only_document_names_and_bidirectional_controls_are_refused() -> Result<()> {
-        let place = tempfile::tempdir()?;
+        let place = crate::test_dirs::tempdir()?;
         let (_, root) = Study::create(place.path(), "Dots")?;
-        let case = tempfile::tempdir()?;
+        let case = crate::test_dirs::tempdir()?;
         for file in ["..flc", "...flc", ".flc"] {
             assert!(
                 Study::record_document(&root, &root.join(file)).is_err(),
                 "{file:?}"
             );
-            let location = tempfile::tempdir()?;
+            let location = crate::test_dirs::tempdir()?;
             assert!(
                 Study::adopt(case.path(), location.path(), "Copy", file).is_err(),
                 "{file:?}"

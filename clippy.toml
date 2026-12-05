@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "tempfile::tempdir", reason = "test folders must contain a space and an apostrophe, as users' do: use `test_dirs::tempdir()` (src/test_dirs.rs)" },
+    { path = "tempfile::TempDir::new", reason = "test folders must contain a space and an apostrophe, as users' do: use `test_dirs::tempdir()` (src/test_dirs.rs)" },
+]
