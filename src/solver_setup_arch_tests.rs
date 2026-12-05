@@ -10,6 +10,13 @@ const FAKE_DIR: &str = r#"FAKE=$(cd "$(dirname "$0")/.." && pwd)"#;
 
 const PACMAN: &str = r#"
 echo "pacman $*" >> "$FAKE/log"
+# Another process of the user's swaps the built file for the content of
+# "swap" once root looks at it.
+swap() {
+  if [ -f "$FAKE/swap" ]; then
+    for built in "$FAKE"/tmp/fluidcraft-solver.*/*.pkg.tar.zst; do cp "$FAKE/swap" "$built"; done
+  fi
+}
 case "$1" in
   -T) shift
       for need in "$@"; do
@@ -19,7 +26,9 @@ case "$1" in
       exit 0 ;;
   -Sw) what=download-libraries ;;
   -S) what=install-libraries ;;
-  -U) what=install ;;
+  # The package file's own name and version (its .PKGINFO).
+  -Qp) cat "$2"; swap; exit 0 ;;
+  -U) what=install; swap; cat "$3" > "$FAKE/installed" ;;
   *) exit 0 ;;
 esac
 if [ "$(cat "$FAKE/fail" 2>/dev/null)" = "$what" ]; then
@@ -55,7 +64,9 @@ if [ "$(cat "$FAKE/block" 2>/dev/null)" = "$what" ]; then
   echo $$ > "$FAKE/blocked"
   wait
 fi
-[ "$what" = build ] && : > "$package"
+if [ "$what" = build ]; then
+  cat "$FAKE/pkginfo" > "$package" 2>/dev/null || echo "openfoam14-bin 14.20261008-1" > "$package"
+fi
 exit 0
 "#;
 
@@ -123,14 +134,21 @@ impl Fake {
             .map(str::to_owned)
             .collect()
     }
-    /// The log with the build folder's random name replaced by BUILD.
+    /// The log with the build folder's random name replaced by BUILD, and
+    /// the root-owned folder's that holds the package's copy by COPY.
     fn steps(&self) -> Vec<String> {
-        let prefix = format!("{}/fluidcraft-solver.", self.file("tmp").display());
+        let tmp = self.file("tmp");
+        let folders = [
+            (format!("{}/fluidcraft-solver.", tmp.display()), "BUILD"),
+            (format!("{}/fluidcraft-package.", tmp.display()), "COPY"),
+        ];
         self.log()
             .into_iter()
             .map(|mut line| {
-                while let Some(at) = line.find(&prefix) {
-                    line.replace_range(at..at + prefix.len() + 6, "BUILD");
+                for (prefix, name) in &folders {
+                    while let Some(at) = line.find(prefix.as_str()) {
+                        line.replace_range(at..at + prefix.len() + 6, name);
+                    }
                 }
                 line
             })
@@ -204,7 +222,8 @@ async fn set_up(fake: &Fake, cancel_when: Option<&str>) -> (Outcome, crate::prog
 }
 
 const AS_USER: &str = "setpriv --reuid=1000 --regid=1000";
-const PACKAGE_FILE: &str = "BUILD/openfoam14-bin-14.20261008-1-x86_64.pkg.tar.zst";
+/// The copy root installs: in a folder only root can change.
+const PACKAGE_COPY: &str = "COPY/openfoam14-bin-14.20261008-1-x86_64.pkg.tar.zst";
 const NEEDS: &str = "pacman -T bash glibc gcc-libs libgomp zlib openmpi scotch fakeroot";
 
 fn makepkg(args: &str) -> String {
@@ -230,7 +249,8 @@ async fn a_fresh_setup_builds_the_package_as_the_user_and_installs_it_with_pacma
             makepkg("--check --nosign --noconfirm"),
             AS_USER.into(),
             makepkg("--packagelist"),
-            format!("pacman -U --noconfirm {PACKAGE_FILE}"),
+            format!("pacman -Qp {PACKAGE_COPY}"),
+            format!("pacman -U --noconfirm {PACKAGE_COPY}"),
             // The build tool goes again; the libraries stay for the solver.
             "pacman -Rs --noconfirm fakeroot".into(),
         ]
@@ -261,8 +281,61 @@ async fn nothing_missing_installs_no_libraries() {
     );
     assert_eq!(
         log.last().map(String::as_str),
-        Some(format!("pacman -U --noconfirm {PACKAGE_FILE}").as_str())
+        Some(format!("pacman -U --noconfirm {PACKAGE_COPY}").as_str())
     );
+}
+
+#[tokio::test]
+async fn root_installs_its_own_copy_of_the_package_the_user_built() {
+    // makepkg runs as the user, in a folder the user owns: another of the
+    // user's processes can swap the built file at any time. Root installs
+    // the copy it checked, not the file in that folder.
+    let fake = Fake::new();
+    fake.set("swap", "evil 1-1\n");
+    let (outcome, _) = set_up(&fake, None).await;
+    assert_eq!(outcome, Outcome::Installed);
+    assert_eq!(
+        std::fs::read_to_string(fake.file("installed")).unwrap(),
+        "openfoam14-bin 14.20261008-1\n"
+    );
+    assert!(fake.tmp_is_empty(), "a folder was left");
+}
+
+#[tokio::test]
+async fn a_built_package_that_isnt_the_pinned_solver_is_not_installed() {
+    for pkginfo in [
+        "something-else 14.20261008-1\n",
+        "openfoam14-bin 14.20270101-1\n",
+        "openfoam14-bin 14.20261008-2\n",
+        "",
+    ] {
+        let fake = Fake::new();
+        fake.missing(&["openmpi"]);
+        fake.set("pkginfo", pkginfo);
+        let (outcome, _) = set_up(&fake, None).await;
+        let Outcome::Failed {
+            step,
+            installing: false,
+            detail,
+            ..
+        } = &outcome
+        else {
+            panic!("{pkginfo:?}: {outcome:?}");
+        };
+        assert_eq!(*step, Some(ARCH_STEPS[3].label), "{pkginfo:?}");
+        assert!(
+            detail.contains("not openfoam14-bin 14.20261008-1"),
+            "{pkginfo:?}: {detail}"
+        );
+        let log = fake.log();
+        assert!(!log.iter().any(|l| l.starts_with("pacman -U")), "{log:?}");
+        // The libraries this setup installed go again.
+        assert_eq!(
+            log.last().map(String::as_str),
+            Some("pacman -Rs --noconfirm openmpi")
+        );
+        assert!(fake.tmp_is_empty(), "a folder was left");
+    }
 }
 
 #[tokio::test]

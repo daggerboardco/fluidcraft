@@ -435,7 +435,8 @@ recipe={recipe}
 check_libraries={check_libraries}
 needs={needs}
 tools={tools}
-build=; missing=; installed=; built_with=
+package_name={package_name}; package_version={package_version}
+build=; copy=; missing=; installed=; built_with=
 cancelled=0; pending=0; busy=0; child=; step=0
 say() {{ printf 'fluidcraft:%s\n' "$*"; }}
 stop() {{
@@ -463,6 +464,7 @@ put_back() {{
 finish() {{
   cd /
   if [ -n "$build" ]; then rm -rf "$build"; fi
+  if [ -n "$copy" ]; then rm -rf "$copy"; fi
   kill "$watcher" 2>/dev/null
   exit "$1"
 }}
@@ -538,13 +540,27 @@ if [ ! -f "$package" ]; then
   echo "makepkg didn't make $package" >&2
   fail
 fi
+# The user's processes can change the build folder at any time, so root
+# installs only its own copy, in a folder only root can change, and only
+# once that copy's .PKGINFO names the pinned solver package.
+copy=$(mktemp -d "$parent/fluidcraft-package.XXXXXX") || fail
+case "${{package##*/}}" in
+  "$package_name"-*) copied="$copy/${{package##*/}}" ;;
+  *) echo "makepkg named its package $package" >&2; fail ;;
+esac
+run cp -- "$package" "$copied"
+found=$(pacman -Qp "$copied" 2>/dev/null)
+if [ "$found" != "$package_name $package_version" ]; then
+  echo "The built package is ${{found:-unreadable}}, not $package_name $package_version, so it wasn't installed." >&2
+  fail
+fi
 for tool in $tools; do
   case " $(echo $missing) " in *" $tool "*) built_with="$built_with $tool" ;; esac
 done
 
 begin 5
 busy=1
-run pacman -U --noconfirm "$package"
+run pacman -U --noconfirm "$copied"
 installed=
 if [ -n "$built_with" ]; then
   # shellcheck disable=SC2086
@@ -561,7 +577,22 @@ finish 0
         check_libraries = quote(CHECK_LIBRARIES),
         needs = quote(&ARCH_DEPENDS.join(" ")),
         tools = quote(&ARCH_BUILD_TOOLS.join(" ")),
+        package_name = quote(ARCH_PACKAGE),
+        package_version = quote(&arch_package_version()),
     )
+}
+
+/// The solver package's full version, `pkgver-pkgrel`, as its recipe
+/// gives it and its `.PKGINFO` names it.
+pub fn arch_package_version() -> String {
+    let field = |name: &str| {
+        PKGBUILD
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+            .unwrap_or_default()
+    };
+    let pkgver = field("pkgver").replace("${_pack}", PACK);
+    format!("{pkgver}-{}", field("pkgrel"))
 }
 
 /// The script that sets up the solver on `distro`, if Fluidcraft can.
