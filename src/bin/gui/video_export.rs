@@ -508,12 +508,15 @@ impl Writer {
             }
         })
     }
-    /// Adds picture `index` (RGBA, the plan's size).
+    /// Adds picture `index` (RGBA, the plan's size). `wrote` is called for
+    /// each picture put into the file: GIF puts it in at once, MP4's
+    /// encoder holds the last few back until [`Writer::finish`].
     fn add(
         &mut self,
         index: usize,
         mut rgba: Vec<u8>,
         stop: &dyn Fn() -> bool,
+        wrote: &dyn Fn(),
     ) -> Result<(), Stopped> {
         match self {
             Writer::Gif {
@@ -523,18 +526,20 @@ impl Writer {
             } => {
                 let mut frame = gif::Frame::from_rgba_speed(size[0], size[1], &mut rgba, 10);
                 frame.delay = delays[index];
-                encoder.write_frame(&frame).map_err(|e| cannot_write(&e))
+                encoder.write_frame(&frame).map_err(|e| cannot_write(&e))?;
+                wrote();
+                Ok(())
             }
-            Writer::Mp4(mp4) => mp4.add(&rgba, stop),
+            Writer::Mp4(mp4) => mp4.add(&rgba, stop, wrote),
         }
     }
     /// Completes the file and returns it.
-    fn finish(self, stop: &dyn Fn() -> bool) -> Result<std::fs::File, Stopped> {
+    fn finish(self, stop: &dyn Fn() -> bool, wrote: &dyn Fn()) -> Result<std::fs::File, Stopped> {
         match self {
             Writer::Gif { encoder, .. } => {
                 written_out(encoder.into_inner().map_err(|e| cannot_write(&e))?)
             }
-            Writer::Mp4(mp4) => mp4.finish(stop),
+            Writer::Mp4(mp4) => mp4.finish(stop, wrote),
         }
     }
 }
@@ -544,8 +549,12 @@ impl Writer {
 /// waited for.
 pub(super) struct Job {
     sender: Option<mpsc::SyncSender<Picture>>,
-    /// Pictures encoded so far (MP4's encoder holds the last few until the
-    /// file is completed, a fraction of a second).
+    /// Pictures the worker has taken, so the app paints at most [`AHEAD`]
+    /// more.
+    taken: Arc<AtomicUsize>,
+    /// Pictures in the file so far, the progress: MP4's encoder holds the
+    /// last few back until the file is completed (about 2 s of a 1080p
+    /// export, #143), so the progress is full only when the file is.
     written: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     result: mpsc::Receiver<Result<(), Stopped>>,
@@ -571,17 +580,22 @@ impl Job {
     ) -> Self {
         let (sender, pictures) = mpsc::sync_channel::<Picture>(AHEAD);
         let (done, result) = mpsc::channel();
+        let taken = Arc::new(AtomicUsize::new(0));
         let written = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let rgba = Arc::new(std::sync::Mutex::new(Vec::new()));
         let worker = {
-            let (written, cancel) = (written.clone(), cancel.clone());
+            let (taken, written, cancel) = (taken.clone(), written.clone(), cancel.clone());
             #[cfg(test)]
             let rgba = rgba.clone();
             std::thread::spawn(move || {
                 let outcome = (|| -> Result<(), Stopped> {
                     let stop = || cancel.load(Ordering::Relaxed);
+                    let wrote = || {
+                        written.fetch_add(1, Ordering::Relaxed);
+                        ctx.request_repaint();
+                    };
                     let mut writer = Writer::new(file, &plan)?;
                     for index in 0..plan.count {
                         // Tests: one message lets one picture through
@@ -605,11 +619,11 @@ impl Job {
                         let rgba_pixels = raster(&picture);
                         #[cfg(test)]
                         rgba.lock().unwrap().push(rgba_pixels.clone());
-                        writer.add(index, rgba_pixels, &stop)?;
-                        written.fetch_add(1, Ordering::Relaxed);
+                        writer.add(index, rgba_pixels, &stop, &wrote)?;
+                        taken.fetch_add(1, Ordering::Relaxed);
                         ctx.request_repaint();
                     }
-                    let file = writer.finish(&stop)?;
+                    let file = writer.finish(&stop, &wrote)?;
                     file.sync_all().map_err(|e| cannot_write(&e))?;
                     drop(file);
                     Ok(partial.commit()?)
@@ -620,6 +634,7 @@ impl Job {
         };
         Self {
             sender: Some(sender),
+            taken,
             written,
             cancel,
             result,
@@ -632,7 +647,7 @@ impl Job {
 
     /// Room for another picture: the worker is at most [`AHEAD`] behind.
     pub(super) fn has_room(&self) -> bool {
-        self.sent < self.written.load(Ordering::Relaxed) + AHEAD
+        self.sent < self.taken.load(Ordering::Relaxed) + AHEAD
     }
     /// Hands the next picture to the worker. It never waits: call only
     /// when [`Job::has_room`].
@@ -950,7 +965,7 @@ impl Export {
         self.phase = Phase::Idle;
         Some(said)
     }
-    /// While exporting: (fraction, pictures written, pictures in all).
+    /// While exporting: (fraction, pictures in the file, pictures in all).
     pub(super) fn progress(&self) -> Option<(f32, usize, usize)> {
         let Phase::Running(run) = &self.phase else {
             return None;

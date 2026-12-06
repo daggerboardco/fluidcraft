@@ -501,19 +501,39 @@ fn an_mp4_export_reads_back_as_av1_one_picture_per_frame_in_order_at_the_exact_r
 }
 
 /// Writes `count` small pictures at `fps` frames per second to an MP4 file
-/// and reads it back.
-fn mp4_at(dir: &std::path::Path, count: usize, fps: u32) -> Mp4 {
+/// and reads it back, with the pictures counted as in the file after the
+/// last was handed over and after the file was complete.
+fn mp4_counted(dir: &std::path::Path, count: usize, fps: u32) -> (Mp4, [usize; 2]) {
     let path = dir.join(format!("{fps}.mp4"));
     let size = [64, 48];
     let file = std::fs::File::create(&path).unwrap();
+    let in_file = std::cell::Cell::new(0);
+    let wrote = || in_file.set(in_file.get() + 1);
     let mut writer = crate::video_mp4::Mp4::new(file, size, fps).unwrap();
     for k in 0..count {
         let shade = (k * 255 / count) as u8;
         let rgba = [shade, 128, 255 - shade, 255].repeat((size[0] * size[1]) as usize);
-        writer.add(&rgba, &|| false).unwrap();
+        writer.add(&rgba, &|| false, &wrote).unwrap();
     }
-    drop(writer.finish(&|| false).unwrap());
-    read_mp4(&path)
+    let handed_over = in_file.get();
+    drop(writer.finish(&|| false, &wrote).unwrap());
+    (read_mp4(&path), [handed_over, in_file.get()])
+}
+
+fn mp4_at(dir: &std::path::Path, count: usize, fps: u32) -> Mp4 {
+    mp4_counted(dir, count, fps).0
+}
+
+#[test]
+fn mp4_progress_counts_the_pictures_in_the_file_so_it_is_full_only_when_complete() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let count = 30;
+    let (mp4, [handed_over, complete]) = mp4_counted(dir.path(), count, 12);
+    // The encoder holds the last pictures back until the file is completed:
+    // the progress is not full until then.
+    assert!(handed_over < count, "{handed_over} of {count}");
+    assert_eq!(complete, count);
+    assert_eq!(mp4.samples.len(), count);
 }
 
 #[test]

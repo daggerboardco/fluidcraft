@@ -1300,13 +1300,11 @@ fn animation_scenes() {
         shot.click(&mut app, v::EXPORT);
         open.send(()).unwrap();
         open.send(()).unwrap();
+        // Two pictures taken by the encoder (it holds them back, so the
+        // progress may still say none are in the file).
+        let taken = app.fields.export.written_rgba().expect("exporting");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while app
-            .fields
-            .export
-            .progress()
-            .is_none_or(|(_, done, _)| done < 2)
-        {
+        while taken.lock().unwrap().len() < 2 {
             assert!(
                 std::time::Instant::now() < deadline,
                 "{}",
