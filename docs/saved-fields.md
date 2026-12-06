@@ -82,11 +82,29 @@ bar and **Cancel reading frames** on the View toolbar; the app stays responsive 
 result shown before stays until the frames are read (Cancel leaves it). Each frame keeps
 the result for every cell (a vector as its magnitude) and the loaded mesh is shared, so
 slices are cut from a frame's own values. The view then shows the first frame, paused,
-with its time over the view ("t = 2.735 s") and in the view's description, and Animate
-is shown pressed. Pressing Animate again ends the Animation, frees the frames and shows
-the result loaded before. Discover saved times, another Saved time or Field, and Load
-saved field also end it, saying why ("Animation ended: another saved time was
-chosen."); so does an operation that may change the case.
+with its time and frame number over the view ("t = 2.735 s, frame 3 of 9") and in the
+view's description, and Animate is shown pressed.
+
+While it is paused, **Step back** and **Step forward**, beside Animate on the View
+toolbar (#140), or comma and period with the view focused, show the frame before or
+after, and say its number and time ("Frame 4 of 9, t = 3.1 s."). They stop at the first
+and last frame, saying so; the arrow keys still orbit. The Animation stays live:
+moving, showing, hiding, adding or removing a slice, and turning, panning or zooming
+the view, act on the frame shown. A moved slice is cut again from the mesh as when no
+Animation runs (on worker threads for a large mesh, a newer cut cancelling an older
+one); until its cut arrives the slice shows its previous plane, and every drawn value
+is always the shown frame's, never a mix of two saved times. The colour range is one
+for every frame: the visible slices' (or the selected slice's, as the colour range
+choice says) minimum and maximum over all frames, with the boundary's when it is
+coloured by the field, and the colour bar says "over all frames". It is computed once
+the frames are read and again only when the slices drawn or the choice change, not on
+each step.
+
+Pressing Animate again ends the Animation, frees the frames and shows the result loaded
+before. Discover saved times, another Saved time or Field, and Load saved field also
+end it, saying why ("Animation ended: another saved time was chosen."); so do leaving
+Results (the result loaded before is shown on return), closing the study and an
+operation that may change the case, which free the frames too.
 
 Slices are saved with the document (the view's `slices` entry: each slice's name,
 normal, offset and visibility, the selection and the colour range). A document saved

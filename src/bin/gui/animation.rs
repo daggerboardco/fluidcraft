@@ -378,7 +378,7 @@ impl Animation {
         };
         let field = f.frames.get(f.index)?;
         Some(format!(
-            "Animation paused at t = {} s, frame {} of {}.",
+            "Animation paused at t = {} s, frame {} of {}. Comma and period step a frame.",
             field.time,
             f.index + 1,
             f.frames.len()
