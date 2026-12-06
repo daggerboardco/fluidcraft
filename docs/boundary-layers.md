@@ -70,7 +70,7 @@ one does, so the shortfall is measured and shown instead of being invisible.
 `layer_criteria.py` names every shortfall and exits non-zero when a wall fails; the
 thresholds can be passed as options for experiments, and default to M1–M3.
 
-Earlier local OpenFOAM 14 snappyHexMesh runs with 3 layers, expansion ratio 1.2 and
+Earlier local OpenFOAM 14 snappyHexMesh runs used 3 layers, expansion ratio 1.2 and
 `finalLayerThickness 0.45` (relative sizes). They were made **before ADR 0012** fixed the
 layer factor as the whole stack's height (these runs set the last layer), so they show
 the method and the order of magnitude, not the defaults' results; M1–M3 are enforced only

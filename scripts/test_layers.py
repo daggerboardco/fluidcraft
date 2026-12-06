@@ -80,3 +80,17 @@ class ApprovedCriteria(unittest.TestCase):
         empty = {'covered_area_fraction': 1, 'full_count_area_fraction': 1, 'thickness_fraction_covered': None}
         self.assertEqual(check({'w': empty}, {'w'})['w'][0], 'fail')
 
+    def test_a_named_wall_missing_from_the_measurement_fails(self):
+        result = check({'wall': self.measured(0.99, 0.9, 0.8)}, {'wall', 'walls'})
+        self.assertEqual(result['walls'], ('fail', ['not in the measurement']))
+        self.assertEqual(result['wall'], ('pass', []))
+
+    def test_missing_or_non_finite_values_fail(self):
+        nan = float('nan')
+        verdict, reasons = check({'w': self.measured(nan, nan, nan)}, {'w'})['w']
+        self.assertEqual((verdict, len(reasons)), ('fail', 3))
+        verdict, reasons = check({'w': {'thickness_fraction_covered': {}}}, {'w'})['w']
+        self.assertEqual((verdict, len(reasons)), ('fail', 3))
+
+    def test_a_value_exactly_at_the_minimum_passes(self):
+        self.assertEqual(check({'w': self.measured(0.95, 0.80, 0.75)}, {'w'})['w'], ('pass', []))
