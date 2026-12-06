@@ -14,7 +14,8 @@ engineering acceptance. Bound claims to tested geometry and regimes.
 ## Before implementation
 
 Agree cases, quantities of interest, reference provenance, uncertainty and acceptance
-thresholds on the issue before tuning. Owner approval is required for physics, scope or
+thresholds on the issue before tuning. Approved verification cases and tolerances are in
+[the verification contract](verification.md). Owner approval is required for physics, scope or
 threshold changes; never loosen thresholds just to pass. Keep reference generation
 independent from implementation where possible.
 
