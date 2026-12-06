@@ -107,6 +107,9 @@ struct Scene {
     boundary_thinned: bool,
     range: [f64; 2],
     range_label: String,
+    /// Tests: the value drawn on each slice polygon, in draw order.
+    #[cfg(test)]
+    values: Vec<f64>,
 }
 
 /// Where the Results controls put keyboard focus next frame.
@@ -175,6 +178,12 @@ pub struct View {
     projected: Option<([u32; 8], Arc<egui::Mesh>)>,
     /// Animate on the View toolbar: its dialog, reading and frames (#139).
     pub(super) animation: super::animation::Animation,
+    /// Tests: cut on worker threads whatever the mesh's size.
+    #[cfg(test)]
+    pub(super) cuts_on_workers: bool,
+    /// Tests: the next worker cut waits for this before it cuts.
+    #[cfg(test)]
+    pub(super) cut_gate: Option<mpsc::Receiver<()>>,
     #[cfg(test)]
     pub(super) layout: Option<(Rect, Rect)>,
     /// The colour legend's bounds as last drawn (bar and labels).
@@ -511,7 +520,10 @@ impl View {
             {
                 continue;
             }
-            if mesh.faces.len() < INLINE_CUT_FACES {
+            let inline = mesh.faces.len() < INLINE_CUT_FACES;
+            #[cfg(test)]
+            let inline = inline && !self.cuts_on_workers;
+            if inline {
                 cut.cutting = None;
                 match section::cut(&mesh, plane, &AtomicBool::new(false)) {
                     Ok(s) => self.set_section(id, s),
@@ -532,7 +544,13 @@ impl View {
             let flag = cancel.clone();
             let ctx = ctx.clone();
             let mesh = mesh.clone();
+            #[cfg(test)]
+            let gate = self.cut_gate.take();
             std::thread::spawn(move || {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    let _ = gate.recv();
+                }
                 let _ = sender.send(section::cut(&mesh, plane, &flag));
                 ctx.request_repaint();
             });
@@ -845,6 +863,28 @@ impl View {
         );
     }
 
+    /// Step back (`by` = -1) or forward (1) one frame while the Animation
+    /// is Ready, and say the frame and its time.
+    pub(super) fn step_animation(&mut self, by: isize) {
+        if let Some((text, moved)) = self.animation.step(by, &mut self.data) {
+            if moved {
+                self.shown_changed();
+            }
+            self.say(text);
+        }
+    }
+
+    /// Results is no longer shown: an Animation ends (its dialog closes, a
+    /// read is cancelled, the frames are freed) and the result shown before
+    /// it comes back for when Results is shown again.
+    pub(super) fn leave_results(&mut self) {
+        if self.animation.active() {
+            self.animation.end(&mut self.data);
+            self.shown_changed();
+            self.say("Animation ended: Results was left.");
+        }
+    }
+
     /// Ends an active Animation because the user chose something else,
     /// freeing its frames; the note to say, if it was active.
     fn end_animation_because(&mut self, why: &str) -> Option<String> {
@@ -885,6 +925,14 @@ impl View {
         if a::animate_button(ui, pressed, unavailable, size).clicked() {
             self.toggle_animation();
             return;
+        }
+        // Laid out from the right: Step forward, then Step back to its left.
+        if self.animation.state() == a::State::Ready {
+            for by in [1, -1] {
+                if a::step_button(ui, &self.animation, by, size).clicked() {
+                    self.step_animation(by);
+                }
+            }
         }
         if let Some((fraction, read, total)) = self.animation.progress() {
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
@@ -1507,6 +1555,21 @@ impl View {
         for (key, shift) in keys {
             self.camera_key(key, shift);
         }
+        // Comma and period step the Animation one frame (#140).
+        if self.animation.state() == super::animation::State::Ready {
+            let (back, forward) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Comma),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Period),
+                )
+            });
+            if back {
+                self.step_animation(-1);
+            }
+            if forward {
+                self.step_animation(1);
+            }
+        }
     }
     /// Builds the scene when what it shows changed.
     fn ensure_scene(&mut self, mesh: &Mesh, field: &Arc<Field>) {
@@ -1533,7 +1596,18 @@ impl View {
         if self.scene.as_ref().is_none_or(|s| s.key != key) {
             let sections: Vec<(u32, &Section)> =
                 drawn.iter().map(|(id, s)| (*id, s.as_ref())).collect();
-            let range = range_from.as_ref().map(|(n, s)| (n.as_str(), s.as_ref()));
+            let from = range_from.as_ref().map(|(n, s)| (n.as_str(), s.as_ref()));
+            // An Animation's range is over all its frames, computed again
+            // only when the Planes drawn or the choice change, never per
+            // frame.
+            let mut over = key.sections.clone();
+            over.extend([key.boundary as usize, key.range.unwrap_or(0)]);
+            let range = self
+                .animation
+                .range_over_frames(over, |frames| {
+                    frames_range(mesh, &sections, from, frames, boundary)
+                })
+                .unwrap_or_else(|| scene_range(mesh, &sections, from, field, boundary));
             self.scene = Some(build_scene(mesh, &sections, range, field, boundary, key));
             self.projected = None;
         }
@@ -1571,6 +1645,18 @@ impl View {
     #[cfg(feature = "gui-tests")]
     pub(super) fn selected_summary_for(&self, section: &Section) -> String {
         self.summary_for(self.slices.selected().unwrap(), section)
+    }
+    /// The colour range of the scene last built, and its legend label.
+    #[cfg(feature = "gui-tests")]
+    pub(super) fn scene_range(&self) -> Option<([f64; 2], String)> {
+        self.scene
+            .as_ref()
+            .map(|s| (s.range, s.range_label.clone()))
+    }
+    /// The value drawn on each slice polygon of the scene last built.
+    #[cfg(feature = "gui-tests")]
+    pub(super) fn scene_values(&self) -> Option<Vec<f64>> {
+        self.scene.as_ref().map(|s| s.values.clone())
     }
     #[cfg(feature = "gui-tests")]
     pub(super) fn scene_polygons(&self) -> Option<Vec<(u32, usize)>> {
@@ -1686,20 +1772,16 @@ fn slice_range(
     (range, None)
 }
 
-fn build_scene(
+/// The scene's colour range and its legend label: the slices' range (as
+/// the colour range choice says), with the boundary's owner cells when the
+/// boundary is coloured by the field.
+fn scene_range(
     mesh: &Mesh,
     sections: &[(u32, &Section)],
     range_from: Option<(&str, &Section)>,
     field: &Field,
     boundary: Boundary,
-    key: SceneKey,
-) -> Scene {
-    let [lo, hi] = mesh.bounds;
-    let centre: [f64; 3] = std::array::from_fn(|i| 0.5 * (lo[i] + hi[i]));
-    let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max).max(1e-30);
-    let local = |p: &[f64; 3]| -> [f32; 3] {
-        std::array::from_fn(|i| ((p[i] - centre[i]) / extent) as f32)
-    };
+) -> ([f64; 2], String) {
     let (mut range, named) = slice_range(sections, range_from, field);
     let has_values = named.as_deref() != Some(FIELD_RANGE);
     let mut range_label = named.unwrap_or_else(|| "visible slices range".into());
@@ -1720,6 +1802,45 @@ fn build_scene(
             "slices and boundary range".into()
         };
     }
+    (range, range_label)
+}
+
+/// [`scene_range`] over every frame of an Animation: one range for all of
+/// them, so a colour means the same value on each (#140).
+fn frames_range(
+    mesh: &Mesh,
+    sections: &[(u32, &Section)],
+    range_from: Option<(&str, &Section)>,
+    frames: &[Arc<Field>],
+    boundary: Boundary,
+) -> ([f64; 2], String) {
+    let mut label = String::new();
+    let range = frames
+        .iter()
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |r, field| {
+            let (range, named) = scene_range(mesh, sections, range_from, field, boundary);
+            if label.is_empty() {
+                label = named;
+            }
+            [r[0].min(range[0]), r[1].max(range[1])]
+        });
+    (range, format!("{label} over all frames"))
+}
+
+fn build_scene(
+    mesh: &Mesh,
+    sections: &[(u32, &Section)],
+    (range, range_label): ([f64; 2], String),
+    field: &Field,
+    boundary: Boundary,
+    key: SceneKey,
+) -> Scene {
+    let [lo, hi] = mesh.bounds;
+    let centre: [f64; 3] = std::array::from_fn(|i| 0.5 * (lo[i] + hi[i]));
+    let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max).max(1e-30);
+    let local = |p: &[f64; 3]| -> [f32; 3] {
+        std::array::from_fn(|i| ((p[i] - centre[i]) / extent) as f32)
+    };
     let t_of = |value: f64| {
         if range[1] > range[0] {
             (value - range[0]) / (range[1] - range[0])
@@ -1736,12 +1857,17 @@ fn build_scene(
         boundary_thinned: false,
         range,
         range_label,
+        #[cfg(test)]
+        values: Vec::new(),
     };
     for (id, section) in sections {
         scene.slice_polygons.push((*id, section.len()));
         for k in 0..section.len() {
             let poly = section.polygon(k);
-            let c = color(t_of(field.values[section.cells[k] as usize]));
+            let value = field.values[section.cells[k] as usize];
+            #[cfg(test)]
+            scene.values.push(value);
+            let c = color(t_of(value));
             let mut centroid = [0.0; 3];
             for p in poly {
                 for i in 0..3 {

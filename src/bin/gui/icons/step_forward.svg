@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><title>Step forward</title>
+<circle cx="32" cy="32" r="24" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M23 21L38 32L23 43Z" fill="#ffffff" stroke="#ffffff" stroke-width="6.8" stroke-linejoin="round"/>
+<path d="M40.5 21L42.5 21A1.5 1.5 0 0 1 44 22.5L44 41.5A1.5 1.5 0 0 1 42.5 43L40.5 43A1.5 1.5 0 0 1 39 41.5L39 22.5A1.5 1.5 0 0 1 40.5 21Z" fill="#ffffff" stroke="#ffffff" stroke-width="6.8" stroke-linejoin="round"/>
+<path d="M23 21L38 32L23 43Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M40.5 21L42.5 21A1.5 1.5 0 0 1 44 22.5L44 41.5A1.5 1.5 0 0 1 42.5 43L40.5 43A1.5 1.5 0 0 1 39 41.5L39 22.5A1.5 1.5 0 0 1 40.5 21Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

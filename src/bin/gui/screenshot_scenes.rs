@@ -1128,9 +1128,9 @@ fn solver_setup_scenes() {
     shot.save(&mut app, &dir, "solver-13-preferences-arch");
 }
 
-/// Animate (#139) at 900 × 600 and 1280 × 800: its dialog with Advanced
-/// shown, then the first frame, paused, with its time over the view, as
-/// `animate-*.png`. The case is a box of cells with a wave of |U| moving
+/// Animate (#139, #140) at 900 × 600 and 1280 × 800: its dialog with
+/// Advanced shown, the first frame, paused, with its time over the view,
+/// then a later frame after Step forward with the Plane moved. The case is a box of cells with a wave of |U| moving
 /// along it, saved at nine times.
 #[test]
 #[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
@@ -1219,5 +1219,29 @@ fn animation_scenes() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         shot.snap(&mut app, &dir, &format!("animation-first-frame-{suffix}"));
+        // Stepped forward three frames, then the Plane moved (#140): the
+        // moved Plane shows the same frame, in the range over all frames.
+        for _ in 0..3 {
+            shot.click(&mut app, crate::animation::STEP_FORWARD);
+        }
+        let (axis, offset) = app.fields.plane().unwrap();
+        let [lo, hi] = app.fields.mesh_for(&case).unwrap().bounds;
+        let a = axis as usize;
+        let moved = lo[a] + 0.3 * (hi[a] - lo[a]);
+        assert!((moved - offset).abs() > 1e-6);
+        app.fields.set_plane(axis, moved);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.fields.cutting()
+            || app.fields.section().unwrap().plane != app.fields.current_plane()
+        {
+            assert!(std::time::Instant::now() < deadline);
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        shot.snap(
+            &mut app,
+            &dir,
+            &format!("animation-stepped-moved-plane-{suffix}"),
+        );
     }
 }

@@ -144,7 +144,8 @@ fn one_slice_scene(mesh: &Mesh, section: &Section, field: &Field, boundary: Boun
         boundary,
         range: None,
     };
-    build_scene(mesh, &[(0, section)], None, field, boundary, key)
+    let range = scene_range(mesh, &[(0, section)], None, field, boundary);
+    build_scene(mesh, &[(0, section)], range, field, boundary, key)
 }
 
 #[test]

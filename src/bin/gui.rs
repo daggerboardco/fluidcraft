@@ -1923,6 +1923,10 @@ impl Workspace {
         // Collect a finished saved-field read on any stage, so it never keeps
         // recovery (or anything else waiting on it) blocked off Results.
         self.fields.collect(ctx);
+        // An Animation lives on Results only: leaving it frees the frames.
+        if self.home_page || self.stage != RESULTS {
+            self.fields.leave_results();
+        }
         self.history_worker_focus(ctx);
         self.document_frame(ctx);
         self.history_worker_focus(ctx);

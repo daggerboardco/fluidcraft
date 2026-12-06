@@ -27,6 +27,14 @@ pub(super) const ANIMATE: &str = "Animate";
 /// UI kit's model style (owner's choice, #137; licensing.md). Its master is
 /// `icons/animate.svg`, installed with Fluidcraft's icons (`icons.rs`).
 pub(super) const ICON: &str = "animate";
+/// Step back and Step forward: one frame, beside Animate while it is Ready
+/// (#140); comma and period on the focused view do the same.
+pub(super) const STEP_BACK: &str = "Step back";
+pub(super) const STEP_FORWARD: &str = "Step forward";
+/// Their icons: bar and triangle in Play's round button, drawn for
+/// Fluidcraft (#137; `icons/step_back.svg`, `icons/step_forward.svg`).
+pub(super) const STEP_BACK_ICON: &str = "step_back";
+pub(super) const STEP_FORWARD_ICON: &str = "step_forward";
 /// The dialog's title.
 pub(super) const TITLE: &str = "Animate";
 /// Why Animate is greyed out with fewer than two saved times.
@@ -60,6 +68,9 @@ pub(super) struct Animation {
     /// /proc/meminfo's.
     #[cfg(test)]
     pub(super) available: Option<u64>,
+    /// Tests: how many times the range over all frames was computed.
+    #[cfg(test)]
+    pub(super) ranges_computed: usize,
     /// Tests: a reading worker waits for this before it reads.
     #[cfg(test)]
     pub(super) gate: Option<mpsc::Receiver<()>>,
@@ -201,7 +212,14 @@ pub(super) struct Frames {
     fps: u32,
     /// The result shown before, shown again when the Animation ends.
     previous: Option<Arc<Field>>,
+    /// The colour range over every frame, and what it was computed over
+    /// (the Planes drawn and the colour range choice, as the view keys
+    /// them): computed again only when that changes (#140).
+    range: Option<(Vec<usize>, ColourRange)>,
 }
+
+/// A colour range and its legend label.
+pub(super) type ColourRange = ([f64; 2], String);
 
 /// What the dialog decided this frame.
 enum Choice {
@@ -268,6 +286,30 @@ impl Animation {
             _ => None,
         }
     }
+    /// The colour range over every frame while Ready: the one computed for
+    /// `over` (what the view draws and how it chooses the range), or
+    /// `compute`d from all frames when `over` changed. None when not Ready.
+    pub(super) fn range_over_frames(
+        &mut self,
+        over: Vec<usize>,
+        compute: impl FnOnce(&[Arc<Field>]) -> ColourRange,
+    ) -> Option<ColourRange> {
+        let Phase::Ready(f) = &mut self.phase else {
+            return None;
+        };
+        match &f.range {
+            Some((key, range)) if *key == over => Some(range.clone()),
+            _ => {
+                #[cfg(test)]
+                {
+                    self.ranges_computed += 1;
+                }
+                let range = compute(&f.frames);
+                f.range = Some((over, range.clone()));
+                Some(range)
+            }
+        }
+    }
     /// Every frame's saved time, in order, while Ready.
     #[cfg(test)]
     pub(super) fn frame_times(&self) -> Vec<String> {
@@ -276,9 +318,58 @@ impl Animation {
             _ => Vec::new(),
         }
     }
-    /// What the view shows over the frame: "t = 2.735 s".
+    /// The frame shown and how many there are, while Ready: (index, count).
+    fn at(&self) -> Option<(usize, usize)> {
+        match &self.phase {
+            Phase::Ready(f) => Some((f.index, f.frames.len())),
+            _ => None,
+        }
+    }
+    /// What the view shows over the frame: "t = 2.735 s, frame 3 of 9".
     pub(super) fn time_label(&self) -> Option<String> {
-        self.frame().map(|f| format!("t = {} s", f.time))
+        let (index, count) = self.at()?;
+        Some(format!(
+            "t = {} s, frame {} of {count}",
+            self.frame()?.time,
+            index + 1
+        ))
+    }
+    /// Whether a step `by` frames moves at all (false at the first or last
+    /// frame, or when not Ready).
+    pub(super) fn can_step(&self, by: isize) -> bool {
+        self.at().is_some_and(|(index, count)| {
+            index
+                .checked_add_signed(by)
+                .is_some_and(|next| next < count)
+        })
+    }
+    /// Step back (`by` = -1) or forward (1) while Ready: the frame `by`
+    /// away, stopping at the first and last, goes into `shown`. Returns what
+    /// to say (the frame and its time, and that it is the first or last),
+    /// and whether the frame shown changed; None when not Ready.
+    pub(super) fn step(
+        &mut self,
+        by: isize,
+        shown: &mut Option<Arc<Field>>,
+    ) -> Option<(String, bool)> {
+        let Phase::Ready(f) = &mut self.phase else {
+            return None;
+        };
+        let last = f.frames.len().checked_sub(1)?;
+        let next = f.index.saturating_add_signed(by).min(last);
+        let moved = next != f.index;
+        f.index = next;
+        let frame = f.frames[next].clone();
+        let place = format!("{} of {}, t = {} s.", next + 1, last + 1, frame.time);
+        if moved {
+            *shown = Some(frame);
+        }
+        let text = match (next, moved) {
+            (0, false) => format!("First frame: frame {place}"),
+            (n, false) if n == last => format!("Last frame: frame {place}"),
+            _ => format!("Frame {place}"),
+        };
+        Some((text, moved))
     }
     /// What the view says about the frame: its time and place.
     pub(super) fn description(&self) -> Option<String> {
@@ -287,7 +378,7 @@ impl Animation {
         };
         let field = f.frames.get(f.index)?;
         Some(format!(
-            "Animation paused at t = {} s, frame {} of {}.",
+            "Animation paused at t = {} s, frame {} of {}. Comma and period step a frame.",
             field.time,
             f.index + 1,
             f.frames.len()
@@ -346,6 +437,7 @@ impl Animation {
                     index: 0,
                     fps: reading.fps,
                     previous,
+                    range: None,
                 });
                 Some(text)
             }
@@ -678,12 +770,79 @@ pub(super) fn animate_button(
     unavailable: Option<&str>,
     size: f32,
 ) -> egui::Response {
+    let description = match unavailable {
+        Some(why) => why,
+        None if pressed => "Animation is on; press to end it and show the result loaded before.",
+        None => "Animate the saved times of this Scenario.",
+    };
+    tool_button(
+        ui,
+        Tool {
+            id: "animate-toggle",
+            icon: ICON,
+            label: ANIMATE,
+            description,
+            pressed: Some(pressed),
+            enabled: unavailable.is_none(),
+        },
+        size,
+    )
+}
+
+/// Step back or Step forward on the View toolbar, while Ready. At the first
+/// or last frame it stays pressable (focus stays on it) and says so.
+pub(super) fn step_button(
+    ui: &mut egui::Ui,
+    animation: &Animation,
+    by: isize,
+    size: f32,
+) -> egui::Response {
+    let (label, icon) = if by < 0 {
+        (STEP_BACK, STEP_BACK_ICON)
+    } else {
+        (STEP_FORWARD, STEP_FORWARD_ICON)
+    };
+    let description = match (by < 0, animation.can_step(by)) {
+        (true, true) => "Show the frame before this one (comma on the view).",
+        (false, true) => "Show the next frame (period on the view).",
+        (true, false) => "This is the first frame.",
+        (false, false) => "This is the last frame.",
+    };
+    tool_button(
+        ui,
+        Tool {
+            id: label,
+            icon,
+            label,
+            description,
+            pressed: None,
+            enabled: true,
+        },
+        size,
+    )
+}
+
+/// A View toolbar button that paints its Fluidcraft icon in full colour
+/// (the kit's icon buttons paint a single ink).
+struct Tool<'a> {
+    id: &'a str,
+    icon: &'a str,
+    label: &'a str,
+    description: &'a str,
+    /// A toggle's state; None for a plain button.
+    pressed: Option<bool>,
+    enabled: bool,
+}
+
+fn tool_button(ui: &mut egui::Ui, tool: Tool, size: f32) -> egui::Response {
     let t = solidcraft_theme::Tokens::get();
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    let enabled = unavailable.is_none();
+    let Tool {
+        enabled, pressed, ..
+    } = tool;
     let response = ui.interact(
         rect,
-        ui.make_persistent_id("animate-toggle"),
+        ui.make_persistent_id(tool.id),
         if enabled {
             Sense::click()
         } else {
@@ -694,7 +853,7 @@ pub(super) fn animate_button(
         response.request_focus();
     }
     let painter = ui.painter();
-    if pressed {
+    if pressed == Some(true) {
         painter.rect_filled(rect, t.control_radius, t.accent_soft);
         painter.rect_stroke(
             rect,
@@ -708,35 +867,31 @@ pub(super) fn animate_button(
     kit::icons::paint_icon(
         painter,
         rect.shrink(t.form_icon_inset),
-        ICON,
+        tool.icon,
         if enabled { 1.0 } else { 0.35 },
     );
     if response.has_focus() {
         super::accessibility::focus_ring(painter, rect);
     }
-    let description = match unavailable {
-        Some(why) => why.to_owned(),
-        None if pressed => {
-            "Animation is on; press to end it and show the result loaded before.".to_owned()
-        }
-        None => "Animate the saved times of this Scenario.".to_owned(),
-    };
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Button);
-        node.set_label(ANIMATE);
-        node.set_description(description.clone());
-        node.set_toggled(if pressed {
-            egui::accesskit::Toggled::True
-        } else {
-            egui::accesskit::Toggled::False
-        });
+        node.set_label(tool.label);
+        node.set_description(tool.description);
+        if let Some(pressed) = pressed {
+            node.set_toggled(if pressed {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            });
+        }
         if !enabled {
             node.set_disabled();
         }
     });
-    let tip = match unavailable {
-        Some(why) => format!("{ANIMATE}: {why}"),
-        None => ANIMATE.to_owned(),
+    let tip = if enabled {
+        tool.label.to_owned()
+    } else {
+        format!("{}: {}", tool.label, tool.description)
     };
     response.on_hover_text(tip)
 }

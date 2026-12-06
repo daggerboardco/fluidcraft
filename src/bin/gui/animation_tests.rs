@@ -4,6 +4,7 @@ use super::*;
 use crate::stage_layout_tests::{context, frame_at, key, tab_to_at, SIZES};
 use crate::{Route, Workspace, GEOMETRY, RESULTS};
 use egui::accesskit::{Node, Role, Toggled, TreeUpdate};
+use fluidcraft::section::Axis;
 use fluidcraft::test_mesh::{self, Style};
 
 /// The saved times of [`saved_case`].
@@ -381,7 +382,9 @@ fn ok_reads_exactly_the_chosen_saved_times_then_shows_the_first_paused() {
             "{:?}",
             view.description()
         );
-        assert!(painted(&mut app, &ctx, size).iter().any(|s| s == "t = 0 s"));
+        assert!(painted(&mut app, &ctx, size)
+            .iter()
+            .any(|s| s == "t = 0 s, frame 1 of 3"));
         // The slice shows the frame's values.
         assert!(
             app.fields.summary_text().contains("|U| at time 0:"),
@@ -525,4 +528,421 @@ fn finding_the_saved_times_again_ends_the_animation_and_says_why() {
     );
     let t = tree(&mut app, &ctx, size);
     assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::False));
+}
+
+/// Results of `case` animated over every saved time, paused on the first.
+fn animated(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
+    let mut app = results(ctx, size, case);
+    click(&mut app, ctx, size, ANIMATE);
+    app.fields
+        .animation
+        .dialog_mut()
+        .unwrap()
+        .set_advanced(0.0, 2.0, 0.5);
+    ok(&mut app, ctx, size);
+    settle(&mut app, ctx, size);
+    assert_eq!(app.fields.animation.frame_times(), TIMES);
+    app
+}
+
+/// The frame shown: its time, from the shown result and the painted label.
+fn shown_time(app: &Workspace) -> String {
+    app.fields.data.as_ref().unwrap().time.clone()
+}
+
+#[test]
+fn step_buttons_and_comma_period_move_one_frame_and_stop_at_the_ends() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        // Step back and Step forward sit beside Animate, on its left.
+        let t = tree(&mut app, &ctx, size);
+        let bounds = |name: &str| node(&t, name).and_then(|n| n.bounds()).unwrap();
+        let (back, forward, anim) = (
+            bounds(STEP_BACK),
+            bounds(STEP_FORWARD),
+            animate(&t).unwrap().bounds().unwrap(),
+        );
+        assert!(back.x1 <= forward.x0 && forward.x1 <= anim.x0, "{size:?}");
+        assert!((back.y0 - anim.y0).abs() < 1.0, "{size:?}");
+        // Step forward: one frame, the label and the announcement follow.
+        click(&mut app, &ctx, size, STEP_FORWARD);
+        assert_eq!(shown_time(&app), "0.5");
+        assert_eq!(app.fields.status, "Frame 2 of 5, t = 0.5 s.");
+        assert!(
+            painted(&mut app, &ctx, size)
+                .iter()
+                .any(|s| s == "t = 0.5 s, frame 2 of 5"),
+            "{size:?}"
+        );
+        let view = node(&tree(&mut app, &ctx, size), "Field section view")
+            .unwrap()
+            .description()
+            .unwrap()
+            .to_owned();
+        assert!(
+            view.starts_with("Animation paused at t = 0.5 s, frame 2 of 5."),
+            "{view}"
+        );
+        assert!(
+            app.fields.summary_text().contains("|U| at time 0.5:"),
+            "{}",
+            app.fields.summary_text()
+        );
+        click(&mut app, &ctx, size, STEP_BACK);
+        assert_eq!(shown_time(&app), "0");
+        // At the first frame Step back stays there and says so.
+        click(&mut app, &ctx, size, STEP_BACK);
+        assert_eq!(shown_time(&app), "0");
+        assert_eq!(app.fields.status, "First frame: frame 1 of 5, t = 0 s.");
+        // Comma and period with the view focused; the arrows still orbit.
+        assert!(tab_to_at(&mut app, &ctx, size, "Field section view"));
+        let comma = || key(egui::Key::Comma, egui::Modifiers::NONE);
+        let period = || key(egui::Key::Period, egui::Modifiers::NONE);
+        for _ in 0..6 {
+            frame_at(&mut app, &ctx, size, vec![period()]);
+        }
+        assert_eq!(shown_time(&app), "2");
+        assert_eq!(app.fields.status, "Last frame: frame 5 of 5, t = 2 s.");
+        frame_at(&mut app, &ctx, size, vec![comma()]);
+        assert_eq!(shown_time(&app), "1.5");
+        let yaw = app.fields.yaw;
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+        );
+        assert!(app.fields.yaw > yaw, "the arrows orbit");
+        assert_eq!(shown_time(&app), "1.5");
+    }
+}
+
+#[test]
+fn the_step_icons_are_the_owners_masters_in_the_kits_colours() {
+    let _ctx = context();
+    for icon in [STEP_BACK_ICON, STEP_FORWARD_ICON] {
+        assert!(!kit::icons::resolve(icon).placeholder, "{icon}");
+    }
+}
+
+/// Cells of [`saved_case`]'s grid.
+const CELLS: usize = 16;
+
+/// Draws a frame and checks that every value drawn on a slice belongs to
+/// the saved time the label names: |U| = 100 t + cell (never a mixed
+/// frame). Returns that time.
+fn drawn_at_one_time(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> f64 {
+    let label = painted(app, ctx, size)
+        .into_iter()
+        .find(|s| s.starts_with("t = "))
+        .expect("the time label");
+    let t: f64 = label[4..label.find(" s,").unwrap()].parse().unwrap();
+    let values = app.fields.scene_values().expect("a scene");
+    assert!(!values.is_empty(), "something is drawn");
+    for v in values {
+        let cell = v - 100.0 * t;
+        assert!(
+            cell >= -1e-9 && cell < CELLS as f64 && (cell - cell.round()).abs() < 1e-9,
+            "{v} is not |U| at the labelled t = {t} ({label})"
+        );
+    }
+    t
+}
+
+#[test]
+fn a_plane_moved_while_stepping_never_draws_a_mixed_frame() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        // Cuts on worker threads, as on a large mesh; the first is held.
+        app.fields.cuts_on_workers = true;
+        let (release, gate) = std::sync::mpsc::channel();
+        app.fields.cut_gate = Some(gate);
+        click(&mut app, &ctx, size, STEP_FORWARD);
+        assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 0.5);
+        let before = app.fields.section().unwrap();
+        // Move the Plane: its new cut is made on a worker, from the mesh.
+        let (axis, offset) = app.fields.plane().unwrap();
+        let moved = if axis == Axis::X { 1.25 } else { 0.4 };
+        app.fields.set_plane(axis, moved);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(app.fields.cutting(), "{size:?}");
+        assert_ne!(offset, moved);
+        assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 0.5);
+        // Step while the cut runs: the old cut shows the new frame.
+        click(&mut app, &ctx, size, STEP_FORWARD);
+        assert!(app.fields.cutting(), "{size:?}");
+        assert!(Arc::ptr_eq(&app.fields.section().unwrap(), &before));
+        assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.0);
+        // The cut arrives: the moved Plane shows the same frame.
+        release.send(()).unwrap();
+        for _ in 0..2000 {
+            if !app.fields.cutting() {
+                break;
+            }
+            assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.0);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!app.fields.cutting());
+        assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.0);
+        assert_eq!(
+            app.fields.section().unwrap().plane,
+            app.fields.current_plane()
+        );
+        assert!(
+            app.fields.summary_text().contains("|U| at time 1:"),
+            "{}",
+            app.fields.summary_text()
+        );
+        assert_eq!(app.fields.animation.state(), State::Ready);
+    }
+}
+
+#[test]
+fn adding_hiding_showing_and_removing_a_plane_updates_the_current_frame() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = SIZES[1];
+    let ctx = context();
+    let mut app = animated(&ctx, size, &case);
+    for _ in 0..3 {
+        click(&mut app, &ctx, size, STEP_FORWARD);
+    }
+    let drawn = |app: &Workspace| -> Vec<u32> {
+        let mut ids: Vec<u32> = app
+            .fields
+            .scene_polygons()
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
+    let first = drawn(&app);
+    assert_eq!(first.len(), 1);
+    // Add: the Slice tool on the View toolbar.
+    click(&mut app, &ctx, size, "Slice");
+    settle(&mut app, &ctx, size);
+    assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
+    let both = drawn(&app);
+    assert_eq!(both.len(), 2, "{both:?}");
+    let added = *both.iter().find(|id| !first.contains(id)).unwrap();
+    // Hide, show, remove.
+    app.fields.set_slice_visible(added, false);
+    assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
+    assert_eq!(drawn(&app), first);
+    app.fields.set_slice_visible(added, true);
+    assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
+    assert_eq!(drawn(&app), both);
+    app.fields.remove_slice(first[0]);
+    assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
+    assert_eq!(drawn(&app), [added]);
+    // Still paused on the same frame.
+    assert_eq!(app.fields.animation.state(), State::Ready);
+    assert_eq!(shown_time(&app), "1.5");
+}
+
+/// The colour range over every frame of `cells`: |U| is least at the first
+/// saved time and greatest at the last.
+fn all_frames_range(cells: impl IntoIterator<Item = u32>) -> [f64; 2] {
+    let cells: Vec<usize> = cells.into_iter().map(|c| c as usize).collect();
+    let (lo, hi) = (*cells.iter().min().unwrap(), *cells.iter().max().unwrap());
+    [speed(0.0, lo), speed(2.0, hi)]
+}
+
+#[test]
+fn one_colour_range_over_all_frames_follows_the_colour_range_choice() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = SIZES[1];
+    let ctx = context();
+    let mut app = animated(&ctx, size, &case);
+    let first = app.fields.section().unwrap();
+    fn app_range(app: &Workspace) -> ([f64; 2], String) {
+        app.fields.scene_range().expect("a scene")
+    }
+    // All visible slices: one range over every frame, the same on each.
+    let expected = all_frames_range(first.cells.iter().copied());
+    frame_at(&mut app, &ctx, size, vec![]);
+    let computed = app.fields.animation.ranges_computed;
+    for step in 0..TIMES.len() {
+        frame_at(&mut app, &ctx, size, vec![]);
+        let (r, label) = app_range(&app);
+        assert_eq!(r, expected, "frame {}", step + 1);
+        assert_eq!(label, "visible slices range over all frames");
+        click(&mut app, &ctx, size, STEP_FORWARD);
+    }
+    // Computed once, not per frame.
+    assert_eq!(app.fields.animation.ranges_computed, computed);
+    // A second Plane, and Selected slice: the selected slice's cells over
+    // every frame.
+    click(&mut app, &ctx, size, "Slice");
+    settle(&mut app, &ctx, size);
+    let second = app.fields.section().unwrap();
+    let both = all_frames_range(first.cells.iter().chain(&second.cells).copied());
+    assert_eq!(app_range(&app).0, both);
+    app.fields.slices.range = fluidcraft::slices::Range::Selected;
+    frame_at(&mut app, &ctx, size, vec![]);
+    let (r, label) = app_range(&app);
+    assert_eq!(r, all_frames_range(second.cells.iter().copied()));
+    assert!(label.ends_with("range over all frames"), "{label}");
+    click(&mut app, &ctx, size, STEP_BACK);
+    assert_eq!(app_range(&app).0, r);
+    // Moving the Plane recomputes it, over every frame again.
+    let (axis, offset) = app.fields.plane().unwrap();
+    app.fields
+        .set_plane(axis, if offset > 0.6 { 0.1 } else { 0.9 });
+    settle(&mut app, &ctx, size);
+    let moved = app.fields.section().unwrap();
+    assert!(!Arc::ptr_eq(&moved, &second));
+    assert_eq!(
+        app_range(&app).0,
+        all_frames_range(moved.cells.iter().copied())
+    );
+    // Boundary coloured by the field: its owner cells over every frame too.
+    app.fields.slices.range = fluidcraft::slices::Range::Visible;
+    app.fields.boundary_by_field = true;
+    frame_at(&mut app, &ctx, size, vec![]);
+    let mesh = app.fields.mesh_for(&case).unwrap();
+    let owners: Vec<u32> = mesh
+        .patches
+        .iter()
+        .flat_map(|p| (p.start..p.start + p.len).map(|f| mesh.owner[f]))
+        .collect();
+    let (r, label) = app_range(&app);
+    let cells: Vec<u32> = first
+        .cells
+        .iter()
+        .chain(&moved.cells)
+        .copied()
+        .chain(owners)
+        .collect();
+    assert_eq!(r, all_frames_range(cells));
+    assert_eq!(label, "slices and boundary range over all frames");
+}
+
+/// Clicks the centre of `bounds`.
+fn click_bounds(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    b: egui::accesskit::Rect,
+) {
+    let at = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    crate::geometry_import::gui_tests::click_at(
+        app,
+        ctx,
+        size,
+        at,
+        egui::PointerButton::Primary,
+        egui::Modifiers::NONE,
+    );
+    frame_at(app, ctx, size, vec![]);
+}
+
+/// Chooses `item` in the Results combo labelled `combo`, by pointer.
+fn choose(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, combo: &str, item: &str) {
+    let t = tree(app, ctx, size);
+    let labelled = |n: &Node| {
+        n.labelled_by().iter().any(|id| {
+            t.nodes.iter().any(|(other, l)| {
+                other == id && (l.label() == Some(combo) || l.value() == Some(combo))
+            })
+        })
+    };
+    let b = t
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.role() == Role::ComboBox && labelled(n))
+        .and_then(|n| n.bounds())
+        .unwrap_or_else(|| panic!("no {combo}"));
+    click_bounds(app, ctx, size, b);
+    frame_at(app, ctx, size, vec![]);
+    let t = tree(app, ctx, size);
+    let b = t
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label() == Some(item) && n.role() != Role::ComboBox)
+        .and_then(|n| n.bounds())
+        .unwrap_or_else(|| panic!("no {item} in {combo}"));
+    click_bounds(app, ctx, size, b);
+}
+
+#[test]
+fn another_saved_time_or_result_ends_the_animation_with_a_note() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    // p beside U at every saved time: another result to choose.
+    let cells = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]).cells;
+    for time in TIMES {
+        test_mesh::write_field(
+            dir.path(),
+            time,
+            "p",
+            Style::Ascii,
+            false,
+            &vec![1.0; cells],
+            &[],
+        );
+    }
+    let size = SIZES[1];
+    for (combo, item, why) in [
+        ("Saved time", "1.5", "another saved time was chosen"),
+        ("Field", "p", "another result was chosen"),
+    ] {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        click(&mut app, &ctx, size, STEP_FORWARD);
+        let frame = Arc::downgrade(app.fields.animation.frame().unwrap());
+        choose(&mut app, &ctx, size, combo, item);
+        assert_eq!(app.fields.animation.state(), State::Inactive, "{combo}");
+        assert!(frame.upgrade().is_none(), "{combo}: the frames are freed");
+        assert!(
+            app.fields
+                .status
+                .starts_with(&format!("Animation ended: {why}.")),
+            "{combo}: {}",
+            app.fields.status
+        );
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::False));
+        assert!(node(&t, STEP_FORWARD).is_none(), "{combo}");
+    }
+}
+
+#[test]
+fn leaving_results_closing_the_study_or_a_case_operation_ends_it_and_frees_the_frames() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = SIZES[0];
+    type End = fn(&mut Workspace, &egui::Context);
+    let ends: [(&str, End); 3] = [
+        ("leaving Results", |app, _| {
+            app.navigate(Route::Setup(GEOMETRY))
+        }),
+        ("closing the study", |app, ctx| app.file_close(ctx)),
+        ("a case operation", |app, _| {
+            app.start(fluidcraft::cli::Command::Check)
+        }),
+    ];
+    for (what, end) in ends {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        let frame = Arc::downgrade(app.fields.animation.frame().unwrap());
+        end(&mut app, &ctx);
+        for _ in 0..5 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        assert_eq!(app.fields.animation.state(), State::Inactive, "{what}");
+        assert!(frame.upgrade().is_none(), "{what}: the frames are freed");
+    }
 }
