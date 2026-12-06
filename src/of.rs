@@ -1293,7 +1293,7 @@ pub(crate) fn box_dicts(setup: Option<&crate::domain::Setup>) -> (String, String
         setup.map_or_else(|| BLOCK_MESH_DICT.to_string(), |s| s.block_mesh()),
         setup.map_or_else(
             || SNAPPYHEXMESH_DICT.to_string(),
-            |s| s.box_snappy(SNAPPYHEXMESH_DICT),
+            |s| s.with_refinement_regions(&s.box_snappy(SNAPPYHEXMESH_DICT)),
         ),
     )
 }
@@ -1326,7 +1326,14 @@ pub(crate) fn external_dicts(
     );
     let snappy_dict = setup.map_or_else(
         || meshing::generate_snappy_hex_mesh_dict(&config, stem, &surface_file),
-        |s| meshing::generate_snappy_hex_mesh_dict_at(&config, stem, &surface_file, s.fluid_point),
+        |s| {
+            s.with_refinement_regions(&meshing::generate_snappy_hex_mesh_dict_at(
+                &config,
+                stem,
+                &surface_file,
+                s.fluid_point,
+            ))
+        },
     );
 
     Ok((block_mesh_dict, snappy_dict))

@@ -1094,6 +1094,63 @@ mod internal_flow_tests {
         }
     }
 
+    /// `new --domain` takes refinement regions (#130): the case is meshed
+    /// finer inside them and keeps them; a mistyped or impossible region is
+    /// refused when the command line is read, before anything is written.
+    #[tokio::test]
+    async fn domain_refinement_regions_reach_the_case() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let domain = |regions: &str| {
+            format!(
+                r#"{{"envelope_min":[0,0,0],"envelope_max":[0.08,0.04,0.03],"fluid_point":[0.002,0.002,0.002],"cell_size":0.0016,"inlet_velocity":[1,0,0],"refinement_regions":[{regions}]}}"#
+            )
+        };
+        let wake = r#"{"name":"wake","shape":"box","min":[0.02,0.01,0.0],"max":[0.07,0.03,0.02],"cell_size":0.0004}"#;
+        let case = dir.path().join("case");
+        let args = Args::try_parse_from([
+            "fluidcraft",
+            "new",
+            &case.display().to_string(),
+            "--domain",
+            &domain(wake),
+        ])
+        .unwrap();
+        run(args).await.unwrap();
+        let dict = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
+        let dict = dict.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            dict.contains("region_wake { mode inside; level 2; }"),
+            "{dict}"
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(case.join("fluidcraft-domain.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved["refinement_regions"],
+            serde_json::from_str::<serde_json::Value>(&format!("[{wake}]")).unwrap()
+        );
+        for (region, says) in [
+            (wake.replace("cell_size", "cellsize"), "unknown field"),
+            (
+                wake.replace("0.0004", "0.002"),
+                "smaller than the base cell size",
+            ),
+            (
+                wake.replace("[0.02,0.01,0.0]", "[0.1,0.01,0.0]")
+                    .replace("[0.07,", "[0.2,"),
+                "outside the Flow box",
+            ),
+            (wake.replace("\"wake\"", "\"wake; }\""), "only letters"),
+            (format!("{wake},{wake}"), "unique"),
+        ] {
+            let error =
+                Args::try_parse_from(["fluidcraft", "new", "x", "--domain", &domain(&region)])
+                    .unwrap_err()
+                    .to_string();
+            assert!(error.contains(says), "{region}: {error}");
+        }
+    }
+
     /// The window hands over its fluid already evaluated at the Environment
     /// (outside the data: at the nearest end); the case keeps both
     /// temperatures, and --fluid cannot be given with it.
