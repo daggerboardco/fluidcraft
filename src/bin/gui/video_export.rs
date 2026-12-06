@@ -24,6 +24,8 @@ pub(super) const TITLE: &str = "Export video";
 pub(super) const EXPORT: &str = "Export…";
 pub(super) const CANCEL_EXPORT: &str = "Cancel export";
 pub(super) const EXPORT_PROGRESS: &str = "Export progress";
+/// What the status says after Cancel.
+const CANCELLED: &str = "Export cancelled; no file was written.";
 /// What each format gives, under the Format choice.
 pub(super) const MP4_TEXT: &str = "MP4 with AV1 video: sharp pictures, small files and exactly the frames per second. It plays in current browsers and video players; some older phones and computers cannot play AV1 video, so use GIF for them.";
 pub(super) const GIF_TEXT: &str = "GIF: plays almost anywhere and repeats on its own, in 256 colours; files are larger. Good for short loops.";
@@ -442,64 +444,95 @@ pub(super) struct Plan {
 
 /// The file's encoder, on the worker.
 enum Writer {
-    Gif(
-        Box<gif::Encoder<std::io::BufWriter<std::fs::File>>>,
-        Vec<u16>,
-    ),
+    Gif {
+        encoder: Box<gif::Encoder<std::io::BufWriter<std::fs::File>>>,
+        /// Width and height, as GIF takes them.
+        size: [u16; 2],
+        /// Each picture's delay (`delays`).
+        delays: Vec<u16>,
+    },
     Mp4(Box<super::video_mp4::Mp4>),
 }
 
-fn failed(e: &dyn std::fmt::Display) -> String {
-    format!("the file cannot be written ({e}).")
+/// Why the worker stopped before the file was complete.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Stopped {
+    /// Cancel, or the export was dropped.
+    Cancelled,
+    /// What went wrong, as the status says it after "Export video failed: ".
+    Failed(String),
+}
+
+impl From<String> for Stopped {
+    fn from(why: String) -> Self {
+        Stopped::Failed(why)
+    }
+}
+
+/// A write that went wrong, as the status says it.
+pub(super) fn cannot_write(e: &dyn std::fmt::Display) -> Stopped {
+    Stopped::Failed(format!("the file cannot be written ({e})."))
+}
+
+/// Writes out what `out` still buffers and returns the file.
+pub(super) fn written_out(
+    mut out: std::io::BufWriter<std::fs::File>,
+) -> Result<std::fs::File, Stopped> {
+    out.flush().map_err(|e| cannot_write(&e))?;
+    out.into_inner().map_err(|e| cannot_write(&e.error()))
 }
 
 impl Writer {
-    fn new(file: std::fs::File, plan: &Plan) -> Result<Self, String> {
+    fn new(file: std::fs::File, plan: &Plan) -> Result<Self, Stopped> {
         Ok(match plan.format {
             Format::Mp4 => Writer::Mp4(Box::new(super::video_mp4::Mp4::new(
                 file, plan.size, plan.fps,
             )?)),
             Format::Gif => {
-                let [w, h] = plan.size.map(|v| v as u16);
-                let mut encoder = gif::Encoder::new(std::io::BufWriter::new(file), w, h, &[])
-                    .map_err(|e| failed(&e))?;
+                let size = plan.size.map(|v| v as u16);
+                let mut encoder =
+                    gif::Encoder::new(std::io::BufWriter::new(file), size[0], size[1], &[])
+                        .map_err(|e| cannot_write(&e))?;
                 encoder
                     .set_repeat(if plan.repeat {
                         gif::Repeat::Infinite
                     } else {
                         gif::Repeat::Finite(0)
                     })
-                    .map_err(|e| failed(&e))?;
-                Writer::Gif(Box::new(encoder), delays(plan.count, plan.fps))
+                    .map_err(|e| cannot_write(&e))?;
+                Writer::Gif {
+                    encoder: Box::new(encoder),
+                    size,
+                    delays: delays(plan.count, plan.fps),
+                }
             }
         })
     }
-    /// Adds picture `index` (RGBA).
+    /// Adds picture `index` (RGBA, the plan's size).
     fn add(
         &mut self,
         index: usize,
-        size: [u32; 2],
         mut rgba: Vec<u8>,
         stop: &dyn Fn() -> bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), Stopped> {
         match self {
-            Writer::Gif(encoder, delays) => {
-                let [w, h] = size.map(|v| v as u16);
-                let mut frame = gif::Frame::from_rgba_speed(w, h, &mut rgba, 10);
+            Writer::Gif {
+                encoder,
+                size,
+                delays,
+            } => {
+                let mut frame = gif::Frame::from_rgba_speed(size[0], size[1], &mut rgba, 10);
                 frame.delay = delays[index];
-                encoder.write_frame(&frame).map_err(|e| failed(&e))?;
-                Ok(())
+                encoder.write_frame(&frame).map_err(|e| cannot_write(&e))
             }
             Writer::Mp4(mp4) => mp4.add(&rgba, stop),
         }
     }
     /// Completes the file and returns it.
-    fn finish(self, stop: &dyn Fn() -> bool) -> Result<std::fs::File, String> {
+    fn finish(self, stop: &dyn Fn() -> bool) -> Result<std::fs::File, Stopped> {
         match self {
-            Writer::Gif(encoder, _) => {
-                let mut out = encoder.into_inner().map_err(|e| failed(&e))?;
-                out.flush().map_err(|e| failed(&e))?;
-                out.into_inner().map_err(|e| failed(&e.error()))
+            Writer::Gif { encoder, .. } => {
+                written_out(encoder.into_inner().map_err(|e| cannot_write(&e))?)
             }
             Writer::Mp4(mp4) => mp4.finish(stop),
         }
@@ -515,7 +548,7 @@ pub(super) struct Job {
     /// file is completed, a fraction of a second).
     written: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
-    result: mpsc::Receiver<Result<(), String>>,
+    result: mpsc::Receiver<Result<(), Stopped>>,
     worker: Option<std::thread::JoinHandle<()>>,
     /// Pictures sent so far.
     sent: usize,
@@ -547,7 +580,7 @@ impl Job {
             #[cfg(test)]
             let rgba = rgba.clone();
             std::thread::spawn(move || {
-                let outcome = (|| -> Result<(), String> {
+                let outcome = (|| -> Result<(), Stopped> {
                     let stop = || cancel.load(Ordering::Relaxed);
                     let mut writer = Writer::new(file, &plan)?;
                     for index in 0..plan.count {
@@ -559,27 +592,27 @@ impl Job {
                                 gate.recv_timeout(std::time::Duration::from_millis(5))
                             {
                                 if stop() {
-                                    return Err("cancelled".into());
+                                    return Err(Stopped::Cancelled);
                                 }
                             }
                         }
                         let Ok(picture) = pictures.recv() else {
-                            return Err("cancelled".into());
+                            return Err(Stopped::Cancelled);
                         };
                         if stop() {
-                            return Err("cancelled".into());
+                            return Err(Stopped::Cancelled);
                         }
                         let rgba_pixels = raster(&picture);
                         #[cfg(test)]
                         rgba.lock().unwrap().push(rgba_pixels.clone());
-                        writer.add(index, plan.size, rgba_pixels, &stop)?;
+                        writer.add(index, rgba_pixels, &stop)?;
                         written.fetch_add(1, Ordering::Relaxed);
                         ctx.request_repaint();
                     }
                     let file = writer.finish(&stop)?;
-                    file.sync_all().map_err(|e| failed(&e))?;
+                    file.sync_all().map_err(|e| cannot_write(&e))?;
                     drop(file);
-                    partial.commit()
+                    Ok(partial.commit()?)
                 })();
                 let _ = done.send(outcome);
                 ctx.request_repaint();
@@ -617,7 +650,7 @@ impl Job {
         self.sent
     }
     /// The outcome, once the worker has finished.
-    pub(super) fn finished(&mut self) -> Option<Result<(), String>> {
+    pub(super) fn finished(&mut self) -> Option<Result<(), Stopped>> {
         match self.result.try_recv() {
             Ok(outcome) => {
                 if let Some(worker) = self.worker.take() {
@@ -626,9 +659,9 @@ impl Job {
                 Some(outcome)
             }
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Some(Err("the export stopped unexpectedly.".into()))
-            }
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(Stopped::Failed(
+                "the export stopped unexpectedly.".into(),
+            ))),
         }
     }
 }
@@ -911,7 +944,8 @@ impl Export {
                 run.frames.len(),
                 run.fps
             ),
-            Err(why) => format!("Export video failed: {why} Nothing was written."),
+            Err(Stopped::Cancelled) => CANCELLED.into(),
+            Err(Stopped::Failed(why)) => format!("Export video failed: {why} Nothing was written."),
         };
         self.phase = Phase::Idle;
         Some(said)
@@ -931,7 +965,7 @@ impl Export {
             return None;
         }
         self.phase = Phase::Idle;
-        Some("Export cancelled; no file was written.".into())
+        Some(CANCELLED.into())
     }
     pub(super) fn running(&self) -> bool {
         matches!(self.phase, Phase::Running(_))

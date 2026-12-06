@@ -1,9 +1,10 @@
 //! Export video's MP4 writer (#143): AV1 video, encoded by rav1e and
 //! written into an MP4 file by muxide (licensing.md, Video export). It runs
 //! on the export's worker thread, a picture at a time.
+use super::video_export::{cannot_write, written_out, Stopped};
 use fluidcraft::video::{frame_time, without_temporal_delimiters, yuv420_from_rgba};
 use rav1e::prelude::*;
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 
 /// rav1e's speed preset (0 slowest and best, 10 fastest). Measured in
 /// #143 (100 frames at 1080p, 16-core desktop): speed 10 encodes a picture
@@ -29,14 +30,10 @@ pub(super) struct Mp4 {
     fps: u32,
 }
 
-fn failed(e: &dyn std::fmt::Display) -> String {
-    format!("the video cannot be written ({e}).")
-}
-
 impl Mp4 {
     /// Starts an MP4 file of `size` pixels (even sides, `even_size`) at
     /// `fps` frames per second, written to `file`.
-    pub(super) fn new(file: std::fs::File, size: [u32; 2], fps: u32) -> Result<Self, String> {
+    pub(super) fn new(file: std::fs::File, size: [u32; 2], fps: u32) -> Result<Self, Stopped> {
         let fps = fps.max(1);
         let mut settings = EncoderConfig::with_speed_preset(SPEED);
         settings.width = size[0] as usize;
@@ -60,7 +57,7 @@ impl Mp4 {
             .with_encoder_config(settings)
             .with_threads(threads)
             .new_context::<u8>()
-            .map_err(|e| failed(&e))?;
+            .map_err(|e| cannot_write(&e))?;
         let muxer = muxide::api::MuxerBuilder::new(BufWriter::new(file))
             .video(
                 muxide::api::VideoCodec::Av1,
@@ -69,7 +66,7 @@ impl Mp4 {
                 f64::from(fps),
             )
             .build()
-            .map_err(|e| failed(&e))?;
+            .map_err(|e| cannot_write(&e))?;
         Ok(Self {
             encoder,
             muxer,
@@ -81,7 +78,7 @@ impl Mp4 {
     /// Encodes one picture (RGBA, `size` pixels) and writes the frames the
     /// encoder has finished (it holds a few back until [`Mp4::finish`]).
     /// `stop` is asked between frames.
-    pub(super) fn add(&mut self, rgba: &[u8], stop: &dyn Fn() -> bool) -> Result<(), String> {
+    pub(super) fn add(&mut self, rgba: &[u8], stop: &dyn Fn() -> bool) -> Result<(), Stopped> {
         let yuv = yuv420_from_rgba(rgba, self.size);
         let mut frame = self.encoder.new_frame();
         let planes = [
@@ -92,40 +89,40 @@ impl Mp4 {
         for (plane, (data, stride)) in frame.planes.iter_mut().zip(planes) {
             plane.copy_from_raw_u8(data, stride, 1);
         }
-        self.encoder.send_frame(frame).map_err(|e| failed(&e))?;
+        self.encoder
+            .send_frame(frame)
+            .map_err(|e| cannot_write(&e))?;
         self.drain(stop)
     }
 
     /// Writes the frames the encoder has finished; with nothing more to
     /// come (after a flush), all of them.
-    fn drain(&mut self, stop: &dyn Fn() -> bool) -> Result<(), String> {
+    fn drain(&mut self, stop: &dyn Fn() -> bool) -> Result<(), Stopped> {
         loop {
             if stop() {
-                return Err("cancelled".into());
+                return Err(Stopped::Cancelled);
             }
             match self.encoder.receive_packet() {
                 Ok(packet) => {
                     let sample = without_temporal_delimiters(&packet.data)
-                        .map_err(|_| failed(&"the encoder gave incomplete data"))?;
+                        .map_err(|_| cannot_write(&"the encoder gave incomplete data"))?;
                     let at = frame_time(packet.input_frameno as usize, self.fps);
                     self.muxer
                         .write_video(at, &sample, packet.frame_type == FrameType::KEY)
-                        .map_err(|e| failed(&e))?;
+                        .map_err(|e| cannot_write(&e))?;
                 }
                 Err(EncoderStatus::Encoded) => continue,
                 Err(EncoderStatus::NeedMoreData | EncoderStatus::LimitReached) => return Ok(()),
-                Err(e) => return Err(failed(&e)),
+                Err(e) => return Err(cannot_write(&e)),
             }
         }
     }
 
     /// Encodes what is left and completes the file, returning it.
-    pub(super) fn finish(mut self, stop: &dyn Fn() -> bool) -> Result<std::fs::File, String> {
+    pub(super) fn finish(mut self, stop: &dyn Fn() -> bool) -> Result<std::fs::File, Stopped> {
         self.encoder.flush();
         self.drain(stop)?;
-        self.muxer.finish_in_place().map_err(|e| failed(&e))?;
-        let mut out = self.muxer.into_writer();
-        out.flush().map_err(|e| failed(&e))?;
-        out.into_inner().map_err(|e| failed(&e.error()))
+        self.muxer.finish_in_place().map_err(|e| cannot_write(&e))?;
+        written_out(self.muxer.into_writer())
     }
 }
