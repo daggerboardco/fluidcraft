@@ -89,5 +89,7 @@ def measure(case, requested=5):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('case', type=Path)
+    parser.add_argument('--layers', type=int, default=3,
+                        help='layers requested (default 3, ADR 0012; the washer experiment used 5)')
     args = parser.parse_args()
-    print(json.dumps(measure(args.case), indent=2, allow_nan=False))
+    print(json.dumps(measure(args.case, args.layers), indent=2, allow_nan=False))
