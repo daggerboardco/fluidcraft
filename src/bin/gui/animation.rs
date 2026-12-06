@@ -60,14 +60,15 @@ pub(super) const LOOP_ICON: &str = "loop";
 pub(super) const BOUNCE_ICON: &str = "bounce";
 /// The Loop button's description in each mode, and what a press says.
 pub(super) const LOOP_OFF_TEXT: &str =
-    "Loop is off: playback stops on the last frame. Press for Loop.";
+    "Loop is off: the Animation stops on the last frame. Press for Loop.";
 pub(super) const LOOP_TEXT: &str =
-    "Loop: after the last frame, playback goes back to the first. Press for Bounce.";
-pub(super) const BOUNCE_TEXT: &str = "Bounce: playback goes forward to the last frame, then backward to the first, and again. Press to turn looping off.";
-pub(super) const LOOP_OFF_SAID: &str = "Loop off: playback stops on the last frame.";
-pub(super) const LOOP_SAID: &str = "Loop: after the last frame, playback goes back to the first.";
+    "Loop: after the last frame, the Animation goes back to the first. Press for Bounce.";
+pub(super) const BOUNCE_TEXT: &str = "Bounce: the Animation plays forward to the last frame, then backward to the first, and again. Press to turn looping off.";
+pub(super) const LOOP_OFF_SAID: &str = "Loop off: the Animation stops on the last frame.";
+pub(super) const LOOP_SAID: &str =
+    "Loop: after the last frame, the Animation goes back to the first.";
 pub(super) const BOUNCE_SAID: &str =
-    "Bounce: playback goes forward to the last frame, then backward to the first.";
+    "Bounce: the Animation plays forward to the last frame, then backward to the first.";
 /// The dialog's title.
 pub(super) const TITLE: &str = "Animate";
 /// Why Animate is greyed out with fewer than two saved times.
@@ -405,11 +406,7 @@ impl Animation {
             return None;
         };
         f.repeat = f.repeat.cycled();
-        Some(match f.repeat {
-            Repeat::Off => LOOP_OFF_SAID,
-            Repeat::Loop => LOOP_SAID,
-            Repeat::Bounce => BOUNCE_SAID,
-        })
+        Some(repeat_words(f.repeat).said)
     }
     /// Whether a step `by` frames moves at all (false at the first or last
     /// frame, or when not Ready).
@@ -539,7 +536,7 @@ impl Animation {
                     (
                         false,
                         Some(format!(
-                            "Last frame: playback stopped at t = {} s, frame {} of {}. Play starts again from the first.",
+                            "Last frame: the Animation stopped at t = {} s, frame {} of {}. Play starts again from the first.",
                             frame.time,
                             f.head.index + 1,
                             f.frames.len()
@@ -582,13 +579,11 @@ impl Animation {
 
     /// Collects a finished read: on success the first frame goes into
     /// `shown` (the result shown before is kept to restore) and the
-    /// Animation plays, or with `reduce_motion` waits on it for Play.
-    /// Returns what to say.
+    /// Animation waits on it, paused, for Play. Returns what to say.
     pub(super) fn poll(
         &mut self,
         ctx: &egui::Context,
         shown: &mut Option<Arc<Field>>,
-        reduce_motion: bool,
     ) -> Option<String> {
         let Phase::Reading(reading) = &self.phase else {
             return None;
@@ -609,35 +604,21 @@ impl Animation {
         match result {
             Ok(frames) if !frames.is_empty() => {
                 let previous = shown.replace(frames[0].clone());
-                let then = if reduce_motion {
-                    format!(
-                        "Paused at t = {} s, frame 1 of {}.",
-                        frames[0].time,
-                        frames.len()
-                    )
-                } else {
-                    format!("Playing at {} frames per second.", reading.fps)
-                };
                 let text = format!(
-                    "Animation ready: {} frames of {} from t = {} s to t = {} s. {then}",
+                    "Animation ready: {} frames of {} from t = {} s to t = {} s. Paused at t = {} s, frame 1 of {}.",
                     frames.len(),
                     frames[0].label(),
                     frames[0].time,
                     frames[frames.len() - 1].time,
+                    frames[0].time,
+                    frames.len(),
                 );
-                let due =
-                    (!reduce_motion).then(|| ctx.input(|i| i.time) + pick::period(reading.fps));
-                if due.is_some() {
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(pick::period(
-                        reading.fps,
-                    )));
-                }
                 self.phase = Phase::Ready(Frames {
                     frames,
                     head: Playhead::first(),
                     fps: reading.fps,
                     repeat: Repeat::default(),
-                    due,
+                    due: None,
                     previous,
                     range: None,
                 });
@@ -1058,11 +1039,41 @@ pub(super) fn play_button(ui: &mut egui::Ui, animation: &Animation, size: f32) -
     )
 }
 
-/// The Loop button's icon for `repeat`: off shows the Loop icon (unpressed).
-pub(super) fn repeat_icon(repeat: Repeat) -> &'static str {
+/// How a Loop mode is shown and said: the Loop button's name, icon and
+/// description, what a press says, and the order Export video describes.
+pub(super) struct RepeatWords {
+    pub(super) label: &'static str,
+    pub(super) icon: &'static str,
+    pub(super) description: &'static str,
+    pub(super) said: &'static str,
+    pub(super) export_order: &'static str,
+}
+
+/// The words and icon for `repeat`, in one place. Off shows the Loop icon
+/// (unpressed).
+pub(super) fn repeat_words(repeat: Repeat) -> RepeatWords {
     match repeat {
-        Repeat::Off | Repeat::Loop => LOOP_ICON,
-        Repeat::Bounce => BOUNCE_ICON,
+        Repeat::Off => RepeatWords {
+            label: LOOP,
+            icon: LOOP_ICON,
+            description: LOOP_OFF_TEXT,
+            said: LOOP_OFF_SAID,
+            export_order: "first to last, played once",
+        },
+        Repeat::Loop => RepeatWords {
+            label: LOOP,
+            icon: LOOP_ICON,
+            description: LOOP_TEXT,
+            said: LOOP_SAID,
+            export_order: "first to last, repeating",
+        },
+        Repeat::Bounce => RepeatWords {
+            label: BOUNCE,
+            icon: BOUNCE_ICON,
+            description: BOUNCE_TEXT,
+            said: BOUNCE_SAID,
+            export_order: "forward to the last, then back, repeating",
+        },
     }
 }
 
@@ -1071,19 +1082,15 @@ pub(super) fn repeat_icon(repeat: Repeat) -> &'static str {
 /// on.
 pub(super) fn loop_button(ui: &mut egui::Ui, animation: &Animation, size: f32) -> egui::Response {
     let repeat = animation.repeat().unwrap_or_default();
-    let (label, description) = match repeat {
-        Repeat::Off => (LOOP, LOOP_OFF_TEXT),
-        Repeat::Loop => (LOOP, LOOP_TEXT),
-        Repeat::Bounce => (BOUNCE, BOUNCE_TEXT),
-    };
+    let words = repeat_words(repeat);
     tool_button(
         ui,
         Tool {
             // One id for every mode, so focus stays on it as it cycles.
             id: "animation-loop",
-            icon: repeat_icon(repeat),
-            label,
-            description,
+            icon: words.icon,
+            label: words.label,
+            description: words.description,
             pressed: Some(repeat != Repeat::Off),
             enabled: true,
         },

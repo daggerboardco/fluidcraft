@@ -119,12 +119,7 @@ pub(super) fn delays(count: usize, fps: u32) -> Vec<u16> {
 /// What the dialog says about the frames: "8 frames in Bounce order (…),
 /// 12 frames per second, 0.67 s."
 pub(super) fn frames_text(count: usize, fps: u32, repeat: fluidcraft::animation::Repeat) -> String {
-    use fluidcraft::animation::Repeat;
-    let order = match repeat {
-        Repeat::Off => "first to last, played once",
-        Repeat::Loop => "first to last, repeating",
-        Repeat::Bounce => "forward to the last, then back, repeating",
-    };
+    let order = super::animation::repeat_words(repeat).export_order;
     let seconds = count as f64 / f64::from(fps.max(1));
     let mut text =
         format!("{count} pictures ({order}) at {fps} frames per second: {seconds:.2} s.");
@@ -307,6 +302,14 @@ impl Drop for Partial {
     }
 }
 
+/// The folder `target` is in: the current folder for a bare file name.
+fn folder_of(target: &Path) -> &Path {
+    target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 /// Checks the chosen file and its folder, without following links.
 fn check_target(target: &Path) -> Result<(), String> {
     let shown = target.display();
@@ -317,10 +320,7 @@ fn check_target(target: &Path) -> Result<(), String> {
         Ok(m) if m.is_dir() => return Err(format!("{shown} is a folder. Choose a file name.")),
         _ => {}
     }
-    let folder = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let folder = folder_of(target);
     match std::fs::symlink_metadata(folder) {
         Ok(m) if m.file_type().is_symlink() => Err(format!(
             "its folder {} is a link. Choose a file in another folder.",
@@ -338,10 +338,7 @@ fn check_target(target: &Path) -> Result<(), String> {
 /// beside it. Returns the hidden file, open for writing.
 pub(super) fn begin(target: &Path) -> Result<(Partial, std::fs::File), String> {
     check_target(target)?;
-    let folder = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let folder = folder_of(target);
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -527,11 +524,11 @@ impl Job {
     }
 
     /// Room for another picture: the worker is at most [`AHEAD`] behind.
-    pub(super) fn wants(&self) -> bool {
+    pub(super) fn has_room(&self) -> bool {
         self.sent < self.written.load(Ordering::Relaxed) + AHEAD
     }
     /// Hands the next picture to the worker. It never waits: call only
-    /// when [`Job::wants`] one.
+    /// when [`Job::has_room`].
     pub(super) fn send(&mut self, picture: Picture) {
         if let Some(sender) = &self.sender {
             if sender.send(picture).is_ok() {
@@ -602,7 +599,7 @@ pub(super) fn native_chooser(dialog: rfd::AsyncFileDialog) -> Chooser {
 
 /// Tests: a chooser that answers `path`.
 #[cfg(test)]
-pub(super) fn answer(path: PathBuf) -> Chooser {
+pub(super) fn chooser_answering(path: PathBuf) -> Chooser {
     Arc::new(move |_, _| Ok(Some(path.clone())))
 }
 
@@ -635,7 +632,7 @@ enum Phase {
 }
 
 /// Export video's dialog, Save chooser and running job. The Results view
-/// gives the frames and how to paint them (`fields::Still`).
+/// gives the frames and how to paint them (`fields::picture::Still`).
 #[derive(Default)]
 pub(super) struct Export {
     phase: Phase,
@@ -652,7 +649,7 @@ pub(super) struct Export {
 impl Export {
     /// A new, idle export keeping the Save chooser (a closed study stops
     /// its export).
-    pub(super) fn fresh(&mut self) -> Self {
+    pub(super) fn idle_keeping_chooser(&mut self) -> Self {
         Self {
             chooser: self.chooser.take(),
             dialog: self.dialog.take(),
@@ -814,7 +811,7 @@ impl Export {
             return None;
         };
         // One picture a frame keeps the app responsive.
-        if run.job.sent() < run.frames.len() && run.job.wants() {
+        if run.job.sent() < run.frames.len() && run.job.has_room() {
             let (field, time) = &run.frames[run.job.sent()];
             let picture = offscreen(ctx, run.size, |painter, rect| {
                 (run.paint)(painter, rect, field, time)

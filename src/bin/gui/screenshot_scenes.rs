@@ -1211,7 +1211,8 @@ fn animation_scenes() {
         }
         shot.click(&mut app, "Advanced");
         shot.snap(&mut app, &dir, &format!("animate-dialog-{suffix}"));
-        // Reduce motion on: it waits on the first frame for Play (#141).
+        // Read, it waits paused on the first frame for Play. Reduce motion
+        // on only so later dialogs are snapped without their fade-in.
         app.prefs.reduce_motion = true;
         shot.click(&mut app, "OK");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -1293,7 +1294,7 @@ fn animation_scenes() {
         let sample = dir.join(format!("animation-export-sample-{suffix}.gif"));
         let (open, gate) = std::sync::mpsc::channel();
         app.fields.export.gate = Some(gate);
-        app.fields.export.chooser = Some(v::answer(sample.clone()));
+        app.fields.export.chooser = Some(v::chooser_answering(sample.clone()));
         shot.click(&mut app, "720p, 1280 × 720");
         shot.click(&mut app, v::EXPORT);
         open.send(()).unwrap();
