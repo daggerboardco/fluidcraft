@@ -1426,3 +1426,7 @@ fn units_scenes() {
         shot.save(&mut app, &dir, &format!("units-model-unit-resize-{suffix}"));
     }
 }
+
+/// The README's pictures (README.md, docs/images/readme/).
+#[path = "readme_scenes.rs"]
+mod readme;
