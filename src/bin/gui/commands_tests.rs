@@ -837,3 +837,32 @@ fn repeated_undo_of_an_import_keeps_one_private_copy() {
         app.status
     );
 }
+
+/// Change length units → resize scales the External volume's lengths and
+/// leaves its outer-face choices alone (#159); Undo puts the lengths back
+/// and keeps the choices.
+#[test]
+fn a_resize_leaves_the_outer_faces_alone() {
+    use fluidcraft::domain::{OuterFaces, Side};
+    use fluidcraft::units::{Resize, UnitSystem};
+    let mut app = Workspace::default();
+    app.domain.enabled = true;
+    let faces = OuterFaces {
+        lower: Side::Wall,
+        sides: Side::Wall,
+        ..Default::default()
+    };
+    app.domain.setup.outer_faces = faces;
+    let before = app.domain.setup.envelope_max;
+    let to = if app.unit_system == UnitSystem::InchFahrenheit {
+        UnitSystem::Centimetre
+    } else {
+        UnitSystem::InchFahrenheit
+    };
+    assert!(app.change_length_units(to, Resize::KeepNumbers));
+    assert_ne!(app.domain.setup.envelope_max, before, "the lengths resize");
+    assert_eq!(app.domain.setup.outer_faces, faces);
+    app.undo();
+    assert_eq!(app.domain.setup.envelope_max, before);
+    assert_eq!(app.domain.setup.outer_faces, faces);
+}
