@@ -62,3 +62,40 @@ async fn with_nothing_set_every_side_is_slip() {
         }
     }
 }
+
+/// Each field's condition on a no-slip side group: the box's walls before
+/// #159.
+const WALL: [&str; 4] = [
+    "type noSlip;",
+    "type zeroGradient;",
+    "type zeroGradient;",
+    "type fixedValue; value uniform 1e-05;",
+];
+
+/// Each side group set to a wall on its own is written as no-slip; the
+/// others stay Slip/Symmetry, and the inlet and outlet keep their
+/// conditions whatever is chosen.
+#[tokio::test]
+async fn each_side_group_can_be_a_wall_on_its_own() {
+    let plain = fields(&["--domain", &domain("")]).await;
+    let ends = |written: &[String; 4]| {
+        (written.iter())
+            .flat_map(|field| ["inlet", "outlet"].map(|end| condition(field, end)))
+            .collect::<Vec<_>>()
+    };
+    for (group, patch) in SIDES
+        .iter()
+        .enumerate()
+        .map(|(i, patch)| (["lower", "upper", "sides"][i], *patch))
+    {
+        let setup = domain(&format!(r#""outer_faces":{{"{group}":"wall"}}"#));
+        let written = fields(&["--domain", &setup]).await;
+        for (i, field) in written.iter().enumerate() {
+            for side in SIDES {
+                let expected = if side == patch { WALL[i] } else { SLIP[i] };
+                assert_eq!(condition(field, side), expected, "{group} {side}: {field}");
+            }
+        }
+        assert_eq!(ends(&written), ends(&plain), "{group}");
+    }
+}
