@@ -1,10 +1,15 @@
 //! Animation of the active Scenario's saved times (#137, #139). Animate, at
 //! the right end of the View toolbar on Results, opens a short dialog that
 //! chooses the saved times; OK reads them on a worker thread, with progress
-//! and Cancel, and the view then shows the first frame, paused.
+//! and Cancel, and the view then plays them from the first frame (#141), or
+//! waits on it for Play with Reduce motion on.
 //!
 //! [`Animation`] is a state machine: Inactive → Configuring (the dialog) →
-//! Reading → Ready (paused on a frame). Ending it from any state goes back to
+//! Reading → Ready (paused on a frame) ⇄ Playing. Playing advances on the
+//! wall clock at the chosen frames per second, by the pure sequencing in
+//! `fluidcraft::animation` ([`pick::tick`], [`pick::next`]), and holds a
+//! frame while a cut for the current Planes is still being made, so a frame
+//! never mixes times. Ending it from any state goes back to
 //! Inactive: the dialog closes, a read is cancelled, or the frames are freed
 //! and the result loaded before is shown again. Each frame keeps the chosen
 //! result for every cell of the fluid (one value per cell, a vector as its
@@ -12,7 +17,7 @@
 //! are made from the frame's values and playback never reads from disk.
 use eframe::egui::{self, vec2, Color32, Sense};
 use fluidcraft::{
-    animation::{self as pick, Advanced, Resolution},
+    animation::{self as pick, Advanced, Playhead, Repeat, Resolution, Tick},
     fields::{self, Field, Limits, Mesh, Progress},
 };
 use solidcraft_ui_kit as kit;
@@ -35,6 +40,15 @@ pub(super) const STEP_FORWARD: &str = "Step forward";
 /// Fluidcraft (#137; `icons/step_back.svg`, `icons/step_forward.svg`).
 pub(super) const STEP_BACK_ICON: &str = "step_back";
 pub(super) const STEP_FORWARD_ICON: &str = "step_forward";
+/// Play and Pause: one button between the Step buttons, named for what it
+/// does next (#141); Space on the focused view does the same.
+pub(super) const PLAY: &str = "Play";
+pub(super) const PAUSE: &str = "Pause";
+/// Play is the pinned UI kit's `play` icon, used only for an Animation;
+/// Pause is two bars in Play's round button, drawn for Fluidcraft (#137;
+/// `icons/pause.svg`).
+pub(super) const PLAY_ICON: &str = "play";
+pub(super) const PAUSE_ICON: &str = "pause";
 /// The dialog's title.
 pub(super) const TITLE: &str = "Animate";
 /// Why Animate is greyed out with fewer than two saved times.
@@ -58,7 +72,9 @@ pub(super) enum State {
     Inactive,
     Configuring,
     Reading,
+    /// Paused on a frame.
     Ready,
+    Playing,
 }
 
 #[derive(Default)]
@@ -206,10 +222,15 @@ impl Drop for Reading {
 /// The frames read, in time order, and the one shown.
 pub(super) struct Frames {
     frames: Vec<Arc<Field>>,
-    index: usize,
-    /// Frames per second, for playback (#140).
-    #[allow(dead_code)]
+    /// The frame shown, and the way playback goes.
+    head: Playhead,
+    /// Frames per second while playing.
     fps: u32,
+    /// What playing does after the last frame (Off until #142).
+    repeat: Repeat,
+    /// While playing: the wall-clock time (seconds, egui's input time) the
+    /// frame shown gives way to the next. None while paused.
+    due: Option<f64>,
     /// The result shown before, shown again when the Animation ends.
     previous: Option<Arc<Field>>,
     /// The colour range over every frame, and what it was computed over
@@ -235,6 +256,7 @@ impl Animation {
             Phase::Inactive => State::Inactive,
             Phase::Configuring(_) => State::Configuring,
             Phase::Reading(_) => State::Reading,
+            Phase::Ready(Frames { due: Some(_), .. }) => State::Playing,
             Phase::Ready(_) => State::Ready,
         }
     }
@@ -282,7 +304,7 @@ impl Animation {
     /// The frame shown, while Ready.
     pub(super) fn frame(&self) -> Option<&Arc<Field>> {
         match &self.phase {
-            Phase::Ready(f) => f.frames.get(f.index),
+            Phase::Ready(f) => f.frames.get(f.head.index),
             _ => None,
         }
     }
@@ -321,7 +343,7 @@ impl Animation {
     /// The frame shown and how many there are, while Ready: (index, count).
     fn at(&self) -> Option<(usize, usize)> {
         match &self.phase {
-            Phase::Ready(f) => Some((f.index, f.frames.len())),
+            Phase::Ready(f) => Some((f.head.index, f.frames.len())),
             _ => None,
         }
     }
@@ -343,10 +365,11 @@ impl Animation {
                 .is_some_and(|next| next < count)
         })
     }
-    /// Step back (`by` = -1) or forward (1) while Ready: the frame `by`
-    /// away, stopping at the first and last, goes into `shown`. Returns what
-    /// to say (the frame and its time, and that it is the first or last),
-    /// and whether the frame shown changed; None when not Ready.
+    /// Step back (`by` = -1) or forward (1) while Ready or Playing (it
+    /// pauses first): the frame `by` away, stopping at the first and last,
+    /// goes into `shown`. Returns what to say (the frame and its time, and
+    /// that it is the first or last), and whether the frame shown changed;
+    /// None when there are no frames.
     pub(super) fn step(
         &mut self,
         by: isize,
@@ -356,9 +379,10 @@ impl Animation {
             return None;
         };
         let last = f.frames.len().checked_sub(1)?;
-        let next = f.index.saturating_add_signed(by).min(last);
-        let moved = next != f.index;
-        f.index = next;
+        let paused = f.due.take().is_some();
+        let next = f.head.index.saturating_add_signed(by).min(last);
+        let moved = next != f.head.index;
+        f.head.index = next;
         let frame = f.frames[next].clone();
         let place = format!("{} of {}, t = {} s.", next + 1, last + 1, frame.time);
         if moved {
@@ -369,20 +393,125 @@ impl Animation {
             (n, false) if n == last => format!("Last frame: frame {place}"),
             _ => format!("Frame {place}"),
         };
+        Some((
+            if paused {
+                format!("Paused. {text}")
+            } else {
+                text
+            },
+            moved,
+        ))
+    }
+    /// Play while Ready, from the frame shown, or from the first frame
+    /// again where playback stopped at the end (it goes into `shown`);
+    /// Pause while Playing. `now` is the wall clock (seconds). Returns what
+    /// to say and whether the frame shown changed; None when not Ready or
+    /// Playing.
+    pub(super) fn play_pause(
+        &mut self,
+        now: f64,
+        shown: &mut Option<Arc<Field>>,
+    ) -> Option<(String, bool)> {
+        let Phase::Ready(f) = &mut self.phase else {
+            return None;
+        };
+        let count = f.frames.len();
+        if f.due.take().is_some() {
+            let frame = f.frames.get(f.head.index)?;
+            return Some((
+                format!(
+                    "Paused at t = {} s, frame {} of {count}.",
+                    frame.time,
+                    f.head.index + 1
+                ),
+                false,
+            ));
+        }
+        let from = pick::play_from(f.head, count, f.repeat);
+        let moved = from.index != f.head.index;
+        f.head = from;
+        let frame = f.frames.get(from.index)?.clone();
+        f.due = Some(now + pick::period(f.fps));
+        let text = format!(
+            "Playing from t = {} s at {} frames per second.",
+            frame.time, f.fps
+        );
+        if moved {
+            *shown = Some(frame);
+        }
         Some((text, moved))
     }
-    /// What the view says about the frame: its time and place.
+    /// Playback's clock, every frame: while Playing and the frame shown is
+    /// due to give way, the next frame goes into `shown` if the cuts for
+    /// the current Planes are `ready` (else it holds); at the end it stops.
+    /// Asks for a repaint when the next frame is due. Returns whether the
+    /// frame shown changed, and what to say (only when it stops: playing
+    /// frames are not announced one by one).
+    pub(super) fn tick(
+        &mut self,
+        ctx: &egui::Context,
+        ready: bool,
+        shown: &mut Option<Arc<Field>>,
+    ) -> (bool, Option<String>) {
+        let Phase::Ready(f) = &mut self.phase else {
+            return (false, None);
+        };
+        let Some(due) = f.due else {
+            return (false, None);
+        };
+        let now = ctx.input(|i| i.time);
+        let wake = |seconds: f64| {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(seconds.max(0.0)))
+        };
+        match pick::tick(due, now, f.fps, ready) {
+            Tick::Wait(seconds) => {
+                wake(seconds);
+                (false, None)
+            }
+            // A finished cut asks for a repaint.
+            Tick::Hold => (false, None),
+            Tick::Advance { due } => match pick::next(f.head, f.frames.len(), f.repeat) {
+                Some(head) => {
+                    f.head = head;
+                    f.due = Some(due);
+                    *shown = Some(f.frames[head.index].clone());
+                    wake(due - now);
+                    (true, None)
+                }
+                None => {
+                    f.due = None;
+                    let frame = &f.frames[f.head.index];
+                    (
+                        false,
+                        Some(format!(
+                            "Last frame: playback stopped at t = {} s, frame {} of {}. Play starts again from the first.",
+                            frame.time,
+                            f.head.index + 1,
+                            f.frames.len()
+                        )),
+                    )
+                }
+            },
+        }
+    }
+    /// What the view says about the frame: playing or paused, its time
+    /// and place, and the keys.
     pub(super) fn description(&self) -> Option<String> {
         let Phase::Ready(f) = &self.phase else {
             return None;
         };
-        let field = f.frames.get(f.index)?;
-        Some(format!(
-            "Animation paused at t = {} s, frame {} of {}. Comma and period step a frame.",
-            field.time,
-            f.index + 1,
-            f.frames.len()
-        ))
+        let field = f.frames.get(f.head.index)?;
+        let (index, count) = (f.head.index + 1, f.frames.len());
+        Some(match f.due {
+            Some(_) => format!(
+                "Animation playing at t = {} s, frame {index} of {count}, {} frames per second. Space pauses; comma and period step a frame.",
+                field.time, f.fps
+            ),
+            None => format!(
+                "Animation paused at t = {} s, frame {index} of {count}. Space plays; comma and period step a frame.",
+                field.time
+            ),
+        })
     }
     /// Reading's progress: the fraction of bytes, frames read and total.
     pub(super) fn progress(&self) -> Option<(f32, usize, usize)> {
@@ -398,11 +527,13 @@ impl Animation {
 
     /// Collects a finished read: on success the first frame goes into
     /// `shown` (the result shown before is kept to restore) and the
-    /// Animation is Ready. Returns what to say.
+    /// Animation plays, or with `reduce_motion` waits on it for Play.
+    /// Returns what to say.
     pub(super) fn poll(
         &mut self,
         ctx: &egui::Context,
         shown: &mut Option<Arc<Field>>,
+        reduce_motion: bool,
     ) -> Option<String> {
         let Phase::Reading(reading) = &self.phase else {
             return None;
@@ -423,19 +554,35 @@ impl Animation {
         match result {
             Ok(frames) if !frames.is_empty() => {
                 let previous = shown.replace(frames[0].clone());
+                let then = if reduce_motion {
+                    format!(
+                        "Paused at t = {} s, frame 1 of {}.",
+                        frames[0].time,
+                        frames.len()
+                    )
+                } else {
+                    format!("Playing at {} frames per second.", reading.fps)
+                };
                 let text = format!(
-                    "Animation ready: {} frames of {} from t = {} s to t = {} s. Paused at t = {} s, frame 1 of {}.",
+                    "Animation ready: {} frames of {} from t = {} s to t = {} s. {then}",
                     frames.len(),
                     frames[0].label(),
                     frames[0].time,
                     frames[frames.len() - 1].time,
-                    frames[0].time,
-                    frames.len()
                 );
+                let due =
+                    (!reduce_motion).then(|| ctx.input(|i| i.time) + pick::period(reading.fps));
+                if due.is_some() {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(pick::period(
+                        reading.fps,
+                    )));
+                }
                 self.phase = Phase::Ready(Frames {
                     frames,
-                    index: 0,
+                    head: Playhead::first(),
                     fps: reading.fps,
+                    repeat: Repeat::default(),
+                    due,
                     previous,
                     range: None,
                 });
@@ -822,6 +969,40 @@ pub(super) fn step_button(
     )
 }
 
+/// Play or Pause on the View toolbar, between the Step buttons while Ready
+/// or Playing: one button, named for what it does next.
+pub(super) fn play_button(ui: &mut egui::Ui, animation: &Animation, size: f32) -> egui::Response {
+    let playing = animation.state() == State::Playing;
+    let (label, icon, description) = if playing {
+        (PAUSE, PAUSE_ICON, "Hold this frame (Space on the view).")
+    } else if animation.can_step(1) {
+        (
+            PLAY,
+            PLAY_ICON,
+            "Play the frames in time order (Space on the view).",
+        )
+    } else {
+        (
+            PLAY,
+            PLAY_ICON,
+            "Play again from the first frame (Space on the view).",
+        )
+    };
+    tool_button(
+        ui,
+        Tool {
+            // One id for both, so focus stays on it as it toggles.
+            id: "animation-play-pause",
+            icon,
+            label,
+            description,
+            pressed: None,
+            enabled: true,
+        },
+        size,
+    )
+}
+
 /// A View toolbar button that paints its Fluidcraft icon in full colour
 /// (the kit's icon buttons paint a single ink).
 struct Tool<'a> {
@@ -938,6 +1119,9 @@ impl Dialog {
     }
     pub(super) fn fps(&self) -> u32 {
         self.fps
+    }
+    pub(super) fn set_fps(&mut self, fps: u32) {
+        self.fps = fps;
     }
 }
 

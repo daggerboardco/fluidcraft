@@ -178,6 +178,9 @@ pub struct View {
     projected: Option<([u32; 8], Arc<egui::Mesh>)>,
     /// Animate on the View toolbar: its dialog, reading and frames (#139).
     pub(super) animation: super::animation::Animation,
+    /// The Reduce motion preference: a new Animation waits for Play
+    /// (#141). Set by the Workspace every frame.
+    pub(super) reduce_motion: bool,
     /// Tests: cut on worker threads whatever the mesh's size.
     #[cfg(test)]
     pub(super) cuts_on_workers: bool,
@@ -340,7 +343,7 @@ impl View {
         if waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
-        if let Some(text) = self.animation.poll(ctx, &mut self.data) {
+        if let Some(text) = self.animation.poll(ctx, &mut self.data, self.reduce_motion) {
             self.shown_changed();
             self.say(text);
         }
@@ -357,6 +360,16 @@ impl View {
             }
         }
         self.update_sections(ctx);
+        // Playback's clock, once the cuts for the current Planes are
+        // asked for: a frame waits for them, so it never mixes times.
+        let ready = self.cuts.values().all(|c| c.cutting.is_none());
+        let (moved, text) = self.animation.tick(ctx, ready, &mut self.data);
+        if moved {
+            self.shown_changed();
+        }
+        if let Some(text) = text {
+            self.say(text);
+        }
     }
     fn loaded(&mut self, result: Loaded) {
         match result {
@@ -863,8 +876,19 @@ impl View {
         );
     }
 
+    /// Play or Pause the Animation, and say so.
+    pub(super) fn play_pause(&mut self, now: f64) {
+        if let Some((text, moved)) = self.animation.play_pause(now, &mut self.data) {
+            if moved {
+                self.shown_changed();
+            }
+            self.say(text);
+        }
+    }
+
     /// Step back (`by` = -1) or forward (1) one frame while the Animation
-    /// is Ready, and say the frame and its time.
+    /// is Ready or Playing (it pauses first), and say the frame and its
+    /// time.
     pub(super) fn step_animation(&mut self, by: isize) {
         if let Some((text, moved)) = self.animation.step(by, &mut self.data) {
             if moved {
@@ -886,12 +910,13 @@ impl View {
     }
 
     /// Ends an active Animation because the user chose something else,
-    /// freeing its frames; the note to say, if it was active.
+    /// freeing its frames and showing the result loaded before; the note
+    /// to say, if it was active.
     fn end_animation_because(&mut self, why: &str) -> Option<String> {
         if !self.animation.active() {
             return None;
         }
-        self.animation = Default::default();
+        self.animation.end(&mut self.data);
         self.shown_changed();
         Some(format!("Animation ended: {why}."))
     }
@@ -920,18 +945,26 @@ impl View {
     pub(super) fn animate_tool(&mut self, ui: &mut egui::Ui, locked: bool, size: f32) {
         use super::animation as a;
         // Pressed once OK starts the Animation: while reading and after.
-        let pressed = matches!(self.animation.state(), a::State::Reading | a::State::Ready);
+        let pressed = matches!(
+            self.animation.state(),
+            a::State::Reading | a::State::Ready | a::State::Playing
+        );
         let unavailable = self.animate_unavailable(locked);
         if a::animate_button(ui, pressed, unavailable, size).clicked() {
             self.toggle_animation();
             return;
         }
-        // Laid out from the right: Step forward, then Step back to its left.
-        if self.animation.state() == a::State::Ready {
-            for by in [1, -1] {
-                if a::step_button(ui, &self.animation, by, size).clicked() {
-                    self.step_animation(by);
-                }
+        // Laid out from the right: Step forward, Play or Pause, then Step
+        // back.
+        if matches!(self.animation.state(), a::State::Ready | a::State::Playing) {
+            if a::step_button(ui, &self.animation, 1, size).clicked() {
+                self.step_animation(1);
+            }
+            if a::play_button(ui, &self.animation, size).clicked() {
+                self.play_pause(ui.input(|i| i.time));
+            }
+            if a::step_button(ui, &self.animation, -1, size).clicked() {
+                self.step_animation(-1);
             }
         }
         if let Some((fraction, read, total)) = self.animation.progress() {
@@ -1555,14 +1588,20 @@ impl View {
         for (key, shift) in keys {
             self.camera_key(key, shift);
         }
-        // Comma and period step the Animation one frame (#140).
-        if self.animation.state() == super::animation::State::Ready {
-            let (back, forward) = ui.input_mut(|i| {
+        // Comma and period step the Animation one frame (#140); Space plays
+        // and pauses (#141).
+        use super::animation::State;
+        if matches!(self.animation.state(), State::Ready | State::Playing) {
+            let (back, forward, play) = ui.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Comma),
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Period),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Space),
                 )
             });
+            if play {
+                self.play_pause(ui.input(|i| i.time));
+            }
             if back {
                 self.step_animation(-1);
             }

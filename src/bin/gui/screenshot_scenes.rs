@@ -23,6 +23,9 @@ struct Shot {
     textures: HashMap<egui::TextureId, egui::ColorImage>,
     /// The window size the scene is drawn at.
     size: egui::Vec2,
+    /// The clock (egui's input time) frames are drawn at, when set: an
+    /// Animation then plays only as the scene moves it on (#141).
+    clock: Option<f64>,
 }
 
 impl Shot {
@@ -36,6 +39,7 @@ impl Shot {
             ctx: crate::stage_layout_tests::context(),
             textures: HashMap::new(),
             size,
+            clock: None,
         }
     }
 
@@ -44,6 +48,7 @@ impl Shot {
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                 events,
+                time: self.clock,
                 ..Default::default()
             },
             |ui| app.render(ui),
@@ -1206,6 +1211,8 @@ fn animation_scenes() {
         }
         shot.click(&mut app, "Advanced");
         shot.snap(&mut app, &dir, &format!("animate-dialog-{suffix}"));
+        // Reduce motion on: it waits on the first frame for Play (#141).
+        app.prefs.reduce_motion = true;
         shot.click(&mut app, "OK");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while app.fields.animation.state() != crate::animation::State::Ready || app.fields.cutting()
@@ -1243,5 +1250,20 @@ fn animation_scenes() {
             &dir,
             &format!("animation-stepped-moved-plane-{suffix}"),
         );
+        // Playing from the first frame (#141), Pause shown: the clock is
+        // held so it is caught on its second frame.
+        while app.fields.animation.can_step(-1) {
+            shot.click(&mut app, crate::animation::STEP_BACK);
+        }
+        let start = shot.ctx.input(|i| i.time) + 1.0;
+        shot.clock = Some(start);
+        shot.click(&mut app, crate::animation::PLAY);
+        shot.clock = Some(start + 0.2);
+        shot.snap(&mut app, &dir, &format!("animation-playing-{suffix}"));
+        assert_eq!(
+            app.fields.animation.state(),
+            crate::animation::State::Playing
+        );
+        assert_eq!(app.fields.data.as_ref().unwrap().time, "0.5");
     }
 }

@@ -31,6 +31,13 @@ const MASTERS: &[(&str, &str, &str)] = &[
         "model",
         include_str!("icons/step_forward.svg"),
     ),
+    // Pause: two bars in Play's round button, between the Step buttons
+    // while playing (#141). Play is the kit's own `play`.
+    (
+        super::animation::PAUSE_ICON,
+        "model",
+        include_str!("icons/pause.svg"),
+    ),
 ];
 
 /// The look's icons with Fluidcraft's masters over them.
