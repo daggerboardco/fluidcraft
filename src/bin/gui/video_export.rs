@@ -524,11 +524,11 @@ impl Job {
     }
 
     /// Room for another picture: the worker is at most [`AHEAD`] behind.
-    pub(super) fn wants(&self) -> bool {
+    pub(super) fn has_room(&self) -> bool {
         self.sent < self.written.load(Ordering::Relaxed) + AHEAD
     }
     /// Hands the next picture to the worker. It never waits: call only
-    /// when [`Job::wants`] one.
+    /// when [`Job::has_room`].
     pub(super) fn send(&mut self, picture: Picture) {
         if let Some(sender) = &self.sender {
             if sender.send(picture).is_ok() {
@@ -599,7 +599,7 @@ pub(super) fn native_chooser(dialog: rfd::AsyncFileDialog) -> Chooser {
 
 /// Tests: a chooser that answers `path`.
 #[cfg(test)]
-pub(super) fn answer(path: PathBuf) -> Chooser {
+pub(super) fn chooser_answering(path: PathBuf) -> Chooser {
     Arc::new(move |_, _| Ok(Some(path.clone())))
 }
 
@@ -649,7 +649,7 @@ pub(super) struct Export {
 impl Export {
     /// A new, idle export keeping the Save chooser (a closed study stops
     /// its export).
-    pub(super) fn fresh(&mut self) -> Self {
+    pub(super) fn idle_keeping_chooser(&mut self) -> Self {
         Self {
             chooser: self.chooser.take(),
             dialog: self.dialog.take(),
@@ -811,7 +811,7 @@ impl Export {
             return None;
         };
         // One picture a frame keeps the app responsive.
-        if run.job.sent() < run.frames.len() && run.job.wants() {
+        if run.job.sent() < run.frames.len() && run.job.has_room() {
             let (field, time) = &run.frames[run.job.sent()];
             let picture = offscreen(ctx, run.size, |painter, rect| {
                 (run.paint)(painter, rect, field, time)

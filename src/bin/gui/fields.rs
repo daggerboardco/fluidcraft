@@ -288,7 +288,7 @@ impl View {
             units: std::mem::take(&mut self.units),
             legend_units: std::mem::take(&mut self.legend_units),
             // An export stops with the study; its Save chooser stays.
-            export: self.export.fresh(),
+            export: self.export.idle_keeping_chooser(),
             ..Default::default()
         };
     }
@@ -966,7 +966,7 @@ impl View {
     }
 
     /// What the view draws now, for an export.
-    fn still(&self) -> Option<Still> {
+    fn snapshot_for_export(&self) -> Option<Still> {
         let (mesh, data, scene) = (
             self.mesh.clone()?,
             self.data.as_ref()?,
@@ -1005,7 +1005,7 @@ impl View {
                     .export_frames()
                     .ok_or_else(|| "Export video stopped: the Animation ended".to_owned())?;
                 let still = self
-                    .still()
+                    .snapshot_for_export()
                     .ok_or_else(|| "Export video stopped: nothing is shown".to_owned())?;
                 let paint: super::video_export::Paint =
                     Box::new(move |painter, rect, field, time| {

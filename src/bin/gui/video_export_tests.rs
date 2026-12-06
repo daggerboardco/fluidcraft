@@ -97,7 +97,7 @@ fn export(
     size_choice: &str,
     path: &std::path::Path,
 ) -> String {
-    app.fields.export.chooser = Some(answer(path.to_owned()));
+    app.fields.export.chooser = Some(chooser_answering(path.to_owned()));
     click(app, ctx, size, EXPORT_VIDEO);
     frame_at(app, ctx, size, vec![]);
     click(app, ctx, size, size_choice);
@@ -258,7 +258,7 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
         // are in hand.
         let (open, gate) = std::sync::mpsc::channel();
         app.fields.export.gate = Some(gate);
-        app.fields.export.chooser = Some(answer(out.path().join("view.gif")));
+        app.fields.export.chooser = Some(chooser_answering(out.path().join("view.gif")));
         click(&mut app, &ctx, size, EXPORT_VIDEO);
         frame_at(&mut app, &ctx, size, vec![]);
         click(&mut app, &ctx, size, &Size::View.label(px));
@@ -412,7 +412,7 @@ fn progress_shows_while_writing_and_cancel_leaves_the_existing_file_as_it_was() 
     let mut app = animated(&ctx, size, &case);
     let (open, gate) = std::sync::mpsc::channel();
     app.fields.export.gate = Some(gate);
-    app.fields.export.chooser = Some(answer(target.clone()));
+    app.fields.export.chooser = Some(chooser_answering(target.clone()));
     click(&mut app, &ctx, size, EXPORT_VIDEO);
     frame_at(&mut app, &ctx, size, vec![]);
     click(&mut app, &ctx, size, EXPORT);
