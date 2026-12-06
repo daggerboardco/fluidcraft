@@ -22,6 +22,8 @@ mod geometry_import;
 mod geometry_tree;
 #[path = "gui/home.rs"]
 mod home;
+#[path = "gui/icons.rs"]
+mod icons;
 #[path = "gui/initial_conditions.rs"]
 mod initial_conditions;
 #[path = "gui/material_dialogs.rs"]
@@ -321,7 +323,7 @@ fn main() -> eframe::Result {
         "Fluidcraft",
         options,
         Box::new(move |cc| {
-            solidcraft_look::install(&cc.egui_ctx);
+            icons::install(&cc.egui_ctx);
             solidcraft_theme::apply(&cc.egui_ctx);
             let mut app = Workspace::with_preferences(
                 prefs,
@@ -2267,7 +2269,7 @@ mod tests {
     #[test]
     fn actual_workspace_frames_and_navigation() {
         let ctx = kit::test_support::context();
-        solidcraft_look::install(&ctx);
+        icons::install(&ctx);
         let mut app = Workspace::default();
         let mut textures = std::collections::HashMap::new();
         for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
@@ -2345,7 +2347,7 @@ mod tests {
         for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
             let ctx = kit::test_support::context();
             ctx.enable_accesskit();
-            solidcraft_look::install(&ctx);
+            icons::install(&ctx);
             let bounds = Rect::from_min_size(egui::Pos2::ZERO, size);
             let mut app = Workspace::default();
             for route in [
