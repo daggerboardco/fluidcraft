@@ -1080,3 +1080,209 @@ fn play_advances_at_the_chosen_frames_per_second_pause_holds_and_space_toggles()
         assert_eq!(shown_time(&app), "1.5");
     }
 }
+
+#[test]
+fn stepping_while_playing_pauses_first_then_steps_one_frame() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = playing(&ctx, size, &case, 4);
+        assert_eq!(app.fields.animation.state(), State::Playing);
+        // The Step forward button.
+        let from = shown_time(&app);
+        click(&mut app, &ctx, size, STEP_FORWARD);
+        assert_eq!(app.fields.animation.state(), State::Ready, "{size:?}");
+        let next = TIMES[TIMES.iter().position(|t| *t == from).unwrap() + 1];
+        assert_eq!(shown_time(&app), next);
+        assert!(
+            app.fields.status.starts_with("Paused. Frame "),
+            "{}",
+            app.fields.status
+        );
+        let now = ctx.input(|i| i.time);
+        frame_at_time(&mut app, &ctx, size, now + 10.0, vec![]);
+        assert_eq!(shown_time(&app), next, "it stays paused");
+        // Comma on the focused view while playing.
+        assert!(tab_to_at(&mut app, &ctx, size, "Field section view"));
+        let now = ctx.input(|i| i.time);
+        frame_at_time(&mut app, &ctx, size, now, vec![space()]);
+        assert_eq!(app.fields.animation.state(), State::Playing);
+        let from = shown_time(&app);
+        frame_at_time(
+            &mut app,
+            &ctx,
+            size,
+            now + 0.1,
+            vec![key(egui::Key::Comma, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.fields.animation.state(), State::Ready);
+        let back = TIMES[TIMES.iter().position(|t| *t == from).unwrap() - 1];
+        assert_eq!(shown_time(&app), back);
+        frame_at_time(&mut app, &ctx, size, now + 10.0, vec![]);
+        assert_eq!(shown_time(&app), back);
+    }
+}
+
+#[test]
+fn playback_stops_on_the_last_frame_and_play_starts_again_from_the_first() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = playing(&ctx, size, &case, 10);
+        let start = ctx.input(|i| i.time);
+        // A frame every 0.1 s: past the last frame, it stops there.
+        for k in 1..=20 {
+            frame_at_time(&mut app, &ctx, size, start + 0.1 * k as f64, vec![]);
+        }
+        assert_eq!(shown_time(&app), "2", "{size:?}");
+        assert_eq!(app.fields.animation.state(), State::Ready);
+        assert_eq!(
+            app.fields.status,
+            "Last frame: playback stopped at t = 2 s, frame 5 of 5. Play starts again from the first."
+        );
+        let t = tree(&mut app, &ctx, size);
+        let play = button(&t, PLAY).expect("Play");
+        assert_eq!(
+            play.description(),
+            Some("Play again from the first frame (Space on the view).")
+        );
+        // Play: from the first frame again.
+        click(&mut app, &ctx, size, PLAY);
+        assert_eq!(app.fields.animation.state(), State::Playing);
+        assert_eq!(shown_time(&app), "0");
+        assert_eq!(
+            app.fields.status,
+            "Playing from t = 0 s at 10 frames per second."
+        );
+        assert!(
+            app.fields.summary_text().contains("|U| at time 0:"),
+            "{}",
+            app.fields.summary_text()
+        );
+        // The Pause button has focus, named for what it does now.
+        let t = tree(&mut app, &ctx, size);
+        let focused = t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == t.focus)
+            .unwrap()
+            .1
+            .clone();
+        assert_eq!(focused.label(), Some(PAUSE), "{size:?}");
+    }
+}
+
+#[test]
+fn with_reduce_motion_on_nothing_moves_until_play() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        // `animated` reads with Reduce motion on.
+        let mut app = animated(&ctx, size, &case);
+        assert!(app.prefs.reduce_motion);
+        assert_eq!(app.fields.animation.state(), State::Ready);
+        assert_eq!(
+            app.fields.status,
+            "Animation ready: 5 frames of |U| from t = 0 s to t = 2 s. Paused at t = 0 s, frame 1 of 5."
+        );
+        let now = ctx.input(|i| i.time);
+        for k in 1..=10 {
+            frame_at_time(&mut app, &ctx, size, now + k as f64, vec![]);
+        }
+        assert_eq!(shown_time(&app), "0", "{size:?}");
+        let t = tree(&mut app, &ctx, size);
+        assert!(button(&t, PLAY).is_some() && button(&t, PAUSE).is_none());
+        // Play starts it.
+        click(&mut app, &ctx, size, PLAY);
+        assert_eq!(app.fields.animation.state(), State::Playing);
+        let now = ctx.input(|i| i.time);
+        frame_at_time(&mut app, &ctx, size, now + 1.0, vec![]);
+        assert_eq!(shown_time(&app), "0.5", "{size:?}");
+    }
+}
+
+#[test]
+fn a_plane_moved_while_playing_keeps_playing_and_never_draws_a_mixed_frame() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = playing(&ctx, size, &case, 4);
+        // A frame `dt` seconds on from the clock now (other frames drawn
+        // in between move it on too).
+        let after = |app: &mut Workspace, dt: f64| {
+            let now = ctx.input(|i| i.time);
+            frame_at_time(app, &ctx, size, now + dt, vec![]);
+        };
+        // Cuts on worker threads, as on a large mesh; the first is held.
+        app.fields.cuts_on_workers = true;
+        let (release, gate) = std::sync::mpsc::channel();
+        app.fields.cut_gate = Some(gate);
+        after(&mut app, 0.3);
+        let held = drawn_at_one_time(&mut app, &ctx, size);
+        let before = app.fields.section().unwrap();
+        // Move the Plane: its cut is made on a worker and held there.
+        let (axis, _) = app.fields.plane().unwrap();
+        app.fields
+            .set_plane(axis, if axis == Axis::X { 1.25 } else { 0.4 });
+        after(&mut app, 0.01);
+        assert!(app.fields.cutting(), "{size:?}");
+        // Frames fall due while the cut runs: the frame holds, the old
+        // cut keeps drawing it, and it is still playing.
+        for _ in 0..8 {
+            after(&mut app, 0.25);
+            assert_eq!(drawn_at_one_time(&mut app, &ctx, size), held, "{size:?}");
+            assert!(Arc::ptr_eq(&app.fields.section().unwrap(), &before));
+        }
+        assert_eq!(app.fields.animation.state(), State::Playing);
+        // The cut arrives: the moved Plane shows the held frame, then
+        // playback goes on to the next frames.
+        release.send(()).unwrap();
+        for _ in 0..2000 {
+            if !app.fields.cutting() {
+                break;
+            }
+            after(&mut app, 0.0);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!app.fields.cutting());
+        assert_eq!(
+            app.fields.section().unwrap().plane,
+            app.fields.current_plane()
+        );
+        let shown: f64 = shown_time(&app).parse().unwrap();
+        assert!(shown == held || shown == held + 0.5, "{shown} after {held}");
+        for _ in 0..4 {
+            after(&mut app, 0.25);
+            let t = drawn_at_one_time(&mut app, &ctx, size);
+            assert_eq!(t.to_string(), shown_time(&app));
+        }
+        assert!(
+            shown_time(&app).parse::<f64>().unwrap() > held,
+            "playback carried on"
+        );
+        // Turning the view while playing: it carries on.
+        let yaw = app.fields.yaw;
+        assert!(tab_to_at(&mut app, &ctx, size, "Field section view"));
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+        );
+        assert!(app.fields.yaw > yaw);
+    }
+}
+
+#[test]
+fn play_is_the_kits_play_icon_and_pause_the_owners_master() {
+    let _ctx = context();
+    assert!(!kit::icons::resolve(PLAY_ICON).placeholder);
+    assert!(!kit::icons::resolve(PAUSE_ICON).placeholder);
+    // Play is the kit's own, not a Fluidcraft master.
+    assert!(solidcraft_look::icons::SET.has_master(PLAY_ICON));
+    assert!(!solidcraft_look::icons::SET.has_master(PAUSE_ICON));
+}
