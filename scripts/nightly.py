@@ -55,26 +55,36 @@ def issue_body(commit, run_url):
             f'`{BRANCH}` passes again.\n')
 
 
-def report(github, commit, run_url):
-    """Opens, reopens or comments on the tracking issue; returns what it did."""
-    found = github.issues(TITLE)
+def update_tracking_issue(github, title, body_text, comment_text, labels=()):
+    """The ONE issue titled exactly `title`: an open one gets `comment_text` as a
+    comment, else the newest closed one is reopened (and given `labels` again) and gets
+    it, else a new issue is opened with `body_text` and `labels`. Returns what it did."""
+    found = github.issues(title)
     opened = sorted((i for i in found if i.get('state') == 'OPEN'), key=lambda i: i['number'])
     closed = sorted((i for i in found if i.get('state') != 'OPEN'), key=lambda i: i['number'])
-    with tempfile.TemporaryDirectory(prefix='fluidcraft-nightly-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='fluidcraft-tracking-') as tmp:
         body = Path(tmp) / 'body.md'
         if not opened and not closed:
-            body.write_text(issue_body(commit, run_url))
-            return f'Opened {github.create_issue(TITLE, body)}'
-        body.write_text(failure_text(commit, run_url))
+            body.write_text(body_text)
+            return f'Opened {github.create_issue(title, body, labels)}'
+        body.write_text(comment_text)
         if opened:
             tracking = opened[0]
             did = 'Commented on'
         else:
             tracking = closed[-1]
             github.reopen_issue(tracking['number'])
+            if labels:
+                github.add_labels(tracking['number'], labels)
             did = 'Reopened and commented on'
         github.comment_issue(tracking['number'], body)
         return f'{did} #{tracking["number"]} {tracking.get("url", "")}'.rstrip()
+
+
+def report(github, commit, run_url):
+    """Opens, reopens or comments on the tracking issue; returns what it did."""
+    return update_tracking_issue(github, TITLE, issue_body(commit, run_url),
+                                 failure_text(commit, run_url))
 
 
 def main(argv=None):

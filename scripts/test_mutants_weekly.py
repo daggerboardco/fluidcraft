@@ -193,5 +193,110 @@ class WeekBase(Case, unittest.TestCase):
         self.assertEqual(self.outputs(), {})
 
 
+HEAD = 'a' * 40
+BASE = 'b' * 40
+
+
+class TrackingIssue(Case, unittest.TestCase):
+    def shards(self, **files):
+        """Downloaded shard artifacts: files={'0/missed.txt': text, ...}."""
+        reports = self.out_dir / 'reports'
+        reports.mkdir(exist_ok=True)
+        for name, text in files.items():
+            shard, _, file = name.partition('/')
+            path = reports / f'mutants.out-shard-{shard}' / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return reports
+
+    def report(self, repo, reports=None, base=BASE):
+        args = ['report', '--commit', HEAD, '--run-url', RUN]
+        if base:
+            args += ['--base', base]
+        if reports is not None:
+            args += ['--reports', str(reports)]
+        return self.main(repo, *args)
+
+    def test_the_first_failure_opens_the_issue_with_the_survivors(self):
+        repo = self.repo()
+        reports = self.shards(**{
+            '0/missed.txt': 'src/grid.rs:58:29: replace < with <= in three_meshes\n',
+            '2/missed.txt': ('src/a.rs:7:5: replace f -> bool with true\n'
+                             'src/a.rs:12:9: delete ! in g\n'),
+            '3/timeout.txt': 'src/loop.rs:40:13: replace += with -= in solve\n',
+            '1/caught.txt': 'src/a.rs:3:1: replace h with ()\n'})
+        code, out = self.report(repo, reports)
+        self.assertEqual(code, 0, out)
+        [opened] = repo.issues()
+        self.assertEqual(opened['title'], mw.TITLE)
+        self.assertEqual(opened['labels'], ['ready-for-agent', 'bug'])
+        body = opened['body']
+        for text in (RUN, HEAD, BASE,
+                     '- `src/a.rs:7`: replace f -> bool with true',
+                     '- `src/a.rs:12`: delete ! in g',
+                     '- `src/grid.rs:58`: replace < with <= in three_meshes',
+                     '- `src/loop.rs:40`: replace += with -= in solve'):
+            self.assertIn(text, body)
+        self.assertNotIn('replace h with ()', body, 'caught mutants are not listed')
+        missed, timed_out = body.split('timed out', 1)
+        self.assertIn('src/grid.rs', missed)
+        self.assertNotIn('src/loop.rs', missed, 'a timeout is not a survivor')
+        self.assertLess(body.index('src/a.rs:7`'), body.index('src/a.rs:12`'),
+                        'sorted by file, then line')
+        self.assertIn('Opened https://github.com/R/issues/1', out)
+
+    def test_a_mutant_listed_by_two_shards_is_listed_once(self):
+        line = 'src/a.rs:7:5: replace f -> bool with true\n'
+        repo = self.repo()
+        self.report(repo, self.shards(**{'0/missed.txt': line, '1/missed.txt': line}))
+        self.assertEqual(repo.issues()[0]['body'].count('replace f -> bool'), 1)
+
+    def test_a_later_failure_comments_its_list_on_the_open_issue(self):
+        repo = self.repo(issues=[issue(4, labels=['bug'])])
+        reports = self.shards(**{'0/missed.txt': 'src/a.rs:7:5: delete ! in g\n'})
+        code, out = self.report(repo, reports)
+        self.assertEqual(code, 0, out)
+        [tracking] = repo.issues()
+        [comment] = tracking['comments']
+        for text in (RUN, HEAD, BASE, '- `src/a.rs:7`: delete ! in g'):
+            self.assertIn(text, comment)
+        self.assertFalse([c for c in repo.calls() if 'issue create' in c])
+
+    def test_a_closed_issue_is_reopened_ready_for_an_agent_again(self):
+        repo = self.repo(issues=[issue(3, state='CLOSED'),
+                                 issue(8, state='CLOSED', labels=['bug'])])
+        code, out = self.report(repo, self.shards(**{'0/missed.txt': 'src/a.rs:1:1: x\n'}))
+        self.assertEqual(code, 0, out)
+        older, newest = repo.issues()
+        self.assertEqual(newest['state'], 'OPEN')
+        self.assertEqual(sorted(newest['labels']), ['bug', 'ready-for-agent'])
+        self.assertEqual(len(newest['comments']), 1)
+        self.assertEqual(older['state'], 'CLOSED', 'only the newest is reopened')
+
+    def test_a_failure_without_any_mutant_list_still_reports_the_run(self):
+        """The base decision, the build or the baseline tests failed: no verdict."""
+        repo = self.repo()
+        code, out = self.report(repo, reports=None, base='')
+        self.assertEqual(code, 0, out)
+        body = repo.issues()[0]['body']
+        self.assertIn(RUN, body)
+        self.assertIn('No mutant was reported as missed or timed out', body)
+
+    def test_a_long_list_is_cut_to_fit_an_issue(self):
+        lines = ''.join(f'src/a.rs:{n}:1: replace f with {n}\n' for n in range(1, 2001))
+        repo = self.repo()
+        self.report(repo, self.shards(**{'0/missed.txt': lines}))
+        body = repo.issues()[0]['body']
+        self.assertLess(len(body), 60000)
+        self.assertIn('src/a.rs:1`', body)
+        self.assertIn(f'and {2000 - mw.LISTED} more', body)
+        self.assertIn('mutants.out-shard-', body, 'says where the rest is')
+
+    def test_a_failure_to_reach_issues_fails_the_report(self):
+        code, out = self.report(self.repo(fail_issues=True))
+        self.assertEqual(code, 1)
+        self.assertIn('HTTP 502', out)
+
+
 if __name__ == '__main__':
     unittest.main()

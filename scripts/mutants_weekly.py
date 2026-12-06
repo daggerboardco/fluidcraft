@@ -33,6 +33,10 @@ BRANCH = 'main'
 EVENT = 'schedule'
 WEEK = 7 * 24 * 3600
 TITLE = 'Weekly mutation testing finds untested code on main'
+LABELS = ('ready-for-agent', 'bug')
+# Mutants listed per kind; the rest are in the run's artifacts (an issue holds 65536
+# characters).
+LISTED = 150
 
 
 class GitError(Exception):
@@ -84,6 +88,69 @@ def rust_changed(tree, base, commit):
     return [n for n in names.splitlines() if n]
 
 
+def mutants(reports, name):
+    """The (file, line, mutation) listed in every `name` (missed.txt, timeout.txt) under
+    the downloaded shard artifacts, once each, by file and line. cargo-mutants writes
+    one mutant a line: `src/a.rs:7:5: replace f -> bool with true`."""
+    found = set()
+    for path in sorted(Path(reports).rglob(name)) if reports else ():
+        if any(part.endswith('.old') for part in path.parts):
+            continue
+        for line in path.read_text(errors='replace').splitlines():
+            file, _, rest = line.strip().partition(':')
+            number, _, rest = rest.partition(':')
+            _column, _, mutation = rest.partition(':')
+            if file and number.isdigit() and mutation.strip():
+                found.add((file, int(number), mutation.strip()))
+            elif line.strip():
+                found.add((line.strip(), 0, ''))
+    return sorted(found)
+
+
+def listing(heading, found):
+    if not found:
+        return ''
+    lines = [f'- `{file}:{number}`: {mutation}' if number else f'- `{file}`'
+             for file, number, mutation in found[:LISTED]]
+    if len(found) > LISTED:
+        lines.append(f'- and {len(found) - LISTED} more: see the run\'s '
+                     '`mutants.out-shard-*` artifacts.')
+    return f'{heading} ({len(found)}):\n\n' + '\n'.join(lines) + '\n\n'
+
+
+def failure_text(commit, base, run_url, reports):
+    missed = mutants(reports, 'missed.txt')
+    timed_out = mutants(reports, 'timeout.txt')
+    since = f' in the code changed since {base}' if base else ''
+    text = (f'The weekly mutation test failed on `{BRANCH}` at {commit}{since}: {run_url}\n\n'
+            + listing('Mutants no test caught', missed)
+            + listing('Mutants whose tests timed out (not survivors: probably an endless '
+                      'loop, or a timeout too low)', timed_out))
+    if not missed and not timed_out:
+        text += ('No mutant was reported as missed or timed out: the run failed before a '
+                 'verdict (the base decision, the build, or the tests failing without any '
+                 'mutation). Its log says which.\n')
+    return text
+
+
+def issue_body(commit, base, run_url, reports):
+    return (failure_text(commit, base, run_url, reports) + '\n'
+            'The weekly workflow (`.github/workflows/mutants.yml`) runs cargo-mutants on the '
+            f'code `{BRANCH}` changed since the last weekly run that passed. Fix this in a '
+            'normal pull request: add the test that catches each missed mutant, or a '
+            'justified `exclude_re` in `.cargo/mutants.toml` (CONTRIBUTING.md, "Mutation '
+            'testing"). A failed week leaves its base where it was, so these mutants are '
+            'reported again each week, as a comment here, until a weekly run passes; a '
+            'closed issue is reopened. Close it once they are fixed.\n')
+
+
+def report(github, commit, base, run_url, reports):
+    """Opens, reopens or comments on the tracking issue; returns what it did."""
+    return nightly.update_tracking_issue(
+        github, TITLE, issue_body(commit, base, run_url, reports),
+        failure_text(commit, base, run_url, reports), LABELS)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -96,8 +163,14 @@ def main(argv=None):
     changes.add_argument('--commit', required=True)
     changes.add_argument('--tree', type=Path, default=Path('.'),
                          help='a checkout of main with its history (default: here)')
+    reporting = commands.add_parser('report', help='open or update the tracking issue')
+    reporting.add_argument('--commit', required=True)
+    reporting.add_argument('--run-url', required=True)
+    reporting.add_argument('--base', default='', help="the week's base, when it was decided")
+    reporting.add_argument('--reports', type=Path,
+                           help='the downloaded mutants.out-shard-* artifacts')
     # Options may come after the command too.
-    for sub in (changes,):
+    for sub in (changes, reporting):
         sub.add_argument('--gh', default=argparse.SUPPRESS, help=argparse.SUPPRESS)
         sub.add_argument('--repo', default=argparse.SUPPRESS)
         sub.add_argument('--github-output', type=Path, default=argparse.SUPPRESS)
@@ -108,6 +181,9 @@ def main(argv=None):
         return 2
     github = rd.GitHub(args.gh, args.repo)
     try:
+        if args.command == 'report':
+            print(report(github, args.commit, args.base, args.run_url, args.reports))
+            return 0
         base, why = week_base(github, args.tree, args.commit)
         changed = rust_changed(args.tree, base, args.commit)
         if changed:
