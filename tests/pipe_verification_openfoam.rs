@@ -1,5 +1,6 @@
 //! Opt-in numerical verification of internal flow on straight pipes against
-//! theory (docs/internal-flow.md#verification). Needs the OpenFOAM
+//! theory (docs/internal-flow.md#verification); the thresholds are the
+//! verification contract's (docs/verification.md). Needs the OpenFOAM
 //! Foundation 14 environment:
 //!
 //! `cargo test --release --test pipe_verification_openfoam -- --ignored --nocapture --test-threads 1`
@@ -148,6 +149,7 @@ async fn laminar_poiseuille_pipe_matches_theory() {
         2. * d.bulk,
         100. * centre_error
     );
+    // Case preconditions, not V thresholds.
     assert!((re - 100.).abs() < 5., "Re {re}");
     // V1 and V2 (docs/verification.md).
     assert!(gradient_error.abs() < 0.03, "dp/dx error {gradient_error}");
@@ -189,6 +191,7 @@ async fn laminar_pipe_grid_convergence() {
             value: d.gradient / theory,
         });
     }
+    assert!(samples.iter().all(|s| s.value.is_finite()), "{samples:?}");
     let values = samples.iter().map(|s| s.value);
     let spread = values.clone().fold(f64::MIN, f64::max) - values.fold(f64::MAX, f64::min);
     println!(
@@ -266,6 +269,7 @@ async fn turbulent_pipe_friction_factor_matches_blasius() {
         100. * error,
         100. * (f / haaland - 1.)
     );
+    // Case preconditions, not V thresholds.
     assert!((re - 10_000.).abs() < 500., "Re {re}");
     assert!(development.abs() < 0.01, "not developed: {development}");
     // V4 (docs/verification.md).

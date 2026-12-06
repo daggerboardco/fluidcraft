@@ -45,6 +45,7 @@ pub fn three_meshes(fine: Sample, medium: Sample, coarse: Sample) -> Option<Conv
     // p from |ln|e32/e21| + q(p)| / ln r21, q(p) = ln((r21^p − s)/(r32^p − s)),
     // solved by fixed-point iteration (Celik eq. 3).
     let mut p: f64 = 2.0;
+    let mut converged = false;
     for _ in 0..200 {
         let q = ((r21.powf(p) - s) / (r32.powf(p) - s)).ln();
         let next = ((ratio.abs()).ln() + q).abs() / r21.ln();
@@ -53,9 +54,13 @@ pub fn three_meshes(fine: Sample, medium: Sample, coarse: Sample) -> Option<Conv
         }
         if (next - p).abs() < 1e-10 {
             p = next;
+            converged = true;
             break;
         }
         p = next;
+    }
+    if !converged {
+        return None;
     }
     let extrapolated = (r21.powf(p) * fine.value - medium.value) / (r21.powf(p) - 1.0);
     let fine_difference = (e21 / fine.value).abs();
@@ -147,6 +152,24 @@ mod tests {
             )
             .is_none(),
             "not finer"
+        );
+        assert!(
+            three_meshes(
+                same,
+                Sample { h: 2.0, value: 1.1 },
+                Sample { h: 1.5, value: 1.2 }
+            )
+            .is_none(),
+            "coarse not coarser than medium"
+        );
+        assert!(
+            three_meshes(
+                Sample { h: 1.0, value: 0.0 },
+                Sample { h: 2.0, value: 0.1 },
+                Sample { h: 4.0, value: 0.3 }
+            )
+            .is_none(),
+            "finest value zero"
         );
     }
 }

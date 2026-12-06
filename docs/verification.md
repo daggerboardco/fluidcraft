@@ -18,7 +18,7 @@ Approved by the owner on 2026-12-06 (#3).
 | V3 | same, on three of the app's meshes (cell sizes 1.0, 0.707, 0.5 mm) | spread of dp/dx / theory | the three values | ≤ 2 %; a non-monotonic sequence is reported, and no discretisation uncertainty is claimed | enforced: `laminar_pipe_grid_convergence`; measured below |
 | V4 | Turbulent straight pipe, Re 10 000, k-omega SST | Darcy friction factor | Blasius, 0.316 Re^-¼ (Haaland printed alongside) | 10 % | enforced: `turbulent_pipe_friction_factor_matches_blasius` |
 | V5 | same | wall y+ | the wall treatment's target | mean 1–10, max < 30 | enforced: same test |
-| V6 | Any run | mass imbalance, \|outlet − inlet\| / inlet | conservation | 0.1 % | approved; not enforced until one measured run is recorded; shown in the Summary with #33 |
+| V6 | Any run | mass imbalance, \|outlet − inlet\| / inlet | conservation | 0.1 % | approved; not enforced until one measured run is recorded; to be shown in the Summary (#33) |
 | V7 | Serial vs 2 and 4 ranks, laminar pipe | dp/dx, outlet flow | the serial run | 0.1 % | approved; not enforced until one measured run is recorded (#149) |
 | V8 | Plane Couette | velocity profile, L∞ | u = V y / h | 1 % | approved; case not built yet (#148) |
 
@@ -47,7 +47,7 @@ FLUIDCRAFT_VERIFY_RANKS=4 cargo test --release --test pipe_verification_openfoam
 | 0.707 mm | 57 028 | 0.591 mm | 0.98996 (−1.00 %) |
 | 1.000 mm | 24 600 | 0.782 mm | 0.99137 (−0.86 %) |
 
-- Spread 0.58 %, within V3's 2 %. All three are within 1.0 % of Hagen–Poiseuille.
+- Spread 0.58 %, within V3's 2 %. All three are within 1.0 % of Hagen–Poiseuille (medium −1.00 %).
 - The sequence is **not monotonic** (the medium mesh is furthest from theory), so the
   Celik et al. (2008) observed order, extrapolated value and GCI are not a valid
   uncertainty and are not claimed. The app's mesher does not refine wall layers and

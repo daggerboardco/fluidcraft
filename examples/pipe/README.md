@@ -66,13 +66,13 @@ straight pipes instead (below).
 The internal-flow settings are checked on straight 10 mm pipes against theory
 ([verification](../../docs/internal-flow.md#straight-pipes-against-theory)):
 
-| Case | Quantity | Measured error | Tolerance |
+| Case | Quantity | Measured error | Threshold ([contract](../../docs/verification.md)) |
 |---|---|---|---|
-| Laminar Poiseuille, Re = 100 | dp/dx vs 32 ν U / D² | −0.42 % | 3 % |
-| Laminar Poiseuille, Re = 100 | centreline speed vs 2 U | −0.51 % | 3 % |
-| Turbulent, Re = 10,000, k-omega SST, 60 D pipe, 35–50 D | friction factor vs Blasius | +8.69 % (+11.20 % vs Haaland) | 10 % |
-| Turbulent: developed profile | max \|U\| change 35 → 50 D | +0.34 % | 1 % |
-| Turbulent: wall y+ (yPlus function object) | min / mean / max | 3.73 / 3.90 / 7.95 | mean 1–10, max < 30 |
+| Laminar Poiseuille, Re = 100 | dp/dx vs 32 ν U / D² | −0.42 % | V1 |
+| Laminar Poiseuille, Re = 100 | centreline speed vs 2 U | −0.51 % | V2 |
+| Turbulent, Re = 10,000, k-omega SST, 60 D pipe, 35–50 D | friction factor vs Blasius | +8.69 % (+11.20 % vs Haaland) | V4 |
+| Turbulent: developed profile | max \|U\| change 35 → 50 D | +0.34 % | case precondition |
+| Turbulent: wall y+ (yPlus function object) | min / mean / max | 3.73 / 3.90 / 7.95 | V5 |
 
 The laminar errors are unchanged after the convection schemes dropped `bounded`.
 The turbulent friction factor is about 9 % above Blasius in fully developed flow:
