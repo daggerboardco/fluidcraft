@@ -1,5 +1,5 @@
 //! Screenshot scenes for reviews of GUI changes: each named scene is drawn
-//! at 1280×800 from a fresh Workspace and context and written as a PNG into
+//! at 1280×800 (a few also at 900×600) from a fresh Workspace and context and written as a PNG into
 //! the folder named by `FLUIDCRAFT_SHOTS_DIR`. Ignored by default; run with
 //! `--ignored` and that variable set (see docs/gui.md).
 use super::*;
@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const SIZE: egui::Vec2 = vec2(1280.0, 800.0);
+/// The smallest window size the layout supports, for scenes that check it.
+const SMALL: egui::Vec2 = vec2(900.0, 600.0);
 /// Frames per scene: enough for every font and icon texture to be
 /// uploaded and every deferred layout to settle.
 const FRAMES: usize = 30;
@@ -19,21 +21,34 @@ const FRAMES: usize = 30;
 struct Shot {
     ctx: egui::Context,
     textures: HashMap<egui::TextureId, egui::ColorImage>,
+    /// The window size the scene is drawn at.
+    size: egui::Vec2,
+    /// The clock (egui's input time) frames are drawn at, when set: an
+    /// Animation then plays only as the scene moves it on (#141).
+    clock: Option<f64>,
 }
 
 impl Shot {
     fn new() -> Self {
+        Self::at(SIZE)
+    }
+
+    /// A scene drawn at `size` instead of [`SIZE`].
+    fn at(size: egui::Vec2) -> Self {
         Self {
             ctx: crate::stage_layout_tests::context(),
             textures: HashMap::new(),
+            size,
+            clock: None,
         }
     }
 
     fn frame(&mut self, app: &mut Workspace, events: Vec<egui::Event>) -> egui::FullOutput {
         let mut output = self.ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                 events,
+                time: self.clock,
                 ..Default::default()
             },
             |ui| app.render(ui),
@@ -153,7 +168,7 @@ impl Shot {
             &self.ctx,
             output.shapes,
             output.pixels_per_point,
-            Rect::from_min_size(egui::Pos2::ZERO, SIZE),
+            Rect::from_min_size(egui::Pos2::ZERO, self.size),
             &self.textures,
         )
         .save(dir.join(file_name(name)))
@@ -551,6 +566,19 @@ fn screenshot_scenes() {
     app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
     app.toolbar_solve();
     Shot::new().save(&mut app, &dir, "solve-unassigned");
+
+    // Solve's lightning bolt on the View toolbar, ready and held back, at
+    // both supported sizes (#138).
+    for (size, words) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let held = format!("solve-bolt-not-ready-{words}");
+        let mut app = external_on(fixtures, SOLVE, &held);
+        Shot::at(size).save(&mut app, &dir, &held);
+        let ready = fixtures.join(format!("solve-bolt-ready-{words}"));
+        std::fs::create_dir_all(&ready).unwrap();
+        let (mut app, _) = crate::stages::tests::open_case(&ready);
+        app.navigate(Route::Setup(SOLVE));
+        Shot::at(size).save(&mut app, &dir, &format!("solve-bolt-ready-{words}"));
+    }
 
     // An Environment outside the fluid's data: the warning, on Materials
     // and on Solve.
@@ -1103,4 +1131,213 @@ fn solver_setup_scenes() {
     app.prefs_dialog.installs = preferences::Pending::Ready(Vec::new());
     until(&mut shot, &mut app, "Set up solver…");
     shot.save(&mut app, &dir, "solver-13-preferences-arch");
+}
+
+/// Animate (#139, #140) at 900 × 600 and 1280 × 800: its dialog with
+/// Advanced shown, the first frame, paused, with its time over the view,
+/// then a later frame after Step forward with the Plane moved. The case is a box of cells with a wave of |U| moving
+/// along it, saved at nine times.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn animation_scenes() {
+    use fluidcraft::test_mesh::Style;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let fixtures = crate::test_dirs::tempdir().unwrap();
+    let case = fixtures.path().join("saved-case");
+    std::fs::create_dir_all(&case).unwrap();
+    let (n, hi) = ([24, 12, 16], [3.0, 1.5, 2.0]);
+    let mesh = test_mesh::grid(n, [0.0; 3], hi);
+    test_mesh::write_mesh(&case, &mesh, Style::Binary { label64: false }, false);
+    let times = ["0", "0.25", "0.5", "0.75", "1", "1.25", "1.5", "1.75", "2"];
+    for time in times {
+        let t: f64 = time.parse().unwrap();
+        let u: Vec<[f64; 3]> = (0..mesh.cells)
+            .map(|c| {
+                let (i, k) = (c % n[0], c / (n[0] * n[1]));
+                let x = i as f64 / n[0] as f64;
+                let z = k as f64 / n[2] as f64;
+                let wave = (std::f64::consts::TAU * (x - 0.5 * t)).sin();
+                [1.0 + 0.5 * wave * (1.0 - (2.0 * z - 1.0).powi(2)), 0.0, 0.0]
+            })
+            .collect();
+        test_mesh::write_field(
+            &case,
+            time,
+            "U",
+            Style::Binary { label64: false },
+            false,
+            &[],
+            &u,
+        );
+    }
+    let case = case.to_string_lossy().into_owned();
+    for (size, suffix) in [(SMALL, "900x600"), (SIZE, "1280x800")] {
+        let mut shot = Shot::at(size);
+        let mut app = Workspace {
+            converter: None,
+            stage: SOLVE,
+            home_page: false,
+            case: case.clone(),
+            ..Default::default()
+        };
+        shot.frame(&mut app, vec![]);
+        app.select_branch(crate::study_tree::Branch::Results);
+        let ctx = shot.ctx.clone();
+        app.fields.auto_load(&ctx, &case);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.fields.reading() || app.fields.section().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.fields.status
+            );
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        shot.click(&mut app, crate::animation::ANIMATE);
+        assert_eq!(
+            app.fields.animation.state(),
+            crate::animation::State::Configuring,
+            "{} {:?}",
+            app.fields.status,
+            app.fields.animate_unavailable(!app.case_editable())
+        );
+        for _ in 0..3 {
+            shot.frame(&mut app, vec![]);
+        }
+        shot.click(&mut app, "Advanced");
+        shot.snap(&mut app, &dir, &format!("animate-dialog-{suffix}"));
+        // Read, it waits paused on the first frame for Play. Reduce motion
+        // on only so later dialogs are snapped without their fade-in.
+        app.prefs.reduce_motion = true;
+        shot.click(&mut app, "OK");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.fields.animation.state() != crate::animation::State::Ready || app.fields.cutting()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.fields.status
+            );
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        shot.snap(&mut app, &dir, &format!("animation-first-frame-{suffix}"));
+        // Stepped forward three frames, then the Plane moved (#140): the
+        // moved Plane shows the same frame, in the range over all frames.
+        for _ in 0..3 {
+            shot.click(&mut app, crate::animation::STEP_FORWARD);
+        }
+        let (axis, offset) = app.fields.plane().unwrap();
+        let [lo, hi] = app.fields.mesh_for(&case).unwrap().bounds;
+        let a = axis as usize;
+        let moved = lo[a] + 0.3 * (hi[a] - lo[a]);
+        assert!((moved - offset).abs() > 1e-6);
+        app.fields.set_plane(axis, moved);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.fields.cutting()
+            || app.fields.section().unwrap().plane != app.fields.current_plane()
+        {
+            assert!(std::time::Instant::now() < deadline);
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        shot.snap(
+            &mut app,
+            &dir,
+            &format!("animation-stepped-moved-plane-{suffix}"),
+        );
+        // Playing from the first frame (#141), Pause shown: the clock is
+        // held so it is caught on its second frame.
+        while app.fields.animation.can_step(-1) {
+            shot.click(&mut app, crate::animation::STEP_BACK);
+        }
+        let start = shot.ctx.input(|i| i.time) + 1.0;
+        shot.clock = Some(start);
+        shot.click(&mut app, crate::animation::PLAY);
+        shot.clock = Some(start + 0.2);
+        shot.snap(&mut app, &dir, &format!("animation-playing-{suffix}"));
+        assert_eq!(
+            app.fields.animation.state(),
+            crate::animation::State::Playing
+        );
+        assert_eq!(app.fields.data.as_ref().unwrap().time, "0.5");
+        // The Loop button pressed once (Loop) and again (Bounce) while it
+        // plays (#142), the clock still held. The Results status is a live
+        // region that changes at most every 0.3 s of real time: wait it out
+        // so each shot shows its own announcement.
+        let gap = std::time::Duration::from_millis(350);
+        for name in ["loop", "bounce"] {
+            std::thread::sleep(gap);
+            shot.click(&mut app, crate::animation::LOOP);
+            std::thread::sleep(gap);
+            shot.snap(&mut app, &dir, &format!("animation-{name}-{suffix}"));
+        }
+        assert_eq!(
+            app.fields.animation.repeat(),
+            Some(fluidcraft::animation::Repeat::Bounce)
+        );
+        // Export video… (#143): its dialog, then writing (two of the
+        // Bounce pass's pictures done) with progress and Cancel export. The
+        // larger size also writes a sample file at 720p.
+        use crate::video_export as v;
+        std::thread::sleep(gap);
+        shot.click(&mut app, v::EXPORT_VIDEO);
+        for _ in 0..3 {
+            shot.frame(&mut app, vec![]);
+        }
+        shot.snap(&mut app, &dir, &format!("animation-export-dialog-{suffix}"));
+        let sample = dir.join(format!("animation-export-sample-{suffix}.gif"));
+        let (open, gate) = std::sync::mpsc::channel();
+        app.fields.export.gate = Some(gate);
+        app.fields.export.chooser = Some(v::chooser_answering(sample.clone()));
+        shot.click(&mut app, "720p, 1280 × 720");
+        shot.click(&mut app, v::EXPORT);
+        open.send(()).unwrap();
+        open.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app
+            .fields
+            .export
+            .progress()
+            .is_none_or(|(_, done, _)| done < 2)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.fields.status
+            );
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(gap);
+        shot.snap(
+            &mut app,
+            &dir,
+            &format!("animation-export-progress-{suffix}"),
+        );
+        drop(open);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while app.fields.export.progress().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.fields.status
+            );
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            app.fields.status.starts_with("Video exported"),
+            "{}",
+            app.fields.status
+        );
+        if size != SIZE {
+            std::fs::remove_file(&sample).unwrap();
+        }
+    }
 }

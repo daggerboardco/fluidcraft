@@ -1,5 +1,7 @@
 #[path = "gui/accessibility.rs"]
 mod accessibility;
+#[path = "gui/animation.rs"]
+mod animation;
 #[path = "gui/boundary_conditions.rs"]
 mod boundary_conditions;
 #[path = "gui/commands.rs"]
@@ -22,6 +24,8 @@ mod geometry_import;
 mod geometry_tree;
 #[path = "gui/home.rs"]
 mod home;
+#[path = "gui/icons.rs"]
+mod icons;
 #[path = "gui/initial_conditions.rs"]
 mod initial_conditions;
 #[path = "gui/material_dialogs.rs"]
@@ -84,6 +88,8 @@ mod toolbar;
 mod unit_fields;
 #[path = "gui/update_check.rs"]
 mod update_check;
+#[path = "gui/video_export.rs"]
+mod video_export;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/view_focus_tests.rs"]
 mod view_focus_tests;
@@ -321,7 +327,7 @@ fn main() -> eframe::Result {
         "Fluidcraft",
         options,
         Box::new(move |cc| {
-            solidcraft_look::install(&cc.egui_ctx);
+            icons::install(&cc.egui_ctx);
             solidcraft_theme::apply(&cc.egui_ctx);
             let mut app = Workspace::with_preferences(
                 prefs,
@@ -798,6 +804,8 @@ impl Workspace {
             folder_dialog,
             ..Default::default()
         };
+        // Export video's Save window, parented to the app's window (#143).
+        app.fields.export.dialog = Some(app.folder_dialog.clone());
         // Start-up reads no case: a stale lock is cleared when its case is
         // opened, so a slow mount among the recent cases never delays it.
         let my_notice = app.load_my_materials();
@@ -1919,6 +1927,10 @@ impl Workspace {
         // Collect a finished saved-field read on any stage, so it never keeps
         // recovery (or anything else waiting on it) blocked off Results.
         self.fields.collect(ctx);
+        // An Animation lives on Results only: leaving it frees the frames.
+        if self.home_page || self.stage != RESULTS {
+            self.fields.leave_results();
+        }
         self.history_worker_focus(ctx);
         self.document_frame(ctx);
         self.history_worker_focus(ctx);
@@ -1948,6 +1960,9 @@ impl Workspace {
         self.geometry_dialog_ui(ctx);
         self.initial_dialog(ctx);
         self.boundary_dialog(ctx);
+        if self.stage == RESULTS && !self.home_page {
+            self.fields.animation_dialog(ctx);
+        }
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {
@@ -2267,7 +2282,7 @@ mod tests {
     #[test]
     fn actual_workspace_frames_and_navigation() {
         let ctx = kit::test_support::context();
-        solidcraft_look::install(&ctx);
+        icons::install(&ctx);
         let mut app = Workspace::default();
         let mut textures = std::collections::HashMap::new();
         for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
@@ -2345,7 +2360,7 @@ mod tests {
         for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
             let ctx = kit::test_support::context();
             ctx.enable_accesskit();
-            solidcraft_look::install(&ctx);
+            icons::install(&ctx);
             let bounds = Rect::from_min_size(egui::Pos2::ZERO, size);
             let mut app = Workspace::default();
             for route in [

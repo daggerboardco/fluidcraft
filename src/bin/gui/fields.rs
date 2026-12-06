@@ -7,6 +7,7 @@ use fluidcraft::{
     slices::{Range, Slices},
     units::LengthUnit,
 };
+use solidcraft_ui_kit as kit;
 use std::collections::BTreeMap;
 use std::sync::{atomic::AtomicBool, mpsc, Arc};
 
@@ -106,6 +107,9 @@ struct Scene {
     boundary_thinned: bool,
     range: [f64; 2],
     range_label: String,
+    /// Tests: the value drawn on each slice polygon, in draw order.
+    #[cfg(test)]
+    values: Vec<f64>,
 }
 
 /// Where the Results controls put keyboard focus next frame.
@@ -172,6 +176,18 @@ pub struct View {
     view_focus: super::accessibility::ViewFocus,
     scene: Option<Scene>,
     projected: Option<([u32; 8], Arc<egui::Mesh>)>,
+    /// Animate on the View toolbar: its dialog, reading and frames (#139).
+    pub(super) animation: super::animation::Animation,
+    /// Export video… while Animation is active (#143).
+    pub(super) export: super::video_export::Export,
+    /// The 3D view's size in pixels, as last drawn.
+    pub(super) view_pixels: Option<[u32; 2]>,
+    /// Tests: cut on worker threads whatever the mesh's size.
+    #[cfg(test)]
+    pub(super) cuts_on_workers: bool,
+    /// Tests: the next worker cut waits for this before it cuts.
+    #[cfg(test)]
+    pub(super) cut_gate: Option<mpsc::Receiver<()>>,
     #[cfg(test)]
     pub(super) layout: Option<(Rect, Rect)>,
     /// The colour legend's bounds as last drawn (bar and labels).
@@ -271,6 +287,8 @@ impl View {
             length: self.length,
             units: std::mem::take(&mut self.units),
             legend_units: std::mem::take(&mut self.legend_units),
+            // An export stops with the study; its Save chooser stays.
+            export: self.export.idle_keeping_chooser(),
             ..Default::default()
         };
     }
@@ -284,6 +302,10 @@ impl View {
         self.poll(ctx);
     }
     fn drop_results(&mut self) {
+        // Frees the frames and cancels a read and an export.
+        self.animation = Default::default();
+        self.export.close();
+        self.export.cancel();
         self.loading = None;
         self.cuts.clear();
         self.data = None;
@@ -326,6 +348,11 @@ impl View {
         if waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
+        if let Some(text) = self.animation.poll(ctx, &mut self.data) {
+            self.shown_changed();
+            self.say(text);
+        }
+        self.poll_export(ctx);
         for (id, result) in finished {
             match result {
                 // A cut for a plane that has since moved is dropped; the
@@ -339,6 +366,16 @@ impl View {
             }
         }
         self.update_sections(ctx);
+        // Playback's clock, once the cuts for the current Planes are
+        // asked for: a frame waits for them, so it never mixes times.
+        let ready = self.cuts.values().all(|c| c.cutting.is_none());
+        let (moved, text) = self.animation.tick(ctx, ready, &mut self.data);
+        if moved {
+            self.shown_changed();
+        }
+        if let Some(text) = text {
+            self.say(text);
+        }
     }
     fn loaded(&mut self, result: Loaded) {
         match result {
@@ -502,7 +539,10 @@ impl View {
             {
                 continue;
             }
-            if mesh.faces.len() < INLINE_CUT_FACES {
+            let inline = mesh.faces.len() < INLINE_CUT_FACES;
+            #[cfg(test)]
+            let inline = inline && !self.cuts_on_workers;
+            if inline {
                 cut.cutting = None;
                 match section::cut(&mesh, plane, &AtomicBool::new(false)) {
                     Ok(s) => self.set_section(id, s),
@@ -523,7 +563,13 @@ impl View {
             let flag = cancel.clone();
             let ctx = ctx.clone();
             let mesh = mesh.clone();
+            #[cfg(test)]
+            let gate = self.cut_gate.take();
             std::thread::spawn(move || {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    let _ = gate.recv();
+                }
                 let _ = sender.send(section::cut(&mesh, plane, &flag));
                 ctx.request_repaint();
             });
@@ -737,6 +783,8 @@ impl View {
         }
     }
     pub(super) fn load(&mut self, ctx: &egui::Context, case: &str) {
+        // Another result replaces the Animation's frames.
+        self.animation = Default::default();
         self.data = None;
         self.scene = None;
         let progress = Arc::new(Progress::default());
@@ -763,18 +811,7 @@ impl View {
                     Some(m) => m,
                     None => Arc::new(fields::load_mesh(&case_path, &limits, &worker)?),
                 };
-                let mut field = fields::load_field(&mesh, &time, &name, &limits, &worker)?;
-                // The solver's kinematic p is shown as static gage pressure,
-                // p × ρ with the density of the case's material snapshot
-                // (#171); a case without one shows p in m²/s², and so does
-                // one whose snapshot cannot be read, saying why.
-                if field.is_kinematic_pressure() {
-                    match fluidcraft::pressure::case_density(&case_path) {
-                        Ok(Some(rho)) => field = field.as_static_pressure(rho),
-                        Ok(None) => {}
-                        Err(e) => field.density_error = Some(format!("{e:#}")),
-                    }
-                }
+                let field = read_result(&case_path, &mesh, &time, &name, &limits, &worker)?;
                 Ok((mesh, Arc::new(field)))
             })();
             let _ = sender.send(result);
@@ -791,7 +828,46 @@ impl View {
     /// A saved-field read is in flight. Case operations that take the case
     /// lock (such as a recovery capture) wait for it, or the read fails.
     pub(super) fn reading(&self) -> bool {
-        self.loading.is_some()
+        self.loading.is_some() || self.animation.reading()
+    }
+
+    /// The result shown changed (a frame, or the result before it): the
+    /// scene and the summaries follow.
+    fn shown_changed(&mut self) {
+        self.scene = None;
+        self.projected = None;
+        self.refresh_summaries();
+    }
+
+    /// Why Animate is greyed out, if it is: an operation holds the case,
+    /// nothing is loaded, or fewer than two saved times.
+    pub(super) fn animate_unavailable(&self, locked: bool) -> Option<&'static str> {
+        use super::animation as a;
+        if self.animation.active() {
+            None
+        } else if locked {
+            Some(a::BUSY)
+        } else if self.times.len() < 2 && self.data.is_some() {
+            Some(a::TOO_FEW_TIMES)
+        } else if self.data.is_none() || self.mesh.is_none() || self.loading.is_some() {
+            Some(a::NOTHING_LOADED)
+        } else if self.times.len() < 2 {
+            Some(a::TOO_FEW_TIMES)
+        } else {
+            None
+        }
+    }
+
+    /// Says `note` before whatever the status says now.
+    fn say_after(&mut self, note: Option<String>) {
+        if let Some(note) = note {
+            let now = std::mem::take(&mut self.status);
+            self.say(if now.is_empty() {
+                note
+            } else {
+                format!("{note} {now}")
+            });
+        }
     }
     /// An in-flight read whose result never arrives while the sender lives.
     #[cfg(all(test, feature = "gui-tests"))]
@@ -817,25 +893,34 @@ impl View {
         ui.label("Read-only saved results; no solver is launched.");
         let loading = self.loading.is_some();
         ui.add_enabled_ui(!locked && !loading, |ui| {
+            // Another saved time or result ends an Animation, saying why.
             if ui.button("Discover saved times").clicked() {
+                let note = self.end_animation_because("the saved times were found again");
                 self.discover(case);
+                self.say_after(note);
             }
             if super::accessibility::combo(ui, "Saved time", &mut self.time, &self.times) {
+                let note = self.end_animation_because("another saved time was chosen");
                 self.data = None;
                 self.status.clear();
                 self.discover_fields(case);
+                self.say_after(note);
             }
             let items = self.fields.clone();
             if super::accessibility::combo(ui, "Field", &mut self.field, &items) {
+                let note = self.end_animation_because("another result was chosen");
                 self.data = None;
                 self.status.clear();
+                self.say_after(note);
             }
             let ready = !self.time.is_empty() && !self.field.is_empty();
             if ui
                 .add_enabled(ready, egui::Button::new("Load saved field"))
                 .clicked()
             {
+                let note = self.end_animation_because("a saved field was loaded");
                 self.load(ui.ctx(), case);
+                self.say_after(note);
             }
         });
         if let Some(l) = &self.loading {
@@ -1205,7 +1290,15 @@ impl View {
             Some((_, unit)) => format!("Legend in {}; Shift+F10 for its Units. ", unit.symbol()),
             None => String::new(),
         };
-        let description = format!("{} {legend}{FIELD_VIEW_KEYS}", self.canvas_description());
+        let animation = self
+            .animation
+            .description()
+            .map(|d| format!("{d} "))
+            .unwrap_or_default();
+        let description = format!(
+            "{animation}{} {legend}{FIELD_VIEW_KEYS}",
+            self.canvas_description()
+        );
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Image);
             node.set_label("Field section view");
@@ -1251,7 +1344,9 @@ impl View {
             }
         }
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0, Color32::from_gray(24));
+        self.view_pixels = Some(
+            [rect.width(), rect.height()].map(|v| (v * ui.ctx().pixels_per_point()).round() as u32),
+        );
         self.ensure_scene(&mesh, &d);
         let scene = self.scene.as_ref().unwrap();
         let view = [
@@ -1269,9 +1364,19 @@ impl View {
             let mesh = project(scene, rect, self.yaw, self.pitch, self.zoom, self.pan);
             self.projected = Some((view, Arc::new(mesh)));
         }
-        painter.add(egui::Shape::mesh(
+        // The picture, painted as Export video paints each frame (#143).
+        let legend = paint_picture(
+            &painter,
+            rect,
             self.projected.as_ref().unwrap().1.clone(),
-        ));
+            &Legend {
+                title: format!("{} [{}]", d.label(), self.shown_symbol(&d)),
+                range: scene.range.map(|v| self.shown(&d, v)),
+                label: scene.range_label.clone(),
+            },
+            self.animation.time_label().as_deref(),
+            scene.boundary_thinned,
+        );
         // A slice that misses the fluid says so in its row and the task
         // pane, not over the view.
         if self.cuts.values().any(|c| c.cutting.is_some()) {
@@ -1283,9 +1388,6 @@ impl View {
                 Color32::LIGHT_GRAY,
             );
         }
-        let legend_text = format!("{} [{}]", d.label(), self.shown_symbol(&d));
-        let range = scene.range.map(|v| self.shown(&d, v));
-        let legend = color_bar(&painter, rect, range, &scene.range_label, &legend_text);
         // Right-click on the legend → Units: one unit for the legend and
         // every result of its quantity. Pointer only, not a Tab stop: the
         // keyboard route is the Legend unit selector (Shift+F10 on the view).
@@ -1294,15 +1396,6 @@ impl View {
         #[cfg(test)]
         {
             self.legend = legend;
-        }
-        if scene.boundary_thinned {
-            painter.text(
-                rect.left_bottom() + vec2(10.0, -10.0),
-                egui::Align2::LEFT_BOTTOM,
-                "Boundary drawn thinned for speed",
-                egui::FontId::proportional(12.0),
-                Color32::LIGHT_GRAY,
-            );
         }
         let axes = super::view_axes(self.yaw, self.pitch);
         if let Some(action) = super::compass_show(ui, rect, axes, orbiting) {
@@ -1374,6 +1467,27 @@ impl View {
         for (key, shift) in keys {
             self.camera_key(key, shift);
         }
+        // Comma and period step the Animation one frame (#140); Space plays
+        // and pauses (#141).
+        use super::animation::State;
+        if matches!(self.animation.state(), State::Ready | State::Playing) {
+            let (back, forward, play) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Comma),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Period),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Space),
+                )
+            });
+            if play {
+                self.play_pause(ui.input(|i| i.time));
+            }
+            if back {
+                self.step_animation(-1);
+            }
+            if forward {
+                self.step_animation(1);
+            }
+        }
     }
     /// Builds the scene when what it shows changed.
     fn ensure_scene(&mut self, mesh: &Mesh, field: &Arc<Field>) {
@@ -1400,7 +1514,18 @@ impl View {
         if self.scene.as_ref().is_none_or(|s| s.key != key) {
             let sections: Vec<(u32, &Section)> =
                 drawn.iter().map(|(id, s)| (*id, s.as_ref())).collect();
-            let range = range_from.as_ref().map(|(n, s)| (n.as_str(), s.as_ref()));
+            let from = range_from.as_ref().map(|(n, s)| (n.as_str(), s.as_ref()));
+            // An Animation's range is over all its frames, computed again
+            // only when the Planes drawn or the choice change, never per
+            // frame.
+            let mut over = key.sections.clone();
+            over.extend([key.boundary as usize, key.range.unwrap_or(0)]);
+            let range = self
+                .animation
+                .range_over_frames(over, |frames| {
+                    frames_range(mesh, &sections, from, frames, boundary)
+                })
+                .unwrap_or_else(|| scene_range(mesh, &sections, from, field, boundary));
             self.scene = Some(build_scene(mesh, &sections, range, field, boundary, key));
             self.projected = None;
         }
@@ -1439,10 +1564,46 @@ impl View {
     pub(super) fn selected_summary_for(&self, section: &Section) -> String {
         self.summary_for(self.slices.selected().unwrap(), section)
     }
+    /// The colour range of the scene last built, and its legend label.
+    #[cfg(feature = "gui-tests")]
+    pub(super) fn scene_range(&self) -> Option<([f64; 2], String)> {
+        self.scene
+            .as_ref()
+            .map(|s| (s.range, s.range_label.clone()))
+    }
+    /// The value drawn on each slice polygon of the scene last built.
+    #[cfg(feature = "gui-tests")]
+    pub(super) fn scene_values(&self) -> Option<Vec<f64>> {
+        self.scene.as_ref().map(|s| s.values.clone())
+    }
     #[cfg(feature = "gui-tests")]
     pub(super) fn scene_polygons(&self) -> Option<Vec<(u32, usize)>> {
         self.scene.as_ref().map(|s| s.slice_polygons.clone())
     }
+}
+
+/// The result `name` at saved time `time`, for every cell of `mesh`, as the
+/// Results view shows it (a vector as its magnitude). The solver's
+/// kinematic p is shown as static gage pressure, p × ρ with the density of
+/// the case's material snapshot (#171); a case without one shows p in
+/// m²/s², and so does one whose snapshot cannot be read, saying why.
+pub(super) fn read_result(
+    case: &std::path::Path,
+    mesh: &Mesh,
+    time: &str,
+    name: &str,
+    limits: &Limits,
+    progress: &Progress,
+) -> anyhow::Result<Field> {
+    let mut field = fields::load_field(mesh, time, name, limits, progress)?;
+    if field.is_kinematic_pressure() {
+        match fluidcraft::pressure::case_density(case) {
+            Ok(Some(rho)) => field = field.as_static_pressure(rho),
+            Ok(None) => {}
+            Err(e) => field.density_error = Some(format!("{e:#}")),
+        }
+    }
+    Ok(field)
 }
 
 /// Four significant figures, scientific outside 0.001–100000.
@@ -1457,292 +1618,15 @@ fn number(v: f64) -> String {
     }
 }
 
-/// Viridis (CC0; Smith, van der Walt and Firing), sampled at 9 stops.
-fn color(t: f64) -> Color32 {
-    const STOPS: [[u8; 3]; 9] = [
-        [68, 1, 84],
-        [71, 44, 122],
-        [59, 81, 139],
-        [44, 113, 142],
-        [33, 144, 141],
-        [39, 173, 129],
-        [92, 200, 99],
-        [170, 220, 50],
-        [253, 231, 37],
-    ];
-    let x = t.clamp(0.0, 1.0) * 8.0;
-    let i = (x.floor() as usize).min(7);
-    let f = x - i as f64;
-    let c: [u8; 3] = std::array::from_fn(|k| {
-        (STOPS[i][k] as f64 + (STOPS[i + 1][k] as f64 - STOPS[i][k] as f64) * f).round() as u8
-    });
-    Color32::from_rgb(c[0], c[1], c[2])
-}
-fn patch_color(kind: PatchKind) -> Color32 {
-    match kind {
-        PatchKind::Inlet => Color32::from_rgba_unmultiplied(70, 130, 255, 120),
-        PatchKind::Outlet => Color32::from_rgba_unmultiplied(255, 140, 0, 120),
-        PatchKind::Wall | PatchKind::Other => Color32::from_rgba_unmultiplied(170, 170, 170, 26),
-    }
-}
-
-/// A boundary face coloured by the field, translucent so the section inside
-/// stays visible.
-fn boundary_tint(c: Color32) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 110)
-}
-
-fn boundary_faces(mesh: &Mesh) -> impl Iterator<Item = (usize, PatchKind)> + '_ {
-    mesh.patches
-        .iter()
-        .flat_map(|p| (p.start..p.start + p.len).map(move |f| (f, p.kind)))
-}
-
-/// The colour range: from `range_from` (the selected slice), or over every
-/// drawn section; the field's own range when none has values.
-fn slice_range(
-    sections: &[(u32, &Section)],
-    range_from: Option<(&str, &Section)>,
-    field: &Field,
-) -> ([f64; 2], Option<String>) {
-    let stats: Vec<_> = match range_from {
-        Some((name, s)) => {
-            return match s.stats(field) {
-                Some(s) => ([s.min, s.max], Some(format!("{name} range"))),
-                None => (field.range, Some(FIELD_RANGE.into())),
-            };
-        }
-        None => sections
-            .iter()
-            .filter_map(|(_, s)| s.stats(field))
-            .collect(),
-    };
-    if stats.is_empty() {
-        // Nothing drawn to scale by: the whole field's range.
-        return (field.range, Some(FIELD_RANGE.into()));
-    }
-    let range = stats
-        .iter()
-        .fold([f64::INFINITY, f64::NEG_INFINITY], |r, s| {
-            [r[0].min(s.min), r[1].max(s.max)]
-        });
-    (range, None)
-}
-
-fn build_scene(
-    mesh: &Mesh,
-    sections: &[(u32, &Section)],
-    range_from: Option<(&str, &Section)>,
-    field: &Field,
-    boundary: Boundary,
-    key: SceneKey,
-) -> Scene {
-    let [lo, hi] = mesh.bounds;
-    let centre: [f64; 3] = std::array::from_fn(|i| 0.5 * (lo[i] + hi[i]));
-    let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max).max(1e-30);
-    let local = |p: &[f64; 3]| -> [f32; 3] {
-        std::array::from_fn(|i| ((p[i] - centre[i]) / extent) as f32)
-    };
-    let (mut range, named) = slice_range(sections, range_from, field);
-    let has_values = named.as_deref() != Some(FIELD_RANGE);
-    let mut range_label = named.unwrap_or_else(|| "visible slices range".into());
-    if boundary == Boundary::Field {
-        // One scale for the slices and the boundary faces' owner cells.
-        if !has_values {
-            range = [f64::INFINITY, f64::NEG_INFINITY];
-        }
-        for (f, _) in boundary_faces(mesh) {
-            let v = field.values[mesh.owner[f] as usize];
-            range = [range[0].min(v), range[1].max(v)];
-        }
-        range_label = if !has_values {
-            "boundary range".into()
-        } else if range_from.is_some() {
-            format!("{range_label} and boundary")
-        } else {
-            "slices and boundary range".into()
-        };
-    }
-    let t_of = |value: f64| {
-        if range[1] > range[0] {
-            (value - range[0]) / (range[1] - range[0])
-        } else {
-            0.5
-        }
-    };
-    let mut scene = Scene {
-        key,
-        positions: Vec::new(),
-        colors: Vec::new(),
-        triangles: Vec::new(),
-        slice_polygons: Vec::new(),
-        boundary_thinned: false,
-        range,
-        range_label,
-    };
-    for (id, section) in sections {
-        scene.slice_polygons.push((*id, section.len()));
-        for k in 0..section.len() {
-            let poly = section.polygon(k);
-            let c = color(t_of(field.values[section.cells[k] as usize]));
-            let mut centroid = [0.0; 3];
-            for p in poly {
-                for i in 0..3 {
-                    centroid[i] += p[i] / poly.len() as f64;
-                }
-            }
-            let base = scene.positions.len() as u32;
-            scene.positions.push(local(&centroid));
-            scene.colors.push(c);
-            for p in poly {
-                scene.positions.push(local(p));
-                scene.colors.push(c);
-            }
-            let n = poly.len() as u32;
-            for j in 0..n {
-                scene
-                    .triangles
-                    .push([base, base + 1 + j, base + 1 + (j + 1) % n]);
-            }
-        }
-    }
-    if boundary != Boundary::Off {
-        let total: usize = boundary_faces(mesh)
-            .map(|(f, _)| mesh.faces.face(f).len() - 2)
-            .sum();
-        let stride = total.div_ceil(MAX_BOUNDARY_TRIANGLES).max(1);
-        scene.boundary_thinned = stride > 1;
-        for patch in &mesh.patches {
-            for f in (patch.start..patch.start + patch.len).step_by(stride) {
-                let c = match boundary {
-                    Boundary::Field => {
-                        boundary_tint(color(t_of(field.values[mesh.owner[f] as usize])))
-                    }
-                    _ => patch_color(patch.kind),
-                };
-                let face = mesh.faces.face(f);
-                let base = scene.positions.len() as u32;
-                for &v in face {
-                    scene.positions.push(local(&mesh.points[v as usize]));
-                    scene.colors.push(c);
-                }
-                for j in 1..face.len() as u32 - 1 {
-                    scene.triangles.push([base, base + j, base + j + 1]);
-                }
-            }
-        }
-    }
-    scene
-}
-
-/// Orthographic projection, triangles drawn far to near (painter's order).
-fn project(
-    scene: &Scene,
-    rect: Rect,
-    yaw: f64,
-    pitch: f64,
-    zoom: f32,
-    pan: egui::Vec2,
-) -> egui::Mesh {
-    let (sy, cy) = (yaw as f32).sin_cos();
-    let (sp, cp) = (pitch as f32).sin_cos();
-    let right = [cy, -sy, 0.0];
-    let up = [sy * sp, cy * sp, cp];
-    let back = [-sy * cp, -cy * cp, sp];
-    let dot = |a: &[f32; 3], b: &[f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let scale = rect.width().min(rect.height()) * 0.8 * zoom;
-    let centre = rect.center() + pan;
-    let depth: Vec<f32> = scene.positions.iter().map(|p| dot(p, &back)).collect();
-    let mut order: Vec<u32> = (0..scene.triangles.len() as u32).collect();
-    order.sort_unstable_by(|a, b| {
-        let d = |t: u32| {
-            let t = scene.triangles[t as usize];
-            depth[t[0] as usize] + depth[t[1] as usize] + depth[t[2] as usize]
-        };
-        d(*a).total_cmp(&d(*b))
-    });
-    let mut out = egui::Mesh::default();
-    out.vertices.reserve(scene.positions.len());
-    for (p, c) in scene.positions.iter().zip(&scene.colors) {
-        out.colored_vertex(
-            centre + vec2(dot(p, &right) * scale, -dot(p, &up) * scale),
-            *c,
-        );
-    }
-    out.indices.reserve(order.len() * 3);
-    for t in order {
-        out.indices.extend_from_slice(&scene.triangles[t as usize]);
-    }
-    out
-}
-
-/// The colour legend, top left of the view: the compass holds the top right
-/// (#131). Returns its bounds (bar and labels), if it fits.
-fn color_bar(
-    painter: &egui::Painter,
-    rect: Rect,
-    range: [f64; 2],
-    range_label: &str,
-    title: &str,
-) -> Option<Rect> {
-    // Below the "Computing slices…" note; clear of the bottom-left note.
-    let height = (rect.height() * 0.5)
-        .min(rect.height() - 120.0)
-        .clamp(40.0, 260.0);
-    let bar = Rect::from_min_size(
-        pos2(rect.left() + 16.0, rect.top() + 48.0),
-        vec2(16.0, height),
-    );
-    if !rect.contains_rect(bar) {
-        return None;
-    }
-    let mut mesh = egui::Mesh::default();
-    const STEPS: usize = 32;
-    for s in 0..=STEPS {
-        let t = s as f64 / STEPS as f64;
-        let y = bar.bottom() - bar.height() * t as f32;
-        let c = color(t);
-        mesh.colored_vertex(pos2(bar.left(), y), c);
-        mesh.colored_vertex(pos2(bar.right(), y), c);
-        if s > 0 {
-            let i = (2 * s) as u32;
-            mesh.add_triangle(i - 2, i - 1, i);
-            mesh.add_triangle(i - 1, i + 1, i);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
-    let font = egui::FontId::proportional(12.0);
-    let mut bounds = bar;
-    bounds = bounds.union(painter.text(
-        bar.left_top() - vec2(0.0, 6.0),
-        egui::Align2::LEFT_BOTTOM,
-        title,
-        font.clone(),
-        Color32::WHITE,
-    ));
-    bounds = bounds.union(painter.text(
-        bar.right_top() + vec2(4.0, 0.0),
-        egui::Align2::LEFT_TOP,
-        number(range[1]),
-        font.clone(),
-        Color32::WHITE,
-    ));
-    bounds = bounds.union(painter.text(
-        bar.right_bottom() + vec2(4.0, 0.0),
-        egui::Align2::LEFT_BOTTOM,
-        number(range[0]),
-        font.clone(),
-        Color32::WHITE,
-    ));
-    bounds = bounds.union(painter.text(
-        bar.left_bottom() + vec2(0.0, 6.0),
-        egui::Align2::LEFT_TOP,
-        range_label,
-        font,
-        Color32::LIGHT_GRAY,
-    ));
-    Some(bounds)
-}
+#[path = "fields/animation_control.rs"]
+mod animation_control;
+#[path = "fields/picture.rs"]
+mod picture;
+#[cfg(test)]
+pub(super) use picture::color;
+#[cfg(test)]
+use picture::{boundary_tint, patch_color};
+use picture::{build_scene, frames_range, paint_picture, project, scene_range, Legend, Still};
 
 #[cfg(test)]
 #[path = "fields_tests.rs"]

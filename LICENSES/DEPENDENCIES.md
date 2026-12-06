@@ -62,6 +62,22 @@ Linux uses the XDG desktop portal with rfd's Zenity fallback; neither desktop se
 is bundled. Cargo.lock pins its transitive dependencies; distribution still requires
 the full license/notice audit described below.
 
+## Export video's GIF writer (`gui` feature, #143)
+
+Exact registry manifests and licence files in the published crates inspected before use.
+All are pure Rust, compiled into the GUI; none has a build script or C code.
+
+| Crate | Exact pin | License | Notes |
+|---|---|---|---|
+| `gif` | 0.14.2 | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | Writes the GIF file Export video saves; [registry](https://crates.io/crates/gif/0.14.2), [upstream](https://github.com/image-rs/image-gif) |
+| `color_quant` | 1.1.0 | MIT (`LICENSE`) | gif's default feature: picks each picture's 256 colours |
+| `weezl` | 0.1.12 | MIT OR Apache-2.0 | gif's LZW compression; already in Cargo.lock through png |
+
+GIF's LZW compression was patented; those patents expired in 2003 (United States) and
+2004 (Europe and Japan). MP4 (H.264) is not included: every H.264 encoder needs a codec
+patent licence, a binary download, copyleft terms or a large native build, so adding one
+waits for the owner's decision (licensing.md, Video export).
+
 ## External Tools (not bundled)
 
 | Tool | License | Used as |

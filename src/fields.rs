@@ -363,6 +363,18 @@ pub fn presize(
     field: &str,
     with_mesh: bool,
 ) -> Result<()> {
+    presize_times(progress, case, &[time.to_owned()], field, with_mesh)
+}
+
+/// As [`presize`], for `field` at each of `times` (the frames of an
+/// Animation, read one after another with one progress).
+pub fn presize_times(
+    progress: &Progress,
+    case: &Path,
+    times: &[String],
+    field: &str,
+    with_mesh: bool,
+) -> Result<()> {
     let root = case.canonicalize().context("saved case unavailable")?;
     let size = |path: PathBuf| -> u64 {
         let gz = PathBuf::from(format!("{}.gz", path.display()));
@@ -377,7 +389,10 @@ pub fn presize(
             total += size(dir.join(name));
         }
     }
-    total += size(root.join(time).join(field));
+    for time in times {
+        component(time)?;
+        total += size(root.join(time).join(field));
+    }
     progress.set_total(total);
     Ok(())
 }

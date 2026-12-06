@@ -58,6 +58,95 @@ field and cancel a running load; a document write alone keeps them.
    (wheel, or Zoom view in/out), pans (middle drag) and fits (Fit view, facing the
    selected slice). Changing a slice's normal turns the view to face it.
 
+## Animation
+
+**Animate**, a labelled button like Solve that leads the Animation controls at the right end of
+the **View toolbar** on Results (#139), animates the
+Scenario's saved times. It is greyed out, saying why, with fewer than two saved times,
+before a field is loaded and while an operation holds the case. It opens a short
+dialog: a **Resolution** slider (Low, Medium, High: every 4th, every 2nd or every saved
+time; Medium by default) and **Advanced**, which shows the **Start time [s]**, **End
+time [s]** and **Time step [s]** the preset gives (its first and last saved times and
+their mean step) and **Frames per second** (1 to 60, 12 by default). A time step picks,
+for each multiple of the step from the start, the nearest saved time between the start
+and end (a tie goes to the earlier), each saved time once, and the dialog says which
+steps that gives ("Gives time steps of 0.5 s to 1 s: the nearest saved times."). A
+preset always gives two frames from two saved times or more. The dialog shows the
+number of frames and the memory they need: frames × cells × 8 bytes (one value per cell
+per frame), plus the mesh, which is read once and shared. When that is more than a third
+of the memory the system reports as available when OK is pressed (`MemAvailable`), it
+warns with the memory needed and the limit: Cancel goes back to the settings, Continue
+reads anyway.
+
+OK reads the chosen saved times of the shown result on a worker thread, with a progress
+bar and **Cancel reading frames** on the View toolbar; the app stays responsive and the
+result shown before stays until the frames are read (Cancel leaves it). Each frame keeps
+the result for every cell (a vector as its magnitude) and the loaded mesh is shared, so
+slices are cut from a frame's own values. The view then shows the first frame, with its
+time and frame number over the view ("t = 2.735 s, frame 3 of 9") and in the view's
+description, and Animate is shown pressed. It waits there, paused, until Play is
+pressed.
+
+**Play** runs the frames in time order at the chosen frames per second and **Pause**
+holds the frame shown: one button between Step back and Step forward on the View
+toolbar, named for what it does next (#141), or Space with the view focused. Frames go
+on by the clock, one at a time, never skipped: a frame that falls due while a moved
+slice is still being cut waits for that cut, so the next frame is first shown on the
+slices' current planes, and every drawn value is the labelled frame's. Playing frames are not announced one by one; Play and Pause
+say where they are ("Paused at t = 1.5 s, frame 4 of 9."). With looping off, the Animation
+stops on the last frame, saying so, and Play then starts again from the first.
+
+**Loop**, left of Step back on the View toolbar (#142), chooses what the Animation does after
+the last frame; each press goes to the next mode and says it: **Loop** (the first frame
+again, and on), **Bounce** (forward to the last frame, then backward to the first, and
+again; each end frame is shown once per turn), then off (the Loop icon unpressed). The
+button is named and drawn for its mode and shown pressed while Loop or Bounce is on; a
+new mode takes effect at once, playing or paused. It starts off for each Animation.
+
+**Step back** and **Step forward**, either side of Play on the View toolbar (#140), or comma and
+period with the view focused, show the frame before or after in time order (in every Loop
+mode, and whichever way Bounce is going), pausing first if it is
+playing, and say its number and time ("Frame 4 of 9, t = 3.1 s."). They stop at the
+first and last frame, saying so, and never wrap; the arrow keys still orbit. The Animation stays live,
+playing or paused: moving, showing, hiding, adding or removing a slice, and turning,
+panning or zooming the view, act on the frame shown and the Animation plays on. A moved slice is cut again from the mesh as when no
+Animation runs (on worker threads for a large mesh, a newer cut cancelling an older
+one); until its cut arrives the slice shows its previous plane, and every drawn value
+is always the shown frame's, never a mix of two saved times. The colour range is one
+for every frame: the visible slices' (or the selected slice's, as the colour range
+choice says) minimum and maximum over all frames, with the boundary's when it is
+coloured by the field, and the colour bar says "over all frames". It is computed once
+the frames are read and again only when the slices drawn or the choice change, not on
+each step.
+
+**Export video…**, right after Animate (left of Loop) on the View toolbar while an Animation is shown (#143),
+saves it as a file. Its dialog offers the **Format** (GIF; MP4 is shown greyed out,
+saying why: no MP4 (H.264) encoder is included yet, see [licensing](../licensing.md#video-export))
+and the **Size**: the view's own size in pixels (the default), 720p (1280 × 720), 1080p
+(1920 × 1080) or Square (1080 × 1080). It says how many pictures the file holds, in which
+order and how long it plays. **Export…** asks where to save it, then the frames already
+read are drawn offscreen one by one, exactly as the view draws them (the slices on their
+current planes, the boundary, the colour bar over all frames and the time label, not the
+compass), at the chosen size, and written on a worker thread: one picture per frame, none
+dropped, each shown for 1 ÷ frames per second (GIF counts in hundredths of a second, so the
+delays are rounded to keep the total; above 50 frames per second players slow GIF down,
+and the dialog says so). With looping off the frames are written first to last and the
+file plays once; with Loop, first to last, and with Bounce forward to the last frame and
+back to the second, each once, and the file repeats, so it loops cleanly. Moving a slice
+or turning the view meanwhile does not change the file: it is drawn as the view was when
+Export… was chosen. A progress bar and **Cancel export** sit on the View toolbar while it
+runs. The pictures go to a new hidden file beside the chosen one, renamed onto it when
+complete; Cancel or a failure removes only that hidden file, so a file already at that
+name is left as it was. A link (or a folder) where the file goes, or a linked folder, is
+refused, saying so. The dialog closes if the Animation ends; a running export carries on
+with its own frames, and stops when the study closes or the results are dropped.
+
+Pressing Animate again ends the Animation, frees the frames and shows the result loaded
+before. Discover saved times, another Saved time or Field, and Load saved field also
+end it, saying why ("Animation ended: another saved time was chosen."); so do leaving
+Results (the result loaded before is shown on return), closing the study and an
+operation that may change the case, which free the frames too.
+
 Slices are saved with the document (the view's `slices` entry: each slice's name,
 normal, offset and visibility, the selection and the colour range). A document saved
 before slices has no entry: it opens with no slice defined and its first field load
