@@ -1,5 +1,5 @@
 //! Screenshot scenes for reviews of GUI changes: each named scene is drawn
-//! at 1280×800 from a fresh Workspace and context and written as a PNG into
+//! at 1280×800 (a few also at 900×600) from a fresh Workspace and context and written as a PNG into
 //! the folder named by `FLUIDCRAFT_SHOTS_DIR`. Ignored by default; run with
 //! `--ignored` and that variable set (see docs/gui.md).
 use super::*;
@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const SIZE: egui::Vec2 = vec2(1280.0, 800.0);
+/// The smallest window size the layout supports, for scenes that check it.
+const SMALL: egui::Vec2 = vec2(900.0, 600.0);
 /// Frames per scene: enough for every font and icon texture to be
 /// uploaded and every deferred layout to settle.
 const FRAMES: usize = 30;
@@ -19,20 +21,28 @@ const FRAMES: usize = 30;
 struct Shot {
     ctx: egui::Context,
     textures: HashMap<egui::TextureId, egui::ColorImage>,
+    /// The window size the scene is drawn at.
+    size: egui::Vec2,
 }
 
 impl Shot {
     fn new() -> Self {
+        Self::at(SIZE)
+    }
+
+    /// A scene drawn at `size` instead of [`SIZE`].
+    fn at(size: egui::Vec2) -> Self {
         Self {
             ctx: crate::stage_layout_tests::context(),
             textures: HashMap::new(),
+            size,
         }
     }
 
     fn frame(&mut self, app: &mut Workspace, events: Vec<egui::Event>) -> egui::FullOutput {
         let mut output = self.ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                 events,
                 ..Default::default()
             },
@@ -153,7 +163,7 @@ impl Shot {
             &self.ctx,
             output.shapes,
             output.pixels_per_point,
-            Rect::from_min_size(egui::Pos2::ZERO, SIZE),
+            Rect::from_min_size(egui::Pos2::ZERO, self.size),
             &self.textures,
         )
         .save(dir.join(file_name(name)))
@@ -551,6 +561,19 @@ fn screenshot_scenes() {
     app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
     app.toolbar_solve();
     Shot::new().save(&mut app, &dir, "solve-unassigned");
+
+    // Solve's lightning bolt on the View toolbar, ready and held back, at
+    // both supported sizes (#138).
+    for (size, words) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let held = format!("solve-bolt-not-ready-{words}");
+        let mut app = external_on(fixtures, SOLVE, &held);
+        Shot::at(size).save(&mut app, &dir, &held);
+        let ready = fixtures.join(format!("solve-bolt-ready-{words}"));
+        std::fs::create_dir_all(&ready).unwrap();
+        let (mut app, _) = crate::stages::tests::open_case(&ready);
+        app.navigate(Route::Setup(SOLVE));
+        Shot::at(size).save(&mut app, &dir, &format!("solve-bolt-ready-{words}"));
+    }
 
     // An Environment outside the fluid's data: the warning, on Materials
     // and on Solve.

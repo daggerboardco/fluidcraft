@@ -272,7 +272,8 @@ each (start page, New case dialog, Geometry with a model and the Design study tr
 Materials, Mesh, Solve, Results with a slice, Edit menu and View menu open, Edit material
 with a fluid and with a solid, Edit scenario environment, bodies under their materials
 with the coloured model, Solve held back by an Unassigned body, and the outside-data
-warning on Materials and Solve, and the Geometry and Results views
+warning on Materials and Solve, Solve's lightning bolt ready and held back at 1280×800
+and 900×600, and the Geometry and Results views
 focused by a click and by Tab) as PNG
 files into the folder named by FLUIDCRAFT_SHOTS_DIR; the test is ignored otherwise:
 
