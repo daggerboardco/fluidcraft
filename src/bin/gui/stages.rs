@@ -304,6 +304,7 @@ impl Workspace {
                     s.dynamic_viscosity_pa_s,
                 )),
                 "initial": self.case_initial().ok(),
+                "solve": self.solve_settings.settings,
             })
             .to_string(),
             regions: serde_json::json!({
@@ -480,6 +481,7 @@ impl Workspace {
             layers: self.layers && !internal,
             material,
             surface,
+            solve: self.solve_settings.settings,
         })
     }
 
@@ -556,6 +558,7 @@ struct OwnedSettings {
     surface: Option<(std::path::PathBuf, f64)>,
     initial: fluidcraft::initial::Initial,
     environment_pressure_pa: f64,
+    solve: fluidcraft::solve_settings::SolveSettings,
 }
 
 impl OwnedSettings {
@@ -569,7 +572,7 @@ impl OwnedSettings {
                 surface: self.surface.as_ref().map(|(p, s)| (p.as_path(), *s)),
                 initial: self.initial,
                 environment_pressure_pa: self.environment_pressure_pa,
-                solve: Default::default(),
+                solve: self.solve,
             },
         )
     }
@@ -663,6 +666,27 @@ pub(super) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("the case files were not updated: {:?}", app.sync.error);
+    }
+
+    /// A changed advection (#158) reaches the open case's fvSchemes; the
+    /// mesh still fits, the results do not.
+    #[test]
+    fn a_changed_advection_applies_to_the_open_case() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case) = open_case(dir.path());
+        let ctx = context();
+        frame(&mut app, &ctx, vec![]);
+        let read = || std::fs::read_to_string(case.join("system/fvSchemes")).unwrap();
+        assert!(read().contains("Gauss linearUpwind grad(U);"), "{}", read());
+        app.solve_settings.settings.advection = fluidcraft::solve_settings::Advection::FirstOrder;
+        settle(&mut app, &ctx);
+        assert!(
+            read().contains("div(phi,U)      Gauss upwind;"),
+            "{}",
+            read()
+        );
+        assert!(!app.marks.mesh_stale && app.marks.results_stale);
+        assert!(app.status.contains("system/fvSchemes"), "{}", app.status);
     }
 
     #[test]

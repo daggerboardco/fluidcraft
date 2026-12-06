@@ -56,6 +56,8 @@ mod screenshot_scenes;
 mod setup_writes_tests;
 #[path = "gui/simulations.rs"]
 mod simulations;
+#[path = "gui/solve_settings.rs"]
+mod solve_settings;
 #[path = "gui/solver_setup.rs"]
 mod solver_setup;
 #[path = "gui/spin.rs"]
@@ -607,6 +609,8 @@ struct Workspace {
     initial_conditions: initial_conditions::Conditions,
     /// The Initial condition dialog, while it is open.
     initial_dialog: Option<initial_conditions::InitialDialog>,
+    /// The Scenario's Solve settings (#157), as the document saved them.
+    solve_settings: solve_settings::Saved,
     /// My Materials (#114), the user's library, and where it is written.
     my_materials: fluidcraft::my_materials::MyMaterials,
     my_store: material_editor::MyStore,
@@ -749,6 +753,7 @@ impl Default for Workspace {
             environment_dialog: None,
             initial_conditions: Default::default(),
             initial_dialog: None,
+            solve_settings: Default::default(),
             my_materials: Default::default(),
             my_store: Default::default(),
             material_editor: None,
@@ -1331,7 +1336,8 @@ impl Workspace {
             // The fluid's starting values (#151); a disagreement between
             // fluid bodies blocks creation first.
             initial: self.case_initial().ok().map(Box::new),
-            solve_settings: None,
+            // The Scenario's Solve settings (#157).
+            solve_settings: Some(self.solve_settings.settings),
             environment_pressure_pa: Some(self.materials.environment.pressure_pa),
             path: self.case.clone().into(),
             fluid: None,

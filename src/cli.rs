@@ -1289,6 +1289,55 @@ mod solve_settings_tests {
         assert!(second.contains(SECOND_ORDER), "{second}");
     }
 
+    /// Internal flow with k-omega SST: advection sets velocity's scheme
+    /// only; k and omega keep the schemes they had before #158.
+    #[tokio::test]
+    async fn turbulence_keeps_its_schemes_whatever_the_advection() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let stl = dir.path().join("fluid.stl");
+        std::fs::write(
+            &stl,
+            crate::internal_flow::fixtures::cylinder(5., 30., 32).to_ascii(),
+        )
+        .unwrap();
+        let stl = stl.display().to_string();
+        let flow = r#"{"cell_size":0.001,"wall_layers":0,"momentum":{"model":"k_omega_sst","turbulence_intensity":0.05,"mixing_length":0.0007},"boundaries":{"inlet":{"type":"velocity_inlet","speed":1},"outlet":{"type":"pressure_outlet","pressure_pa":0},"wall":{"type":"wall"}}}"#;
+        let internal = [
+            "--geometry",
+            stl.as_str(),
+            "--scale",
+            "0.001",
+            "--internal-flow",
+            flow,
+            "--fluid",
+            "water",
+            "--temperature-k",
+            "293.15",
+        ];
+        const TURBULENCE: [&str; 2] = [
+            "    div(phi,k)      Gauss limitedLinear 1;\n",
+            "    div(phi,omega)  Gauss limitedLinear 1;\n",
+        ];
+        let default = schemes(&internal).await;
+        assert!(default.contains(SECOND_ORDER), "{default}");
+        let first = [
+            &internal[..],
+            &["--solve-settings", r#"{"advection":"first_order"}"#],
+        ]
+        .concat();
+        let first = schemes(&first).await;
+        assert!(
+            first.contains("    div(phi,U)      Gauss upwind;\n"),
+            "{first}"
+        );
+        for written in [&default, &first] {
+            for line in TURBULENCE {
+                assert!(written.contains(line), "{line}: {written}");
+            }
+            assert!(!written.contains("bounded"), "{written}");
+        }
+    }
+
     /// A mistyped key or value is refused when the command line is read,
     /// before anything is written, with a message that names it.
     #[test]
