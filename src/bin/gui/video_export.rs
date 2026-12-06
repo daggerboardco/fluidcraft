@@ -302,6 +302,14 @@ impl Drop for Partial {
     }
 }
 
+/// The folder `target` is in: the current folder for a bare file name.
+fn folder_of(target: &Path) -> &Path {
+    target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 /// Checks the chosen file and its folder, without following links.
 fn check_target(target: &Path) -> Result<(), String> {
     let shown = target.display();
@@ -312,10 +320,7 @@ fn check_target(target: &Path) -> Result<(), String> {
         Ok(m) if m.is_dir() => return Err(format!("{shown} is a folder. Choose a file name.")),
         _ => {}
     }
-    let folder = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let folder = folder_of(target);
     match std::fs::symlink_metadata(folder) {
         Ok(m) if m.file_type().is_symlink() => Err(format!(
             "its folder {} is a link. Choose a file in another folder.",
@@ -333,10 +338,7 @@ fn check_target(target: &Path) -> Result<(), String> {
 /// beside it. Returns the hidden file, open for writing.
 pub(super) fn begin(target: &Path) -> Result<(Partial, std::fs::File), String> {
     check_target(target)?;
-    let folder = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let folder = folder_of(target);
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
