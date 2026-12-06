@@ -582,13 +582,11 @@ impl Animation {
 
     /// Collects a finished read: on success the first frame goes into
     /// `shown` (the result shown before is kept to restore) and the
-    /// Animation plays, or with `reduce_motion` waits on it for Play.
-    /// Returns what to say.
+    /// Animation waits on it, paused, for Play. Returns what to say.
     pub(super) fn poll(
         &mut self,
         ctx: &egui::Context,
         shown: &mut Option<Arc<Field>>,
-        reduce_motion: bool,
     ) -> Option<String> {
         let Phase::Reading(reading) = &self.phase else {
             return None;
@@ -609,35 +607,21 @@ impl Animation {
         match result {
             Ok(frames) if !frames.is_empty() => {
                 let previous = shown.replace(frames[0].clone());
-                let then = if reduce_motion {
-                    format!(
-                        "Paused at t = {} s, frame 1 of {}.",
-                        frames[0].time,
-                        frames.len()
-                    )
-                } else {
-                    format!("Playing at {} frames per second.", reading.fps)
-                };
                 let text = format!(
-                    "Animation ready: {} frames of {} from t = {} s to t = {} s. {then}",
+                    "Animation ready: {} frames of {} from t = {} s to t = {} s. Paused at t = {} s, frame 1 of {}.",
                     frames.len(),
                     frames[0].label(),
                     frames[0].time,
                     frames[frames.len() - 1].time,
+                    frames[0].time,
+                    frames.len(),
                 );
-                let due =
-                    (!reduce_motion).then(|| ctx.input(|i| i.time) + pick::period(reading.fps));
-                if due.is_some() {
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(pick::period(
-                        reading.fps,
-                    )));
-                }
                 self.phase = Phase::Ready(Frames {
                     frames,
                     head: Playhead::first(),
                     fps: reading.fps,
                     repeat: Repeat::default(),
-                    due,
+                    due: None,
                     previous,
                     range: None,
                 });

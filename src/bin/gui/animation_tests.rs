@@ -27,9 +27,8 @@ pub(crate) fn saved_case(dir: &std::path::Path, times: &[&str]) -> String {
     dir.to_string_lossy().into_owned()
 }
 
-/// Results of `case` with its latest saved time loaded and cut. Reduce
-/// motion is on, so a new Animation waits on its first frame for Play
-/// (#141); tests of playing on its own turn it off.
+/// Results of `case` with its latest saved time loaded and cut, Reduce
+/// motion off (the default).
 pub(crate) fn results(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
     let mut app = Workspace {
         stage: RESULTS,
@@ -37,7 +36,6 @@ pub(crate) fn results(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Work
         case: case.into(),
         ..Default::default()
     };
-    app.prefs.reduce_motion = true;
     frame_at(&mut app, ctx, size, vec![]);
     app.fields.auto_load(ctx, case);
     settle(&mut app, ctx, size);
@@ -536,16 +534,28 @@ fn finding_the_saved_times_again_ends_the_animation_and_says_why() {
 /// Results of `case` animated over every saved time, paused on the first.
 pub(crate) fn animated(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
     let mut app = results(ctx, size, case);
-    click(&mut app, ctx, size, ANIMATE);
-    app.fields
-        .animation
-        .dialog_mut()
-        .unwrap()
-        .set_advanced(0.0, 2.0, 0.5);
-    ok(&mut app, ctx, size);
-    settle(&mut app, ctx, size);
-    assert_eq!(app.fields.animation.frame_times(), TIMES);
+    animate_every_time(&mut app, ctx, size, None);
     app
+}
+
+/// Animates every saved time of the loaded case (at `fps` if given) and
+/// waits until its frames are read: paused on the first.
+pub(crate) fn animate_every_time(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    fps: Option<u32>,
+) {
+    click(app, ctx, size, ANIMATE);
+    let dialog = app.fields.animation.dialog_mut().unwrap();
+    dialog.set_advanced(0.0, 2.0, 0.5);
+    if let Some(fps) = fps {
+        dialog.set_fps(fps);
+    }
+    ok(app, ctx, size);
+    settle(app, ctx, size);
+    assert_eq!(app.fields.animation.frame_times(), TIMES);
+    assert_eq!(app.fields.animation.state(), State::Ready);
 }
 
 /// The frame shown: its time, from the shown result and the painted label.
@@ -984,18 +994,13 @@ fn button<'a>(tree: &'a TreeUpdate, name: &str) -> Option<&'a Node> {
         .find(|n| n.label() == Some(name) && n.role() == Role::Button)
 }
 
-/// Results of `case` animated over every saved time at `fps`, with Reduce
-/// motion off: it plays as soon as the frames are read.
+/// Results of `case` animated over every saved time at `fps`, playing
+/// from the first frame after Play was pressed.
 fn playing(ctx: &egui::Context, size: egui::Vec2, case: &str, fps: u32) -> Workspace {
     let mut app = results(ctx, size, case);
-    app.prefs.reduce_motion = false;
-    click(&mut app, ctx, size, ANIMATE);
-    let dialog = app.fields.animation.dialog_mut().unwrap();
-    dialog.set_advanced(0.0, 2.0, 0.5);
-    dialog.set_fps(fps);
-    ok(&mut app, ctx, size);
-    settle(&mut app, ctx, size);
-    assert_eq!(app.fields.animation.frame_times(), TIMES);
+    animate_every_time(&mut app, ctx, size, Some(fps));
+    click(&mut app, ctx, size, PLAY);
+    assert_eq!(app.fields.animation.state(), State::Playing);
     app
 }
 
@@ -1006,11 +1011,10 @@ fn play_advances_at_the_chosen_frames_per_second_pause_holds_and_space_toggles()
     for size in SIZES {
         let ctx = context();
         let mut app = playing(&ctx, size, &case, 4);
-        // Reduce motion off: it plays once the frames are read.
         assert_eq!(app.fields.animation.state(), State::Playing, "{size:?}");
         assert_eq!(
             app.fields.status,
-            "Animation ready: 5 frames of |U| from t = 0 s to t = 2 s. Playing at 4 frames per second."
+            "Playing from t = 0 s at 4 frames per second."
         );
         // One button, Pause while playing, between the Step buttons.
         let t = tree(&mut app, &ctx, size);
@@ -1175,14 +1179,43 @@ fn playback_stops_on_the_last_frame_and_play_starts_again_from_the_first() {
 }
 
 #[test]
+fn an_animation_opens_paused_on_its_first_frame_and_moves_only_on_play() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        assert!(!app.prefs.reduce_motion, "Reduce motion is off");
+        assert_eq!(app.fields.animation.state(), State::Ready, "{size:?}");
+        assert_eq!(shown_time(&app), "0");
+        assert_eq!(
+            app.fields.status,
+            "Animation ready: 5 frames of |U| from t = 0 s to t = 2 s. Paused at t = 0 s, frame 1 of 5."
+        );
+        let now = ctx.input(|i| i.time);
+        for k in 1..=10 {
+            frame_at_time(&mut app, &ctx, size, now + k as f64, vec![]);
+        }
+        assert_eq!(shown_time(&app), "0", "{size:?}");
+        let t = tree(&mut app, &ctx, size);
+        assert!(button(&t, PLAY).is_some() && button(&t, PAUSE).is_none());
+        click(&mut app, &ctx, size, PLAY);
+        assert_eq!(app.fields.animation.state(), State::Playing);
+        let now = ctx.input(|i| i.time);
+        frame_at_time(&mut app, &ctx, size, now + 1.0, vec![]);
+        assert_eq!(shown_time(&app), "0.5", "{size:?}");
+    }
+}
+
+#[test]
 fn with_reduce_motion_on_nothing_moves_until_play() {
     let dir = crate::test_dirs::tempdir().unwrap();
     let case = saved_case(dir.path(), &TIMES);
     for size in SIZES {
         let ctx = context();
-        // `animated` reads with Reduce motion on.
-        let mut app = animated(&ctx, size, &case);
-        assert!(app.prefs.reduce_motion);
+        let mut app = results(&ctx, size, &case);
+        app.prefs.reduce_motion = true;
+        animate_every_time(&mut app, &ctx, size, None);
         assert_eq!(app.fields.animation.state(), State::Ready);
         assert_eq!(
             app.fields.status,

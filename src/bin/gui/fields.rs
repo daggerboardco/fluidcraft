@@ -182,9 +182,6 @@ pub struct View {
     pub(super) export: super::video_export::Export,
     /// The 3D view's size in pixels, as last drawn.
     pub(super) view_pixels: Option<[u32; 2]>,
-    /// The Reduce motion preference: a new Animation waits for Play
-    /// (#141). Set by the Workspace every frame.
-    pub(super) reduce_motion: bool,
     /// Tests: cut on worker threads whatever the mesh's size.
     #[cfg(test)]
     pub(super) cuts_on_workers: bool,
@@ -351,7 +348,7 @@ impl View {
         if waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
-        if let Some(text) = self.animation.poll(ctx, &mut self.data, self.reduce_motion) {
+        if let Some(text) = self.animation.poll(ctx, &mut self.data) {
             self.shown_changed();
             self.say(text);
         }

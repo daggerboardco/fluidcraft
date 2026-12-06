@@ -83,8 +83,8 @@ result shown before stays until the frames are read (Cancel leaves it). Each fra
 the result for every cell (a vector as its magnitude) and the loaded mesh is shared, so
 slices are cut from a frame's own values. The view then shows the first frame, with its
 time and frame number over the view ("t = 2.735 s, frame 3 of 9") and in the view's
-description, and Animate is shown pressed. It plays at once, or with Reduce motion on
-(Preferences) waits on the first frame until Play is pressed.
+description, and Animate is shown pressed. It waits there, paused, until Play is
+pressed.
 
 **Play** runs the frames in time order at the chosen frames per second and **Pause**
 holds the frame shown: one button between Step back and Step forward on the View

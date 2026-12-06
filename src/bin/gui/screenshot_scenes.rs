@@ -1211,8 +1211,7 @@ fn animation_scenes() {
         }
         shot.click(&mut app, "Advanced");
         shot.snap(&mut app, &dir, &format!("animate-dialog-{suffix}"));
-        // Reduce motion on: it waits on the first frame for Play (#141).
-        app.prefs.reduce_motion = true;
+        // Read, it waits paused on the first frame for Play.
         shot.click(&mut app, "OK");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while app.fields.animation.state() != crate::animation::State::Ready || app.fields.cutting()
