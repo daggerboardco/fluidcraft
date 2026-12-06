@@ -993,6 +993,27 @@ pub async fn create_case_with_setup(
     setup: Option<&crate::domain::Setup>,
     inputs: &crate::initial::FieldInputs,
 ) -> Result<()> {
+    create_case_with_settings(
+        case,
+        overwrite,
+        geometry,
+        setup,
+        inputs,
+        &Default::default(),
+    )
+    .await
+}
+
+/// [`create_case_with_setup`] with the Scenario's Solve settings `solve`
+/// (#157) instead of their defaults.
+pub async fn create_case_with_settings(
+    case: &Path,
+    overwrite: bool,
+    geometry: Option<GeometryProfile>,
+    setup: Option<&crate::domain::Setup>,
+    inputs: &crate::initial::FieldInputs,
+    solve: &crate::solve_settings::SolveSettings,
+) -> Result<()> {
     if let Some(setup) = setup {
         setup.validate(None)?;
         anyhow::ensure!(!overwrite, "Explicit domain setup requires a fresh case");
@@ -1014,7 +1035,7 @@ pub async fn create_case_with_setup(
     }
 
     if let Some(setup) = setup.filter(|s| s.internal.is_some()) {
-        return create_internal_case(&resolved, geometry.as_ref(), setup, inputs).await;
+        return create_internal_case(&resolved, geometry.as_ref(), setup, inputs, solve).await;
     }
 
     // Explicit imports are converted and validated before touching case contents.
@@ -1056,7 +1077,7 @@ pub async fn create_case_with_setup(
         )
         .await?;
     }
-    write_files(&resolved, geometry.as_ref(), setup, prepared, inputs).await?;
+    write_files(&resolved, geometry.as_ref(), setup, prepared, inputs, solve).await?;
     Ok(())
 }
 
@@ -1068,6 +1089,7 @@ async fn create_internal_case(
     geometry: Option<&GeometryProfile>,
     setup: &crate::domain::Setup,
     inputs: &crate::initial::FieldInputs,
+    solve: &crate::solve_settings::SolveSettings,
 ) -> Result<()> {
     let flow = setup.internal.as_ref().expect("internal-flow setup");
     let profile = geometry.context(
@@ -1093,6 +1115,7 @@ async fn create_internal_case(
     })
     .await
     .context("internal-flow preparation stopped")??;
+    let fv_schemes = solve.fv_schemes(&prepared.fv_schemes);
     crate::cancellation::check()?;
     for sub in ["0", "system", "constant/geometry"] {
         tokio::fs::create_dir_all(case.join(sub))
@@ -1111,7 +1134,7 @@ async fn create_internal_case(
         ),
         ("system/controlDict".into(), &prepared.control_dict),
         ("system/decomposeParDict".into(), DECOMPOSE_DICT),
-        ("system/fvSchemes".into(), &prepared.fv_schemes),
+        ("system/fvSchemes".into(), &fv_schemes),
         ("system/fvSolution".into(), &prepared.fv_solution),
         ("0/U".into(), &prepared.u),
         ("0/p".into(), &prepared.p),
@@ -1172,6 +1195,7 @@ async fn write_files(
     setup: Option<&crate::domain::Setup>,
     prepared: Option<(String, String)>,
     inputs: &crate::initial::FieldInputs,
+    solve: &crate::solve_settings::SolveSettings,
 ) -> Result<()> {
     let system = case.join("system");
     let constant = case.join("constant");
@@ -1194,7 +1218,7 @@ async fn write_files(
     crate::cancellation::check()?;
     tokio::fs::write(system.join("decomposeParDict"), DECOMPOSE_DICT).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("fvSchemes"), FV_SCHEMES).await?;
+    tokio::fs::write(system.join("fvSchemes"), solve.fv_schemes(FV_SCHEMES)).await?;
     crate::cancellation::check()?;
     tokio::fs::write(system.join("fvSolution"), FV_SOLUTION).await?;
 

@@ -244,6 +244,7 @@ mod tests {
             domain: None,
             internal_flow: None,
             initial: None,
+            solve_settings: None,
             environment_pressure_pa: None,
             path: case.clone(),
             fluid: None,

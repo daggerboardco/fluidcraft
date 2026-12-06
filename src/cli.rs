@@ -73,6 +73,12 @@ pub enum Command {
         /// p/ρ like the outlet pressure). Default: at rest at 0 Pa.
         #[arg(long, value_parser = parse_initial)]
         initial: Option<Box<crate::initial::Initial>>,
+        /// The Scenario's Solve settings as JSON (#157), e.g.
+        /// {"advection":"first_order"}: `advection` is `second_order` (the
+        /// default) or `first_order` (docs/adr/0026). A key left out takes
+        /// its default; an unknown key or value is refused.
+        #[arg(long, value_parser = parse_solve_settings)]
+        solve_settings: Option<crate::solve_settings::SolveSettings>,
         /// The Environment's absolute pressure in Pa (#150): an absolute
         /// boundary pressure is written less it. Default 101325.
         #[arg(long, value_parser = parse_environment_pressure)]
@@ -373,6 +379,13 @@ fn parse_initial(text: &str) -> std::result::Result<Box<crate::initial::Initial>
     Ok(Box::new(initial))
 }
 
+fn parse_solve_settings(
+    text: &str,
+) -> std::result::Result<crate::solve_settings::SolveSettings, String> {
+    unique_keys(text)?;
+    serde_json::from_str(text).map_err(|e| format!("Solve settings: {e}"))
+}
+
 fn parse_internal_flow(text: &str) -> std::result::Result<Box<SetupJson>, String> {
     unique_keys(text)?;
     let json = SetupJson(serde_json::from_str(text).map_err(|e| e.to_string())?);
@@ -412,6 +425,7 @@ pub async fn run(args: Args) -> Result<()> {
             domain,
             internal_flow,
             initial,
+            solve_settings,
             environment_pressure_pa,
             path,
             overwrite,
@@ -521,6 +535,7 @@ pub async fn run(args: Args) -> Result<()> {
                         environment_pressure_pa: environment_pressure_pa
                             .unwrap_or(crate::material_library::DEFAULT_PRESSURE_PA),
                     },
+                    solve_settings.unwrap_or_default(),
                 ),
             )
             .await;
@@ -773,7 +788,12 @@ async fn new(
     solidcraft: Option<std::path::PathBuf>,
     // The explicit setup; the density pressures are written with and the
     // initial conditions.
-    (domain, inputs): (Option<&crate::domain::Setup>, crate::initial::FieldInputs),
+    // initial conditions, and the Scenario's Solve settings.
+    (domain, inputs, solve): (
+        Option<&crate::domain::Setup>,
+        crate::initial::FieldInputs,
+        crate::solve_settings::SolveSettings,
+    ),
 ) -> Result<()> {
     match geometry {
         Some(input) => {
@@ -784,7 +804,8 @@ async fn new(
                 solidcraft,
             };
             let geometry_path = profile.input.display().to_string();
-            of::create_case_with_setup(&path, overwrite, Some(profile), domain, &inputs).await?;
+            of::create_case_with_settings(&path, overwrite, Some(profile), domain, &inputs, &solve)
+                .await?;
             println!(
                 "Created OpenFOAM case with geometry {} at {}",
                 geometry_path,
@@ -792,7 +813,7 @@ async fn new(
             );
         }
         None => {
-            of::create_case_with_setup(&path, overwrite, None, domain, &inputs).await?;
+            of::create_case_with_settings(&path, overwrite, None, domain, &inputs, &solve).await?;
             println!("Created OpenFOAM case at {}", path.display());
         }
     }
@@ -1166,6 +1187,7 @@ mod internal_flow_tests {
             domain: None,
             internal_flow: None,
             initial: None,
+            solve_settings: None,
             environment_pressure_pa: None,
             path,
             fluid: fluid.clone(),
@@ -1215,6 +1237,56 @@ mod internal_flow_tests {
                 "{text}"
             );
         }
+    }
+}
+
+/// The Scenario's Solve settings on the command line (#158): `new
+/// --solve-settings` JSON reaches the written case.
+#[cfg(test)]
+mod solve_settings_tests {
+    use super::*;
+
+    /// `new` with `args` after the case path; the case's `system/fvSchemes`.
+    async fn schemes(args: &[&str]) -> String {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let case = dir.path().join("case");
+        let case_arg = case.display().to_string();
+        let all = ["fluidcraft", "new", case_arg.as_str()]
+            .into_iter()
+            .chain(args.iter().copied());
+        run(Args::try_parse_from(all).unwrap()).await.unwrap();
+        std::fs::read_to_string(case.join("system/fvSchemes")).unwrap()
+    }
+
+    const SECOND_ORDER: &str = "    div(phi,U)      Gauss linearUpwind grad(U);\n";
+
+    /// With nothing set, velocity is carried with second-order advection
+    /// (docs/adr/0026); never in its bounded form, as every run is transient.
+    #[tokio::test]
+    async fn with_nothing_set_velocity_is_second_order() {
+        let written = schemes(&[]).await;
+        assert!(written.contains(SECOND_ORDER), "{written}");
+        assert!(!written.contains("upwind;"), "{written}");
+        assert!(!written.contains("bounded"), "{written}");
+    }
+
+    /// First order must be chosen; it writes the upwind scheme velocity had
+    /// before #158, with or without an explicit domain.
+    #[tokio::test]
+    async fn first_order_writes_upwind_for_velocity() {
+        const FIRST: &str = r#"{"advection":"first_order"}"#;
+        const UPWIND: &str = "    div(phi,U)      Gauss upwind;\n";
+        let domain = r#"{"envelope_min":[0,0,0],"envelope_max":[1,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"inlet_velocity":[0.25,0,0]}"#;
+        for args in [
+            vec!["--solve-settings", FIRST],
+            vec!["--domain", domain, "--solve-settings", FIRST],
+        ] {
+            let written = schemes(&args).await;
+            assert!(written.contains(UPWIND), "{args:?}: {written}");
+            assert!(!written.contains("linearUpwind"), "{args:?}: {written}");
+        }
+        let second = schemes(&["--solve-settings", r#"{"advection":"second_order"}"#]).await;
+        assert!(second.contains(SECOND_ORDER), "{second}");
     }
 }
 

@@ -33,6 +33,7 @@ pub mod progress;
 pub mod reports;
 pub mod section;
 pub mod slices;
+pub mod solve_settings;
 pub mod solver_setup;
 pub mod step_faces;
 pub mod step_units;
