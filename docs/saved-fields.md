@@ -118,6 +118,28 @@ coloured by the field, and the colour bar says "over all frames". It is computed
 the frames are read and again only when the slices drawn or the choice change, not on
 each step.
 
+**Export video…**, left of Loop on the View toolbar while an Animation is shown (#143),
+saves it as a file. Its dialog offers the **Format** (GIF; MP4 is shown greyed out,
+saying why: no MP4 (H.264) encoder is included yet, see [licensing](../licensing.md#video-export))
+and the **Size**: the view's own size in pixels (the default), 720p (1280 × 720), 1080p
+(1920 × 1080) or Square (1080 × 1080). It says how many pictures the file holds, in which
+order and how long it plays. **Export…** asks where to save it, then the frames already
+read are drawn offscreen one by one, exactly as the view draws them (the slices on their
+current planes, the boundary, the colour bar over all frames and the time label, not the
+compass), at the chosen size, and written on a worker thread: one picture per frame, none
+dropped, each shown for 1 ÷ frames per second (GIF counts in hundredths of a second, so the
+delays are rounded to keep the total; above 50 frames per second players slow GIF down,
+and the dialog says so). With looping off the frames are written first to last and the
+file plays once; with Loop, first to last, and with Bounce forward to the last frame and
+back to the second, each once, and the file repeats, so it loops cleanly. Moving a slice
+or turning the view meanwhile does not change the file: it is drawn as the view was when
+Export… was chosen. A progress bar and **Cancel export** sit on the View toolbar while it
+runs. The pictures go to a new hidden file beside the chosen one, renamed onto it when
+complete; Cancel or a failure removes only that hidden file, so a file already at that
+name is left as it was. A link (or a folder) where the file goes, or a linked folder, is
+refused, saying so. The dialog closes if the Animation ends; a running export carries on
+with its own frames, and stops when the study closes or the results are dropped.
+
 Pressing Animate again ends the Animation, frees the frames and shows the result loaded
 before. Discover saved times, another Saved time or Field, and Load saved field also
 end it, saying why ("Animation ended: another saved time was chosen."); so do leaving
