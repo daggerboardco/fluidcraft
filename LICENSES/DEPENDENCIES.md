@@ -133,6 +133,15 @@ an AV1 decoder the tests read exported MP4 files back with; default features off
 `to_method` 1.1.0 (CC0-1.0), `zerocopy` and `zerocopy-derive` 0.7.35
 (BSD-2-Clause OR Apache-2.0 OR MIT).
 
+## README pictures and fixtures (#105)
+
+No font file is shipped or committed. The letters in the README's logo pictures are
+solid geometry made from a typeface's outlines.
+
+| Component | Used in | Terms / evidence |
+|---|---|---|
+| Exo 2 Italic typeface (designer Natanael Gama; Copyright 2013 The Exo 2 Project Authors) | The outlines of the letters "FC" in `tests/fixtures/readme/FC-exo2-italic.step` and the pictures drawn from it: `docs/images/readme/hero.gif`, `logo-domain.png`, `logo-mesh.png` | SIL Open Font License 1.1; [upstream](https://github.com/googlefonts/Exo-2.0), [license text](https://github.com/google/fonts/blob/main/ofl/exo2/OFL.txt) |
+
 ## External Tools (not bundled)
 
 | Tool | License | Used as |
