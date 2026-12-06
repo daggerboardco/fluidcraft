@@ -174,17 +174,32 @@ pub fn over_limit(needed: u64, available: u64) -> bool {
     u128::from(needed) * 3 > u128::from(available)
 }
 
-/// What playback does after the last frame. Off (stop on the last frame;
-/// Play starts again from the first) is the only mode until the Loop button
-/// (#142) adds Loop and Bounce here.
+/// What playback does after the last frame, chosen with the Loop button.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Repeat {
+    /// Stop on the last frame; Play starts again from the first.
     #[default]
     Off,
+    /// After the last frame, the first again.
+    Loop,
+    /// Forward to the last frame, then backward to the first, and again.
+    Bounce,
 }
 
-/// Where playback is: the frame shown, and the way it is going (Bounce,
-/// #142, plays backward too).
+impl Repeat {
+    /// The mode after a press of the Loop button: Loop, Bounce, off.
+    pub fn cycled(self) -> Self {
+        match self {
+            Repeat::Off => Repeat::Loop,
+            Repeat::Loop => Repeat::Bounce,
+            Repeat::Bounce => Repeat::Off,
+        }
+    }
+}
+
+/// Where playback is: the frame shown, and the way the next frame goes
+/// (Bounce plays backward too; it turns on arriving at an end, so an end
+/// frame is shown once).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Playhead {
     pub index: usize,
@@ -202,12 +217,30 @@ impl Playhead {
 }
 
 /// The frame played after `at` among `count` frames; None where playback
-/// stops (the last frame with repeat Off).
+/// stops (the last frame with repeat Off, fewer than two frames, or `at`
+/// out of range).
 pub fn next(at: Playhead, count: usize, repeat: Repeat) -> Option<Playhead> {
+    if count < 2 || at.index >= count {
+        return None;
+    }
+    let last = count - 1;
     match repeat {
         Repeat::Off => {
             let index = at.index.checked_add(1).filter(|i| *i < count)?;
             Some(Playhead { index, ..at })
+        }
+        Repeat::Loop => Some(Playhead {
+            index: if at.index == last { 0 } else { at.index + 1 },
+            forward: true,
+        }),
+        Repeat::Bounce => {
+            // Away from an end even when stepped onto it going the other way.
+            let forward = at.index == 0 || (at.index != last && at.forward);
+            let index = if forward { at.index + 1 } else { at.index - 1 };
+            Some(Playhead {
+                index,
+                forward: index == 0 || (index != last && forward),
+            })
         }
     }
 }
@@ -223,14 +256,24 @@ pub fn play_from(at: Playhead, count: usize, repeat: Repeat) -> Playhead {
 }
 
 /// The frames of one pass, in playing order from the first: what playback
-/// shows before it stops or repeats, without a clock (an export, #143,
-/// records these).
+/// shows before it stops or the first frame comes round again, without a
+/// clock (an export, #143, records these). Played over and over, a Bounce
+/// pass (0 1 2 1) repeats seamlessly.
 pub fn one_pass(count: usize, repeat: Repeat) -> Vec<usize> {
     if count == 0 {
         return Vec::new();
     }
-    std::iter::successors(Some(Playhead::first()), |at| next(*at, count, repeat))
-        .map(|at| at.index)
+    std::iter::once(0)
+        .chain(
+            std::iter::successors(next(Playhead::first(), count, repeat), |at| {
+                next(*at, count, repeat)
+            })
+            .take_while(|at| *at != Playhead::first())
+            // A pass is never longer than a Bounce's 2 × count - 2 frames:
+            // a bound so a wrong `next` can never make an endless export.
+            .take(2 * count)
+            .map(|at| at.index),
+        )
         .collect()
 }
 
