@@ -81,16 +81,26 @@ OK reads the chosen saved times of the shown result on a worker thread, with a p
 bar and **Cancel reading frames** on the View toolbar; the app stays responsive and the
 result shown before stays until the frames are read (Cancel leaves it). Each frame keeps
 the result for every cell (a vector as its magnitude) and the loaded mesh is shared, so
-slices are cut from a frame's own values. The view then shows the first frame, paused,
-with its time and frame number over the view ("t = 2.735 s, frame 3 of 9") and in the
-view's description, and Animate is shown pressed.
+slices are cut from a frame's own values. The view then shows the first frame, with its
+time and frame number over the view ("t = 2.735 s, frame 3 of 9") and in the view's
+description, and Animate is shown pressed. It plays at once, or with Reduce motion on
+(Preferences) waits on the first frame until Play is pressed.
 
-While it is paused, **Step back** and **Step forward**, beside Animate on the View
-toolbar (#140), or comma and period with the view focused, show the frame before or
-after, and say its number and time ("Frame 4 of 9, t = 3.1 s."). They stop at the first
-and last frame, saying so; the arrow keys still orbit. The Animation stays live:
-moving, showing, hiding, adding or removing a slice, and turning, panning or zooming
-the view, act on the frame shown. A moved slice is cut again from the mesh as when no
+**Play** runs the frames in time order at the chosen frames per second and **Pause**
+holds the frame shown: one button between Step back and Step forward on the View
+toolbar, named for what it does next (#141), or Space with the view focused. Frames go
+on by the clock, one at a time, never skipped: a frame that falls due while a moved
+slice is still being cut waits for that cut, so the next frame is first shown on the
+slices' current planes, and every drawn value is the labelled frame's. Playing frames are not announced one by one; Play and Pause
+say where they are ("Paused at t = 1.5 s, frame 4 of 9."). Until Loop arrives, playback
+stops on the last frame, saying so, and Play then starts again from the first.
+
+**Step back** and **Step forward**, beside Play on the View toolbar (#140), or comma and
+period with the view focused, show the frame before or after, pausing first if it is
+playing, and say its number and time ("Frame 4 of 9, t = 3.1 s."). They stop at the
+first and last frame, saying so; the arrow keys still orbit. The Animation stays live,
+playing or paused: moving, showing, hiding, adding or removing a slice, and turning,
+panning or zooming the view, act on the frame shown and playback carries on. A moved slice is cut again from the mesh as when no
 Animation runs (on worker threads for a large mesh, a newer cut cancelling an older
 one); until its cut arrives the slice shows its previous plane, and every drawn value
 is always the shown frame's, never a mix of two saved times. The colour range is one

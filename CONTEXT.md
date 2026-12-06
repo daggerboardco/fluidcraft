@@ -272,7 +272,7 @@ Agreed in design but not in the first version; add them in this order of need:
 - Materials: fluids still missing a redistributable source (docs/materials/default-fluids.md).
 - Materials: solids still missing a redistributable source; emissivity per surface finish; direction-dependent conductivity; an effective-PCB calculator (docs/materials/default-solids.md).
 - Materials: Variable environment (properties that change with the local temperature and pressure), other property variation methods, extra libraries beyond My Materials, and devices (fans, resistances, heat sinks and others).
-- Results: Traces, Iso Surfaces and Iso Volumes, Wall forces (forces, pressure and torque on selected walls; drag, lift and side force with their coefficients, for each named group and in total, using a reference area and length the user enters), Parts, Points (fixed probe points with a history plot), Bulk results and XY plots on a **Plane**, and Animation.
+- Results: Traces, Iso Surfaces and Iso Volumes, Wall forces (forces, pressure and torque on selected walls; drag, lift and side force with their coefficients, for each named group and in total, using a reference area and length the user enters), Parts, Points (fixed probe points with a history plot), Bulk results and XY plots on a **Plane**.
 
 
 ## Flagged ambiguities
