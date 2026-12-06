@@ -288,6 +288,16 @@ the files are numbered only as they are written, in the order the scenes run
 (`07-results-slice.png`), so adding a scene never renumbers the others in the source or
 collides with another pull request's number.
 
+The scenes make their studies and cases in a fixed folder of their own,
+`/tmp/fluidcraft-shots/<scene>` (the system's temporary folder outside Linux), whatever
+`TMPDIR` says, because the Study folder line and the Results source line show these
+paths: a screenshot never shows a folder in the user's home. The folder is emptied when
+a scene starts and removed when it ends; run one set of scenes at a time.
+
+The Results status line changes at most every 0.3 s of real time, so a scene captured
+right after a click can still show the previous message: a scene that clicks waits about
+350 ms before and after the click (as the Animation scenes do) before it captures.
+
 ## Third-party provenance
 
 SolidCraft components retain their original terms, including LICENSE-BRAND for the
