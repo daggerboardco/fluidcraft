@@ -1,0 +1,177 @@
+name: Mutants
+
+# The weekly mutation test (CONTRIBUTING.md, "Mutation testing"): every week, run
+# cargo-mutants (https://mutants.rs) on the Rust code main changed since the base, and
+# fail when a mutant in it survives (no test notices it) or its tests time out. It is
+# advisory: pull requests do not run it. A failed scheduled run opens or updates one
+# tracking issue, "Weekly mutation testing finds untested code on main", with the
+# mutants it found and the run's address, reopening the issue if it was closed
+# (scripts/mutants_weekly.py); the fix comes in a normal pull request.
+#
+# The base is the commit of the last scheduled run of this workflow on main that
+# passed; without one (or when that commit is no longer in main's history), the commit
+# main pointed at a week before. A failed run does not move the base, so the mutants it
+# found are reported again every week, together with the new week's, until a weekly
+# run passes.
+#
+# GitHub runs scheduled workflows only on the default branch (main), from the workflow
+# file there, and may start them late at busy times. In a public repository it turns
+# them off after 60 days without any activity in the repository; turn this one on again
+# under Actions → Mutants. Started by hand it decides and tests the same way, but never
+# touches the tracking issue (and, not being scheduled, never becomes a base).
+on:
+  schedule:
+    # Mondays 04:23 UTC: off the hour, when GitHub's schedule is busiest.
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutants
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: the code main changed since the last weekly run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      base: ${{ steps.changes.outputs.base }}
+      mutate: ${{ steps.changes.outputs.mutate }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/mutants_weekly.py changes --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA"
+
+  # --in-place mutates the checkout itself so the cached `target` is reused
+  # (a copied tree rebuilds from scratch). cargo-mutants cannot combine
+  # --in-place with --jobs, so the mutants are split into shards instead, one
+  # runner each (https://mutants.rs/shards.html); every shard sees the same diff.
+  # A shard with no mutants in it passes. The GUI binary is excluded in
+  # .cargo/mutants.toml.
+  mutants:
+    needs: changes
+    if: needs.changes.outputs.mutate == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # A job stopped by this limit was cut short: that is not "mutants survived". A
+    # week's diff is larger than a pull request's, hence more than the hour a pull
+    # request's mutants had.
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      CARGO_MUTANTS_VERSION: "27.1.0"
+      SHARDS: 4
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Cache cargo-mutants
+        id: mutants-bin
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: ${{ runner.os }}-cargo-mutants-${{ env.CARGO_MUTANTS_VERSION }}
+
+      - name: Install cargo-mutants
+        if: steps.mutants-bin.outputs.cache-hit != 'true'
+        run: cargo install --locked "cargo-mutants@$CARGO_MUTANTS_VERSION"
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-cargo-mutants-build-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-mutants-build-
+
+      - name: Mutants in the code changed since the base (shard ${{ matrix.shard }} of 4)
+        env:
+          BASE: ${{ needs.changes.outputs.base }}
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        # Exit codes: https://mutants.rs/exit-codes.html
+        run: |
+          git diff "$BASE"...HEAD > "$RUNNER_TEMP/week.diff"
+          set +e
+          cargo mutants --in-place --in-diff "$RUNNER_TEMP/week.diff" --shard "$SHARD/$SHARDS" \
+            --no-shuffle --timeout-multiplier 3 2>&1 | tee "$RUNNER_TEMP/mutants.log"
+          code=${PIPESTATUS[0]}
+          set -e
+          case $code in
+            0)
+              # cargo-mutants 27.1.0 exits 0 with nothing tested for an empty
+              # diff, a diff with no Rust source, no mutant in the diff, and a
+              # shard left with none (cargo-mutants' own src/in_diff.rs and src/lab.rs).
+              if grep -qE "No mutants to filter|Diff file is empty|Diff changes no Rust source files|No mutants found under the active filters" "$RUNNER_TEMP/mutants.log"; then
+                echo "No mutants tested: this shard has no mutant in the code main changed since $BASE (library or CLI)."
+              else
+                echo "Every mutant in this shard was caught."
+              fi ;;
+            2) echo "::error::Mutants survived: no test noticed them (mutants.out/missed.txt). Add the test that catches each, or a justified exclude_re in .cargo/mutants.toml." ;;
+            3) echo "::error::Mutant tests TIMED OUT (exit 3). This is not a survived mutant: the mutation probably made a loop endless, or the timeout is too low (mutants.out/timeout.txt)." ;;
+            4) echo "::error::The tests fail or hang without any mutation (exit 4): fix the baseline first; no mutant was tested." ;;
+            5|6) echo "::error::The diff does not apply to the tree (exit $code): no mutant was tested." ;;
+            *) echo "::error::cargo-mutants stopped with exit $code (usage or internal error): no verdict on the mutants." ;;
+          esac
+          exit $code
+
+      - name: Keep the mutation report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutants.out-shard-${{ matrix.shard }}
+          path: mutants.out
+          if-no-files-found: ignore
+
+  report:
+    name: open or update the tracking issue
+    needs: [changes, mutants]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      # Absent when the run failed before any shard kept a report.
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: mutants.out-shard-*
+          path: ${{ runner.temp }}/reports
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.changes.outputs.base }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/mutants_weekly.py report --repo "$GITHUB_REPOSITORY" \
+            --commit "$GITHUB_SHA" --base "$BASE" --run-url "$RUN_URL" \
+            --reports "$RUNNER_TEMP/reports"

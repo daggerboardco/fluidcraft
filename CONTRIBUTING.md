@@ -75,12 +75,20 @@ it again after every push. Explain omitted application checks on documentation c
 
 ### Mutation testing
 
-CI's `mutants` job runs [cargo-mutants](https://mutants.rs) on the lines a pull request
-changes: it breaks each changed function in small ways (a `+` becomes `-`, a result
-becomes its default) and fails when no test notices. The library and CLI are mutated;
-the GUI binary is not yet: it needs the `gui` feature and its whole GUI test suite for
-each mutant (`.cargo/mutants.toml`).
-Run it before pushing:
+[cargo-mutants](https://mutants.rs) breaks code in small ways (a `+` becomes `-`, a
+result becomes its default) and reports each change no test notices. It does not run on
+pull requests: the weekly workflow (`.github/workflows/mutants.yml`) runs it every Monday
+on `main`, over the Rust code changed since the last weekly run that passed (a week of
+`main` the first time). It is advisory: a failed week opens or updates one tracking issue,
+"Weekly mutation testing finds untested code on main", listing the mutants no test caught
+and those whose tests timed out, with the run's address; a closed one is reopened. Fix it
+in a normal pull request. A failed week leaves its starting point where it was, so its
+mutants are reported again each week until a weekly run passes. The library and CLI are
+mutated; the GUI binary is not yet: it needs the `gui` feature and its whole GUI test
+suite for each mutant (`.cargo/mutants.toml`).
+
+Running it yourself before a pull request is optional, and catches the same mutants
+before the weekly run does:
 
 ~~~sh
 cargo install --locked cargo-mutants@27.1.0
@@ -88,16 +96,17 @@ git diff origin/main...HEAD > pr.diff
 cargo mutants --in-diff pr.diff
 ~~~
 
-CI mutates the checkout in place (`--in-place`, so the cached build is reused) and splits
-the mutants into four shards, one runner each (`--shard k/4`). Locally, `--in-place`
-reuses your `target` too, but do not edit or build the tree while it runs.
+The workflow mutates the checkout in place (`--in-place`, so the cached build is reused)
+and splits the mutants into four shards, one runner each (`--shard k/4`). Locally,
+`--in-place` reuses your `target` too, but do not edit or build the tree while it runs.
 
 `mutants.out/missed.txt` lists the mutants no test caught: add the test that catches
 each. A timeout (exit code 3, `mutants.out/timeout.txt`) is not a surviving mutant: the
 mutation usually made a loop endless, or the timeout is too low; the job says which it
-was. A job cut short by its time limit gives no verdict at all. When none should be written (logging, a message's wording, a mutant equivalent
-to the original), add its regex to `exclude_re` in `.cargo/mutants.toml` with the reason
-on the line above, and say so in the pull request; the reviewer checks the reason.
+was. A job cut short by its time limit gives no verdict at all. When no test should be
+written (logging, a message's wording, a mutant equivalent to the original), add its
+regex to `exclude_re` in `.cargo/mutants.toml` with the reason on the line above, and say
+so in the pull request; the reviewer checks the reason.
 
 ## Independent review and merge
 
