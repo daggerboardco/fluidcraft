@@ -193,6 +193,12 @@ the Design study tree and the Ribbon each name their destination. Navigation is 
 the New case dialog, a worker, preview reader, closing or cleanup recovery is pending.
 Resume current setup returns to the current stage and never replaces the setup.
 
+The View toolbar's main actions, Solve and Animate, are labelled buttons, an icon with
+its text (`kit::icon_label_action`); its secondary tools (the Animation controls after
+Animate, and Slice) are icon buttons with a tooltip (`kit::icon_button_at`). A new tool
+follows this: a labelled button only for an action that starts a main step of the work,
+otherwise an icon button.
+
 The built-in templates are the Internal flow and External flow setups in `templates/`
 (docs/adr/0023); a template's boundary conditions that no face has yet wait under
 Boundary conditions until they are put on faces or removed. Starting from one creates
