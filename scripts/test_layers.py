@@ -94,3 +94,9 @@ class ApprovedCriteria(unittest.TestCase):
 
     def test_a_value_exactly_at_the_minimum_passes(self):
         self.assertEqual(check({'w': self.measured(0.95, 0.80, 0.75)}, {'w'})['w'], ('pass', []))
+
+    def test_booleans_are_not_values_and_missing_ones_are_named(self):
+        verdict, reasons = check({'w': self.measured(True, True, True)}, {'w'})['w']
+        self.assertEqual((verdict, len(reasons)), ('fail', 3))
+        reasons = check({'w': self.measured(0.99, 0.9, None) | {'thickness_fraction_covered': None}}, {'w'})['w'][1]
+        self.assertEqual(reasons, ['thickness median missing < 0.75'])

@@ -26,7 +26,8 @@ APPROVED = {'covered_area': 0.95, 'full_area': 0.80, 'thickness_median': 0.75}
 
 def below(value, limit):
     """True when value misses limit; a missing or non-finite value misses it."""
-    return not (isinstance(value, (int, float)) and math.isfinite(value) and value >= limit)
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    return not (number and math.isfinite(value) and value >= limit)
 
 
 def check(measured, walls, thresholds=None):
@@ -44,12 +45,12 @@ def check(measured, walls, thresholds=None):
         for label, value, limit, shown, minimum in (
             ('covered area', m.get('covered_area_fraction'), limits['covered_area'], '{:.1%}', '{:.0%}'),
             ('full-layer area', m.get('full_count_area_fraction'), limits['full_area'], '{:.1%}', '{:.0%}'),
-            ('thickness median', covered.get('median') if covered else 0.0,
+            ('thickness median', covered.get('median') if covered else None,
              limits['thickness_median'], '{:.2f}', '{:.2f}'),
         ):
             if below(value, limit):
-                number = isinstance(value, (int, float))
-                reasons.append(f"{label} {shown.format(value) if number else value} < {minimum.format(limit)}")
+                number = isinstance(value, (int, float)) and not isinstance(value, bool)
+                reasons.append(f"{label} {shown.format(value) if number else 'missing'} < {minimum.format(limit)}")
         out[patch] = ('pass' if not reasons else 'fail', reasons)
     return out
 

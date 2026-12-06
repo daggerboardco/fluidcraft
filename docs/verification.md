@@ -62,7 +62,7 @@ Table 1 example (p = 1.53, φext = 6.1685, GCI 2.17 %).
 ## Mesh acceptance: wall layers
 
 Approved by the owner on 2026-12-06 (#1). Each wall patch of a generated mesh, from
-`scripts/measure_layers.py`; inlets, outlets and the far sides of an External volume
+`scripts/measure_layers.py`; inlets, outlets and the outer faces of an External volume
 take no layers and are not checked. `scripts/layer_criteria.py` applies them.
 
 | # | Quantity | Minimum | Why | Status |
