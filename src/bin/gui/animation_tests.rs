@@ -1,0 +1,508 @@
+//! Animate through the Results view as the user drives it (#139): the View
+//! toolbar's toggle, its dialog, reading the chosen saved times and ending.
+use super::*;
+use crate::stage_layout_tests::{context, frame_at, key, tab_to_at, SIZES};
+use crate::{Route, Workspace, GEOMETRY, RESULTS};
+use egui::accesskit::{Node, Role, Toggled, TreeUpdate};
+use fluidcraft::test_mesh::{self, Style};
+
+/// The saved times of [`saved_case`].
+const TIMES: [&str; 5] = ["0", "0.5", "1", "1.5", "2"];
+
+/// |U| of cell `c` at saved time `t` in [`saved_case`].
+fn speed(t: f64, c: usize) -> f64 {
+    100.0 * t + c as f64
+}
+
+/// A saved case in `dir`: a 4 × 2 × 2 grid with U saved at `times`.
+fn saved_case(dir: &std::path::Path, times: &[&str]) -> String {
+    let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]);
+    test_mesh::write_mesh(dir, &mesh, Style::Ascii, false);
+    for time in times {
+        let t: f64 = time.parse().unwrap();
+        let u: Vec<[f64; 3]> = (0..mesh.cells).map(|c| [speed(t, c), 0.0, 0.0]).collect();
+        test_mesh::write_field(dir, time, "U", Style::Ascii, false, &[], &u);
+    }
+    dir.to_string_lossy().into_owned()
+}
+
+/// Results of `case` with its latest saved time loaded and cut.
+fn results(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
+    let mut app = Workspace {
+        stage: RESULTS,
+        home_page: false,
+        case: case.into(),
+        ..Default::default()
+    };
+    frame_at(&mut app, ctx, size, vec![]);
+    app.fields.auto_load(ctx, case);
+    settle(&mut app, ctx, size);
+    assert!(app.fields.data.is_some(), "{}", app.fields.status);
+    app
+}
+
+/// Draws frames until no read or cut is running.
+fn settle(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
+    for _ in 0..2000 {
+        frame_at(app, ctx, size, vec![]);
+        if !app.fields.reading() && !app.fields.cutting() {
+            for _ in 0..3 {
+                frame_at(app, ctx, size, vec![]);
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("reading did not finish");
+}
+
+fn tree(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> TreeUpdate {
+    frame_at(app, ctx, size, vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap()
+}
+
+fn node<'a>(tree: &'a TreeUpdate, name: &str) -> Option<&'a Node> {
+    tree.nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label() == Some(name))
+}
+
+/// The toolbar's Animate.
+fn animate(tree: &TreeUpdate) -> Option<&Node> {
+    tree.nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label() == Some(ANIMATE) && n.role() == Role::Button)
+}
+
+fn statuses(tree: &TreeUpdate) -> Vec<String> {
+    tree.nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::Status)
+        .filter_map(|(_, n)| n.label().map(str::to_owned))
+        .collect()
+}
+
+/// Clicks the centre of the node named `name`.
+fn click(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, name: &str) {
+    let t = tree(app, ctx, size);
+    let b = node(&t, name)
+        .and_then(|n| n.bounds())
+        .unwrap_or_else(|| panic!("no {name}"));
+    let at = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    crate::geometry_import::gui_tests::click_at(
+        app,
+        ctx,
+        size,
+        at,
+        egui::PointerButton::Primary,
+        egui::Modifiers::NONE,
+    );
+    frame_at(app, ctx, size, vec![]);
+}
+
+fn enter(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+    );
+    frame_at(app, ctx, size, vec![]);
+}
+
+/// The texts painted this frame.
+fn painted(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> Vec<String> {
+    fn walk(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in frame_at(app, ctx, size, vec![]).shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn animate_sits_at_the_right_end_of_the_view_toolbar_on_results_only() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        let t = tree(&mut app, &ctx, size);
+        let button = animate(&t).unwrap_or_else(|| panic!("{size:?}: no Animate"));
+        assert!(!button.is_disabled(), "{size:?}");
+        assert_eq!(button.toggled(), Some(Toggled::False));
+        let (at, slice, view) = (
+            button.bounds().unwrap(),
+            node(&t, "Slice").unwrap().bounds().unwrap(),
+            node(&t, "Field section view").unwrap().bounds().unwrap(),
+        );
+        // Right of the Slice tool, at the right end over the 3D view.
+        assert!(at.x0 > slice.x1, "{size:?}");
+        assert!(at.y1 <= view.y0 + 1.0, "{size:?}: above the view");
+        assert!(
+            (at.x1 - view.x1).abs() < 16.0,
+            "{size:?}: {at:?} not at the right end of {view:?}"
+        );
+        app.navigate(Route::Setup(GEOMETRY));
+        let t = tree(&mut app, &ctx, size);
+        assert!(animate(&t).is_none(), "{size:?}: Animate off Results");
+    }
+}
+
+#[test]
+fn animate_is_greyed_out_with_a_reason_below_two_saved_times() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &["1"]);
+    let ctx = context();
+    let size = SIZES[0];
+    let mut app = results(&ctx, size, &case);
+    let t = tree(&mut app, &ctx, size);
+    let button = animate(&t).expect("Animate");
+    assert!(button.is_disabled());
+    assert_eq!(button.description(), Some(TOO_FEW_TIMES));
+    // Not a Tab stop, and the view opens no dialog for one saved time.
+    assert!(!tab_to_at(&mut app, &ctx, size, ANIMATE));
+    app.fields.toggle_animation();
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert_eq!(app.fields.animation.state(), State::Inactive);
+}
+
+#[test]
+fn the_dialog_shows_the_frames_and_memory_and_is_walked_by_keyboard() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        assert!(tab_to_at(&mut app, &ctx, size, ANIMATE), "{size:?}");
+        enter(&mut app, &ctx, size);
+        assert_eq!(app.fields.animation.state(), State::Configuring);
+        let t = tree(&mut app, &ctx, size);
+        assert!(
+            t.nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Dialog && n.label() == Some(TITLE)),
+            "{size:?}: no dialog"
+        );
+        // Focus starts on Resolution, at Medium.
+        assert_eq!(
+            crate::stage_layout_tests::focus_label(frame_at(&mut app, &ctx, size, vec![]))
+                .as_deref(),
+            Some("Resolution")
+        );
+        let resolution = node(&t, "Resolution").unwrap();
+        assert_eq!(resolution.value(), Some("Medium: every 2nd saved time"));
+        let (cells, mesh_bytes) = app
+            .fields
+            .mesh_for(&case)
+            .map(|m| (m.cells, m.memory_bytes() as u64))
+            .unwrap();
+        let cost = |n: usize| {
+            format!(
+                "{n} frames, {} of memory",
+                memory_text(pick::memory_needed(n, cells, mesh_bytes))
+            )
+        };
+        let (three, five, two) = (cost(3), cost(5), cost(2));
+        assert!(statuses(&t).contains(&three), "{:?}", statuses(&t));
+        // Right: High, every saved time.
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+        );
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(
+            app.fields.animation.dialog_mut().unwrap().resolution(),
+            Resolution::High
+        );
+        assert!(statuses(&t).contains(&five), "{:?}", statuses(&t));
+        // Left twice: Low, every 4th: 0 and 2.
+        for _ in 0..2 {
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![key(egui::Key::ArrowLeft, egui::Modifiers::NONE)],
+            );
+        }
+        let t = tree(&mut app, &ctx, size);
+        assert!(statuses(&t).contains(&two), "{:?}", statuses(&t));
+        // Tab to Advanced, Space: its values, named, from the preset.
+        let tab = key(egui::Key::Tab, egui::Modifiers::NONE);
+        frame_at(&mut app, &ctx, size, vec![tab.clone()]);
+        assert_eq!(
+            crate::stage_layout_tests::focus_label(frame_at(&mut app, &ctx, size, vec![]))
+                .as_deref(),
+            Some("Advanced")
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Space, egui::Modifiers::NONE)],
+        );
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(
+            node(&t, "Advanced").and_then(|n| n.toggled()),
+            Some(Toggled::True)
+        );
+        for name in [
+            "Start time [s]",
+            "End time [s]",
+            "Time step [s]",
+            "Frames per second",
+        ] {
+            assert!(node(&t, name).is_some(), "{size:?}: no {name}");
+        }
+        let dialog = app.fields.animation.dialog_mut().unwrap();
+        assert_eq!(dialog.fps(), DEFAULT_FPS);
+        assert_eq!(dialog.chosen_times(), ["0", "2"]);
+        // A step between saved times: the nearest ones, and which steps
+        // that gives.
+        dialog.set_advanced(0.0, 2.0, 0.75);
+        assert_eq!(dialog.chosen_times(), ["0", "0.5", "1.5"]);
+        let texts: Vec<String> = tree(&mut app, &ctx, size)
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.label().or(n.value()).map(str::to_owned))
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|l| l == "Gives time steps of 0.5 s to 1 s: the nearest saved times."),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&cost(3)), "{texts:?}");
+        // Tab walks every control and comes back round, within the dialog.
+        let mut seen = Vec::new();
+        for _ in 0..9 {
+            frame_at(&mut app, &ctx, size, vec![tab.clone()]);
+            seen.extend(crate::stage_layout_tests::focus_label(frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![],
+            )));
+        }
+        for name in [
+            "Advanced",
+            "Start time [s]",
+            "End time [s]",
+            "Time step [s]",
+            "Frames per second",
+            "Cancel",
+            "OK",
+        ] {
+            assert!(seen.iter().any(|s| s == name), "{size:?}: {name}: {seen:?}");
+        }
+        // Escape closes it; nothing is read.
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(app.fields.animation.state(), State::Inactive);
+        assert_eq!(app.fields.data.as_ref().unwrap().time, "2");
+    }
+}
+
+/// OK in the open dialog, by keyboard.
+fn ok(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
+    assert!(tab_to_at(app, ctx, size, "OK"));
+    enter(app, ctx, size);
+}
+
+#[test]
+fn ok_reads_exactly_the_chosen_saved_times_then_shows_the_first_paused() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        let mesh: *const Mesh = app.fields.mesh_for(&case).unwrap();
+        let (release, gate) = std::sync::mpsc::channel();
+        app.fields.animation.gate = Some(gate);
+        click(&mut app, &ctx, size, ANIMATE);
+        app.fields
+            .animation
+            .dialog_mut()
+            .unwrap()
+            .set_advanced(0.0, 2.0, 0.75);
+        ok(&mut app, &ctx, size);
+        // Reading on a worker: progress and Cancel on the View toolbar,
+        // the result shown before still shown.
+        assert_eq!(app.fields.animation.state(), State::Reading);
+        let t = tree(&mut app, &ctx, size);
+        assert!(node(&t, READING_PROGRESS).is_some(), "{size:?}");
+        assert!(node(&t, CANCEL_READING).is_some(), "{size:?}");
+        assert_eq!(app.fields.data.as_ref().unwrap().time, "2");
+        assert_eq!(app.fields.status, "Reading 3 frames of |U|…");
+        release.send(()).unwrap();
+        settle(&mut app, &ctx, size);
+        assert_eq!(app.fields.animation.state(), State::Ready);
+        assert_eq!(app.fields.animation.frame_times(), ["0", "0.5", "1.5"]);
+        // Every frame holds every cell's value at its own time, on the
+        // one mesh.
+        assert_eq!(
+            app.fields.mesh_for(&case).map(|m| m as *const Mesh),
+            Some(mesh)
+        );
+        let shown = app.fields.data.clone().unwrap();
+        assert_eq!(shown.time, "0");
+        let expected: Vec<f64> = (0..shown.values.len()).map(|c| speed(0.0, c)).collect();
+        assert_eq!(shown.values, expected);
+        assert_eq!(
+            app.fields.status,
+            "Animation ready: 3 frames of |U| from t = 0 s to t = 1.5 s. Paused at t = 0 s, frame 1 of 3."
+        );
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::True));
+        let view = node(&t, "Field section view").unwrap();
+        assert!(
+            view.description()
+                .unwrap()
+                .starts_with("Animation paused at t = 0 s, frame 1 of 3."),
+            "{:?}",
+            view.description()
+        );
+        assert!(painted(&mut app, &ctx, size).iter().any(|s| s == "t = 0 s"));
+        // The slice shows the frame's values.
+        assert!(
+            app.fields.summary_text().contains("|U| at time 0:"),
+            "{}",
+            app.fields.summary_text()
+        );
+    }
+}
+
+#[test]
+fn cancel_while_reading_leaves_the_result_shown_before() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        let before = app.fields.data.clone().unwrap();
+        let (_release, gate) = std::sync::mpsc::channel::<()>();
+        app.fields.animation.gate = Some(gate);
+        click(&mut app, &ctx, size, ANIMATE);
+        ok(&mut app, &ctx, size);
+        assert_eq!(app.fields.animation.state(), State::Reading);
+        // Cancel is reachable by keyboard.
+        assert!(tab_to_at(&mut app, &ctx, size, CANCEL_READING), "{size:?}");
+        enter(&mut app, &ctx, size);
+        assert_eq!(app.fields.animation.state(), State::Inactive);
+        assert!(Arc::ptr_eq(app.fields.data.as_ref().unwrap(), &before));
+        assert_eq!(
+            app.fields.status,
+            "Reading frames cancelled; the result shown before stays"
+        );
+        let t = tree(&mut app, &ctx, size);
+        assert!(node(&t, CANCEL_READING).is_none());
+        assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::False));
+    }
+}
+
+#[test]
+fn over_a_third_of_the_available_memory_warns_with_cancel_and_continue() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = SIZES[1];
+    let ctx = context();
+    let mut app = results(&ctx, size, &case);
+    let mesh = app.fields.mesh_for(&case).unwrap();
+    let needed = pick::memory_needed(3, mesh.cells, mesh.memory_bytes() as u64);
+    // Exactly at the limit: no warning, it reads.
+    app.fields.animation.available = Some(3 * needed);
+    click(&mut app, &ctx, size, ANIMATE);
+    ok(&mut app, &ctx, size);
+    assert_ne!(app.fields.animation.state(), State::Configuring);
+    settle(&mut app, &ctx, size);
+    assert_eq!(app.fields.animation.state(), State::Ready);
+    click(&mut app, &ctx, size, ANIMATE);
+    assert_eq!(app.fields.animation.state(), State::Inactive);
+    // One byte less: the warning names the memory needed and the limit.
+    app.fields.animation.available = Some(3 * needed - 1);
+    click(&mut app, &ctx, size, ANIMATE);
+    ok(&mut app, &ctx, size);
+    assert_eq!(app.fields.animation.state(), State::Configuring);
+    let t = tree(&mut app, &ctx, size);
+    let warning = statuses(&t)
+        .into_iter()
+        .find(|s| s.starts_with("The frames need"))
+        .expect("the warning");
+    assert!(
+        warning.contains(&memory_text(needed))
+            && warning.contains(&format!("the limit is {}", memory_text(needed - 1))),
+        "{warning}"
+    );
+    assert!(node(&t, "Continue").is_some() && node(&t, "Cancel").is_some());
+    // Cancel goes back to the settings.
+    click(&mut app, &ctx, size, "Cancel");
+    assert_eq!(app.fields.animation.state(), State::Configuring);
+    assert!(node(&tree(&mut app, &ctx, size), "Continue").is_none());
+    // Continue reads anyway.
+    ok(&mut app, &ctx, size);
+    click(&mut app, &ctx, size, "Continue");
+    assert_ne!(app.fields.animation.state(), State::Configuring);
+    settle(&mut app, &ctx, size);
+    assert_eq!(app.fields.animation.state(), State::Ready);
+}
+
+#[test]
+fn animate_again_frees_the_frames_and_shows_the_result_loaded_before() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = SIZES[0];
+    let ctx = context();
+    let mut app = results(&ctx, size, &case);
+    let before = app.fields.data.clone().unwrap();
+    click(&mut app, &ctx, size, ANIMATE);
+    ok(&mut app, &ctx, size);
+    settle(&mut app, &ctx, size);
+    assert_eq!(app.fields.animation.frame_times(), ["0", "1", "2"]);
+    let frame = Arc::downgrade(app.fields.animation.frame().unwrap());
+    // Saved time, result and Load wait while Animate is on.
+    let t = tree(&mut app, &ctx, size);
+    assert!(node(&t, "Load saved field").unwrap().is_disabled());
+    assert!(tab_to_at(&mut app, &ctx, size, ANIMATE));
+    enter(&mut app, &ctx, size);
+    assert_eq!(app.fields.animation.state(), State::Inactive);
+    assert!(Arc::ptr_eq(app.fields.data.as_ref().unwrap(), &before));
+    assert!(frame.upgrade().is_none(), "the frames are freed");
+    assert_eq!(
+        app.fields.status,
+        "Animation ended; showing |U| at time 2 again"
+    );
+    let t = tree(&mut app, &ctx, size);
+    assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::False));
+    assert!(!painted(&mut app, &ctx, size)
+        .iter()
+        .any(|s| s.starts_with("t = ")));
+    assert!(
+        app.fields.summary_text().contains("|U| at time 2:"),
+        "{}",
+        app.fields.summary_text()
+    );
+}
+
+#[test]
+fn the_animate_icon_is_the_owners_film_strip_in_the_kits_colours() {
+    let _ctx = context();
+    register_icon();
+    assert!(!kit::icons::resolve(ICON).placeholder);
+}
