@@ -930,17 +930,21 @@ pub(super) mod gui_tests {
 
     #[test]
     fn undo_puts_back_a_model_imported_after_a_resize_then_undoes_the_resize() {
-        use fluidcraft::units::{Resize, UnitSystem};
+        use fluidcraft::units::UnitSystem;
         let (_dir, stl, mut app) = pipe();
         app.finish_geometry_pick(Ok(Some(stl.clone())));
         app.accept_import();
         drain(&mut app);
         assert_eq!(app.scale, 0.001);
-        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        assert!(app.resize_model_with_setup(0.0254));
         drain(&mut app);
         assert_eq!(app.scale, 0.0254);
-        // The same file imported again keeps the file's unit, inch.
+        // The same file imported again, in inches: the import dialog
+        // starts at the study's length unit, still mm (#172), so inches
+        // are chosen.
         app.finish_geometry_pick(Ok(Some(stl)));
+        assert_eq!(app.unit_dialog.as_ref().unwrap().scale, 0.001);
+        app.unit_dialog.as_mut().unwrap().scale = 0.0254;
         app.accept_import();
         drain(&mut app);
         assert_eq!(app.scale, 0.0254);
@@ -949,26 +953,25 @@ pub(super) mod gui_tests {
         // model it replaced, at its size, then undoes the resize.
         app.undo();
         drain(&mut app);
-        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
         assert_eq!((app.scale, size(&app)), (0.0254, size_now));
         app.undo();
         drain(&mut app);
-        assert_eq!(app.unit_system, UnitSystem::Millimetre);
         assert_eq!(app.scale, 0.001);
         app.redo();
         drain(&mut app);
-        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
         assert_eq!(app.scale, 0.0254);
+        // A resize with the model leaves the study's unit system.
+        assert_eq!(app.unit_system, UnitSystem::Millimetre);
     }
 
     #[test]
     fn a_resize_is_not_redone_over_a_model_imported_since() {
-        use fluidcraft::units::{Resize, UnitSystem};
+        use fluidcraft::units::UnitSystem;
         let (_dir, stl, mut app) = pipe();
         app.finish_geometry_pick(Ok(Some(stl.clone())));
         app.accept_import();
         drain(&mut app);
-        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        assert!(app.resize_model_with_setup(0.0254));
         drain(&mut app);
         app.undo();
         drain(&mut app);

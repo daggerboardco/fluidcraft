@@ -1,0 +1,17 @@
+# The study's unit system is chosen in Preferences and only changes the display
+
+ADR 0007 gives each **Design study** a **Unit system** and stores every value in SI. It was changed from the Geometry row's right-click menu: six "Change length units to …" items under the geometry actions, which opened a dialog that either kept the model's size and converted the numbers, or kept the numbers and resized the model with every length of the setup. A setting of the whole study sat in a geometry menu, took half of it, and once a Scenario had results all six items were dimmed. Preferences → Units already held the related settings (Startup length units, default units), with a note sending the user back to the tree (#172).
+
+The study's Unit system is chosen in Preferences → Units, in a first section, This study, labelled as saved with the study, not on this computer; the settings kept on this computer follow under New studies and defaults. With no study open the section says so instead of offering a choice. A choice there is the named command Change length units (ADR 0015), made at once: Edit → Undo names it and puts it back, while the window's Cancel puts back only this computer's settings. Changing the unit system keeps the model's size and converts what is shown and typed; it changes no stored value, so nothing the case files are written from changes (the case-update fingerprint holds no unit system). Keeping the numbers and resizing the model is a geometry fix, so it belongs to Model unit…, which already set the unit of the model's numbers: its "Resize the setup with the model" check box multiplies every length of the setup (flow box, mesh sizes, slice offsets, the internal-flow settings kept while External flow is selected) with the model, in the same named command Change model unit.
+
+## Considered options
+
+- **Keep the items in the Geometry menu:** rejected. The unit system is study-wide, not a property of the geometry, and six mostly dimmed items crowd the menu's real actions.
+- **A separate Study settings dialog:** rejected. It would hold one setting today, and users already look for units in Preferences → Units.
+- **Keep the resize choice with the unit system:** rejected. It mixes a display choice with a change of the model's size; Model unit… is where the model's size is fixed, and the unit system can then stay display only.
+
+## Consequences
+
+- Preferences shows one study setting. It is labelled as saved with the study, and its change is a command, not a preference: it is not in the preferences file, Restore page defaults leaves it, and Cancel does not undo it.
+- The unit system is still locked once any Scenario has results (ADR 0007), shown on the page with its reason. Because the change is now display only, whether the lock is still needed is a separate decision.
+- A study whose model was read at the wrong size is fixed with Model unit…; checking Resize the setup with the model keeps what was set up around the model at the same numbers.
