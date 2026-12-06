@@ -4,6 +4,7 @@ use super::*;
 use crate::stage_layout_tests::{context, frame_at, key, tab_to_at, SIZES};
 use crate::{Route, Workspace, GEOMETRY, RESULTS};
 use egui::accesskit::{Node, Role, Toggled, TreeUpdate};
+use fluidcraft::section::Axis;
 use fluidcraft::test_mesh::{self, Style};
 
 /// The saved times of [`saved_case`].
@@ -625,4 +626,125 @@ fn the_step_icons_are_the_owners_masters_in_the_kits_colours() {
     for icon in [STEP_BACK_ICON, STEP_FORWARD_ICON] {
         assert!(!kit::icons::resolve(icon).placeholder, "{icon}");
     }
+}
+
+/// Cells of [`saved_case`]'s grid.
+const CELLS: usize = 16;
+
+/// Draws a frame and checks that every value drawn on a slice belongs to
+/// the saved time the label names: |U| = 100 t + cell (never a mixed
+/// frame). Returns that time.
+fn drawn_at_one_time(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> f64 {
+    let label = painted(app, ctx, size)
+        .into_iter()
+        .find(|s| s.starts_with("t = "))
+        .expect("the time label");
+    let t: f64 = label[4..label.find(" s,").unwrap()].parse().unwrap();
+    let values = app.fields.scene_values().expect("a scene");
+    assert!(!values.is_empty(), "something is drawn");
+    for v in values {
+        let cell = v - 100.0 * t;
+        assert!(
+            cell >= -1e-9 && cell < CELLS as f64 && (cell - cell.round()).abs() < 1e-9,
+            "{v} is not |U| at the labelled t = {t} ({label})"
+        );
+    }
+    t
+}
+
+#[test]
+fn a_plane_moved_while_stepping_never_draws_a_mixed_frame() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        // Cuts on worker threads, as on a large mesh; the first is held.
+        app.fields.cuts_on_workers = true;
+        let (release, gate) = std::sync::mpsc::channel();
+        app.fields.cut_gate = Some(gate);
+        click(&mut app, &ctx, size, STEP_FORWARD);
+        assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 0.5);
+        let before = app.fields.section().unwrap();
+        // Move the Plane: its new cut is made on a worker, from the mesh.
+        let (axis, offset) = app.fields.plane().unwrap();
+        let moved = if axis == Axis::X { 1.25 } else { 0.4 };
+        app.fields.set_plane(axis, moved);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(app.fields.cutting(), "{size:?}");
+        assert_ne!(offset, moved);
+        assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 0.5);
+        // Step while the cut runs: the old cut shows the new frame.
+        click(&mut app, &ctx, size, STEP_FORWARD);
+        assert!(app.fields.cutting(), "{size:?}");
+        assert!(Arc::ptr_eq(&app.fields.section().unwrap(), &before));
+        assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.0);
+        // The cut arrives: the moved Plane shows the same frame.
+        release.send(()).unwrap();
+        for _ in 0..2000 {
+            if !app.fields.cutting() {
+                break;
+            }
+            assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.0);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!app.fields.cutting());
+        assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.0);
+        assert_eq!(
+            app.fields.section().unwrap().plane,
+            app.fields.current_plane()
+        );
+        assert!(
+            app.fields.summary_text().contains("|U| at time 1:"),
+            "{}",
+            app.fields.summary_text()
+        );
+        assert_eq!(app.fields.animation.state(), State::Ready);
+    }
+}
+
+#[test]
+fn adding_hiding_showing_and_removing_a_plane_updates_the_current_frame() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = SIZES[1];
+    let ctx = context();
+    let mut app = animated(&ctx, size, &case);
+    for _ in 0..3 {
+        click(&mut app, &ctx, size, STEP_FORWARD);
+    }
+    let drawn = |app: &Workspace| -> Vec<u32> {
+        let mut ids: Vec<u32> = app
+            .fields
+            .scene_polygons()
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
+    let first = drawn(&app);
+    assert_eq!(first.len(), 1);
+    // Add: the Slice tool on the View toolbar.
+    click(&mut app, &ctx, size, "Slice");
+    settle(&mut app, &ctx, size);
+    assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
+    let both = drawn(&app);
+    assert_eq!(both.len(), 2, "{both:?}");
+    let added = *both.iter().find(|id| !first.contains(id)).unwrap();
+    // Hide, show, remove.
+    app.fields.set_slice_visible(added, false);
+    assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
+    assert_eq!(drawn(&app), first);
+    app.fields.set_slice_visible(added, true);
+    assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
+    assert_eq!(drawn(&app), both);
+    app.fields.remove_slice(first[0]);
+    assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
+    assert_eq!(drawn(&app), [added]);
+    // Still paused on the same frame.
+    assert_eq!(app.fields.animation.state(), State::Ready);
+    assert_eq!(shown_time(&app), "1.5");
 }

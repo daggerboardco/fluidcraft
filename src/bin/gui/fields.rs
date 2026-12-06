@@ -107,6 +107,9 @@ struct Scene {
     boundary_thinned: bool,
     range: [f64; 2],
     range_label: String,
+    /// Tests: the value drawn on each slice polygon, in draw order.
+    #[cfg(test)]
+    values: Vec<f64>,
 }
 
 /// Where the Results controls put keyboard focus next frame.
@@ -175,6 +178,12 @@ pub struct View {
     projected: Option<([u32; 8], Arc<egui::Mesh>)>,
     /// Animate on the View toolbar: its dialog, reading and frames (#139).
     pub(super) animation: super::animation::Animation,
+    /// Tests: cut on worker threads whatever the mesh's size.
+    #[cfg(test)]
+    pub(super) cuts_on_workers: bool,
+    /// Tests: the next worker cut waits for this before it cuts.
+    #[cfg(test)]
+    pub(super) cut_gate: Option<mpsc::Receiver<()>>,
     #[cfg(test)]
     pub(super) layout: Option<(Rect, Rect)>,
     /// The colour legend's bounds as last drawn (bar and labels).
@@ -511,7 +520,10 @@ impl View {
             {
                 continue;
             }
-            if mesh.faces.len() < INLINE_CUT_FACES {
+            let inline = mesh.faces.len() < INLINE_CUT_FACES;
+            #[cfg(test)]
+            let inline = inline && !self.cuts_on_workers;
+            if inline {
                 cut.cutting = None;
                 match section::cut(&mesh, plane, &AtomicBool::new(false)) {
                     Ok(s) => self.set_section(id, s),
@@ -532,7 +544,13 @@ impl View {
             let flag = cancel.clone();
             let ctx = ctx.clone();
             let mesh = mesh.clone();
+            #[cfg(test)]
+            let gate = self.cut_gate.take();
             std::thread::spawn(move || {
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    let _ = gate.recv();
+                }
                 let _ = sender.send(section::cut(&mesh, plane, &flag));
                 ctx.request_repaint();
             });
@@ -1606,6 +1624,11 @@ impl View {
     pub(super) fn selected_summary_for(&self, section: &Section) -> String {
         self.summary_for(self.slices.selected().unwrap(), section)
     }
+    /// The value drawn on each slice polygon of the scene last built.
+    #[cfg(feature = "gui-tests")]
+    pub(super) fn scene_values(&self) -> Option<Vec<f64>> {
+        self.scene.as_ref().map(|s| s.values.clone())
+    }
     #[cfg(feature = "gui-tests")]
     pub(super) fn scene_polygons(&self) -> Option<Vec<(u32, usize)>> {
         self.scene.as_ref().map(|s| s.slice_polygons.clone())
@@ -1770,12 +1793,17 @@ fn build_scene(
         boundary_thinned: false,
         range,
         range_label,
+        #[cfg(test)]
+        values: Vec::new(),
     };
     for (id, section) in sections {
         scene.slice_polygons.push((*id, section.len()));
         for k in 0..section.len() {
             let poly = section.polygon(k);
-            let c = color(t_of(field.values[section.cells[k] as usize]));
+            let value = field.values[section.cells[k] as usize];
+            #[cfg(test)]
+            scene.values.push(value);
+            let c = color(t_of(value));
             let mut centroid = [0.0; 3];
             for p in poly {
                 for i in 0..3 {
