@@ -119,12 +119,7 @@ pub(super) fn delays(count: usize, fps: u32) -> Vec<u16> {
 /// What the dialog says about the frames: "8 frames in Bounce order (…),
 /// 12 frames per second, 0.67 s."
 pub(super) fn frames_text(count: usize, fps: u32, repeat: fluidcraft::animation::Repeat) -> String {
-    use fluidcraft::animation::Repeat;
-    let order = match repeat {
-        Repeat::Off => "first to last, played once",
-        Repeat::Loop => "first to last, repeating",
-        Repeat::Bounce => "forward to the last, then back, repeating",
-    };
+    let order = super::animation::repeat_words(repeat).export_order;
     let seconds = count as f64 / f64::from(fps.max(1));
     let mut text =
         format!("{count} pictures ({order}) at {fps} frames per second: {seconds:.2} s.");

@@ -1369,7 +1369,7 @@ fn the_loop_button_cycles_loop_bounce_off_and_shows_the_mode() {
             assert_eq!(app.fields.animation.repeat(), Some(repeat), "{size:?}");
             let (got, is_pressed, _) = loop_button(&mut app, &ctx, size);
             assert_eq!((got.as_str(), is_pressed), (name, pressed), "{repeat:?}");
-            assert_eq!(repeat_icon(repeat), icon);
+            assert_eq!(repeat_words(repeat).icon, icon);
             assert_eq!(app.fields.status, said);
         }
         // Pressing it does not play or move the frame.

@@ -406,11 +406,7 @@ impl Animation {
             return None;
         };
         f.repeat = f.repeat.cycled();
-        Some(match f.repeat {
-            Repeat::Off => LOOP_OFF_SAID,
-            Repeat::Loop => LOOP_SAID,
-            Repeat::Bounce => BOUNCE_SAID,
-        })
+        Some(repeat_words(f.repeat).said)
     }
     /// Whether a step `by` frames moves at all (false at the first or last
     /// frame, or when not Ready).
@@ -1043,11 +1039,41 @@ pub(super) fn play_button(ui: &mut egui::Ui, animation: &Animation, size: f32) -
     )
 }
 
-/// The Loop button's icon for `repeat`: off shows the Loop icon (unpressed).
-pub(super) fn repeat_icon(repeat: Repeat) -> &'static str {
+/// How a Loop mode is shown and said: the Loop button's name, icon and
+/// description, what a press says, and the order Export video describes.
+pub(super) struct RepeatWords {
+    pub(super) label: &'static str,
+    pub(super) icon: &'static str,
+    pub(super) description: &'static str,
+    pub(super) said: &'static str,
+    pub(super) export_order: &'static str,
+}
+
+/// The words and icon for `repeat`, in one place. Off shows the Loop icon
+/// (unpressed).
+pub(super) fn repeat_words(repeat: Repeat) -> RepeatWords {
     match repeat {
-        Repeat::Off | Repeat::Loop => LOOP_ICON,
-        Repeat::Bounce => BOUNCE_ICON,
+        Repeat::Off => RepeatWords {
+            label: LOOP,
+            icon: LOOP_ICON,
+            description: LOOP_OFF_TEXT,
+            said: LOOP_OFF_SAID,
+            export_order: "first to last, played once",
+        },
+        Repeat::Loop => RepeatWords {
+            label: LOOP,
+            icon: LOOP_ICON,
+            description: LOOP_TEXT,
+            said: LOOP_SAID,
+            export_order: "first to last, repeating",
+        },
+        Repeat::Bounce => RepeatWords {
+            label: BOUNCE,
+            icon: BOUNCE_ICON,
+            description: BOUNCE_TEXT,
+            said: BOUNCE_SAID,
+            export_order: "forward to the last, then back, repeating",
+        },
     }
 }
 
@@ -1056,19 +1082,15 @@ pub(super) fn repeat_icon(repeat: Repeat) -> &'static str {
 /// on.
 pub(super) fn loop_button(ui: &mut egui::Ui, animation: &Animation, size: f32) -> egui::Response {
     let repeat = animation.repeat().unwrap_or_default();
-    let (label, description) = match repeat {
-        Repeat::Off => (LOOP, LOOP_OFF_TEXT),
-        Repeat::Loop => (LOOP, LOOP_TEXT),
-        Repeat::Bounce => (BOUNCE, BOUNCE_TEXT),
-    };
+    let words = repeat_words(repeat);
     tool_button(
         ui,
         Tool {
             // One id for every mode, so focus stays on it as it cycles.
             id: "animation-loop",
-            icon: repeat_icon(repeat),
-            label,
-            description,
+            icon: words.icon,
+            label: words.label,
+            description: words.description,
             pressed: Some(repeat != Repeat::Off),
             enabled: true,
         },
