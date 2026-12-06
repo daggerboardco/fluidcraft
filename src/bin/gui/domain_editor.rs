@@ -104,6 +104,7 @@ impl Editor {
         let mut internal = None;
         // Saved only when there are any, so not among the default's keys.
         let mut regions = Vec::new();
+        let mut outer_faces = Default::default();
         if let Some(value) = metadata.get("domain_setup") {
             let object = value
                 .as_object()
@@ -119,10 +120,16 @@ impl Editor {
             if let Some(value) = object.get("refinement_regions") {
                 regions = serde_json::from_value(value.clone())?;
             }
+            // Saved only off the default: none saved is Slip/Symmetry on
+            // every side (docs/adr/0026).
+            if let Some(value) = object.get("outer_faces") {
+                outer_faces = serde_json::from_value(value.clone())?;
+            }
         }
         let mut setup: Setup = serde_json::from_value(known)?;
         setup.internal = internal;
         setup.refinement_regions = regions;
+        setup.outer_faces = outer_faces;
         let unplaced = match metadata.get(fluidcraft::template::UNPLACED_CONDITIONS) {
             None | Some(serde_json::Value::Null) => Default::default(),
             Some(value) => serde_json::from_value(value.clone())?,
@@ -159,11 +166,15 @@ impl Editor {
         self.setup.cell_size = s.max_extent() / 10.;
     }
     /// The setup as document metadata. `internal` is always present (null for
-    /// External flow), so switching back to External flow is saved too.
+    /// External flow), so switching back to External flow is saved too;
+    /// `outer_faces` too (`{}` when Slip everywhere), so a document that
+    /// had none keeps none and a wall set back to Slip is saved.
     pub(super) fn metadata_value(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(&self.setup).expect("finite editor controls");
         value["internal"] =
             serde_json::to_value(&self.setup.internal).expect("typed internal flow");
+        value["outer_faces"] =
+            serde_json::to_value(self.setup.outer_faces).expect("typed outer faces");
         value
     }
 
@@ -957,6 +968,39 @@ mod tests {
         for bad in [
             serde_json::json!({"domain_setup":{"refinement_regions":{"wake":1}}}),
             serde_json::json!({"domain_setup":{"refinement_regions":[{"name":"wake","shape":"cone"}]}}),
+        ] {
+            assert!(Editor::from_metadata(&bad).is_err(), "{bad}");
+        }
+    }
+    /// A document saved with outer faces (#159) opens with them and saves
+    /// them again, only off the default; one saved before them opens with
+    /// Slip/Symmetry on every side (docs/adr/0026).
+    #[test]
+    fn outer_faces_survive_open_and_save() {
+        use fluidcraft::domain::{OuterFaces, Side};
+        let metadata = serde_json::json!({
+            "domain_enabled": true,
+            "domain_setup": {"cell_size": 0.05, "outer_faces": {"lower": "wall"}},
+        });
+        let restored = Editor::from_metadata(&metadata).unwrap();
+        let faces = OuterFaces {
+            lower: Side::Wall,
+            ..Default::default()
+        };
+        assert_eq!(restored.setup.outer_faces, faces);
+        assert_eq!(
+            restored.metadata_value()["outer_faces"],
+            serde_json::json!({"lower": "wall"})
+        );
+        let older =
+            serde_json::json!({"domain_enabled": true, "domain_setup": {"cell_size": 0.05}});
+        let older = Editor::from_metadata(&older).unwrap();
+        assert_eq!(older.setup.outer_faces, OuterFaces::default());
+        assert_eq!(older.setup.outer_faces.lower, Side::Slip);
+        assert_eq!(older.metadata_value()["outer_faces"], serde_json::json!({}));
+        for bad in [
+            serde_json::json!({"domain_setup":{"outer_faces":{"inlet":"wall"}}}),
+            serde_json::json!({"domain_setup":{"outer_faces":{"lower":"symmetry"}}}),
         ] {
             assert!(Editor::from_metadata(&bad).is_err(), "{bad}");
         }
