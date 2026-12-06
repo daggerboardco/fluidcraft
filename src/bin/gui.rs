@@ -804,6 +804,8 @@ impl Workspace {
             folder_dialog,
             ..Default::default()
         };
+        // Export video's Save window, parented to the app's window (#143).
+        app.fields.export.dialog = Some(app.folder_dialog.clone());
         // Start-up reads no case: a stale lock is cleared when its case is
         // opened, so a slow mount among the recent cases never delays it.
         let my_notice = app.load_my_materials();
