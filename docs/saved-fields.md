@@ -142,7 +142,10 @@ back to the second, each once, so it loops cleanly: a GIF repeats on its own, an
 the player is set to loop. Moving a slice
 or turning the view meanwhile does not change the file: it is drawn as the view was when
 Export… was chosen. A progress bar and **Cancel export** sit on the View toolbar while it
-runs. The pictures go to a new hidden file beside the chosen one, renamed onto it when
+runs. The progress counts the pictures handed over to the encoder ("Exporting video… 3
+of 8"); once all are, it says "Finishing the file…" while the encoder completes the
+last few (MP4's holds about a dozen back), the bar full only when the file is complete,
+and Cancel still works. The pictures go to a new hidden file beside the chosen one, renamed onto it when
 complete; Cancel or a failure removes only that hidden file, so a file already at that
 name is left as it was. A link (or a folder) where the file goes, or a linked folder, is
 refused, saying so. The dialog closes if the Animation ends; a running export carries on

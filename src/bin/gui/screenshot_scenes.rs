@@ -1282,9 +1282,10 @@ fn animation_scenes() {
             Some(fluidcraft::animation::Repeat::Bounce)
         );
         // Export video… (#143): its dialog (MP4, AV1 video, by default),
-        // then writing (two of the Bounce pass's pictures done) with
-        // progress and Cancel export. The larger size also writes a sample
-        // MP4 file at 720p.
+        // then writing (two of the Bounce pass's pictures handed over) with
+        // progress and Cancel export, then finishing the file (every picture
+        // handed over). The larger size also writes a sample MP4 file at
+        // 720p.
         use crate::video_export as v;
         std::thread::sleep(gap);
         shot.click(&mut app, v::EXPORT_VIDEO);
@@ -1300,24 +1301,41 @@ fn animation_scenes() {
         shot.click(&mut app, v::EXPORT);
         open.send(()).unwrap();
         open.send(()).unwrap();
-        // Two pictures taken by the encoder (it holds them back, so the
-        // progress may still say none are in the file).
-        let taken = app.fields.export.written_rgba().expect("exporting");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while taken.lock().unwrap().len() < 2 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "{}",
-                app.fields.status
-            );
-            shot.frame(&mut app, vec![]);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        std::thread::sleep(gap);
+        let handed_over = |shot: &mut Shot, app: &mut Workspace, count: usize| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while app
+                .fields
+                .export
+                .progress()
+                .is_none_or(|(_, done, _)| done < count)
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{}",
+                    app.fields.status
+                );
+                shot.frame(app, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::thread::sleep(gap);
+        };
+        handed_over(&mut shot, &mut app, 2);
         shot.snap(
             &mut app,
             &dir,
             &format!("animation-export-progress-{suffix}"),
+        );
+        // The rest handed over; the gate holds the file while it is
+        // being finished.
+        let (_, _, all) = app.fields.export.progress().expect("exporting");
+        for _ in 2..all {
+            open.send(()).unwrap();
+        }
+        handed_over(&mut shot, &mut app, all);
+        shot.snap(
+            &mut app,
+            &dir,
+            &format!("animation-export-finishing-{suffix}"),
         );
         drop(open);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);

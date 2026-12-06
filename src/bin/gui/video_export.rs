@@ -508,15 +508,12 @@ impl Writer {
             }
         })
     }
-    /// Adds picture `index` (RGBA, the plan's size). `wrote` is called for
-    /// each picture put into the file: GIF puts it in at once, MP4's
-    /// encoder holds the last few back until [`Writer::finish`].
+    /// Adds picture `index` (RGBA, the plan's size).
     fn add(
         &mut self,
         index: usize,
         mut rgba: Vec<u8>,
         stop: &dyn Fn() -> bool,
-        wrote: &dyn Fn(),
     ) -> Result<(), Stopped> {
         match self {
             Writer::Gif {
@@ -526,20 +523,18 @@ impl Writer {
             } => {
                 let mut frame = gif::Frame::from_rgba_speed(size[0], size[1], &mut rgba, 10);
                 frame.delay = delays[index];
-                encoder.write_frame(&frame).map_err(|e| cannot_write(&e))?;
-                wrote();
-                Ok(())
+                encoder.write_frame(&frame).map_err(|e| cannot_write(&e))
             }
-            Writer::Mp4(mp4) => mp4.add(&rgba, stop, wrote),
+            Writer::Mp4(mp4) => mp4.add(&rgba, stop),
         }
     }
     /// Completes the file and returns it.
-    fn finish(self, stop: &dyn Fn() -> bool, wrote: &dyn Fn()) -> Result<std::fs::File, Stopped> {
+    fn finish(self, stop: &dyn Fn() -> bool) -> Result<std::fs::File, Stopped> {
         match self {
             Writer::Gif { encoder, .. } => {
                 written_out(encoder.into_inner().map_err(|e| cannot_write(&e))?)
             }
-            Writer::Mp4(mp4) => mp4.finish(stop, wrote),
+            Writer::Mp4(mp4) => mp4.finish(stop),
         }
     }
 }
@@ -549,13 +544,10 @@ impl Writer {
 /// waited for.
 pub(super) struct Job {
     sender: Option<mpsc::SyncSender<Picture>>,
-    /// Pictures the worker has taken, so the app paints at most [`AHEAD`]
-    /// more.
+    /// Pictures handed over to the encoder, the progress; the app paints
+    /// at most [`AHEAD`] more. MP4's encoder holds the last few back until
+    /// the file is finished (about 2 s of a 1080p export, #143).
     taken: Arc<AtomicUsize>,
-    /// Pictures in the file so far, the progress: MP4's encoder holds the
-    /// last few back until the file is completed (about 2 s of a 1080p
-    /// export, #143), so the progress is full only when the file is.
-    written: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     result: mpsc::Receiver<Result<(), Stopped>>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -581,26 +573,22 @@ impl Job {
         let (sender, pictures) = mpsc::sync_channel::<Picture>(AHEAD);
         let (done, result) = mpsc::channel();
         let taken = Arc::new(AtomicUsize::new(0));
-        let written = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let rgba = Arc::new(std::sync::Mutex::new(Vec::new()));
         let worker = {
-            let (taken, written, cancel) = (taken.clone(), written.clone(), cancel.clone());
+            let (taken, cancel) = (taken.clone(), cancel.clone());
             #[cfg(test)]
             let rgba = rgba.clone();
             std::thread::spawn(move || {
                 let outcome = (|| -> Result<(), Stopped> {
                     let stop = || cancel.load(Ordering::Relaxed);
-                    let wrote = || {
-                        written.fetch_add(1, Ordering::Relaxed);
-                        ctx.request_repaint();
-                    };
                     let mut writer = Writer::new(file, &plan)?;
-                    for index in 0..plan.count {
-                        // Tests: one message lets one picture through
-                        // (a dropped sender, all of them).
-                        #[cfg(test)]
+                    // Tests: one message lets one picture through, and
+                    // one more the finishing of the file (a dropped
+                    // sender, all of them).
+                    #[cfg(test)]
+                    let wait = || -> Result<(), Stopped> {
                         if let Some(gate) = &gate {
                             while let Err(mpsc::RecvTimeoutError::Timeout) =
                                 gate.recv_timeout(std::time::Duration::from_millis(5))
@@ -610,6 +598,11 @@ impl Job {
                                 }
                             }
                         }
+                        Ok(())
+                    };
+                    for index in 0..plan.count {
+                        #[cfg(test)]
+                        wait()?;
                         let Ok(picture) = pictures.recv() else {
                             return Err(Stopped::Cancelled);
                         };
@@ -619,11 +612,13 @@ impl Job {
                         let rgba_pixels = raster(&picture);
                         #[cfg(test)]
                         rgba.lock().unwrap().push(rgba_pixels.clone());
-                        writer.add(index, rgba_pixels, &stop, &wrote)?;
+                        writer.add(index, rgba_pixels, &stop)?;
                         taken.fetch_add(1, Ordering::Relaxed);
                         ctx.request_repaint();
                     }
-                    let file = writer.finish(&stop, &wrote)?;
+                    #[cfg(test)]
+                    wait()?;
+                    let file = writer.finish(&stop)?;
                     file.sync_all().map_err(|e| cannot_write(&e))?;
                     drop(file);
                     Ok(partial.commit()?)
@@ -635,7 +630,6 @@ impl Job {
         Self {
             sender: Some(sender),
             taken,
-            written,
             cancel,
             result,
             worker: Some(worker),
@@ -658,8 +652,9 @@ impl Job {
             }
         }
     }
-    pub(super) fn written(&self) -> usize {
-        self.written.load(Ordering::Relaxed)
+    /// Pictures handed over to the encoder.
+    pub(super) fn taken(&self) -> usize {
+        self.taken.load(Ordering::Relaxed)
     }
     pub(super) fn sent(&self) -> usize {
         self.sent
@@ -965,13 +960,16 @@ impl Export {
         self.phase = Phase::Idle;
         Some(said)
     }
-    /// While exporting: (fraction, pictures in the file, pictures in all).
+    /// While exporting: (fraction, pictures handed over to the encoder,
+    /// pictures in all). Once all are handed over the file is being
+    /// finished, and the fraction stays short of full until it is complete.
     pub(super) fn progress(&self) -> Option<(f32, usize, usize)> {
         let Phase::Running(run) = &self.phase else {
             return None;
         };
-        let (done, all) = (run.job.written(), run.frames.len());
-        Some((done as f32 / all.max(1) as f32, done, all))
+        let (done, all) = (run.job.taken(), run.frames.len());
+        let shown = done.min(all.saturating_sub(1));
+        Some((shown as f32 / all.max(1) as f32, done, all))
     }
     /// Cancel: the worker stops and removes its hidden file; a file already
     /// at the chosen name is left as it was. Returns what to say.

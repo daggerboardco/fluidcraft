@@ -77,14 +77,8 @@ impl Mp4 {
 
     /// Encodes one picture (RGBA, `size` pixels) and writes the frames the
     /// encoder has finished (it holds a few back until [`Mp4::finish`]).
-    /// `stop` is asked between frames; `wrote` is called for each frame
-    /// written into the file.
-    pub(super) fn add(
-        &mut self,
-        rgba: &[u8],
-        stop: &dyn Fn() -> bool,
-        wrote: &dyn Fn(),
-    ) -> Result<(), Stopped> {
+    /// `stop` is asked between frames.
+    pub(super) fn add(&mut self, rgba: &[u8], stop: &dyn Fn() -> bool) -> Result<(), Stopped> {
         let yuv = yuv420_from_rgba(rgba, self.size);
         let mut frame = self.encoder.new_frame();
         let planes = [
@@ -98,12 +92,12 @@ impl Mp4 {
         self.encoder
             .send_frame(frame)
             .map_err(|e| cannot_write(&e))?;
-        self.drain(stop, wrote)
+        self.drain(stop)
     }
 
     /// Writes the frames the encoder has finished; with nothing more to
     /// come (after a flush), all of them.
-    fn drain(&mut self, stop: &dyn Fn() -> bool, wrote: &dyn Fn()) -> Result<(), Stopped> {
+    fn drain(&mut self, stop: &dyn Fn() -> bool) -> Result<(), Stopped> {
         loop {
             if stop() {
                 return Err(Stopped::Cancelled);
@@ -116,7 +110,6 @@ impl Mp4 {
                     self.muxer
                         .write_video(at, &sample, packet.frame_type == FrameType::KEY)
                         .map_err(|e| cannot_write(&e))?;
-                    wrote();
                 }
                 Err(EncoderStatus::Encoded) => continue,
                 Err(EncoderStatus::NeedMoreData | EncoderStatus::LimitReached) => return Ok(()),
@@ -126,13 +119,9 @@ impl Mp4 {
     }
 
     /// Encodes what is left and completes the file, returning it.
-    pub(super) fn finish(
-        mut self,
-        stop: &dyn Fn() -> bool,
-        wrote: &dyn Fn(),
-    ) -> Result<std::fs::File, Stopped> {
+    pub(super) fn finish(mut self, stop: &dyn Fn() -> bool) -> Result<std::fs::File, Stopped> {
         self.encoder.flush();
-        self.drain(stop, wrote)?;
+        self.drain(stop)?;
         self.muxer.finish_in_place().map_err(|e| cannot_write(&e))?;
         written_out(self.muxer.into_writer())
     }

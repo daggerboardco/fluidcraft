@@ -501,39 +501,19 @@ fn an_mp4_export_reads_back_as_av1_one_picture_per_frame_in_order_at_the_exact_r
 }
 
 /// Writes `count` small pictures at `fps` frames per second to an MP4 file
-/// and reads it back, with the pictures counted as in the file after the
-/// last was handed over and after the file was complete.
-fn mp4_counted(dir: &std::path::Path, count: usize, fps: u32) -> (Mp4, [usize; 2]) {
+/// and reads it back.
+fn mp4_at(dir: &std::path::Path, count: usize, fps: u32) -> Mp4 {
     let path = dir.join(format!("{fps}.mp4"));
     let size = [64, 48];
     let file = std::fs::File::create(&path).unwrap();
-    let in_file = std::cell::Cell::new(0);
-    let wrote = || in_file.set(in_file.get() + 1);
     let mut writer = crate::video_mp4::Mp4::new(file, size, fps).unwrap();
     for k in 0..count {
         let shade = (k * 255 / count) as u8;
         let rgba = [shade, 128, 255 - shade, 255].repeat((size[0] * size[1]) as usize);
-        writer.add(&rgba, &|| false, &wrote).unwrap();
+        writer.add(&rgba, &|| false).unwrap();
     }
-    let handed_over = in_file.get();
-    drop(writer.finish(&|| false, &wrote).unwrap());
-    (read_mp4(&path), [handed_over, in_file.get()])
-}
-
-fn mp4_at(dir: &std::path::Path, count: usize, fps: u32) -> Mp4 {
-    mp4_counted(dir, count, fps).0
-}
-
-#[test]
-fn mp4_progress_counts_the_pictures_in_the_file_so_it_is_full_only_when_complete() {
-    let dir = crate::test_dirs::tempdir().unwrap();
-    let count = 30;
-    let (mp4, [handed_over, complete]) = mp4_counted(dir.path(), count, 12);
-    // The encoder holds the last pictures back until the file is completed:
-    // the progress is not full until then.
-    assert!(handed_over < count, "{handed_over} of {count}");
-    assert_eq!(complete, count);
-    assert_eq!(mp4.samples.len(), count);
+    drop(writer.finish(&|| false).unwrap());
+    read_mp4(&path)
 }
 
 #[test]
@@ -903,8 +883,26 @@ fn progress_shows_while_writing_and_cancel_leaves_the_existing_file_as_it_was() 
     assert!(node(&t, CANCEL_EXPORT).is_none());
 }
 
+/// Frames until `ready`, or panics after a while.
+fn frame_until(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    ready: impl Fn(&Workspace) -> bool,
+) {
+    for _ in 0..5000 {
+        frame_at(app, ctx, size, vec![]);
+        if ready(app) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("{}", app.fields.status);
+}
+
 #[test]
-fn cancelling_an_mp4_export_leaves_the_existing_file_as_it_was() {
+fn mp4_progress_counts_pictures_handed_over_then_says_the_file_is_being_finished_and_cancel_still_works(
+) {
     let dir = crate::test_dirs::tempdir().unwrap();
     let case = saved_case(dir.path(), &TIMES);
     let out = crate::test_dirs::tempdir().unwrap();
@@ -920,21 +918,53 @@ fn cancelling_an_mp4_export_leaves_the_existing_file_as_it_was() {
     frame_at(&mut app, &ctx, size, vec![]);
     click(&mut app, &ctx, size, EXPORT);
     assert_eq!(app.fields.status, "Exporting 5 frames to flow.mp4…");
-    // Two pictures go to the encoder, then it waits.
+    // Two pictures go to the encoder, which holds them back from the
+    // file; the progress still moves.
     open.send(()).unwrap();
     open.send(()).unwrap();
-    let written = app.fields.export.written_rgba().expect("exporting");
-    for _ in 0..2000 {
-        frame_at(&mut app, &ctx, size, vec![]);
-        if written.lock().unwrap().len() == 2 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    assert_eq!(written.lock().unwrap().len(), 2);
+    frame_until(&mut app, &ctx, size, |app| {
+        app.fields
+            .export
+            .progress()
+            .is_some_and(|(_, done, _)| done == 2)
+    });
     let t = tree(&mut app, &ctx, size);
-    assert!(node(&t, EXPORT_PROGRESS).is_some());
+    assert_eq!(
+        node(&t, EXPORT_PROGRESS).unwrap().numeric_value(),
+        Some(40.0)
+    );
+    let painted = crate::animation::tests::painted(&mut app, &ctx, size);
+    assert!(
+        painted.iter().any(|p| p == "Exporting video… 2 of 5"),
+        "{painted:?}"
+    );
+    // Every picture handed over: the file is being finished (the gate
+    // holds it there), and the bar is not full until the file is complete.
+    for _ in 0..3 {
+        open.send(()).unwrap();
+    }
+    frame_until(&mut app, &ctx, size, |app| {
+        app.fields
+            .export
+            .progress()
+            .is_some_and(|(_, done, _)| done == 5)
+    });
+    let t = tree(&mut app, &ctx, size);
+    assert_eq!(
+        node(&t, EXPORT_PROGRESS).unwrap().numeric_value(),
+        Some(80.0)
+    );
+    let painted = crate::animation::tests::painted(&mut app, &ctx, size);
+    assert!(
+        painted.iter().any(|p| p == "Finishing the file…"),
+        "{painted:?}"
+    );
+    assert!(
+        !painted.iter().any(|p| p.starts_with("Exporting video…")),
+        "{painted:?}"
+    );
     assert_eq!(files(out.path()).len(), 2, "{:?}", files(out.path()));
+    // Cancel while finishing.
     click(&mut app, &ctx, size, CANCEL_EXPORT);
     assert!(!app.fields.exporting());
     assert_eq!(app.fields.status, "Export cancelled; no file was written.");
