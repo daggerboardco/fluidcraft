@@ -49,6 +49,13 @@ into its icon table. Those are other companies' trademarks, outside LICENSE-BRAN
 and Apache-2.0. Fluidcraft never displays them and must not add them to any screen,
 link or menu (owner decision).
 
+## Fluidcraft's own icons
+
+Icons drawn for Fluidcraft in the UI kit's model style (`src/bin/gui/icons/`; Animate's
+film strip, chosen by the owner in #137) are Fluidcraft's own work under Apache-2.0
+with the rest of Fluidcraft. They are not copies of SolidCraft's or any other product's
+icons.
+
 ## Every other dependency must fall into one of these categories
 
 1. **Open source** under a permissive or copyleft license we comply with

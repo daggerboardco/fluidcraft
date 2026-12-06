@@ -58,6 +58,36 @@ field and cancel a running load; a document write alone keeps them.
    (wheel, or Zoom view in/out), pans (middle drag) and fits (Fit view, facing the
    selected slice). Changing a slice's normal turns the view to face it.
 
+## Animation
+
+**Animate**, at the right end of the **View toolbar** on Results (#139), animates the
+Scenario's saved times. It is greyed out, saying why, with fewer than two saved times,
+before a field is loaded and while an operation holds the case. It opens a short
+dialog: a **Resolution** slider (Low, Medium, High: every 4th, every 2nd or every saved
+time; Medium by default) and **Advanced**, which shows the **Start time [s]**, **End
+time [s]** and **Time step [s]** the preset gives (its first and last saved times and
+their mean step) and **Frames per second** (1 to 60, 12 by default). A time step picks,
+for each multiple of the step from the start, the nearest saved time between the start
+and end (a tie goes to the earlier), each saved time once, and the dialog says which
+steps that gives ("Gives time steps of 0.5 s to 1 s: the nearest saved times."). A
+preset always gives two frames from two saved times or more. The dialog shows the
+number of frames and the memory they need: frames × cells × 8 bytes (one value per cell
+per frame), plus the mesh, which is read once and shared. When that is more than a third
+of the memory the system reports as available when OK is pressed (`MemAvailable`), it
+warns with the memory needed and the limit: Cancel goes back to the settings, Continue
+reads anyway.
+
+OK reads the chosen saved times of the shown result on a worker thread, with a progress
+bar and **Cancel reading frames** on the View toolbar; the app stays responsive and the
+result shown before stays until the frames are read (Cancel leaves it). Each frame keeps
+the result for every cell (a vector as its magnitude) and the loaded mesh is shared, so
+slices are cut from a frame's own values. The view then shows the first frame, paused,
+with its time over the view ("t = 2.735 s") and in the view's description, and Animate
+is shown pressed. Pressing Animate again ends the Animation, frees the frames and shows
+the result loaded before. Discover saved times, another Saved time or Field, and Load
+saved field also end it, saying why ("Animation ended: another saved time was
+chosen."); so does an operation that may change the case.
+
 Slices are saved with the document (the view's `slices` entry: each slice's name,
 normal, offset and visibility, the selection and the colour range). A document saved
 before slices has no entry: it opens with no slice defined and its first field load
