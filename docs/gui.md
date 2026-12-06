@@ -272,7 +272,8 @@ each (start page, New case dialog, Geometry with a model and the Design study tr
 Materials, Mesh, Solve, Results with a slice, Edit menu and View menu open, Edit material
 with a fluid and with a solid, Edit scenario environment, bodies under their materials
 with the coloured model, Solve held back by an Unassigned body, and the outside-data
-warning on Materials and Solve, and the Geometry and Results views
+warning on Materials and Solve, Solve's lightning bolt ready and held back at 1280×800
+and 900×600, and the Geometry and Results views
 focused by a click and by Tab) as PNG
 files into the folder named by FLUIDCRAFT_SHOTS_DIR; the test is ignored otherwise:
 
@@ -290,6 +291,13 @@ UI kit, look and theme. They are not relicensed as Fluidcraft Apache-2.0 code.
 LICENSE-BRAND section 3 requires the SolidCraft maintainers' written permission
 for use in another application and distribution outside SolidCraft. Third-party
 material retains its own terms, including SIL OFL 1.1 for IBM Plex fonts.
+
+A few icons are Fluidcraft's own, added over the look's icon set
+(`src/bin/gui/icons.rs`; the masters are in `src/bin/gui/icons/`): Solve's lightning
+bolt. They are Apache-2.0 ([licensing](../licensing.md#fluidcraft-icons)). A master
+uses only what the kit's renderer reads: `<path>` with absolute `M`, `L`, `C`, `Q`,
+`A` and `Z`, `<circle>`, `<g>`, `<mask>` and `<clipPath>`, in the look's palette
+colours; it has no `<rect>`, and a `transform` is ignored.
 
 See the pinned [NOTICE](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/NOTICE),
 [interface license](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/LICENSE-BRAND)

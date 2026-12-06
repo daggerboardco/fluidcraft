@@ -48,7 +48,7 @@ pub(super) fn frame(
 pub(super) fn context() -> egui::Context {
     let ctx = kit::test_support::context();
     ctx.enable_accesskit();
-    solidcraft_look::install(&ctx);
+    super::icons::install(&ctx);
     solidcraft_theme::apply(&ctx);
     ctx
 }

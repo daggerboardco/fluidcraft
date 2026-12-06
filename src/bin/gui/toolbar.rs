@@ -12,6 +12,9 @@ pub(super) const BUILD_SHORTCUT: &str = "F7";
 /// Solve's accessible name. The visible label is "Solve"; the name says
 /// more so it is not a second "Solve" next to the Design study tree's Solve row.
 pub(super) const SOLVE_NAME: &str = "Solve case";
+/// Solve's icon: Fluidcraft's lightning bolt (`icons.rs`), not the media
+/// play icon, which means Play on an Animation (#138).
+pub(super) const SOLVE_ICON: &str = "solve";
 /// Icon button side, as the Home button and the Geometry viewport's tools.
 const SIZE: f32 = 28.0;
 const GAP: f32 = 4.0;
@@ -299,7 +302,7 @@ impl Workspace {
         }
         let needs = self.solve_needs();
         let ready = needs.is_empty();
-        let solve = kit::icon_label_action(ui, "Solve", Some("play"), true, ready);
+        let solve = kit::icon_label_action(ui, "Solve", Some(SOLVE_ICON), true, ready);
         let description = if ready {
             "Runs the simulation, as Solve → Start simulation.".to_owned()
         } else {
@@ -860,6 +863,65 @@ mod tests {
         );
         if let Some(job) = app.job.take() {
             job.cancel();
+        }
+    }
+
+    /// The icons a frame drew, by the name asked for, as the kit resolved them.
+    fn icons_drawn(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+    ) -> Vec<kit::icons::audit::Requested> {
+        kit::icons::audit::start();
+        frame_at(app, ctx, size, vec![]);
+        let drawn = kit::icons::audit::take();
+        kit::icons::audit::stop();
+        drawn
+    }
+
+    /// Solve draws Fluidcraft's own lightning bolt, never the media play
+    /// icon, which is Play's on an Animation only (#138).
+    fn assert_bolt_not_play(drawn: &[kit::icons::audit::Requested], state: &str) {
+        let bolt = drawn.iter().find(|r| r.name == SOLVE_ICON);
+        assert!(
+            bolt.is_some_and(|r| r.master == SOLVE_ICON && !r.placeholder),
+            "{state}: {drawn:?}"
+        );
+        assert!(
+            !drawn.iter().any(|r| r.name == "play"),
+            "{state}: {drawn:?}"
+        );
+    }
+
+    #[test]
+    fn solve_draws_the_lightning_bolt_and_never_the_play_icon() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        for size in SIZES {
+            let ctx = context();
+            // Not ready, then with its readiness list open.
+            let mut app = blocked();
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_bolt_not_play(&icons_drawn(&mut app, &ctx, size), "not ready");
+            app.toolbar_solve();
+            assert!(app.toolbar.readiness_open);
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_bolt_not_play(&icons_drawn(&mut app, &ctx, size), "list open");
+            // While a run holds the case, Cancel stands in its place.
+            app.toolbar.readiness_open = false;
+            app.job = Some(fluidcraft::workspace::Job::until_cancelled().unwrap());
+            app.operation = Some(Operation::Solve);
+            let running = icons_drawn(&mut app, &ctx, size);
+            assert!(!running.iter().any(|r| r.name == "play"), "{running:?}");
+            assert!(running.iter().any(|r| r.name == "stop"), "{running:?}");
+            if let Some(job) = app.job.take() {
+                job.cancel();
+            }
+        }
+        // Ready.
+        let (mut app, _case, ctx) = ready_case(dir.path());
+        for size in SIZES {
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_bolt_not_play(&icons_drawn(&mut app, &ctx, size), "ready");
         }
     }
 
