@@ -47,6 +47,14 @@ impl Advection {
 }
 
 impl SolveSettings {
+    /// Refuse settings a run cannot work with, before anything is written.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        match &self.run_control {
+            Some(run) => run.validate(),
+            None => Ok(()),
+        }
+    }
+
     /// `generated` (a controlDict the case writer generates) with the run
     /// control, or unchanged when it is unset.
     pub fn control_dict(&self, generated: &str) -> String {

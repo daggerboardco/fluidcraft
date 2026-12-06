@@ -1014,6 +1014,7 @@ pub async fn create_case_with_settings(
     inputs: &crate::initial::FieldInputs,
     solve: &crate::solve_settings::SolveSettings,
 ) -> Result<()> {
+    solve.validate()?;
     if let Some(setup) = setup {
         setup.validate(None)?;
         anyhow::ensure!(!overwrite, "Explicit domain setup requires a fresh case");

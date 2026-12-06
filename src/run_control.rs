@@ -38,6 +38,34 @@ pub enum SaveInterval {
 pub const MARKER: &str = "/* Fluidcraft controlDict: run control from the Solve settings */";
 
 impl RunControl {
+    /// Refuse a run that cannot work, before anything is written.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        use anyhow::ensure;
+        ensure!(
+            self.time_step > 0. && self.time_step.is_finite(),
+            "Run control: the time step must be more than 0 s"
+        );
+        ensure!(
+            self.stop_time > 0. && self.stop_time.is_finite(),
+            "Run control: the stop time must be after the start (0 s)"
+        );
+        ensure!(
+            self.time_steps != Some(0),
+            "Run control: the number of time steps must be at least 1"
+        );
+        match self.save_interval {
+            SaveInterval::Seconds(s) => ensure!(
+                s > 0. && s.is_finite(),
+                "Run control: the save interval must be more than 0 s"
+            ),
+            SaveInterval::TimeSteps(n) => ensure!(
+                n > 0,
+                "Run control: the save interval must be at least 1 time step"
+            ),
+        }
+        Ok(())
+    }
+
     /// The time the run stops at, s: the stop time, or the last of the
     /// capped number of time steps if that comes first.
     pub fn end_time(&self) -> f64 {

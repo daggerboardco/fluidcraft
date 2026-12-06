@@ -383,7 +383,10 @@ fn parse_solve_settings(
     text: &str,
 ) -> std::result::Result<crate::solve_settings::SolveSettings, String> {
     unique_keys(text)?;
-    serde_json::from_str(text).map_err(|e| format!("Solve settings: {e}"))
+    let settings: crate::solve_settings::SolveSettings =
+        serde_json::from_str(text).map_err(|e| format!("Solve settings: {e}"))?;
+    settings.validate().map_err(|e| e.to_string())?;
+    Ok(settings)
 }
 
 fn parse_internal_flow(text: &str) -> std::result::Result<Box<SetupJson>, String> {

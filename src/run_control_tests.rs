@@ -106,3 +106,127 @@ async fn with_run_control_unset_the_generated_control_dict_is_written() {
     assert_eq!(entry(&nothing, "adjustTimeStep"), "yes");
     assert!(!generated.contains(crate::run_control::MARKER));
 }
+
+/// `new --solve-settings` with `json`: the refusal, read with the command
+/// line before anything is written.
+fn refusal(json: &str) -> String {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = dir.path().join("case");
+    let error = Args::try_parse_from([
+        "fluidcraft",
+        "new",
+        &case.display().to_string(),
+        "--solve-settings",
+        json,
+    ])
+    .unwrap_err()
+    .to_string();
+    assert!(!case.exists(), "{json}");
+    error
+}
+
+/// A run that cannot work (a time step, stop time or count that is not
+/// positive, a stop time not after the start) is refused before anything
+/// is written, with a message that says what to change.
+#[test]
+fn a_run_that_cannot_work_is_refused_before_anything_is_written() {
+    for (run, says) in [
+        (
+            r#""time_step":0,"stop_time":1,"save_interval":{"seconds":0.1}"#,
+            "Run control: the time step must be more than 0 s",
+        ),
+        (
+            r#""time_step":-0.001,"stop_time":1,"save_interval":{"seconds":0.1}"#,
+            "Run control: the time step must be more than 0 s",
+        ),
+        (
+            r#""time_step":0.001,"stop_time":0,"save_interval":{"seconds":0.1}"#,
+            "Run control: the stop time must be after the start (0 s)",
+        ),
+        (
+            r#""time_step":0.001,"stop_time":-2,"save_interval":{"seconds":0.1}"#,
+            "Run control: the stop time must be after the start (0 s)",
+        ),
+        (
+            r#""time_step":0.001,"stop_time":1,"time_steps":0,"save_interval":{"seconds":0.1}"#,
+            "Run control: the number of time steps must be at least 1",
+        ),
+        (
+            r#""time_step":0.001,"stop_time":1,"save_interval":{"seconds":0}"#,
+            "Run control: the save interval must be more than 0 s",
+        ),
+        (
+            r#""time_step":0.001,"stop_time":1,"save_interval":{"time_steps":0}"#,
+            "Run control: the save interval must be at least 1 time step",
+        ),
+    ] {
+        let json = format!(r#"{{"run_control":{{{run}}}}}"#);
+        let error = refusal(&json);
+        assert!(error.contains(says), "{json}: {error}");
+    }
+}
+
+/// The case writer refuses a run that cannot work itself, for the callers
+/// that don't read a command line (a document's settings), before it
+/// creates the case folder.
+#[tokio::test]
+async fn the_case_writer_refuses_a_run_that_cannot_work() {
+    use crate::run_control::{RunControl, SaveInterval};
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = dir.path().join("case");
+    let solve = crate::solve_settings::SolveSettings {
+        run_control: Some(RunControl {
+            time_step: 0.001,
+            stop_time: -1.,
+            time_steps: None,
+            save_interval: SaveInterval::Seconds(0.01),
+        }),
+        ..Default::default()
+    };
+    let error =
+        crate::of::create_case_with_settings(&case, false, None, None, &Default::default(), &solve)
+            .await
+            .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the stop time must be after the start"),
+        "{error:#}"
+    );
+    assert!(!case.exists());
+}
+
+/// A mistyped or missing run-control key, or a save interval in an unknown
+/// unit, is refused with a message that names it.
+#[test]
+fn an_unknown_or_missing_key_is_refused_by_name() {
+    for (json, names) in [
+        (
+            r#"{"run_control":{"time_step":0.001,"stop_time":1,"save_interval":{"seconds":0.1},"keep":40}}"#,
+            "unknown field `keep`",
+        ),
+        (
+            r#"{"run_control":{"time_stepp":0.001,"stop_time":1,"save_interval":{"seconds":0.1}}}"#,
+            "unknown field `time_stepp`",
+        ),
+        (
+            r#"{"run_control":{"time_step":0.001,"save_interval":{"seconds":0.1}}}"#,
+            "missing field `stop_time`",
+        ),
+        (
+            r#"{"run_control":{"time_step":0.001,"stop_time":1,"save_interval":{"minutes":1}}}"#,
+            "unknown variant `minutes`",
+        ),
+        (
+            r#"{"run_control":{"time_step":0.001,"stop_time":1,"time_steps":2.5,"save_interval":{"seconds":0.1}}}"#,
+            "time_steps",
+        ),
+        (
+            r#"{"run_control":{"time_step":0.001,"stop_time":1,"save_interval":{"seconds":0.1},"stop_time":2}}"#,
+            "`stop_time` is assigned twice",
+        ),
+    ] {
+        let error = refusal(json);
+        assert!(error.contains(names), "{json}: {error}");
+    }
+}
