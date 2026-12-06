@@ -72,6 +72,7 @@ pub fn three_meshes(fine: Sample, medium: Sample, coarse: Sample) -> Option<Conv
         extrapolated,
         fine_difference,
         gci_fine: 1.25 * fine_difference / (r21.powf(p) - 1.0),
+        // ratio is never ±0 or NaN here: those returned None above.
         monotonic: ratio.is_sign_positive(),
     })
 }
