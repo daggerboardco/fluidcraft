@@ -302,7 +302,10 @@ bolt, Animate's film strip (and its one-colour silhouette with the holes cut out
 `play`, used only for an Animation). They are Apache-2.0 ([licensing](../licensing.md#fluidcraft-icons)). A master
 uses only what the kit's renderer reads: `<path>` with absolute `M`, `L`, `C`, `Q`,
 `A` and `Z`, `<circle>`, `<g>`, `<mask>` and `<clipPath>`, in the look's palette
-colours; it has no `<rect>`, and a `transform` is ignored.
+colours. It has no `<rect>` or other shape, no `H`, `V`, relative or smooth path
+commands (the reader refuses them), and no `transform`, `style` or `class` (the
+reader ignores them, so the icon is drawn wrong); a test in `icons.rs` names the icon
+and the feature when a master uses one.
 
 See the pinned [NOTICE](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/NOTICE),
 [interface license](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/LICENSE-BRAND)
