@@ -709,3 +709,219 @@ fn two_bodies(dir: &std::path::Path) -> Workspace {
     app.navigate(Route::Setup(GEOMETRY));
     app
 }
+
+/// The face-tagged preview of two cubes side by side that touch on a
+/// face, each its own body in the file, with or without the bodies in
+/// its names.
+pub(crate) fn two_touching_cubes(with_bodies: bool) -> String {
+    use fluidcraft::step_faces::FaceGroup;
+    let mut faces = Vec::new();
+    let mut bodies = Vec::new();
+    for (body, x0) in [(0, 0.0), (1, 10.0)] {
+        let v = |x: f64, y: f64, z: f64| [x0 + x * 10.0, y * 10.0, z * 10.0];
+        let p = [
+            v(0., 0., 0.),
+            v(1., 0., 0.),
+            v(1., 1., 0.),
+            v(0., 1., 0.),
+            v(0., 0., 1.),
+            v(1., 0., 1.),
+            v(1., 1., 1.),
+            v(0., 1., 1.),
+        ];
+        for [a, b, c, d] in [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [2, 3, 7, 6],
+            [0, 4, 7, 3],
+            [1, 2, 6, 5],
+        ] {
+            faces.push(FaceGroup {
+                triangles: vec![[p[a], p[b], p[c]], [p[a], p[c], p[d]]],
+            });
+            bodies.push(body);
+        }
+    }
+    if with_bodies {
+        fluidcraft::step_faces::tagged_surface_with_bodies(&faces, &bodies).to_ascii()
+    } else {
+        fluidcraft::step_faces::tagged_surface(&faces).to_ascii()
+    }
+}
+
+/// #39: two STEP bodies that touch are two Geometry pieces, read from the
+/// file's bodies; a preview stored before (no bodies in its names) still
+/// reads them as one, as then.
+#[test]
+fn touching_step_bodies_are_two_pieces() {
+    for (with_bodies, count) in [(true, 2), (false, 1)] {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, _root) = crate::home::tests::fixture_with_model(
+            dir.path(),
+            "touching",
+            &two_touching_cubes(with_bodies),
+            1.0,
+            false,
+        );
+        app.finish_preview(true);
+        crate::home::tests::drain(&mut app);
+        assert!(app.preview_ready(), "{}", app.status);
+        assert_eq!(app.body_count(), count, "{with_bodies}");
+        assert_eq!(app.bodies_from_file, with_bodies);
+        if count == 2 {
+            let pieces: Vec<String> = app.geometry_pieces().into_iter().map(|p| p.label).collect();
+            assert_eq!(&pieces[..2], ["Body 1", "Body 2"]);
+            // Each a row of the tree, with its eye, at both sizes.
+            app.navigate(Route::Setup(GEOMETRY));
+            for size in SIZES {
+                let ctx = context();
+                frame_at(&mut app, &ctx, size, vec![]);
+                let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+                for row in ["Body 1", "Body 2"] {
+                    assert!(
+                        names.iter().any(|n| n == row),
+                        "{size:?}: {row} in {names:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// #39 acceptance: hidden bodies saved with the earlier numbering (faces
+/// that touch are one body) are never re-mapped when the file's bodies
+/// number them otherwise: they are shown again, with a note. Saved with
+/// the file's numbering, they stay hidden.
+#[test]
+fn hidden_bodies_of_the_earlier_numbering_are_shown_again_with_a_note() {
+    for saved_by_file in [false, true] {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, _root) = crate::home::tests::fixture_with_model(
+            dir.path(),
+            "renumbered",
+            &two_touching_cubes(true),
+            1.0,
+            false,
+        );
+        app.bodies_from_file = saved_by_file;
+        app.geometry_tree.hidden.set_visible(&Key::Part(2), false);
+        app.finish_preview(true);
+        crate::home::tests::drain(&mut app);
+        assert!(app.preview_ready(), "{}", app.status);
+        assert_eq!(
+            app.piece_visible(&Key::Part(2)),
+            !saved_by_file,
+            "{saved_by_file}"
+        );
+        assert_eq!(
+            app.status.contains(crate::home::BODIES_RENUMBERED),
+            !saved_by_file,
+            "{}",
+            app.status
+        );
+        assert!(app.bodies_from_file);
+        // Saved with how its bodies are numbered.
+        assert_eq!(app.hidden_value()["bodies"], "file");
+    }
+}
+
+/// Two touching cubes read as two bodies from the file, previewed, with
+/// Internal flow and a case folder holding its mesh dictionaries.
+fn two_bodies_internal(dir: &std::path::Path) -> Workspace {
+    let (mut app, root) = crate::home::tests::fixture_with_model(
+        dir,
+        "two-fluid-bodies",
+        &two_touching_cubes(true),
+        1.0,
+        false,
+    );
+    app.finish_preview(true);
+    crate::home::tests::drain(&mut app);
+    assert!(app.preview_ready(), "{}", app.status);
+    assert_eq!(app.body_count(), 2);
+    app.domain.set_internal(true);
+    let case = root.join("case");
+    std::fs::create_dir_all(case.join("system")).unwrap();
+    std::fs::write(case.join("system/blockMeshDict"), "").unwrap();
+    app.case = case.to_string_lossy().into_owned();
+    app
+}
+
+/// Review of #58: a STEP model of several bodies is refused plainly for
+/// Internal flow until the fluid body can be chosen: the Geometry branch,
+/// case creation, Solve's needs and Generate mesh all say so, naming the
+/// bodies; nothing is meshed or solved, so no late "disjoint shells"
+/// error comes from the mesher.
+#[test]
+fn a_model_of_several_bodies_is_refused_for_internal_flow_naming_them() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let mut app = two_bodies_internal(dir.path());
+    let names = |text: &str| text.contains("2 bodies (Body 1, Body 2)");
+    let blocker = app.internal_flow_blocker(true).expect("refused");
+    assert!(names(&blocker), "{blocker}");
+    assert!(app.creation_blocker().is_some_and(|b| names(&b)));
+    let needs = app.solve_needs();
+    assert!(needs.iter().any(|n| names(&n.text)), "{needs:?}");
+    // Generate mesh (F7 on Mesh) refuses with the same words.
+    app.select_branch(super::super::study_tree::Branch::Mesh);
+    app.build_stage();
+    assert!(app.job.is_none(), "nothing meshed");
+    assert!(names(&app.status), "{}", app.status);
+    // Solve lists it and starts nothing.
+    app.toolbar_solve();
+    assert!(app.job.is_none(), "nothing solved");
+    // External flow meshes around the model: not refused for this.
+    app.domain.set_internal(false);
+    assert!(app.internal_flow_blocker(true).is_none());
+}
+
+/// Review of #58: materials and initial conditions set on `body:N` with
+/// the earlier numbering are reset with the hidden set, and the note says
+/// so; never re-mapped onto whichever body now has that number. Saved with
+/// the file's numbering, they stay.
+#[test]
+fn assignments_of_the_earlier_numbering_are_reset_with_the_note() {
+    use fluidcraft::initial::Initial;
+    let water = fluidcraft::material_library::lookup("default/fluid/water").unwrap();
+    let moving = Initial {
+        velocity: [0.0, 0.0, 0.5],
+        pressure_pa: 0.0,
+    };
+    for saved_by_file in [false, true] {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, _root) = crate::home::tests::fixture_with_model(
+            dir.path(),
+            "renumbered-assignments",
+            &two_touching_cubes(true),
+            1.0,
+            false,
+        );
+        app.bodies_from_file = saved_by_file;
+        app.materials = Default::default();
+        app.materials.assign(&[Key::Part(2).text()], &water);
+        app.initial_conditions
+            .set
+            .insert(Key::Part(2).text(), moving);
+        app.finish_preview(true);
+        crate::home::tests::drain(&mut app);
+        assert!(app.preview_ready(), "{}", app.status);
+        let kept = saved_by_file;
+        assert_eq!(
+            app.materials.reference_of(&Key::Part(2).text()).is_some(),
+            kept,
+            "{saved_by_file}"
+        );
+        assert_eq!(
+            app.initial_of(&Key::Part(2).text()) == moving,
+            kept,
+            "{saved_by_file}"
+        );
+        assert_eq!(
+            app.status.contains(crate::home::BODIES_RENUMBERED),
+            !kept,
+            "{}",
+            app.status
+        );
+    }
+}

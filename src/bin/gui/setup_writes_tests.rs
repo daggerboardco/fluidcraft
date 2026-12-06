@@ -139,7 +139,7 @@ const COLLIDING_READS: [(&str, &str); 2] = [
 /// COMMAND entry names one. Field `*` is any setting, for the command
 /// layer itself and document replacement. Every entry must still match a
 /// write (a stale entry fails the test).
-pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 23] = [
+pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 24] = [
     // The command layer: these functions are what a command runs.
     ("commands.rs", "write", "*", "", "the command layer: a command's value written"),
     ("commands.rs", "put_model", "*", "", "the command layer: Undo and Redo of Import geometry"),
@@ -164,6 +164,13 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 23] = [
     ("home.rs", "poll_preview", "face_names", "", "a new model's first preview gives its faces the guessed names"),
     ("home.rs", "poll_preview", "face_fingerprints", "", "the preview's face fingerprints, matched against saved names"),
     ("home.rs", "poll_preview", "materials", "", "document loading: an older document's whole-model material, once the model reads as several bodies (#147)"),
+    (
+        "home.rs",
+        "poll_preview",
+        "initial_conditions",
+        "self.initial_conditions.forget_where(",
+        "document loading: initial conditions saved on bodies of the earlier numbering are cleared with the note, never re-mapped (#39)",
+    ),
     ("home.rs", "poll_preview", "domain", "", "the preview's named regions fill the internal-flow region list"),
     (
         "unit_fields.rs",
