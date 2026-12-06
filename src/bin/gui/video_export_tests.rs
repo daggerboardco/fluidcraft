@@ -2,8 +2,10 @@
 //! View toolbar's Export video…, its dialog, the file it writes, progress
 //! and Cancel.
 use super::*;
-use crate::animation::tests::{animated, click, node, saved_case, set_repeat, settle, tree, TIMES};
-use crate::stage_layout_tests::{context, frame_at, SIZES};
+use crate::animation::tests::{
+    animated, click, node, saved_case, set_repeat, settle, statuses, tree, TIMES,
+};
+use crate::stage_layout_tests::{context, focus_label, frame_at, key, tab_to_at, SIZES};
 use crate::Workspace;
 use egui::accesskit::Role;
 use fluidcraft::animation::Repeat;
@@ -262,7 +264,7 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
         click(&mut app, &ctx, size, &Size::View.label(px));
         click(&mut app, &ctx, size, EXPORT);
         let written = app.fields.export.written_rgba().expect("exporting");
-        open.send(()).unwrap();
+        drop(open);
         let said = finish(&mut app, &ctx, size);
         assert!(said.starts_with("Video exported"), "{said}");
         let pictures = written.lock().unwrap();
@@ -296,4 +298,192 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
             .count();
         assert!(other * 100 > compared, "{size:?}: frame 1 differs");
     }
+}
+
+/// Tab once in the open dialog; the name of the control focused.
+fn tab(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> String {
+    frame_at(
+        app,
+        ctx,
+        size,
+        vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+    );
+    focus_label(frame_at(app, ctx, size, vec![])).unwrap_or_default()
+}
+
+#[test]
+fn the_dialog_offers_gif_and_four_sizes_with_mp4_greyed_out_saying_why() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        set_repeat(&mut app, &ctx, size, Repeat::Bounce);
+        // By keyboard: Tab to Export video…, Enter.
+        assert!(tab_to_at(&mut app, &ctx, size, EXPORT_VIDEO), "{size:?}");
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        let t = tree(&mut app, &ctx, size);
+        assert!(
+            t.nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Dialog && n.label() == Some(TITLE)),
+            "{size:?}: no dialog"
+        );
+        let mp4 = node(&t, "MP4").expect("MP4");
+        assert!(mp4.is_disabled(), "{size:?}");
+        assert_eq!(mp4.description(), Some(MP4_UNAVAILABLE));
+        let gif = node(&t, "GIF").expect("GIF");
+        assert!(!gif.is_disabled());
+        assert_eq!(
+            gif.toggled(),
+            Some(egui::accesskit::Toggled::True),
+            "GIF chosen"
+        );
+        let view = app.fields.view_pixels.unwrap();
+        let sizes = [
+            format!("View, {} × {}", view[0], view[1]),
+            "720p, 1280 × 720".into(),
+            "1080p, 1920 × 1080".into(),
+            "Square, 1080 × 1080".into(),
+        ];
+        for name in &sizes {
+            assert!(node(&t, name).is_some(), "{size:?}: no {name}");
+        }
+        assert_eq!(
+            node(&t, &sizes[0]).unwrap().toggled(),
+            Some(egui::accesskit::Toggled::True),
+            "the view's size first"
+        );
+        // Bounce writes its one pass: 5 frames forward, 3 back.
+        let said = statuses(&t);
+        assert!(
+            said.iter().any(|s| s
+                == "8 pictures (forward to the last, then back, repeating) at 12 frames per second: 0.67 s."),
+            "{said:?}"
+        );
+        // Tab walks GIF, the sizes, Cancel and Export…; MP4 is not a stop.
+        let mut walked =
+            vec![focus_label(frame_at(&mut app, &ctx, size, vec![])).unwrap_or_default()];
+        for _ in 0..7 {
+            walked.push(tab(&mut app, &ctx, size));
+        }
+        let mut expected = vec!["GIF".to_owned()];
+        expected.extend(sizes.iter().cloned());
+        expected.extend(["Cancel".into(), EXPORT.into(), "GIF".into()]);
+        assert_eq!(walked, expected, "{size:?}");
+        // Escape closes it without writing anything.
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(!app.fields.exporting(), "{size:?}");
+        assert_eq!(app.fields.status, "Export video cancelled");
+    }
+}
+
+/// The files in `dir`, sorted, hidden ones included.
+fn files(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn progress_shows_while_writing_and_cancel_leaves_the_existing_file_as_it_was() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let out = crate::test_dirs::tempdir().unwrap();
+    let target = out.path().join("flow.gif");
+    std::fs::write(&target, "an older file").unwrap();
+    let size = SIZES[1];
+    let ctx = context();
+    let mut app = animated(&ctx, size, &case);
+    let (open, gate) = std::sync::mpsc::channel();
+    app.fields.export.gate = Some(gate);
+    app.fields.export.chooser = Some(answer(target.clone()));
+    click(&mut app, &ctx, size, EXPORT_VIDEO);
+    frame_at(&mut app, &ctx, size, vec![]);
+    click(&mut app, &ctx, size, EXPORT);
+    assert_eq!(app.fields.status, "Exporting 5 frames to flow.gif…");
+    // Two pictures through, then it waits.
+    open.send(()).unwrap();
+    open.send(()).unwrap();
+    for _ in 0..2000 {
+        frame_at(&mut app, &ctx, size, vec![]);
+        if app
+            .fields
+            .export
+            .progress()
+            .is_some_and(|(_, done, _)| done == 2)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let t = tree(&mut app, &ctx, size);
+    let bar = node(&t, EXPORT_PROGRESS).expect("progress");
+    assert_eq!(bar.numeric_value(), Some(40.0));
+    let painted = crate::animation::tests::painted(&mut app, &ctx, size);
+    assert!(
+        painted.iter().any(|p| p == "Exporting video… 2 of 5"),
+        "{painted:?}"
+    );
+    // The hidden file is beside the chosen one while it is written.
+    assert_eq!(files(out.path()).len(), 2, "{:?}", files(out.path()));
+    let cancel = node(&t, CANCEL_EXPORT).expect("Cancel export");
+    assert_eq!(cancel.role(), Role::Button);
+    click(&mut app, &ctx, size, CANCEL_EXPORT);
+    assert!(!app.fields.exporting());
+    assert_eq!(app.fields.status, "Export cancelled; no file was written.");
+    assert_eq!(
+        files(out.path()),
+        ["flow.gif"],
+        "only the file there before"
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "an older file");
+    let t = tree(&mut app, &ctx, size);
+    assert!(node(&t, EXPORT_PROGRESS).is_none());
+    assert!(node(&t, CANCEL_EXPORT).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_where_the_file_goes_is_refused_and_nothing_is_written() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let out = crate::test_dirs::tempdir().unwrap();
+    let elsewhere = crate::test_dirs::tempdir().unwrap();
+    let victim = elsewhere.path().join("victim.gif");
+    std::fs::write(&victim, "not ours").unwrap();
+    let link = out.path().join("flow.gif");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    let size = SIZES[0];
+    let ctx = context();
+    let mut app = animated(&ctx, size, &case);
+    let said = export(&mut app, &ctx, size, "720p, 1280 × 720", &link);
+    assert_eq!(
+        said,
+        format!(
+            "Export video refused: {} is a link. Choose another file name.",
+            link.display()
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "not ours");
+    assert_eq!(files(out.path()), ["flow.gif"]);
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
 }

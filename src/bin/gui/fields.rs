@@ -181,7 +181,7 @@ pub struct View {
     /// Export video… while Animation is active (#143).
     pub(super) export: super::video_export::Export,
     /// The 3D view's size in pixels, as last drawn.
-    view_pixels: Option<[u32; 2]>,
+    pub(super) view_pixels: Option<[u32; 2]>,
     /// The Reduce motion preference: a new Animation waits for Play
     /// (#141). Set by the Workspace every frame.
     pub(super) reduce_motion: bool,

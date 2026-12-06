@@ -460,10 +460,6 @@ impl Job {
             #[cfg(test)]
             let rgba = rgba.clone();
             std::thread::spawn(move || {
-                #[cfg(test)]
-                if let Some(gate) = gate {
-                    let _ = gate.recv();
-                }
                 let count = delays.len();
                 let outcome = (|| -> Result<(), String> {
                     let failed =
@@ -479,6 +475,18 @@ impl Job {
                         })
                         .map_err(|e| failed(&e))?;
                     for delay in &delays {
+                        // Tests: one message lets one picture through
+                        // (a dropped sender, all of them).
+                        #[cfg(test)]
+                        if let Some(gate) = &gate {
+                            while let Err(mpsc::RecvTimeoutError::Timeout) =
+                                gate.recv_timeout(std::time::Duration::from_millis(5))
+                            {
+                                if cancel.load(Ordering::Relaxed) {
+                                    return Err("cancelled".into());
+                                }
+                            }
+                        }
                         let Ok(picture) = pictures.recv() else {
                             return Err("cancelled".into());
                         };
@@ -635,7 +643,8 @@ pub(super) struct Export {
     pub(super) chooser: Option<Chooser>,
     /// The app's file dialog, parented to its window.
     pub(super) dialog: Option<rfd::AsyncFileDialog>,
-    /// Tests: the next job's worker waits for this before it writes.
+    /// Tests: the next job's worker writes a picture per message (all of
+    /// them once the sender is dropped).
     #[cfg(test)]
     pub(super) gate: Option<mpsc::Receiver<()>>,
 }
@@ -993,6 +1002,126 @@ mod unit_tests {
     fn mp4_is_unavailable_with_its_reason_and_gif_is_chosen() {
         assert_eq!(Format::Mp4.unavailable(), Some(MP4_UNAVAILABLE));
         assert_eq!(Format::default_choice(), Format::Gif);
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_complete_file_replaces_the_chosen_one_and_leaves_nothing_else() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let target = dir.path().join("a.gif");
+        std::fs::write(&target, "old").unwrap();
+        let (partial, mut file) = begin(&target).unwrap();
+        file.write_all(b"new").unwrap();
+        drop(file);
+        // Until it is complete, the old file is there as it was.
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+        assert_eq!(names(dir.path()).len(), 2);
+        partial.commit().unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(names(dir.path()), ["a.gif"]);
+    }
+
+    #[test]
+    fn an_unfinished_file_removes_only_what_it_made() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let target = dir.path().join("a.gif");
+        std::fs::write(&target, "old").unwrap();
+        std::fs::write(dir.path().join("other"), "kept").unwrap();
+        let (partial, file) = begin(&target).unwrap();
+        drop(file);
+        drop(partial);
+        assert_eq!(names(dir.path()), ["a.gif", "other"]);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_folder_where_the_file_goes_or_a_missing_folder_is_refused() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let folder = dir.path().join("taken.gif");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("inside"), "kept").unwrap();
+        let why = begin(&folder).err().unwrap();
+        assert!(why.ends_with("is a folder. Choose a file name."), "{why}");
+        let why = begin(&dir.path().join("gone").join("a.gif")).err().unwrap();
+        assert!(why.contains("cannot be found"), "{why}");
+        assert_eq!(names(dir.path()), ["taken.gif"]);
+        assert_eq!(names(&folder), ["inside"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_refused_for_the_file_and_its_folder_and_never_followed() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let elsewhere = crate::test_dirs::tempdir().unwrap();
+        let victim = elsewhere.path().join("victim.gif");
+        std::fs::write(&victim, "not ours").unwrap();
+        // A link at the file, and a dangling one.
+        let link = dir.path().join("a.gif");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert!(begin(&link)
+            .err()
+            .unwrap()
+            .ends_with("is a link. Choose another file name."));
+        let dangling = dir.path().join("b.gif");
+        std::os::unix::fs::symlink(elsewhere.path().join("none.gif"), &dangling).unwrap();
+        assert!(begin(&dangling).err().unwrap().contains("is a link"));
+        // A link as the folder.
+        let folder = dir.path().join("folder");
+        std::os::unix::fs::symlink(elsewhere.path(), &folder).unwrap();
+        let why = begin(&folder.join("c.gif")).err().unwrap();
+        assert!(
+            why.contains("is a link. Choose a file in another folder."),
+            "{why}"
+        );
+        assert_eq!(names(elsewhere.path()), ["victim.gif"]);
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "not ours");
+        assert_eq!(names(dir.path()), ["a.gif", "b.gif", "folder"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_put_where_the_file_goes_while_writing_is_refused_at_the_end() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let elsewhere = crate::test_dirs::tempdir().unwrap();
+        let victim = elsewhere.path().join("victim.gif");
+        std::fs::write(&victim, "not ours").unwrap();
+        let target = dir.path().join("a.gif");
+        let (partial, file) = begin(&target).unwrap();
+        drop(file);
+        std::os::unix::fs::symlink(&victim, &target).unwrap();
+        let why = partial.commit().err().unwrap();
+        assert!(why.contains("is a link"), "{why}");
+        assert_eq!(names(dir.path()), ["a.gif"], "the hidden file is removed");
+        assert!(std::fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "not ours");
+    }
+
+    #[test]
+    fn a_failed_rename_says_so_and_leaves_the_chosen_file_as_it_was() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let target = dir.path().join("a.gif");
+        std::fs::write(&target, "old").unwrap();
+        let (partial, file) = begin(&target).unwrap();
+        drop(file);
+        // The hidden file vanishes before the rename.
+        for name in names(dir.path()).into_iter().filter(|n| n.starts_with('.')) {
+            std::fs::remove_file(dir.path().join(name)).unwrap();
+        }
+        let why = partial.commit().err().unwrap();
+        assert!(why.contains("cannot be written"), "{why}");
+        assert_eq!(names(dir.path()), ["a.gif"]);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
     }
 
     #[test]
