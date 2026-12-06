@@ -150,8 +150,15 @@ jobs:
   report:
     name: open or update the tracking issue
     needs: [changes, mutants]
-    # cancelled(): a shard stopped by its time limit may end as cancelled, not failed.
-    if: (failure() || cancelled()) && github.event_name == 'schedule'
+    # Scheduled runs only. A job that failed reports; so does a job that ended
+    # cancelled while the run itself was not cancelled: a shard stopped by its time
+    # limit may end as cancelled rather than failed. A run cancelled by hand
+    # (cancelled() is true for the whole workflow) never touches the issue.
+    if: >-
+      always() && github.event_name == 'schedule' && (
+        contains(needs.*.result, 'failure') ||
+        (contains(needs.*.result, 'cancelled') && !cancelled())
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
