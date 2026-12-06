@@ -121,8 +121,8 @@ In Cargo.lock but not compiled (optional features of the crates above): `arbitra
 Shipped notices: the BSD 2-Clause licences of rav1e, v_frame and av1-grain are
 reproduced in [rav1e.txt](rav1e.txt), and the AOMedia Patent License 1.0, which section
 1.2.1 requires with every binary distribution, in
-[AOMedia-Patent-License-1.0.txt](AOMedia-Patent-License-1.0.txt) (rav1e's `PATENTS`,
-byte for byte). Both are in `LICENSES/`, which the AppImage and the binary archive carry
+[AOMedia-Patent-License-1.0.txt](AOMedia-Patent-License-1.0.txt) (rav1e's `PATENTS`, the
+same text converted from Windows-1252 to UTF-8: only its curly quotes' bytes differ). Both are in `LICENSES/`, which the AppImage and the binary archive carry
 (packaging/linux/README.md).
 
 Test only (`[dev-dependencies]`, never shipped): `rav1d` 1.1.0, BSD-2-Clause (`COPYING`),
