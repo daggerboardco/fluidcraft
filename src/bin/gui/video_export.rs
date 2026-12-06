@@ -632,7 +632,7 @@ enum Phase {
 }
 
 /// Export video's dialog, Save chooser and running job. The Results view
-/// gives the frames and how to paint them (`fields::Still`).
+/// gives the frames and how to paint them (`fields::picture::Still`).
 #[derive(Default)]
 pub(super) struct Export {
     phase: Phase,
