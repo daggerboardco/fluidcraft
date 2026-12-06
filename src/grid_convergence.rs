@@ -29,7 +29,8 @@ pub struct Convergence {
 }
 
 /// Grid convergence from three meshes given finest first. `None` when the
-/// sizes do not get finer, or the differences vanish (nothing to estimate).
+/// sizes do not get finer, a difference or the finest value is zero (nothing
+/// to estimate), or the observed order does not converge.
 pub fn three_meshes(fine: Sample, medium: Sample, coarse: Sample) -> Option<Convergence> {
     let (r21, r32) = (medium.h / fine.h, coarse.h / medium.h);
     if !(r21 > 1.0 && r32 > 1.0) {

@@ -207,7 +207,7 @@ async fn laminar_pipe_grid_convergence() {
             100. * c.gci_fine
         ),
         Some(_) => println!("Not monotonic: no discretisation uncertainty is claimed"),
-        None => println!("No grid convergence estimate (equal values or sizes)"),
+        None => println!("No grid convergence estimate (see three_meshes)"),
     }
     // V3 (docs/verification.md).
     assert!(spread <= 0.02, "spread over three meshes {spread}");
