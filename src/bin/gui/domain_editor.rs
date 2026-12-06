@@ -946,7 +946,10 @@ mod tests {
             "domain_setup": {"refinement_regions": [region]},
         });
         let restored = Editor::from_metadata(&metadata).unwrap();
-        assert_eq!(restored.setup.refinement_regions, [region.clone()]);
+        assert_eq!(
+            restored.setup.refinement_regions,
+            std::slice::from_ref(&region)
+        );
         assert_eq!(
             restored.metadata_value()["refinement_regions"],
             serde_json::json!([region])
