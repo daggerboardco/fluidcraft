@@ -37,10 +37,17 @@ const _: () = assert!(PREVIEW_TRIANGLE_LIMIT <= TRIANGLE_LIMIT);
 struct ReadLimits {
     triangles: usize,
     vertices: usize,
+    /// Face slots made for the `ft:face` indices, over every object: a
+    /// face index makes room for every face below it, so this bounds the
+    /// memory a model of many objects with high face indices asks for.
+    faces: usize,
 }
+/// Most faces a model may number, over all its bodies.
+pub const FACE_LIMIT: usize = 100_000;
 const READ_LIMITS: ReadLimits = ReadLimits {
     triangles: TRIANGLE_LIMIT,
     vertices: VERTEX_LIMIT,
+    faces: FACE_LIMIT,
 };
 
 /// The triangles of one B-rep face, in model units.
@@ -192,6 +199,7 @@ pub fn tagged_surface(faces: &[FaceGroup]) -> FluidRegion {
 /// (#39): `face_1_body_1`, `face_2_body_1`, … (bodies from 1), so a
 /// stored preview keeps bodies that touch apart.
 pub fn tagged_surface_with_bodies(faces: &[FaceGroup], bodies: &[usize]) -> FluidRegion {
+    debug_assert_eq!(faces.len(), bodies.len(), "a body for every face");
     let mut surface = tagged_surface(faces);
     for (region, body) in surface.regions.iter_mut().zip(bodies) {
         region.name = format!("{}_body_{}", region.name, body + 1);
@@ -607,6 +615,9 @@ fn parse_tagged_3mf_within(
     let mut bodies: Vec<usize> = Vec::new();
     let mut body = 0_usize;
     let mut triangles = 0_usize;
+    // Running totals over every object, for the limits.
+    let mut vertex_total = 0_usize;
+    let mut face_slots = 0_usize;
     let mut finish = |faces: &mut Vec<FaceGroup>, body: &mut usize| {
         faces.retain(|f| !f.triangles.is_empty());
         if !faces.is_empty() {
@@ -615,14 +626,18 @@ fn parse_tagged_3mf_within(
             *body += 1;
         }
     };
+    // Objects are read as meshes in model coordinates: `<build>` item
+    // transforms and `<components>` are not applied (the converter writes
+    // neither), and an object without triangles is no body.
     for tag in text.split('<').skip(1) {
         if tag.starts_with("object ") {
             // Vertex indices are each object's own.
             finish(&mut faces, &mut body);
             vertices.clear();
         } else if tag.starts_with("vertex ") {
+            vertex_total += 1;
             ensure!(
-                vertices.len() < limits.vertices,
+                vertex_total <= limits.vertices,
                 "The model has more than {} vertices",
                 limits.vertices
             );
@@ -643,7 +658,7 @@ fn parse_tagged_3mf_within(
                     .with_context(|| format!("3MF triangle {name}"))
             };
             let face = index("ft:face").context("The converter's export has no face tags")?;
-            ensure!(face < 100_000, "3MF face index out of range");
+            ensure!(face < FACE_LIMIT, "3MF face index out of range");
             let corners = [index("v1")?, index("v2")?, index("v3")?];
             let mut t = [[0.; 3]; 3];
             for (k, c) in corners.into_iter().enumerate() {
@@ -652,6 +667,12 @@ fn parse_tagged_3mf_within(
                     .context("3MF triangle vertex out of range")?;
             }
             if faces.len() <= face {
+                face_slots += face + 1 - faces.len();
+                ensure!(
+                    face_slots <= limits.faces,
+                    "The model has more than {} faces",
+                    limits.faces
+                );
                 faces.resize(
                     face + 1,
                     FaceGroup {
@@ -931,13 +952,16 @@ pub(crate) mod tests {
         assert_eq!(region_colour("bend", &["bend".into()]), bend);
     }
 
-    /// A face-tagged 3MF of the fixture cylinder: caps as faces 0 and 1,
-    /// the side split into two half faces 2 and 3, as a B-rep cylinder is.
     /// A face-tagged 3MF of two cubes side by side, each its own model
     /// object (body), touching on a face: the converter's export of two
     /// STEP bodies.
-    fn two_touching_bodies() -> Vec<u8> {
-        let cube = |x0: f64| -> String {
+    pub(crate) fn two_touching_bodies() -> Vec<u8> {
+        model_of(&[cube_object(0.), cube_object(1.)])
+    }
+
+    /// A unit cube at x `x0` as one model object, faces 0 to 5.
+    fn cube_object(x0: f64) -> String {
+        {
             let v = |x: f64, y: f64, z: f64| [x0 + x, y, z];
             let points = [
                 v(0., 0., 0.),
@@ -974,11 +998,14 @@ pub(crate) mod tests {
                 }
             }
             xml + "    </triangles>\n   </mesh>\n  </object>\n"
-        };
+        }
+    }
+
+    /// A 3MF package of these model objects.
+    fn model_of(objects: &[String]) -> Vec<u8> {
         let xml = format!(
-            "<?xml version=\"1.0\"?>\n<model>\n <resources>\n{}{} </resources>\n</model>\n",
-            cube(0.),
-            cube(1.)
+            "<?xml version=\"1.0\"?>\n<model>\n <resources>\n{} </resources>\n</model>\n",
+            objects.concat()
         );
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
@@ -1020,6 +1047,77 @@ pub(crate) mod tests {
         assert_eq!(bodies_from_names(&later), Some(bodies));
     }
 
+    /// Review of #58: objects that are no body (empty, or only
+    /// components) number no body, so the bodies stay 0 and 1; a triangle
+    /// is read on its own object's vertices only.
+    #[test]
+    fn objects_without_triangles_are_no_body_and_vertices_are_per_object() {
+        let empty = "  <object id=\"7\" type=\"model\">\n   <mesh><vertices/><triangles/></mesh>\n  </object>\n";
+        let components = "  <object id=\"8\" type=\"model\">\n   <components><component objectid=\"1\"/></components>\n  </object>\n";
+        let (faces, bodies) = parse_tagged_3mf_bodies(&model_of(&[
+            cube_object(0.),
+            empty.into(),
+            components.into(),
+            cube_object(5.),
+        ]))
+        .unwrap();
+        assert_eq!(faces.len(), 12);
+        assert_eq!(bodies, [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]);
+        // The second cube's triangles are on its own vertices (x from 5).
+        assert!(faces[6..]
+            .iter()
+            .flat_map(|f| f.triangles.iter().flatten())
+            .all(|v| v[0] >= 5.));
+        // A vertex index past its own object's vertices, though the object
+        // before had that many, is refused.
+        let stray = "  <object id=\"9\" type=\"model\">\n   <mesh>\n    <vertices>\n     <vertex x=\"0\" y=\"0\" z=\"0\"/>\n     <vertex x=\"1\" y=\"0\" z=\"0\"/>\n     <vertex x=\"0\" y=\"1\" z=\"0\"/>\n    </vertices>\n    <triangles>\n     <triangle v1=\"0\" v2=\"1\" v3=\"7\" ft:face=\"0\"/>\n    </triangles>\n   </mesh>\n  </object>\n";
+        let error = parse_tagged_3mf_bodies(&model_of(&[cube_object(0.), stray.into()]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("vertex out of range"), "{error}");
+    }
+
+    /// Review of #58: the vertex, triangle and face limits count every
+    /// object together, so many small objects cannot each use the whole
+    /// allowance.
+    #[test]
+    fn the_limits_count_every_object_together() {
+        let bytes = model_of(&[cube_object(0.), cube_object(1.)]);
+        let within = |triangles, vertices, faces| {
+            parse_tagged_3mf_within(
+                &bytes,
+                ReadLimits {
+                    triangles,
+                    vertices,
+                    faces,
+                },
+            )
+        };
+        // Two cubes: 24 triangles, 16 vertices, 12 faces.
+        assert!(within(24, 16, 12).is_ok());
+        let error = within(24, 15, 12).unwrap_err().to_string();
+        assert!(error.contains("more than 15 vertices"), "{error}");
+        let error = within(23, 16, 12).unwrap_err().to_string();
+        assert!(error.contains("more than 23 triangles"), "{error}");
+        let error = within(24, 16, 11).unwrap_err().to_string();
+        assert!(error.contains("more than 11 faces"), "{error}");
+        // A high face index in each of many objects makes room for every
+        // face below it: refused once the slots run out, not per object.
+        let high = |n: usize| {
+            format!("  <object id=\"{n}\" type=\"model\">\n   <mesh>\n    <vertices>\n     <vertex x=\"0\" y=\"0\" z=\"0\"/>\n     <vertex x=\"1\" y=\"0\" z=\"0\"/>\n     <vertex x=\"0\" y=\"1\" z=\"0\"/>\n    </vertices>\n    <triangles>\n     <triangle v1=\"0\" v2=\"1\" v3=\"2\" ft:face=\"{}\"/>\n    </triangles>\n   </mesh>\n  </object>\n", FACE_LIMIT - 1)
+        };
+        let error = parse_tagged_3mf_bodies(&model_of(&[high(1), high(2)]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("more than {FACE_LIMIT} faces")),
+            "{error}"
+        );
+        assert!(parse_tagged_3mf_bodies(&model_of(&[high(1)])).is_ok());
+    }
+
+    /// A face-tagged 3MF of the fixture cylinder: caps as faces 0 and 1,
+    /// the side split into two half faces 2 and 3, as a B-rep cylinder is.
     pub(crate) fn tagged_cylinder(deflate: bool) -> Vec<u8> {
         let surface = fixtures::cylinder(5., 30., 16);
         let mut vertices: Vec<Vec3> = Vec::new();
@@ -1086,6 +1184,7 @@ pub(crate) mod tests {
                 ReadLimits {
                     triangles,
                     vertices,
+                    faces: FACE_LIMIT,
                 },
             )
         };
@@ -1264,22 +1363,29 @@ pub(crate) mod tests {
     }
 
     // A fake converter: copies the prepared 3MF to the path in the script.
+    /// A stand-in converter in `dir` whose face-tagged export is `model`.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn step_faces_come_through_the_converter_script() {
+    pub(crate) fn fake_converter(dir: &Path, model: &[u8]) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let dir = crate::test_dirs::tempdir().unwrap();
         // The 3MF beside the script, which finds it whatever the folder's
-        // name (it has a space and an apostrophe).
-        let prepared = dir.path().join("prepared.3mf");
-        std::fs::write(&prepared, tagged_cylinder(true)).unwrap();
-        let fake = dir.path().join("fake-solidcraft");
+        // name.
+        std::fs::write(dir.join("prepared.3mf"), model).unwrap();
+        let fake = dir.join("fake-solidcraft");
         std::fs::write(
             &fake,
             "#!/bin/sh\n# args: run <script> --in <step> --quiet\n[ \"$1\" = run ] && [ \"$3\" = --in ] || exit 9\nout=$(sed 's/.*\"path\":\"\\([^\"]*\\)\".*/\\1/' \"$2\")\ngrep -q 3mf-tagged \"$2\" || exit 8\ncp \"$(dirname \"$0\")/prepared.3mf\" \"$out\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fake
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn step_faces_come_through_the_converter_script() {
+        // The test folder's name has a space and an apostrophe.
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let fake = fake_converter(dir.path(), &tagged_cylinder(true));
         let step = dir.path().join("part.step");
         std::fs::write(&step, b"ISO-10303-21;").unwrap();
         let out = dir.path().join("faces.stl");

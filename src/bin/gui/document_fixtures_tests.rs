@@ -289,22 +289,42 @@ fn a_study_saved_before_templates_123_opens_and_saves() {
     });
 }
 
+/// The conditions waiting for a face and the flow box fit (#123), as both
+/// `before-58-step-bodies` and `current` hold them.
+fn assert_unplaced_and_fit(app: &Workspace) {
+    assert_eq!(
+        app.domain.unplaced.get("vent"),
+        Some(&Boundary::PressureOutlet {
+            pressure_pa: 20.0,
+            absolute: false,
+            total: false
+        })
+    );
+    assert_eq!(app.domain.unplaced.len(), 1);
+    assert!(app.domain.fit_to_model);
+}
+
+#[test]
+fn a_study_saved_before_bodies_from_the_file_58_opens_and_saves() {
+    round_trip("before-58-step-bodies", |app| {
+        assert_flow_rates_total_and_slip(app);
+        assert_unplaced_and_fit(app);
+        // Its hidden bodies, if any, were numbered by shared vertices.
+        assert!(!app.bodies_from_file);
+    });
+}
+
 #[test]
 fn a_study_saved_by_this_release_opens_and_saves() {
     round_trip("current", |app| {
         assert_flow_rates_total_and_slip(app);
-        // A condition waiting for a face named `vent`, and the wish to fit
-        // the flow box around the next model (#123).
-        assert_eq!(
-            app.domain.unplaced.get("vent"),
-            Some(&Boundary::PressureOutlet {
-                pressure_pa: 20.0,
-                absolute: false,
-                total: false
-            })
-        );
-        assert_eq!(app.domain.unplaced.len(), 1);
-        assert!(app.domain.fit_to_model);
+        assert_unplaced_and_fit(app);
+        // #58: the view says its bodies are numbered by the model file, and
+        // body 2 stays hidden (checked again after the unchanged save, so
+        // the key is written back).
+        assert!(app.bodies_from_file);
+        assert!(!app.piece_visible(&fluidcraft::geometry_tree::Key::Part(2)));
+        assert_eq!(app.hidden_value()["bodies"], "file");
     });
 }
 
@@ -328,6 +348,7 @@ fn every_fixture_folder_is_tested() {
             "before-181-pressure-pa",
             "before-182-initial-conditions",
             "before-189-material-sources",
+            "before-58-step-bodies",
             "current",
         ]
     );
@@ -369,6 +390,18 @@ fn every_fixture_has_the_patch_that_regenerates_it() {
             "{}",
             folder.display()
         );
+        // From #58, the view's geometry where the fixture sets it.
+        if let Some(view) = patch.get("view_geometry") {
+            assert_eq!(
+                *view,
+                Document::open(&folder.join("study.flc"), Default::default())
+                    .unwrap()
+                    .manifest()
+                    .view["geometry"],
+                "{}",
+                folder.display()
+            );
+        }
     }
 }
 
@@ -414,7 +447,12 @@ fn preferences_version_2_open_and_save() {
 
 #[test]
 fn preferences_version_3_open_and_save() {
-    for era in ["before-149-materials", "before-123-templates", "current"] {
+    for era in [
+        "before-149-materials",
+        "before-123-templates",
+        "before-58-step-bodies",
+        "current",
+    ] {
         let saved = preferences(era, |value| {
             assert_preferences_common(value);
             assert_eq!(value["startup_length_units"], "cm");

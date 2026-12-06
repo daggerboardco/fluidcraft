@@ -923,5 +923,24 @@ fn assignments_of_the_earlier_numbering_are_reset_with_the_note() {
             "{}",
             app.status
         );
+        // The clear is one named command (ADR 0015): Undo puts both back,
+        // Redo clears them again. Kept settings record nothing.
+        if kept {
+            assert_ne!(
+                app.history.undo_name(),
+                Some(crate::commands::CLEAR_RENUMBERED_BODIES)
+            );
+            continue;
+        }
+        assert_eq!(
+            app.history.undo_name(),
+            Some(crate::commands::CLEAR_RENUMBERED_BODIES)
+        );
+        app.undo();
+        assert!(app.materials.reference_of(&Key::Part(2).text()).is_some());
+        assert_eq!(app.initial_of(&Key::Part(2).text()), moving);
+        app.redo();
+        assert!(app.materials.reference_of(&Key::Part(2).text()).is_none());
+        assert_ne!(app.initial_of(&Key::Part(2).text()), moving);
     }
 }

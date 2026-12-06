@@ -57,7 +57,7 @@ pub(super) enum ViewSurface<'a> {
 
 /// Said when the bodies of a model are now read from its file and the hidden
 /// bodies saved with the earlier numbering are shown again (#39).
-pub(super) const BODIES_RENUMBERED: &str = "The model's bodies are now read from its file, so bodies that touch are separate pieces, numbered otherwise than before: the bodies hidden before are shown again, and their materials and initial conditions are cleared; set them again.";
+pub(super) const BODIES_RENUMBERED: &str = "The model's bodies are now read from its file, so touching bodies are separate pieces and are numbered differently. Bodies hidden before are shown again, and their materials and initial conditions were cleared: set them again, or Undo to put them back.";
 /// Said when a kept face-tagged preview is not used because the model
 /// file has changed in place since it was made.
 pub(super) const MODEL_FILE_CHANGED: &str =
@@ -732,9 +732,24 @@ impl Workspace {
                                     )
                                 };
                                 let hidden = self.geometry_tree.hidden.show_all_parts();
-                                let materials = self.materials.unassign_where(part);
-                                let initial = self.initial_conditions.forget_where(part);
-                                if hidden || materials || initial {
+                                // Materials and initial conditions are setup:
+                                // cleared by one command, so Undo puts them
+                                // back (ADR 0015), whenever the preview comes.
+                                let mut materials = self.materials.clone();
+                                let mut initial = self.initial_conditions.clone();
+                                let cleared =
+                                    [materials.unassign_where(part), initial.forget_where(part)];
+                                if cleared.contains(&true) {
+                                    use super::commands::Change;
+                                    self.execute(
+                                        super::commands::CLEAR_RENUMBERED_BODIES,
+                                        Change::Several(vec![
+                                            Change::Materials(Box::new(materials)),
+                                            Change::Initial(Box::new(initial)),
+                                        ]),
+                                    );
+                                }
+                                if hidden || cleared.contains(&true) {
                                     self.body_note = Some(BODIES_RENUMBERED.into());
                                 }
                             }

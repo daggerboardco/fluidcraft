@@ -950,6 +950,41 @@ async fn geometry(command: GeometryCommand) -> Result<()> {
     }
 }
 
+/// `fluidcraft geometry faces` (#39, #163): a model of two touching solids
+/// is written with every face, each named with its body.
+#[cfg(all(test, unix))]
+mod geometry_faces_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn faces_of_a_two_body_model_name_their_bodies() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let fake = crate::step_faces::tests::fake_converter(
+            dir.path(),
+            &crate::step_faces::tests::two_touching_bodies(),
+        );
+        let input = dir.path().join("two.step");
+        std::fs::write(&input, b"ISO-10303-21;").unwrap();
+        let out = dir.path().join("faces.stl");
+        geometry(GeometryCommand::Faces {
+            input,
+            out: out.clone(),
+            solidcraft: Some(fake),
+        })
+        .await
+        .unwrap();
+        let surface = crate::internal_flow::FluidRegion::read(&out).unwrap();
+        let names = surface.region_names();
+        assert_eq!(names.len(), 12);
+        assert_eq!(names[0], "face_1_body_1");
+        assert_eq!(names[6], "face_7_body_2");
+        assert_eq!(
+            crate::step_faces::bodies_from_names(&surface),
+            Some([[0; 6], [1; 6]].concat())
+        );
+    }
+}
+
 #[cfg(test)]
 mod internal_flow_tests {
     use super::*;
