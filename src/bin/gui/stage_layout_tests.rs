@@ -2091,7 +2091,7 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
         let mut app = Workspace::default();
         // Counts the file chooser's openings (answered as cancelled).
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        app.geometry_chooser = std::sync::Arc::new({
+        app.files = crate::file_chooser::Chooser::answering({
             let asked = asked.clone();
             move |_| {
                 asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

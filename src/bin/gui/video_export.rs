@@ -689,37 +689,6 @@ impl Drop for Job {
 // ---------------------------------------------------------------------
 // The dialog and the Save chooser.
 
-/// The Save chooser, given the suggested file name: the native one in the
-/// app; tests answer it.
-pub(super) type Chooser =
-    Arc<dyn Fn(&str, Format) -> Result<Option<PathBuf>, String> + Send + Sync>;
-
-/// The native Save chooser, parented to the app's window by `dialog`.
-pub(super) fn native_chooser(dialog: rfd::AsyncFileDialog) -> Chooser {
-    Arc::new(move |name: &str, format: Format| {
-        let dialog = dialog
-            .clone()
-            .set_title(TITLE)
-            .add_filter(format.file_type(), &[format.extension()])
-            .set_file_name(name);
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map(|runtime| {
-                runtime
-                    .block_on(dialog.save_file())
-                    .map(|file| file.path().to_owned())
-            })
-            .map_err(|error| error.to_string())
-    })
-}
-
-/// Tests: a chooser that answers `path`.
-#[cfg(test)]
-pub(super) fn chooser_answering(path: PathBuf) -> Chooser {
-    Arc::new(move |_, _| Ok(Some(path.clone())))
-}
-
 /// The dialog's choices.
 pub(super) struct Choices {
     pub(super) format: Format,
@@ -753,10 +722,8 @@ enum Phase {
 #[derive(Default)]
 pub(super) struct Export {
     phase: Phase,
-    /// The Save chooser; None: the native one (cancelled in tests).
-    pub(super) chooser: Option<Chooser>,
-    /// The app's file dialog, parented to its window.
-    pub(super) dialog: Option<rfd::AsyncFileDialog>,
+    /// The Save chooser: the app's (cancelled in tests).
+    pub(super) chooser: super::file_chooser::Chooser,
     /// Tests: the next job's worker writes a picture per message (all of
     /// them once the sender is dropped).
     #[cfg(test)]
@@ -768,8 +735,7 @@ impl Export {
     /// its export).
     pub(super) fn idle_keeping_chooser(&mut self) -> Self {
         Self {
-            chooser: self.chooser.take(),
-            dialog: self.dialog.take(),
+            chooser: std::mem::take(&mut self.chooser),
             ..Default::default()
         }
     }
@@ -835,29 +801,15 @@ impl Export {
                 let Phase::Choosing(choices) = std::mem::take(&mut self.phase) else {
                     unreachable!()
                 };
-                let (tx, rx) = mpsc::channel();
-                let chooser = self.chooser.clone().or_else(|| {
-                    if cfg!(test) {
-                        None
-                    } else {
-                        Some(native_chooser(self.dialog.clone().unwrap_or_default()))
-                    }
-                });
                 let name = format!("{suggested}.{}", choices.format.extension());
                 let format = choices.format;
-                let ctx = ctx.clone();
-                match chooser {
-                    Some(chooser) => {
-                        std::thread::spawn(move || {
-                            let _ = tx.send(chooser(&name, format));
-                            ctx.request_repaint();
-                        });
-                    }
-                    // Tests never open a native chooser: cancelled.
-                    None => {
-                        let _ = tx.send(Ok(None));
-                    }
-                }
+                let ask = super::file_chooser::Ask::new(super::file_chooser::Kind::Save)
+                    .title(TITLE)
+                    .filter(format.file_type(), &[format.extension()])
+                    .file_name(name);
+                let rx = self
+                    .chooser
+                    .ask(ask, "video-save-picker", ctx, |answer| answer);
                 self.phase = Phase::Picking(choices, rx);
                 Some("Choose where to save the video".into())
             }

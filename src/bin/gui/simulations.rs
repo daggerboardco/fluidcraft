@@ -863,30 +863,12 @@ impl Workspace {
             self.announce_unavailable("Save setup as template");
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.simulations.template_picker = Some(rx);
-        #[cfg(not(test))]
-        {
-            let dialog = self.folder_dialog.clone();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let result = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .ok()
-                    .and_then(|rt| {
-                        rt.block_on(dialog.set_file_name("Setup-template.flc").save_file())
-                    })
-                    .map(|f| f.path().to_owned());
-                let _ = tx.send(result);
-                ctx.request_repaint();
-            });
-        }
-        // Tests never open a native picker: it is cancelled at once.
-        #[cfg(test)]
-        {
-            let _ = (tx.send(None), ctx);
-        }
+        let ask = crate::file_chooser::Ask::new(crate::file_chooser::Kind::Save)
+            .file_name("Setup-template.flc");
+        let picker = self
+            .files
+            .ask(ask, "template-picker", ctx, |answer| answer.ok().flatten());
+        self.simulations.template_picker = Some(picker);
     }
     /// Case → Use current case results.
     pub(super) fn use_current_results(&mut self) {

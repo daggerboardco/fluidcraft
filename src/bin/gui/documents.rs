@@ -922,44 +922,20 @@ impl Workspace {
         if self.documents.picker.is_some() || self.documents.persisting() {
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        let dialog = self
-            .folder_dialog
-            .clone()
-            .add_filter("Fluidcraft document", &["flc"]);
+        use crate::file_chooser::{Ask, Kind};
         // A study never asks where to save: it has one document (save_target).
         self.documents.picker_start = self.browse_start().map(str::to_owned);
-        let file_name = "Untitled.flc".to_owned();
-        let dialog = match &self.documents.picker_start {
-            Some(start) => dialog.set_directory(start),
-            None => dialog,
-        };
-        self.documents.picker = Some(rx);
-        // Tests never open a native picker; the dropped sender reads as cancel.
-        #[cfg(test)]
-        {
-            let _ = (tx, dialog, ctx, save, file_name);
+        let ask = if save {
+            Ask::new(Kind::Save).file_name("Untitled.flc")
+        } else {
+            Ask::new(Kind::Open)
         }
-        #[cfg(not(test))]
-        std::thread::spawn(move || {
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()
-                .and_then(|rt| {
-                    rt.block_on(async {
-                        if save {
-                            dialog.set_file_name(&file_name).save_file().await
-                        } else {
-                            dialog.pick_file().await
-                        }
-                    })
-                })
-                .map(|f| f.path().to_owned());
-            let _ = tx.send((save, result));
-            ctx.request_repaint();
+        .filter("Fluidcraft document", &["flc"])
+        .directory(self.documents.picker_start.clone());
+        let picker = self.files.ask(ask, "document-picker", ctx, move |answer| {
+            (save, answer.ok().flatten())
         });
+        self.documents.picker = Some(picker);
     }
     pub(super) fn save_document(&mut self, path: PathBuf) -> anyhow::Result<()> {
         self.start_persistence(path, false)
