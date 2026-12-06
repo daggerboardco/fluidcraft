@@ -1,60 +1,32 @@
+<p align="center">
+  <img src="packaging/linux/icons/256x256.png" alt="Fluidcraft logo" width="128" height="128">
+</p>
+
 # Fluidcraft
 
-A CFD (Computational Fluid Dynamics) application written in **Rust**, using
-**OpenFOAM** as the compute backend.
+*Desktop CFD: from geometry to results, step by step*
 
-Fluidcraft orchestrates OpenFOAM's meshing and solving tools as subprocesses —
-no FFI. It targets credible, reproducible CFD from geometry through saved results,
-with an initial CPU workflow. The native Fluidcraft workspace is the primary application
-frontend; the CLI is its companion for automation, scripting and headless use, backed
-by the same engine. The application is an early prototype, not production-qualified;
-implemented commands do not establish numerical verification or experimental validation.
+`v0.1.0` · Early release: real OpenFOAM meshing and solving, Linux only, laminar external
+flow. Not yet validated for engineering decisions ([details](docs/validation.md)).
 
-> **Licensing.** All tools and excerpts Fluidcraft uses are open source,
-> public domain, or used under fair use; fair use never extends to a compiled
-> runtime dependency (see the runtime-dependency rule in
-> [licensing.md](licensing.md)). Details in [licensing.md](licensing.md); the
-> dependency license matrix (including solidcore/solidcraft) lives in
-> [LICENSES/DEPENDENCIES.md](LICENSES/DEPENDENCIES.md).
+<p align="center">
+  <img src="docs/images/readme/hero.gif" alt="Fluidcraft's Results view: air speed on a slice through the letters FC, with swirls shedding into the wake behind them" width="100%">
+</p>
 
----
+*Vortex shedding behind the letters, solved with OpenFOAM in Fluidcraft.*
 
-## Features
+## What it does
 
-- **OpenFOAM backend** — `blockMesh`, `snappyHexMesh`, solvers, and
-  `decomposePar` invoked as subprocesses.
-- **Geometry import** — STEP → STL via the `solidcraft-cli` binary (the
-  solidcore B-rep kernel), run as a subprocess — no FFI.
-- **Case scaffolding** — generate a valid OpenFOAM case skeleton with
-  `fluidcraft new`.
-- **Native workspace** — the primary frontend: Home, guided setup, surface preview,
-  explicit mesh/solve and read-only saved results. See [scope and limitations](docs/gui.md);
-  documents and field visualization remain incomplete.
-- **Companion CLI** — automation and scripting through `check`, `new`, `mesh`, `solve`, `geometry`, `results`, `monitor`,
-  `parallel` subcommands.
-- **Rust orchestration** — shared native-workspace/CLI engine, geometry import and
-  meshing/solver subprocess control.
-- **Parallel orchestration** — MPI domain decomposition via OpenFOAM; end-to-end
-  acceptance remains part of M0.
-- **Planned work** — completion of the native workflow and separately qualified GPU
-  acceleration; neither is a
-  claim of a currently validated implementation.
+- **Bring your geometry.** Import STEP parts for internal flow (through pipes and
+  channels) or external flow (around a body in a flow box).
+- **Guided setup.** A design-study tree takes you through materials, boundary conditions
+  and the mesh, and ticks off each step when it's done.
+- **Mesh and solve with OpenFOAM.** Refinement regions where the flow matters, with
+  serial or parallel runs from one Solve button.
+- **See the results.** Colour-mapped slices through saved fields, animation over time,
+  and export to GIF or MP4.
 
-## Architecture
-
-```text
-Native workspace (primary frontend) ─┐
-                                    ├─ Shared Rust engine ─ OpenFOAM mesh/solve
-Companion CLI (automation/headless) ─┘                    └─ STEP converter
-```
-
-OpenFOAM is treated as a CLI library: Fluidcraft generates case files and runs
-the OpenFOAM tools as subprocesses. This keeps Fluidcraft FFI-free. GPU qualification
-is a separate performance track, not a first-release prerequisite. It requires CPU
-numerical equivalence and paired whole-case speedup; backend selection alone is not
-accelerated CFD evidence. See [performance scope](roadmap.md#gui-examples-and-performance).
-
-## Installation
+## Install
 
 ### Ubuntu
 
@@ -65,11 +37,10 @@ admin rights.
 wget -qO- https://github.com/daggerboardco/fluidcraft/releases/download/v0.1.0/install.sh | sh
 ```
 
-It puts the app in `~/Applications/Fluidcraft.AppImage` and adds Fluidcraft to your
-applications menu. It checks the download against the release's SHA-256 list, and
-also checks that list's signature when your OpenSSL is 3.5 or newer. Run the same
-command again to repair or reinstall; Help → Check for updates… keeps the app up to
-date. On the first start, Fluidcraft offers to set up the solver.
+It puts the app in `~/Applications/Fluidcraft.AppImage` and adds it to your applications
+menu. It checks the download against the release's SHA-256 list (and that list's
+signature, with OpenSSL 3.5 or newer). Run it again to repair; Help → Check for
+updates… keeps the app up to date.
 
 ### Arch Linux
 
@@ -87,112 +58,99 @@ cd fluidcraft-bin
 makepkg -si
 ```
 
-The package installs the release's own programs, checked against the release's
-SHA-256, and pacman owns the files: update Fluidcraft as you update your other AUR
-packages. On the first start, Fluidcraft offers to set up the solver.
+pacman owns the files: update Fluidcraft as you update your other AUR packages.
+
+On the first start, Fluidcraft offers to set up the solver.
 
 ### Build from source
 
-#### Prerequisites
-
-- Rust toolchain (edition 2021+, tested on 1.98).
-- NASM, for the application on x86_64 (`nasm` in most distributions): the AV1 video
-  encoder behind Export video's MP4 files assembles its x86_64 code with it.
-- OpenFOAM — install a distro build (`openfoam` / `distro-clean`) and **source
-  its `bashrc`** so `blockMesh`, solvers, etc. are on `PATH`.
-
-#### Build
-
-Build and launch the native application:
+You need Rust 1.98 or newer and NASM (`nasm`, for the MP4 encoder on x86_64).
 
 ```bash
-cargo build --locked --release --features gui --bin fluidcraft-gui
-cargo run --locked --release --features gui --bin fluidcraft-gui
+cargo build --locked --release --features gui --bin fluidcraft-gui   # the app
+cargo build --locked --release --bin fluidcraft                      # the CLI only
 ```
 
-The binary is `target/release/fluidcraft-gui`. See [native workspace setup](docs/gui.md)
-for display support, external tools and current limitations. The Cargo `gui` feature
-is a build/dependency boundary, not an optional-product designation.
+At runtime it needs OpenFOAM Foundation 14 (`fluidcraft setup-solver` installs it on
+Ubuntu and Arch) and `solidcraft-cli` on `PATH` for STEP import. Display support, tools
+and limits: [docs/gui.md](docs/gui.md). Contributing workflow and tests:
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-For companion CLI automation or headless environments:
+## Workflow tour
 
-```bash
-cargo build --locked --release --bin fluidcraft
+<p align="center">
+  <img src="docs/images/readme/home.png" alt="The Home page: start from a template, a new case or a saved document, and the Pipe flow example" width="100%">
+</p>
+
+*Start from an example or your own STEP file.*
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/readme/pipe-geometry.png" alt="Geometry: the pipe example's fluid region imported from STEP, its faces named inlet, outlet and wall">
+      <br><em>Internal flow: import STEP geometry.</em>
+    </td>
+    <td width="50%">
+      <img src="docs/images/readme/pipe-boundary-conditions.png" alt="Boundary conditions: water assigned, the inlet and outlet coloured on the pipe">
+      <br><em>Guided setup: materials, inlets, outlets.</em>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/readme/logo-domain.png" alt="Geometry in External flow: the letters FC with the External volume settings that set the flow box around them">
+      <br><em>External flow: the flow box is built around your part.</em>
+    </td>
+    <td width="50%">
+      <img src="docs/images/readme/logo-mesh.png" alt="Mesh: the letters FC in their flow box, meshed with OpenFOAM">
+      <br><em>Mesh with OpenFOAM, refined where it matters.</em>
+    </td>
+  </tr>
+</table>
+
+## Example: pipe flow
+
+<p align="center">
+  <img src="docs/images/readme/pipe-results.png" alt="Results: velocity magnitude on a slice through the pipe's bends" width="100%">
+</p>
+
+*Water at 20 °C through a bent 10 mm pipe, Re ≈ 1000, laminar. Velocity magnitude on a
+slice through the bends.*
+
+Open it in Fluidcraft from **Home → Examples → Pipe flow**. The base run comes solved;
+two more scenarios (transitional at Re ≈ 2500, turbulent k-omega SST at Re ≈ 10,000)
+are set up for you to mesh, solve and compare. Details in
+[examples/pipe](examples/pipe/README.md).
+
+## Command line
+
+The same engine runs without the window, for scripts and batch runs:
+
+```
+fluidcraft check                                             # find and validate OpenFOAM
+fluidcraft new ./case --fluid water --temperature-k 293.15   # write an OpenFOAM case
+fluidcraft mesh ./case                                       # blockMesh + snappyHexMesh
+fluidcraft solve ./case --parallel 4                         # solve on 4 MPI ranks
 ```
 
-The CLI binary is `target/release/fluidcraft`. Existing Cargo defaults are unchanged.
-
-## Companion CLI usage
-
-```bash
-# Verify OpenFOAM is available and report the version
-fluidcraft check
-
-# Generate an OpenFOAM case directory
-# Refuses to overwrite an existing case; pass --overwrite to replace it
-fluidcraft new /path/to/case
-
-# Run the meshing pipeline (blockMesh + snappyHexMesh)
-fluidcraft mesh /path/to/case
-
-# Run a solver over a case directory
-fluidcraft solve /path/to/case --solver simpleFoam
-```
-
-### Example end-to-end
-
-```bash
-fluidcraft new ./my-case
-# ... populate geometry, boundary conditions, materials ...
-fluidcraft mesh ./my-case
-fluidcraft solve ./my-case --solver simpleFoam
-```
-
-## Project layout
-
-```
-Fluidcraft/
-├── Cargo.toml        # Rust crate stack
-├── roadmap.md        # Approved milestones and acceptance scope
-├── LICENSE           # Apache-2.0 (Fluidcraft's own code)
-├── licensing.md      # Licensing & copyright-compliance rules
-├── LICENSES/         # Dependency license matrix (incl. solidcore/solidcraft)
-├── CHANGELOG.md      # Release history
-├── src/
-│   ├── bin/gui.rs    # Primary native application frontend
-│   ├── lib.rs        # Shared execution engine
-│   ├── main.rs       # Companion CLI entry point + tokio runtime
-│   ├── cli.rs        # clap CLI: check / new / mesh / solve
-│   ├── error.rs      # Typed error enum
-│   └── of.rs         # OpenFOAM subprocess orchestration
-└── .github/          # CI + issue/PR templates (GitHub)
-```
+Every command is listed in `fluidcraft --help`.
 
 ## Roadmap
 
-The approved plan lives in [roadmap.md](roadmap.md). All milestones remain incomplete;
-M0 has prototypes and bounded checks, not end-to-end acceptance. GitHub Issues owns status.
-
-| Milestone | Outcome |
-|---|---|
-| M0 — CPU foundation | Pinned tool contracts; geometry/domain → mesh → serial/parallel solve → saved results, with negative tests, conservation and analytical verification |
-| M1 — Fluids and flooded pumps | Sourced temperature-aware Newtonian materials and reference-qualified flooded rotating-reference-frame pump cases |
-| M2 — Usable application and moving interfaces | GUI/CLI equivalence on the proven engine; separately qualified transient rotor–stator and liquid–gas free surfaces |
-| M3 — Thermal systems | Heat exchangers, temperature-dependent transport and required conjugate coupling with energy/reference checks |
-| M4 — Phase-change energy | Supported transitions with phase/property consistency, pressure dependence and mass/energy/reference checks |
-
-GPU qualification is separate from these first-release prerequisites. Free surfaces do
-not imply cavitation or boiling support. A successful solver run is not engineering
-acceptance; see [validation and evidence](docs/validation.md).
+Next up, in the order of the [roadmap](roadmap.md): validated turbulent regimes after
+laminar verification, then fluids and flooded pumps (M1), rotor–stator and free surfaces
+(M2), heat transfer (M3) and phase change (M4). More platforms are planned: Flatpak and
+Debian packages, Windows, and eventually macOS.
 
 ## Contributing
 
-Contributions are welcome! See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) covers the workflow, the
+tests and the project layout.
 
 ## License
 
-Fluidcraft's own code is licensed under the [Apache License, Version 2.0](LICENSE). OpenFOAM is
-distributed under **GPL-v3** and is used here as an external subprocess — see
-[licensing.md](licensing.md) for details.
-
-See [saved-result inspection](docs/results.md) for read-only results and monitoring.
+Fluidcraft's own code is licensed under the [Apache License, Version 2.0](LICENSE).
+OpenFOAM is GPL-3.0 and runs as a separate program; Fluidcraft never links it. Every
+tool and excerpt Fluidcraft uses is open source, public domain or used under fair use,
+and fair use never covers a compiled runtime dependency. Details in
+[licensing.md](licensing.md); the dependency licence matrix is in
+[LICENSES/DEPENDENCIES.md](LICENSES/DEPENDENCIES.md).
