@@ -133,10 +133,11 @@ the friction factor this treatment gives.
 ## Numerics and run length
 
 Internal flow writes its own `fvSchemes`: Euler time, second-order linear-upwind
-convection (`Gauss linearUpwind grad(U)`; no `bounded` variants, which are for
-steady-state runs, while these are transient PIMPLE) with a cell-limited velocity
+convection of velocity (`Gauss linearUpwind grad(U)`; no `bounded` variants, which are
+for steady-state runs, while these are transient PIMPLE) with a cell-limited velocity
 gradient, and limited non-orthogonal correction (0.5) for the snapped and layered
-cells. `fvSolution` is the shared PIMPLE setup.
+cells. First-order (upwind) convection of velocity is chosen with the Scenario's
+**Advection** setting ([Solve settings](solve-settings.md)). `fvSolution` is the shared PIMPLE setup.
 
 `endTime` is three flow-through times. One flow-through is V / Q: the enclosed volume
 over the total velocity-inlet flow rate (speed × inlet area), so for a pipe it is the

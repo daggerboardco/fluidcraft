@@ -587,6 +587,9 @@
     },
     "ranks": 3,
     "scale": 0.0010000000474974513,
+    "solve_settings": {
+      "advection": "first_order"
+    },
     "temperature": 300.0,
     "unit_system": "cm",
     "unplaced_conditions": {

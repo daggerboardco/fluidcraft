@@ -46,6 +46,10 @@ pressure); the kinematic value in `0/p` follows the new density. With no fluid
 assigned, a case is not created while the outlet holds a pressure other than 0 Pa
 ("Materials: assign a fluid…"), as 0/p needs its density. Existing turbulence settings remain unchanged.
 
+Velocity is carried with second-order advection unless the Scenario's Solve
+settings choose first order ([Solve settings](solve-settings.md), docs/adr/0026);
+before #158 the box was written with first order.
+
 A successful explicit creation retains fluidcraft-domain.json beside generated
 OpenFOAM dictionaries. Explicit setup refuses overwrite; any case with this snapshot
 also refuses historical regeneration, preventing a stale snapshot from describing
