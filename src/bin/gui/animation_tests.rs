@@ -1344,3 +1344,148 @@ fn the_loop_button_cycles_loop_bounce_off_and_shows_the_mode() {
         assert_eq!(shown_time(&app), "0");
     }
 }
+
+/// Presses the Loop button until its mode is `repeat`.
+fn set_repeat(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, repeat: Repeat) {
+    for _ in 0..3 {
+        if app.fields.animation.repeat() == Some(repeat) {
+            return;
+        }
+        let (name, _, _) = loop_button(app, ctx, size);
+        click(app, ctx, size, &name);
+    }
+    assert_eq!(app.fields.animation.repeat(), Some(repeat));
+}
+
+/// The saved times shown at each of `ticks` frames due one after another,
+/// at 10 frames per second from the clock now.
+fn played(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, ticks: usize) -> Vec<String> {
+    let start = ctx.input(|i| i.time);
+    (1..=ticks)
+        .map(|k| {
+            frame_at_time(app, ctx, size, start + 0.1 * k as f64, vec![]);
+            shown_time(app)
+        })
+        .collect()
+}
+
+#[test]
+fn loop_wraps_to_the_first_frame_and_bounce_turns_at_both_ends_once() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        // Loop: after the last frame, the first, and it keeps playing.
+        let ctx = context();
+        let mut app = playing(&ctx, size, &case, 10);
+        set_repeat(&mut app, &ctx, size, Repeat::Loop);
+        assert_eq!(app.fields.animation.state(), State::Playing);
+        let from = TIMES.iter().position(|t| *t == shown_time(&app)).unwrap();
+        let expected: Vec<String> = (1..=12)
+            .map(|k| TIMES[(from + k) % TIMES.len()].to_owned())
+            .collect();
+        assert_eq!(played(&mut app, &ctx, size, 12), expected, "Loop {size:?}");
+        assert_eq!(app.fields.animation.state(), State::Playing);
+        assert_eq!(app.fields.status, LOOP_SAID, "no stop announced");
+
+        // Bounce, from the first frame: each end frame shown once a turn.
+        let ctx = context();
+        let mut app = playing(&ctx, size, &case, 10);
+        click(&mut app, &ctx, size, PAUSE);
+        while app.fields.animation.can_step(-1) {
+            click(&mut app, &ctx, size, STEP_BACK);
+        }
+        set_repeat(&mut app, &ctx, size, Repeat::Bounce);
+        click(&mut app, &ctx, size, PLAY);
+        assert_eq!(shown_time(&app), "0");
+        assert_eq!(
+            played(&mut app, &ctx, size, 12),
+            ["0.5", "1", "1.5", "2", "1.5", "1", "0.5", "0", "0.5", "1", "1.5", "2"],
+            "Bounce {size:?}"
+        );
+        assert_eq!(app.fields.animation.state(), State::Playing);
+
+        // Off again while playing: it stops on the last frame.
+        set_repeat(&mut app, &ctx, size, Repeat::Off);
+        played(&mut app, &ctx, size, 12);
+        assert_eq!(shown_time(&app), "2", "{size:?}");
+        assert_eq!(app.fields.animation.state(), State::Ready);
+        assert!(
+            app.fields
+                .status
+                .starts_with("Last frame: playback stopped"),
+            "{}",
+            app.fields.status
+        );
+    }
+}
+
+#[test]
+fn step_back_and_forward_keep_time_order_in_every_loop_mode() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        for repeat in [Repeat::Loop, Repeat::Bounce, Repeat::Off] {
+            set_repeat(&mut app, &ctx, size, repeat);
+            // Forward through every frame, stopping at the last: no wrap.
+            while app.fields.animation.can_step(-1) {
+                click(&mut app, &ctx, size, STEP_BACK);
+            }
+            let mut seen = vec![shown_time(&app)];
+            for _ in 0..6 {
+                click(&mut app, &ctx, size, STEP_FORWARD);
+                seen.push(shown_time(&app));
+            }
+            assert_eq!(
+                seen,
+                ["0", "0.5", "1", "1.5", "2", "2", "2"],
+                "{repeat:?} {size:?}"
+            );
+            assert_eq!(app.fields.status, "Last frame: frame 5 of 5, t = 2 s.");
+            // And back, stopping at the first.
+            let mut seen = Vec::new();
+            for _ in 0..6 {
+                click(&mut app, &ctx, size, STEP_BACK);
+                seen.push(shown_time(&app));
+            }
+            assert_eq!(
+                seen,
+                ["1.5", "1", "0.5", "0", "0", "0"],
+                "{repeat:?} {size:?}"
+            );
+            assert_eq!(app.fields.status, "First frame: frame 1 of 5, t = 0 s.");
+        }
+        // Bounce playing backward: Step forward still goes forward in
+        // time, and Play carries on backward from there.
+        set_repeat(&mut app, &ctx, size, Repeat::Bounce);
+        while app.fields.animation.can_step(1) {
+            click(&mut app, &ctx, size, STEP_FORWARD);
+        }
+        click(&mut app, &ctx, size, PLAY);
+        let start = ctx.input(|i| i.time);
+        frame_at_time(&mut app, &ctx, size, start + 0.5, vec![]);
+        frame_at_time(&mut app, &ctx, size, start + 1.0, vec![]);
+        assert_eq!(shown_time(&app), "1", "bounced back from the last");
+        click(&mut app, &ctx, size, STEP_FORWARD);
+        assert_eq!(app.fields.animation.state(), State::Ready);
+        assert_eq!(shown_time(&app), "1.5", "{size:?}");
+        click(&mut app, &ctx, size, PLAY);
+        let start = ctx.input(|i| i.time);
+        frame_at_time(&mut app, &ctx, size, start + 0.5, vec![]);
+        assert_eq!(shown_time(&app), "1", "{size:?}");
+        // Focus stays on the Loop button as its name changes.
+        let (name, _, _) = loop_button(&mut app, &ctx, size);
+        click(&mut app, &ctx, size, &name);
+        let t = tree(&mut app, &ctx, size);
+        let focused = t
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == t.focus)
+            .unwrap()
+            .1
+            .clone();
+        assert_eq!(focused.label(), Some(LOOP), "{size:?}");
+        assert_eq!(app.fields.animation.repeat(), Some(Repeat::Off));
+    }
+}
