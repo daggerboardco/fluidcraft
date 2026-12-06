@@ -149,8 +149,65 @@ async fn laminar_poiseuille_pipe_matches_theory() {
         100. * centre_error
     );
     assert!((re - 100.).abs() < 5., "Re {re}");
+    // V1 and V2 (docs/verification.md).
     assert!(gradient_error.abs() < 0.03, "dp/dx error {gradient_error}");
     assert!(centre_error.abs() < 0.03, "centreline error {centre_error}");
+}
+
+/// Grid sensitivity of the laminar pipe, V3 in docs/verification.md: the
+/// Poiseuille test's case on three of the app's own meshes, cell sizes 1.0,
+/// 0.707 and 0.5 mm. The quantity is the developed pressure gradient over its
+/// Hagen–Poiseuille value, 32 ν U / D², per mesh (1 is exact); the spread
+/// between the three must be at most 2 %. The observed order, extrapolated
+/// value and fine-mesh GCI (Celik et al. 2008) are printed when the sequence
+/// is monotonic and are not an uncertainty otherwise (ADR 0025).
+#[tokio::test]
+#[ignore = "requires OpenFOAM 14 tools on PATH"]
+async fn laminar_pipe_grid_convergence() {
+    let _lock = common::openfoam_lock::openfoam_lock();
+    use fluidcraft::grid_convergence::{three_meshes, Sample};
+    let length = 0.150;
+    let volume = std::f64::consts::PI * (DIAMETER_MM * 1e-3 / 2.).powi(2) * length;
+    let mut samples = Vec::new();
+    for cell in [0.0005, 0.0005 * std::f64::consts::SQRT_2, 0.001] {
+        let dir = test_dirs::tempdir().unwrap();
+        let mut flow = pipe(0.01, 3, Momentum::Laminar {});
+        flow.cell_size = cell;
+        let solved = solve(dir.path(), length * 1e3, flow).await;
+        let d = developed(&solved, 0.08, 0.13);
+        let theory = 32. * solved.nu * d.bulk / d.diameter.powi(2);
+        let h = (volume / solved.mesh.cells as f64).cbrt();
+        println!(
+            "cell size {:.3} mm: {} cells, h {:.4} mm, dp/dx / theory {:.5}",
+            cell * 1e3,
+            solved.mesh.cells,
+            h * 1e3,
+            d.gradient / theory
+        );
+        samples.push(Sample {
+            h,
+            value: d.gradient / theory,
+        });
+    }
+    let values = samples.iter().map(|s| s.value);
+    let spread = values.clone().fold(f64::MIN, f64::max) - values.fold(f64::MAX, f64::min);
+    println!(
+        "V3 spread of dp/dx / theory over three meshes: {:.3} %",
+        100. * spread
+    );
+    match three_meshes(samples[0], samples[1], samples[2]) {
+        Some(c) if c.monotonic => println!(
+            "Monotonic: observed order {:.2}, extrapolated {:.5} ({:+.2} % from theory), GCI fine {:.3} %",
+            c.order,
+            c.extrapolated,
+            100. * (c.extrapolated - 1.),
+            100. * c.gci_fine
+        ),
+        Some(_) => println!("Not monotonic: no discretisation uncertainty is claimed"),
+        None => println!("No grid convergence estimate (equal values or sizes)"),
+    }
+    // V3 (docs/verification.md).
+    assert!(spread <= 0.02, "spread over three meshes {spread}");
 }
 
 /// Wall y+ from the yPlus function object k-omega SST cases run
@@ -211,8 +268,9 @@ async fn turbulent_pipe_friction_factor_matches_blasius() {
     );
     assert!((re - 10_000.).abs() < 500., "Re {re}");
     assert!(development.abs() < 0.01, "not developed: {development}");
+    // V4 (docs/verification.md).
     assert!(error.abs() < 0.10, "friction factor error {error}");
-    // Spalding's law holds at any y+; the first cell should sit in the
+    // V5 (docs/verification.md). Spalding's law holds at any y+; the first cell should sit in the
     // viscous/buffer region the layer settings aim for (nominal ≈ 4).
     assert!((1. ..=10.).contains(&y_mean), "mean y+ {y_mean}");
     assert!(y_max < 30., "max y+ {y_max}");
