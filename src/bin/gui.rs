@@ -88,6 +88,8 @@ mod toolbar;
 mod unit_fields;
 #[path = "gui/update_check.rs"]
 mod update_check;
+#[path = "gui/video_export.rs"]
+mod video_export;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/view_focus_tests.rs"]
 mod view_focus_tests;
@@ -802,6 +804,8 @@ impl Workspace {
             folder_dialog,
             ..Default::default()
         };
+        // Export video's Save window, parented to the app's window (#143).
+        app.fields.export.dialog = Some(app.folder_dialog.clone());
         // Start-up reads no case: a stale lock is cleared when its case is
         // opened, so a slow mount among the recent cases never delays it.
         let my_notice = app.load_my_materials();

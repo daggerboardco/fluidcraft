@@ -1280,5 +1280,63 @@ fn animation_scenes() {
             app.fields.animation.repeat(),
             Some(fluidcraft::animation::Repeat::Bounce)
         );
+        // Export video… (#143): its dialog, then writing (two of the
+        // Bounce pass's pictures done) with progress and Cancel export. The
+        // larger size also writes a sample file at 720p.
+        use crate::video_export as v;
+        std::thread::sleep(gap);
+        shot.click(&mut app, v::EXPORT_VIDEO);
+        for _ in 0..3 {
+            shot.frame(&mut app, vec![]);
+        }
+        shot.snap(&mut app, &dir, &format!("animation-export-dialog-{suffix}"));
+        let sample = dir.join(format!("animation-export-sample-{suffix}.gif"));
+        let (open, gate) = std::sync::mpsc::channel();
+        app.fields.export.gate = Some(gate);
+        app.fields.export.chooser = Some(v::answer(sample.clone()));
+        shot.click(&mut app, "720p, 1280 × 720");
+        shot.click(&mut app, v::EXPORT);
+        open.send(()).unwrap();
+        open.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app
+            .fields
+            .export
+            .progress()
+            .is_none_or(|(_, done, _)| done < 2)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.fields.status
+            );
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(gap);
+        shot.snap(
+            &mut app,
+            &dir,
+            &format!("animation-export-progress-{suffix}"),
+        );
+        drop(open);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while app.fields.export.progress().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.fields.status
+            );
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            app.fields.status.starts_with("Video exported"),
+            "{}",
+            app.fields.status
+        );
+        if size != SIZE {
+            std::fs::remove_file(&sample).unwrap();
+        }
     }
 }

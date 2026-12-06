@@ -178,6 +178,10 @@ pub struct View {
     projected: Option<([u32; 8], Arc<egui::Mesh>)>,
     /// Animate on the View toolbar: its dialog, reading and frames (#139).
     pub(super) animation: super::animation::Animation,
+    /// Export video… while Animation is active (#143).
+    pub(super) export: super::video_export::Export,
+    /// The 3D view's size in pixels, as last drawn.
+    pub(super) view_pixels: Option<[u32; 2]>,
     /// The Reduce motion preference: a new Animation waits for Play
     /// (#141). Set by the Workspace every frame.
     pub(super) reduce_motion: bool,
@@ -286,6 +290,8 @@ impl View {
             length: self.length,
             units: std::mem::take(&mut self.units),
             legend_units: std::mem::take(&mut self.legend_units),
+            // An export stops with the study; its Save chooser stays.
+            export: self.export.fresh(),
             ..Default::default()
         };
     }
@@ -299,8 +305,10 @@ impl View {
         self.poll(ctx);
     }
     fn drop_results(&mut self) {
-        // Frees the frames and cancels a read.
+        // Frees the frames and cancels a read and an export.
         self.animation = Default::default();
+        self.export.close();
+        self.export.cancel();
         self.loading = None;
         self.cuts.clear();
         self.data = None;
@@ -347,6 +355,7 @@ impl View {
             self.shown_changed();
             self.say(text);
         }
+        self.poll_export(ctx);
         for (id, result) in finished {
             match result {
                 // A cut for a plane that has since moved is dropped; the
@@ -932,9 +941,86 @@ impl View {
         }
     }
 
-    /// The Animate dialog, while it is open.
+    /// The Animate dialog, while it is open, and Export video's.
     pub(super) fn animation_dialog(&mut self, ctx: &egui::Context) {
         if let Some(text) = self.animation.dialog(ctx) {
+            self.say(text);
+        }
+        let suggested = format!("{} animation", self.field);
+        if let Some(text) = self.export.dialog(ctx, &suggested) {
+            self.say(text);
+        }
+    }
+
+    /// An export is being chosen or written.
+    #[cfg(test)]
+    pub(super) fn exporting(&self) -> bool {
+        !self.export.idle()
+    }
+
+    /// Export video… pressed: its dialog, for the view's size and the
+    /// frames the Animation gives in the Loop button's order.
+    pub(super) fn open_export(&mut self) {
+        let Some((frames, fps, repeat)) = self.animation.export_frames() else {
+            return;
+        };
+        let view = self.view_pixels.unwrap_or([1280, 720]);
+        self.export.open(view, (frames.len(), fps, repeat));
+    }
+
+    /// What the view draws now, for an export.
+    fn still(&self) -> Option<Still> {
+        let (mesh, data, scene) = (
+            self.mesh.clone()?,
+            self.data.as_ref()?,
+            self.scene.as_ref()?,
+        );
+        Some(Still {
+            mesh,
+            sections: self.drawn(),
+            boundary: match (self.show_boundary, self.boundary_by_field) {
+                (false, _) => Boundary::Off,
+                (true, false) => Boundary::Kind,
+                (true, true) => Boundary::Field,
+            },
+            range: (scene.range, scene.range_label.clone()),
+            legend: Legend {
+                title: format!("{} [{}]", data.label(), self.shown_symbol(data)),
+                range: scene.range.map(|v| self.shown(data, v)),
+                label: scene.range_label.clone(),
+            },
+            camera: (self.yaw, self.pitch, self.zoom, self.pan),
+        })
+    }
+
+    /// Export video's Save chooser answer and its running job.
+    fn poll_export(&mut self, ctx: &egui::Context) {
+        use super::animation::State;
+        // The dialog goes when the Animation ends; a running export has
+        // its own frames and carries on.
+        if !matches!(self.animation.state(), State::Ready | State::Playing) && self.export.close() {
+            self.say("Export video closed: the Animation ended");
+        }
+        if let Some(picked) = self.export.picked() {
+            let started = picked.and_then(|(choices, path)| {
+                let (frames, _, _) = self
+                    .animation
+                    .export_frames()
+                    .ok_or_else(|| "Export video stopped: the Animation ended".to_owned())?;
+                let still = self
+                    .still()
+                    .ok_or_else(|| "Export video stopped: nothing is shown".to_owned())?;
+                let paint: super::video_export::Paint =
+                    Box::new(move |painter, rect, field, time| {
+                        still.paint(painter, rect, field, time)
+                    });
+                self.export.start(ctx, &choices, path, frames, paint)
+            });
+            match started {
+                Ok(text) | Err(text) => self.say(text),
+            }
+        }
+        if let Some(text) = self.export.poll(ctx) {
             self.say(text);
         }
     }
@@ -971,6 +1057,28 @@ impl View {
                     self.say(text);
                 }
             }
+            // Export video…, left of Loop (#143).
+            if a::export_button(ui, self.export.idle(), size).clicked() {
+                self.open_export();
+            }
+        }
+        if let Some((fraction, written, total)) = self.export.progress() {
+            let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+            if kit::icon_button_at(ui, rect, "stop", super::video_export::CANCEL_EXPORT).clicked() {
+                if let Some(text) = self.export.cancel() {
+                    self.say(text);
+                }
+            }
+            let bar = ui.add(
+                egui::ProgressBar::new(fraction)
+                    .desired_width(120.0)
+                    .show_percentage(),
+            );
+            ui.ctx().accesskit_node_builder(bar.id, |node| {
+                node.set_label(super::video_export::EXPORT_PROGRESS);
+                node.set_numeric_value((fraction * 100.0).round() as f64);
+            });
+            ui.label(format!("Exporting video… {written} of {total}"));
         }
         if let Some((fraction, read, total)) = self.animation.progress() {
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
@@ -1467,7 +1575,9 @@ impl View {
             }
         }
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0, Color32::from_gray(24));
+        self.view_pixels = Some(
+            [rect.width(), rect.height()].map(|v| (v * ui.ctx().pixels_per_point()).round() as u32),
+        );
         self.ensure_scene(&mesh, &d);
         let scene = self.scene.as_ref().unwrap();
         let view = [
@@ -1485,9 +1595,19 @@ impl View {
             let mesh = project(scene, rect, self.yaw, self.pitch, self.zoom, self.pan);
             self.projected = Some((view, Arc::new(mesh)));
         }
-        painter.add(egui::Shape::mesh(
+        // The picture, painted as Export video paints each frame (#143).
+        let legend = paint_picture(
+            &painter,
+            rect,
             self.projected.as_ref().unwrap().1.clone(),
-        ));
+            &Legend {
+                title: format!("{} [{}]", d.label(), self.shown_symbol(&d)),
+                range: scene.range.map(|v| self.shown(&d, v)),
+                label: scene.range_label.clone(),
+            },
+            self.animation.time_label().as_deref(),
+            scene.boundary_thinned,
+        );
         // A slice that misses the fluid says so in its row and the task
         // pane, not over the view.
         if self.cuts.values().any(|c| c.cutting.is_some()) {
@@ -1499,9 +1619,6 @@ impl View {
                 Color32::LIGHT_GRAY,
             );
         }
-        let legend_text = format!("{} [{}]", d.label(), self.shown_symbol(&d));
-        let range = scene.range.map(|v| self.shown(&d, v));
-        let legend = color_bar(&painter, rect, range, &scene.range_label, &legend_text);
         // Right-click on the legend → Units: one unit for the legend and
         // every result of its quantity. Pointer only, not a Tab stop: the
         // keyboard route is the Legend unit selector (Shift+F10 on the view).
@@ -1510,18 +1627,6 @@ impl View {
         #[cfg(test)]
         {
             self.legend = legend;
-        }
-        if let Some(time) = self.animation.time_label() {
-            super::animation::paint_time(&painter, rect, &time);
-        }
-        if scene.boundary_thinned {
-            painter.text(
-                rect.left_bottom() + vec2(10.0, -10.0),
-                egui::Align2::LEFT_BOTTOM,
-                "Boundary drawn thinned for speed",
-                egui::FontId::proportional(12.0),
-                Color32::LIGHT_GRAY,
-            );
         }
         let axes = super::view_axes(self.yaw, self.pitch);
         if let Some(action) = super::compass_show(ui, rect, axes, orbiting) {
@@ -1745,7 +1850,7 @@ fn number(v: f64) -> String {
 }
 
 /// Viridis (CC0; Smith, van der Walt and Firing), sampled at 9 stops.
-fn color(t: f64) -> Color32 {
+pub(super) fn color(t: f64) -> Color32 {
     const STOPS: [[u8; 3]; 9] = [
         [68, 1, 84],
         [71, 44, 122],
@@ -2001,6 +2106,91 @@ fn project(
         out.indices.extend_from_slice(&scene.triangles[t as usize]);
     }
     out
+}
+
+/// The colour legend's texts and range, in the unit it shows.
+pub(super) struct Legend {
+    title: String,
+    range: [f64; 2],
+    label: String,
+}
+
+/// The view's picture: background, the projected slices and boundary, the
+/// colour bar, an Animation's time and the thinned-boundary note. The screen
+/// and Export video (#143) both paint it, so a file shows what the view
+/// shows. Returns the legend's bounds.
+fn paint_picture(
+    painter: &egui::Painter,
+    rect: Rect,
+    mesh: Arc<egui::Mesh>,
+    legend: &Legend,
+    time: Option<&str>,
+    thinned: bool,
+) -> Option<Rect> {
+    painter.rect_filled(rect, 0, Color32::from_gray(24));
+    painter.add(egui::Shape::mesh(mesh));
+    let bounds = color_bar(painter, rect, legend.range, &legend.label, &legend.title);
+    if let Some(time) = time {
+        super::animation::paint_time(painter, rect, time);
+    }
+    if thinned {
+        painter.text(
+            rect.left_bottom() + vec2(10.0, -10.0),
+            egui::Align2::LEFT_BOTTOM,
+            "Boundary drawn thinned for speed",
+            egui::FontId::proportional(12.0),
+            Color32::LIGHT_GRAY,
+        );
+    }
+    bounds
+}
+
+/// What the view draws, kept when an export starts (#143): the Planes'
+/// cuts, the boundary, the colour range over all frames, the legend and
+/// the camera. Each frame is painted from it with that frame's values, so
+/// moving a Plane or turning the view meanwhile never changes the file.
+pub(super) struct Still {
+    mesh: Arc<Mesh>,
+    sections: Vec<(u32, Arc<Section>)>,
+    boundary: Boundary,
+    range: super::animation::ColourRange,
+    legend: Legend,
+    camera: (f64, f64, f32, egui::Vec2),
+}
+
+impl Still {
+    /// Paints one frame into `rect`, as the view would at that size.
+    pub(super) fn paint(&self, painter: &egui::Painter, rect: Rect, field: &Field, time: &str) {
+        let sections: Vec<(u32, &Section)> = self
+            .sections
+            .iter()
+            .map(|(id, s)| (*id, s.as_ref()))
+            .collect();
+        let key = SceneKey {
+            sections: Vec::new(),
+            field: 0,
+            boundary: self.boundary,
+            range: None,
+        };
+        let scene = build_scene(
+            &self.mesh,
+            &sections,
+            self.range.clone(),
+            field,
+            self.boundary,
+            key,
+        );
+        let (yaw, pitch, zoom, pan) = self.camera;
+        let mesh = project(&scene, rect, yaw, pitch, zoom, pan);
+        paint_picture(
+            painter,
+            rect,
+            Arc::new(mesh),
+            &self.legend,
+            Some(time),
+            scene.boundary_thinned,
+        );
+    }
 }
 
 /// The colour legend, top left of the view: the compass holds the top right

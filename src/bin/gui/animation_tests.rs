@@ -8,7 +8,7 @@ use fluidcraft::section::Axis;
 use fluidcraft::test_mesh::{self, Style};
 
 /// The saved times of [`saved_case`].
-const TIMES: [&str; 5] = ["0", "0.5", "1", "1.5", "2"];
+pub(crate) const TIMES: [&str; 5] = ["0", "0.5", "1", "1.5", "2"];
 
 /// |U| of cell `c` at saved time `t` in [`saved_case`].
 fn speed(t: f64, c: usize) -> f64 {
@@ -16,7 +16,7 @@ fn speed(t: f64, c: usize) -> f64 {
 }
 
 /// A saved case in `dir`: a 4 × 2 × 2 grid with U saved at `times`.
-fn saved_case(dir: &std::path::Path, times: &[&str]) -> String {
+pub(crate) fn saved_case(dir: &std::path::Path, times: &[&str]) -> String {
     let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]);
     test_mesh::write_mesh(dir, &mesh, Style::Ascii, false);
     for time in times {
@@ -30,7 +30,7 @@ fn saved_case(dir: &std::path::Path, times: &[&str]) -> String {
 /// Results of `case` with its latest saved time loaded and cut. Reduce
 /// motion is on, so a new Animation waits on its first frame for Play
 /// (#141); tests of playing on its own turn it off.
-fn results(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
+pub(crate) fn results(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
     let mut app = Workspace {
         stage: RESULTS,
         home_page: false,
@@ -46,7 +46,7 @@ fn results(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
 }
 
 /// Draws frames until no read or cut is running.
-fn settle(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
+pub(crate) fn settle(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
     for _ in 0..2000 {
         frame_at(app, ctx, size, vec![]);
         if !app.fields.reading() && !app.fields.cutting() {
@@ -60,14 +60,14 @@ fn settle(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
     panic!("reading did not finish");
 }
 
-fn tree(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> TreeUpdate {
+pub(crate) fn tree(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> TreeUpdate {
     frame_at(app, ctx, size, vec![])
         .platform_output
         .accesskit_update
         .unwrap()
 }
 
-fn node<'a>(tree: &'a TreeUpdate, name: &str) -> Option<&'a Node> {
+pub(crate) fn node<'a>(tree: &'a TreeUpdate, name: &str) -> Option<&'a Node> {
     tree.nodes
         .iter()
         .map(|(_, n)| n)
@@ -82,7 +82,7 @@ fn animate(tree: &TreeUpdate) -> Option<&Node> {
         .find(|n| n.label() == Some(ANIMATE) && n.role() == Role::Button)
 }
 
-fn statuses(tree: &TreeUpdate) -> Vec<String> {
+pub(crate) fn statuses(tree: &TreeUpdate) -> Vec<String> {
     tree.nodes
         .iter()
         .filter(|(_, n)| n.role() == Role::Status)
@@ -91,7 +91,7 @@ fn statuses(tree: &TreeUpdate) -> Vec<String> {
 }
 
 /// Clicks the centre of the node named `name`.
-fn click(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, name: &str) {
+pub(crate) fn click(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, name: &str) {
     let t = tree(app, ctx, size);
     let b = node(&t, name)
         .and_then(|n| n.bounds())
@@ -108,7 +108,7 @@ fn click(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, name: &str)
     frame_at(app, ctx, size, vec![]);
 }
 
-fn enter(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
+pub(crate) fn enter(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
     frame_at(
         app,
         ctx,
@@ -119,7 +119,7 @@ fn enter(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
 }
 
 /// The texts painted this frame.
-fn painted(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> Vec<String> {
+pub(crate) fn painted(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> Vec<String> {
     fn walk(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
         match shape {
             egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
@@ -534,7 +534,7 @@ fn finding_the_saved_times_again_ends_the_animation_and_says_why() {
 }
 
 /// Results of `case` animated over every saved time, paused on the first.
-fn animated(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
+pub(crate) fn animated(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
     let mut app = results(ctx, size, case);
     click(&mut app, ctx, size, ANIMATE);
     app.fields
@@ -549,7 +549,7 @@ fn animated(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
 }
 
 /// The frame shown: its time, from the shown result and the painted label.
-fn shown_time(app: &Workspace) -> String {
+pub(crate) fn shown_time(app: &Workspace) -> String {
     app.fields.data.as_ref().unwrap().time.clone()
 }
 
@@ -832,7 +832,7 @@ fn one_colour_range_over_all_frames_follows_the_colour_range_choice() {
 }
 
 /// Clicks the centre of `bounds`.
-fn click_bounds(
+pub(crate) fn click_bounds(
     app: &mut Workspace,
     ctx: &egui::Context,
     size: egui::Vec2,
@@ -952,7 +952,7 @@ fn leaving_results_closing_the_study_or_a_case_operation_ends_it_and_frees_the_f
 
 /// Draws a frame with the app's clock at `time` seconds (egui's input time,
 /// the wall clock in the app): playback is driven explicitly, never slept.
-fn frame_at_time(
+pub(crate) fn frame_at_time(
     app: &mut Workspace,
     ctx: &egui::Context,
     size: egui::Vec2,
@@ -1288,7 +1288,7 @@ fn play_is_the_kits_play_icon_and_pause_the_owners_master() {
 }
 
 /// The Loop button's name, whether it is shown pressed, and its description.
-fn loop_button(
+pub(crate) fn loop_button(
     app: &mut Workspace,
     ctx: &egui::Context,
     size: egui::Vec2,
@@ -1346,7 +1346,12 @@ fn the_loop_button_cycles_loop_bounce_off_and_shows_the_mode() {
 }
 
 /// Presses the Loop button until its mode is `repeat`.
-fn set_repeat(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, repeat: Repeat) {
+pub(crate) fn set_repeat(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    repeat: Repeat,
+) {
     for _ in 0..3 {
         if app.fields.animation.repeat() == Some(repeat) {
             return;

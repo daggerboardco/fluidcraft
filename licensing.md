@@ -84,6 +84,15 @@ link or menu (owner decision).
 See [`LICENSES/DEPENDENCIES.md`](LICENSES/DEPENDENCIES.md) for the per-crate and
 per-tool license manifest.
 
+## Video export
+
+Export video (#143) writes GIF with the `gif` crate (MIT OR Apache-2.0, pure Rust;
+recorded in [`LICENSES/DEPENDENCIES.md`](LICENSES/DEPENDENCIES.md)). No MP4 (H.264)
+encoder is included. H.264 is a patented codec: an encoder shipped with the app needs
+a patent licence (Cisco's free one covers only Cisco's own OpenH264 binary, downloaded
+from Cisco), or brings copyleft terms (x264, FFmpeg with x264) or a large native build.
+Adding one needs the owner's decision first; until then MP4 is shown as unavailable.
+
 ## Do / Don't
 
 | Do | Don't |

@@ -175,7 +175,7 @@ Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its t
 tools not built yet are greyed out, and the tab switches to Results once results exist.
 There is no Stage list, Case → stage, stage tab row, app bar or Previous/Next button.
 The toolbar over the viewport (the View toolbar) holds Solve and, on
-Results, Slice and, at its right end, Animate, with Loop, Step back, Play (Pause while playing) and Step forward to its left while an Animation is shown ([saved results](saved-fields.md#animation)); it has no view buttons (#131). The view is navigated on the view itself:
+Results, Slice and, at its right end, Animate, with Export video…, Loop, Step back, Play (Pause while playing) and Step forward to its left while an Animation is shown ([saved results](saved-fields.md#animation)); it has no view buttons (#131). The view is navigated on the view itself:
 drag the compass (top right of the Geometry and Results views) to orbit, Shift while dragging snaps to
 the nearest axis view, click an axis tip to look along it or its fit chip to fit; right-drag
 orbits, middle-drag pans and the wheel zooms; with the view focused, arrows orbit,

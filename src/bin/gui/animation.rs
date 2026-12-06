@@ -258,6 +258,10 @@ pub(super) struct Frames {
     range: Option<(Vec<usize>, ColourRange)>,
 }
 
+/// What Export video writes: each frame with its time label, in file
+/// order; the frames per second; the Loop button's mode.
+pub(super) type ExportFrames = (Vec<(Arc<Field>, String)>, u32, Repeat);
+
 /// A colour range and its legend label.
 pub(super) type ColourRange = ([f64; 2], String);
 
@@ -369,11 +373,22 @@ impl Animation {
     /// What the view shows over the frame: "t = 2.735 s, frame 3 of 9".
     pub(super) fn time_label(&self) -> Option<String> {
         let (index, count) = self.at()?;
-        Some(format!(
-            "t = {} s, frame {} of {count}",
-            self.frame()?.time,
-            index + 1
-        ))
+        Some(frame_label(self.frame()?, index, count))
+    }
+    /// The frames Export video writes (#143): one pass in the Loop
+    /// button's order (`one_pass`), each with the time label the view shows
+    /// on it; with the frames per second and the mode. While Ready or
+    /// Playing.
+    pub(super) fn export_frames(&self) -> Option<ExportFrames> {
+        let Phase::Ready(f) = &self.phase else {
+            return None;
+        };
+        let count = f.frames.len();
+        let frames = pick::one_pass(count, f.repeat)
+            .into_iter()
+            .map(|i| (f.frames[i].clone(), frame_label(&f.frames[i], i, count)))
+            .collect();
+        Some((frames, f.fps, f.repeat))
     }
     /// The Loop button's mode, while Ready or Playing.
     pub(super) fn repeat(&self) -> Option<Repeat> {
@@ -1150,6 +1165,33 @@ fn tool_button(ui: &mut egui::Ui, tool: Tool, size: f32) -> egui::Response {
     response.on_hover_text(tip)
 }
 
+/// "t = 2.735 s, frame 3 of 9": frame `index` (from 0) of `count`.
+fn frame_label(field: &Field, index: usize, count: usize) -> String {
+    format!("t = {} s, frame {} of {count}", field.time, index + 1)
+}
+
+/// Export video… on the View toolbar while Animation is active (#143):
+/// the kit's export icon; unavailable while an export is chosen or written.
+pub(super) fn export_button(ui: &mut egui::Ui, idle: bool, size: f32) -> egui::Response {
+    use super::video_export as v;
+    tool_button(
+        ui,
+        Tool {
+            id: "animation-export-video",
+            icon: v::EXPORT_ICON,
+            label: v::EXPORT_VIDEO,
+            description: if idle {
+                v::EXPORT_VIDEO_TEXT
+            } else {
+                "Export video is unavailable: an export is already running."
+            },
+            pressed: None,
+            enabled: idle,
+        },
+        size,
+    )
+}
+
 /// The time label painted over the view while Ready: top centre, on a dark
 /// plate so it reads over any colour.
 pub(super) fn paint_time(painter: &egui::Painter, rect: egui::Rect, text: &str) {
@@ -1200,4 +1242,4 @@ impl Dialog {
 
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "animation_tests.rs"]
-mod tests;
+pub(crate) mod tests;
