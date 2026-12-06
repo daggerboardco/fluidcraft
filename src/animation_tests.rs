@@ -456,6 +456,15 @@ fn advanced_from_one_frame_or_none_has_no_step() {
             "{frames:?}"
         );
     }
+    // From a later start: 3 over two steps.
+    assert_eq!(
+        Advanced::from_frames(&[1.0, 2.0, 3.0, 5.0], &[1, 2, 3]),
+        Advanced {
+            start: 2.0,
+            end: 5.0,
+            step: 1.5,
+        }
+    );
 }
 
 #[test]
