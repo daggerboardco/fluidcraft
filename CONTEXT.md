@@ -99,7 +99,7 @@ The turbulence carried into the model through inflow boundaries, set once per **
 _Avoid_: turbulent inlet, inlet k/omega (as user settings)
 
 **Advection**:
-How the solver carries the flow from cell to cell. **Second order** keeps vortices and shear layers sharp and is the default for every study; **First order** smears them but almost never diverges, so it is the fallback for a run that will not converge (docs/adr/0026). Set on the **Solve dialog**'s Control tab.
+How the solver carries the flow from cell to cell. **Second order** keeps vortices and shear layers sharp and is the default for every study; **First order** smears them but rarely diverges, so it is the fallback for a run that will not converge (docs/adr/0026). Set on the **Solve dialog**'s Control tab (#30; until then in the setup JSON).
 _Avoid_: convection scheme, discretisation (in the app), accuracy (for this)
 
 **Steady state** / **Transient**:
@@ -220,7 +220,7 @@ The **Geometry tools** step that makes a **Fluid region** from the walls around 
 _Avoid_: auto fluid region, cavity extraction
 
 **External volume**:
-The box made around the model by **Geometry tools** for **External flow**: at least 5 % larger than the model in every direction and not touching it, sized with grab handles or by typing the upstream, downstream and side clearances or the exact dimensions. It starts 5 H upstream, above and to each side and 15 H downstream, where H is the part's height, and Solve warns when it is smaller. Its outer faces start as Slip/Symmetry, never as walls. One per **Design**. It becomes a part named "Volume" that takes a material and boundary conditions. Until the Geometry tool exists (#17), the External volume is set by its two corners in the External flow settings: it is not yet a part, and its faces are fixed (the inlet at one end, a pressure outlet at the other, Slip/Symmetry on the other four sides, each side changeable to a wall) instead of taking **Boundary conditions**; #17 replaces it with the part.
+The box made around the model by **Geometry tools** for **External flow**: at least 5 % larger than the model in every direction and not touching it, sized with grab handles or by typing the upstream, downstream and side clearances or the exact dimensions. It starts 5 H upstream, above and to each side and 15 H downstream, where H is the part's height, and Solve warns when it is smaller. Its outer faces start as Slip/Symmetry, never as walls. One per **Design**. It becomes a part named "Volume" that takes a material and boundary conditions. Until **Geometry tools** makes it (#17), the External volume is set by its two corners in the setup JSON: it is not yet a part, and its faces are fixed (the inlet at one end, a pressure outlet at the other, Slip/Symmetry on the other four sides, each side group (lower, upper, sides) changeable to a wall) instead of taking **Boundary conditions**; #17 replaces it with the part.
 _Avoid_: flow box, domain box, baseline box
 
 **Fluid region**:
