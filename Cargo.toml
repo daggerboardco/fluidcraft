@@ -73,8 +73,9 @@ version = "=0.14.2"
 optional = true
 
 # Export video's MP4 writer (#143): AV1 video encoded by rav1e (BSD-2-Clause and the
-# AOMedia Patent License 1.0) in an MP4 file written by muxide; both pure Rust. The
-# `asm` feature needs NASM at build time on x86_64 only. Licences in LICENSES/DEPENDENCIES.md.
+# AOMedia Patent License 1.0) in an MP4 file written by muxide; both Rust, and rav1e's
+# `asm` feature also assembles its own x86_64 assembly with NASM at build time (a build
+# tool, not shipped). Licences in LICENSES/DEPENDENCIES.md.
 [dependencies.rav1e]
 version = "=0.8.1"
 default-features = false
