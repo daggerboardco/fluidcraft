@@ -569,6 +569,7 @@ impl OwnedSettings {
                 surface: self.surface.as_ref().map(|(p, s)| (p.as_path(), *s)),
                 initial: self.initial,
                 environment_pressure_pa: self.environment_pressure_pa,
+                solve: Default::default(),
             },
         )
     }

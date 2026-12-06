@@ -1218,7 +1218,7 @@ async fn write_files(
     crate::cancellation::check()?;
     tokio::fs::write(system.join("decomposeParDict"), DECOMPOSE_DICT).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("fvSchemes"), solve.fv_schemes(FV_SCHEMES)).await?;
+    tokio::fs::write(system.join("fvSchemes"), external_fv_schemes(solve)).await?;
     crate::cancellation::check()?;
     tokio::fs::write(system.join("fvSolution"), FV_SOLUTION).await?;
 
@@ -1406,6 +1406,11 @@ pub(crate) fn external_fields(
         wall(FIELD_NUT, "zeroGradient", None),
         wall(FIELD_NUTTILDA, "fixedValue", Some("uniform 1e-05")),
     ])
+}
+
+/// `system/fvSchemes` of an external-flow case with the Solve settings `solve`.
+pub(crate) fn external_fv_schemes(solve: &crate::solve_settings::SolveSettings) -> String {
+    solve.fv_schemes(FV_SCHEMES)
 }
 
 /// Run `blockMesh` for the base hex mesh, then `snappyHexMesh` for

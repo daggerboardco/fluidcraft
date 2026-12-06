@@ -1288,6 +1288,39 @@ mod solve_settings_tests {
         let second = schemes(&["--solve-settings", r#"{"advection":"second_order"}"#]).await;
         assert!(second.contains(SECOND_ORDER), "{second}");
     }
+
+    /// A mistyped key or value is refused when the command line is read,
+    /// before anything is written, with a message that names it.
+    #[test]
+    fn an_unknown_key_or_value_is_refused_by_name() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let case = dir.path().join("case");
+        for (given, names) in [
+            (r#"{"advektion":"first_order"}"#, "advektion"),
+            (r#"{"advection":"third_order"}"#, "third_order"),
+            (r#"{"advection":1}"#, "advection"),
+            (
+                r#"{"advection":"first_order","advection":"second_order"}"#,
+                "`advection` is assigned twice",
+            ),
+        ] {
+            let error = Args::try_parse_from([
+                "fluidcraft",
+                "new",
+                &case.display().to_string(),
+                "--solve-settings",
+                given,
+            ])
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains(names), "{given}: {error}");
+            assert!(
+                error.contains("Solve settings") || error.contains("assigned twice"),
+                "{given}: {error}"
+            );
+            assert!(!case.exists(), "{given}");
+        }
+    }
 }
 
 #[cfg(test)]

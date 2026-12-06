@@ -21,6 +21,8 @@ pub struct CaseSettings<'a> {
     /// The Environment's absolute pressure, Pa: an absolute boundary
     /// pressure is written less it (#150).
     pub environment_pressure_pa: f64,
+    /// The Scenario's Solve settings (#157).
+    pub solve: crate::solve_settings::SolveSettings,
 }
 
 /// What [`update_case`] did.
@@ -264,7 +266,10 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
                     prepared.snappy_hex_mesh_dict,
                 ),
                 ("system/controlDict".into(), prepared.control_dict),
-                ("system/fvSchemes".into(), prepared.fv_schemes),
+                (
+                    "system/fvSchemes".into(),
+                    settings.solve.fv_schemes(&prepared.fv_schemes),
+                ),
                 ("0/U".into(), prepared.u),
                 ("0/p".into(), prepared.p),
                 (
@@ -304,6 +309,10 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
                 ("0/p".into(), p),
                 ("0/nut".into(), nut),
                 ("0/nuTilda".into(), nu_tilda),
+                (
+                    "system/fvSchemes".into(),
+                    crate::of::external_fv_schemes(&settings.solve),
+                ),
             ]);
             if let Some(setup) = settings.setup {
                 files.push((
@@ -409,6 +418,58 @@ mod tests {
             surface: None,
             initial: Default::default(),
             environment_pressure_pa: crate::material_library::DEFAULT_PRESSURE_PA,
+            solve: Default::default(),
+        }
+    }
+
+    /// A change of advection (#158) rewrites `system/fvSchemes` alone, in
+    /// box and internal-flow cases; the mesh stays current and solved
+    /// results go stale. Back at the default, velocity is second order again.
+    #[tokio::test]
+    async fn a_changed_advection_rewrites_the_schemes_alone() {
+        use crate::solve_settings::{Advection, SolveSettings};
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let (internal, setup) = internal_case(dir.path()).await;
+        let boxed = dir.path().join("box");
+        crate::of::create_case_with_setup(
+            &boxed,
+            false,
+            None,
+            None,
+            &crate::initial::FieldInputs::default(),
+        )
+        .await
+        .unwrap();
+        crate::materials::write_case(&boxed, &material).unwrap();
+        let first = SolveSettings {
+            advection: Advection::FirstOrder,
+        };
+        for (case, setup) in [(&internal, Some(&setup)), (&boxed, None)] {
+            std::fs::create_dir_all(case.join("constant/polyMesh")).unwrap();
+            std::fs::write(case.join("constant/polyMesh/boundary"), "mesh").unwrap();
+            std::fs::create_dir_all(case.join("0.5")).unwrap();
+            let schemes = || std::fs::read_to_string(case.join("system/fvSchemes")).unwrap();
+            for (solve, scheme) in [
+                (first, "div(phi,U)      Gauss upwind;"),
+                (
+                    SolveSettings::default(),
+                    "div(phi,U)      Gauss linearUpwind grad(U);",
+                ),
+            ] {
+                let update = update_case(
+                    case,
+                    &CaseSettings {
+                        solve,
+                        ..settings(setup, &material)
+                    },
+                )
+                .unwrap();
+                assert_eq!(update.changed, ["system/fvSchemes"], "{}", case.display());
+                assert!(!update.mesh_stale());
+                assert!(update.results_stale());
+                assert!(schemes().contains(scheme), "{}", schemes());
+            }
         }
     }
 
