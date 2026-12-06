@@ -116,7 +116,7 @@ impl RefinementRegion {
     }
     /// The name of the region's shape in the mesher's settings: prefixed,
     /// so it can't be the model's surface or the case's own box.
-    fn entry(&self) -> String {
+    pub(crate) fn entry(&self) -> String {
         format!("region_{}", self.name())
     }
 }
@@ -571,6 +571,64 @@ mod tests {
         );
         let json = serde_json::to_value(&plain).unwrap();
         assert!(json.get("refinement_regions").is_none(), "{json}");
+    }
+    /// A model file named like a region's entry (`region_wake.stl` beside a
+    /// region named `wake`) must not give the mesher two shapes with one
+    /// name: the model's surface takes the neutral name instead.
+    #[tokio::test]
+    async fn a_model_named_like_a_region_does_not_clash_with_it() {
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let mut setup = wake_setup();
+        setup.refinement_regions.push(RefinementRegion::Box {
+            name: "inside".into(),
+            min: [0.03, 0.01, 0.],
+            max: [0.04, 0.03, 0.02],
+            cell_size: 0.0008,
+        });
+        for stem in ["region_wake", "region", "region_inside"] {
+            let model = test_dir.path().join(format!("{stem}.stl"));
+            std::fs::write(
+                &model,
+                "solid part\nfacet normal 0 0 1\nouter loop\nvertex 0.01 0.01 0.005\nvertex 0.024 0.01 0.005\nvertex 0.01 0.02 0.01\nendloop\nendfacet\nendsolid part\n",
+            )
+            .unwrap();
+            let case = test_dir.path().join(format!("case {stem}"));
+            crate::of::create_case_with_setup(
+                &case,
+                false,
+                Some(crate::of::GeometryProfile {
+                    input: model,
+                    scale: 1.,
+                    solidcraft: None,
+                    add_layers: false,
+                }),
+                Some(&setup),
+                &crate::initial::FieldInputs::default(),
+            )
+            .await
+            .unwrap();
+            let dict = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
+            let dict = dict.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                dict.contains("importedSurface { type triSurface; file \"importedSurface.stl\"; }"),
+                "{stem}: {dict}"
+            );
+            assert!(!dict.contains(&format!("\"{stem}.stl\"")), "{stem}: {dict}");
+            assert_eq!(dict.matches("region_wake {").count(), 2, "{stem}: {dict}");
+            assert_eq!(dict.matches("region_inside {").count(), 2, "{stem}: {dict}");
+        }
+        // Called with such a name directly, the dictionaries are refused
+        // rather than written with two shapes of one name.
+        let solid = BoundingBox {
+            min: [0.01, 0.01, 0.005],
+            max: [0.024, 0.02, 0.01],
+        };
+        for stem in ["region_wake", "region"] {
+            let error = crate::of::external_dicts(&solid, stem, false, Some(&setup))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("same name"), "{stem}: {error}");
+        }
     }
     #[test]
     fn a_region_size_rounds_to_the_nearest_halving_step_and_at_least_one() {
