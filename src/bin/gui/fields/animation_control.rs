@@ -158,10 +158,59 @@ impl View {
         }
     }
 
-    /// Animate at the right end of the View toolbar, and while frames are
-    /// read their progress and Cancel to its left. `ui` lays out from the
-    /// right.
+    /// The Animation controls at the right end of the View toolbar, led by
+    /// Animate (owner's request, #137): Animate, then while it is active
+    /// Export video…, Loop, Step back, Play or Pause and Step forward, and
+    /// while frames are read or a video written their progress and Cancel
+    /// after them, or on their own row below when the toolbar is too
+    /// narrow for both. Each group is laid out left to right, so Tab
+    /// follows what is seen, as wide as last frame's at the right of `ui`;
+    /// a change of width lays the frame out again.
     pub(crate) fn animate_tool(&mut self, ui: &mut egui::Ui, locked: bool, size: f32) {
+        let id = ui.make_persistent_id("animation-controls");
+        let [controls, progress] = ui.data(|d| d.get_temp::<[f32; 2]>(id)).unwrap_or_default();
+        let height = size.max(solidcraft_theme::Tokens::get().control_height);
+        let busy = self.animation.progress().is_some() || self.export.progress().is_some();
+        let gap = ui.spacing().item_spacing.x;
+        let mut used = [0.0; 2];
+        if !busy || controls + gap + progress <= ui.available_width() {
+            let width = if busy {
+                controls + gap + progress
+            } else {
+                controls
+            };
+            right_aligned(ui, width, height, |ui| {
+                used[0] = ui
+                    .scope(|ui| self.animation_controls(ui, locked, size))
+                    .response
+                    .rect
+                    .width();
+                if busy {
+                    used[1] = ui
+                        .scope(|ui| self.animation_progress(ui, size))
+                        .response
+                        .rect
+                        .width();
+                }
+            });
+        } else {
+            if controls > ui.available_width() {
+                ui.end_row();
+            }
+            used[0] = right_aligned(ui, controls, height, |ui| {
+                self.animation_controls(ui, locked, size)
+            });
+            ui.end_row();
+            used[1] = right_aligned(ui, progress, height, |ui| self.animation_progress(ui, size));
+        }
+        if (used[0] - controls).abs() > 0.5 || (used[1] - progress).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(id, used));
+            ui.ctx().request_discard("Animation controls changed width");
+        }
+    }
+
+    /// The Animation controls, left to right; see [`Self::animate_tool`].
+    fn animation_controls(&mut self, ui: &mut egui::Ui, locked: bool, size: f32) {
         use crate::animation as a;
         // Pressed once OK starts the Animation: while reading and after.
         let pressed = matches!(
@@ -169,68 +218,89 @@ impl View {
             a::State::Reading | a::State::Ready | a::State::Playing
         );
         let unavailable = self.animate_unavailable(locked);
-        if a::animate_button(ui, pressed, unavailable, size).clicked() {
+        if a::animate_button(ui, pressed, unavailable).clicked() {
             self.toggle_animation();
             return;
         }
-        // Laid out from the right: Step forward, Play or Pause, Step back,
-        // then Loop.
         if matches!(self.animation.state(), a::State::Ready | a::State::Playing) {
-            if a::step_button(ui, &self.animation, 1, size).clicked() {
-                self.step_animation(1);
-            }
-            if a::play_button(ui, &self.animation, size).clicked() {
-                self.play_pause(ui.input(|i| i.time));
-            }
-            if a::step_button(ui, &self.animation, -1, size).clicked() {
-                self.step_animation(-1);
+            // Export video… (#143), Loop (#142), then the transport.
+            if a::export_button(ui, self.export.idle(), size).clicked() {
+                self.open_export();
             }
             if a::loop_button(ui, &self.animation, size).clicked() {
                 if let Some(text) = self.animation.cycle_repeat() {
                     self.say(text);
                 }
             }
-            // Export video…, left of Loop (#143).
-            if a::export_button(ui, self.export.idle(), size).clicked() {
-                self.open_export();
+            if a::step_button(ui, &self.animation, -1, size).clicked() {
+                self.step_animation(-1);
+            }
+            if a::play_button(ui, &self.animation, size).clicked() {
+                self.play_pause(ui.input(|i| i.time));
+            }
+            if a::step_button(ui, &self.animation, 1, size).clicked() {
+                self.step_animation(1);
+            }
+        }
+    }
+
+    /// Reading progress or the export's, each with its Cancel.
+    fn animation_progress(&mut self, ui: &mut egui::Ui, size: f32) {
+        use crate::animation as a;
+        if let Some((fraction, read, total)) = self.animation.progress() {
+            ui.add(egui::Spinner::new());
+            // Not a live region: the Results status says when it starts
+            // and ends.
+            ui.label(format!("Reading frames… {read} of {total}"));
+            progress_bar(ui, fraction, a::READING_PROGRESS);
+            let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+            if kit::icon_button_at(ui, rect, "stop", a::CANCEL_READING).clicked() {
+                self.toggle_animation();
             }
         }
         if let Some((fraction, written, total)) = self.export.progress() {
+            ui.label(format!("Exporting video… {written} of {total}"));
+            progress_bar(ui, fraction, crate::video_export::EXPORT_PROGRESS);
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
             if kit::icon_button_at(ui, rect, "stop", crate::video_export::CANCEL_EXPORT).clicked() {
                 if let Some(text) = self.export.cancel() {
                     self.say(text);
                 }
             }
-            let bar = ui.add(
-                egui::ProgressBar::new(fraction)
-                    .desired_width(120.0)
-                    .show_percentage(),
-            );
-            ui.ctx().accesskit_node_builder(bar.id, |node| {
-                node.set_label(crate::video_export::EXPORT_PROGRESS);
-                node.set_numeric_value((fraction * 100.0).round() as f64);
-            });
-            ui.label(format!("Exporting video… {written} of {total}"));
-        }
-        if let Some((fraction, read, total)) = self.animation.progress() {
-            let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-            if kit::icon_button_at(ui, rect, "stop", a::CANCEL_READING).clicked() {
-                self.toggle_animation();
-            }
-            let bar = ui.add(
-                egui::ProgressBar::new(fraction)
-                    .desired_width(120.0)
-                    .show_percentage(),
-            );
-            ui.ctx().accesskit_node_builder(bar.id, |node| {
-                node.set_label(a::READING_PROGRESS);
-                node.set_numeric_value((fraction * 100.0).round() as f64);
-            });
-            // Not a live region: the Results status says when it starts
-            // and ends.
-            ui.label(format!("Reading frames… {read} of {total}"));
-            ui.add(egui::Spinner::new());
         }
     }
+}
+
+/// Lays `add` out left to right in a group `width` wide at the right of
+/// `ui`; the width it used.
+fn right_aligned(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    add: impl FnOnce(&mut egui::Ui),
+) -> f32 {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.allocate_ui_with_layout(
+            vec2(width, height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            add,
+        )
+        .response
+        .rect
+        .width()
+    })
+    .inner
+}
+
+/// A progress bar named `name`, its value the percentage done.
+fn progress_bar(ui: &mut egui::Ui, fraction: f32, name: &str) {
+    let bar = ui.add(
+        egui::ProgressBar::new(fraction)
+            .desired_width(120.0)
+            .show_percentage(),
+    );
+    ui.ctx().accesskit_node_builder(bar.id, |node| {
+        node.set_label(name);
+        node.set_numeric_value((fraction * 100.0).round() as f64);
+    });
 }

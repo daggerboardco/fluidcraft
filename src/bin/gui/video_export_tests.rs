@@ -458,6 +458,65 @@ fn progress_shows_while_writing_and_cancel_leaves_the_existing_file_as_it_was() 
     assert!(node(&t, CANCEL_EXPORT).is_none());
 }
 
+#[test]
+fn export_progress_stays_on_the_toolbar_after_the_animation_controls_at_every_size() {
+    use crate::animation::{ANIMATE, LOOP, PLAY, STEP_BACK, STEP_FORWARD};
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let out = crate::test_dirs::tempdir().unwrap();
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        let (open, gate) = std::sync::mpsc::channel();
+        app.fields.export.gate = Some(gate);
+        app.fields.export.chooser = Some(chooser_answering(out.path().join("flow.gif")));
+        click(&mut app, &ctx, size, EXPORT_VIDEO);
+        frame_at(&mut app, &ctx, size, vec![]);
+        click(&mut app, &ctx, size, EXPORT);
+        open.send(()).unwrap();
+        for _ in 0..2000 {
+            frame_at(&mut app, &ctx, size, vec![]);
+            if app
+                .fields
+                .export
+                .progress()
+                .is_some_and(|(_, done, _)| done == 1)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        frame_at(&mut app, &ctx, size, vec![]);
+        let t = tree(&mut app, &ctx, size);
+        let bounds = |name: &str| {
+            node(&t, name)
+                .and_then(|n| n.bounds())
+                .unwrap_or_else(|| panic!("{size:?}: no {name}"))
+        };
+        let (slice, view) = (bounds("Slice"), bounds("Field section view"));
+        let controls = [ANIMATE, EXPORT_VIDEO, LOOP, STEP_BACK, PLAY, STEP_FORWARD].map(&bounds);
+        let (bar, cancel) = (bounds(EXPORT_PROGRESS), bounds(CANCEL_EXPORT));
+        // Nothing runs off the toolbar or over Solve and Slice.
+        for b in controls.iter().chain([&bar, &cancel]) {
+            assert!(
+                b.x0 > slice.x1 && b.x1 <= view.x1 + 1.0,
+                "{size:?}: {b:?} outside {slice:?}..{view:?}"
+            );
+        }
+        // Animate leads; the progress and its Cancel come after Step
+        // forward, on its row or the next.
+        assert!(controls.windows(2).all(|p| p[0].x1 <= p[1].x0), "{size:?}");
+        let forward = controls[5];
+        assert!(
+            bar.x0 >= forward.x1 || bar.y0 >= forward.y1,
+            "{size:?}: {bar:?} vs {forward:?}"
+        );
+        assert!(bar.x1 <= cancel.x0, "{size:?}");
+        click(&mut app, &ctx, size, CANCEL_EXPORT);
+        assert!(!app.fields.exporting());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_where_the_file_goes_is_refused_and_nothing_is_written() {

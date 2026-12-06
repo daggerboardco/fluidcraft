@@ -13,14 +13,21 @@ const MASTERS: &[(&str, &str, &str)] = &[
         "model",
         include_str!("icons/solve.svg"),
     ),
-    // Animate: a film strip, at the right end of the View toolbar (#139).
+    // Animate: a film strip, leading the Animation controls on the View toolbar (#139).
     (
         super::animation::ICON,
         "model",
         include_str!("icons/animate.svg"),
     ),
+    // The same film strip as one silhouette with its holes cut out, for
+    // the labelled Animate button, which paints its icon in one ink (#137).
+    (
+        super::animation::INK_ICON,
+        "model",
+        include_str!("icons/animate_ink.svg"),
+    ),
     // Step back and Step forward: bar and triangle in Play's round button,
-    // beside Animate (#140).
+    // in the Animation controls (#140).
     (
         super::animation::STEP_BACK_ICON,
         "model",
