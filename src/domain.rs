@@ -125,7 +125,7 @@ impl RefinementRegion {
         let finest = base / 2f64.powi(MAX_LEVEL as i32);
         ensure!(
             self.level(base) <= MAX_LEVEL,
-            "Refinement region {name:?}: its cell size is too small; the mesher can halve the base cell size at most {MAX_LEVEL} times, to {finest:e} m"
+            "Refinement region {name:?}: its cell size is too small; the mesher can halve the base cell size at most {MAX_LEVEL} times, to {finest:.3e} m"
         );
         Ok(())
     }
@@ -723,7 +723,9 @@ mod tests {
         for size in [5e-324, 1e-300, 1e-20, 0.0016 / 2f64.powf(30.6)] {
             let error = with(&|r| cell(r, size));
             assert!(
-                error.contains("too small") && error.contains("30 times"),
+                error.contains("too small")
+                    && error.contains("30 times")
+                    && error.contains("to 1.490e-12 m"),
                 "{size}: {error}"
             );
         }
