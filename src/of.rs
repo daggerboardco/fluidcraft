@@ -1116,6 +1116,7 @@ async fn create_internal_case(
     .await
     .context("internal-flow preparation stopped")??;
     let fv_schemes = solve.fv_schemes(&prepared.fv_schemes);
+    let control_dict = solve.control_dict(&prepared.control_dict);
     crate::cancellation::check()?;
     for sub in ["0", "system", "constant/geometry"] {
         tokio::fs::create_dir_all(case.join(sub))
@@ -1132,7 +1133,7 @@ async fn create_internal_case(
             "system/snappyHexMeshDict".into(),
             &prepared.snappy_hex_mesh_dict,
         ),
-        ("system/controlDict".into(), &prepared.control_dict),
+        ("system/controlDict".into(), &control_dict),
         ("system/decomposeParDict".into(), DECOMPOSE_DICT),
         ("system/fvSchemes".into(), &fv_schemes),
         ("system/fvSolution".into(), &prepared.fv_solution),
@@ -1214,7 +1215,7 @@ async fn write_files(
     crate::cancellation::check()?;
     tokio::fs::write(system.join("snappyHexMeshDict"), snappy_dict).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("controlDict"), CONTROL_DICT).await?;
+    tokio::fs::write(system.join("controlDict"), external_control_dict(solve)).await?;
     crate::cancellation::check()?;
     tokio::fs::write(system.join("decomposeParDict"), DECOMPOSE_DICT).await?;
     crate::cancellation::check()?;
@@ -1406,6 +1407,11 @@ pub(crate) fn external_fields(
         wall(FIELD_NUT, "zeroGradient", None),
         wall(FIELD_NUTTILDA, "fixedValue", Some("uniform 1e-05")),
     ])
+}
+
+/// `system/controlDict` of an external-flow case with the Solve settings `solve`.
+pub(crate) fn external_control_dict(solve: &crate::solve_settings::SolveSettings) -> String {
+    solve.control_dict(CONTROL_DICT)
 }
 
 /// `system/fvSchemes` of an external-flow case with the Solve settings `solve`.

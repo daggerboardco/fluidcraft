@@ -1,0 +1,96 @@
+//! Transient run control (#160), part of the Scenario's Solve settings
+//! (`solve_settings.run_control`): a fixed time step, a stop time, an
+//! optional cap on the number of time steps (the first limit met stops the
+//! run) and a save interval in seconds or in time steps. Times are in
+//! seconds, the time unit of every Unit system, and stored in SI
+//! (docs/adr/0007, docs/adr/0016). Left unset, the case writer's generated
+//! run settings are used unchanged (docs/adr/0026).
+use serde::{Deserialize, Serialize};
+
+/// The run settings of a transient run.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunControl {
+    /// Time step size, s. Fixed: the time step is never adjusted.
+    pub time_step: f64,
+    /// Stop time, s; the run starts at 0.
+    pub stop_time: f64,
+    /// At most this many time steps; whichever limit is met first stops
+    /// the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_steps: Option<u64>,
+    /// How often the flow is saved.
+    pub save_interval: SaveInterval,
+}
+
+/// How often a run saves the flow. Saved times are never deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SaveInterval {
+    /// Every so many seconds of simulated time.
+    Seconds(f64),
+    /// Every so many time steps.
+    TimeSteps(u64),
+}
+
+/// The marker first line of a controlDict written with run control, so a
+/// case written again without it goes back to the generated one.
+pub const MARKER: &str = "/* Fluidcraft controlDict: run control from the Solve settings */";
+
+impl RunControl {
+    /// The time the run stops at, s: the stop time, or the last of the
+    /// capped number of time steps if that comes first.
+    pub fn end_time(&self) -> f64 {
+        match self.time_steps {
+            Some(steps) => self.stop_time.min(steps as f64 * self.time_step),
+            None => self.stop_time,
+        }
+    }
+
+    /// `generated` (a controlDict the case writer generates) with this run
+    /// control's time step, end time and save interval: a fixed time step,
+    /// starting at 0, and saved times kept.
+    pub fn control_dict(&self, generated: &str) -> String {
+        let end = self.end_time();
+        let (control, interval, interval_s) = match self.save_interval {
+            SaveInterval::Seconds(s) => ("runTime", format!("{s}"), s),
+            SaveInterval::TimeSteps(n) => ("timeStep", format!("{n}"), n as f64 * self.time_step),
+        };
+        let precision = crate::internal_flow::time_precision(
+            &format!("{end}"),
+            &format!("{interval_s}"),
+            self.time_step,
+        );
+        let entries = [
+            ("startTime", "0".to_owned()),
+            ("stopAt", "endTime".to_owned()),
+            ("endTime", format!("{end}")),
+            ("deltaT", format!("{}", self.time_step)),
+            ("writeControl", control.to_owned()),
+            ("writeInterval", interval),
+            ("purgeWrite", "0".to_owned()),
+            ("timePrecision", precision.to_string()),
+            ("adjustTimeStep", "no".to_owned()),
+        ];
+        let mut lines: Vec<String> = generated.lines().map(str::to_owned).collect();
+        // The generated dictionaries open with a comment naming their source.
+        assert!(lines[0].starts_with("/*"), "a controlDict opens with /*");
+        lines[0] = MARKER.to_owned();
+        for (key, value) in entries {
+            let at: Vec<_> = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.split_whitespace().next() == Some(key))
+                .map(|(i, _)| i)
+                .collect();
+            // The templates are the app's own: anything but one entry is a bug.
+            assert_eq!(at.len(), 1, "the controlDict template has no single {key}");
+            lines[at[0]] = format!("{key:<16}{value};");
+        }
+        lines.join("\n") + "\n"
+    }
+}
+
+#[cfg(test)]
+#[path = "run_control_tests.rs"]
+mod tests;

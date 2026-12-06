@@ -6,12 +6,15 @@
 use serde::{Deserialize, Serialize};
 
 /// The Scenario's Solve settings.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SolveSettings {
     /// How velocity is carried from cell to cell (CONTEXT.md, **Advection**).
     #[serde(default, skip_serializing_if = "Advection::is_default")]
     pub advection: Advection,
+    /// Transient run control (#160); unset: the generated run settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_control: Option<crate::run_control::RunControl>,
 }
 
 /// How the solver carries velocity from cell to cell. Turbulence fields
@@ -44,6 +47,15 @@ impl Advection {
 }
 
 impl SolveSettings {
+    /// `generated` (a controlDict the case writer generates) with the run
+    /// control, or unchanged when it is unset.
+    pub fn control_dict(&self, generated: &str) -> String {
+        match &self.run_control {
+            Some(run) => run.control_dict(generated),
+            None => generated.to_owned(),
+        }
+    }
+
     /// `fv_schemes` (an fvSchemes dictionary with one `div(phi,U)` entry)
     /// with velocity's convection scheme set by [`Self::advection`].
     pub fn fv_schemes(&self, fv_schemes: &str) -> String {
@@ -78,6 +90,7 @@ mod tests {
     fn a_setting_is_saved_only_off_its_default() {
         let first = SolveSettings {
             advection: Advection::FirstOrder,
+            ..Default::default()
         };
         for (settings, saved) in [
             (SolveSettings::default(), serde_json::json!({})),

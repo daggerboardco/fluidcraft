@@ -444,6 +444,7 @@ mod tests {
         crate::materials::write_case(&boxed, &material).unwrap();
         let first = SolveSettings {
             advection: Advection::FirstOrder,
+            ..Default::default()
         };
         for (case, setup) in [(&internal, Some(&setup)), (&boxed, None)] {
             std::fs::create_dir_all(case.join("constant/polyMesh")).unwrap();
