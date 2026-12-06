@@ -13,23 +13,23 @@ const SIZE: egui::Vec2 = vec2(1280.0, 800.0);
 const SMALL: egui::Vec2 = vec2(900.0, 600.0);
 /// Frames per scene: enough for every font and icon texture to be
 /// uploaded and every deferred layout to settle.
-const FRAMES: usize = 30;
+pub(super) const FRAMES: usize = 30;
 
 /// One scene's context and the textures it has uploaded so far. Every
 /// frame goes through [`Shot::frame`], so texture patches always have the
 /// base texture they apply to.
-struct Shot {
-    ctx: egui::Context,
-    textures: HashMap<egui::TextureId, egui::ColorImage>,
+pub(super) struct Shot {
+    pub(super) ctx: egui::Context,
+    pub(super) textures: HashMap<egui::TextureId, egui::ColorImage>,
     /// The window size the scene is drawn at.
-    size: egui::Vec2,
+    pub(super) size: egui::Vec2,
     /// The clock (egui's input time) frames are drawn at, when set: an
     /// Animation then plays only as the scene moves it on (#141).
     clock: Option<f64>,
 }
 
 impl Shot {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::at(SIZE)
     }
 
@@ -43,7 +43,11 @@ impl Shot {
         }
     }
 
-    fn frame(&mut self, app: &mut Workspace, events: Vec<egui::Event>) -> egui::FullOutput {
+    pub(super) fn frame(
+        &mut self,
+        app: &mut Workspace,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         let mut output = self.ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.size)),
@@ -59,7 +63,7 @@ impl Shot {
     }
 
     /// Clicks the right-most node named `name`, as the pointer would.
-    fn click(&mut self, app: &mut Workspace, name: &str) {
+    pub(super) fn click(&mut self, app: &mut Workspace, name: &str) {
         self.click_with(app, name, egui::PointerButton::Primary);
     }
 
@@ -178,7 +182,7 @@ impl Shot {
 
 /// A Workspace that uses the STEP converter installed, if any, as the
 /// scenes always have (a test's Workspace names none by default).
-fn workspace() -> Workspace {
+pub(super) fn workspace() -> Workspace {
     Workspace {
         converter: None,
         ..Default::default()
@@ -1426,7 +1430,3 @@ fn units_scenes() {
         shot.save(&mut app, &dir, &format!("units-model-unit-resize-{suffix}"));
     }
 }
-
-/// The README's pictures (README.md, docs/images/readme/).
-#[path = "readme_scenes.rs"]
-mod readme;

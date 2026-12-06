@@ -25,6 +25,7 @@
 //! with a fixed name in the temporary folder (`/tmp/Fluidcraft studies`
 //! with `TMPDIR=/tmp`), never a test folder's random one.
 use super::*;
+use crate::screenshot_scenes::{workspace, Shot, FRAMES};
 
 /// The folder the pictures are written to; none: drawn and checked only.
 const IMAGES_ENV: &str = "FLUIDCRAFT_README_IMAGES";

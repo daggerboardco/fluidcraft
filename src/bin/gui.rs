@@ -48,6 +48,10 @@ mod openfoam_lock;
 mod physics;
 #[path = "gui/preferences.rs"]
 mod preferences;
+// The README's pictures (README.md, docs/images/readme/).
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "gui/readme_scenes.rs"]
+mod readme_scenes;
 #[path = "gui/ribbon.rs"]
 mod ribbon;
 #[cfg(all(test, feature = "gui-tests"))]
