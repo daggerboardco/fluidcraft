@@ -279,7 +279,13 @@ impl Setup {
     pub fn with_refinement_regions(&self, dict: &str) -> String {
         const GEOMETRY: &str = "geometry\n{\n";
         const REGIONS: &str = "    refinementRegions\n    {\n";
-        debug_assert!(dict.matches(GEOMETRY).count() == 1 && dict.matches(REGIONS).count() == 1);
+        // The templates are the app's own: a missing place is a bug, and
+        // writing the case without the regions would hide it.
+        assert!(
+            self.refinement_regions.is_empty()
+                || (dict.matches(GEOMETRY).count() == 1 && dict.matches(REGIONS).count() == 1),
+            "the snappyHexMeshDict template has no single place for refinement regions"
+        );
         let vector = |v: [f64; 3]| format!("({} {} {})", v[0], v[1], v[2]);
         let (mut shapes, mut levels) = (String::new(), String::new());
         for region in &self.refinement_regions {
@@ -643,6 +649,24 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("same name"), "{stem}: {error}");
+        }
+    }
+    /// A mesher template without the places the regions go in can't have
+    /// them dropped quietly: writing it fails, in release builds too.
+    #[test]
+    fn regions_without_their_place_in_the_template_are_not_dropped() {
+        let template = crate::of::box_dicts(None).1;
+        for broken in [
+            template.replacen("geometry\n{\n", "geometry {\n", 1),
+            template.replacen("    refinementRegions\n    {\n", "", 1),
+            format!("{template}\ngeometry\n{{\n}}\n"),
+        ] {
+            let setup = wake_setup();
+            let written = std::panic::catch_unwind(|| setup.with_refinement_regions(&broken));
+            assert!(written.is_err(), "{broken}");
+            // Without regions there is nothing to place: left as it is.
+            let plain = Setup::default();
+            assert_eq!(plain.with_refinement_regions(&broken), broken);
         }
     }
     #[test]
