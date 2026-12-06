@@ -74,38 +74,39 @@ pub fn by_step(times: &[f64], start: f64, end: f64, step: f64) -> Vec<usize> {
         return Vec::new();
     }
     let inside = &times[first..last];
+    // Within `tie` of halfway between two saved times is halfway.
+    let tie = eps * 1e-3;
     // The nearest saved time to `target` in `inside`; a tie goes to the earlier.
     let nearest = |target: f64| -> usize {
         let after = inside.partition_point(|t| *t < target);
         match after {
             0 => 0,
             n if n == inside.len() => n - 1,
-            n if target - inside[n - 1] <= inside[n] - target + eps * 1e-3 => n - 1,
+            n if target - inside[n - 1] <= inside[n] - target + tie => n - 1,
             n => n,
         }
     };
+    // The multiples are start + k × step for k up to `multiples`.
+    let multiples = ((end + eps - start) / step).floor() as u64;
     let mut frames = Vec::new();
-    let mut k = 0.0_f64;
-    loop {
-        let target = start + k * step;
-        if target > end + eps {
+    let mut k = 0_u64;
+    // One pass per frame, each a later saved time than the last: at most
+    // one per saved time, so the loop ends whatever the numbers.
+    for _ in 0..inside.len() {
+        if k > multiples {
             break;
         }
-        let i = nearest(target);
+        let i = nearest(start + k as f64 * step);
         if frames.last() != Some(&(first + i)) {
             frames.push(first + i);
         }
         if i + 1 == inside.len() {
             break;
         }
-        // Skip the multiples that still pick saved time i: the next one
-        // past the midpoint to the next saved time.
-        let mid = 0.5 * (inside[i] + inside[i + 1]);
-        let next = ((mid - start) / step).floor();
-        k = if next > k { next } else { k + 1.0 };
-        if start + k * step <= mid {
-            k += 1.0;
-        }
+        // The multiples up to the tie point between saved times i and
+        // i + 1 still pick i: the next frame is the first one past it.
+        let tie_point = 0.5 * (inside[i] + inside[i + 1] + tie);
+        k = (((tie_point - start) / step).floor() as u64).saturating_add(1);
     }
     frames
 }
@@ -248,7 +249,7 @@ pub fn next(at: Playhead, count: usize, repeat: Repeat) -> Option<Playhead> {
 /// Where Play starts from `at`: the frame shown, or the first again where
 /// playback has stopped at the end.
 pub fn play_from(at: Playhead, count: usize, repeat: Repeat) -> Playhead {
-    if at.index < count && next(at, count, repeat).is_some() {
+    if next(at, count, repeat).is_some() {
         at
     } else {
         Playhead::first()
