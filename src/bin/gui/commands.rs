@@ -65,9 +65,6 @@ pub(super) const REMOVE_BOUNDARY_CONDITION: &str = "Remove boundary condition";
 /// Import geometry commands, newest first, that keep the bytes of the
 /// model they replaced and of its preview (see the module documentation).
 const KEPT_MODELS: usize = 4;
-/// Why Change length units is not offered.
-pub(super) const LENGTH_UNITS_LOCKED: &str =
-    "Length units are locked: a Scenario of this study has results. Values can still be shown in other units from each field's unit selector.";
 /// The Ranks field's range.
 const RANKS: std::ops::RangeInclusive<usize> = 1..=256;
 /// Commands kept for Undo; the oldest is dropped beyond this.
@@ -870,23 +867,15 @@ impl Workspace {
         }
     }
 
-    /// Whether the study's length units are locked: once any Scenario has
-    /// results they stay as they are (CONTEXT.md, **Unit system**).
-    pub(super) fn length_units_locked(&self) -> bool {
-        self.disk.results || self.disk.study_results
-    }
-
     /// Change length units to `to` (Preferences → Units, #172): keep the
     /// model's size and convert the numbers shown and typed. Values are
-    /// stored in SI (ADR 0007), so no physical value changes. Returns false,
-    /// recording nothing, when locked or when `to` is already the system.
+    /// stored in SI (ADR 0007), so no physical value changes and nothing
+    /// the case files or results are written from: it is not locked by
+    /// results (#172, ADR 0027). Returns false, recording nothing, when
+    /// `to` is already the system.
     pub(super) fn change_length_units(&mut self, to: UnitSystem) -> bool {
         // A value being typed is applied in the units it was typed in.
         self.commit_drafts();
-        if self.length_units_locked() {
-            self.status = LENGTH_UNITS_LOCKED.into();
-            return false;
-        }
         if !self.execute(CHANGE_LENGTH_UNITS, Change::LengthUnits(to)) {
             return false;
         }
@@ -1442,16 +1431,17 @@ mod tests {
         assert_eq!(app.scale, 0.3048);
     }
 
+    /// #172: results no longer lock the unit system: the change is display
+    /// only, so the results stay valid.
     #[test]
-    fn length_units_are_locked_once_a_scenario_has_results() {
+    fn length_units_change_once_a_scenario_has_results() {
         use fluidcraft::units::UnitSystem;
         let mut app = Workspace::default();
         app.disk.results = true;
-        assert!(app.length_units_locked());
-        assert!(!app.change_length_units(UnitSystem::Foot));
-        assert_eq!(app.unit_system, UnitSystem::Millimetre);
-        assert_eq!(app.history.undo_name(), None);
-        assert_eq!(app.status, LENGTH_UNITS_LOCKED);
+        app.disk.study_results = true;
+        assert!(app.change_length_units(UnitSystem::Foot));
+        assert_eq!(app.unit_system, UnitSystem::Foot);
+        assert_eq!(app.history.undo_names(), [CHANGE_LENGTH_UNITS]);
     }
 
     #[test]

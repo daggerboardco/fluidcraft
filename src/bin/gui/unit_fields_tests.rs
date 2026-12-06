@@ -147,7 +147,8 @@ fn change_length_units_by_keyboard_from_preferences() {
 }
 
 /// #172: with no study open, This study says so and offers no choice;
-/// once a Scenario has results the choice is off and the page says why.
+/// with results the choice still works; while an operation runs it is off
+/// and the page says why.
 #[test]
 fn preferences_this_study_with_no_study_and_with_results() {
     for size in SIZES {
@@ -172,7 +173,8 @@ fn preferences_this_study_with_no_study_and_with_results() {
         );
         // The first control is then the Startup length units.
         assert!(tab_to_at(&mut app, &ctx, size, "Startup length units: mm"));
-        // A study with results: the choice is shown, off, with the reason.
+        // A study with results: the choice still works (#172, display
+        // only); while an operation runs it is off and says why.
         let dir = crate::test_dirs::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("100")).unwrap();
         let mut app = Workspace {
@@ -181,7 +183,17 @@ fn preferences_this_study_with_no_study_and_with_results() {
         };
         app.open_preferences_at(crate::preferences::PAGE_UNITS_FOR_TESTS);
         frame_at(&mut app, &ctx, size, vec![]);
-        assert!(app.length_units_locked(), "{size:?}: the case has results");
+        assert!(app.disk.results, "{size:?}: the case has results");
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "This study's unit system: mm"),
+            "{size:?}"
+        );
+        choose(&mut app, &ctx, size, "foot");
+        assert_eq!(app.unit_system, UnitSystem::Foot, "{size:?}");
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        app.geometry_pick = Some(receiver);
+        assert!(!app.case_editable());
+        frame_at(&mut app, &ctx, size, vec![]);
         let tree = frame_at(&mut app, &ctx, size, vec![])
             .platform_output
             .accesskit_update
@@ -189,21 +201,21 @@ fn preferences_this_study_with_no_study_and_with_results() {
         let choice = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.label() == Some("This study's unit system: mm"))
+            .find(|(_, n)| n.label() == Some("This study's unit system: foot"))
             .map(|(_, n)| n.is_disabled());
         assert_eq!(choice, Some(true), "{size:?}: the choice is off");
-        assert!(tree.nodes.iter().any(|(_, n)| n.label()
-            == Some(crate::commands::LENGTH_UNITS_LOCKED)
-            || n.value() == Some(crate::commands::LENGTH_UNITS_LOCKED)));
+        let busy = "Unavailable while an operation runs.";
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some(busy) || n.value() == Some(busy)));
         // Tab passes over it.
         assert!(!tab_to_at(
             &mut app,
             &ctx,
             size,
-            "This study's unit system: mm"
+            "This study's unit system: foot"
         ));
-        assert!(!app.change_length_units(UnitSystem::Foot));
-        assert_eq!(app.unit_system, UnitSystem::Millimetre);
     }
 }
 

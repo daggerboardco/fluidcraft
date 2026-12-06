@@ -13,5 +13,5 @@ The study's Unit system is chosen in Preferences → Units, in a first section, 
 ## Consequences
 
 - Preferences shows one study setting. It is labelled as saved with the study, and its change is a command, not a preference: it is not in the preferences file, Restore page defaults leaves it, and Cancel does not undo it.
-- The unit system is still locked once any Scenario has results (ADR 0007), shown on the page with its reason. Because the change is now display only, whether the lock is still needed is a separate decision.
+- Results no longer lock the unit system, as ADR 0007 had it. The lock kept a resize from leaving results made at another size; a display-only change writes no case file and marks nothing stale (checked by `a_unit_system_change_writes_no_case_file_and_keeps_the_results`), so results stay valid. Model unit… changes the model's size and, as before, the case files follow it.
 - A study whose model was read at the wrong size is fixed with Model unit…; checking Resize the setup with the model keeps what was set up around the model in proportion to it. The study's unit system is not changed by it, so the setup's lengths show the new size in the same unit (1 mm becomes 25.4 mm for mm → in).

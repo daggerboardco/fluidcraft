@@ -150,13 +150,7 @@ fn this_study(ui: &mut egui::Ui, app: &mut Workspace) {
         .position(|u| *u == app.unit_system)
         .unwrap_or(0);
     let mut selected = current;
-    let why = if !app.case_editable() {
-        Some("Unavailable while an operation runs.")
-    } else if app.length_units_locked() {
-        Some(crate::commands::LENGTH_UNITS_LOCKED)
-    } else {
-        None
-    };
+    let why = (!app.case_editable()).then_some("Unavailable while an operation runs.");
     choice_enabled(
         ui,
         STUDY_UNIT_SYSTEM,
