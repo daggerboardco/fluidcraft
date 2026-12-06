@@ -150,7 +150,8 @@ jobs:
   report:
     name: open or update the tracking issue
     needs: [changes, mutants]
-    if: failure() && github.event_name == 'schedule'
+    # cancelled(): a shard stopped by its time limit may end as cancelled, not failed.
+    if: (failure() || cancelled()) && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

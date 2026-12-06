@@ -292,6 +292,17 @@ class TrackingIssue(Case, unittest.TestCase):
         self.assertIn(f'and {2000 - mw.LISTED} more', body)
         self.assertIn('mutants.out-shard-', body, 'says where the rest is')
 
+    def test_long_mutant_names_still_fit_an_issue(self):
+        long = 'replace ' + 'very_long_generic_name<' * 40 + 'T>'
+        lines = ''.join(f'src/{"deep/" * 20}a.rs:{n}:1: {long}\n' for n in range(1, 400))
+        timeouts = ''.join(f'src/b.rs:{n}:1: {long}\n' for n in range(1, 400))
+        repo = self.repo()
+        self.report(repo, self.shards(**{'0/missed.txt': lines, '1/timeout.txt': timeouts}))
+        body = repo.issues()[0]['body']
+        self.assertLess(len(body), 60000)
+        self.assertIn('mutants.out-shard-', body, 'says where the rest is')
+        self.assertIn('Fix this in a normal pull request', body, 'keeps the instructions')
+
     def test_a_failure_to_reach_issues_fails_the_report(self):
         code, out = self.report(self.repo(fail_issues=True))
         self.assertEqual(code, 1)

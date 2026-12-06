@@ -34,9 +34,10 @@ EVENT = 'schedule'
 WEEK = 7 * 24 * 3600
 TITLE = 'Weekly mutation testing finds untested code on main'
 LABELS = ('ready-for-agent', 'bug')
-# Mutants listed per kind; the rest are in the run's artifacts (an issue holds 65536
-# characters).
+# Mutants listed per kind; the rest are in the run's artifacts. An issue or comment
+# holds 65536 characters, so each list is also cut at LIST_CHARACTERS.
 LISTED = 150
+LIST_CHARACTERS = 25000
 
 
 class GitError(Exception):
@@ -110,10 +111,15 @@ def mutants(reports, name):
 def listing(heading, found):
     if not found:
         return ''
-    lines = [f'- `{file}:{number}`: {mutation}' if number else f'- `{file}`'
-             for file, number, mutation in found[:LISTED]]
-    if len(found) > LISTED:
-        lines.append(f'- and {len(found) - LISTED} more: see the run\'s '
+    lines, size = [], 0
+    for file, number, mutation in found[:LISTED]:
+        line = f'- `{file}:{number}`: {mutation}' if number else f'- `{file}`'
+        if size + len(line) + 1 > LIST_CHARACTERS:
+            break
+        lines.append(line)
+        size += len(line) + 1
+    if len(found) > len(lines):
+        lines.append(f'- and {len(found) - len(lines)} more: see the run\'s '
                      '`mutants.out-shard-*` artifacts.')
     return f'{heading} ({len(found)}):\n\n' + '\n'.join(lines) + '\n\n'
 
@@ -128,8 +134,8 @@ def failure_text(commit, base, run_url, reports):
                       'loop, or a timeout too low)', timed_out))
     if not missed and not timed_out:
         text += ('No mutant was reported as missed or timed out: the run failed before a '
-                 'verdict (the base decision, the build, or the tests failing without any '
-                 'mutation). Its log says which.\n')
+                 'verdict (the base decision, the build, the tests failing without any '
+                 'mutation, or a shard stopped by its time limit). Its log says which.\n')
     return text
 
 
