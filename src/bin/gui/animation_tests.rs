@@ -1489,3 +1489,12 @@ fn step_back_and_forward_keep_time_order_in_every_loop_mode() {
         assert_eq!(app.fields.animation.repeat(), Some(Repeat::Off));
     }
 }
+
+#[test]
+fn the_loop_and_bounce_icons_are_the_owners_masters() {
+    let _ctx = context();
+    for icon in [LOOP_ICON, BOUNCE_ICON] {
+        assert!(!kit::icons::resolve(icon).placeholder, "{icon}");
+        assert!(!solidcraft_look::icons::SET.has_master(icon), "{icon}");
+    }
+}

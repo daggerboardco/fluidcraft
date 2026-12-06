@@ -31,7 +31,8 @@ are program output, not OpenFOAM code ([OpenFOAM note](#openfoam-note)).
 
 The icon masters in `src/bin/gui/icons/` (Solve's lightning bolt, #138, Animate's
 film strip, #139, Step back and Step forward, bar and triangle in Play's round
-button, #140, and Pause, two bars in Play's round button, #141) were drawn for Fluidcraft at the owner's choice (#137), in the UI
+button, #140, Pause, two bars in Play's round button, #141, and Loop, a rounded loop
+with one arrow, and Bounce, two opposed arrows, #142) were drawn for Fluidcraft at the owner's choice (#137), in the UI
 kit's model style: 64 × 64, the kit's colour roles and outline width. They copy no
 SolidCraft master nor any other product's icons and are Fluidcraft's own work,
 licensed under Apache-2.0 with the rest of Fluidcraft. They are drawn by the UI kit in

@@ -1265,5 +1265,20 @@ fn animation_scenes() {
             crate::animation::State::Playing
         );
         assert_eq!(app.fields.data.as_ref().unwrap().time, "0.5");
+        // The Loop button pressed once (Loop) and again (Bounce) while it
+        // plays (#142), the clock still held. The Results status is a live
+        // region that changes at most every 0.3 s of real time: wait it out
+        // so each shot shows its own announcement.
+        let gap = std::time::Duration::from_millis(350);
+        for name in ["loop", "bounce"] {
+            std::thread::sleep(gap);
+            shot.click(&mut app, crate::animation::LOOP);
+            std::thread::sleep(gap);
+            shot.snap(&mut app, &dir, &format!("animation-{name}-{suffix}"));
+        }
+        assert_eq!(
+            app.fields.animation.repeat(),
+            Some(fluidcraft::animation::Repeat::Bounce)
+        );
     }
 }
