@@ -1,7 +1,6 @@
 name: PR base
 
-# Make this check required in the main branch protection rule or ruleset;
-# without that it is advisory. `edited` re-runs it when the base branch is changed.
+# Required by the `main` ruleset. `edited` re-runs it when the base branch is changed.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
