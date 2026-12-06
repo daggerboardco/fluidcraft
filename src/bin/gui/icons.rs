@@ -19,6 +19,18 @@ const MASTERS: &[(&str, &str, &str)] = &[
         "model",
         include_str!("icons/animate.svg"),
     ),
+    // Step back and Step forward: bar and triangle in Play's round button,
+    // beside Animate (#140).
+    (
+        super::animation::STEP_BACK_ICON,
+        "model",
+        include_str!("icons/step_back.svg"),
+    ),
+    (
+        super::animation::STEP_FORWARD_ICON,
+        "model",
+        include_str!("icons/step_forward.svg"),
+    ),
 ];
 
 /// The look's icons with Fluidcraft's masters over them.

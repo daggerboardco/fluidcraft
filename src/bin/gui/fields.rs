@@ -845,6 +845,17 @@ impl View {
         );
     }
 
+    /// Step back (`by` = -1) or forward (1) one frame while the Animation
+    /// is Ready, and say the frame and its time.
+    pub(super) fn step_animation(&mut self, by: isize) {
+        if let Some((text, moved)) = self.animation.step(by, &mut self.data) {
+            if moved {
+                self.shown_changed();
+            }
+            self.say(text);
+        }
+    }
+
     /// Ends an active Animation because the user chose something else,
     /// freeing its frames; the note to say, if it was active.
     fn end_animation_because(&mut self, why: &str) -> Option<String> {
@@ -885,6 +896,14 @@ impl View {
         if a::animate_button(ui, pressed, unavailable, size).clicked() {
             self.toggle_animation();
             return;
+        }
+        // Laid out from the right: Step forward, then Step back to its left.
+        if self.animation.state() == a::State::Ready {
+            for by in [1, -1] {
+                if a::step_button(ui, &self.animation, by, size).clicked() {
+                    self.step_animation(by);
+                }
+            }
         }
         if let Some((fraction, read, total)) = self.animation.progress() {
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
@@ -1506,6 +1525,21 @@ impl View {
         });
         for (key, shift) in keys {
             self.camera_key(key, shift);
+        }
+        // Comma and period step the Animation one frame (#140).
+        if self.animation.state() == super::animation::State::Ready {
+            let (back, forward) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Comma),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Period),
+                )
+            });
+            if back {
+                self.step_animation(-1);
+            }
+            if forward {
+                self.step_animation(1);
+            }
         }
     }
     /// Builds the scene when what it shows changed.

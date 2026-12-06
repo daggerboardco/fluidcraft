@@ -381,7 +381,9 @@ fn ok_reads_exactly_the_chosen_saved_times_then_shows_the_first_paused() {
             "{:?}",
             view.description()
         );
-        assert!(painted(&mut app, &ctx, size).iter().any(|s| s == "t = 0 s"));
+        assert!(painted(&mut app, &ctx, size)
+            .iter()
+            .any(|s| s == "t = 0 s, frame 1 of 3"));
         // The slice shows the frame's values.
         assert!(
             app.fields.summary_text().contains("|U| at time 0:"),
@@ -525,4 +527,102 @@ fn finding_the_saved_times_again_ends_the_animation_and_says_why() {
     );
     let t = tree(&mut app, &ctx, size);
     assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::False));
+}
+
+/// Results of `case` animated over every saved time, paused on the first.
+fn animated(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
+    let mut app = results(ctx, size, case);
+    click(&mut app, ctx, size, ANIMATE);
+    app.fields
+        .animation
+        .dialog_mut()
+        .unwrap()
+        .set_advanced(0.0, 2.0, 0.5);
+    ok(&mut app, ctx, size);
+    settle(&mut app, ctx, size);
+    assert_eq!(app.fields.animation.frame_times(), TIMES);
+    app
+}
+
+/// The frame shown: its time, from the shown result and the painted label.
+fn shown_time(app: &Workspace) -> String {
+    app.fields.data.as_ref().unwrap().time.clone()
+}
+
+#[test]
+fn step_buttons_and_comma_period_move_one_frame_and_stop_at_the_ends() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        // Step back and Step forward sit beside Animate, on its left.
+        let t = tree(&mut app, &ctx, size);
+        let bounds = |name: &str| node(&t, name).and_then(|n| n.bounds()).unwrap();
+        let (back, forward, anim) = (
+            bounds(STEP_BACK),
+            bounds(STEP_FORWARD),
+            animate(&t).unwrap().bounds().unwrap(),
+        );
+        assert!(back.x1 <= forward.x0 && forward.x1 <= anim.x0, "{size:?}");
+        assert!((back.y0 - anim.y0).abs() < 1.0, "{size:?}");
+        // Step forward: one frame, the label and the announcement follow.
+        click(&mut app, &ctx, size, STEP_FORWARD);
+        assert_eq!(shown_time(&app), "0.5");
+        assert_eq!(app.fields.status, "Frame 2 of 5, t = 0.5 s.");
+        assert!(
+            painted(&mut app, &ctx, size)
+                .iter()
+                .any(|s| s == "t = 0.5 s, frame 2 of 5"),
+            "{size:?}"
+        );
+        let view = node(&tree(&mut app, &ctx, size), "Field section view")
+            .unwrap()
+            .description()
+            .unwrap()
+            .to_owned();
+        assert!(
+            view.starts_with("Animation paused at t = 0.5 s, frame 2 of 5."),
+            "{view}"
+        );
+        assert!(
+            app.fields.summary_text().contains("|U| at time 0.5:"),
+            "{}",
+            app.fields.summary_text()
+        );
+        click(&mut app, &ctx, size, STEP_BACK);
+        assert_eq!(shown_time(&app), "0");
+        // At the first frame Step back stays there and says so.
+        click(&mut app, &ctx, size, STEP_BACK);
+        assert_eq!(shown_time(&app), "0");
+        assert_eq!(app.fields.status, "First frame: frame 1 of 5, t = 0 s.");
+        // Comma and period with the view focused; the arrows still orbit.
+        assert!(tab_to_at(&mut app, &ctx, size, "Field section view"));
+        let comma = || key(egui::Key::Comma, egui::Modifiers::NONE);
+        let period = || key(egui::Key::Period, egui::Modifiers::NONE);
+        for _ in 0..6 {
+            frame_at(&mut app, &ctx, size, vec![period()]);
+        }
+        assert_eq!(shown_time(&app), "2");
+        assert_eq!(app.fields.status, "Last frame: frame 5 of 5, t = 2 s.");
+        frame_at(&mut app, &ctx, size, vec![comma()]);
+        assert_eq!(shown_time(&app), "1.5");
+        let yaw = app.fields.yaw;
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+        );
+        assert!(app.fields.yaw > yaw, "the arrows orbit");
+        assert_eq!(shown_time(&app), "1.5");
+    }
+}
+
+#[test]
+fn the_step_icons_are_the_owners_masters_in_the_kits_colours() {
+    let _ctx = context();
+    for icon in [STEP_BACK_ICON, STEP_FORWARD_ICON] {
+        assert!(!kit::icons::resolve(icon).placeholder, "{icon}");
+    }
 }
