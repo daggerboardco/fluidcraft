@@ -79,6 +79,10 @@ A factor on the automatic size of the selected bodies or surfaces: below 1 is fi
 Thin cell layers added along every surface where fluid meets a wall or a solid. On by default. Settings: Number of layers (default 3, from 1 to 20), Layer factor (the height of the whole stack of layers as a fraction of the local cell size; default 0.45, from 0.01 to 1.2), Layer gradation (the growth rate from one layer to the next, from 1.0 to 2.0; Auto by default, which uses 1.2; this is the only layer growth setting), and Enable wall layer blending (off by default; a gradual change from the layers to the cells beyond).
 _Avoid_: boundary layers checkbox, prism layers, inflation layers, mesh enhancement
 
+**Refinement region**:
+A shape in the fluid of **External flow** (a box, later also a cylinder or a sphere) meshed with smaller cells than the rest, so the mesh is finer only where it is needed, such as around a part and its wake. It only refines, never coarsens: its size is below the surrounding size and is rounded to the nearest halving step of it. Where regions overlap, the finer one wins. Placed and sized in the study's units, stored in SI (#129). Boxes can be given on the command line; the app's Mesh branch gets them later.
+_Avoid_: refinement zone, refinement box, body of influence
+
 **Solve**:
 The action that runs the active **Scenario**. It generates the mesh first when there is none or it is out of date, and runs **Autosize** before that when no mesh sizes are set. Pressing Solve is the user's request for all of it; nothing is meshed or solved without being asked.
 

@@ -102,6 +102,8 @@ impl Editor {
         };
         let mut known = serde_json::to_value(Setup::default())?;
         let mut internal = None;
+        // Saved only when there are any, so not among the default's keys.
+        let mut regions = Vec::new();
         if let Some(value) = metadata.get("domain_setup") {
             let object = value
                 .as_object()
@@ -114,9 +116,13 @@ impl Editor {
             if let Some(value) = object.get("internal") {
                 internal = serde_json::from_value::<Option<InternalFlow>>(value.clone())?;
             }
+            if let Some(value) = object.get("refinement_regions") {
+                regions = serde_json::from_value(value.clone())?;
+            }
         }
         let mut setup: Setup = serde_json::from_value(known)?;
         setup.internal = internal;
+        setup.refinement_regions = regions;
         let unplaced = match metadata.get(fluidcraft::template::UNPLACED_CONDITIONS) {
             None | Some(serde_json::Value::Null) => Default::default(),
             Some(value) => serde_json::from_value(value.clone())?,
@@ -924,6 +930,36 @@ mod tests {
         invalid.boundaries.remove("outlet");
         editor.setup.internal = Some(invalid);
         assert!(!editor.valid(None));
+    }
+    /// A document saved with refinement regions (#130) opens with them and
+    /// saves them again, though the app can't edit them yet.
+    #[test]
+    fn refinement_regions_survive_open_and_save() {
+        let region = fluidcraft::domain::RefinementRegion::Box {
+            name: "wake".into(),
+            min: [0.2, 0.2, 0.2],
+            max: [0.6, 0.4, 0.4],
+            cell_size: 0.05,
+        };
+        let metadata = serde_json::json!({
+            "domain_enabled": true,
+            "domain_setup": {"refinement_regions": [region]},
+        });
+        let restored = Editor::from_metadata(&metadata).unwrap();
+        assert_eq!(
+            restored.setup.refinement_regions,
+            std::slice::from_ref(&region)
+        );
+        assert_eq!(
+            restored.metadata_value()["refinement_regions"],
+            serde_json::json!([region])
+        );
+        for bad in [
+            serde_json::json!({"domain_setup":{"refinement_regions":{"wake":1}}}),
+            serde_json::json!({"domain_setup":{"refinement_regions":[{"name":"wake","shape":"cone"}]}}),
+        ] {
+            assert!(Editor::from_metadata(&bad).is_err(), "{bad}");
+        }
     }
     #[test]
     fn metadata_admission_preserves_drafts_and_rejects_bad_types() {

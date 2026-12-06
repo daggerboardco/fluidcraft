@@ -51,6 +51,43 @@ OpenFOAM dictionaries. Explicit setup refuses overwrite; any case with this snap
 also refuses historical regeneration, preventing a stale snapshot from describing
 changed dictionaries. Opening never applies settings or starts tools.
 
+## Refinement regions
+
+A refinement region is a shape in the Flow box meshed with smaller cells than the
+rest; it never makes cells coarser (#129). The command line takes them in `--domain`
+as a `refinement_regions` list, in metres like the rest of it:
+
+~~~json
+"refinement_regions": [
+  {"name": "wake", "shape": "box", "min": [0.02, 0.01, 0.0], "max": [0.07, 0.03, 0.02], "cell_size": 0.0008}
+]
+~~~
+
+A box is given by its two opposite corners (`min` below `max` on every axis). The
+mesher refines in halving steps of the base `cell_size`, so a region's cells are the
+nearest step to its `cell_size`, at least one step: with 1.6 mm base cells, 0.8 mm and
+0.6 mm give 0.8 mm cells and 0.4 mm gives 0.4 mm. Where regions overlap, the finer
+one wins. Each region becomes a `region_<name>` box in the case's
+`system/snappyHexMeshDict` (`geometry`, and `mode inside; level <steps>;` in
+`refinementRegions`), with or without an imported solid, and is saved in
+`fluidcraft-domain.json`; a setup without regions is written as before. So that a
+model can't have a region's name there, a model file named `region` or `region_...`
+is written as `importedSurface`, like other names the mesher can't take.
+
+Refused before any file is written: a `cell_size` not smaller than the base cell
+size, a region that doesn't overlap the Flow box (one partly outside is meshed only
+inside it), a box whose minimum is not below its maximum, a number that is not
+finite, an empty or repeated name or one with anything but letters, digits and
+underscores, an unknown key, a `cell_size` more than 30 halving steps below the base
+cell size (the most the mesher's refinement levels hold), and regions with Internal
+flow (not available there yet). When a setup is resized to new length units
+(`Setup::scaled`, the engine behind Change length units → resize), the regions are
+scaled with the other lengths; the app's controls for regions arrive with #132.
+
+Without an imported solid, the case's mesher settings already refine the whole Flow
+box by one step, so there a region adds cells only from two steps on (a
+`cell_size` of 0.35 × the base cell size or smaller); #136 follows this up.
+
 ## Verification boundaries
 
 Unit tests inspect generated box files, patch fields, snapshot round trip, explicit

@@ -1228,12 +1228,17 @@ async fn write_files(
 
 /// Preserve simple nonconflicting names; never interpolate arbitrary path text
 /// into OpenFOAM syntax. One imported surface is supported per generated case.
+/// `region` and names starting `region_` are kept for refinement regions
+/// ([`crate::domain::RefinementRegion`]), whose shapes are named
+/// `region_<name>`, so a model can't take a region's name.
 fn imported_surface_name(input: &Path) -> String {
     let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let reserved = ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"];
     if name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
         && !reserved.contains(&name)
+        && name != "region"
+        && !name.starts_with("region_")
     {
         name.to_string()
     } else {
@@ -1293,7 +1298,7 @@ pub(crate) fn box_dicts(setup: Option<&crate::domain::Setup>) -> (String, String
         setup.map_or_else(|| BLOCK_MESH_DICT.to_string(), |s| s.block_mesh()),
         setup.map_or_else(
             || SNAPPYHEXMESH_DICT.to_string(),
-            |s| s.box_snappy(SNAPPYHEXMESH_DICT),
+            |s| s.with_refinement_regions(&s.box_snappy(SNAPPYHEXMESH_DICT)),
         ),
     )
 }
@@ -1308,6 +1313,17 @@ pub(crate) fn external_dicts(
 ) -> Result<(String, String)> {
     if let Some(setup) = setup {
         setup.validate(Some(*bbox))?;
+        // The model's surface is `stem`, and `stem_inside` when its inside
+        // is refined; no refinement region may have either name.
+        let inside = format!("{stem}_inside");
+        if let Some(region) = (setup.refinement_regions.iter())
+            .find(|r| [stem, inside.as_str()].contains(&r.entry().as_str()))
+        {
+            anyhow::bail!(
+                "Refinement region {:?} has the same name as the model in the mesher's settings; rename the region or the model file",
+                region.name()
+            );
+        }
     }
     let surface_file = format!("{stem}.stl");
     let margin = 0.5 * bbox.max_extent();
@@ -1326,7 +1342,14 @@ pub(crate) fn external_dicts(
     );
     let snappy_dict = setup.map_or_else(
         || meshing::generate_snappy_hex_mesh_dict(&config, stem, &surface_file),
-        |s| meshing::generate_snappy_hex_mesh_dict_at(&config, stem, &surface_file, s.fluid_point),
+        |s| {
+            s.with_refinement_regions(&meshing::generate_snappy_hex_mesh_dict_at(
+                &config,
+                stem,
+                &surface_file,
+                s.fluid_point,
+            ))
+        },
     );
 
     Ok((block_mesh_dict, snappy_dict))
@@ -3046,7 +3069,13 @@ mod surface_name_tests {
 
     #[test]
     fn keeps_simple_surface_names_and_avoids_patch_collisions() {
-        for name in ["washer", "Part_02", "importedSurface"] {
+        for name in [
+            "washer",
+            "Part_02",
+            "importedSurface",
+            "regional",
+            "Region_wake",
+        ] {
             assert_eq!(
                 imported_surface_name(Path::new(&format!("{name}.step"))),
                 name
@@ -3065,6 +3094,9 @@ mod surface_name_tests {
             "café",
             "a;bad",
             "a{bad}",
+            "region",
+            "region_wake",
+            "region_inside",
         ] {
             assert_eq!(
                 imported_surface_name(Path::new(&format!("{name}.step"))),

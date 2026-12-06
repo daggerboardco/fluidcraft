@@ -21,6 +21,119 @@ pub struct Setup {
     /// region STL instead of a box. The box fields above are then unused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internal: Option<crate::internal_flow::InternalFlow>,
+    /// Shapes in the Flow box meshed with smaller cells (#129). Saved only
+    /// when there are any, so a setup without them is written as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refinement_regions: Vec<RefinementRegion>,
+}
+/// A refinement region (#129): a shape in the Flow box whose cells are
+/// made finer, never coarser, than the base cell size. Lengths in metres.
+/// In JSON the shape is a `"shape"` key beside the shape's dimensions:
+/// `{"name": "wake", "shape": "box", "min": [..], "max": [..], "cell_size": ..}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "shape", rename_all = "lowercase", deny_unknown_fields)]
+pub enum RefinementRegion {
+    /// A box by two opposite corners, `min` below `max` on every axis.
+    Box {
+        name: String,
+        min: [f64; 3],
+        max: [f64; 3],
+        cell_size: f64,
+    },
+}
+/// The most halving steps a refinement region may ask for. A technical
+/// bound, not a product limit: OpenFOAM 14's snappyHexMesh reads a level as
+/// a 32-bit label and its layer addition works out a refined cell's edge
+/// as `edge0Len/(1<<level)` with a 32-bit int
+/// (`snappyLayerDriver.C`), which holds levels up to 30. Beyond it the
+/// written level would be wrong or, from a saturated conversion, not a
+/// number the mesher reads at all.
+const MAX_LEVEL: u32 = 30;
+impl RefinementRegion {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Box { name, .. } => name,
+        }
+    }
+    /// The cell size asked for, in metres; the mesh gets the nearest
+    /// halving step of the base cell size ([`Self::level`]).
+    pub fn cell_size(&self) -> f64 {
+        match self {
+            Self::Box { cell_size, .. } => *cell_size,
+        }
+    }
+    /// The number of times the base cell size `base` is halved to give this
+    /// region's cells: the nearest whole number of halvings, at least one,
+    /// as the mesher refines in halving steps (docs/adr/0012). A size
+    /// between one step and the base size is one step.
+    pub fn level(&self, base: f64) -> u32 {
+        ((base / self.cell_size()).log2().round() as u32).max(1)
+    }
+    fn bounds(&self) -> BoundingBox {
+        match self {
+            Self::Box { min, max, .. } => BoundingBox {
+                min: *min,
+                max: *max,
+            },
+        }
+    }
+    /// This region with every length multiplied by `factor`.
+    fn scaled(&self, factor: f64) -> Self {
+        match self {
+            Self::Box {
+                name,
+                min,
+                max,
+                cell_size,
+            } => Self::Box {
+                name: name.clone(),
+                min: min.map(|v| v * factor),
+                max: max.map(|v| v * factor),
+                cell_size: cell_size * factor,
+            },
+        }
+    }
+    /// Refuse what can't be meshed as asked, in the Flow box `envelope`
+    /// with the base cell size `base`.
+    fn validate(&self, envelope: &BoundingBox, base: f64) -> Result<()> {
+        let name = self.name();
+        ensure!(!name.is_empty(), "Every refinement region needs a name");
+        ensure!(
+            name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "Refinement region {name:?}: a name may hold only letters (A to Z), digits and underscores"
+        );
+        let Self::Box { min, max, .. } = self;
+        ensure!(
+            min.iter().chain(max).all(|v| v.is_finite()) && self.cell_size().is_finite(),
+            "Refinement region {name:?}: every value must be a finite number"
+        );
+        ensure!(
+            (0..3).all(|i| min[i] < max[i]),
+            "Refinement region {name:?}: the box's minimum corner must be below its maximum corner on every axis"
+        );
+        let bounds = self.bounds();
+        ensure!(
+            (0..3).all(|i| bounds.min[i] < envelope.max[i] && bounds.max[i] > envelope.min[i]),
+            "Refinement region {name:?} lies outside the Flow box; move it so that it overlaps the Flow box"
+        );
+        // TODO(#132): name the study's Unit system here once the app edits
+        // regions; the command line takes metres.
+        ensure!(
+            self.cell_size() > 0. && self.cell_size() < base,
+            "Refinement region {name:?}: its cell size must be smaller than the base cell size ({base} m); a region can only make the mesh finer"
+        );
+        let finest = base / 2f64.powi(MAX_LEVEL as i32);
+        ensure!(
+            self.level(base) <= MAX_LEVEL,
+            "Refinement region {name:?}: its cell size is too small; the mesher can halve the base cell size at most {MAX_LEVEL} times, to {finest:.3e} m"
+        );
+        Ok(())
+    }
+    /// The name of the region's shape in the mesher's settings: prefixed,
+    /// so it can't be the model's surface or the case's own box.
+    pub(crate) fn entry(&self) -> String {
+        format!("region_{}", self.name())
+    }
 }
 impl Default for Setup {
     fn default() -> Self {
@@ -32,6 +145,7 @@ impl Default for Setup {
             inlet_velocity: [0.1, 0., 0.],
             outlet_pressure_pa: 0.,
             internal: None,
+            refinement_regions: Vec::new(),
         }
     }
 }
@@ -46,6 +160,9 @@ impl Setup {
             *value *= factor;
         }
         setup.internal = self.internal.as_ref().map(|flow| flow.scaled(factor));
+        setup.refinement_regions = (self.refinement_regions.iter())
+            .map(|region| region.scaled(factor))
+            .collect();
         setup
     }
     /// Every length of the box setup, by name; the internal flow's are
@@ -75,6 +192,10 @@ impl Setup {
     }
     pub fn validate(&self, solid: Option<BoundingBox>) -> Result<()> {
         if let Some(internal) = &self.internal {
+            ensure!(
+                self.refinement_regions.is_empty(),
+                "Refinement regions are not available for Internal flow yet; remove them from the setup"
+            );
             // The fluid region's own regions are checked when its STL is read.
             return internal.validate();
         }
@@ -112,6 +233,15 @@ impl Setup {
             cells.is_finite() && cells <= 500_000.,
             "Background mesh exceeds the supported 500000-cell cap"
         );
+        let mut names = std::collections::BTreeSet::new();
+        for region in &self.refinement_regions {
+            region.validate(&self.envelope(), self.cell_size)?;
+            ensure!(
+                names.insert(region.name()),
+                "Refinement region names must be unique: {:?} is given twice",
+                region.name()
+            );
+        }
         if let Some(s) = solid {
             ensure!(
                 (0..3).all(|i| s.min[i].is_finite()
@@ -140,6 +270,40 @@ impl Setup {
                 "insidePoint (0.5 0.5 0.5);",
                 &format!("insidePoint {};", vector(self.fluid_point)),
             )
+    }
+    /// The snappyHexMeshDict `dict` with this setup's refinement regions
+    /// added: each one's shape in `geometry` and its level in
+    /// `refinementRegions` (OpenFOAM 14: `type box; min (..); max (..);`
+    /// and `mode inside; level N;`). Where regions overlap, the mesher
+    /// takes the finer level.
+    pub fn with_refinement_regions(&self, dict: &str) -> String {
+        const GEOMETRY: &str = "geometry\n{\n";
+        const REGIONS: &str = "    refinementRegions\n    {\n";
+        // The templates are the app's own: a missing place is a bug, and
+        // writing the case without the regions would hide it.
+        assert!(
+            self.refinement_regions.is_empty()
+                || (dict.matches(GEOMETRY).count() == 1 && dict.matches(REGIONS).count() == 1),
+            "the snappyHexMeshDict template has no single place for refinement regions"
+        );
+        let vector = |v: [f64; 3]| format!("({} {} {})", v[0], v[1], v[2]);
+        let (mut shapes, mut levels) = (String::new(), String::new());
+        for region in &self.refinement_regions {
+            let entry = region.entry();
+            match region {
+                RefinementRegion::Box { min, max, .. } => shapes.push_str(&format!(
+                    "    {entry}\n    {{\n        type box;\n        min {};\n        max {};\n    }}\n",
+                    vector(*min),
+                    vector(*max)
+                )),
+            }
+            levels.push_str(&format!(
+                "        {entry}\n        {{\n            mode inside;\n            level {};\n        }}\n",
+                region.level(self.cell_size)
+            ));
+        }
+        dict.replacen(GEOMETRY, &format!("{GEOMETRY}{shapes}"), 1)
+            .replacen(REGIONS, &format!("{REGIONS}{levels}"), 1)
     }
     pub fn block_mesh(&self) -> String {
         crate::meshing::generate_block_mesh_dict(&self.envelope(), 0., self.cell_size)
@@ -269,6 +433,17 @@ mod tests {
         assert_eq!(resized.outlet_pressure_pa, setup.outlet_pressure_pa);
         let flow = resized.internal.unwrap();
         assert_eq!(flow.cell_size, 0.004 * 25.4);
+        let RefinementRegion::Box {
+            name,
+            min,
+            max,
+            cell_size,
+        } = &wake_setup().scaled(1000.).refinement_regions[0];
+        let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+        assert_eq!(name, "wake");
+        assert!(near(min, &[20., 10., 0.]), "{min:?}");
+        assert!(near(max, &[70., 30., 20.]), "{max:?}");
+        assert!(near(&[*cell_size], &[0.8]), "{cell_size}");
         assert_eq!(
             flow.momentum,
             crate::internal_flow::Momentum::KOmegaSst {
@@ -315,6 +490,331 @@ mod tests {
         assert!(text.contains("max (3 3 3);"));
         assert!(text.contains("insidePoint (2.05 2.05 2.05);"));
         assert!(!text.contains("insidePoint (0.5 0.5 0.5)"));
+    }
+    /// A box refinement region (#130), 80 × 40 × 30 mm Flow box with 1.6 mm
+    /// cells and a 0.8 mm wake box: one halving step.
+    fn wake_setup() -> Setup {
+        Setup {
+            envelope_min: [0.; 3],
+            envelope_max: [0.08, 0.04, 0.03],
+            fluid_point: [0.002; 3],
+            cell_size: 0.0016,
+            refinement_regions: vec![RefinementRegion::Box {
+                name: "wake".into(),
+                min: [0.02, 0.01, 0.],
+                max: [0.07, 0.03, 0.02],
+                cell_size: 0.0008,
+            }],
+            ..Default::default()
+        }
+    }
+    #[tokio::test]
+    async fn a_box_region_is_meshed_finer_and_saved_with_the_case() {
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let case = test_dir.path().join("case");
+        let setup = wake_setup();
+        crate::of::create_case_with_setup(
+            &case,
+            false,
+            None,
+            Some(&setup),
+            &crate::initial::FieldInputs::default(),
+        )
+        .await
+        .unwrap();
+        let read = |p: &str| std::fs::read_to_string(case.join(p)).unwrap();
+        let dict: String = read("system/snappyHexMeshDict")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            dict.contains("region_wake { type box; min (0.02 0.01 0); max (0.07 0.03 0.02); }"),
+            "{dict}"
+        );
+        assert!(
+            dict.contains("region_wake { mode inside; level 1; }"),
+            "{dict}"
+        );
+        let saved: Setup = serde_json::from_str(&read("fluidcraft-domain.json")).unwrap();
+        assert_eq!(saved, setup);
+    }
+    /// Around an imported model the regions go into the same dictionary,
+    /// beside the model's surface, and the case's own entries stay.
+    #[test]
+    fn regions_are_written_around_an_imported_model_too() {
+        let solid = BoundingBox {
+            min: [0.01, 0.01, 0.005],
+            max: [0.024, 0.02, 0.01],
+        };
+        let mut setup = wake_setup();
+        setup.refinement_regions.push(RefinementRegion::Box {
+            name: "nose".into(),
+            min: [0.008, 0.008, 0.003],
+            max: [0.014, 0.022, 0.012],
+            cell_size: 0.0004,
+        });
+        let (_, dict) = crate::of::external_dicts(&solid, "part", false, Some(&setup)).unwrap();
+        let dict = dict.split_whitespace().collect::<Vec<_>>().join(" ");
+        for expected in [
+            "region_wake { type box; min (0.02 0.01 0); max (0.07 0.03 0.02); }",
+            "region_nose { type box; min (0.008 0.008 0.003); max (0.014 0.022 0.012); }",
+            "region_wake { mode inside; level 1; }",
+            "region_nose { mode inside; level 2; }",
+            "part { type triSurface; file \"part.stl\"; }",
+        ] {
+            assert!(dict.contains(expected), "{expected}: {dict}");
+        }
+        // Without regions, both dictionaries are as before.
+        let plain = Setup {
+            refinement_regions: Vec::new(),
+            ..wake_setup()
+        };
+        let config = crate::meshing::MeshingConfig {
+            geometry: solid,
+            box_margin: 0.5 * solid.max_extent(),
+            base_cell_size: solid.max_extent() / 10.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::of::external_dicts(&solid, "part", false, Some(&plain))
+                .unwrap()
+                .1,
+            crate::meshing::generate_snappy_hex_mesh_dict_at(
+                &config,
+                "part",
+                "part.stl",
+                plain.fluid_point
+            )
+        );
+        assert_eq!(
+            crate::of::box_dicts(Some(&plain)).1,
+            plain.box_snappy(crate::of::box_dicts(None).1.as_str())
+        );
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("refinement_regions").is_none(), "{json}");
+    }
+    /// A model file named like a region's entry (`region_wake.stl` beside a
+    /// region named `wake`) must not give the mesher two shapes with one
+    /// name: the model's surface takes the neutral name instead.
+    #[tokio::test]
+    async fn a_model_named_like_a_region_does_not_clash_with_it() {
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let mut setup = wake_setup();
+        setup.refinement_regions.push(RefinementRegion::Box {
+            name: "inside".into(),
+            min: [0.03, 0.01, 0.],
+            max: [0.04, 0.03, 0.02],
+            cell_size: 0.0008,
+        });
+        for stem in ["region_wake", "region", "region_inside"] {
+            let model = test_dir.path().join(format!("{stem}.stl"));
+            std::fs::write(
+                &model,
+                "solid part\nfacet normal 0 0 1\nouter loop\nvertex 0.01 0.01 0.005\nvertex 0.024 0.01 0.005\nvertex 0.01 0.02 0.01\nendloop\nendfacet\nendsolid part\n",
+            )
+            .unwrap();
+            let case = test_dir.path().join(format!("case {stem}"));
+            crate::of::create_case_with_setup(
+                &case,
+                false,
+                Some(crate::of::GeometryProfile {
+                    input: model,
+                    scale: 1.,
+                    solidcraft: None,
+                    add_layers: false,
+                }),
+                Some(&setup),
+                &crate::initial::FieldInputs::default(),
+            )
+            .await
+            .unwrap();
+            let dict = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
+            let dict = dict.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                dict.contains("importedSurface { type triSurface; file \"importedSurface.stl\"; }"),
+                "{stem}: {dict}"
+            );
+            assert!(!dict.contains(&format!("\"{stem}.stl\"")), "{stem}: {dict}");
+            assert_eq!(dict.matches("region_wake {").count(), 2, "{stem}: {dict}");
+            assert_eq!(dict.matches("region_inside {").count(), 2, "{stem}: {dict}");
+        }
+        // Called with such a name directly, the dictionaries are refused
+        // rather than written with two shapes of one name.
+        let solid = BoundingBox {
+            min: [0.01, 0.01, 0.005],
+            max: [0.024, 0.02, 0.01],
+        };
+        for stem in ["region_wake", "region"] {
+            let error = crate::of::external_dicts(&solid, stem, false, Some(&setup))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("same name"), "{stem}: {error}");
+        }
+    }
+    /// A mesher template without the places the regions go in can't have
+    /// them dropped quietly: writing it fails, in release builds too.
+    #[test]
+    fn regions_without_their_place_in_the_template_are_not_dropped() {
+        let template = crate::of::box_dicts(None).1;
+        for broken in [
+            template.replacen("geometry\n{\n", "geometry {\n", 1),
+            template.replacen("    refinementRegions\n    {\n", "", 1),
+            format!("{template}\ngeometry\n{{\n}}\n"),
+        ] {
+            let setup = wake_setup();
+            let written = std::panic::catch_unwind(|| setup.with_refinement_regions(&broken));
+            assert!(written.is_err(), "{broken}");
+            // Without regions there is nothing to place: left as it is.
+            let plain = Setup::default();
+            assert_eq!(plain.with_refinement_regions(&broken), broken);
+        }
+    }
+    #[test]
+    fn a_region_size_rounds_to_the_nearest_halving_step_and_at_least_one() {
+        let level = |cell_size: f64| {
+            RefinementRegion::Box {
+                name: "r".into(),
+                min: [0.; 3],
+                max: [1.; 3],
+                cell_size,
+            }
+            .level(0.0016)
+        };
+        assert_eq!(level(0.0015), 1, "just below the base size: one step");
+        assert_eq!(level(0.0008), 1);
+        assert_eq!(level(0.0006), 1, "2.67 times finer: nearest is one step");
+        assert_eq!(level(0.0005), 2, "3.2 times finer: nearest is two steps");
+        assert_eq!(level(0.0004), 2);
+        assert_eq!(level(0.0001), 4);
+    }
+    #[test]
+    fn regions_that_cant_be_meshed_as_asked_are_refused() {
+        wake_setup().validate(None).unwrap();
+        let with = |change: &dyn Fn(&mut RefinementRegion)| {
+            let mut setup = wake_setup();
+            change(&mut setup.refinement_regions[0]);
+            setup.validate(None).unwrap_err().to_string()
+        };
+        let set = |region: &mut RefinementRegion, from: [f64; 3], to: [f64; 3]| match region {
+            RefinementRegion::Box { min, max, .. } => {
+                *min = from;
+                *max = to;
+            }
+        };
+        let cell = |region: &mut RefinementRegion, size: f64| match region {
+            RefinementRegion::Box { cell_size, .. } => *cell_size = size,
+        };
+        let rename = |region: &mut RefinementRegion, to: &str| match region {
+            RefinementRegion::Box { name, .. } => *name = to.into(),
+        };
+        for size in [0.0016, 0.002, 0., -0.0008] {
+            let error = with(&|r| cell(r, size));
+            assert!(
+                error.contains("smaller than the base cell size"),
+                "{size}: {error}"
+            );
+        }
+        for size in [f64::NAN, f64::INFINITY] {
+            let error = with(&|r| cell(r, size));
+            assert!(error.contains("finite"), "{size}: {error}");
+        }
+        // Too many halvings for the mesher's refinement levels: 30 at most.
+        // 0.0016 m / 2^30.6 rounds to 31 steps; / 2^30 is the last allowed.
+        for size in [5e-324, 1e-300, 1e-20, 0.0016 / 2f64.powf(30.6)] {
+            let error = with(&|r| cell(r, size));
+            assert!(
+                error.contains("too small")
+                    && error.contains("30 times")
+                    && error.contains("to 1.490e-12 m"),
+                "{size}: {error}"
+            );
+        }
+        let mut finest = wake_setup();
+        cell(&mut finest.refinement_regions[0], 0.0016 / 2f64.powi(30));
+        finest.validate(None).unwrap();
+        assert_eq!(finest.refinement_regions[0].level(0.0016), 30);
+        let error = with(&|r| set(r, [0.02, f64::NAN, 0.], [0.07, 0.03, 0.02]));
+        assert!(error.contains("finite"), "{error}");
+        // Corners swapped on one axis, or flat.
+        for (min, max) in [
+            ([0.07, 0.01, 0.], [0.02, 0.03, 0.02]),
+            ([0.02, 0.01, 0.01], [0.07, 0.03, 0.01]),
+        ] {
+            let error = with(&|r| set(r, min, max));
+            assert!(error.contains("minimum corner must be below"), "{error}");
+        }
+        // Outside the Flow box, or only touching it.
+        for (min, max) in [
+            ([0.09, 0.01, 0.], [0.1, 0.03, 0.02]),
+            ([0.08, 0.01, 0.], [0.1, 0.03, 0.02]),
+            ([0.02, 0.01, -0.02], [0.07, 0.03, 0.]),
+        ] {
+            let error = with(&|r| set(r, min, max));
+            assert!(error.contains("outside the Flow box"), "{error}");
+        }
+        // Partly outside is fine: the mesher refines the part inside.
+        let mut setup = wake_setup();
+        set(
+            &mut setup.refinement_regions[0],
+            [0.05, 0.01, 0.],
+            [0.2, 0.03, 0.02],
+        );
+        setup.validate(None).unwrap();
+        // Names become words in the mesher's settings: nothing but letters,
+        // digits and underscores reaches that file.
+        assert!(with(&|r| rename(r, "")).contains("needs a name"));
+        for name in [
+            "wake zone",
+            "wake;",
+            "wake}",
+            "a{ type box; }",
+            "$wake",
+            "wake\n",
+            "\"wake\"",
+            "wäke",
+            "../wake",
+            "#include",
+            "wake//",
+        ] {
+            let error = with(&|r| rename(r, name));
+            assert!(error.contains("only letters"), "{name:?}: {error}");
+        }
+        let mut twice = wake_setup();
+        twice
+            .refinement_regions
+            .push(twice.refinement_regions[0].clone());
+        let error = twice.validate(None).unwrap_err().to_string();
+        assert!(
+            error.contains("unique") && error.contains("\"wake\""),
+            "{error}"
+        );
+        // Internal flow has no Flow box: refused, not silently dropped.
+        let internal = Setup {
+            internal: Some(crate::internal_flow::InternalFlow::default()),
+            ..wake_setup()
+        };
+        let error = internal.validate(None).unwrap_err().to_string();
+        assert!(error.contains("not available for Internal flow"), "{error}");
+    }
+    #[test]
+    fn region_json_is_flat_and_unknown_keys_are_refused() {
+        let region: RefinementRegion = serde_json::from_str(
+            r#"{"name":"wake","shape":"box","min":[0,0,0],"max":[1,1,1],"cell_size":0.1}"#,
+        )
+        .unwrap();
+        assert_eq!(region.name(), "wake");
+        assert_eq!(region.cell_size(), 0.1);
+        for bad in [
+            r#"{"name":"wake","shape":"box","min":[0,0,0],"max":[1,1,1],"cell_size":0.1,"level":3}"#,
+            r#"{"name":"wake","shape":"cone","min":[0,0,0],"max":[1,1,1],"cell_size":0.1}"#,
+            r#"{"name":"wake","min":[0,0,0],"max":[1,1,1],"cell_size":0.1}"#,
+            r#"{"name":"wake","shape":"box","min":[0,0,0],"cell_size":0.1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<RefinementRegion>(bad).is_err(),
+                "{bad}"
+            );
+        }
     }
     #[tokio::test]
     async fn rejected_import_leaves_destination_retryable() {
