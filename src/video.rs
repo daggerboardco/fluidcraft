@@ -89,29 +89,27 @@ pub fn without_temporal_delimiters(data: &[u8]) -> Result<Vec<u8>, ObuError> {
     /// The OBU type of a temporal delimiter (AV1 specification, 6.2.2).
     const TEMPORAL_DELIMITER: u8 = 2;
     let mut sample = Vec::with_capacity(data.len());
-    let mut at = 0;
-    while at < data.len() {
-        let header = data[at];
+    let mut rest = data;
+    while let Some(&header) = rest.first() {
         let kind = (header >> 3) & 0b1111;
-        let extension = header & 0b100 != 0;
-        let has_size = header & 0b10 != 0;
-        let mut next = at + 1 + usize::from(extension);
-        if next > data.len() {
-            return Err(ObuError);
-        }
-        let end = if has_size {
-            let (size, read) = leb128(&data[next..])?;
-            next += read;
-            next.checked_add(size)
-                .filter(|end| *end <= data.len())
+        // The header byte, and the extension byte when it has one.
+        let header_len = 1 + usize::from(header & 0b100 != 0);
+        let after_header = rest.get(header_len..).ok_or(ObuError)?;
+        // Each OBU takes at least its header byte, so this always moves on.
+        let len = if header & 0b10 != 0 {
+            let (size, read) = leb128(after_header)?;
+            header_len
+                .checked_add(read)
+                .and_then(|n| n.checked_add(size))
                 .ok_or(ObuError)?
         } else {
-            data.len()
+            rest.len()
         };
+        let (obu, tail) = rest.split_at_checked(len).ok_or(ObuError)?;
         if kind != TEMPORAL_DELIMITER {
-            sample.extend_from_slice(&data[at..end]);
+            sample.extend_from_slice(obu);
         }
-        at = end;
+        rest = tail;
     }
     Ok(sample)
 }
