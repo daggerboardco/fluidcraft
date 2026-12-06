@@ -1448,3 +1448,7 @@ mod setup_solver_tests {
         assert_eq!(exit_code(&error), EXIT_TRY_AGAIN);
     }
 }
+
+#[cfg(test)]
+#[path = "cli_outer_faces_tests.rs"]
+mod outer_faces_tests;

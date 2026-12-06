@@ -25,6 +25,115 @@ pub struct Setup {
     /// when there are any, so a setup without them is written as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refinement_regions: Vec<RefinementRegion>,
+    /// The External volume's side groups (#159), each Slip/Symmetry
+    /// unless a wall is chosen (docs/adr/0026). Saved only when one is a
+    /// wall, so a setup without them is Slip on every side.
+    #[serde(default, skip_serializing_if = "OuterFaces::is_default")]
+    pub outer_faces: OuterFaces,
+}
+/// The condition on each side group of the External volume (#159): the
+/// generated box's faces other than the inlet and the outlet, which keep
+/// theirs. Interim: once the External volume is a part (#17), these are
+/// conditions on its faces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct OuterFaces {
+    /// The face below (y minimum), patch `lowerWall`.
+    #[serde(skip_serializing_if = "Side::is_default")]
+    pub lower: Side,
+    /// The face above (y maximum), patch `upperWall`.
+    #[serde(skip_serializing_if = "Side::is_default")]
+    pub upper: Side,
+    /// The two faces at the z ends, patch `sideWalls`.
+    #[serde(skip_serializing_if = "Side::is_default")]
+    pub sides: Side,
+}
+/// A side group's condition: Slip/Symmetry (docs/adr/0010) or a no-slip
+/// wall.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    /// Slip/Symmetry: no friction and no flow through the face.
+    #[default]
+    Slip,
+    /// A no-slip wall.
+    Wall,
+}
+/// A field file of an External flow case, for the condition a side group
+/// gets in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    U,
+    P,
+    Nut,
+    NuTilda,
+}
+impl Side {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    /// What this side's patch gets in `field`, inside its braces: Slip is
+    /// OpenFOAM's `slip` for velocity and zero gradient for the others, as
+    /// Internal flow's Slip/Symmetry (docs/adr/0010); a wall is no-slip
+    /// with the conditions the box's walls had before #159.
+    pub fn condition(self, field: Field) -> &'static str {
+        match (self, field) {
+            (Self::Slip, Field::U) => "type slip;",
+            (Self::Wall, Field::U) => "type noSlip;",
+            (Self::Wall, Field::NuTilda) => "type fixedValue; value uniform 1e-05;",
+            (_, Field::P | Field::Nut | Field::NuTilda) => "type zeroGradient;",
+        }
+    }
+}
+impl OuterFaces {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    /// Each side group's patch in the generated box, with its condition.
+    pub fn patches(&self) -> [(&'static str, Side); 3] {
+        [
+            ("lowerWall", self.lower),
+            ("upperWall", self.upper),
+            ("sideWalls", self.sides),
+        ]
+    }
+}
+impl<'de> Deserialize<'de> for OuterFaces {
+    /// A group named twice, or one that is not a side group, is refused
+    /// with its name; the inlet and outlet are named as not choosable.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, Visitor};
+        struct Faces;
+        impl<'de> Visitor<'de> for Faces {
+            type Value = OuterFaces;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("the External volume's side groups (lower, upper, sides)")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<OuterFaces, A::Error> {
+                const GROUPS: &[&str] = &["lower", "upper", "sides"];
+                let mut faces = OuterFaces::default();
+                let mut seen = std::collections::BTreeSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let (group, side) = match key.as_str() {
+                        "lower" => ("lower", &mut faces.lower),
+                        "upper" => ("upper", &mut faces.upper),
+                        "sides" => ("sides", &mut faces.sides),
+                        "inlet" | "outlet" => {
+                            return Err(A::Error::custom(format!(
+                                "outer faces: the {key} keeps its condition and can't be chosen; only lower, upper and sides can"
+                            )))
+                        }
+                        _ => return Err(A::Error::unknown_field(&key, GROUPS)),
+                    };
+                    if !seen.insert(group) {
+                        return Err(A::Error::duplicate_field(group));
+                    }
+                    *side = map.next_value()?;
+                }
+                Ok(faces)
+            }
+        }
+        d.deserialize_map(Faces)
+    }
 }
 /// A refinement region (#129): a shape in the Flow box whose cells are
 /// made finer, never coarser, than the base cell size. Lengths in metres.
@@ -146,6 +255,7 @@ impl Default for Setup {
             outlet_pressure_pa: 0.,
             internal: None,
             refinement_regions: Vec::new(),
+            outer_faces: OuterFaces::default(),
         }
     }
 }
@@ -339,23 +449,11 @@ outlet {{ type fixedValue; value uniform {}; }}
 ",
             outlet, outlet
         );
-        for patch in [
-            Some("lowerWall"),
-            Some("upperWall"),
-            Some("sideWalls"),
-            surface,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            u.push_str(&format!(
-                "{patch} {{ type noSlip; }}
-"
-            ));
-            p.push_str(&format!(
-                "{patch} {{ type zeroGradient; }}
-"
-            ));
+        // The model's surface is a wall.
+        let surface = surface.map(|patch| (patch, Side::Wall));
+        for (patch, side) in self.outer_faces.patches().into_iter().chain(surface) {
+            u.push_str(&format!("{patch} {{ {} }}\n", side.condition(Field::U)));
+            p.push_str(&format!("{patch} {{ {} }}\n", side.condition(Field::P)));
         }
         u.push_str(
             "}
