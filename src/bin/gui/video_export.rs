@@ -474,27 +474,23 @@ impl Writer {
             }
         })
     }
-    /// Adds picture `index` (RGBA); returns how many pictures are in the
-    /// file now.
+    /// Adds picture `index` (RGBA).
     fn add(
         &mut self,
         index: usize,
         size: [u32; 2],
         mut rgba: Vec<u8>,
         stop: &dyn Fn() -> bool,
-    ) -> Result<usize, String> {
+    ) -> Result<(), String> {
         match self {
             Writer::Gif(encoder, delays) => {
                 let [w, h] = size.map(|v| v as u16);
                 let mut frame = gif::Frame::from_rgba_speed(w, h, &mut rgba, 10);
                 frame.delay = delays[index];
                 encoder.write_frame(&frame).map_err(|e| failed(&e))?;
-                Ok(index + 1)
+                Ok(())
             }
-            Writer::Mp4(mp4) => {
-                mp4.add(&rgba, stop)?;
-                Ok(mp4.muxed())
-            }
+            Writer::Mp4(mp4) => mp4.add(&rgba, stop),
         }
     }
     /// Completes the file and returns it.
@@ -515,10 +511,9 @@ impl Writer {
 /// waited for.
 pub(super) struct Job {
     sender: Option<mpsc::SyncSender<Picture>>,
-    /// Pictures the worker has taken so far.
+    /// Pictures encoded so far (MP4's encoder holds the last few until the
+    /// file is completed, a fraction of a second).
     written: Arc<AtomicUsize>,
-    /// Pictures in the file so far (MP4's encoder holds a few back).
-    encoded: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     result: mpsc::Receiver<Result<(), String>>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -544,12 +539,11 @@ impl Job {
         let (sender, pictures) = mpsc::sync_channel::<Picture>(AHEAD);
         let (done, result) = mpsc::channel();
         let written = Arc::new(AtomicUsize::new(0));
-        let encoded = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let rgba = Arc::new(std::sync::Mutex::new(Vec::new()));
         let worker = {
-            let (written, encoded, cancel) = (written.clone(), encoded.clone(), cancel.clone());
+            let (written, cancel) = (written.clone(), cancel.clone());
             #[cfg(test)]
             let rgba = rgba.clone();
             std::thread::spawn(move || {
@@ -578,13 +572,11 @@ impl Job {
                         let rgba_pixels = raster(&picture);
                         #[cfg(test)]
                         rgba.lock().unwrap().push(rgba_pixels.clone());
+                        writer.add(index, plan.size, rgba_pixels, &stop)?;
                         written.fetch_add(1, Ordering::Relaxed);
-                        let in_file = writer.add(index, plan.size, rgba_pixels, &stop)?;
-                        encoded.store(in_file, Ordering::Relaxed);
                         ctx.request_repaint();
                     }
                     let file = writer.finish(&stop)?;
-                    encoded.store(plan.count, Ordering::Relaxed);
                     file.sync_all().map_err(|e| failed(&e))?;
                     drop(file);
                     partial.commit()
@@ -596,7 +588,6 @@ impl Job {
         Self {
             sender: Some(sender),
             written,
-            encoded,
             cancel,
             result,
             worker: Some(worker),
@@ -619,9 +610,8 @@ impl Job {
             }
         }
     }
-    /// Pictures in the file so far.
-    pub(super) fn encoded(&self) -> usize {
-        self.encoded.load(Ordering::Relaxed)
+    pub(super) fn written(&self) -> usize {
+        self.written.load(Ordering::Relaxed)
     }
     pub(super) fn sent(&self) -> usize {
         self.sent
@@ -931,7 +921,7 @@ impl Export {
         let Phase::Running(run) = &self.phase else {
             return None;
         };
-        let (done, all) = (run.job.encoded(), run.frames.len());
+        let (done, all) = (run.job.written(), run.frames.len());
         Some((done as f32 / all.max(1) as f32, done, all))
     }
     /// Cancel: the worker stops and removes its hidden file; a file already

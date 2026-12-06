@@ -5,11 +5,15 @@ use fluidcraft::video::{frame_time, without_temporal_delimiters, yuv420_from_rgb
 use rav1e::prelude::*;
 use std::io::{BufWriter, Write};
 
-/// rav1e's speed preset (0 slowest and best, 10 fastest). 10 keeps a
-/// 1080p export of about a hundred frames to seconds on a desktop
-/// (measured in #143); the pictures are flat colours and text, which the
-/// fast tools code well.
+/// rav1e's speed preset (0 slowest and best, 10 fastest). Measured in
+/// #143 (100 frames at 1080p, 16-core desktop): speed 10 encodes a picture
+/// in about 28 ms with [`TILES`], and the whole export (drawing, rasterising
+/// and encoding) takes 7.7 s; speeds 8 and 9 took 14 s for files only 10 %
+/// smaller.
 pub(super) const SPEED: u8 = 10;
+/// Tiles a picture is cut into, encoded in parallel: 4 made encoding 1.8
+/// times faster than rav1e's own choice for 2 % more bytes (#143).
+pub(super) const TILES: usize = 4;
 /// rav1e's quantizer (0 lossless to 255): lower than its default of 100,
 /// so the colour bar's text and the slices' edges stay sharp.
 pub(super) const QUANTIZER: usize = 80;
@@ -23,8 +27,6 @@ pub(super) struct Mp4 {
     muxer: muxide::api::Muxer<BufWriter<std::fs::File>>,
     size: [u32; 2],
     fps: u32,
-    /// Frames in the file so far.
-    muxed: usize,
 }
 
 fn failed(e: &dyn std::fmt::Display) -> String {
@@ -50,6 +52,7 @@ impl Mp4 {
         });
         settings.quantizer = QUANTIZER;
         settings.max_key_frame_interval = KEY_FRAMES_EVERY;
+        settings.tiles = TILES;
         // One packet per picture, in order, as soon as it is encoded.
         settings.low_latency = true;
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -72,17 +75,12 @@ impl Mp4 {
             muxer,
             size,
             fps,
-            muxed: 0,
         })
     }
 
-    /// Frames in the file so far.
-    pub(super) fn muxed(&self) -> usize {
-        self.muxed
-    }
-
     /// Encodes one picture (RGBA, `size` pixels) and writes the frames the
-    /// encoder has finished. `stop` is asked between frames.
+    /// encoder has finished (it holds a few back until [`Mp4::finish`]).
+    /// `stop` is asked between frames.
     pub(super) fn add(&mut self, rgba: &[u8], stop: &dyn Fn() -> bool) -> Result<(), String> {
         let yuv = yuv420_from_rgba(rgba, self.size);
         let mut frame = self.encoder.new_frame();
@@ -113,7 +111,6 @@ impl Mp4 {
                     self.muxer
                         .write_video(at, &sample, packet.frame_type == FrameType::KEY)
                         .map_err(|e| failed(&e))?;
-                    self.muxed += 1;
                 }
                 Err(EncoderStatus::Encoded) => continue,
                 Err(EncoderStatus::NeedMoreData | EncoderStatus::LimitReached) => return Ok(()),

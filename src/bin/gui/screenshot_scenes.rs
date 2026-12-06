@@ -1281,9 +1281,10 @@ fn animation_scenes() {
             app.fields.animation.repeat(),
             Some(fluidcraft::animation::Repeat::Bounce)
         );
-        // Export video… (#143): its dialog, then writing (two of the
-        // Bounce pass's pictures done) with progress and Cancel export. The
-        // larger size also writes a sample file at 720p.
+        // Export video… (#143): its dialog (MP4, AV1 video, by default),
+        // then writing (two of the Bounce pass's pictures done) with
+        // progress and Cancel export. The larger size also writes a sample
+        // MP4 file at 720p.
         use crate::video_export as v;
         std::thread::sleep(gap);
         shot.click(&mut app, v::EXPORT_VIDEO);
@@ -1291,7 +1292,7 @@ fn animation_scenes() {
             shot.frame(&mut app, vec![]);
         }
         shot.snap(&mut app, &dir, &format!("animation-export-dialog-{suffix}"));
-        let sample = dir.join(format!("animation-export-sample-{suffix}.gif"));
+        let sample = dir.join(format!("animation-export-sample-{suffix}.mp4"));
         let (open, gate) = std::sync::mpsc::channel();
         app.fields.export.gate = Some(gate);
         app.fields.export.chooser = Some(v::chooser_answering(sample.clone()));
