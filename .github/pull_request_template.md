@@ -20,7 +20,7 @@ and validated. Explain failed, skipped and unavailable checks. -->
 
 ## Review
 
-- [ ] Independent review verdict recorded in this PR (not by the author).
+- [ ] Independent review verdict recorded in this PR, not by the author.
 - [ ] Relevant checks pass and findings resolved.
 - [ ] Outgoing content and commit messages sanitized.
 - [ ] Required owner approvals recorded; publication within authorization.
