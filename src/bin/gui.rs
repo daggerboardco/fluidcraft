@@ -566,6 +566,11 @@ struct Workspace {
     preview_reader: Option<home::PreviewReader>,
     preview_source: Option<home::PreviewSource>,
     preview_mesh: Option<fluidcraft::geometry::StlMesh>,
+    /// The hidden set's bodies are numbered by the file's bodies (#39), not
+    /// by faces that touch; saved with the view.
+    bodies_from_file: bool,
+    /// Said after the preview's own text (#39).
+    body_note: Option<String>,
     // The preview is small enough to draw in the viewport.
     preview_drawn: bool,
     recent: Vec<String>,
@@ -725,6 +730,8 @@ impl Default for Workspace {
             solving: false,
             preview_source: None,
             preview_mesh: None,
+            bodies_from_file: false,
+            body_note: None,
             preview_drawn: true,
             preview_reader: None,
             recent: Vec::new(),
@@ -1484,12 +1491,18 @@ impl Workspace {
                 self.domain
                     .mesh_settings(ui, &mut self.layers, !self.geometry.is_empty());
                 ui.separator();
-                let ready = self.mesh_ready();
-                ui.label(if ready {
-                    "The surface preview is not the volume mesh."
-                } else {
-                    toolbar::MESH_FIRST
-                });
+                let refused = self.bodies_blocker();
+                let ready = self.mesh_ready() && refused.is_none();
+                match &refused {
+                    Some(why) => accessibility::status(ui, why),
+                    None => {
+                        ui.label(if ready {
+                            "The surface preview is not the volume mesh."
+                        } else {
+                            toolbar::MESH_FIRST
+                        });
+                    }
+                }
                 if let Some(summary) = self.existing_mesh_summary() {
                     accessibility::status(ui, &summary);
                 }

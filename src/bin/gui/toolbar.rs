@@ -153,7 +153,9 @@ impl Workspace {
                 }
             }
             _ => {
-                if self.mesh_ready() {
+                if let Some(why) = self.bodies_blocker() {
+                    self.announce(&why);
+                } else if self.mesh_ready() {
                     self.start(self.mesh_command());
                 } else {
                     self.announce(MESH_FIRST);

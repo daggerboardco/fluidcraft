@@ -240,4 +240,4 @@ pub(super) enum GeometryEvent {
 
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "geometry_tree_tests.rs"]
-mod tests;
+pub(super) mod tests;
