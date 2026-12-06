@@ -487,3 +487,32 @@ fn a_link_where_the_file_goes_is_refused_and_nothing_is_written() {
         .file_type()
         .is_symlink());
 }
+
+#[test]
+fn the_dialog_closes_when_the_animation_ends() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = SIZES[0];
+    let ctx = context();
+    let mut app = animated(&ctx, size, &case);
+    click(&mut app, &ctx, size, EXPORT_VIDEO);
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert!(app.fields.exporting());
+    // Leaving Results ends the Animation, and the dialog with it.
+    app.navigate(crate::Route::Setup(crate::GEOMETRY));
+    frame_at(&mut app, &ctx, size, vec![]);
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert!(!app.fields.exporting());
+    assert!(
+        app.fields
+            .status
+            .contains("Export video closed: the Animation ended"),
+        "{}",
+        app.fields.status
+    );
+    let t = tree(&mut app, &ctx, size);
+    assert!(!t
+        .nodes
+        .iter()
+        .any(|(_, n)| n.role() == Role::Dialog && n.label() == Some(TITLE)));
+}
