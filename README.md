@@ -96,6 +96,8 @@ packages. On the first start, Fluidcraft offers to set up the solver.
 #### Prerequisites
 
 - Rust toolchain (edition 2021+, tested on 1.98).
+- NASM, for the application on x86_64 (`nasm` in most distributions): the AV1 video
+  encoder behind Export video's MP4 files assembles its x86_64 code with it.
 - OpenFOAM — install a distro build (`openfoam` / `distro-clean`) and **source
   its `bashrc`** so `blockMesh`, solvers, etc. are on `PATH`.
 

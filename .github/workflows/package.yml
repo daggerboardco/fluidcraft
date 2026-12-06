@@ -76,11 +76,12 @@ jobs:
           toolchain: stable
 
       # Build headers only; the display libraries are loaded at run time (ci.yml).
+      # NASM assembles the AV1 encoder's x86_64 code.
       - name: Install build packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev file
+            libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev file nasm
 
       - name: Cache cargo registry
         uses: actions/cache@v6

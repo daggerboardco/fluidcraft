@@ -29,6 +29,7 @@ the same AppImage on that runner and on `ubuntu-latest`.
   It is a build tool, not a dependency of the app. Its settings are
   `[package.metadata.packager]` in `Cargo.toml`.
 - eframe's build headers: `libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`, and `file`.
+- `nasm`: the AV1 encoder Export video's MP4 files use assembles its x86_64 code with it.
 - Network access: cargo-packager downloads its AppImage tools (`AppRun`,
   `linuxdeploy` and `linuxdeploy-plugin-appimage`) on first use.
 

@@ -74,9 +74,64 @@ All are pure Rust, compiled into the GUI; none has a build script or C code.
 | `weezl` | 0.1.12 | MIT OR Apache-2.0 | gif's LZW compression; already in Cargo.lock through png |
 
 GIF's LZW compression was patented; those patents expired in 2003 (United States) and
-2004 (Europe and Japan). MP4 (H.264) is not included: every H.264 encoder needs a codec
-patent licence, a binary download, copyleft terms or a large native build, so adding one
-waits for the owner's decision (licensing.md, Video export).
+2004 (Europe and Japan).
+
+## Export video's MP4 writer (`gui` feature, #143)
+
+MP4 files hold AV1 video (licensing.md, Video export). Exact registry manifests and the
+licence files in the published crates (`~/.cargo/registry` copies of the pinned versions)
+were read before use. All are Rust, compiled into the GUI; rav1e's `asm` feature also
+assembles its own x86_64 assembly with NASM at build time (a build tool, not shipped).
+The compiled set is `cargo tree --features gui -e normal,build` after the change; the
+crates added to Cargo.lock but not compiled are listed last.
+
+| Crate | Exact pin | License (files in the crate) | Notes |
+|---|---|---|---|
+| `rav1e` | 0.8.1 | BSD-2-Clause (`LICENSE`) and the AOMedia Patent License 1.0 (`PATENTS`) | The AV1 encoder; [registry](https://crates.io/crates/rav1e/0.8.1), [upstream](https://github.com/xiph/rav1e). Features `threading`, `asm` only |
+| `muxide` | 0.5.0 | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | Writes the MP4 file; [registry](https://crates.io/crates/muxide/0.5.0). Default features off (no command-line program) |
+| `v_frame` | 0.3.9 | BSD-2-Clause (`LICENSE`) | rav1e's picture planes |
+| `av1-grain` | 0.2.5 | BSD-2-Clause (`LICENSE`) | rav1e's film grain tables (unused by Fluidcraft's settings) |
+| `av-scenechange` | 0.14.1 | MIT (`LICENSE`) | rav1e's scene-change detection |
+| `y4m` | 0.8.0 | MIT (`LICENSE`) | through av-scenechange |
+| `aligned` | 0.4.3 | MIT OR Apache-2.0 | |
+| `aligned-vec` | 0.6.4 | MIT (`LICENSE`) | |
+| `as-slice` | 0.2.1 | MIT OR Apache-2.0 | |
+| `arg_enum_proc_macro` | 0.3.4 | MIT (`LICENSE`) | build time (procedural macro) |
+| `bitstream-io` | 4.10.0 | MIT OR Apache-2.0 (manifest `MIT/Apache-2.0`) | |
+| `equator`, `equator-macro` | 0.4.2 | MIT (`LICENSE`) | |
+| `itertools` | 0.14.0 | MIT OR Apache-2.0 | |
+| `maybe-rayon` | 0.1.1 | MIT (`LICENSE`) | |
+| `new_debug_unreachable` | 1.0.6 | MIT (`LICENSE-MIT`) | |
+| `no_std_io2` | 0.9.4 | Apache-2.0 OR MIT | |
+| `noop_proc_macro` | 0.3.0 | MIT (`LICENSE`) | build time (procedural macro) |
+| `num-bigint`, `num-integer`, `num-rational` | 0.4.8, 0.1.47, 0.4.2 | MIT OR Apache-2.0 | |
+| `num-derive` | 0.4.2 | MIT OR Apache-2.0 | build time (procedural macro) |
+| `paste`, `pastey` | 1.0.15, 0.1.1 | MIT OR Apache-2.0 | build time (procedural macros) |
+| `profiling-procmacros` | 1.0.18 | MIT OR Apache-2.0 (manifest; the crate has no licence file, upstream [profiling](https://github.com/aclysma/profiling) has both) | build time (procedural macro) |
+| `simd_helpers` | 0.1.1 | MIT (`LICENSE`, `THIRD_PARTY_NOTICES.md`: no third-party code) | build time (procedural macro) |
+| `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | |
+| `built` | 0.8.1 | MIT (`LICENSE`) | rav1e's build script |
+| `nasm-rs` | 0.3.2 | MIT OR Apache-2.0 | rav1e's build script: runs NASM |
+
+In Cargo.lock but not compiled (optional features of the crates above): `arbitrary` 1.5.0,
+`libfuzzer-sys` 0.4.13 ((MIT OR Apache-2.0) AND NCSA), `interpolate_name` 0.2.4 (MIT),
+`rand` 0.9.5, `rand_chacha` 0.9.0, `rand_core` 0.9.5 and `ppv-lite86` 0.2.21
+(MIT OR Apache-2.0).
+
+Shipped notices: the BSD 2-Clause licences of rav1e, v_frame and av1-grain are
+reproduced in [rav1e.txt](rav1e.txt), and the AOMedia Patent License 1.0, which section
+1.2.1 requires with every binary distribution, in
+[AOMedia-Patent-License-1.0.txt](AOMedia-Patent-License-1.0.txt) (rav1e's `PATENTS`,
+byte for byte). Both are in `LICENSES/`, which the AppImage and the binary archive carry
+(packaging/linux/README.md).
+
+Test only (`[dev-dependencies]`, never shipped): `rav1d` 1.1.0, BSD-2-Clause (`COPYING`),
+an AV1 decoder the tests read exported MP4 files back with; default features off
+(8-bit only, no assembly). It adds to Cargo.lock, for the tests only: `assert_matches`
+1.5.0, `atomig` 0.4.3 and `atomig-macro` 0.4.0 (MIT OR Apache-2.0), `byteorder` 1.5.1
+(Unlicense OR MIT), `raw-cpuid` 11.6.0, `strum` 0.26.3 and `strum_macros` 0.26.4 (MIT),
+`to_method` 1.1.0 (CC0-1.0), `zerocopy` and `zerocopy-derive` 0.7.35
+(BSD-2-Clause OR Apache-2.0 OR MIT).
 
 ## External Tools (not bundled)
 
