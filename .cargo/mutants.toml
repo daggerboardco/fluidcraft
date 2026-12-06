@@ -12,4 +12,14 @@ exclude_globs = ["src/bin/**"]
 # `cargo mutants --list` prints it, e.g.
 #   # Logging only: what it prints is not behaviour.
 #   "src/progress.rs:.*replace log_line",
-exclude_re = []
+exclude_re = [
+    # Equivalent: with r21 exactly 1, ln r21 is 0 and the order iteration
+    # divides by it, so three_meshes returns None either way.
+    "^src/grid_convergence.rs:36:14: replace > with >= in three_meshes$",
+    # Equivalent: the iteration stops when successive orders differ by less
+    # than 1e-10. |Δp| equals 1e-10 exactly only when p is below about 1e-10
+    # (a meaningless order), and the two answers then differ by less than
+    # 1e-10. Exact line and column, so a moved line brings the mutant back for
+    # a new look.
+    "^src/grid_convergence.rs:58:29: replace < with <= in three_meshes$",
+]

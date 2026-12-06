@@ -38,7 +38,9 @@ pub fn three_meshes(fine: Sample, medium: Sample, coarse: Sample) -> Option<Conv
     }
     let e21 = medium.value - fine.value;
     let e32 = coarse.value - medium.value;
-    if e21 == 0.0 || e32 == 0.0 || fine.value == 0.0 {
+    // A zero difference makes ln|e32/e21| infinite or NaN below, so the
+    // iteration returns None for equal values without a check of its own.
+    if fine.value == 0.0 {
         return None;
     }
     let ratio = e32 / e21;
@@ -70,7 +72,8 @@ pub fn three_meshes(fine: Sample, medium: Sample, coarse: Sample) -> Option<Conv
         extrapolated,
         fine_difference,
         gci_fine: 1.25 * fine_difference / (r21.powf(p) - 1.0),
-        monotonic: ratio > 0.0,
+        // ratio is never ±0 or NaN here: those returned None above.
+        monotonic: ratio.is_sign_positive(),
     })
 }
 
@@ -171,6 +174,26 @@ mod tests {
             )
             .is_none(),
             "finest value zero"
+        );
+        // An oscillating sequence with r32 exactly 1 would give a finite
+        // (meaningless) order if the size check let it through.
+        assert!(
+            three_meshes(
+                Sample {
+                    h: 1.0,
+                    value: 1.00
+                },
+                Sample {
+                    h: 2.0,
+                    value: 1.02
+                },
+                Sample {
+                    h: 2.0,
+                    value: 0.99
+                }
+            )
+            .is_none(),
+            "coarse the same size as medium"
         );
     }
 }
