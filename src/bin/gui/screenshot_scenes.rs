@@ -19,6 +19,8 @@ const FRAMES: usize = 30;
 struct Shot {
     ctx: egui::Context,
     textures: HashMap<egui::TextureId, egui::ColorImage>,
+    /// The window's size: [`SIZE`] unless a scene asks for another.
+    size: egui::Vec2,
 }
 
 impl Shot {
@@ -26,13 +28,22 @@ impl Shot {
         Self {
             ctx: crate::stage_layout_tests::context(),
             textures: HashMap::new(),
+            size: SIZE,
+        }
+    }
+
+    /// A shot of a window `size` points wide and high.
+    fn at(size: egui::Vec2) -> Self {
+        Self {
+            size,
+            ..Self::new()
         }
     }
 
     fn frame(&mut self, app: &mut Workspace, events: Vec<egui::Event>) -> egui::FullOutput {
         let mut output = self.ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                 events,
                 ..Default::default()
             },
@@ -153,7 +164,7 @@ impl Shot {
             &self.ctx,
             output.shapes,
             output.pixels_per_point,
-            Rect::from_min_size(egui::Pos2::ZERO, SIZE),
+            Rect::from_min_size(egui::Pos2::ZERO, self.size),
             &self.textures,
         )
         .save(dir.join(file_name(name)))
@@ -1103,4 +1114,98 @@ fn solver_setup_scenes() {
     app.prefs_dialog.installs = preferences::Pending::Ready(Vec::new());
     until(&mut shot, &mut app, "Set up solver…");
     shot.save(&mut app, &dir, "solver-13-preferences-arch");
+}
+
+/// Animate (#139) at 900 × 600 and 1280 × 800: its dialog with Advanced
+/// shown, then the first frame, paused, with its time over the view, as
+/// `animate-*.png`. The case is a box of cells with a wave of |U| moving
+/// along it, saved at nine times.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn animation_scenes() {
+    use fluidcraft::test_mesh::Style;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let fixtures = crate::test_dirs::tempdir().unwrap();
+    let case = fixtures.path().join("saved-case");
+    std::fs::create_dir_all(&case).unwrap();
+    let (n, hi) = ([24, 12, 16], [3.0, 1.5, 2.0]);
+    let mesh = test_mesh::grid(n, [0.0; 3], hi);
+    test_mesh::write_mesh(&case, &mesh, Style::Binary { label64: false }, false);
+    let times = ["0", "0.25", "0.5", "0.75", "1", "1.25", "1.5", "1.75", "2"];
+    for time in times {
+        let t: f64 = time.parse().unwrap();
+        let u: Vec<[f64; 3]> = (0..mesh.cells)
+            .map(|c| {
+                let (i, k) = (c % n[0], c / (n[0] * n[1]));
+                let x = i as f64 / n[0] as f64;
+                let z = k as f64 / n[2] as f64;
+                let wave = (std::f64::consts::TAU * (x - 0.5 * t)).sin();
+                [1.0 + 0.5 * wave * (1.0 - (2.0 * z - 1.0).powi(2)), 0.0, 0.0]
+            })
+            .collect();
+        test_mesh::write_field(
+            &case,
+            time,
+            "U",
+            Style::Binary { label64: false },
+            false,
+            &[],
+            &u,
+        );
+    }
+    let case = case.to_string_lossy().into_owned();
+    for (size, suffix) in [(vec2(900.0, 600.0), "900x600"), (SIZE, "1280x800")] {
+        let mut shot = Shot::at(size);
+        let mut app = Workspace {
+            converter: None,
+            stage: SOLVE,
+            home_page: false,
+            case: case.clone(),
+            ..Default::default()
+        };
+        shot.frame(&mut app, vec![]);
+        app.select_branch(crate::study_tree::Branch::Results);
+        let ctx = shot.ctx.clone();
+        app.fields.auto_load(&ctx, &case);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.fields.reading() || app.fields.section().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.fields.status
+            );
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        shot.click(&mut app, crate::animation::ANIMATE);
+        assert_eq!(
+            app.fields.animation.state(),
+            crate::animation::State::Configuring,
+            "{} {:?}",
+            app.fields.status,
+            app.fields.animate_unavailable(!app.case_editable())
+        );
+        for _ in 0..3 {
+            shot.frame(&mut app, vec![]);
+        }
+        shot.click(&mut app, "Advanced");
+        shot.snap(&mut app, &dir, &format!("animate-dialog-{suffix}"));
+        shot.click(&mut app, "OK");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.fields.animation.state() != crate::animation::State::Ready || app.fields.cutting()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}",
+                app.fields.status
+            );
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        shot.snap(&mut app, &dir, &format!("animation-first-frame-{suffix}"));
+    }
 }

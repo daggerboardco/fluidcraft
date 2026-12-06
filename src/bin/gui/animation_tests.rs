@@ -188,6 +188,7 @@ fn the_dialog_shows_the_frames_and_memory_and_is_walked_by_keyboard() {
         enter(&mut app, &ctx, size);
         assert_eq!(app.fields.animation.state(), State::Configuring);
         let t = tree(&mut app, &ctx, size);
+        assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::False));
         assert!(
             t.nodes
                 .iter()
@@ -349,6 +350,7 @@ fn ok_reads_exactly_the_chosen_saved_times_then_shows_the_first_paused() {
         let t = tree(&mut app, &ctx, size);
         assert!(node(&t, READING_PROGRESS).is_some(), "{size:?}");
         assert!(node(&t, CANCEL_READING).is_some(), "{size:?}");
+        assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::True));
         assert_eq!(app.fields.data.as_ref().unwrap().time, "2");
         assert_eq!(app.fields.status, "Reading 3 frames of |U|…");
         release.send(()).unwrap();

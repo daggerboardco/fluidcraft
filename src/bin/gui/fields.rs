@@ -879,7 +879,8 @@ impl View {
     /// right.
     pub(super) fn animate_tool(&mut self, ui: &mut egui::Ui, locked: bool, size: f32) {
         use super::animation as a;
-        let pressed = self.animation.active();
+        // Pressed once OK starts the Animation: while reading and after.
+        let pressed = matches!(self.animation.state(), a::State::Reading | a::State::Ready);
         let unavailable = self.animate_unavailable(locked);
         if a::animate_button(ui, pressed, unavailable, size).clicked() {
             self.toggle_animation();
