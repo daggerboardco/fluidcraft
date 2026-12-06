@@ -67,5 +67,5 @@ Scenario → execution → history → retained Results workflow on the integrat
 including source labels after edits, named variations, deletion confirmation and
 save/reopen. Qualified example copies and native acceptance of the manual
 geometry-assignment review gate are not established by these software tests.
-Exact-head CI and independent/code-owner
-review must be checked separately; default CI does not exercise GUI-feature tests.
+Exact-head CI and an independent review
+verdict must be checked separately; default CI does not exercise GUI-feature tests.
