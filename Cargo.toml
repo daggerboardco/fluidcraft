@@ -57,12 +57,17 @@ zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate
 [features]
 default = []
 gui-tests = ["gui", "solidcraft-ui-kit/test-support"]
-gui = ["dep:rfd", "dep:eframe", "dep:solidcraft-ui-kit", "dep:solidcraft-look", "dep:solidcraft-theme", "dep:solidcraft-ui-text", "dep:solidcraft-ui-registry"]
+gui = ["dep:rfd", "dep:eframe", "dep:solidcraft-ui-kit", "dep:solidcraft-look", "dep:solidcraft-theme", "dep:solidcraft-ui-text", "dep:solidcraft-ui-registry", "dep:gif"]
 
 [[bin]]
 name = "fluidcraft-gui"
 path = "src/bin/gui.rs"
 required-features = ["gui"]
+
+# Export video's GIF writer (#143): pure Rust; licence in LICENSES/DEPENDENCIES.md.
+[dependencies.gif]
+version = "=0.14.2"
+optional = true
 
 [dependencies.rfd]
 version = "=0.18.0"
