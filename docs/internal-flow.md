@@ -233,14 +233,18 @@ FLUIDCRAFT_VERIFY_RANKS=4 cargo test --release --test pipe_verification_openfoam
 - Laminar Poiseuille, Re = 100, 150 mm (15 D), 3 wall layers: the pressure gradient
   between the sections at 80 and 130 mm against 32 ν U / D², and the largest speed on
   the 130 mm section against 2 U. U is the outlet's Q / A and D the section's
-  area-equivalent diameter. Tolerance 3 % each.
+  area-equivalent diameter. Tolerances: V1 and V2 in the
+  [verification contract](verification.md).
 - Turbulent, Re = 10,000, k-omega SST with 5 wall layers and the automatic mixing
   length, 600 mm (60 D). The profile counts as developed when the section maximum
   of |U| changes by less than 1 % between 35 and 50 D. The friction factor
   f = 2 D (dp/dx) / U² between 35 and 50 D is compared with Blasius (0.316 Re^-¼),
-  tolerance 10 % (the usual spread of RANS with wall functions for developed pipe
-  flow), with the smooth-pipe Haaland value printed alongside. The wall y+ from the
-  yPlus function object must average 1–10 with a maximum below 30.
+  with the smooth-pipe Haaland value printed alongside, and the wall y+ is read from
+  the yPlus function object. Tolerances: V4 and V5 in the
+  [verification contract](verification.md).
+- Grid sensitivity: the laminar case on three of the app's meshes (cell sizes 1.0, 0.707
+  and 0.5 mm), `laminar_pipe_grid_convergence`; V3 in the
+  [verification contract](verification.md), which records the measured result.
 
 The errors measured are recorded in the pipe example's README
 (`examples/pipe/README.md`). The pipe example's own reference values and their check
