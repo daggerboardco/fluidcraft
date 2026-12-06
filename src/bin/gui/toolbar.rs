@@ -1,6 +1,6 @@
 //! The top toolbar over the viewport (#105), the same on every setup stage:
 //! Solve with its readiness list and, on Results, the Slice tool, which adds a
-//! slice (#106), and Animate at the right end (#139). The view is navigated on the view itself (mouse, compass and
+//! slice (#106), and the Animation controls, led by Animate, at the right end (#139). The view is navigated on the view itself (mouse, compass and
 //! keys) and from View → Camera and surface, not from the toolbar (#131).
 use super::*;
 
@@ -256,7 +256,8 @@ impl Workspace {
         slice
     }
 
-    /// The toolbar: Solve, and on Results the Slice tool. It wraps at
+    /// The toolbar: Solve, and on Results the Slice tool and the Animation
+    /// controls. It wraps at
     /// narrow widths.
     pub(super) fn viewport_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
@@ -268,11 +269,10 @@ impl Workspace {
                 if kit::icon_button_at(ui, rect, "section", "Slice").clicked() {
                     self.toolbar_slice();
                 }
-                // Animate at the right end (#139).
+                // The Animation controls, led by Animate, at the right end
+                // (#139, #137).
                 let locked = !self.case_editable();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.fields.animate_tool(ui, locked, SIZE);
-                });
+                self.fields.animate_tool(ui, locked, SIZE);
             }
         });
     }

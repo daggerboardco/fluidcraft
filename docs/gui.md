@@ -175,7 +175,7 @@ Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its t
 tools not built yet are greyed out, and the tab switches to Results once results exist.
 There is no Stage list, Case → stage, stage tab row, app bar or Previous/Next button.
 The toolbar over the viewport (the View toolbar) holds Solve and, on
-Results, Slice and, at its right end, Animate, with Export video…, Loop, Step back, Play (Pause while playing) and Step forward to its left while an Animation is shown ([saved results](saved-fields.md#animation)); it has no view buttons (#131). The view is navigated on the view itself:
+Results, Slice and, at its right end, the Animation controls: Animate (a labelled button like Solve: the film strip and "Animate") first, then Export video…, Loop, Step back, Play (Pause while playing) and Step forward while an Animation is shown ([saved results](saved-fields.md#animation)); it has no view buttons (#131). The view is navigated on the view itself:
 drag the compass (top right of the Geometry and Results views) to orbit, Shift while dragging snaps to
 the nearest axis view, click an axis tip to look along it or its fit chip to fit; right-drag
 orbits, middle-drag pans and the wheel zooms; with the view focused, arrows orbit,
@@ -295,7 +295,7 @@ material retains its own terms, including SIL OFL 1.1 for IBM Plex fonts.
 
 A few icons are Fluidcraft's own, added over the look's icon set
 (`src/bin/gui/icons.rs`; the masters are in `src/bin/gui/icons/`): Solve's lightning
-bolt, Animate's film strip, Step back and Step forward, Pause, Loop and Bounce (Play is the kit's own
+bolt, Animate's film strip (and its one-colour silhouette with the holes cut out, for the labelled button), Step back and Step forward, Pause, Loop and Bounce (Play is the kit's own
 `play`, used only for an Animation). They are Apache-2.0 ([licensing](../licensing.md#fluidcraft-icons)). A master
 uses only what the kit's renderer reads: `<path>` with absolute `M`, `L`, `C`, `Q`,
 `A` and `Z`, `<circle>`, `<g>`, `<mask>` and `<clipPath>`, in the look's palette

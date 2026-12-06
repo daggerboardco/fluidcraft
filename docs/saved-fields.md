@@ -60,7 +60,8 @@ field and cancel a running load; a document write alone keeps them.
 
 ## Animation
 
-**Animate**, at the right end of the **View toolbar** on Results (#139), animates the
+**Animate**, a labelled button like Solve that leads the Animation controls at the right end of
+the **View toolbar** on Results (#139), animates the
 Scenario's saved times. It is greyed out, saying why, with fewer than two saved times,
 before a field is loaded and while an operation holds the case. It opens a short
 dialog: a **Resolution** slider (Low, Medium, High: every 4th, every 2nd or every saved
@@ -102,7 +103,7 @@ again; each end frame is shown once per turn), then off (the Loop icon unpressed
 button is named and drawn for its mode and shown pressed while Loop or Bounce is on; a
 new mode takes effect at once, playing or paused. It starts off for each Animation.
 
-**Step back** and **Step forward**, beside Play on the View toolbar (#140), or comma and
+**Step back** and **Step forward**, either side of Play on the View toolbar (#140), or comma and
 period with the view focused, show the frame before or after in time order (in every Loop
 mode, and whichever way Bounce is going), pausing first if it is
 playing, and say its number and time ("Frame 4 of 9, t = 3.1 s."). They stop at the
@@ -118,7 +119,7 @@ coloured by the field, and the colour bar says "over all frames". It is computed
 the frames are read and again only when the slices drawn or the choice change, not on
 each step.
 
-**Export video…**, left of Loop on the View toolbar while an Animation is shown (#143),
+**Export video…**, right after Animate (left of Loop) on the View toolbar while an Animation is shown (#143),
 saves it as a file. Its dialog offers the **Format** (GIF; MP4 is shown greyed out,
 saying why: no MP4 (H.264) encoder is included yet, see [licensing](../licensing.md#video-export))
 and the **Size**: the view's own size in pixels (the default), 720p (1280 × 720), 1080p

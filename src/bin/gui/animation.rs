@@ -1,5 +1,6 @@
-//! Animation of the active Scenario's saved times (#137, #139). Animate, at
-//! the right end of the View toolbar on Results, opens a short dialog that
+//! Animation of the active Scenario's saved times (#137, #139). Animate, first
+//! in the Animation controls at the right of the View toolbar on Results
+//! (a labelled button like Solve), opens a short dialog that
 //! chooses the saved times; OK reads them on a worker thread, with progress
 //! and Cancel, and the view then plays them from the first frame (#141), or
 //! waits on it for Play with Reduce motion on.
@@ -32,7 +33,11 @@ pub(super) const ANIMATE: &str = "Animate";
 /// UI kit's model style (owner's choice, #137; licensing.md). Its master is
 /// `icons/animate.svg`, installed with Fluidcraft's icons (`icons.rs`).
 pub(super) const ICON: &str = "animate";
-/// Step back and Step forward: one frame, beside Animate while it is Ready
+/// The same film strip as one even-odd silhouette (`icons/animate_ink.svg`),
+/// its perforations and frames cut out: the labelled Animate button paints
+/// its icon in one ink, as Solve's, which would fill the holes of [`ICON`].
+pub(super) const INK_ICON: &str = "animate_ink";
+/// Step back and Step forward: one frame, after Animate while it is Ready
 /// (#140); comma and period on the focused view do the same.
 pub(super) const STEP_BACK: &str = "Step back";
 pub(super) const STEP_FORWARD: &str = "Step forward";
@@ -944,32 +949,39 @@ fn seconds(v: f64) -> String {
     }
 }
 
-/// Animate on the View toolbar: a toggle shown pressed while Animation is
-/// active, greyed out with `unavailable`'s reason. Returns whether it was
-/// pressed.
+/// Animate on the View toolbar: Solve's labelled button (the film strip and
+/// "Animate", #137), first in the Animation controls. It is a toggle, shown
+/// pressed (filled as Solve is when ready) while Animation is active, and
+/// greyed out with `unavailable`'s reason. Returns whether it was pressed.
 pub(super) fn animate_button(
     ui: &mut egui::Ui,
     pressed: bool,
     unavailable: Option<&str>,
-    size: f32,
 ) -> egui::Response {
     let description = match unavailable {
         Some(why) => why,
         None if pressed => "Animation is on; press to end it and show the result loaded before.",
         None => "Animate the saved times of this Scenario.",
     };
-    tool_button(
-        ui,
-        Tool {
-            id: "animate-toggle",
-            icon: ICON,
-            label: ANIMATE,
-            description,
-            pressed: Some(pressed),
-            enabled: unavailable.is_none(),
-        },
-        size,
-    )
+    let enabled = unavailable.is_none();
+    let response = kit::icon_label_action(ui, ANIMATE, Some(INK_ICON), enabled, pressed);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(ANIMATE);
+        node.set_description(description);
+        node.set_toggled(if pressed {
+            egui::accesskit::Toggled::True
+        } else {
+            egui::accesskit::Toggled::False
+        });
+        if !enabled {
+            node.set_disabled();
+        }
+    });
+    if enabled {
+        response.on_hover_text(ANIMATE)
+    } else {
+        response.on_disabled_hover_text(format!("{ANIMATE}: {description}"))
+    }
 }
 
 /// Step back or Step forward on the View toolbar, while Ready. At the first
@@ -1151,6 +1163,14 @@ fn tool_button(ui: &mut egui::Ui, tool: Tool, size: f32) -> egui::Response {
     }
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Button);
+        // egui gives bounds only to focusable widgets; a greyed-out one
+        // still has its place on the toolbar.
+        node.set_bounds(egui::accesskit::Rect {
+            x0: rect.min.x.into(),
+            y0: rect.min.y.into(),
+            x1: rect.max.x.into(),
+            y1: rect.max.y.into(),
+        });
         node.set_label(tool.label);
         node.set_description(tool.description);
         if let Some(pressed) = pressed {

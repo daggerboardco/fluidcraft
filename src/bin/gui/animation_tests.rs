@@ -161,6 +161,128 @@ fn animate_sits_at_the_right_end_of_the_view_toolbar_on_results_only() {
     }
 }
 
+/// The text painted in the next frame, each with where it is drawn.
+fn painted_at(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::epaint::Shape::Text(t) => out.push((
+                t.galley.text().to_owned(),
+                t.galley.rect.translate(t.pos.to_vec2()),
+            )),
+            egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in frame_at(app, ctx, size, vec![]).shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn animate_shows_its_name_beside_the_film_strip_as_solve_does() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        for active in [false, true] {
+            if active {
+                animate_every_time(&mut app, &ctx, size, None);
+            }
+            let t = tree(&mut app, &ctx, size);
+            let button = animate(&t).unwrap().bounds().unwrap();
+            let solve = node(&t, "Solve case").unwrap().bounds().unwrap();
+            // Solve's size: as tall as Solve, wide enough for its name.
+            assert!(
+                ((button.y1 - button.y0) - (solve.y1 - solve.y0)).abs() < 0.5,
+                "{size:?} {active}: {button:?} vs Solve {solve:?}"
+            );
+            assert!(button.x1 - button.x0 > 2.0 * (button.y1 - button.y0));
+            // "Animate" is painted inside it, right of the film strip.
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(button.x0 as f32, button.y0 as f32),
+                egui::pos2(button.x1 as f32, button.y1 as f32),
+            );
+            let label = painted_at(&mut app, &ctx, size)
+                .into_iter()
+                .find(|(text, at)| text == ANIMATE && rect.contains_rect(*at))
+                .unwrap_or_else(|| panic!("{size:?} {active}: no Animate text in {rect:?}"));
+            assert!(
+                label.1.left() > rect.left() + 14.0,
+                "{size:?}: no room for the icon"
+            );
+            // Pressed while active; the same accessible name either way.
+            let toggled = if active {
+                Toggled::True
+            } else {
+                Toggled::False
+            };
+            assert_eq!(animate(&t).unwrap().toggled(), Some(toggled), "{size:?}");
+        }
+    }
+}
+
+#[test]
+fn animate_leads_the_animation_controls_while_active() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        let t = tree(&mut app, &ctx, size);
+        let bounds = |name: &str| {
+            node(&t, name)
+                .and_then(|n| n.bounds())
+                .unwrap_or_else(|| panic!("{size:?}: no {name}"))
+        };
+        let order = [
+            animate(&t).unwrap().bounds().unwrap(),
+            bounds(crate::video_export::EXPORT_VIDEO),
+            bounds(LOOP),
+            bounds(STEP_BACK),
+            bounds(PLAY),
+            bounds(STEP_FORWARD),
+        ];
+        // Left to right on one row, Animate first.
+        for pair in order.windows(2) {
+            assert!(pair[0].x1 <= pair[1].x0, "{size:?}: {order:?}");
+            assert!(
+                ((pair[0].y0 + pair[0].y1) - (pair[1].y0 + pair[1].y1)).abs() < 2.0,
+                "{size:?}: {order:?}"
+            );
+        }
+        // The group stays at the right end, right of the Slice tool.
+        let (slice, view) = (bounds("Slice"), bounds("Field section view"));
+        assert!(order[0].x0 > slice.x1, "{size:?}");
+        assert!(
+            (order[5].x1 - view.x1).abs() < 16.0,
+            "{size:?}: {order:?} not at the right end of {view:?}"
+        );
+        // Tab goes the same way: Animate, then Export video….
+        assert!(tab_to_at(&mut app, &ctx, size, ANIMATE), "{size:?}");
+        let next = crate::stage_layout_tests::focus_label(frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+        ));
+        let next = next.or_else(|| {
+            crate::stage_layout_tests::focus_label(frame_at(&mut app, &ctx, size, vec![]))
+        });
+        assert_eq!(
+            next.as_deref(),
+            Some(crate::video_export::EXPORT_VIDEO),
+            "{size:?}"
+        );
+    }
+}
+
 #[test]
 fn animate_is_greyed_out_with_a_reason_below_two_saved_times() {
     let dir = crate::test_dirs::tempdir().unwrap();
@@ -509,6 +631,27 @@ fn the_animate_icon_is_the_owners_film_strip_in_the_kits_colours() {
     assert!(!kit::icons::resolve(ICON).placeholder);
 }
 
+/// The `d` of every `<path>` in an icon master, in order.
+fn path_data(svg: &str) -> Vec<&str> {
+    svg.split(" d=\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_labelled_animate_shows_the_film_strip_with_its_holes_cut_out() {
+    // The kit paints a labelled button's icon as one ink, so the film
+    // strip's perforations and frames are holes in one even-odd path:
+    // exactly the master's shapes, the strip first.
+    let master = include_str!("icons/animate.svg");
+    let ink = include_str!("icons/animate_ink.svg");
+    assert_eq!(path_data(ink), [path_data(master).join(" ")]);
+    assert!(ink.contains("fill-rule=\"evenodd\""));
+    let _ctx = context();
+    assert!(!kit::icons::resolve(INK_ICON).placeholder);
+}
+
 #[test]
 fn finding_the_saved_times_again_ends_the_animation_and_says_why() {
     let dir = crate::test_dirs::tempdir().unwrap();
@@ -570,7 +713,7 @@ fn step_buttons_and_comma_period_move_one_frame_and_stop_at_the_ends() {
     for size in SIZES {
         let ctx = context();
         let mut app = animated(&ctx, size, &case);
-        // Step back and Step forward sit beside Animate, on its left.
+        // Step back and Step forward follow Animate, on its right.
         let t = tree(&mut app, &ctx, size);
         let bounds = |name: &str| node(&t, name).and_then(|n| n.bounds()).unwrap();
         let (back, forward, anim) = (
@@ -578,8 +721,11 @@ fn step_buttons_and_comma_period_move_one_frame_and_stop_at_the_ends() {
             bounds(STEP_FORWARD),
             animate(&t).unwrap().bounds().unwrap(),
         );
-        assert!(back.x1 <= forward.x0 && forward.x1 <= anim.x0, "{size:?}");
-        assert!((back.y0 - anim.y0).abs() < 1.0, "{size:?}");
+        assert!(anim.x1 <= back.x0 && back.x1 <= forward.x0, "{size:?}");
+        assert!(
+            ((back.y0 + back.y1) - (anim.y0 + anim.y1)).abs() < 2.0,
+            "{size:?}"
+        );
         // Step forward: one frame, the label and the announcement follow.
         click(&mut app, &ctx, size, STEP_FORWARD);
         assert_eq!(shown_time(&app), "0.5");
