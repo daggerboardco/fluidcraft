@@ -570,7 +570,7 @@ fn every_mp4_frame_lasts_one_over_the_frames_per_second_to_within_a_tick() {
             "{fps}: {start} ticks, not {total:.2}"
         );
         assert_eq!(mp4.duration, start, "{fps}: the media header's duration");
-        if mp4.timescale % fps == 0 {
+        if mp4.timescale.is_multiple_of(fps) {
             assert!(
                 mp4.durations
                     .iter()
