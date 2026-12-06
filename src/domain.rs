@@ -41,6 +41,14 @@ pub enum RefinementRegion {
         cell_size: f64,
     },
 }
+/// The most halving steps a refinement region may ask for. A technical
+/// bound, not a product limit: OpenFOAM 14's snappyHexMesh reads a level as
+/// a 32-bit label and its layer addition works out a refined cell's edge
+/// as `edge0Len/(1<<level)` with a 32-bit int
+/// (`snappyLayerDriver.C`), which holds levels up to 30. Beyond it the
+/// written level would be wrong or, from a saturated conversion, not a
+/// number the mesher reads at all.
+const MAX_LEVEL: u32 = 30;
 impl RefinementRegion {
     pub fn name(&self) -> &str {
         match self {
@@ -108,9 +116,16 @@ impl RefinementRegion {
             (0..3).all(|i| bounds.min[i] < envelope.max[i] && bounds.max[i] > envelope.min[i]),
             "Refinement region {name:?} lies outside the Flow box; move it so that it overlaps the Flow box"
         );
+        // TODO(#132): name the study's Unit system here once the app edits
+        // regions; the command line takes metres.
         ensure!(
             self.cell_size() > 0. && self.cell_size() < base,
             "Refinement region {name:?}: its cell size must be smaller than the base cell size ({base} m); a region can only make the mesh finer"
+        );
+        let finest = base / 2f64.powi(MAX_LEVEL as i32);
+        ensure!(
+            self.level(base) <= MAX_LEVEL,
+            "Refinement region {name:?}: its cell size is too small; the mesher can halve the base cell size at most {MAX_LEVEL} times, to {finest:e} m"
         );
         Ok(())
     }
@@ -679,6 +694,19 @@ mod tests {
             let error = with(&|r| cell(r, size));
             assert!(error.contains("finite"), "{size}: {error}");
         }
+        // Too many halvings for the mesher's refinement levels: 30 at most.
+        // 0.0016 m / 2^30.6 rounds to 31 steps; / 2^30 is the last allowed.
+        for size in [5e-324, 1e-300, 1e-20, 0.0016 / 2f64.powf(30.6)] {
+            let error = with(&|r| cell(r, size));
+            assert!(
+                error.contains("too small") && error.contains("30 times"),
+                "{size}: {error}"
+            );
+        }
+        let mut finest = wake_setup();
+        cell(&mut finest.refinement_regions[0], 0.0016 / 2f64.powi(30));
+        finest.validate(None).unwrap();
+        assert_eq!(finest.refinement_regions[0].level(0.0016), 30);
         let error = with(&|r| set(r, [0.02, f64::NAN, 0.], [0.07, 0.03, 0.02]));
         assert!(error.contains("finite"), "{error}");
         // Corners swapped on one axis, or flat.
