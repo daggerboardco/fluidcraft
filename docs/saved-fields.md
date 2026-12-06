@@ -92,13 +92,21 @@ toolbar, named for what it does next (#141), or Space with the view focused. Fra
 on by the clock, one at a time, never skipped: a frame that falls due while a moved
 slice is still being cut waits for that cut, so the next frame is first shown on the
 slices' current planes, and every drawn value is the labelled frame's. Playing frames are not announced one by one; Play and Pause
-say where they are ("Paused at t = 1.5 s, frame 4 of 9."). Until Loop arrives, playback
+say where they are ("Paused at t = 1.5 s, frame 4 of 9."). With looping off, playback
 stops on the last frame, saying so, and Play then starts again from the first.
 
+**Loop**, left of Step back on the View toolbar (#142), chooses what playback does after
+the last frame; each press goes to the next mode and says it: **Loop** (the first frame
+again, and on), **Bounce** (forward to the last frame, then backward to the first, and
+again; each end frame is shown once per turn), then off (the Loop icon unpressed). The
+button is named and drawn for its mode and shown pressed while Loop or Bounce is on; a
+new mode takes effect at once, playing or paused. It starts off for each Animation.
+
 **Step back** and **Step forward**, beside Play on the View toolbar (#140), or comma and
-period with the view focused, show the frame before or after, pausing first if it is
+period with the view focused, show the frame before or after in time order (in every Loop
+mode, and whichever way Bounce is going), pausing first if it is
 playing, and say its number and time ("Frame 4 of 9, t = 3.1 s."). They stop at the
-first and last frame, saying so; the arrow keys still orbit. The Animation stays live,
+first and last frame, saying so, and never wrap; the arrow keys still orbit. The Animation stays live,
 playing or paused: moving, showing, hiding, adding or removing a slice, and turning,
 panning or zooming the view, act on the frame shown and playback carries on. A moved slice is cut again from the mesh as when no
 Animation runs (on worker threads for a large mesh, a newer cut cancelling an older

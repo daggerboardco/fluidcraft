@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><title>Bounce</title>
+<path d="M18 14L46 14A10 10 0 0 1 56 24L56 40A10 10 0 0 1 46 50L18 50A10 10 0 0 1 8 40L8 24A10 10 0 0 1 18 14Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M21 26L45 26" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linecap="round"/>
+<path d="M43 20L51 26L43 32Z" fill="#236ead" stroke="#236ead" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M43 38L19 38" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linecap="round"/>
+<path d="M21 32L13 38L21 44Z" fill="#236ead" stroke="#236ead" stroke-width="1.7" stroke-linejoin="round"/>
+</svg>

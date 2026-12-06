@@ -199,6 +199,140 @@ fn one_pass_lists_the_frames_in_playing_order_without_a_clock() {
     }
 }
 
+fn back(index: usize) -> Playhead {
+    Playhead {
+        index,
+        forward: false,
+    }
+}
+
+#[test]
+fn the_loop_button_cycles_loop_bounce_off() {
+    let cases = [
+        (Repeat::Off, Repeat::Loop),
+        (Repeat::Loop, Repeat::Bounce),
+        (Repeat::Bounce, Repeat::Off),
+    ];
+    for (from, to) in cases {
+        assert_eq!(from.cycled(), to, "{from:?}");
+    }
+}
+
+#[test]
+fn loop_wraps_from_the_last_frame_to_the_first() {
+    // (frame shown, frames, the next one: None where playback stops)
+    let cases: [(usize, usize, Option<usize>); 8] = [
+        (0, 5, Some(1)),
+        (3, 5, Some(4)),
+        (4, 5, Some(0)),
+        // Two frames only.
+        (0, 2, Some(1)),
+        (1, 2, Some(0)),
+        // One frame or none: nothing to play.
+        (0, 1, None),
+        (0, 0, None),
+        // Out of range (frames freed under it): stops.
+        (7, 5, None),
+    ];
+    for (index, count, expected) in cases {
+        assert_eq!(
+            next(at(index), count, Repeat::Loop),
+            expected.map(at),
+            "{index} of {count}"
+        );
+    }
+}
+
+#[test]
+fn bounce_reverses_at_both_ends_without_repeating_them() {
+    // (playhead, frames, the next one). The playhead's direction is the way
+    // the next frame goes, so an end frame is shown once.
+    let cases: [(Playhead, usize, Option<Playhead>); 12] = [
+        (at(0), 5, Some(at(1))),
+        (at(2), 5, Some(at(3))),
+        // Arriving at the last frame turns back.
+        (at(3), 5, Some(back(4))),
+        (back(4), 5, Some(back(3))),
+        (back(2), 5, Some(back(1))),
+        // Arriving at the first frame turns forward.
+        (back(1), 5, Some(at(0))),
+        // Stepped onto an end going the other way: away from it.
+        (at(4), 5, Some(back(3))),
+        (back(0), 5, Some(at(1))),
+        // Two frames only.
+        (at(0), 2, Some(back(1))),
+        (back(1), 2, Some(at(0))),
+        // One frame, or out of range: stops.
+        (at(0), 1, None),
+        (back(7), 5, None),
+    ];
+    for (from, count, expected) in cases {
+        assert_eq!(
+            next(from, count, Repeat::Bounce),
+            expected,
+            "{from:?} of {count}"
+        );
+    }
+}
+
+#[test]
+fn playback_shows_each_end_frame_once_per_turn() {
+    // Frames shown from the first, for two passes and a bit.
+    let cases: [(usize, Repeat, &[usize]); 5] = [
+        (3, Repeat::Bounce, &[0, 1, 2, 1, 0, 1, 2, 1, 0]),
+        (2, Repeat::Bounce, &[0, 1, 0, 1, 0, 1, 0, 1, 0]),
+        (3, Repeat::Loop, &[0, 1, 2, 0, 1, 2, 0, 1, 2]),
+        (2, Repeat::Loop, &[0, 1, 0, 1, 0, 1, 0, 1, 0]),
+        (3, Repeat::Off, &[0, 1, 2]),
+    ];
+    for (count, repeat, expected) in cases {
+        let shown: Vec<usize> =
+            std::iter::successors(Some(Playhead::first()), |h| next(*h, count, repeat))
+                .take(9)
+                .map(|h| h.index)
+                .collect();
+        assert_eq!(shown, expected, "{count} {repeat:?}");
+    }
+}
+
+#[test]
+fn play_on_the_last_frame_goes_on_with_loop_or_bounce() {
+    let cases: [(Playhead, usize, Repeat, Playhead); 6] = [
+        (at(4), 5, Repeat::Loop, at(4)),
+        (at(2), 5, Repeat::Loop, at(2)),
+        (back(4), 5, Repeat::Bounce, back(4)),
+        (back(2), 5, Repeat::Bounce, back(2)),
+        (at(1), 2, Repeat::Bounce, at(1)),
+        // Off still starts again from the first.
+        (at(4), 5, Repeat::Off, at(0)),
+    ];
+    for (from, count, repeat, expected) in cases {
+        assert_eq!(
+            play_from(from, count, repeat),
+            expected,
+            "{from:?} of {count} {repeat:?}"
+        );
+    }
+}
+
+#[test]
+fn one_pass_of_loop_or_bounce_ends_before_the_first_frame_comes_round() {
+    let cases: [(usize, Repeat, &[usize]); 9] = [
+        (5, Repeat::Loop, &[0, 1, 2, 3, 4]),
+        (2, Repeat::Loop, &[0, 1]),
+        (1, Repeat::Loop, &[0]),
+        (0, Repeat::Loop, &[]),
+        (5, Repeat::Bounce, &[0, 1, 2, 3, 4, 3, 2, 1]),
+        (3, Repeat::Bounce, &[0, 1, 2, 1]),
+        (2, Repeat::Bounce, &[0, 1]),
+        (1, Repeat::Bounce, &[0]),
+        (0, Repeat::Bounce, &[]),
+    ];
+    for (count, repeat, expected) in cases {
+        assert_eq!(one_pass(count, repeat), expected, "{count} {repeat:?}");
+    }
+}
+
 #[test]
 fn the_clock_advances_on_wall_clock_time_and_holds_until_the_cut_is_ready() {
     // 4 frames per second: a frame every 0.25 s. (due, now, ready, tick)

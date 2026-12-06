@@ -954,8 +954,8 @@ impl View {
             self.toggle_animation();
             return;
         }
-        // Laid out from the right: Step forward, Play or Pause, then Step
-        // back.
+        // Laid out from the right: Step forward, Play or Pause, Step back,
+        // then Loop.
         if matches!(self.animation.state(), a::State::Ready | a::State::Playing) {
             if a::step_button(ui, &self.animation, 1, size).clicked() {
                 self.step_animation(1);
@@ -965,6 +965,11 @@ impl View {
             }
             if a::step_button(ui, &self.animation, -1, size).clicked() {
                 self.step_animation(-1);
+            }
+            if a::loop_button(ui, &self.animation, size).clicked() {
+                if let Some(text) = self.animation.cycle_repeat() {
+                    self.say(text);
+                }
             }
         }
         if let Some((fraction, read, total)) = self.animation.progress() {

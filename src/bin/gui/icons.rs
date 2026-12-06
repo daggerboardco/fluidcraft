@@ -38,6 +38,18 @@ const MASTERS: &[(&str, &str, &str)] = &[
         "model",
         include_str!("icons/pause.svg"),
     ),
+    // Loop: a rounded loop with one arrow (Loop, and unpressed when
+    // looping is off); Bounce: two opposed arrows (#142).
+    (
+        super::animation::LOOP_ICON,
+        "model",
+        include_str!("icons/loop.svg"),
+    ),
+    (
+        super::animation::BOUNCE_ICON,
+        "model",
+        include_str!("icons/bounce.svg"),
+    ),
 ];
 
 /// The look's icons with Fluidcraft's masters over them.
