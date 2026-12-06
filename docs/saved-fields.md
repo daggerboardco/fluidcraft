@@ -120,19 +120,26 @@ the frames are read and again only when the slices drawn or the choice change, n
 each step.
 
 **Export video…**, right after Animate (left of Loop) on the View toolbar while an Animation is shown (#143),
-saves it as a file. Its dialog offers the **Format** (GIF; MP4 is shown greyed out,
-saying why: no MP4 (H.264) encoder is included yet, see [licensing](../licensing.md#video-export))
-and the **Size**: the view's own size in pixels (the default), 720p (1280 × 720), 1080p
-(1920 × 1080) or Square (1080 × 1080). It says how many pictures the file holds, in which
+saves it as a file. Its dialog offers the **Format**: **MP4 (AV1 video)**, the default, or
+**GIF** for short loops, each saying what it gives under the choice. MP4 holds AV1 video
+(sharp, small files, exact timing); it plays in current browsers and video players, but some
+older phones and computers cannot play AV1 video, and GIF (256 colours, larger files) plays
+almost anywhere ([licensing](../licensing.md#video-export)). Then the **Size**: the view's
+own size in pixels (the default), 720p (1280 × 720), 1080p (1920 × 1080) or Square
+(1080 × 1080); MP4 pictures have even sides, so an odd view size is written one pixel
+smaller, as its choice says. It says how many pictures the file holds, in which
 order and how long it plays. **Export…** asks where to save it, then the frames already
 read are drawn offscreen one by one, exactly as the view draws them (the slices on their
 current planes, the boundary, the colour bar over all frames and the time label, not the
 compass), at the chosen size, and written on a worker thread: one picture per frame, none
-dropped, each shown for 1 ÷ frames per second (GIF counts in hundredths of a second, so the
-delays are rounded to keep the total; above 50 frames per second players slow GIF down,
-and the dialog says so). With looping off the frames are written first to last and the
+dropped, each shown for 1 ÷ frames per second. MP4 keeps that exactly (its clock counts
+90,000 ticks a second, so every rate from 1 to 60 frames per second that divides 90,000 is
+exact and the others are within one tick); GIF counts in hundredths of a second, so its
+delays are rounded to keep the total, and above 50 frames per second players slow GIF
+down, which the dialog says. With looping off the frames are written first to last and the
 file plays once; with Loop, first to last, and with Bounce forward to the last frame and
-back to the second, each once, and the file repeats, so it loops cleanly. Moving a slice
+back to the second, each once, so it loops cleanly: a GIF repeats on its own, an MP4 when
+the player is set to loop. Moving a slice
 or turning the view meanwhile does not change the file: it is drawn as the view was when
 Export… was chosen. A progress bar and **Cancel export** sit on the View toolbar while it
 runs. The pictures go to a new hidden file beside the chosen one, renamed onto it when

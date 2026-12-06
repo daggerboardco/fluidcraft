@@ -43,6 +43,234 @@ fn decode(path: &std::path::Path) -> Decoded {
     }
 }
 
+/// An MP4 file as the tests read it back: the boxes Export video writes,
+/// parsed here (ISO/IEC 14496-12), and the AV1 samples decoded by rav1d.
+struct Mp4 {
+    /// The sample entry's type: `av01` for AV1.
+    codec: [u8; 4],
+    /// Width and height in the sample entry and in the track header.
+    size: [u32; 2],
+    track_size: [u32; 2],
+    /// The media timescale (ticks per second), and each sample's duration.
+    timescale: u32,
+    durations: Vec<u32>,
+    /// The media duration in ticks, as the media header says.
+    duration: u64,
+    /// Samples that are key frames, from 1 (`stss`).
+    keys: Vec<u32>,
+    samples: Vec<Vec<u8>>,
+}
+
+/// The boxes in `data`: (type, payload).
+fn boxes(mut data: &[u8]) -> Vec<([u8; 4], &[u8])> {
+    let mut out = Vec::new();
+    while data.len() >= 8 {
+        let size = u32::from_be_bytes(data[..4].try_into().unwrap()) as usize;
+        let kind: [u8; 4] = data[4..8].try_into().unwrap();
+        let (header, size) = match size {
+            1 => (
+                16,
+                u64::from_be_bytes(data[8..16].try_into().unwrap()) as usize,
+            ),
+            0 => (8, data.len()),
+            size => (8, size),
+        };
+        out.push((kind, &data[header..size]));
+        data = &data[size..];
+    }
+    assert!(data.is_empty(), "a box runs past its parent");
+    out
+}
+
+fn child<'a>(data: &'a [u8], path: &[&[u8; 4]]) -> &'a [u8] {
+    let mut at = data;
+    for kind in path {
+        at = boxes(at)
+            .into_iter()
+            .find(|(k, _)| k == *kind)
+            .unwrap_or_else(|| panic!("no {}", String::from_utf8_lossy(*kind)))
+            .1;
+    }
+    at
+}
+
+fn be32(data: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(data[at..at + 4].try_into().unwrap())
+}
+
+fn read_mp4(path: &std::path::Path) -> Mp4 {
+    let file = std::fs::read(path).unwrap();
+    let top: Vec<[u8; 4]> = boxes(&file).iter().map(|(k, _)| *k).collect();
+    assert_eq!(&top[0], b"ftyp", "{top:?}");
+    let trak = child(&file, &[b"moov", b"trak"]);
+    let tkhd = child(trak, &[b"tkhd"]);
+    // Version 0 or 1; width and height are 16.16 fixed point at the end.
+    let track_size = [be32(tkhd, tkhd.len() - 8), be32(tkhd, tkhd.len() - 4)].map(|v| v >> 16);
+    let mdhd = child(trak, &[b"mdia", b"mdhd"]);
+    let (timescale, duration) = if mdhd[0] == 1 {
+        (
+            be32(mdhd, 20),
+            u64::from_be_bytes(mdhd[24..32].try_into().unwrap()),
+        )
+    } else {
+        (be32(mdhd, 12), u64::from(be32(mdhd, 16)))
+    };
+    let stbl = child(trak, &[b"mdia", b"minf", b"stbl"]);
+    let stsd = child(stbl, &[b"stsd"]);
+    // Full box header and entry count, then the one sample entry.
+    let entry = boxes(&stsd[8..])[0];
+    let size = [entry.1[24], entry.1[25], entry.1[26], entry.1[27]];
+    let size = [
+        u32::from(u16::from_be_bytes([size[0], size[1]])),
+        u32::from(u16::from_be_bytes([size[2], size[3]])),
+    ];
+    let stts = child(stbl, &[b"stts"]);
+    let mut durations = Vec::new();
+    for k in 0..be32(stts, 4) as usize {
+        let (count, delta) = (be32(stts, 8 + 8 * k), be32(stts, 12 + 8 * k));
+        durations.extend(std::iter::repeat_n(delta, count as usize));
+    }
+    let stsz = child(stbl, &[b"stsz"]);
+    let count = be32(stsz, 8) as usize;
+    let sizes: Vec<usize> = (0..count)
+        .map(|k| match be32(stsz, 4) {
+            0 => be32(stsz, 12 + 4 * k) as usize,
+            all => all as usize,
+        })
+        .collect();
+    let stco = child(stbl, &[b"stco"]);
+    let chunks: Vec<usize> = (0..be32(stco, 4) as usize)
+        .map(|k| be32(stco, 8 + 4 * k) as usize)
+        .collect();
+    let stsc = child(stbl, &[b"stsc"]);
+    let runs: Vec<(usize, usize)> = (0..be32(stsc, 4) as usize)
+        .map(|k| {
+            (
+                be32(stsc, 8 + 12 * k) as usize,
+                be32(stsc, 12 + 12 * k) as usize,
+            )
+        })
+        .collect();
+    let mut samples = Vec::new();
+    for (c, offset) in chunks.iter().enumerate() {
+        let per_chunk = runs
+            .iter()
+            .rev()
+            .find(|(first, _)| *first <= c + 1)
+            .unwrap()
+            .1;
+        let mut at = *offset;
+        for _ in 0..per_chunk {
+            let size = sizes[samples.len()];
+            samples.push(file[at..at + size].to_vec());
+            at += size;
+        }
+    }
+    assert_eq!(samples.len(), count, "every sample is in a chunk");
+    let keys = boxes(stbl)
+        .into_iter()
+        .find(|(k, _)| k == b"stss")
+        .map(|(_, stss)| {
+            (0..be32(stss, 4) as usize)
+                .map(|k| be32(stss, 8 + 4 * k))
+                .collect()
+        })
+        .unwrap_or_default();
+    Mp4 {
+        codec: entry.0,
+        size,
+        track_size,
+        timescale,
+        durations,
+        duration,
+        keys,
+        samples,
+    }
+}
+
+/// Decodes AV1 samples, one picture each, to RGBA (BT.709 limited range,
+/// as written), with rav1d's C interface.
+fn decode_av1(samples: &[Vec<u8>]) -> Vec<(Vec<u8>, [u32; 2])> {
+    use rav1d::include::dav1d::{
+        data::Dav1dData, dav1d::Dav1dContext, dav1d::Dav1dSettings, picture::Dav1dPicture,
+    };
+    use rav1d::src::lib::{
+        dav1d_close, dav1d_data_create, dav1d_default_settings, dav1d_get_picture, dav1d_open,
+        dav1d_picture_unref, dav1d_send_data,
+    };
+    use std::ptr::NonNull;
+    const EAGAIN: i32 = -libc::EAGAIN;
+    let mut settings = std::mem::MaybeUninit::<Dav1dSettings>::uninit();
+    // SAFETY: rav1d's C interface, used as documented by dav1d: settings
+    // written before use, data created by dav1d_data_create and filled
+    // within its size, each picture unreferenced after it is copied, the
+    // context closed once.
+    unsafe {
+        dav1d_default_settings(NonNull::new(settings.as_mut_ptr()).unwrap());
+        let mut settings = settings.assume_init();
+        settings.n_threads = 1;
+        settings.max_frame_delay = 1;
+        let mut context: Option<Dav1dContext> = None;
+        assert_eq!(
+            dav1d_open(
+                Some(NonNull::from(&mut context)),
+                Some(NonNull::from(&mut settings))
+            )
+            .0,
+            0
+        );
+        let mut pictures = Vec::new();
+        let take = |context: Option<Dav1dContext>, pictures: &mut Vec<(Vec<u8>, [u32; 2])>| loop {
+            let mut picture = Dav1dPicture::default();
+            let result = dav1d_get_picture(context, Some(NonNull::from(&mut picture))).0;
+            if result == EAGAIN {
+                return;
+            }
+            assert_eq!(result, 0, "a picture decodes");
+            let [w, h] = [picture.p.w as usize, picture.p.h as usize];
+            let plane = |k: usize, x: usize, y: usize| -> f64 {
+                let stride = picture.stride[k.min(1)] as usize;
+                let base = picture.data[k].unwrap().as_ptr() as *const u8;
+                f64::from(*base.add(y * stride + x))
+            };
+            let mut rgba = Vec::with_capacity(w * h * 4);
+            for y in 0..h {
+                for x in 0..w {
+                    let luma = (plane(0, x, y) - 16.0) / 219.0;
+                    let cb = (plane(1, x / 2, y / 2) - 128.0) / 224.0;
+                    let cr = (plane(2, x / 2, y / 2) - 128.0) / 224.0;
+                    let r = luma + 1.5748 * cr;
+                    let b = luma + 1.8556 * cb;
+                    let g = (luma - 0.2126 * r - 0.0722 * b) / 0.7152;
+                    for c in [r, g, b] {
+                        rgba.push((c * 255.0).round().clamp(0.0, 255.0) as u8);
+                    }
+                    rgba.push(255);
+                }
+            }
+            pictures.push((rgba, [w as u32, h as u32]));
+            dav1d_picture_unref(Some(NonNull::from(&mut picture)));
+        };
+        for sample in samples {
+            let mut data = Dav1dData::default();
+            let at = dav1d_data_create(Some(NonNull::from(&mut data)), sample.len());
+            assert!(!at.is_null());
+            std::ptr::copy_nonoverlapping(sample.as_ptr(), at, sample.len());
+            while data.sz > 0 {
+                let result = dav1d_send_data(context, Some(NonNull::from(&mut data))).0;
+                if result == EAGAIN {
+                    take(context, &mut pictures);
+                } else {
+                    assert_eq!(result, 0, "a sample is taken");
+                }
+            }
+            take(context, &mut pictures);
+        }
+        dav1d_close(Some(NonNull::from(&mut context)));
+        pictures
+    }
+}
+
 /// Where the middle half of a picture sits on the colour scale, from 0
 /// (lowest) to 1: the mean over its pixels coloured from the scale. The test
 /// case's speed grows with time, so each later frame sits higher.
@@ -88,21 +316,43 @@ fn finish(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> String 
     panic!("the export did not finish");
 }
 
-/// Export video… on the toolbar, `size_choice` in its dialog, then Export…
-/// answered with `path`.
+/// Export video… on the toolbar, `format` and `size_choice` in its dialog,
+/// then Export… answered with `path`. Returns the status and every picture
+/// as it was handed to the encoder (RGBA).
 fn export(
     app: &mut Workspace,
     ctx: &egui::Context,
     size: egui::Vec2,
+    format: Format,
     size_choice: &str,
     path: &std::path::Path,
-) -> String {
+) -> (String, Vec<Vec<u8>>) {
     app.fields.export.chooser = Some(chooser_answering(path.to_owned()));
+    // A gate whose sender is gone lets every picture through.
+    app.fields.export.gate = Some(std::sync::mpsc::channel().1);
     click(app, ctx, size, EXPORT_VIDEO);
     frame_at(app, ctx, size, vec![]);
+    click(app, ctx, size, format.label());
     click(app, ctx, size, size_choice);
     click(app, ctx, size, EXPORT);
-    finish(app, ctx, size)
+    let written = app.fields.export.written_rgba();
+    let said = finish(app, ctx, size);
+    let pictures = written
+        .map(|w| w.lock().unwrap().clone())
+        .unwrap_or_default();
+    (said, pictures)
+}
+
+/// The frame of `off` (one value per frame, first to last) nearest to each
+/// of `got`.
+fn nearest_frames(off: &[f64], got: &[f64]) -> Vec<usize> {
+    got.iter()
+        .map(|g| {
+            (0..off.len())
+                .min_by(|a, b| (off[*a] - g).abs().total_cmp(&(off[*b] - g).abs()))
+                .unwrap()
+        })
+        .collect()
 }
 
 #[test]
@@ -122,7 +372,7 @@ fn an_export_writes_one_picture_per_frame_in_the_loop_order_at_the_chosen_size()
     ] {
         set_repeat(&mut app, &ctx, size, repeat);
         let path = out.path().join(format!("{repeat:?}.gif"));
-        let said = export(&mut app, &ctx, size, "720p, 1280 × 720", &path);
+        let (said, _) = export(&mut app, &ctx, size, Format::Gif, "720p, 1280 × 720", &path);
         assert!(said.starts_with("Video exported"), "{repeat:?}: {said}");
         let gif = decode(&path);
         assert_eq!(gif.size, [1280, 720], "{repeat:?}");
@@ -154,19 +404,11 @@ fn an_export_writes_one_picture_per_frame_in_the_loop_order_at_the_chosen_size()
             off = red;
             continue;
         }
-        for (k, frame) in order.iter().enumerate() {
-            let nearest = (0..off.len())
-                .min_by(|a, b| {
-                    (off[*a] - red[k])
-                        .abs()
-                        .total_cmp(&(off[*b] - red[k]).abs())
-                })
-                .unwrap();
-            assert_eq!(
-                nearest, *frame,
-                "{repeat:?} picture {k}: {red:?} vs {off:?}"
-            );
-        }
+        assert_eq!(
+            nearest_frames(&off, &red),
+            order,
+            "{repeat:?}: {red:?} vs {off:?}"
+        );
     }
     // Nothing else is left beside the files.
     let mut names: Vec<String> = std::fs::read_dir(out.path())
@@ -175,6 +417,110 @@ fn an_export_writes_one_picture_per_frame_in_the_loop_order_at_the_chosen_size()
         .collect();
     names.sort();
     assert_eq!(names, ["Bounce.gif", "Loop.gif", "Off.gif"]);
+}
+
+#[test]
+fn an_mp4_export_reads_back_as_av1_one_picture_per_frame_in_order_at_the_exact_rate() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let out = crate::test_dirs::tempdir().unwrap();
+    let size = SIZES[0];
+    let ctx = context();
+    let mut app = animated(&ctx, size, &case);
+    let fps = 12;
+    let mut off = Vec::new();
+    for (repeat, order) in [
+        (Repeat::Off, vec![0, 1, 2, 3, 4]),
+        (Repeat::Bounce, vec![0, 1, 2, 3, 4, 3, 2, 1]),
+    ] {
+        set_repeat(&mut app, &ctx, size, repeat);
+        let path = out.path().join(format!("{repeat:?}.mp4"));
+        let (said, written) = export(&mut app, &ctx, size, Format::Mp4, "720p, 1280 × 720", &path);
+        assert!(said.starts_with("Video exported"), "{repeat:?}: {said}");
+        assert_eq!(written.len(), order.len(), "{repeat:?}");
+        let mp4 = read_mp4(&path);
+        assert_eq!(&mp4.codec, b"av01", "AV1 video");
+        assert_eq!(mp4.size, [1280, 720], "{repeat:?}");
+        assert_eq!(mp4.track_size, [1280, 720], "{repeat:?}");
+        assert_eq!(
+            mp4.samples.len(),
+            order.len(),
+            "{repeat:?}: one sample per frame"
+        );
+        assert_eq!(mp4.keys.first(), Some(&1), "it starts on a key frame");
+        // Exactly the chosen frames per second: every frame lasts one
+        // twelfth of a second, in the file's own ticks.
+        assert_eq!(mp4.timescale % fps, 0, "{}", mp4.timescale);
+        let tick = mp4.timescale / fps;
+        assert!(
+            mp4.durations.iter().all(|d| *d == tick),
+            "{:?}",
+            mp4.durations
+        );
+        assert_eq!(mp4.durations.len(), order.len());
+        assert_eq!(mp4.duration, u64::from(tick) * order.len() as u64);
+        // Decoded, each picture is the one written, in the Loop order.
+        let decoded = decode_av1(&mp4.samples);
+        assert_eq!(
+            decoded.len(),
+            order.len(),
+            "{repeat:?}: every sample decodes"
+        );
+        for (k, (picture, px)) in decoded.iter().enumerate() {
+            assert_eq!(*px, [1280, 720], "{repeat:?} picture {k}");
+            let error: f64 = picture
+                .iter()
+                .zip(&written[k])
+                .enumerate()
+                .filter(|(i, _)| i % 4 != 3)
+                .map(|(_, (a, b))| f64::from(a.abs_diff(*b)))
+                .sum::<f64>()
+                / (picture.len() / 4 * 3) as f64;
+            assert!(error < 2.0, "{repeat:?} picture {k}: mean error {error:.2}");
+        }
+        let red: Vec<f64> = decoded.iter().map(|(p, px)| on_scale(p, *px)).collect();
+        if repeat == Repeat::Off {
+            assert!(
+                red.windows(2).all(|w| w[1] > w[0] + 0.05),
+                "first to last in time order: {red:?}"
+            );
+            off = red;
+            continue;
+        }
+        assert_eq!(
+            nearest_frames(&off, &red),
+            order,
+            "{repeat:?}: {red:?} vs {off:?}"
+        );
+    }
+    assert_eq!(
+        files(out.path()),
+        ["Bounce.mp4", "Off.mp4"],
+        "nothing else is left"
+    );
+}
+
+#[test]
+fn an_odd_view_size_is_written_to_mp4_one_pixel_smaller() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let out = crate::test_dirs::tempdir().unwrap();
+    let size = egui::vec2(901.0, 603.0);
+    let ctx = context();
+    let mut app = animated(&ctx, size, &case);
+    frame_at(&mut app, &ctx, size, vec![]);
+    let view = app.fields.view_pixels.unwrap();
+    let even = fluidcraft::video::even_size(view);
+    assert!(view != even, "the test needs an odd side: {view:?}");
+    let path = out.path().join("odd.mp4");
+    let label = Size::View.label(view, Format::Mp4);
+    assert_eq!(label, format!("View, {} × {}", even[0], even[1]));
+    let (said, _) = export(&mut app, &ctx, size, Format::Mp4, &label, &path);
+    assert!(said.starts_with("Video exported"), "{said}");
+    let mp4 = read_mp4(&path);
+    assert_eq!(mp4.size, even);
+    let decoded = decode_av1(&mp4.samples[..1]);
+    assert_eq!(decoded[0].1, even);
 }
 
 #[test]
@@ -261,7 +607,8 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
         app.fields.export.chooser = Some(chooser_answering(out.path().join("view.gif")));
         click(&mut app, &ctx, size, EXPORT_VIDEO);
         frame_at(&mut app, &ctx, size, vec![]);
-        click(&mut app, &ctx, size, &Size::View.label(px));
+        click(&mut app, &ctx, size, Format::Gif.label());
+        click(&mut app, &ctx, size, &Size::View.label(px, Format::Gif));
         click(&mut app, &ctx, size, EXPORT);
         let written = app.fields.export.written_rgba().expect("exporting");
         drop(open);
@@ -312,7 +659,7 @@ fn tab(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> String {
 }
 
 #[test]
-fn the_dialog_offers_gif_and_four_sizes_with_mp4_greyed_out_saying_why() {
+fn the_dialog_offers_mp4_by_default_saying_it_is_av1_video_then_gif_and_four_sizes() {
     let dir = crate::test_dirs::tempdir().unwrap();
     let case = saved_case(dir.path(), &TIMES);
     for size in SIZES {
@@ -335,19 +682,25 @@ fn the_dialog_offers_gif_and_four_sizes_with_mp4_greyed_out_saying_why() {
                 .any(|(_, n)| n.role() == Role::Dialog && n.label() == Some(TITLE)),
             "{size:?}: no dialog"
         );
-        let mp4 = node(&t, "MP4").expect("MP4");
-        assert!(mp4.is_disabled(), "{size:?}");
-        assert_eq!(mp4.description(), Some(MP4_UNAVAILABLE));
+        let mp4 = node(&t, "MP4 (AV1 video)").expect("MP4");
+        assert!(!mp4.is_disabled(), "{size:?}");
+        assert_eq!(mp4.description(), Some(MP4_TEXT));
+        assert_eq!(
+            mp4.toggled(),
+            Some(egui::accesskit::Toggled::True),
+            "MP4 chosen"
+        );
         let gif = node(&t, "GIF").expect("GIF");
         assert!(!gif.is_disabled());
-        assert_eq!(
-            gif.toggled(),
-            Some(egui::accesskit::Toggled::True),
-            "GIF chosen"
-        );
+        assert_eq!(gif.description(), Some(GIF_TEXT));
+        assert_eq!(gif.toggled(), Some(egui::accesskit::Toggled::False));
+        // The chosen format's text is shown under the choice.
+        let painted = crate::animation::tests::painted(&mut app, &ctx, size);
+        assert!(painted.iter().any(|p| p == MP4_TEXT), "{painted:?}");
         let view = app.fields.view_pixels.unwrap();
+        let even = fluidcraft::video::even_size(view);
         let sizes = [
-            format!("View, {} × {}", view[0], view[1]),
+            format!("View, {} × {}", even[0], even[1]),
             "720p, 1280 × 720".into(),
             "1080p, 1920 × 1080".into(),
             "Square, 1080 × 1080".into(),
@@ -367,16 +720,25 @@ fn the_dialog_offers_gif_and_four_sizes_with_mp4_greyed_out_saying_why() {
                 == "8 pictures (forward to the last, then back, repeating) at 12 frames per second: 0.67 s."),
             "{said:?}"
         );
-        // Tab walks GIF, the sizes, Cancel and Export…; MP4 is not a stop.
+        // Tab walks MP4, GIF, the sizes, Cancel and Export….
         let mut walked =
             vec![focus_label(frame_at(&mut app, &ctx, size, vec![])).unwrap_or_default()];
-        for _ in 0..7 {
+        for _ in 0..8 {
             walked.push(tab(&mut app, &ctx, size));
         }
-        let mut expected = vec!["GIF".to_owned()];
+        let mut expected = vec!["MP4 (AV1 video)".to_owned(), "GIF".to_owned()];
         expected.extend(sizes.iter().cloned());
-        expected.extend(["Cancel".into(), EXPORT.into(), "GIF".into()]);
+        expected.extend(["Cancel".into(), EXPORT.into(), "MP4 (AV1 video)".into()]);
         assert_eq!(walked, expected, "{size:?}");
+        // GIF: its text, and the view's own size.
+        click(&mut app, &ctx, size, "GIF");
+        let painted = crate::animation::tests::painted(&mut app, &ctx, size);
+        assert!(painted.iter().any(|p| p == GIF_TEXT), "{painted:?}");
+        let t = tree(&mut app, &ctx, size);
+        assert!(
+            node(&t, &format!("View, {} × {}", view[0], view[1])).is_some(),
+            "{size:?}"
+        );
         // Escape closes it without writing anything.
         frame_at(
             &mut app,
@@ -415,6 +777,7 @@ fn progress_shows_while_writing_and_cancel_leaves_the_existing_file_as_it_was() 
     app.fields.export.chooser = Some(chooser_answering(target.clone()));
     click(&mut app, &ctx, size, EXPORT_VIDEO);
     frame_at(&mut app, &ctx, size, vec![]);
+    click(&mut app, &ctx, size, Format::Gif.label());
     click(&mut app, &ctx, size, EXPORT);
     assert_eq!(app.fields.status, "Exporting 5 frames to flow.gif…");
     // Two pictures through, then it waits.
@@ -459,6 +822,49 @@ fn progress_shows_while_writing_and_cancel_leaves_the_existing_file_as_it_was() 
 }
 
 #[test]
+fn cancelling_an_mp4_export_leaves_the_existing_file_as_it_was() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let out = crate::test_dirs::tempdir().unwrap();
+    let target = out.path().join("flow.mp4");
+    std::fs::write(&target, "an older file").unwrap();
+    let size = SIZES[0];
+    let ctx = context();
+    let mut app = animated(&ctx, size, &case);
+    let (open, gate) = std::sync::mpsc::channel();
+    app.fields.export.gate = Some(gate);
+    app.fields.export.chooser = Some(chooser_answering(target.clone()));
+    click(&mut app, &ctx, size, EXPORT_VIDEO);
+    frame_at(&mut app, &ctx, size, vec![]);
+    click(&mut app, &ctx, size, EXPORT);
+    assert_eq!(app.fields.status, "Exporting 5 frames to flow.mp4…");
+    // Two pictures go to the encoder, then it waits.
+    open.send(()).unwrap();
+    open.send(()).unwrap();
+    let written = app.fields.export.written_rgba().expect("exporting");
+    for _ in 0..2000 {
+        frame_at(&mut app, &ctx, size, vec![]);
+        if written.lock().unwrap().len() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(written.lock().unwrap().len(), 2);
+    let t = tree(&mut app, &ctx, size);
+    assert!(node(&t, EXPORT_PROGRESS).is_some());
+    assert_eq!(files(out.path()).len(), 2, "{:?}", files(out.path()));
+    click(&mut app, &ctx, size, CANCEL_EXPORT);
+    assert!(!app.fields.exporting());
+    assert_eq!(app.fields.status, "Export cancelled; no file was written.");
+    assert_eq!(
+        files(out.path()),
+        ["flow.mp4"],
+        "only the file there before"
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "an older file");
+}
+
+#[test]
 fn export_progress_stays_on_the_toolbar_after_the_animation_controls_at_every_size() {
     use crate::animation::{ANIMATE, LOOP, PLAY, STEP_BACK, STEP_FORWARD};
     let dir = crate::test_dirs::tempdir().unwrap();
@@ -474,14 +880,10 @@ fn export_progress_stays_on_the_toolbar_after_the_animation_controls_at_every_si
         frame_at(&mut app, &ctx, size, vec![]);
         click(&mut app, &ctx, size, EXPORT);
         open.send(()).unwrap();
+        let written = app.fields.export.written_rgba().expect("exporting");
         for _ in 0..2000 {
             frame_at(&mut app, &ctx, size, vec![]);
-            if app
-                .fields
-                .export
-                .progress()
-                .is_some_and(|(_, done, _)| done == 1)
-            {
+            if !written.lock().unwrap().is_empty() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -522,29 +924,33 @@ fn export_progress_stays_on_the_toolbar_after_the_animation_controls_at_every_si
 fn a_link_where_the_file_goes_is_refused_and_nothing_is_written() {
     let dir = crate::test_dirs::tempdir().unwrap();
     let case = saved_case(dir.path(), &TIMES);
-    let out = crate::test_dirs::tempdir().unwrap();
-    let elsewhere = crate::test_dirs::tempdir().unwrap();
-    let victim = elsewhere.path().join("victim.gif");
-    std::fs::write(&victim, "not ours").unwrap();
-    let link = out.path().join("flow.gif");
-    std::os::unix::fs::symlink(&victim, &link).unwrap();
     let size = SIZES[0];
     let ctx = context();
     let mut app = animated(&ctx, size, &case);
-    let said = export(&mut app, &ctx, size, "720p, 1280 × 720", &link);
-    assert_eq!(
-        said,
-        format!(
-            "Export video refused: {} is a link. Choose another file name.",
-            link.display()
-        )
-    );
-    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "not ours");
-    assert_eq!(files(out.path()), ["flow.gif"]);
-    assert!(std::fs::symlink_metadata(&link)
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    for format in Format::ALL {
+        let out = crate::test_dirs::tempdir().unwrap();
+        let elsewhere = crate::test_dirs::tempdir().unwrap();
+        let name = format!("flow.{}", format.extension());
+        let victim = elsewhere.path().join("victim");
+        std::fs::write(&victim, "not ours").unwrap();
+        let link = out.path().join(&name);
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        let (said, _) = export(&mut app, &ctx, size, format, "720p, 1280 × 720", &link);
+        assert_eq!(
+            said,
+            format!(
+                "Export video refused: {} is a link. Choose another file name.",
+                link.display()
+            ),
+            "{format:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "not ours");
+        assert_eq!(files(out.path()), [name]);
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
 }
 
 #[test]

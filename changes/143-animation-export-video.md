@@ -1,6 +1,6 @@
 ### Added
 
-- Export video… on the View toolbar while an Animation is shown saves it as a GIF file: every frame read, once each, drawn offscreen exactly as the view draws it with the colour bar and time, at the Animation's frames per second, in the view's size, 720p, 1080p or a square 1080 × 1080. With Loop or Bounce on, the frames are written once in that order and the file repeats cleanly; off writes first to last. A progress bar and Cancel export show while it is written. MP4 is shown but unavailable until an MP4 encoder is chosen (#143).
+- Export video… on the View toolbar while an Animation is shown saves it as a GIF file: every frame read, once each, drawn offscreen exactly as the view draws it with the colour bar and time, at the Animation's frames per second, in the view's size, 720p, 1080p or a square 1080 × 1080. With Loop or Bounce on, the frames are written once in that order and the file repeats cleanly; off writes first to last. A progress bar and Cancel export show while it is written (#143).
 
 ### Repository
 

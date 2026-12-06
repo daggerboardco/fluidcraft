@@ -1,12 +1,10 @@
-//! Export video… (#143): saves a ready Animation as a GIF file. The 3D view
-//! is drawn offscreen, frame by frame from the frames already read, with
-//! the same painting as on screen (colour bar and time included), then
-//! rasterised and encoded on a worker thread, so no frame is ever dropped.
-//! With Loop or Bounce on, the frames are written once in that order
-//! (`fluidcraft::animation::one_pass`).
-//!
-//! MP4 is shown but unavailable: no H.264 encoder is included until the
-//! owner decides on one (licensing.md, Video export).
+//! Export video… (#143): saves a ready Animation as an MP4 file (AV1 video,
+//! the default) or a GIF file. The 3D view is drawn offscreen, frame by
+//! frame from the frames already read, with the same painting as on screen
+//! (colour bar and time included), then rasterised and encoded on a worker
+//! thread, so no frame is ever dropped. With Loop or Bounce on, the frames
+//! are written once in that order (`fluidcraft::animation::one_pass`).
+//! MP4 is written by `video_mp4` (licensing.md, Video export).
 //!
 //! The file follows CODING_STANDARDS.md: a link (or a folder) where the file
 //! or its folder is expected is refused; the pictures go to a new hidden
@@ -26,7 +24,9 @@ pub(super) const TITLE: &str = "Export video";
 pub(super) const EXPORT: &str = "Export…";
 pub(super) const CANCEL_EXPORT: &str = "Cancel export";
 pub(super) const EXPORT_PROGRESS: &str = "Export progress";
-pub(super) const MP4_UNAVAILABLE: &str = "MP4 is not available yet: this version of Fluidcraft includes no MP4 (H.264) video encoder. Choose GIF.";
+/// What each format gives, under the Format choice.
+pub(super) const MP4_TEXT: &str = "MP4 with AV1 video: sharp pictures, small files and exactly the frames per second. It plays in current browsers and video players; some older phones and computers cannot play AV1 video, so use GIF for them.";
+pub(super) const GIF_TEXT: &str = "GIF: plays almost anywhere and repeats on its own, in 256 colours; files are larger. Good for short loops.";
 /// GIF's timing is in hundredths of a second, and players slow down
 /// pictures shorter than two of them.
 pub(super) const GIF_FASTEST: u32 = 50;
@@ -40,32 +40,42 @@ pub(super) enum Format {
 
 impl Format {
     pub(super) const ALL: [Format; 2] = [Format::Mp4, Format::Gif];
+    /// MP4 by default; GIF for short loops.
+    pub(super) const DEFAULT: Format = Format::Mp4;
 
+    /// The choice's name: MP4 says what video it holds.
     pub(super) fn label(self) -> &'static str {
         match self {
-            Format::Mp4 => "MP4",
+            Format::Mp4 => "MP4 (AV1 video)",
             Format::Gif => "GIF",
         }
     }
-    /// Why the format cannot be chosen, if it cannot.
-    pub(super) fn unavailable(self) -> Option<&'static str> {
+    /// The Save window's file type name.
+    fn file_type(self) -> &'static str {
         match self {
-            Format::Mp4 => Some(MP4_UNAVAILABLE),
-            Format::Gif => None,
+            Format::Mp4 => "MP4 video (AV1)",
+            Format::Gif => "GIF animation",
         }
     }
-    fn extension(self) -> &'static str {
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Format::Mp4 => MP4_TEXT,
+            Format::Gif => GIF_TEXT,
+        }
+    }
+    pub(super) fn extension(self) -> &'static str {
         match self {
             Format::Mp4 => "mp4",
             Format::Gif => "gif",
         }
     }
-    /// MP4 is the default once it is available; GIF until then.
-    fn default_choice() -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|f| f.unavailable().is_none())
-            .unwrap_or(Format::Gif)
+    /// The size of the file's pictures for `pixels` chosen: MP4's sides are
+    /// even (`fluidcraft::video::even_size`); GIF takes any.
+    pub(super) fn fit(self, pixels: [u32; 2]) -> [u32; 2] {
+        match self {
+            Format::Mp4 => fluidcraft::video::even_size(pixels),
+            Format::Gif => pixels,
+        }
     }
 }
 
@@ -92,9 +102,9 @@ impl Size {
             Size::Square => [1080, 1080],
         }
     }
-    /// "720p, 1280 × 720".
-    pub(super) fn label(self, view: [u32; 2]) -> String {
-        let [w, h] = self.pixels(view);
+    /// "720p, 1280 × 720", in `format`'s picture size.
+    pub(super) fn label(self, view: [u32; 2], format: Format) -> String {
+        let [w, h] = format.fit(self.pixels(view));
         let name = match self {
             Size::View => "View",
             Size::Hd720 => "720p",
@@ -118,12 +128,17 @@ pub(super) fn delays(count: usize, fps: u32) -> Vec<u16> {
 
 /// What the dialog says about the frames: "8 frames in Bounce order (…),
 /// 12 frames per second, 0.67 s."
-pub(super) fn frames_text(count: usize, fps: u32, repeat: fluidcraft::animation::Repeat) -> String {
+pub(super) fn frames_text(
+    count: usize,
+    fps: u32,
+    repeat: fluidcraft::animation::Repeat,
+    format: Format,
+) -> String {
     let order = super::animation::repeat_words(repeat).export_order;
     let seconds = count as f64 / f64::from(fps.max(1));
     let mut text =
         format!("{count} pictures ({order}) at {fps} frames per second: {seconds:.2} s.");
-    if fps > GIF_FASTEST {
+    if format == Format::Gif && fps > GIF_FASTEST {
         text.push_str(&format!(
             " GIF plays at most {GIF_FASTEST} frames per second; this file plays slower."
         ));
@@ -415,19 +430,101 @@ pub(super) fn with_extension(path: PathBuf, format: Format) -> PathBuf {
 // ---------------------------------------------------------------------
 // The worker.
 
-/// An export running on a worker: pictures in, a GIF file out. Dropping it
-/// cancels: the worker stops, removes its hidden file and is waited for.
+/// What the worker writes: the format, picture size, number of pictures,
+/// frames per second, and whether a GIF repeats.
+pub(super) struct Plan {
+    pub(super) format: Format,
+    pub(super) size: [u32; 2],
+    pub(super) count: usize,
+    pub(super) fps: u32,
+    pub(super) repeat: bool,
+}
+
+/// The file's encoder, on the worker.
+enum Writer {
+    Gif(
+        Box<gif::Encoder<std::io::BufWriter<std::fs::File>>>,
+        Vec<u16>,
+    ),
+    Mp4(Box<super::video_mp4::Mp4>),
+}
+
+fn failed(e: &dyn std::fmt::Display) -> String {
+    format!("the file cannot be written ({e}).")
+}
+
+impl Writer {
+    fn new(file: std::fs::File, plan: &Plan) -> Result<Self, String> {
+        Ok(match plan.format {
+            Format::Mp4 => Writer::Mp4(Box::new(super::video_mp4::Mp4::new(
+                file, plan.size, plan.fps,
+            )?)),
+            Format::Gif => {
+                let [w, h] = plan.size.map(|v| v as u16);
+                let mut encoder = gif::Encoder::new(std::io::BufWriter::new(file), w, h, &[])
+                    .map_err(|e| failed(&e))?;
+                encoder
+                    .set_repeat(if plan.repeat {
+                        gif::Repeat::Infinite
+                    } else {
+                        gif::Repeat::Finite(0)
+                    })
+                    .map_err(|e| failed(&e))?;
+                Writer::Gif(Box::new(encoder), delays(plan.count, plan.fps))
+            }
+        })
+    }
+    /// Adds picture `index` (RGBA); returns how many pictures are in the
+    /// file now.
+    fn add(
+        &mut self,
+        index: usize,
+        size: [u32; 2],
+        mut rgba: Vec<u8>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<usize, String> {
+        match self {
+            Writer::Gif(encoder, delays) => {
+                let [w, h] = size.map(|v| v as u16);
+                let mut frame = gif::Frame::from_rgba_speed(w, h, &mut rgba, 10);
+                frame.delay = delays[index];
+                encoder.write_frame(&frame).map_err(|e| failed(&e))?;
+                Ok(index + 1)
+            }
+            Writer::Mp4(mp4) => {
+                mp4.add(&rgba, stop)?;
+                Ok(mp4.muxed())
+            }
+        }
+    }
+    /// Completes the file and returns it.
+    fn finish(self, stop: &dyn Fn() -> bool) -> Result<std::fs::File, String> {
+        match self {
+            Writer::Gif(encoder, _) => {
+                let mut out = encoder.into_inner().map_err(|e| failed(&e))?;
+                out.flush().map_err(|e| failed(&e))?;
+                out.into_inner().map_err(|e| failed(&e.error()))
+            }
+            Writer::Mp4(mp4) => mp4.finish(stop),
+        }
+    }
+}
+
+/// An export running on a worker: pictures in, an MP4 or GIF file out.
+/// Dropping it cancels: the worker stops, removes its hidden file and is
+/// waited for.
 pub(super) struct Job {
     sender: Option<mpsc::SyncSender<Picture>>,
-    /// Pictures written so far.
+    /// Pictures the worker has taken so far.
     written: Arc<AtomicUsize>,
+    /// Pictures in the file so far (MP4's encoder holds a few back).
+    encoded: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     result: mpsc::Receiver<Result<(), String>>,
     worker: Option<std::thread::JoinHandle<()>>,
     /// Pictures sent so far.
     sent: usize,
-    /// Tests: every picture's RGBA as written, before its colours are
-    /// reduced to GIF's 256.
+    /// Tests: every picture's RGBA as written, before it is encoded.
     #[cfg(test)]
     pub(super) rgba: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
 }
@@ -436,42 +533,30 @@ pub(super) struct Job {
 const AHEAD: usize = 2;
 
 impl Job {
-    /// Starts the worker writing `count` pictures of `size` to `file`.
+    /// Starts the worker writing `plan.count` pictures to `file`.
     pub(super) fn start(
         partial: Partial,
         file: std::fs::File,
-        size: [u32; 2],
-        delays: Vec<u16>,
-        repeat: bool,
+        plan: Plan,
         ctx: egui::Context,
         #[cfg(test)] gate: Option<mpsc::Receiver<()>>,
     ) -> Self {
         let (sender, pictures) = mpsc::sync_channel::<Picture>(AHEAD);
         let (done, result) = mpsc::channel();
         let written = Arc::new(AtomicUsize::new(0));
+        let encoded = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let rgba = Arc::new(std::sync::Mutex::new(Vec::new()));
         let worker = {
-            let (written, cancel) = (written.clone(), cancel.clone());
+            let (written, encoded, cancel) = (written.clone(), encoded.clone(), cancel.clone());
             #[cfg(test)]
             let rgba = rgba.clone();
             std::thread::spawn(move || {
-                let count = delays.len();
                 let outcome = (|| -> Result<(), String> {
-                    let failed =
-                        |e: &dyn std::fmt::Display| format!("the file cannot be written ({e}).");
-                    let [w, h] = size.map(|v| v as u16);
-                    let mut encoder = gif::Encoder::new(std::io::BufWriter::new(file), w, h, &[])
-                        .map_err(|e| failed(&e))?;
-                    encoder
-                        .set_repeat(if repeat {
-                            gif::Repeat::Infinite
-                        } else {
-                            gif::Repeat::Finite(0)
-                        })
-                        .map_err(|e| failed(&e))?;
-                    for delay in &delays {
+                    let stop = || cancel.load(Ordering::Relaxed);
+                    let mut writer = Writer::new(file, &plan)?;
+                    for index in 0..plan.count {
                         // Tests: one message lets one picture through
                         // (a dropped sender, all of them).
                         #[cfg(test)]
@@ -479,7 +564,7 @@ impl Job {
                             while let Err(mpsc::RecvTimeoutError::Timeout) =
                                 gate.recv_timeout(std::time::Duration::from_millis(5))
                             {
-                                if cancel.load(Ordering::Relaxed) {
+                                if stop() {
                                     return Err("cancelled".into());
                                 }
                             }
@@ -487,24 +572,21 @@ impl Job {
                         let Ok(picture) = pictures.recv() else {
                             return Err("cancelled".into());
                         };
-                        if cancel.load(Ordering::Relaxed) {
+                        if stop() {
                             return Err("cancelled".into());
                         }
-                        let mut rgba_pixels = raster(&picture);
+                        let rgba_pixels = raster(&picture);
                         #[cfg(test)]
                         rgba.lock().unwrap().push(rgba_pixels.clone());
-                        let mut frame = gif::Frame::from_rgba_speed(w, h, &mut rgba_pixels, 10);
-                        frame.delay = *delay;
-                        encoder.write_frame(&frame).map_err(|e| failed(&e))?;
                         written.fetch_add(1, Ordering::Relaxed);
+                        let in_file = writer.add(index, plan.size, rgba_pixels, &stop)?;
+                        encoded.store(in_file, Ordering::Relaxed);
                         ctx.request_repaint();
                     }
-                    let mut out = encoder.into_inner().map_err(|e| failed(&e))?;
-                    out.flush().map_err(|e| failed(&e))?;
-                    let file = out.into_inner().map_err(|e| failed(&e.error()))?;
+                    let file = writer.finish(&stop)?;
+                    encoded.store(plan.count, Ordering::Relaxed);
                     file.sync_all().map_err(|e| failed(&e))?;
                     drop(file);
-                    let _ = count;
                     partial.commit()
                 })();
                 let _ = done.send(outcome);
@@ -514,6 +596,7 @@ impl Job {
         Self {
             sender: Some(sender),
             written,
+            encoded,
             cancel,
             result,
             worker: Some(worker),
@@ -536,8 +619,9 @@ impl Job {
             }
         }
     }
-    pub(super) fn written(&self) -> usize {
-        self.written.load(Ordering::Relaxed)
+    /// Pictures in the file so far.
+    pub(super) fn encoded(&self) -> usize {
+        self.encoded.load(Ordering::Relaxed)
     }
     pub(super) fn sent(&self) -> usize {
         self.sent
@@ -583,7 +667,7 @@ pub(super) fn native_chooser(dialog: rfd::AsyncFileDialog) -> Chooser {
         let dialog = dialog
             .clone()
             .set_title(TITLE)
-            .add_filter(format.label(), &[format.extension()])
+            .add_filter(format.file_type(), &[format.extension()])
             .set_file_name(name);
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -670,7 +754,7 @@ impl Export {
     ) {
         if self.idle() {
             self.phase = Phase::Choosing(Choices {
-                format: Format::default_choice(),
+                format: Format::DEFAULT,
                 size: Size::default(),
                 view,
                 frames,
@@ -761,7 +845,10 @@ impl Export {
             unreachable!()
         };
         Some(match answer {
-            Ok(Some(path)) => Ok((choices, with_extension(path, Format::Gif))),
+            Ok(Some(path)) => {
+                let format = choices.format;
+                Ok((choices, with_extension(path, format)))
+            }
             Ok(None) => Err("Export video cancelled".into()),
             Err(e) => Err(format!(
                 "Export video failed: the Save window could not open ({e})."
@@ -785,9 +872,13 @@ impl Export {
         let job = Job::start(
             partial,
             file,
-            size,
-            delays(frames.len(), fps),
-            repeat != fluidcraft::animation::Repeat::Off,
+            Plan {
+                format: choices.format,
+                size,
+                count: frames.len(),
+                fps,
+                repeat: repeat != fluidcraft::animation::Repeat::Off,
+            },
             ctx.clone(),
             #[cfg(test)]
             self.gate.take(),
@@ -840,7 +931,7 @@ impl Export {
         let Phase::Running(run) = &self.phase else {
             return None;
         };
-        let (done, all) = (run.job.written(), run.frames.len());
+        let (done, all) = (run.job.encoded(), run.frames.len());
         Some((done as f32 / all.max(1) as f32, done, all))
     }
     /// Cancel: the worker stops and removes its hidden file; a file already
@@ -886,8 +977,9 @@ fn file_name(path: &Path) -> String {
 }
 
 impl Choices {
+    /// The file's picture size: the chosen size, fitted to the format.
     pub(super) fn pixels(&self) -> [u32; 2] {
-        self.size.pixels(self.view)
+        self.format.fit(self.size.pixels(self.view))
     }
 }
 
@@ -902,30 +994,23 @@ fn choices_ui(
     ui.label("Format");
     ui.horizontal(|ui| {
         for format in Format::ALL {
-            let reason = format.unavailable();
-            let radio = ui.add_enabled(
-                reason.is_none(),
-                egui::RadioButton::new(choices.format == format, format.label()),
-            );
-            if let Some(reason) = reason {
-                ui.ctx()
-                    .accesskit_node_builder(radio.id, |node| node.set_description(reason));
-                radio.on_disabled_hover_text(reason);
-            } else {
-                if radio.clicked() {
-                    choices.format = format;
-                }
-                stops.push(radio.id);
+            let radio = ui.radio(choices.format == format, format.label());
+            ui.ctx()
+                .accesskit_node_builder(radio.id, |node| node.set_description(format.text()));
+            if radio.clicked() {
+                choices.format = format;
             }
+            stops.push(radio.id);
         }
     });
-    if let Some(reason) = Format::Mp4.unavailable() {
-        ui.label(egui::RichText::new(reason).weak());
-    }
+    ui.label(egui::RichText::new(choices.format.text()).weak());
     ui.add_space(4.0);
     ui.label("Size");
     for size in Size::ALL {
-        let radio = ui.radio(choices.size == size, size.label(choices.view));
+        let radio = ui.radio(
+            choices.size == size,
+            size.label(choices.view, choices.format),
+        );
         if radio.clicked() {
             choices.size = size;
         }
@@ -933,7 +1018,7 @@ fn choices_ui(
     }
     ui.add_space(4.0);
     let (count, fps, repeat) = choices.frames;
-    super::accessibility::status(ui, &frames_text(count, fps, repeat));
+    super::accessibility::status(ui, &frames_text(count, fps, repeat, choices.format));
     ui.horizontal(|ui| {
         let cancel = ui.button("Cancel");
         let export = ui.button(EXPORT);
@@ -975,8 +1060,11 @@ mod unit_tests {
         let view = [913, 457];
         let px: Vec<[u32; 2]> = Size::ALL.iter().map(|s| s.pixels(view)).collect();
         assert_eq!(px, [[913, 457], [1280, 720], [1920, 1080], [1080, 1080]]);
-        assert_eq!(Size::Hd720.label(view), "720p, 1280 × 720");
-        assert_eq!(Size::View.label(view), "View, 913 × 457");
+        assert_eq!(Size::Hd720.label(view, Format::Gif), "720p, 1280 × 720");
+        assert_eq!(Size::View.label(view, Format::Gif), "View, 913 × 457");
+        // MP4's pictures have even sides: an odd view loses its last pixel.
+        assert_eq!(Size::View.label(view, Format::Mp4), "View, 912 × 456");
+        assert_eq!(Size::Hd1080.label(view, Format::Mp4), "1080p, 1920 × 1080");
     }
 
     #[test]
@@ -996,9 +1084,28 @@ mod unit_tests {
     }
 
     #[test]
-    fn mp4_is_unavailable_with_its_reason_and_gif_is_chosen() {
-        assert_eq!(Format::Mp4.unavailable(), Some(MP4_UNAVAILABLE));
-        assert_eq!(Format::default_choice(), Format::Gif);
+    fn mp4_is_the_default_and_says_it_holds_av1_video() {
+        assert_eq!(Format::DEFAULT, Format::Mp4);
+        assert_eq!(Format::Mp4.label(), "MP4 (AV1 video)");
+        assert!(MP4_TEXT.starts_with("MP4 with AV1 video"), "{MP4_TEXT}");
+        assert_eq!(
+            with_extension("a/b".into(), Format::Mp4),
+            PathBuf::from("a/b.mp4")
+        );
+        assert_eq!(
+            with_extension("a/b.gif".into(), Format::Mp4),
+            PathBuf::from("a/b.gif.mp4")
+        );
+    }
+
+    #[test]
+    fn only_gif_warns_about_more_than_fifty_frames_per_second() {
+        use fluidcraft::animation::Repeat;
+        let gif = frames_text(10, 60, Repeat::Off, Format::Gif);
+        assert!(gif.contains("GIF plays at most 50"), "{gif}");
+        let mp4 = frames_text(10, 60, Repeat::Off, Format::Mp4);
+        assert!(!mp4.contains("GIF"), "{mp4}");
+        assert!(mp4.contains("10 pictures"), "{mp4}");
     }
 
     fn names(dir: &Path) -> Vec<String> {
