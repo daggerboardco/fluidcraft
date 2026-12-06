@@ -13,6 +13,12 @@ const MASTERS: &[(&str, &str, &str)] = &[
         "model",
         include_str!("icons/solve.svg"),
     ),
+    // Animate: a film strip, at the right end of the View toolbar (#139).
+    (
+        super::animation::ICON,
+        "model",
+        include_str!("icons/animate.svg"),
+    ),
 ];
 
 /// The look's icons with Fluidcraft's masters over them.

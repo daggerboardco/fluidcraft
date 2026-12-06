@@ -29,11 +29,12 @@ are program output, not OpenFOAM code ([OpenFOAM note](#openfoam-note)).
 
 ## Fluidcraft icons
 
-The icon masters in `src/bin/gui/icons/` (Solve's lightning bolt, #138) were drawn for
-Fluidcraft at the owner's choice (#137), in the UI kit's model style: 64 × 64, the
-kit's colour roles and outline width. They copy no SolidCraft master and are
-Fluidcraft's own work, licensed under Apache-2.0 with the rest of Fluidcraft. They are
-drawn by the UI kit in the look's colour roles, which keep their own terms
+The icon masters in `src/bin/gui/icons/` (Solve's lightning bolt, #138, and Animate's
+film strip, #139) were drawn for Fluidcraft at the owner's choice (#137), in the UI
+kit's model style: 64 × 64, the kit's colour roles and outline width. They copy no
+SolidCraft master nor any other product's icons and are Fluidcraft's own work,
+licensed under Apache-2.0 with the rest of Fluidcraft. They are drawn by the UI kit in
+the look's colour roles, which keep their own terms
 ([SolidCraft interface components](#solidcraft-interface-components)). Each new master
 is listed here with its issue.
 

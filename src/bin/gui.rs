@@ -1,5 +1,7 @@
 #[path = "gui/accessibility.rs"]
 mod accessibility;
+#[path = "gui/animation.rs"]
+mod animation;
 #[path = "gui/boundary_conditions.rs"]
 mod boundary_conditions;
 #[path = "gui/commands.rs"]
@@ -1950,6 +1952,9 @@ impl Workspace {
         self.geometry_dialog_ui(ctx);
         self.initial_dialog(ctx);
         self.boundary_dialog(ctx);
+        if self.stage == RESULTS && !self.home_page {
+            self.fields.animation_dialog(ctx);
+        }
         egui::Panel::top("navigation").show(root, |ui| self.navigation_bar(ui));
         // Status only: the document and history commands are menu items.
         if self.document_status_visible() {

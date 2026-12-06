@@ -7,6 +7,7 @@ use fluidcraft::{
     slices::{Range, Slices},
     units::LengthUnit,
 };
+use solidcraft_ui_kit as kit;
 use std::collections::BTreeMap;
 use std::sync::{atomic::AtomicBool, mpsc, Arc};
 
@@ -172,6 +173,8 @@ pub struct View {
     view_focus: super::accessibility::ViewFocus,
     scene: Option<Scene>,
     projected: Option<([u32; 8], Arc<egui::Mesh>)>,
+    /// Animate on the View toolbar: its dialog, reading and frames (#139).
+    pub(super) animation: super::animation::Animation,
     #[cfg(test)]
     pub(super) layout: Option<(Rect, Rect)>,
     /// The colour legend's bounds as last drawn (bar and labels).
@@ -284,6 +287,8 @@ impl View {
         self.poll(ctx);
     }
     fn drop_results(&mut self) {
+        // Frees the frames and cancels a read.
+        self.animation = Default::default();
         self.loading = None;
         self.cuts.clear();
         self.data = None;
@@ -325,6 +330,10 @@ impl View {
         }
         if waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        if let Some(text) = self.animation.poll(ctx, &mut self.data) {
+            self.shown_changed();
+            self.say(text);
         }
         for (id, result) in finished {
             match result {
@@ -737,6 +746,8 @@ impl View {
         }
     }
     pub(super) fn load(&mut self, ctx: &egui::Context, case: &str) {
+        // Another result replaces the Animation's frames.
+        self.animation = Default::default();
         self.data = None;
         self.scene = None;
         let progress = Arc::new(Progress::default());
@@ -763,18 +774,7 @@ impl View {
                     Some(m) => m,
                     None => Arc::new(fields::load_mesh(&case_path, &limits, &worker)?),
                 };
-                let mut field = fields::load_field(&mesh, &time, &name, &limits, &worker)?;
-                // The solver's kinematic p is shown as static gage pressure,
-                // p × ρ with the density of the case's material snapshot
-                // (#171); a case without one shows p in m²/s², and so does
-                // one whose snapshot cannot be read, saying why.
-                if field.is_kinematic_pressure() {
-                    match fluidcraft::pressure::case_density(&case_path) {
-                        Ok(Some(rho)) => field = field.as_static_pressure(rho),
-                        Ok(None) => {}
-                        Err(e) => field.density_error = Some(format!("{e:#}")),
-                    }
-                }
+                let field = read_result(&case_path, &mesh, &time, &name, &limits, &worker)?;
                 Ok((mesh, Arc::new(field)))
             })();
             let _ = sender.send(result);
@@ -791,7 +791,120 @@ impl View {
     /// A saved-field read is in flight. Case operations that take the case
     /// lock (such as a recovery capture) wait for it, or the read fails.
     pub(super) fn reading(&self) -> bool {
-        self.loading.is_some()
+        self.loading.is_some() || self.animation.reading()
+    }
+
+    /// The result shown changed (a frame, or the result before it): the
+    /// scene and the summaries follow.
+    fn shown_changed(&mut self) {
+        self.scene = None;
+        self.projected = None;
+        self.refresh_summaries();
+    }
+
+    /// Why Animate is greyed out, if it is: an operation holds the case,
+    /// nothing is loaded, or fewer than two saved times.
+    pub(super) fn animate_unavailable(&self, locked: bool) -> Option<&'static str> {
+        use super::animation as a;
+        if self.animation.active() {
+            None
+        } else if locked {
+            Some(a::BUSY)
+        } else if self.times.len() < 2 && self.data.is_some() {
+            Some(a::TOO_FEW_TIMES)
+        } else if self.data.is_none() || self.mesh.is_none() || self.loading.is_some() {
+            Some(a::NOTHING_LOADED)
+        } else if self.times.len() < 2 {
+            Some(a::TOO_FEW_TIMES)
+        } else {
+            None
+        }
+    }
+
+    /// Animate pressed: open its dialog, or end the Animation (cancelling a
+    /// read, or freeing the frames and showing the result loaded before).
+    pub(super) fn toggle_animation(&mut self) {
+        if self.animation.active() {
+            if let Some(text) = self.animation.end(&mut self.data) {
+                self.shown_changed();
+                self.say(text);
+            }
+            return;
+        }
+        let (Some(mesh), Some(field)) = (self.mesh.clone(), self.data.clone()) else {
+            return;
+        };
+        self.animation.configure(
+            super::animation::Source {
+                case: std::path::PathBuf::from(&self.case),
+                mesh,
+                name: field.name.clone(),
+                label: field.label(),
+            },
+            self.times.clone(),
+        );
+    }
+
+    /// Ends an active Animation because the user chose something else,
+    /// freeing its frames; the note to say, if it was active.
+    fn end_animation_because(&mut self, why: &str) -> Option<String> {
+        if !self.animation.active() {
+            return None;
+        }
+        self.animation = Default::default();
+        self.shown_changed();
+        Some(format!("Animation ended: {why}."))
+    }
+    /// Says `note` before whatever the status says now.
+    fn say_after(&mut self, note: Option<String>) {
+        if let Some(note) = note {
+            let now = std::mem::take(&mut self.status);
+            self.say(if now.is_empty() {
+                note
+            } else {
+                format!("{note} {now}")
+            });
+        }
+    }
+
+    /// The Animate dialog, while it is open.
+    pub(super) fn animation_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.animation.dialog(ctx) {
+            self.say(text);
+        }
+    }
+
+    /// Animate at the right end of the View toolbar, and while frames are
+    /// read their progress and Cancel to its left. `ui` lays out from the
+    /// right.
+    pub(super) fn animate_tool(&mut self, ui: &mut egui::Ui, locked: bool, size: f32) {
+        use super::animation as a;
+        // Pressed once OK starts the Animation: while reading and after.
+        let pressed = matches!(self.animation.state(), a::State::Reading | a::State::Ready);
+        let unavailable = self.animate_unavailable(locked);
+        if a::animate_button(ui, pressed, unavailable, size).clicked() {
+            self.toggle_animation();
+            return;
+        }
+        if let Some((fraction, read, total)) = self.animation.progress() {
+            let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+            if kit::icon_button_at(ui, rect, "stop", a::CANCEL_READING).clicked() {
+                self.toggle_animation();
+            }
+            let bar = ui.add(
+                egui::ProgressBar::new(fraction)
+                    .desired_width(120.0)
+                    .show_percentage(),
+            );
+            ui.ctx().accesskit_node_builder(bar.id, |node| {
+                node.set_label(a::READING_PROGRESS);
+                node.set_numeric_value((fraction * 100.0).round() as f64);
+            });
+            // Not a live region: the Results status says when it starts
+            // and ends.
+            ui.label(format!("Reading frames… {read} of {total}"));
+            ui.add(egui::Spinner::new());
+        }
     }
     /// An in-flight read whose result never arrives while the sender lives.
     #[cfg(all(test, feature = "gui-tests"))]
@@ -817,25 +930,34 @@ impl View {
         ui.label("Read-only saved results; no solver is launched.");
         let loading = self.loading.is_some();
         ui.add_enabled_ui(!locked && !loading, |ui| {
+            // Another saved time or result ends an Animation, saying why.
             if ui.button("Discover saved times").clicked() {
+                let note = self.end_animation_because("the saved times were found again");
                 self.discover(case);
+                self.say_after(note);
             }
             if super::accessibility::combo(ui, "Saved time", &mut self.time, &self.times) {
+                let note = self.end_animation_because("another saved time was chosen");
                 self.data = None;
                 self.status.clear();
                 self.discover_fields(case);
+                self.say_after(note);
             }
             let items = self.fields.clone();
             if super::accessibility::combo(ui, "Field", &mut self.field, &items) {
+                let note = self.end_animation_because("another result was chosen");
                 self.data = None;
                 self.status.clear();
+                self.say_after(note);
             }
             let ready = !self.time.is_empty() && !self.field.is_empty();
             if ui
                 .add_enabled(ready, egui::Button::new("Load saved field"))
                 .clicked()
             {
+                let note = self.end_animation_because("a saved field was loaded");
                 self.load(ui.ctx(), case);
+                self.say_after(note);
             }
         });
         if let Some(l) = &self.loading {
@@ -1205,7 +1327,15 @@ impl View {
             Some((_, unit)) => format!("Legend in {}; Shift+F10 for its Units. ", unit.symbol()),
             None => String::new(),
         };
-        let description = format!("{} {legend}{FIELD_VIEW_KEYS}", self.canvas_description());
+        let animation = self
+            .animation
+            .description()
+            .map(|d| format!("{d} "))
+            .unwrap_or_default();
+        let description = format!(
+            "{animation}{} {legend}{FIELD_VIEW_KEYS}",
+            self.canvas_description()
+        );
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Image);
             node.set_label("Field section view");
@@ -1294,6 +1424,9 @@ impl View {
         #[cfg(test)]
         {
             self.legend = legend;
+        }
+        if let Some(time) = self.animation.time_label() {
+            super::animation::paint_time(&painter, rect, &time);
         }
         if scene.boundary_thinned {
             painter.text(
@@ -1443,6 +1576,30 @@ impl View {
     pub(super) fn scene_polygons(&self) -> Option<Vec<(u32, usize)>> {
         self.scene.as_ref().map(|s| s.slice_polygons.clone())
     }
+}
+
+/// The result `name` at saved time `time`, for every cell of `mesh`, as the
+/// Results view shows it (a vector as its magnitude). The solver's
+/// kinematic p is shown as static gage pressure, p × ρ with the density of
+/// the case's material snapshot (#171); a case without one shows p in
+/// m²/s², and so does one whose snapshot cannot be read, saying why.
+pub(super) fn read_result(
+    case: &std::path::Path,
+    mesh: &Mesh,
+    time: &str,
+    name: &str,
+    limits: &Limits,
+    progress: &Progress,
+) -> anyhow::Result<Field> {
+    let mut field = fields::load_field(mesh, time, name, limits, progress)?;
+    if field.is_kinematic_pressure() {
+        match fluidcraft::pressure::case_density(case) {
+            Ok(Some(rho)) => field = field.as_static_pressure(rho),
+            Ok(None) => {}
+            Err(e) => field.density_error = Some(format!("{e:#}")),
+        }
+    }
+    Ok(field)
 }
 
 /// Four significant figures, scientific outside 0.001–100000.
