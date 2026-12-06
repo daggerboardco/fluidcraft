@@ -174,8 +174,8 @@ Boundary Conditions, Initial Conditions, Mesh, Solve) and a Results tab (Global,
 Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its tree row,
 tools not built yet are greyed out, and the tab switches to Results once results exist.
 There is no Stage list, Case → stage, stage tab row, app bar or Previous/Next button.
-The toolbar over the viewport holds Solve and, on
-Results, Slice; it has no view buttons (#131). The view is navigated on the view itself:
+The toolbar over the viewport (the View toolbar) holds Solve and, on
+Results, Slice and, at its right end, Animate ([saved results](saved-fields.md#animation)); it has no view buttons (#131). The view is navigated on the view itself:
 drag the compass (top right of the Geometry and Results views) to orbit, Shift while dragging snaps to
 the nearest axis view, click an axis tip to look along it or its fit chip to fit; right-drag
 orbits, middle-drag pans and the wheel zooms; with the view focused, arrows orbit,
