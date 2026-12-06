@@ -60,14 +60,15 @@ pub(super) const LOOP_ICON: &str = "loop";
 pub(super) const BOUNCE_ICON: &str = "bounce";
 /// The Loop button's description in each mode, and what a press says.
 pub(super) const LOOP_OFF_TEXT: &str =
-    "Loop is off: playback stops on the last frame. Press for Loop.";
+    "Loop is off: the Animation stops on the last frame. Press for Loop.";
 pub(super) const LOOP_TEXT: &str =
-    "Loop: after the last frame, playback goes back to the first. Press for Bounce.";
-pub(super) const BOUNCE_TEXT: &str = "Bounce: playback goes forward to the last frame, then backward to the first, and again. Press to turn looping off.";
-pub(super) const LOOP_OFF_SAID: &str = "Loop off: playback stops on the last frame.";
-pub(super) const LOOP_SAID: &str = "Loop: after the last frame, playback goes back to the first.";
+    "Loop: after the last frame, the Animation goes back to the first. Press for Bounce.";
+pub(super) const BOUNCE_TEXT: &str = "Bounce: the Animation plays forward to the last frame, then backward to the first, and again. Press to turn looping off.";
+pub(super) const LOOP_OFF_SAID: &str = "Loop off: the Animation stops on the last frame.";
+pub(super) const LOOP_SAID: &str =
+    "Loop: after the last frame, the Animation goes back to the first.";
 pub(super) const BOUNCE_SAID: &str =
-    "Bounce: playback goes forward to the last frame, then backward to the first.";
+    "Bounce: the Animation plays forward to the last frame, then backward to the first.";
 /// The dialog's title.
 pub(super) const TITLE: &str = "Animate";
 /// Why Animate is greyed out with fewer than two saved times.
@@ -539,7 +540,7 @@ impl Animation {
                     (
                         false,
                         Some(format!(
-                            "Last frame: playback stopped at t = {} s, frame {} of {}. Play starts again from the first.",
+                            "Last frame: the Animation stopped at t = {} s, frame {} of {}. Play starts again from the first.",
                             frame.time,
                             f.head.index + 1,
                             f.frames.len()

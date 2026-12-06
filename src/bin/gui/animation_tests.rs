@@ -1144,7 +1144,7 @@ fn playback_stops_on_the_last_frame_and_play_starts_again_from_the_first() {
         assert_eq!(app.fields.animation.state(), State::Ready);
         assert_eq!(
             app.fields.status,
-            "Last frame: playback stopped at t = 2 s, frame 5 of 5. Play starts again from the first."
+            "Last frame: the Animation stopped at t = 2 s, frame 5 of 5. Play starts again from the first."
         );
         let t = tree(&mut app, &ctx, size);
         let play = button(&t, PLAY).expect("Play");
@@ -1450,7 +1450,7 @@ fn loop_wraps_to_the_first_frame_and_bounce_turns_at_both_ends_once() {
         assert!(
             app.fields
                 .status
-                .starts_with("Last frame: playback stopped"),
+                .starts_with("Last frame: the Animation stopped"),
             "{}",
             app.fields.status
         );
