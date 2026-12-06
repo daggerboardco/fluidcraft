@@ -476,9 +476,6 @@ fn animate_again_frees_the_frames_and_shows_the_result_loaded_before() {
     settle(&mut app, &ctx, size);
     assert_eq!(app.fields.animation.frame_times(), ["0", "1", "2"]);
     let frame = Arc::downgrade(app.fields.animation.frame().unwrap());
-    // Saved time, result and Load wait while Animate is on.
-    let t = tree(&mut app, &ctx, size);
-    assert!(node(&t, "Load saved field").unwrap().is_disabled());
     assert!(tab_to_at(&mut app, &ctx, size, ANIMATE));
     enter(&mut app, &ctx, size);
     assert_eq!(app.fields.animation.state(), State::Inactive);
@@ -505,4 +502,26 @@ fn the_animate_icon_is_the_owners_film_strip_in_the_kits_colours() {
     let _ctx = context();
     register_icon();
     assert!(!kit::icons::resolve(ICON).placeholder);
+}
+
+#[test]
+fn finding_the_saved_times_again_ends_the_animation_and_says_why() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = SIZES[0];
+    let ctx = context();
+    let mut app = results(&ctx, size, &case);
+    click(&mut app, &ctx, size, ANIMATE);
+    ok(&mut app, &ctx, size);
+    settle(&mut app, &ctx, size);
+    let frame = Arc::downgrade(app.fields.animation.frame().unwrap());
+    click(&mut app, &ctx, size, "Discover saved times");
+    assert_eq!(app.fields.animation.state(), State::Inactive);
+    assert!(frame.upgrade().is_none(), "the frames are freed");
+    assert_eq!(
+        app.fields.status,
+        "Animation ended: the saved times were found again. Found 5 saved times; selected 2"
+    );
+    let t = tree(&mut app, &ctx, size);
+    assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::False));
 }

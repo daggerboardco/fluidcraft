@@ -845,6 +845,28 @@ impl View {
         );
     }
 
+    /// Ends an active Animation because the user chose something else,
+    /// freeing its frames; the note to say, if it was active.
+    fn end_animation_because(&mut self, why: &str) -> Option<String> {
+        if !self.animation.active() {
+            return None;
+        }
+        self.animation = Default::default();
+        self.shown_changed();
+        Some(format!("Animation ended: {why}."))
+    }
+    /// Says `note` before whatever the status says now.
+    fn say_after(&mut self, note: Option<String>) {
+        if let Some(note) = note {
+            let now = std::mem::take(&mut self.status);
+            self.say(if now.is_empty() {
+                note
+            } else {
+                format!("{note} {now}")
+            });
+        }
+    }
+
     /// The Animate dialog, while it is open.
     pub(super) fn animation_dialog(&mut self, ctx: &egui::Context) {
         if let Some(text) = self.animation.dialog(ctx) {
@@ -906,30 +928,35 @@ impl View {
         self.synchronize(ui.ctx(), case, discard);
         ui.label("Read-only saved results; no solver is launched.");
         let loading = self.loading.is_some();
-        let animating = self.animation.active();
-        if animating {
-            ui.label("Animate is on: press Animate on the View toolbar to end it, then choose another saved time or result.");
-        }
-        ui.add_enabled_ui(!locked && !loading && !animating, |ui| {
+        ui.add_enabled_ui(!locked && !loading, |ui| {
+            // Another saved time or result ends an Animation, saying why.
             if ui.button("Discover saved times").clicked() {
+                let note = self.end_animation_because("the saved times were found again");
                 self.discover(case);
+                self.say_after(note);
             }
             if super::accessibility::combo(ui, "Saved time", &mut self.time, &self.times) {
+                let note = self.end_animation_because("another saved time was chosen");
                 self.data = None;
                 self.status.clear();
                 self.discover_fields(case);
+                self.say_after(note);
             }
             let items = self.fields.clone();
             if super::accessibility::combo(ui, "Field", &mut self.field, &items) {
+                let note = self.end_animation_because("another result was chosen");
                 self.data = None;
                 self.status.clear();
+                self.say_after(note);
             }
             let ready = !self.time.is_empty() && !self.field.is_empty();
             if ui
                 .add_enabled(ready, egui::Button::new("Load saved field"))
                 .clicked()
             {
+                let note = self.end_animation_because("a saved field was loaded");
                 self.load(ui.ctx(), case);
+                self.say_after(note);
             }
         });
         if let Some(l) = &self.loading {
