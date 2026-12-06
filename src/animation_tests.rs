@@ -367,3 +367,114 @@ fn the_clock_advances_on_wall_clock_time_and_holds_until_the_cut_is_ready() {
     // Never a zero period.
     assert_eq!(period(0), 1.0);
 }
+
+#[test]
+fn each_preset_has_its_name_and_what_it_shows() {
+    let cases = [
+        (Resolution::High, "High", "every saved time"),
+        (Resolution::Medium, "Medium", "every 2nd saved time"),
+        (Resolution::Low, "Low", "every 4th saved time"),
+    ];
+    for (resolution, label, description) in cases {
+        assert_eq!(resolution.label(), label);
+        assert_eq!(resolution.description(), description);
+    }
+}
+
+#[test]
+fn a_time_step_at_the_edges_of_the_range_and_of_a_tie() {
+    let to_ten: Vec<f64> = (0..=10).map(f64::from).collect();
+    #[allow(clippy::type_complexity)]
+    let cases: [(&[f64], f64, f64, f64, &[usize]); 9] = [
+        // The tolerance grows with the times: 1e-4 past a million is in.
+        (
+            &[0.0, 1_000_000.0001],
+            0.0,
+            1_000_000.0,
+            1_000_000.0,
+            &[0, 1],
+        ),
+        // Saved times just the tolerance before the start or after the end
+        // count as inside (the tolerance is 1e-9 × 2 here).
+        (&[1.0 - 2e-9, 2.0], 1.0, 2.0, 1.0, &[0, 1]),
+        (&[1.0, 2.0 + 2e-9], 1.0, 2.0, 1.0, &[0, 1]),
+        // 0.3 / 0.1 is 2.9999999999999996: 0.3 is still a multiple.
+        (&even(), 0.0, 0.3, 0.1, &[0, 1, 2, 3]),
+        // The last multiple before the end (6 for an end of 7).
+        (&to_ten, 0.0, 7.0, 2.0, &[0, 2, 4, 6]),
+        (&to_ten[..6], 1.0, 4.0, 2.0, &[1, 3]),
+        // A range of one time.
+        (&even(), 0.3, 0.3, 0.1, &[3]),
+        // Two saved times at the same time: a multiple there picks the first.
+        (&[0.0, 1.0, 1.0, 2.0], 0.0, 2.0, 1.0, &[0, 1, 3]),
+        // 1.5000001 is nearer 2 than 1 by 2e-7: not a tie.
+        (&[0.0, 1.0, 2.0], 0.0, 2.0, 1.5000001, &[0, 2]),
+    ];
+    for (times, start, end, step, expected) in cases {
+        assert_eq!(
+            by_step(times, start, end, step),
+            expected,
+            "{times:?} from {start} to {end} by {step}"
+        );
+    }
+}
+
+#[test]
+fn advanced_from_one_frame_or_none_has_no_step() {
+    let times = even();
+    let cases: [(&[usize], Advanced); 3] = [
+        (
+            &[],
+            Advanced {
+                start: 0.0,
+                end: 0.0,
+                step: 0.0,
+            },
+        ),
+        (
+            &[3],
+            Advanced {
+                start: 0.3,
+                end: 0.3,
+                step: 0.0,
+            },
+        ),
+        // The mean step: 0.4 over two steps.
+        (
+            &[0, 1, 4],
+            Advanced {
+                start: 0.0,
+                end: 0.4,
+                step: 0.2,
+            },
+        ),
+    ];
+    for (frames, expected) in cases {
+        assert_eq!(
+            Advanced::from_frames(&times, frames),
+            expected,
+            "{frames:?}"
+        );
+    }
+}
+
+#[test]
+fn play_from_past_the_last_frame_starts_from_the_first() {
+    let cases: [(Playhead, usize, Repeat); 3] = [
+        (at(5), 5, Repeat::Loop),
+        (back(5), 5, Repeat::Bounce),
+        (at(5), 5, Repeat::Off),
+    ];
+    for (from, count, repeat) in cases {
+        assert_eq!(
+            play_from(from, count, repeat),
+            Playhead::first(),
+            "{from:?} of {count} {repeat:?}"
+        );
+    }
+}
+
+#[test]
+fn one_pass_of_a_long_bounce_is_not_cut_short() {
+    assert_eq!(one_pass(6, Repeat::Bounce), [0, 1, 2, 3, 4, 5, 4, 3, 2, 1]);
+}
