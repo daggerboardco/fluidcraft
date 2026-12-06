@@ -33,6 +33,26 @@ pub enum SaveInterval {
     TimeSteps(u64),
 }
 
+/// The times a run saves (see [`RunControl::saved_times`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedTimes {
+    /// How many times are saved.
+    pub count: u64,
+    /// The first saved times, s (at most [`SavedTimes::FIRST`]).
+    pub first: Vec<f64>,
+    /// The last saved time, s, if any is saved.
+    pub last: Option<f64>,
+}
+
+impl SavedTimes {
+    /// How many of the first saved times are listed.
+    pub const FIRST: usize = 6;
+}
+
+/// Runs of up to this many time steps are stepped through as the solver
+/// steps them; longer ones are counted with the same rule in closed form.
+const STEPPED: u64 = 20_000_000;
+
 /// The marker first line of a controlDict written with run control, so a
 /// case written again without it goes back to the generated one.
 pub const MARKER: &str = "/* Fluidcraft controlDict: run control from the Solve settings */";
@@ -73,6 +93,86 @@ impl RunControl {
             Some(steps) => self.stop_time.min(steps_time(steps, self.time_step)),
             None => self.stop_time,
         }
+    }
+
+    /// The times the run saves, as OpenFOAM 14 picks them with a fixed time
+    /// step (`Time::operator++`, `Time::running`): time steps are taken while
+    /// the time is more than half a step before the end time. With an
+    /// interval in seconds (`runTime`) a time step is saved when
+    /// `(t + Δt/2) / interval` passes the next whole number, so each save is
+    /// at the time step nearest a multiple of the interval; in time steps,
+    /// every so many steps. The last time step is saved only if it is one.
+    pub fn saved_times(&self) -> SavedTimes {
+        let dt = self.time_step;
+        let end = self.end_time();
+        let mut saved = SavedTimes {
+            count: 0,
+            first: Vec::new(),
+            last: None,
+        };
+        let mut save = |step: u64| {
+            let time = steps_time(step, dt);
+            saved.count += 1;
+            if saved.first.len() < SavedTimes::FIRST {
+                saved.first.push(time);
+            }
+            saved.last = Some(time);
+        };
+        let steps = ((end / dt) - 0.5).ceil().max(0.) as u64;
+        if steps <= STEPPED {
+            let (mut t, mut step) = (0f64, 0u64);
+            let mut index = match self.save_interval {
+                SaveInterval::Seconds(w) => (0.5 * dt / w).floor(),
+                SaveInterval::TimeSteps(_) => 0.,
+            };
+            while t < end - 0.5 * dt {
+                t += dt;
+                step += 1;
+                match self.save_interval {
+                    SaveInterval::Seconds(w) => {
+                        let now = ((t + 0.5 * dt) / w).floor();
+                        if now > index {
+                            index = now;
+                            save(step);
+                        }
+                    }
+                    SaveInterval::TimeSteps(n) => {
+                        if step % n == 0 {
+                            save(step);
+                        }
+                    }
+                }
+            }
+            return saved;
+        }
+        // In closed form: the step of the m-th multiple of the interval.
+        match self.save_interval {
+            SaveInterval::Seconds(w) if w > dt => {
+                let skipped = (0.5 * dt / w).floor() as u64;
+                let total = (((steps as f64 + 0.5) * dt) / w).floor() as u64;
+                let step_of = |m: u64| ((m as f64 * w / dt) - 0.5).ceil() as u64;
+                for m in skipped + 1..=total.min(skipped + SavedTimes::FIRST as u64) {
+                    save(step_of(m));
+                }
+                saved.count = total - skipped;
+                saved.last = (total > skipped).then(|| steps_time(step_of(total), dt));
+            }
+            SaveInterval::Seconds(_) => {
+                for step in 1..=steps.min(SavedTimes::FIRST as u64) {
+                    save(step);
+                }
+                saved.count = steps;
+                saved.last = Some(steps_time(steps, dt));
+            }
+            SaveInterval::TimeSteps(n) => {
+                for m in 1..=(steps / n).min(SavedTimes::FIRST as u64) {
+                    save(m * n);
+                }
+                saved.count = steps / n;
+                saved.last = (steps >= n).then(|| steps_time(steps / n * n, dt));
+            }
+        }
+        saved
     }
 
     /// `generated` (a controlDict the case writer generates) with this run

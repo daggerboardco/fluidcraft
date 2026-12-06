@@ -230,3 +230,119 @@ fn an_unknown_or_missing_key_is_refused_by_name() {
         assert!(error.contains(names), "{json}: {error}");
     }
 }
+
+fn control(
+    time_step: f64,
+    stop_time: f64,
+    save: crate::run_control::SaveInterval,
+) -> crate::run_control::RunControl {
+    crate::run_control::RunControl {
+        time_step,
+        stop_time,
+        time_steps: None,
+        save_interval: save,
+    }
+}
+
+/// The times a run saves, as OpenFOAM picks them with a fixed time step:
+/// with an interval in seconds, the time step nearest each multiple of it
+/// (`runTime`); in time steps, every so many steps. The run's own last
+/// time step is saved only when it falls on one.
+#[test]
+fn the_saved_times_follow_the_solver() {
+    use crate::run_control::SaveInterval::{Seconds, TimeSteps};
+    for (run, count, first, last) in [
+        // A whole number of time steps: every 5th step.
+        (
+            control(0.001, 0.05, Seconds(0.005)),
+            10,
+            vec![0.005, 0.01, 0.015],
+            0.05,
+        ),
+        (
+            control(0.001, 0.05, TimeSteps(5)),
+            10,
+            vec![0.005, 0.01, 0.015],
+            0.05,
+        ),
+        // 2.5 time steps: the nearest steps, 2 or 3 apart.
+        (
+            control(0.001, 0.02, Seconds(0.0025)),
+            8,
+            vec![0.002, 0.005, 0.007, 0.01],
+            0.02,
+        ),
+        // The stop time between saves: the last save is before it.
+        (
+            control(0.001, 0.012, Seconds(0.005)),
+            2,
+            vec![0.005, 0.01],
+            0.01,
+        ),
+        (
+            control(0.001, 0.012, TimeSteps(5)),
+            2,
+            vec![0.005, 0.01],
+            0.01,
+        ),
+        // An interval shorter than the time step saves every step.
+        (
+            control(0.01, 0.05, Seconds(0.004)),
+            5,
+            vec![0.01, 0.02, 0.03],
+            0.05,
+        ),
+        // The vortex-shedding study (#157): 2.5 s, saved every 5 ms.
+        (
+            control(0.0005, 2.5, Seconds(0.005)),
+            500,
+            vec![0.005, 0.01],
+            2.5,
+        ),
+    ] {
+        let saved = run.saved_times();
+        assert_eq!(saved.count, count, "{run:?}");
+        for (got, want) in saved.first.iter().zip(&first) {
+            assert!((got - want).abs() < 1e-12, "{run:?}: {:?}", saved.first);
+        }
+        assert!(
+            saved.first.len() >= first.len().min(count as usize),
+            "{run:?}"
+        );
+        assert!(
+            (saved.last.unwrap() - last).abs() < 1e-12,
+            "{run:?}: {saved:?}"
+        );
+    }
+    // A step cap ends the run first: 30 steps of 1 ms, saved every 5 ms.
+    let capped = crate::run_control::RunControl {
+        time_steps: Some(30),
+        ..control(0.001, 1., Seconds(0.005))
+    };
+    let saved = capped.saved_times();
+    assert_eq!(saved.count, 6);
+    assert!((saved.last.unwrap() - 0.03).abs() < 1e-12, "{saved:?}");
+    // Too short to reach the first save: nothing is saved.
+    let saved = control(0.001, 0.003, Seconds(0.005)).saved_times();
+    assert_eq!((saved.count, saved.last), (0, None));
+}
+
+/// A run too long to step through (30 million time steps) is counted with
+/// the same rule.
+#[test]
+fn the_saved_times_of_a_very_long_run_are_counted_too() {
+    use crate::run_control::SaveInterval::{Seconds, TimeSteps};
+    for (run, count, first, last) in [
+        (control(1e-6, 30., Seconds(0.0025)), 12_000, 0.0025, 30.),
+        (control(1e-6, 30., TimeSteps(2500)), 12_000, 0.0025, 30.),
+        (control(1e-6, 30., Seconds(5e-7)), 30_000_000, 1e-6, 30.),
+        (control(1e-6, 30.001, Seconds(0.0025)), 12_000, 0.0025, 30.),
+    ] {
+        let saved = run.saved_times();
+        assert_eq!(saved.count, count, "{run:?}");
+        assert_eq!(saved.first.len(), crate::run_control::SavedTimes::FIRST);
+        assert!((saved.first[0] - first).abs() < 1e-12, "{saved:?}");
+        assert!((saved.first[1] - 2. * first).abs() < 1e-12, "{saved:?}");
+        assert!((saved.last.unwrap() - last).abs() < 1e-9, "{saved:?}");
+    }
+}
