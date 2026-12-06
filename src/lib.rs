@@ -47,4 +47,5 @@ mod test_dirs_tests;
 pub mod test_mesh;
 pub mod units;
 pub mod update;
+pub mod video;
 pub mod workspace;
