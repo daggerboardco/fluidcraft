@@ -105,17 +105,21 @@ Reviewers check changes against [CODING_STANDARDS.md](CODING_STANDARDS.md).
 Base pull requests on `main`; CI fails a pull request with any other base.
 Request review after acceptance evidence and privacy inspection. Titles and summaries
 must stand alone without chat context. Link the issue and dependency evidence.
-At least one independent qualified reviewer must approve, with code-owner review for owned
-paths. Authors cannot approve their own changes, human or agent. A second agent must inspect
-the diff and evidence independently, not repeat the author's report. Address findings,
-rerun checks and renew review after material changes. Build, lint and privacy checks must
-pass. There is no admin self-merge exception. Without an independent reviewer, leave the
-PR pending. Owner scope approval does not replace independent review.
+Before merge, an independent reviewer (a second agent with a fresh context, or a person
+who is not the author) inspects the diff and evidence and records a verdict in the pull
+request. The verdict inspects the change itself; it does not repeat the author's report.
+Address findings, rerun checks and renew review after material changes. The owner merges
+only after the latest verdict says ready and the required checks pass. Without an
+independent verdict, leave the PR pending. Owner scope approval does not replace
+independent review.
 
-**Enforcement:** branch protection for `main` is configured in the repository settings.
-Until that is verified, treat these as contributor policies, not server-enforced gates.
-[Issue #9](https://github.com/daggerboardco/fluidcraft/issues/9) tracks enforcement. CODEOWNERS is the ownership map; its presence alone does not enforce
-reviews. Do not bypass policy because the UI permits it.
+GitHub approvals are not required: agents and the owner work under one account, and
+GitHub does not let an author approve their own pull request. CODEOWNERS asks the owner to
+review pull requests from other contributors; it does not block a merge.
+
+**Enforcement.** The `main` ruleset enforces the required checks (build, lint, privacy,
+pr-base, gui), blocks force-pushes and deletion of `main`, and has no bypass. The
+independent review is policy: the owner checks for its verdict before merging.
 
 Follow [privacy](docs/privacy.md) before external writes. Publication and releases require
 explicit owner authorization. Follow the [Code of Conduct](CODE_OF_CONDUCT.md).

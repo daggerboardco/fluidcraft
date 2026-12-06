@@ -74,7 +74,7 @@ whole-case speedup; a GPU microbenchmark or solver-name switch is not accelerate
 ## Governance
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md). Owner approval is required for scope, supported
-physics, numerical thresholds and public releases. [Merge enforcement](https://github.com/daggerboardco/fluidcraft/issues/9)
-tracks the gap between policy and available hosting controls. Publication needs explicit
+physics, numerical thresholds and public releases. What the `main` ruleset enforces and what stays policy is in
+[CONTRIBUTING.md](CONTRIBUTING.md#independent-review-and-merge). Publication needs explicit
 authorization and sanitized artifacts. Exact dependency licensing/packaging must be reviewed;
 another project's CAD-specific restrictions do not transfer to this OpenFOAM application.

@@ -20,10 +20,9 @@ and validated. Explain failed, skipped and unavailable checks. -->
 
 ## Review
 
-- [ ] Independent qualified review requested; no self-approval.
-- [ ] Code-owner review requested for owned paths.
+- [ ] Independent review verdict recorded in this PR (not by the author).
 - [ ] Relevant checks pass and findings resolved.
 - [ ] Outgoing content and commit messages sanitized.
 - [ ] Required owner approvals recorded; publication within authorization.
 
-<!-- Policy is not server-enforced yet: see issue #18. -->
+<!-- The ruleset enforces the required checks; the independent review is policy (CONTRIBUTING.md). -->

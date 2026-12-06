@@ -6,7 +6,7 @@ Humans and agents meet the same review and evidence standards.
 1. Inspect branch, changes, open issues and draft PRs before claiming a bounded task.
 2. Coordinate dependencies and overlapping files; preserve others' work.
 3. Test against agreed acceptance criteria and report actual evidence and limitations.
-4. Review outgoing content for privacy and obtain independent review; never self-approve.
+4. Review outgoing content for privacy and obtain an independent review verdict in the PR before merge.
 
 Private paths, host identities, credentials and unpublished designs never belong in
 publishable content, including commits and attachments. Use relative paths or placeholders.
