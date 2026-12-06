@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><title>Loop</title>
+<path d="M18 14L46 14A10 10 0 0 1 56 24L56 40A10 10 0 0 1 46 50L18 50A10 10 0 0 1 8 40L8 24A10 10 0 0 1 18 14Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M22 22L40 22A8 8 0 0 1 48 30L48 34A8 8 0 0 1 40 42L24 42A8 8 0 0 1 16 34L16 31" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M21 15L29 22L21 29Z" fill="#236ead" stroke="#236ead" stroke-width="1.7" stroke-linejoin="round"/>
+</svg>

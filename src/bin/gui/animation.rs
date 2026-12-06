@@ -49,6 +49,25 @@ pub(super) const PAUSE: &str = "Pause";
 /// `icons/pause.svg`).
 pub(super) const PLAY_ICON: &str = "play";
 pub(super) const PAUSE_ICON: &str = "pause";
+/// The Loop button, left of Step back (#142): each press cycles Loop,
+/// Bounce, off. It is named for the mode and shown pressed while Loop or
+/// Bounce is on; off shows the Loop icon unpressed.
+pub(super) const LOOP: &str = "Loop";
+pub(super) const BOUNCE: &str = "Bounce";
+/// Their icons: a rounded loop with one arrow, and two opposed arrows,
+/// drawn for Fluidcraft (#137; `icons/loop.svg`, `icons/bounce.svg`).
+pub(super) const LOOP_ICON: &str = "loop";
+pub(super) const BOUNCE_ICON: &str = "bounce";
+/// The Loop button's description in each mode, and what a press says.
+pub(super) const LOOP_OFF_TEXT: &str =
+    "Loop is off: playback stops on the last frame. Press for Loop.";
+pub(super) const LOOP_TEXT: &str =
+    "Loop: after the last frame, playback goes back to the first. Press for Bounce.";
+pub(super) const BOUNCE_TEXT: &str = "Bounce: playback goes forward to the last frame, then backward to the first, and again. Press to turn looping off.";
+pub(super) const LOOP_OFF_SAID: &str = "Loop off: playback stops on the last frame.";
+pub(super) const LOOP_SAID: &str = "Loop: after the last frame, playback goes back to the first.";
+pub(super) const BOUNCE_SAID: &str =
+    "Bounce: playback goes forward to the last frame, then backward to the first.";
 /// The dialog's title.
 pub(super) const TITLE: &str = "Animate";
 /// Why Animate is greyed out with fewer than two saved times.
@@ -226,7 +245,7 @@ pub(super) struct Frames {
     head: Playhead,
     /// Frames per second while playing.
     fps: u32,
-    /// What playing does after the last frame (Off until #142).
+    /// What playing does after the last frame: the Loop button's mode.
     repeat: Repeat,
     /// While playing: the wall-clock time (seconds, egui's input time) the
     /// frame shown gives way to the next. None while paused.
@@ -355,6 +374,27 @@ impl Animation {
             self.frame()?.time,
             index + 1
         ))
+    }
+    /// The Loop button's mode, while Ready or Playing.
+    pub(super) fn repeat(&self) -> Option<Repeat> {
+        match &self.phase {
+            Phase::Ready(f) => Some(f.repeat),
+            _ => None,
+        }
+    }
+    /// The Loop button pressed: the next mode (Loop, Bounce, off), which
+    /// takes effect at once, playing or not. Returns what to say; None
+    /// when not Ready or Playing.
+    pub(super) fn cycle_repeat(&mut self) -> Option<&'static str> {
+        let Phase::Ready(f) = &mut self.phase else {
+            return None;
+        };
+        f.repeat = f.repeat.cycled();
+        Some(match f.repeat {
+            Repeat::Off => LOOP_OFF_SAID,
+            Repeat::Loop => LOOP_SAID,
+            Repeat::Bounce => BOUNCE_SAID,
+        })
     }
     /// Whether a step `by` frames moves at all (false at the first or last
     /// frame, or when not Ready).
@@ -997,6 +1037,39 @@ pub(super) fn play_button(ui: &mut egui::Ui, animation: &Animation, size: f32) -
             label,
             description,
             pressed: None,
+            enabled: true,
+        },
+        size,
+    )
+}
+
+/// The Loop button's icon for `repeat`: off shows the Loop icon (unpressed).
+pub(super) fn repeat_icon(repeat: Repeat) -> &'static str {
+    match repeat {
+        Repeat::Off | Repeat::Loop => LOOP_ICON,
+        Repeat::Bounce => BOUNCE_ICON,
+    }
+}
+
+/// The Loop button on the View toolbar, left of Step back while Ready or
+/// Playing: named and drawn for the mode, pressed while Loop or Bounce is
+/// on.
+pub(super) fn loop_button(ui: &mut egui::Ui, animation: &Animation, size: f32) -> egui::Response {
+    let repeat = animation.repeat().unwrap_or_default();
+    let (label, description) = match repeat {
+        Repeat::Off => (LOOP, LOOP_OFF_TEXT),
+        Repeat::Loop => (LOOP, LOOP_TEXT),
+        Repeat::Bounce => (BOUNCE, BOUNCE_TEXT),
+    };
+    tool_button(
+        ui,
+        Tool {
+            // One id for every mode, so focus stays on it as it cycles.
+            id: "animation-loop",
+            icon: repeat_icon(repeat),
+            label,
+            description,
+            pressed: Some(repeat != Repeat::Off),
             enabled: true,
         },
         size,

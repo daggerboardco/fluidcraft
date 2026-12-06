@@ -1286,3 +1286,61 @@ fn play_is_the_kits_play_icon_and_pause_the_owners_master() {
     assert!(solidcraft_look::icons::SET.has_master(PLAY_ICON));
     assert!(!solidcraft_look::icons::SET.has_master(PAUSE_ICON));
 }
+
+/// The Loop button's name, whether it is shown pressed, and its description.
+fn loop_button(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+) -> (String, bool, String) {
+    let t = tree(app, ctx, size);
+    let b = [LOOP, BOUNCE]
+        .into_iter()
+        .find_map(|name| button(&t, name))
+        .expect("the Loop button");
+    (
+        b.label().unwrap().to_owned(),
+        b.toggled() == Some(Toggled::True),
+        b.description().unwrap_or_default().to_owned(),
+    )
+}
+
+#[test]
+fn the_loop_button_cycles_loop_bounce_off_and_shows_the_mode() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        // Left of Step back, on the same row; off at first: the Loop icon
+        // unpressed.
+        let t = tree(&mut app, &ctx, size);
+        let bounds = |name: &str| button(&t, name).and_then(|n| n.bounds()).unwrap();
+        let (looping, back) = (bounds(LOOP), bounds(STEP_BACK));
+        assert!(looping.x1 <= back.x0, "{size:?}");
+        assert!((looping.y0 - back.y0).abs() < 1.0, "{size:?}");
+        let (name, pressed, description) = loop_button(&mut app, &ctx, size);
+        assert_eq!((name.as_str(), pressed), (LOOP, false), "{size:?}");
+        assert_eq!(description, LOOP_OFF_TEXT);
+        assert_eq!(app.fields.animation.repeat(), Some(Repeat::Off));
+        // Each press: Loop, Bounce, off, Loop again; the name, the pressed
+        // state, the icon and the announcement follow.
+        for (name, pressed, icon, repeat, said) in [
+            (LOOP, true, LOOP_ICON, Repeat::Loop, LOOP_SAID),
+            (BOUNCE, true, BOUNCE_ICON, Repeat::Bounce, BOUNCE_SAID),
+            (LOOP, false, LOOP_ICON, Repeat::Off, LOOP_OFF_SAID),
+            (LOOP, true, LOOP_ICON, Repeat::Loop, LOOP_SAID),
+        ] {
+            let (now, _, _) = loop_button(&mut app, &ctx, size);
+            click(&mut app, &ctx, size, &now);
+            assert_eq!(app.fields.animation.repeat(), Some(repeat), "{size:?}");
+            let (got, is_pressed, _) = loop_button(&mut app, &ctx, size);
+            assert_eq!((got.as_str(), is_pressed), (name, pressed), "{repeat:?}");
+            assert_eq!(repeat_icon(repeat), icon);
+            assert_eq!(app.fields.status, said);
+        }
+        // Pressing it does not play or move the frame.
+        assert_eq!(app.fields.animation.state(), State::Ready);
+        assert_eq!(shown_time(&app), "0");
+    }
+}
