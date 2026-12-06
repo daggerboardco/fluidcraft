@@ -46,7 +46,7 @@ thiserror = "2"
 libc = "0.2.191"
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 flate2 = "=1.1.11"
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 tempfile = "=3.27.0"
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
 semver = "=1.0.28"
