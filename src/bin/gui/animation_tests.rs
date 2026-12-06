@@ -748,3 +748,82 @@ fn adding_hiding_showing_and_removing_a_plane_updates_the_current_frame() {
     assert_eq!(app.fields.animation.state(), State::Ready);
     assert_eq!(shown_time(&app), "1.5");
 }
+
+/// The colour range over every frame of `cells`: |U| is least at the first
+/// saved time and greatest at the last.
+fn all_frames_range(cells: impl IntoIterator<Item = u32>) -> [f64; 2] {
+    let cells: Vec<usize> = cells.into_iter().map(|c| c as usize).collect();
+    let (lo, hi) = (*cells.iter().min().unwrap(), *cells.iter().max().unwrap());
+    [speed(0.0, lo), speed(2.0, hi)]
+}
+
+#[test]
+fn one_colour_range_over_all_frames_follows_the_colour_range_choice() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = SIZES[1];
+    let ctx = context();
+    let mut app = animated(&ctx, size, &case);
+    let first = app.fields.section().unwrap();
+    fn app_range(app: &Workspace) -> ([f64; 2], String) {
+        app.fields.scene_range().expect("a scene")
+    }
+    // All visible slices: one range over every frame, the same on each.
+    let expected = all_frames_range(first.cells.iter().copied());
+    frame_at(&mut app, &ctx, size, vec![]);
+    let computed = app.fields.animation.ranges_computed;
+    for step in 0..TIMES.len() {
+        frame_at(&mut app, &ctx, size, vec![]);
+        let (r, label) = app_range(&app);
+        assert_eq!(r, expected, "frame {}", step + 1);
+        assert_eq!(label, "visible slices range over all frames");
+        click(&mut app, &ctx, size, STEP_FORWARD);
+    }
+    // Computed once, not per frame.
+    assert_eq!(app.fields.animation.ranges_computed, computed);
+    // A second Plane, and Selected slice: the selected slice's cells over
+    // every frame.
+    click(&mut app, &ctx, size, "Slice");
+    settle(&mut app, &ctx, size);
+    let second = app.fields.section().unwrap();
+    let both = all_frames_range(first.cells.iter().chain(&second.cells).copied());
+    assert_eq!(app_range(&app).0, both);
+    app.fields.slices.range = fluidcraft::slices::Range::Selected;
+    frame_at(&mut app, &ctx, size, vec![]);
+    let (r, label) = app_range(&app);
+    assert_eq!(r, all_frames_range(second.cells.iter().copied()));
+    assert!(label.ends_with("range over all frames"), "{label}");
+    click(&mut app, &ctx, size, STEP_BACK);
+    assert_eq!(app_range(&app).0, r);
+    // Moving the Plane recomputes it, over every frame again.
+    let (axis, offset) = app.fields.plane().unwrap();
+    app.fields
+        .set_plane(axis, if offset > 0.6 { 0.1 } else { 0.9 });
+    settle(&mut app, &ctx, size);
+    let moved = app.fields.section().unwrap();
+    assert!(!Arc::ptr_eq(&moved, &second));
+    assert_eq!(
+        app_range(&app).0,
+        all_frames_range(moved.cells.iter().copied())
+    );
+    // Boundary coloured by the field: its owner cells over every frame too.
+    app.fields.slices.range = fluidcraft::slices::Range::Visible;
+    app.fields.boundary_by_field = true;
+    frame_at(&mut app, &ctx, size, vec![]);
+    let mesh = app.fields.mesh_for(&case).unwrap();
+    let owners: Vec<u32> = mesh
+        .patches
+        .iter()
+        .flat_map(|p| (p.start..p.start + p.len).map(|f| mesh.owner[f]))
+        .collect();
+    let (r, label) = app_range(&app);
+    let cells: Vec<u32> = first
+        .cells
+        .iter()
+        .chain(&moved.cells)
+        .copied()
+        .chain(owners)
+        .collect();
+    assert_eq!(r, all_frames_range(cells));
+    assert_eq!(label, "slices and boundary range over all frames");
+}

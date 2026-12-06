@@ -68,6 +68,9 @@ pub(super) struct Animation {
     /// /proc/meminfo's.
     #[cfg(test)]
     pub(super) available: Option<u64>,
+    /// Tests: how many times the range over all frames was computed.
+    #[cfg(test)]
+    pub(super) ranges_computed: usize,
     /// Tests: a reading worker waits for this before it reads.
     #[cfg(test)]
     pub(super) gate: Option<mpsc::Receiver<()>>,
@@ -209,7 +212,14 @@ pub(super) struct Frames {
     fps: u32,
     /// The result shown before, shown again when the Animation ends.
     previous: Option<Arc<Field>>,
+    /// The colour range over every frame, and what it was computed over
+    /// (the Planes drawn and the colour range choice, as the view keys
+    /// them): computed again only when that changes (#140).
+    range: Option<(Vec<usize>, ColourRange)>,
 }
+
+/// A colour range and its legend label.
+pub(super) type ColourRange = ([f64; 2], String);
 
 /// What the dialog decided this frame.
 enum Choice {
@@ -274,6 +284,30 @@ impl Animation {
         match &self.phase {
             Phase::Ready(f) => f.frames.get(f.index),
             _ => None,
+        }
+    }
+    /// The colour range over every frame while Ready: the one computed for
+    /// `over` (what the view draws and how it chooses the range), or
+    /// `compute`d from all frames when `over` changed. None when not Ready.
+    pub(super) fn range_over_frames(
+        &mut self,
+        over: Vec<usize>,
+        compute: impl FnOnce(&[Arc<Field>]) -> ColourRange,
+    ) -> Option<ColourRange> {
+        let Phase::Ready(f) = &mut self.phase else {
+            return None;
+        };
+        match &f.range {
+            Some((key, range)) if *key == over => Some(range.clone()),
+            _ => {
+                #[cfg(test)]
+                {
+                    self.ranges_computed += 1;
+                }
+                let range = compute(&f.frames);
+                f.range = Some((over, range.clone()));
+                Some(range)
+            }
         }
     }
     /// Every frame's saved time, in order, while Ready.
@@ -403,6 +437,7 @@ impl Animation {
                     index: 0,
                     fps: reading.fps,
                     previous,
+                    range: None,
                 });
                 Some(text)
             }
