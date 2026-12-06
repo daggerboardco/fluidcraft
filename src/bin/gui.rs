@@ -88,6 +88,8 @@ mod toolbar;
 mod unit_fields;
 #[path = "gui/update_check.rs"]
 mod update_check;
+#[path = "gui/video_export.rs"]
+mod video_export;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/view_focus_tests.rs"]
 mod view_focus_tests;
