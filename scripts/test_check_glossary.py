@@ -189,6 +189,34 @@ class AllowList(unittest.TestCase):
             glossary.parse_allow('no separator here\n')
 
 
+class TestOnlyPaths(unittest.TestCase):
+    def paths(self, gui_rs):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'src' / 'bin').mkdir(parents=True)
+            (root / 'src' / 'bin' / 'gui.rs').write_text(gui_rs)
+            base = (root / 'src' / 'bin').resolve()
+            return {str(p.relative_to(base)) for p in glossary.test_only_paths(root)}
+
+    def test_modules_under_cfg_test_only(self):
+        gui = ('#[path = "gui/a.rs"]\nmod a;\n'
+               '#[cfg(test)]\n#[path = "gui/b_tests.rs"]\nmod b_tests;\n'
+               '#[cfg(all(test, feature = "gui-tests"))]\n#[allow(dead_code)]\n'
+               '#[path = "gui/c.rs"]\nmod c;\n'
+               '#[cfg(not(test))]\n#[path = "gui/d.rs"]\nmod d;\n'
+               '#[cfg(test)]\nmod inline {}\n#[path = "gui/e.rs"]\nmod e;\n')
+        self.assertEqual(self.paths(gui), {'gui/b_tests.rs', 'gui/c.rs'})
+
+    def test_many_attributes_stay_fast(self):
+        # CodeQL flagged the old single regular expression: exponential
+        # backtracking on '#[cfg()]#[' followed by many ']#['.
+        import time
+        gui = '#[cfg()]#[' + ']#[' * 5000 + '\n'
+        start = time.monotonic()
+        self.assertEqual(self.paths(gui), set())
+        self.assertLess(time.monotonic() - start, 1.0)
+
+
 class Report(unittest.TestCase):
     def test_names_the_place_the_word_and_the_term(self):
         found = glossary.check_text('let a = "Add a slice";', entries(), 'src/bin/gui/x.rs')

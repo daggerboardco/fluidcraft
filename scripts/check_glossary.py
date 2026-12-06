@@ -282,12 +282,25 @@ def test_only_paths(root):
     gui = root / 'src' / 'bin' / 'gui.rs'
     if not gui.is_file():
         return set()
-    text = gui.read_text()
     found = set()
-    pattern = re.compile(r'#\[cfg\(([^\n]*)\)\]\s*(?:#\[[^\n]*\]\s*)*?#\[path = "([^"]+)"\]')
-    for m in pattern.finditer(text):
-        if re.search(r'\btest\b', m.group(1)) and 'not(' not in m.group(1):
-            found.add((gui.parent / m.group(2)).resolve())
+    # Line by line: the attributes stacked above one `mod`. A #[cfg(...)] naming
+    # test (and not not(...)) marks the next #[path = "..."] as test-only; any
+    # other line that is not an attribute ends the stack. No regular expression
+    # here spans lines, so none can backtrack across many attributes.
+    test_only = False
+    for line in gui.read_text().splitlines():
+        line = line.strip()
+        if not line.startswith('#['):
+            test_only = False
+            continue
+        if line.startswith('#[cfg(') and line.endswith(')]'):
+            condition = line[len('#[cfg('):-2]
+            if re.search(r'\btest\b', condition) and 'not(' not in condition:
+                test_only = True
+            continue
+        path = re.fullmatch(r'#\[path = "([^"]+)"\]', line)
+        if path and test_only:
+            found.add((gui.parent / path.group(1)).resolve())
     return found
 
 
