@@ -500,6 +500,68 @@ fn an_mp4_export_reads_back_as_av1_one_picture_per_frame_in_order_at_the_exact_r
     );
 }
 
+/// Writes `count` small pictures at `fps` frames per second to an MP4 file
+/// and reads it back.
+fn mp4_at(dir: &std::path::Path, count: usize, fps: u32) -> Mp4 {
+    let path = dir.join(format!("{fps}.mp4"));
+    let size = [64, 48];
+    let file = std::fs::File::create(&path).unwrap();
+    let mut writer = crate::video_mp4::Mp4::new(file, size, fps).unwrap();
+    for k in 0..count {
+        let shade = (k * 255 / count) as u8;
+        let rgba = [shade, 128, 255 - shade, 255].repeat((size[0] * size[1]) as usize);
+        writer.add(&rgba, &|| false).unwrap();
+    }
+    drop(writer.finish(&|| false).unwrap());
+    read_mp4(&path)
+}
+
+#[test]
+fn every_mp4_frame_lasts_one_over_the_frames_per_second_to_within_a_tick() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    // 7 and 24 do not divide the file's ticks per second; 12 and 60 do.
+    for fps in [7, 24, 12, 60] {
+        let count = 23;
+        let mp4 = mp4_at(dir.path(), count, fps);
+        assert_eq!(mp4.samples.len(), count, "{fps}: one sample per frame");
+        assert_eq!(mp4.durations.len(), count, "{fps}");
+        let exact = f64::from(mp4.timescale) / f64::from(fps);
+        for (k, d) in mp4.durations.iter().enumerate() {
+            assert!(
+                (f64::from(*d) - exact).abs() < 1.0,
+                "{fps}: frame {k} lasts {d} ticks of {}, not {exact:.2}",
+                mp4.timescale
+            );
+        }
+        // Frame k starts at k / fps to within a tick, the file lasts
+        // count / fps, and the durations add up to it.
+        let mut start = 0u64;
+        for (k, d) in mp4.durations.iter().enumerate() {
+            let at = k as f64 * exact;
+            assert!(
+                (start as f64 - at).abs() <= 1.0,
+                "{fps}: frame {k} at {start}, not {at:.2}"
+            );
+            start += u64::from(*d);
+        }
+        let total = count as f64 * exact;
+        assert!(
+            (start as f64 - total).abs() <= 1.0,
+            "{fps}: {start} ticks, not {total:.2}"
+        );
+        assert_eq!(mp4.duration, start, "{fps}: the media header's duration");
+        if mp4.timescale % fps == 0 {
+            assert!(
+                mp4.durations
+                    .iter()
+                    .all(|d| u64::from(*d) * u64::from(fps) == u64::from(mp4.timescale)),
+                "{fps}: {:?}",
+                mp4.durations
+            );
+        }
+    }
+}
+
 #[test]
 fn an_odd_view_size_is_written_to_mp4_one_pixel_smaller() {
     let dir = crate::test_dirs::tempdir().unwrap();
