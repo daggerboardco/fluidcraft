@@ -53,11 +53,14 @@ semver = "=1.0.28"
 
 [dev-dependencies]
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+# Tests read exported MP4 files back: an AV1 decoder, 8-bit only, no assembly
+# (BSD-2-Clause; LICENSES/DEPENDENCIES.md). Never shipped.
+rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8"] }
 
 [features]
 default = []
 gui-tests = ["gui", "solidcraft-ui-kit/test-support"]
-gui = ["dep:rfd", "dep:eframe", "dep:solidcraft-ui-kit", "dep:solidcraft-look", "dep:solidcraft-theme", "dep:solidcraft-ui-text", "dep:solidcraft-ui-registry", "dep:gif"]
+gui = ["dep:rfd", "dep:eframe", "dep:solidcraft-ui-kit", "dep:solidcraft-look", "dep:solidcraft-theme", "dep:solidcraft-ui-text", "dep:solidcraft-ui-registry", "dep:gif", "dep:rav1e", "dep:muxide"]
 
 [[bin]]
 name = "fluidcraft-gui"
@@ -67,6 +70,21 @@ required-features = ["gui"]
 # Export video's GIF writer (#143): pure Rust; licence in LICENSES/DEPENDENCIES.md.
 [dependencies.gif]
 version = "=0.14.2"
+optional = true
+
+# Export video's MP4 writer (#143): AV1 video encoded by rav1e (BSD-2-Clause and the
+# AOMedia Patent License 1.0) in an MP4 file written by muxide; both Rust, and rav1e's
+# `asm` feature also assembles its own x86_64 assembly with NASM at build time (a build
+# tool, not shipped). Licences in LICENSES/DEPENDENCIES.md.
+[dependencies.rav1e]
+version = "=0.8.1"
+default-features = false
+features = ["threading", "asm"]
+optional = true
+
+[dependencies.muxide]
+version = "=0.5.0"
+default-features = false
 optional = true
 
 [dependencies.rfd]
@@ -120,6 +138,14 @@ winit = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "eb7932
 [profile.dev]
 opt-level = 0
 debug = true
+
+# The AV1 encoder and the tests' decoder are far too slow unoptimised: a test
+# export of a few pictures would take minutes.
+[profile.dev.package.rav1e]
+opt-level = 3
+
+[profile.dev.package.rav1d]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

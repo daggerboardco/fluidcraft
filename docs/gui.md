@@ -8,6 +8,9 @@ Build and launch with display support enabled:
 
     cargo run --locked --features gui --bin fluidcraft-gui
 
+On x86_64 the build needs NASM (`nasm`): the AV1 encoder behind Export video's MP4
+files assembles its x86_64 code with it.
+
 Launch from an environment where OpenFOAM Foundation 14 and solidcraft-cli are available.
 The Cargo `gui` feature controls display dependencies; it does not make the native
 workspace an optional product interface. Existing build defaults are unchanged, and
@@ -175,7 +178,7 @@ Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its t
 tools not built yet are greyed out, and the tab switches to Results once results exist.
 There is no Stage list, Case → stage, stage tab row, app bar or Previous/Next button.
 The toolbar over the viewport (the View toolbar) holds Solve and, on
-Results, Slice and, at its right end, the Animation controls: Animate (a labelled button like Solve: the film strip and "Animate") first, then Export video…, Loop, Step back, Play (Pause while playing) and Step forward while an Animation is shown ([saved results](saved-fields.md#animation)); it has no view buttons (#131). The view is navigated on the view itself:
+Results, Slice and, at its right end, the Animation controls: Animate (a labelled button like Solve: the film strip and "Animate") first, then Export video…, Loop, Step back, Play (Pause while playing) and Step forward while an Animation is shown ([saved results](saved-fields.md#animation)); Export video… saves an MP4 file with AV1 video (the default) or a GIF. The View toolbar has no view buttons (#131). The view is navigated on the view itself:
 drag the compass (top right of the Geometry and Results views) to orbit, Shift while dragging snaps to
 the nearest axis view, click an axis tip to look along it or its fit chip to fit; right-drag
 orbits, middle-drag pans and the wheel zooms; with the view focused, arrows orbit,
@@ -306,3 +309,8 @@ See the pinned [NOTICE](https://github.com/tangency-labs/solidcraft/blob/eb7932b
 and [attribution](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/ATTRIBUTION.md).
 The dependency also brings its pinned egui 0.37.0 and winit patches and viewport dependencies.
 Cargo.lock records the full resolved graph. Distribution requires the complete applicable licenses and notices.
+
+Export video's encoders are compiled in: `gif` for GIF, and for MP4 `rav1e` (AV1,
+BSD-2-Clause and the AOMedia Patent License 1.0) with `muxide` (the MP4 file). The
+patent licence text and rav1e's notices ship in `LICENSES/`
+([licensing](../licensing.md#video-export)).

@@ -65,12 +65,13 @@ jobs:
 
       # The display libraries (X11, Wayland, Vulkan) are loaded at run time, so
       # building needs only eframe's documented headers; the tests draw offscreen
-      # on the CPU, with no display or GPU.
+      # on the CPU, with no display or GPU. NASM assembles the AV1 encoder's
+      # x86_64 code (Export video's MP4, LICENSES/DEPENDENCIES.md).
       - name: Install GUI build packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+            libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev nasm
 
       - name: Cache cargo registry
         uses: actions/cache@v6

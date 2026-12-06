@@ -258,8 +258,12 @@ impl View {
                 self.toggle_animation();
             }
         }
-        if let Some((fraction, written, total)) = self.export.progress() {
-            ui.label(format!("Exporting video… {written} of {total}"));
+        if let Some((fraction, handed_over, total)) = self.export.progress() {
+            ui.label(if handed_over < total {
+                format!("Exporting video… {handed_over} of {total}")
+            } else {
+                "Finishing the file…".into()
+            });
             progress_bar(ui, fraction, crate::video_export::EXPORT_PROGRESS);
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
             if kit::icon_button_at(ui, rect, "stop", crate::video_export::CANCEL_EXPORT).clicked() {

@@ -90,6 +90,8 @@ mod unit_fields;
 mod update_check;
 #[path = "gui/video_export.rs"]
 mod video_export;
+#[path = "gui/video_mp4.rs"]
+mod video_mp4;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/view_focus_tests.rs"]
 mod view_focus_tests;

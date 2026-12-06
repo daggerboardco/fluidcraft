@@ -446,7 +446,7 @@ fn the_dialog_shows_the_frames_and_memory_and_is_walked_by_keyboard() {
 }
 
 /// OK in the open dialog, by keyboard.
-fn ok(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
+pub(crate) fn ok(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
     assert!(tab_to_at(app, ctx, size, "OK"));
     enter(app, ctx, size);
 }

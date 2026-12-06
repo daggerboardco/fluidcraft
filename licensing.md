@@ -86,12 +86,27 @@ per-tool license manifest.
 
 ## Video export
 
-Export video (#143) writes GIF with the `gif` crate (MIT OR Apache-2.0, pure Rust;
-recorded in [`LICENSES/DEPENDENCIES.md`](LICENSES/DEPENDENCIES.md)). No MP4 (H.264)
-encoder is included. H.264 is a patented codec: an encoder shipped with the app needs
-a patent licence (Cisco's free one covers only Cisco's own OpenH264 binary, downloaded
-from Cisco), or brings copyleft terms (x264, FFmpeg with x264) or a large native build.
-Adding one needs the owner's decision first; until then MP4 is shown as unavailable.
+Export video (#143) writes MP4 and GIF files, with encoders compiled into the app;
+the crates and their licences are recorded in
+[`LICENSES/DEPENDENCIES.md`](LICENSES/DEPENDENCIES.md).
+
+- **MP4 is AV1 video in an MP4 file** (owner decision, 2026-12-06): encoded by `rav1e`
+  0.8.1 (BSD-2-Clause) and written into the MP4 file by `muxide` 0.5.0
+  (MIT OR Apache-2.0), both Rust. AV1 is royalty-free under the AOMedia Patent License
+  1.0, which rav1e carries: a no-charge patent licence from each licensor to its claims
+  necessary for AV1, ending for a licensee that sues claiming an AV1 implementation
+  infringes its patents. Its section 1.2.1 asks for the licence text with every binary
+  distribution: it ships in `LICENSES/` as
+  [AOMedia-Patent-License-1.0.txt](LICENSES/AOMedia-Patent-License-1.0.txt), with
+  rav1e's BSD notices in [rav1e.txt](LICENSES/rav1e.txt). Separate patent pools that
+  ask device makers for AV1 royalties exist outside that grant; the owner accepted the
+  grant as sufficient, the residual risk every open codec carries. AV1 plays in current
+  browsers and on current systems; some older phones and computers cannot play it, and
+  GIF is the format for them.
+- **GIF** uses the `gif` crate (MIT OR Apache-2.0, pure Rust).
+- **No H.264 encoder is included.** H.264 encoders need a patent licence, a binary
+  downloaded at install time, or bring copyleft terms; adding one needs the owner's
+  decision.
 
 ## Do / Don't
 
