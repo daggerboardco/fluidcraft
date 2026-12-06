@@ -388,7 +388,7 @@ fn a_time_step_at_the_edges_of_the_range_and_of_a_tie() {
     let cases: [(&[f64], f64, f64, f64, &[usize]); 9] = [
         // The tolerance grows with the times: 1e-4 past a million is in.
         (
-            &[0.0, 1_000_000.0001],
+            &[0.0, 1_000_000.000_1],
             0.0,
             1_000_000.0,
             1_000_000.0,
