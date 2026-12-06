@@ -827,3 +827,122 @@ fn one_colour_range_over_all_frames_follows_the_colour_range_choice() {
     assert_eq!(r, all_frames_range(cells));
     assert_eq!(label, "slices and boundary range over all frames");
 }
+
+/// Clicks the centre of `bounds`.
+fn click_bounds(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    b: egui::accesskit::Rect,
+) {
+    let at = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+    crate::geometry_import::gui_tests::click_at(
+        app,
+        ctx,
+        size,
+        at,
+        egui::PointerButton::Primary,
+        egui::Modifiers::NONE,
+    );
+    frame_at(app, ctx, size, vec![]);
+}
+
+/// Chooses `item` in the Results combo labelled `combo`, by pointer.
+fn choose(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, combo: &str, item: &str) {
+    let t = tree(app, ctx, size);
+    let labelled = |n: &Node| {
+        n.labelled_by().iter().any(|id| {
+            t.nodes.iter().any(|(other, l)| {
+                other == id && (l.label() == Some(combo) || l.value() == Some(combo))
+            })
+        })
+    };
+    let b = t
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.role() == Role::ComboBox && labelled(n))
+        .and_then(|n| n.bounds())
+        .unwrap_or_else(|| panic!("no {combo}"));
+    click_bounds(app, ctx, size, b);
+    frame_at(app, ctx, size, vec![]);
+    let t = tree(app, ctx, size);
+    let b = t
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label() == Some(item) && n.role() != Role::ComboBox)
+        .and_then(|n| n.bounds())
+        .unwrap_or_else(|| panic!("no {item} in {combo}"));
+    click_bounds(app, ctx, size, b);
+}
+
+#[test]
+fn another_saved_time_or_result_ends_the_animation_with_a_note() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    // p beside U at every saved time: another result to choose.
+    let cells = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]).cells;
+    for time in TIMES {
+        test_mesh::write_field(
+            dir.path(),
+            time,
+            "p",
+            Style::Ascii,
+            false,
+            &vec![1.0; cells],
+            &[],
+        );
+    }
+    let size = SIZES[1];
+    for (combo, item, why) in [
+        ("Saved time", "1.5", "another saved time was chosen"),
+        ("Field", "p", "another result was chosen"),
+    ] {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        click(&mut app, &ctx, size, STEP_FORWARD);
+        let frame = Arc::downgrade(app.fields.animation.frame().unwrap());
+        choose(&mut app, &ctx, size, combo, item);
+        assert_eq!(app.fields.animation.state(), State::Inactive, "{combo}");
+        assert!(frame.upgrade().is_none(), "{combo}: the frames are freed");
+        assert!(
+            app.fields
+                .status
+                .starts_with(&format!("Animation ended: {why}.")),
+            "{combo}: {}",
+            app.fields.status
+        );
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::False));
+        assert!(node(&t, STEP_FORWARD).is_none(), "{combo}");
+    }
+}
+
+#[test]
+fn leaving_results_closing_the_study_or_a_case_operation_ends_it_and_frees_the_frames() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = SIZES[0];
+    type End = fn(&mut Workspace, &egui::Context);
+    let ends: [(&str, End); 3] = [
+        ("leaving Results", |app, _| {
+            app.navigate(Route::Setup(GEOMETRY))
+        }),
+        ("closing the study", |app, ctx| app.file_close(ctx)),
+        ("a case operation", |app, _| {
+            app.start(fluidcraft::cli::Command::Check)
+        }),
+    ];
+    for (what, end) in ends {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        let frame = Arc::downgrade(app.fields.animation.frame().unwrap());
+        end(&mut app, &ctx);
+        for _ in 0..5 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        assert_eq!(app.fields.animation.state(), State::Inactive, "{what}");
+        assert!(frame.upgrade().is_none(), "{what}: the frames are freed");
+    }
+}

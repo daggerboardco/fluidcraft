@@ -874,6 +874,17 @@ impl View {
         }
     }
 
+    /// Results is no longer shown: an Animation ends (its dialog closes, a
+    /// read is cancelled, the frames are freed) and the result shown before
+    /// it comes back for when Results is shown again.
+    pub(super) fn leave_results(&mut self) {
+        if self.animation.active() {
+            self.animation.end(&mut self.data);
+            self.shown_changed();
+            self.say("Animation ended: Results was left.");
+        }
+    }
+
     /// Ends an active Animation because the user chose something else,
     /// freeing its frames; the note to say, if it was active.
     fn end_animation_because(&mut self, why: &str) -> Option<String> {
