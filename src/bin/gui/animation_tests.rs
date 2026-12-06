@@ -27,7 +27,9 @@ fn saved_case(dir: &std::path::Path, times: &[&str]) -> String {
     dir.to_string_lossy().into_owned()
 }
 
-/// Results of `case` with its latest saved time loaded and cut.
+/// Results of `case` with its latest saved time loaded and cut. Reduce
+/// motion is on, so a new Animation waits on its first frame for Play
+/// (#141); tests of playing on its own turn it off.
 fn results(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
     let mut app = Workspace {
         stage: RESULTS,
@@ -35,6 +37,7 @@ fn results(ctx: &egui::Context, size: egui::Vec2, case: &str) -> Workspace {
         case: case.into(),
         ..Default::default()
     };
+    app.prefs.reduce_motion = true;
     frame_at(&mut app, ctx, size, vec![]);
     app.fields.auto_load(ctx, case);
     settle(&mut app, ctx, size);
@@ -944,5 +947,136 @@ fn leaving_results_closing_the_study_or_a_case_operation_ends_it_and_frees_the_f
         }
         assert_eq!(app.fields.animation.state(), State::Inactive, "{what}");
         assert!(frame.upgrade().is_none(), "{what}: the frames are freed");
+    }
+}
+
+/// Draws a frame with the app's clock at `time` seconds (egui's input time,
+/// the wall clock in the app): playback is driven explicitly, never slept.
+fn frame_at_time(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    time: f64,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            time: Some(time),
+            ..Default::default()
+        },
+        |ui| app.render(ui),
+    );
+    output.textures_delta.clear();
+    output
+}
+
+fn space() -> egui::Event {
+    key(egui::Key::Space, egui::Modifiers::NONE)
+}
+
+/// The View toolbar button named `name`.
+fn button<'a>(tree: &'a TreeUpdate, name: &str) -> Option<&'a Node> {
+    tree.nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label() == Some(name) && n.role() == Role::Button)
+}
+
+/// Results of `case` animated over every saved time at `fps`, with Reduce
+/// motion off: it plays as soon as the frames are read.
+fn playing(ctx: &egui::Context, size: egui::Vec2, case: &str, fps: u32) -> Workspace {
+    let mut app = results(ctx, size, case);
+    app.prefs.reduce_motion = false;
+    click(&mut app, ctx, size, ANIMATE);
+    let dialog = app.fields.animation.dialog_mut().unwrap();
+    dialog.set_advanced(0.0, 2.0, 0.5);
+    dialog.set_fps(fps);
+    ok(&mut app, ctx, size);
+    settle(&mut app, ctx, size);
+    assert_eq!(app.fields.animation.frame_times(), TIMES);
+    app
+}
+
+#[test]
+fn play_advances_at_the_chosen_frames_per_second_pause_holds_and_space_toggles() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = playing(&ctx, size, &case, 4);
+        // Reduce motion off: it plays once the frames are read.
+        assert_eq!(app.fields.animation.state(), State::Playing, "{size:?}");
+        assert_eq!(
+            app.fields.status,
+            "Animation ready: 5 frames of |U| from t = 0 s to t = 2 s. Playing at 4 frames per second."
+        );
+        // One button, Pause while playing, between the Step buttons.
+        let t = tree(&mut app, &ctx, size);
+        assert!(button(&t, PLAY).is_none(), "{size:?}");
+        let bounds = |name: &str| button(&t, name).and_then(|n| n.bounds()).unwrap();
+        let (back, pause, forward) = (bounds(STEP_BACK), bounds(PAUSE), bounds(STEP_FORWARD));
+        assert!(back.x1 <= pause.x0 && pause.x1 <= forward.x0, "{size:?}");
+        let view = node(&t, "Field section view")
+            .unwrap()
+            .description()
+            .unwrap()
+            .to_owned();
+        assert!(view.starts_with("Animation playing at t = "), "{view}");
+        // Pause holds the frame, however long.
+        click(&mut app, &ctx, size, PAUSE);
+        assert_eq!(app.fields.animation.state(), State::Ready);
+        let held = shown_time(&app);
+        assert!(
+            app.fields
+                .status
+                .starts_with(&format!("Paused at t = {held} s")),
+            "{}",
+            app.fields.status
+        );
+        let now = ctx.input(|i| i.time);
+        frame_at_time(&mut app, &ctx, size, now + 10.0, vec![]);
+        assert_eq!(shown_time(&app), held);
+        let t = tree(&mut app, &ctx, size);
+        assert!(
+            button(&t, PAUSE).is_none() && button(&t, PLAY).is_some(),
+            "{size:?}"
+        );
+        // Back to the first frame, then Space on the focused view plays at
+        // 4 frames per second on the clock: a frame every 0.25 s.
+        while app.fields.animation.can_step(-1) {
+            click(&mut app, &ctx, size, STEP_BACK);
+        }
+        assert!(tab_to_at(&mut app, &ctx, size, "Field section view"));
+        let start = ctx.input(|i| i.time) + 100.0;
+        frame_at_time(&mut app, &ctx, size, start, vec![space()]);
+        assert_eq!(app.fields.animation.state(), State::Playing);
+        assert_eq!(
+            app.fields.status,
+            "Playing from t = 0 s at 4 frames per second."
+        );
+        for (after, time) in [
+            (0.1, "0"),
+            (0.24, "0"),
+            (0.25, "0.5"),
+            (0.4, "0.5"),
+            (0.5, "1"),
+            (0.76, "1.5"),
+        ] {
+            frame_at_time(&mut app, &ctx, size, start + after, vec![]);
+            assert_eq!(shown_time(&app), time, "{after} s after Play ({size:?})");
+        }
+        // Playing frames are not announced one by one.
+        assert_eq!(
+            app.fields.status,
+            "Playing from t = 0 s at 4 frames per second."
+        );
+        // Space again pauses on the frame shown.
+        frame_at_time(&mut app, &ctx, size, start + 0.8, vec![space()]);
+        assert_eq!(app.fields.animation.state(), State::Ready);
+        assert_eq!(app.fields.status, "Paused at t = 1.5 s, frame 4 of 5.");
+        frame_at_time(&mut app, &ctx, size, start + 5.0, vec![]);
+        assert_eq!(shown_time(&app), "1.5");
     }
 }
