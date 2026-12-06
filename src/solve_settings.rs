@@ -67,3 +67,31 @@ impl SolveSettings {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The saved form holds a setting only off its default, and reads back
+    /// the same; a setup without one takes the default.
+    #[test]
+    fn a_setting_is_saved_only_off_its_default() {
+        let first = SolveSettings {
+            advection: Advection::FirstOrder,
+        };
+        for (settings, saved) in [
+            (SolveSettings::default(), serde_json::json!({})),
+            (first, serde_json::json!({"advection": "first_order"})),
+        ] {
+            assert_eq!(serde_json::to_value(settings).unwrap(), saved);
+            assert_eq!(
+                serde_json::from_value::<SolveSettings>(saved).unwrap(),
+                settings
+            );
+        }
+        let second: SolveSettings =
+            serde_json::from_value(serde_json::json!({"advection": "second_order"})).unwrap();
+        assert_eq!(second.advection, Advection::SecondOrder);
+        assert_eq!(SolveSettings::default().advection, Advection::SecondOrder);
+    }
+}
