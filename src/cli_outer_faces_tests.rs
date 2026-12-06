@@ -99,3 +99,44 @@ async fn each_side_group_can_be_a_wall_on_its_own() {
         assert_eq!(ends(&written), ends(&plain), "{group}");
     }
 }
+
+/// The inlet and outlet, an unknown group or value, or a group given twice
+/// are refused when the command line is read, before anything is written,
+/// with a message that names them.
+#[test]
+fn an_unknown_or_unchoosable_face_or_value_is_refused_by_name() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = dir.path().join("case");
+    for (faces, names) in [
+        (r#"{"inlet":"wall"}"#, "the inlet keeps its condition"),
+        (r#"{"outlet":"slip"}"#, "the outlet keeps its condition"),
+        (r#"{"front":"wall"}"#, "unknown side group `front`"),
+        (
+            r#"{"lower":"symmetry"}"#,
+            "`lower`: unknown variant `symmetry`, expected `slip` or `wall`",
+        ),
+        (r#"{"lower":true}"#, "`lower`: invalid type"),
+        (r#"["lower"]"#, "lower, upper, sides"),
+        (
+            r#"{"lower":"wall","lower":"slip"}"#,
+            "`lower` is assigned twice",
+        ),
+    ] {
+        let setup = domain(&format!(r#""outer_faces":{faces}"#));
+        let error = Args::try_parse_from([
+            "fluidcraft",
+            "new",
+            &case.display().to_string(),
+            "--domain",
+            &setup,
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(names), "{faces}: {error}");
+        assert!(
+            error.contains("Outer faces") || error.contains("assigned twice"),
+            "{faces}: {error}"
+        );
+        assert!(!case.exists(), "{faces}");
+    }
+}

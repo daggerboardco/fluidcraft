@@ -106,10 +106,9 @@ impl<'de> Deserialize<'de> for OuterFaces {
         impl<'de> Visitor<'de> for Faces {
             type Value = OuterFaces;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("the External volume's side groups (lower, upper, sides)")
+                f.write_str("Outer faces: the External volume's side groups (lower, upper, sides)")
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<OuterFaces, A::Error> {
-                const GROUPS: &[&str] = &["lower", "upper", "sides"];
                 let mut faces = OuterFaces::default();
                 let mut seen = std::collections::BTreeSet::new();
                 while let Some(key) = map.next_key::<String>()? {
@@ -119,15 +118,23 @@ impl<'de> Deserialize<'de> for OuterFaces {
                         "sides" => ("sides", &mut faces.sides),
                         "inlet" | "outlet" => {
                             return Err(A::Error::custom(format!(
-                                "outer faces: the {key} keeps its condition and can't be chosen; only lower, upper and sides can"
+                                "Outer faces: the {key} keeps its condition and can't be chosen; only lower, upper and sides can"
                             )))
                         }
-                        _ => return Err(A::Error::unknown_field(&key, GROUPS)),
+                        _ => {
+                            return Err(A::Error::custom(format!(
+                                "Outer faces: unknown side group `{key}`, expected `lower`, `upper` or `sides`"
+                            )))
+                        }
                     };
                     if !seen.insert(group) {
-                        return Err(A::Error::duplicate_field(group));
+                        return Err(A::Error::custom(format!(
+                            "Outer faces: `{group}` is given twice"
+                        )));
                     }
-                    *side = map.next_value()?;
+                    *side = map.next_value().map_err(|e: A::Error| {
+                        A::Error::custom(format!("Outer faces `{group}`: {e}"))
+                    })?;
                 }
                 Ok(faces)
             }
