@@ -49,3 +49,39 @@ async fn time_step_stop_time_and_a_save_interval_in_seconds_are_written() {
     assert_eq!(entry(&case, "startTime"), "0");
     assert_eq!(entry(&case, "stopAt"), "endTime");
 }
+
+/// A save interval in time steps saves every so many steps; a step cap
+/// shorter than the stop time ends the run at its last step, and a longer
+/// one leaves the stop time.
+#[tokio::test]
+async fn a_save_interval_in_time_steps_and_a_step_cap_are_written() {
+    let (_dir, case) = created(&[
+        "--solve-settings",
+        r#"{"run_control":{"time_step":0.002,"stop_time":2.5,"time_steps":300,"save_interval":{"time_steps":10}}}"#,
+    ])
+    .await;
+    assert_eq!(entry(&case, "deltaT"), "0.002");
+    assert_eq!(entry(&case, "endTime"), "0.6");
+    assert_eq!(entry(&case, "writeControl"), "timeStep");
+    assert_eq!(entry(&case, "writeInterval"), "10");
+    assert_eq!(entry(&case, "adjustTimeStep"), "no");
+    let (_dir, case) = created(&[
+        "--solve-settings",
+        r#"{"run_control":{"time_step":0.002,"stop_time":0.5,"time_steps":300,"save_interval":{"time_steps":10}}}"#,
+    ])
+    .await;
+    assert_eq!(entry(&case, "endTime"), "0.5");
+}
+
+/// A capped end time is written as the value it stands for, without the
+/// rounding error of the product (3 × 0.1 s is 0.3 s, not
+/// 0.30000000000000004 s).
+#[tokio::test]
+async fn a_capped_end_time_is_written_without_rounding_error() {
+    let (_dir, case) = created(&[
+        "--solve-settings",
+        r#"{"run_control":{"time_step":0.1,"stop_time":1,"time_steps":3,"save_interval":{"time_steps":1}}}"#,
+    ])
+    .await;
+    assert_eq!(entry(&case, "endTime"), "0.3");
+}

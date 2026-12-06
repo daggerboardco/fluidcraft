@@ -42,7 +42,7 @@ impl RunControl {
     /// capped number of time steps if that comes first.
     pub fn end_time(&self) -> f64 {
         match self.time_steps {
-            Some(steps) => self.stop_time.min(steps as f64 * self.time_step),
+            Some(steps) => self.stop_time.min(steps_time(steps, self.time_step)),
             None => self.stop_time,
         }
     }
@@ -54,7 +54,9 @@ impl RunControl {
         let end = self.end_time();
         let (control, interval, interval_s) = match self.save_interval {
             SaveInterval::Seconds(s) => ("runTime", format!("{s}"), s),
-            SaveInterval::TimeSteps(n) => ("timeStep", format!("{n}"), n as f64 * self.time_step),
+            SaveInterval::TimeSteps(n) => {
+                ("timeStep", format!("{n}"), steps_time(n, self.time_step))
+            }
         };
         let precision = crate::internal_flow::time_precision(
             &format!("{end}"),
@@ -89,6 +91,14 @@ impl RunControl {
         }
         lines.join("\n") + "\n"
     }
+}
+
+/// The time `steps` time steps of `time_step` take, s, rounded to 12
+/// significant digits so that the product's rounding error (3 × 0.1 =
+/// 0.30000000000000004) is not written.
+fn steps_time(steps: u64, time_step: f64) -> f64 {
+    let exact = steps as f64 * time_step;
+    format!("{exact:.11e}").parse().unwrap_or(exact)
 }
 
 #[cfg(test)]
