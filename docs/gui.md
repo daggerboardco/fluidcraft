@@ -195,7 +195,7 @@ Resume current setup returns to the current stage and never replaces the setup.
 
 The View toolbar's main actions, Solve and Animate, are labelled buttons, an icon with
 its text (`kit::icon_label_action`); its secondary tools (the Animation controls after
-Animate, and Slice) are icon buttons with a tooltip (`kit::icon_button_at`). A new tool
+Animate, and the Plane tool, labelled Slice today) are icon buttons with a tooltip (`kit::icon_button_at`). A new tool
 follows this: a labelled button only for an action that starts a main step of the work,
 otherwise an icon button.
 
