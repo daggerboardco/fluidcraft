@@ -140,3 +140,96 @@ fn more_than_a_third_of_the_available_memory_is_over_the_limit() {
     assert_eq!(memory_limit(3000), 1000);
     assert!(!over_limit(u64::MAX / 3, u64::MAX));
 }
+
+fn at(index: usize) -> Playhead {
+    Playhead {
+        index,
+        forward: true,
+    }
+}
+
+#[test]
+fn playback_goes_forward_one_frame_and_stops_on_the_last_with_repeat_off() {
+    // (frame shown, frames, the next one: None where playback stops)
+    let cases: [(usize, usize, Option<usize>); 6] = [
+        (0, 5, Some(1)),
+        (3, 5, Some(4)),
+        (4, 5, None),
+        // Two frames only.
+        (0, 2, Some(1)),
+        (1, 2, None),
+        // Out of range (frames freed under it): stops.
+        (7, 5, None),
+    ];
+    for (index, count, expected) in cases {
+        assert_eq!(
+            next(at(index), count, Repeat::Off),
+            expected.map(at),
+            "{index} of {count}"
+        );
+    }
+    assert_eq!(next(at(0), 0, Repeat::Off), None);
+    assert_eq!(Repeat::default(), Repeat::Off);
+}
+
+#[test]
+fn play_starts_where_it_is_or_from_the_first_frame_after_the_last() {
+    let cases: [(usize, usize, usize); 5] = [
+        (0, 5, 0),
+        (2, 5, 2),
+        // On the last frame with repeat off: again from the first.
+        (4, 5, 0),
+        (1, 2, 0),
+        (0, 2, 0),
+    ];
+    for (index, count, expected) in cases {
+        assert_eq!(
+            play_from(at(index), count, Repeat::Off),
+            at(expected),
+            "{index} of {count}"
+        );
+    }
+}
+
+#[test]
+fn one_pass_lists_the_frames_in_playing_order_without_a_clock() {
+    let cases: [(usize, &[usize]); 4] = [(0, &[]), (1, &[0]), (2, &[0, 1]), (5, &[0, 1, 2, 3, 4])];
+    for (count, expected) in cases {
+        assert_eq!(one_pass(count, Repeat::Off), expected, "{count}");
+    }
+}
+
+#[test]
+fn the_clock_advances_on_wall_clock_time_and_holds_until_the_cut_is_ready() {
+    // 4 frames per second: a frame every 0.25 s. (due, now, ready, tick)
+    let cases: [(f64, f64, bool, Tick); 8] = [
+        // Not due yet: wait the rest of the period, ready or not.
+        (10.25, 10.0, true, Tick::Wait(0.25)),
+        (10.25, 10.2, false, Tick::Wait(0.05)),
+        // Due: one frame, the next due one period after this one was,
+        // so a late frame keeps the beat.
+        (10.25, 10.25, true, Tick::Advance { due: 10.5 }),
+        (10.25, 10.3, true, Tick::Advance { due: 10.5 }),
+        // More than a period late (a slow frame, or a held one): one
+        // frame only, never a burst, the next a full period from now.
+        (10.25, 10.5, true, Tick::Advance { due: 10.75 }),
+        (10.25, 13.0, true, Tick::Advance { due: 13.25 }),
+        // Due but the cut for the current Planes is not ready: hold.
+        (10.25, 10.3, false, Tick::Hold),
+        (10.25, 13.0, false, Tick::Hold),
+    ];
+    for (due, now, ready, expected) in cases {
+        let got = tick(due, now, 4, ready);
+        match (got, expected) {
+            (Tick::Wait(a), Tick::Wait(b))
+            | (Tick::Advance { due: a }, Tick::Advance { due: b }) => {
+                assert!((a - b).abs() < 1e-9, "{due} {now} {ready}: {got:?}")
+            }
+            _ => assert_eq!(got, expected, "{due} {now} {ready}"),
+        }
+    }
+    assert!((period(12) - 1.0 / 12.0).abs() < 1e-12);
+    assert!((period(60) - 1.0 / 60.0).abs() < 1e-12);
+    // Never a zero period.
+    assert_eq!(period(0), 1.0);
+}

@@ -1,6 +1,6 @@
-//! Animation of saved times (#137, #139): which saved times become frames
-//! and how much memory they need. Pure functions; the Results view reads the
-//! frames and plays them.
+//! Animation of saved times (#137, #139, #141): which saved times become
+//! frames, how much memory they need, and the order and pace they play in.
+//! Pure functions; the Results view reads the frames and plays them.
 
 /// How many of the saved times a preset shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -172,6 +172,101 @@ pub fn memory_limit(available: u64) -> u64 {
 /// Whether `needed` is more than a third of `available`.
 pub fn over_limit(needed: u64, available: u64) -> bool {
     u128::from(needed) * 3 > u128::from(available)
+}
+
+/// What playback does after the last frame. Off (stop on the last frame;
+/// Play starts again from the first) is the only mode until the Loop button
+/// (#142) adds Loop and Bounce here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Repeat {
+    #[default]
+    Off,
+}
+
+/// Where playback is: the frame shown, and the way it is going (Bounce,
+/// #142, plays backward too).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Playhead {
+    pub index: usize,
+    pub forward: bool,
+}
+
+impl Playhead {
+    /// The first frame, going forward.
+    pub fn first() -> Self {
+        Self {
+            index: 0,
+            forward: true,
+        }
+    }
+}
+
+/// The frame played after `at` among `count` frames; None where playback
+/// stops (the last frame with repeat Off).
+pub fn next(at: Playhead, count: usize, repeat: Repeat) -> Option<Playhead> {
+    match repeat {
+        Repeat::Off => {
+            let index = at.index.checked_add(1).filter(|i| *i < count)?;
+            Some(Playhead { index, ..at })
+        }
+    }
+}
+
+/// Where Play starts from `at`: the frame shown, or the first again where
+/// playback has stopped at the end.
+pub fn play_from(at: Playhead, count: usize, repeat: Repeat) -> Playhead {
+    if at.index < count && next(at, count, repeat).is_some() {
+        at
+    } else {
+        Playhead::first()
+    }
+}
+
+/// The frames of one pass, in playing order from the first: what playback
+/// shows before it stops or repeats, without a clock (an export, #143,
+/// records these).
+pub fn one_pass(count: usize, repeat: Repeat) -> Vec<usize> {
+    if count == 0 {
+        return Vec::new();
+    }
+    std::iter::successors(Some(Playhead::first()), |at| next(*at, count, repeat))
+        .map(|at| at.index)
+        .collect()
+}
+
+/// Seconds a frame is shown at `fps` frames per second (at least 1 fps).
+pub fn period(fps: u32) -> f64 {
+    1.0 / f64::from(fps.max(1))
+}
+
+/// What the playback clock does now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tick {
+    /// The frame shown is not due to give way yet: look again in this
+    /// many seconds.
+    Wait(f64),
+    /// Due, but the cut for the current Planes is not ready: the frame
+    /// stays until it is, so a frame never mixes times.
+    Hold,
+    /// Show the next frame; the one after it is due at `due`.
+    Advance { due: f64 },
+}
+
+/// The playback clock, on wall-clock seconds: the frame shown gives way at
+/// `due` if the cuts for the current Planes are `ready`. One frame at a
+/// time: a late frame keeps the beat, one more than a period late (a slow
+/// draw or a held cut) restarts it, so no frame is ever skipped or rushed.
+pub fn tick(due: f64, now: f64, fps: u32, ready: bool) -> Tick {
+    let period = period(fps);
+    if now < due {
+        Tick::Wait(due - now)
+    } else if !ready {
+        Tick::Hold
+    } else if due + period > now {
+        Tick::Advance { due: due + period }
+    } else {
+        Tick::Advance { due: now + period }
+    }
 }
 
 #[cfg(test)]
