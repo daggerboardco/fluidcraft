@@ -140,3 +140,25 @@ fn an_unknown_or_unchoosable_face_or_value_is_refused_by_name() {
         assert!(!case.exists(), "{faces}");
     }
 }
+
+/// Internal flow takes no outer faces on the command line either: they
+/// are refused by name before anything is written.
+#[test]
+fn internal_flow_refuses_outer_faces() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = dir.path().join("case");
+    let flow = r#"{"cell_size":0.001,"wall_layers":0,"boundaries":{"inlet":{"type":"velocity_inlet","speed":0.1},"outlet":{"type":"pressure_outlet","pressure_pa":0},"wall":{"type":"wall"}},"outer_faces":{"sides":"wall"}}"#;
+    let error = Args::try_parse_from([
+        "fluidcraft",
+        "new",
+        &case.display().to_string(),
+        "--geometry",
+        "fluid.stl",
+        "--internal-flow",
+        flow,
+    ])
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("`outer_faces`"), "{error}");
+    assert!(!case.exists());
+}

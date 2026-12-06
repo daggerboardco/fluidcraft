@@ -313,6 +313,10 @@ impl Setup {
                 self.refinement_regions.is_empty(),
                 "Refinement regions are not available for Internal flow yet; remove them from the setup"
             );
+            ensure!(
+                self.outer_faces.is_default(),
+                "Outer faces belong to External flow's External volume; Internal flow has none, so remove `outer_faces` from the setup and set its surfaces' Boundary conditions instead"
+            );
             // The fluid region's own regions are checked when its STL is read.
             return internal.validate();
         }
@@ -1105,5 +1109,22 @@ STL
                 max: [0.8; 3]
             }))
             .is_err());
+    }
+
+    /// Internal flow has no External volume: a setup with a side group set
+    /// is refused with a message, not written without it (#159).
+    #[test]
+    fn internal_flow_refuses_outer_faces() {
+        let mut setup = Setup {
+            internal: Some(crate::internal_flow::InternalFlow::default()),
+            ..Default::default()
+        };
+        setup.validate(None).unwrap();
+        setup.outer_faces.sides = Side::Wall;
+        let error = setup.validate(None).unwrap_err().to_string();
+        assert!(
+            error.contains("Outer faces") && error.contains("Internal flow"),
+            "{error}"
+        );
     }
 }
