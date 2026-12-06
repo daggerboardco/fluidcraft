@@ -85,3 +85,24 @@ async fn a_capped_end_time_is_written_without_rounding_error() {
     .await;
     assert_eq!(entry(&case, "endTime"), "0.3");
 }
+
+/// With run control unset, the controlDict written is the generated one:
+/// its time step adjusts to the Courant number and old saved times are
+/// purged, as before #160 (docs/adr/0026).
+#[tokio::test]
+async fn with_run_control_unset_the_generated_control_dict_is_written() {
+    let read =
+        |case: &std::path::Path| std::fs::read_to_string(case.join("system/controlDict")).unwrap();
+    let (_dir, nothing) = created(&[]).await;
+    let (_dir, advection) = created(&["--solve-settings", r#"{"advection":"first_order"}"#]).await;
+    let generated = read(&nothing);
+    assert_eq!(read(&advection), generated);
+    assert!(generated.starts_with("/* Fluidcraft default controlDict */"));
+    assert_eq!(entry(&nothing, "deltaT"), "0.0001");
+    assert_eq!(entry(&nothing, "endTime"), "1.0");
+    assert_eq!(entry(&nothing, "writeControl"), "adjustableRunTime");
+    assert_eq!(entry(&nothing, "writeInterval"), "0.001");
+    assert_eq!(entry(&nothing, "purgeWrite"), "20");
+    assert_eq!(entry(&nothing, "adjustTimeStep"), "yes");
+    assert!(!generated.contains(crate::run_control::MARKER));
+}
