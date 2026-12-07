@@ -232,11 +232,19 @@ pub(super) struct StepFaces {
     pub(super) bodies_from_file: bool,
 }
 // Fixed-memory exact comparison detects same-size, same-mtime replacement.
+// A file of another size differs without reading it (#41: Undo of Import
+// geometry compares on the UI thread).
 pub(super) fn source_matches(path: &str, expected: &[u8]) -> bool {
     use std::io::Read;
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
+    if file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() != expected.len() as u64)
+    {
+        return false;
+    }
     let mut buffer = [0_u8; 64 * 1024];
     for chunk in expected.chunks(buffer.len()) {
         if file.read_exact(&mut buffer[..chunk.len()]).is_err() || buffer[..chunk.len()] != *chunk {
@@ -587,6 +595,8 @@ impl Workspace {
         } else {
             None
         };
+        // A kept preview being put back (#41): a failed read drops it.
+        self.restoring_preview = preview && kept.is_some();
         let (send, receive) = std::sync::mpsc::channel();
         match std::thread::Builder::new()
             .name("surface-preview-reader".into())
@@ -652,6 +662,7 @@ impl Workspace {
         };
         self.preview_read = None;
         drop(self.preview_reader.take());
+        let restoring = std::mem::take(&mut self.restoring_preview);
         match result {
             Ok(read) if !self.reading_preview => {
                 self.mesh = Some(read.surface.mesh);
@@ -832,6 +843,14 @@ impl Workspace {
             Err(error) => {
                 if self.reading_preview {
                     self.preview_failed = Some((self.geometry.clone(), self.scale.to_bits()));
+                }
+                // A kept preview that could not be put back (the model file
+                // changed again during the read) is not kept for a file it
+                // no longer matches (#41).
+                if self.reading_preview && restoring {
+                    self.preview_store = None;
+                    self.opened_preview = None;
+                    self.source_digest = None;
                 }
                 self.detail = format!("Preview unavailable: {error}");
                 self.status = if self.reading_preview {
@@ -1500,6 +1519,26 @@ impl Workspace {
 #[cfg(all(test, feature = "gui-tests"))]
 pub(super) mod tests {
     use super::*;
+
+    /// #41: a file of another size differs without being read; one of
+    /// the same size is compared byte for byte.
+    #[test]
+    fn a_source_of_another_size_differs_at_once() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let path = dir.path().join("model.stl");
+        std::fs::write(&path, b"solid a\nendsolid a\n").unwrap();
+        let p = path.to_string_lossy();
+        assert!(source_matches(&p, b"solid a\nendsolid a\n"));
+        assert!(!source_matches(&p, b"solid a\nendsolid a\n\n"));
+        // A shorter source of another size differs too.
+        assert!(!source_matches(&p, b"solid a\n"));
+        assert!(!source_matches(&p, b"solid b\nendsolid b\n"));
+        assert!(!source_matches(
+            &dir.path().join("none").to_string_lossy(),
+            b""
+        ));
+    }
+
     pub(in super::super) fn fixture(name: &str) -> (Workspace, std::path::PathBuf) {
         fixture_with(
             name,
