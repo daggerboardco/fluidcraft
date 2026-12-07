@@ -196,7 +196,7 @@ was changed), the region and the cells are those Fit gives the current box. The 
 and the case's `fluidcraft-domain.json` save `"refine_near_model": false` only when it is
 off. Each Fit replaces the region named `near_model` and keeps every other. The command
 line's `refinement_regions` are unchanged: `--domain` takes the `fluidcraft-domain.json`
-the app writes as it is, where `near_model` is a region like any other, kept as given and
+the app writes as it is, where `near_model` is a region like any other (without `fit`, #190), kept as given and
 meshed as `refine_near_model` says (left out of the case when it is `false`), so the case
 gets the same `snappyHexMeshDict`.
 
