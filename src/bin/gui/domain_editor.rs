@@ -504,7 +504,7 @@ impl Editor {
     ) -> String {
         let unit = self.units.unit("clearance", Quantity::Length);
         format!(
-            "External volume: the {} clearance ({}) is {}, less than the {} recommended (#17: {} H downstream, {} H elsewhere); the flow may be affected by the box.",
+            "External volume: the {} clearance ({}) is {}, less than the {} recommended ({} H downstream, {} H elsewhere); the box may affect the flow.",
             short.role.name().to_lowercase(),
             short.face.key(),
             length_text(unit, short.clearance),

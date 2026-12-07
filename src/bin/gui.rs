@@ -1746,17 +1746,22 @@ impl Workspace {
         if self.selected_branch() == study_tree::Branch::Geometry {
             if let Some(text) = self.model_dimensions() {
                 let room = rect.width() - hint_width - 48.0;
-                let galley = ui.painter().layout(
-                    text,
-                    egui::FontId::proportional(13.0),
-                    t.text_dim,
-                    room.max(120.0),
-                );
-                ui.painter().with_clip_rect(rect).galley(
-                    rect.right_bottom() - vec2(12.0, 12.0) - galley.size(),
-                    galley,
-                    t.text_dim,
-                );
+                // Beside the hint; at the top left when the hint takes the
+                // width (a narrow view beside the External volume's
+                // settings, #169), clear of the legend above the hint.
+                let beside = room >= 120.0;
+                let width = if beside { room } else { rect.width() - 24.0 };
+                let galley =
+                    ui.painter()
+                        .layout(text, egui::FontId::proportional(13.0), t.text_dim, width);
+                let at = if beside {
+                    rect.right_bottom() - vec2(12.0, 12.0) - galley.size()
+                } else {
+                    rect.left_top() + vec2(12.0, 12.0)
+                };
+                ui.painter()
+                    .with_clip_rect(rect)
+                    .galley(at, galley, t.text_dim);
             }
         }
     }

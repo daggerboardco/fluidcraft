@@ -358,6 +358,10 @@ struct BranchView {
     selected: bool,
     fold: Option<bool>,
     description: String,
+    /// The settings on a line of their own under the name rather than
+    /// beside it: External flow's Boundary conditions, whose inflow must be
+    /// on screen at every width (#169).
+    settings_below: bool,
 }
 
 impl Workspace {
@@ -1199,6 +1203,9 @@ impl Workspace {
             .map(|branch| {
                 let settings = self.branch_settings(branch);
                 BranchView {
+                    settings_below: branch == Branch::BoundaryConditions
+                        && !self.domain.internal()
+                        && !matches!(marks.marks[branch as usize], Mark::Needs(_)),
                     name: self.branch_name(branch),
                     description: describe(&settings, &self.branch_about(branch), &marks, branch),
                     settings,
@@ -1394,7 +1401,11 @@ impl Workspace {
                                         fold: v.fold,
                                         // The needs line is painted below the name
                                         // in a colour that reads on the panel.
-                                        subtitle: if needs.is_some() { "\u{a0}" } else { "" },
+                                        subtitle: if needs.is_some() || v.settings_below {
+                                            "\u{a0}"
+                                        } else {
+                                            ""
+                                        },
                                         tip: needs,
                                         ..Default::default()
                                     },
@@ -1938,7 +1949,18 @@ fn paint_branch(ui: &egui::Ui, out: &kit::browser::RowOut, v: &BranchView) {
         .size()
         .x;
     let room = right - (label_rect.left() + name_width + 8.0);
-    if !v.settings.is_empty() && room > 16.0 {
+    if v.settings_below {
+        let width = (rect.right() - 6.0 - label_rect.left()).max(0.0);
+        let mut job = egui::text::LayoutJob::simple(v.settings.clone(), small.clone(), weak, width);
+        job.wrap.max_rows = 1;
+        job.wrap.overflow_character = Some('…');
+        let galley = painter.layout_job(job);
+        painter.galley(
+            pos2(label_rect.left(), rect.top() + kit::TREE_ROW_HEIGHT - 3.0),
+            galley,
+            weak,
+        );
+    } else if !v.settings.is_empty() && room > 16.0 {
         let mut job = egui::text::LayoutJob::simple(v.settings.clone(), small.clone(), weak, room);
         job.wrap.max_rows = 1;
         job.wrap.overflow_character = Some('…');

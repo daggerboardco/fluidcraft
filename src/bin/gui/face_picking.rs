@@ -382,7 +382,7 @@ pub(super) fn viewport_hint(ui: &egui::Ui, rect: Rect, hint: Hint) -> Arc<egui::
             "Click the External volume to select it · right-drag orbit · middle-drag pan · wheel zoom"
         }
         Hint::VolumeHandles => {
-            "Drag a face handle to move that face (snaps to round values) · values in the External volume settings · right-drag orbit · middle-drag pan · wheel zoom"
+            "Drag a handle to move a face · right-drag orbit · middle-drag pan · wheel zoom"
         }
         Hint::Faces => "Model faces · right-drag orbit · middle-drag pan · wheel zoom",
         Hint::Wireframe => "Surface wireframe · right-drag orbit · middle-drag pan · wheel zoom",

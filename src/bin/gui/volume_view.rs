@@ -386,13 +386,24 @@ impl Workspace {
         if let Some(drag) = self.volume_drag {
             self.paint_volume_dimension(&painter, drag.face);
         }
-        if selected {
-            return Some(Some(Hint::VolumeHandles));
+        Some(self.volume_outline_hint())
+    }
+
+    /// The hint line with the External volume's outline (#169): on
+    /// Geometry, how to select it or, selected, drag its handles; elsewhere
+    /// the view's own.
+    pub(super) fn volume_outline_hint(&self) -> Option<Hint> {
+        if !self.visible
+            || self.selected_branch() != study_tree::Branch::Geometry
+            || self.volume_outline_box().is_none()
+        {
+            return None;
         }
-        (self.selected_branch() == study_tree::Branch::Geometry)
-            .then_some(Hint::VolumeOutline)
-            .map(Some)
-            .or(Some(None))
+        Some(if self.volume_selected() {
+            Hint::VolumeHandles
+        } else {
+            Hint::VolumeOutline
+        })
     }
 
     /// Each face handle of the box `faces` and where it is on screen: the
@@ -577,11 +588,18 @@ impl Workspace {
             painter.circle_filled(end, 2.5, Color32::WHITE);
         }
         let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), Color32::WHITE);
-        let at = egui::pos2(
-            (a.x + b.x) * 0.5 + 8.0,
-            (a.y + b.y) * 0.5 - galley.size().y - 4.0,
-        );
-        let back = Rect::from_min_size(at, galley.size()).expand(3.0);
+        // Beside the line's middle, inside the view and clear of the
+        // compass.
+        let view = painter.clip_rect();
+        let size = galley.size();
+        let mut at = egui::pos2((a.x + b.x) * 0.5 + 8.0, (a.y + b.y) * 0.5 - size.y - 4.0);
+        at.x = at.x.min(view.right() - size.x - 6.0).max(view.left() + 6.0);
+        at.y = at.y.max(view.top() + 6.0);
+        let compass = compass_rect(view);
+        if Rect::from_min_size(at, size).intersects(compass) {
+            at.y = compass.bottom() + 6.0;
+        }
+        let back = Rect::from_min_size(at, size).expand(3.0);
         painter.rect_filled(back, 3, Color32::from_black_alpha(190));
         painter.galley(at, galley, Color32::WHITE);
     }

@@ -1030,3 +1030,21 @@ fn the_branch_line_shows_each_inflow_with_its_value() {
         "x-min 100 mm/s, z-min 60 L/min → x-max"
     );
 }
+
+/// #169: the inflow is on screen at every size: External flow's Boundary
+/// conditions row shows its line under the name, not cut off beside it.
+#[test]
+fn the_inflow_line_is_painted_at_every_size() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let texts = crate::stage_layout_tests::painted_texts(&out);
+        assert!(
+            texts.iter().any(|(t, _)| t == "x-min 0.1 m/s → x-max"),
+            "{size:?}: {texts:?}"
+        );
+    }
+}
