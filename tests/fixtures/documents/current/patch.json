@@ -588,7 +588,15 @@
     "ranks": 3,
     "scale": 0.0010000000474974513,
     "solve_settings": {
-      "advection": "first_order"
+      "advection": "first_order",
+      "run_control": {
+        "save_interval": {
+          "seconds": 0.005
+        },
+        "stop_time": 2.5,
+        "time_step": 0.0005,
+        "time_steps": 4000
+      }
     },
     "temperature": 300.0,
     "unit_system": "cm",
