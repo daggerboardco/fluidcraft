@@ -657,3 +657,15 @@ fn a_short_runs_warning_lists_its_few_saved_times() {
     );
     assert!(none[1].contains("no saved times"), "{none:?}");
 }
+
+/// The longest run that is stepped through, exactly 20 million time steps
+/// (1 µs to 20 s), is stepped to its end.
+#[test]
+fn the_longest_stepped_run_is_stepped_to_its_end() {
+    let run = control(1e-6, 20., crate::run_control::SaveInterval::Seconds(0.5));
+    assert_eq!(run.steps(), super::STEPPED);
+    let saved = run.saved_times();
+    assert_eq!(saved.steps, super::STEPPED);
+    assert_eq!(saved.count, 40);
+    assert!((saved.last.unwrap() - 20.).abs() < 1e-9, "{saved:?}");
+}
