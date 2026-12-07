@@ -52,8 +52,8 @@ pub(super) struct UnitDialog {
     /// that reads its model at that size, which the dialog says.
     pub(super) stated: Option<(fluidcraft::units::LengthUnit, f32)>,
     /// Model unit…: resize every length of the setup with the model by the
-    /// same factor (the flow box, mesh sizes, refinement regions, slice
-    /// offsets).
+    /// same factor (the external volume, mesh sizes, refinement regions,
+    /// plane offsets).
     pub(super) resize_setup: bool,
     /// The model's extent in its own numbers once read, or why it was not.
     pub(super) extent: Option<Result<[f32; 3], String>>,
@@ -164,7 +164,7 @@ pub(super) const REVIEW_ITEM: &str = "Review geometry assignments…";
 pub(super) const REVIEW_TITLE: &str = "Review geometry assignments";
 /// Model unit…'s choice to resize the setup's lengths with the model.
 pub(super) const RESIZE_SETUP: &str =
-    "Resize the setup with the model: the flow box, mesh sizes, refinement regions and slice offsets grow or shrink by the same factor";
+    "Resize the setup with the model: the external volume, mesh sizes, refinement regions and plane offsets grow or shrink by the same factor";
 
 /// A Geometry dialog other than the unit dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
