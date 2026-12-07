@@ -162,3 +162,33 @@ fn internal_flow_refuses_outer_faces() {
     assert!(error.contains("`outer_faces`"), "{error}");
     assert!(!case.exists());
 }
+
+/// The case keeps the choice in `fluidcraft-domain.json`, only off the
+/// default.
+#[tokio::test]
+async fn the_case_keeps_the_choice_only_off_the_default() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    for (name, extra, saved) in [
+        ("plain", String::new(), serde_json::Value::Null),
+        (
+            "wall",
+            r#""outer_faces":{"sides":"wall","upper":"slip"}"#.to_string(),
+            serde_json::json!({"sides": "wall"}),
+        ),
+    ] {
+        let case = dir.path().join(name);
+        let setup = domain(&extra);
+        let args = [
+            "fluidcraft",
+            "new",
+            &case.display().to_string(),
+            "--domain",
+            &setup,
+        ];
+        run(Args::try_parse_from(args).unwrap()).await.unwrap();
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(case.join("fluidcraft-domain.json")).unwrap())
+                .unwrap();
+        assert_eq!(kept["outer_faces"], saved, "{name}: {kept}");
+    }
+}
