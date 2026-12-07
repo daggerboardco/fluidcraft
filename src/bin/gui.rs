@@ -58,6 +58,8 @@ mod screenshot_scenes;
 mod setup_writes_tests;
 #[path = "gui/simulations.rs"]
 mod simulations;
+#[path = "gui/solve_dialog.rs"]
+mod solve_dialog;
 #[path = "gui/solve_settings.rs"]
 mod solve_settings;
 #[path = "gui/solver_setup.rs"]
