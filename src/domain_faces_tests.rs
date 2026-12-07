@@ -588,8 +588,8 @@ fn the_external_volume_faces_cover_each_side_of_the_box() {
         for t in &group.triangles {
             for v in t {
                 assert_eq!(v[axis], plane, "{face:?} lies on its side");
-                for i in 0..3 {
-                    assert!((bounds.min[i]..=bounds.max[i]).contains(&v[i]), "{face:?}");
+                for (i, c) in v.iter().enumerate() {
+                    assert!((bounds.min[i]..=bounds.max[i]).contains(c), "{face:?}");
                 }
             }
             let (a, b): ([f64; 3], [f64; 3]) = (
