@@ -65,8 +65,8 @@ fluid's properties with buttons for Edit material… and Edit scenario environme
 and the momentum model (laminar; turbulence models are not available yet). Geometry imports the model, names
 its boundary regions and, for External flow, holds the External volume, a row under it
 (#169): a click on the box in the view, or on its row, selects it and shows its settings
-(the clearances from the model, the box's extents, the retained fluid point and Fit to
-model, [domain setup](domain-setup.md)) in the panel beside the 3D view, and a handle on
+(the clearances from the model, the box's extents and Fit to
+model; the mesher's seed point follows the box, #198, [domain setup](domain-setup.md)) in the panel beside the 3D view, and a handle on
 each face to
 drag; the Ribbon's External volume and Enter on its row open the same settings as a
 dialog. Boundary conditions
@@ -165,7 +165,7 @@ model's size says so. A STEP file that states no unit starts, on a first import,
 study's length unit, and a replacement keeps the model's unit. Either is previewed
 at once (Model unit… changes it later). An STL has no unit: the Import geometry dialog asks it first, starting
 at the study's length unit, and shows the size it gives before Import. Every length the app shows or takes (dimensions, External volume
-envelope and fluid point, cell sizes, inlet mixing length, plane offsets and
+envelope, cell sizes, inlet mixing length, plane offsets and
 summaries) is in those model units, labelled with the unit ("Cell size [mm]"), never with a metre duplicate; with no geometry lengths are in millimetres.
 Values are stored in metres (docs/adr/0007) (see [internal flow](internal-flow.md#native-app) and
 [accessibility](accessibility.md#geometry-import)). A document saved with geometry

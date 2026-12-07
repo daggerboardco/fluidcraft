@@ -17,8 +17,16 @@ and the Geometry row's right-click menu open the same settings as a dialog. They
   downstream face is the one holding the Pressure condition (x-max when none does), the
   upstream face the one opposite. With them, H, the model's height (its z extent; z is
   up).
-- **Envelope minimum** and **Envelope maximum**, the box's exact extents, and the
-  **Retained exterior fluid point**.
+- **Envelope minimum** and **Envelope maximum**, the box's exact extents.
+
+The mesher's seed point (the setup's retained exterior fluid point, `fluid_point`, which
+tells the mesher which side of the model is fluid) is not a field (#198): the app keeps it
+inside the box and outside the model's bounds. After any change to the box or the model
+(a clearance or extent typed, a handle dragged, Fit to model, an import, Undo or Redo,
+opening a document) a point that still fits is kept, so the case files of a valid study
+don't change; one that no longer fits is placed again, midway across the widest gap
+between the model's bounds and a face of the box, level with the model's centre. Documents
+still save and read `fluid_point`.
 - **Fit to model**: #17's clearances, 15 H beyond the downstream face and 5 H on every
   other side (upstream, the sides, above and below). A 4 × 80 × 120 mm plate gets 600 mm
   upstream, to the sides, above and below and 1800 mm downstream. Fit sets the cell size
@@ -78,13 +86,16 @@ as given, not together with `outlet_pressure_pa`, and only as a number); a docum
 a `fluidcraft-domain.json` saved with it is read in Pa, multiplied by the density of the
 fluid it was written for (the default transport properties' 1.225 kg/m³ when it has
 materials but no Scenario fluid). All numbers must be finite. Envelope edges must be
-positive; the seed must be strictly inside. Background cells use the existing rounded
+positive; the seed point must be strictly inside, and a message names its axis, its value
+and the face it is past ("The mesher's seed point (z -0.3 m) is below the External
+volume's bottom (z -0.29 m); …", in the study's unit in the app). Background cells use the existing rounded
 divisions (minimum three per axis) with a 500000-cell cap. This does not qualify any
 flow regime or accuracy.
 
 Without geometry the entire envelope is fluid. With one imported solid, its bounds
 must lie strictly inside the envelope and the retained-fluid seed must lie outside
-its bounding box. This conservative check does not establish solid closedness,
+its bounding box on at least one axis (the message gives the point, the bounds and the
+nearest way out). This conservative check does not establish solid closedness,
 orientation, connectivity or mesh quality. In this box mode, internal extraction,
 arbitrary topology, multiple regions and individual face assignment are unsupported;
 Internal flow, which meshes a named-region fluid region, is described in
