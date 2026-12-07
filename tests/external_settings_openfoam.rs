@@ -1,17 +1,23 @@
-//! Opt-in numerical check of the External volume's Slip/Symmetry sides and
-//! of second-order advection (#161, docs/validation.md#slip-sides-and-advection).
-//! These are verification runs of the settings' physical effect, not
-//! validation against experiment, and they assert no docs/verification.md
-//! threshold. Needs the OpenFOAM Foundation 14 environment:
+//! Opt-in numerical check of the External volume's faces with
+//! Slip/Symmetry or a No-slip wall, set face by face (#182), and of
+//! second-order advection (#161, #185,
+//! docs/validation.md#slip-sides-and-advection). These are verification
+//! runs of the settings' physical effect, not validation against
+//! experiment: they assert only #161's criteria (speed along a Slip face,
+//! none through it, none on a wall; second order sharper than first) and
+//! no docs/verification.md threshold. The Courant number and the speed on
+//! the faces are printed and recorded in docs/validation.md, not asserted.
+//! Needs the OpenFOAM Foundation 14 environment:
 //!
 //! `cargo test --release --test external_settings_openfoam -- --ignored --nocapture --test-threads 1`
 //!
 //! `FLUIDCRAFT_VERIFY_RANKS` (default 4) sets the rank count. Both tests mesh
 //! the same small case through the app's External flow writer: a square
 //! cylinder (10 mm side, 20 mm span) in a 160 × 60 × 30 mm External volume
-//! at Re ≈ 200, with a wake refinement region. The run length comes from
-//! the Solve settings' run control (#160): a fixed 0.5 ms time step, the
-//! flow saved every 0.05 s, and every saved time kept.
+//! at Re ≈ 200, with a wake refinement region. Run control and advection
+//! are the Scenario's `solve_settings` as the Solve dialog saves them
+//! (#183): a fixed 0.5 ms time step, the flow saved every 0.05 s, and
+//! every saved time kept.
 mod common;
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
@@ -22,7 +28,6 @@ use fluidcraft::{
     flow_metrics,
     internal_flow::Boundary,
     of::{self, GeometryProfile},
-    run_control::{RunControl, SaveInterval},
     section::{Axis, Plane},
     solve_settings::{Advection, SolveSettings},
 };
@@ -35,7 +40,8 @@ const SPEED: f64 = 0.3;
 const SIDE: f64 = 0.010;
 /// The fixed time step, s: about 0.45 m/s at most over the smallest
 /// cells (0.5 mm, the body's surface refinement) gives a Courant number
-/// near 0.45; each run checks it at its final time (measured about 0.3).
+/// near 0.45. Each run prints the largest at its final time
+/// (docs/validation.md records it).
 const TIME_STEP: f64 = 0.0005;
 
 fn ranks() -> usize {
@@ -81,11 +87,14 @@ fn box_stl(min: [f64; 3], max: [f64; 3]) -> String {
 
 /// The case: lengths in metres. 4 mm background cells, the app's surface
 /// refinement (levels 2–3) on the body and 1 mm cells in the wake region.
-fn setup(sides: &Boundary) -> Setup {
+/// The faces are a new External flow study's (a Pressure outlet on x-max,
+/// Slip/Symmetry on the four along the flow) with a Velocity inlet of
+/// [`SPEED`] on x-min and a No-slip wall on each face in `walls`.
+fn setup(walls: &[Face]) -> Setup {
     let mut faces = ExternalFaces::default();
     faces.set(Face::XMin, Boundary::velocity(SPEED));
-    for face in SIDES {
-        faces.set(face, sides.clone());
+    for &face in walls {
+        faces.set(face, Boundary::Wall {});
     }
     Setup {
         envelope_min: [-0.04, -0.03, 0.],
@@ -112,9 +121,32 @@ struct Solved {
     time: String,
 }
 
+/// The Scenario's `solve_settings` as the Solve dialog saves them in the
+/// document (#183): Control's Time step size, Stop time and Save interval
+/// in seconds (Time steps to run left empty), and Solution control →
+/// Advection. Second order is the default, so the dialog saves no
+/// `advection` for it.
+fn solve_settings(advection: Advection, end: f64) -> SolveSettings {
+    let mut saved = serde_json::json!({
+        "run_control": {
+            "time_step": TIME_STEP,
+            "stop_time": end,
+            "save_interval": {"seconds": 0.05},
+        },
+    });
+    if advection == Advection::FirstOrder {
+        saved["advection"] = "first_order".into();
+    }
+    let settings: SolveSettings = serde_json::from_value(saved.clone()).unwrap();
+    // The dialog's saved form of these settings is this entry.
+    assert_eq!(serde_json::to_value(settings).unwrap(), saved);
+    assert_eq!(settings.advection, advection);
+    settings
+}
+
 /// Create, mesh and solve the case to `end` seconds, saving every 0.05 s
 /// and keeping every saved time.
-async fn solve(dir: &Path, sides: &Boundary, advection: Advection, end: f64) -> Solved {
+async fn solve(dir: &Path, walls: &[Face], advection: Advection, end: f64) -> Solved {
     let mm = SIDE * 1e3 / 2.;
     let stl = dir.join("body.stl");
     std::fs::write(&stl, box_stl([-mm, -mm, 5.], [mm, mm, 25.])).unwrap();
@@ -128,17 +160,9 @@ async fn solve(dir: &Path, sides: &Boundary, advection: Advection, end: f64) -> 
             solidcraft: None,
             add_layers: false,
         }),
-        Some(&setup(sides)),
+        Some(&setup(walls)),
         &of::CaseOptions {
-            solve: SolveSettings {
-                advection,
-                run_control: Some(RunControl {
-                    time_step: TIME_STEP,
-                    stop_time: end,
-                    time_steps: None,
-                    save_interval: SaveInterval::Seconds(0.05),
-                }),
-            },
+            solve: solve_settings(advection, end),
             ..Default::default()
         },
     )
@@ -153,14 +177,13 @@ async fn solve(dir: &Path, sides: &Boundary, advection: Advection, end: f64) -> 
     let time = latest(&case);
     let solved = Solved { case, mesh, time };
     // The Courant number U Δt / Δx at the final time, from OpenFOAM's
-    // CourantNo function object.
+    // CourantNo function object: recorded, not asserted (#185).
     post_process(&solved, &solved.time, &["-func", "CourantNo"]);
     let co = largest_cell_value(&solved.case.join(&solved.time).join("Co"));
     println!(
-        "{advection:?}, {sides:?}: {} cells, final time {} s, Δt {TIME_STEP} s, largest Courant number {co:.3}",
+        "{advection:?}, walls on {walls:?}: {} cells, final time {} s, Δt {TIME_STEP} s, largest Courant number {co:.3}",
         solved.mesh.cells, solved.time
     );
-    assert!(co < 1., "Courant number {co}");
     solved
 }
 
@@ -240,38 +263,63 @@ fn face_speeds(s: &Solved, patch: &str) -> [f64; 3] {
     ]
 }
 
-/// Slip/Symmetry sides carry the flow along them: their face velocities
-/// are tangential and non-zero. A wall on the same faces holds the flow:
-/// its face velocities are zero. Same case, 0.2 s (0.4 flow-through times
-/// of the box).
-#[tokio::test]
-#[ignore = "requires OpenFOAM 14 tools on PATH"]
-async fn slip_sides_carry_the_flow_and_walls_hold_it() {
-    let _lock = common::openfoam_lock::openfoam_lock();
-    for (label, sides) in [("slip", Boundary::Slip {}), ("wall", Boundary::Wall {})] {
-        let dir = test_dirs::tempdir().unwrap();
-        let s = solve(dir.path(), &sides, Advection::SecondOrder, 0.2).await;
-        post_process(&s, &s.time, &["-funcs", "(mag(U) components(U))"]);
-        for patch in SIDES.map(Face::patch) {
-            let [mean_t, max_t, max_n] = face_speeds(&s, patch);
-            println!(
-                "{label} {patch}: face speed mean {mean_t:.5} m/s ({:.1} % of inlet), max {max_t:.5} m/s; through the face max {max_n:.2e} m/s",
-                100. * mean_t / SPEED
-            );
-            match label {
-                // Non-zero tangential velocity (#161's first criterion)
-                // and no flow through the face.
-                "slip" => {
-                    assert!(mean_t > 0.5 * SPEED, "{patch}: {mean_t}");
-                    // Slip/Symmetry lets no flow through the face (#157:
-                    // OpenFOAM's `slip`; measured 0): 1e-6 × the inlet speed
-                    // is a round-off tolerance on that zero, not a bound.
-                    assert!(max_n < 1e-6 * SPEED, "{patch}: {max_n}");
-                }
-                _ => assert_eq!([max_t, max_n], [0., 0.], "{patch}"),
-            }
+/// The largest speed through a Slip/Symmetry face that still counts as
+/// none, m/s. OpenFOAM's `slip` removes the velocity's normal component face
+/// by face (U − n (n · U)), with the unit normal n computed in double
+/// precision, so what is left is round-off: about 2.2e-16 (machine
+/// epsilon) × the face speed, near 1e-16 m/s here. 1e-12 m/s is that
+/// round-off with four orders of margin, not a physical bound (#185).
+const ROUND_OFF: f64 = 1e-12;
+
+/// Check the four faces along the flow after a solve with No-slip walls on
+/// `walls` and Slip/Symmetry on the others (#161's first criterion): a
+/// Slip face has non-zero speed along it and none through it; a wall has
+/// zero velocity on its faces.
+fn check_faces(label: &str, s: &Solved, walls: &[Face]) {
+    post_process(s, &s.time, &["-funcs", "(mag(U) components(U))"]);
+    for face in SIDES {
+        let patch = face.patch();
+        let [mean_t, max_t, max_n] = face_speeds(s, patch);
+        println!(
+            "{label} {patch} ({}): face speed mean {mean_t:.5} m/s ({:.1} % of inlet), max {max_t:.5} m/s; through the face max {max_n:.2e} m/s",
+            if walls.contains(&face) { "wall" } else { "slip" },
+            100. * mean_t / SPEED
+        );
+        if walls.contains(&face) {
+            // noSlip fixes the face velocity at exactly zero.
+            assert_eq!([max_t, max_n], [0., 0.], "{label} {patch}");
+        } else {
+            assert!(mean_t > 0., "{label} {patch}: no speed along the face");
+            assert!(max_n < ROUND_OFF, "{label} {patch}: {max_n} m/s through");
         }
     }
+}
+
+/// Slip/Symmetry on the four faces along the flow carries the flow along
+/// them; a No-slip wall on the same four faces holds it. Same case, 0.2 s
+/// (0.4 flow-through times of the box), second order.
+#[tokio::test]
+#[ignore = "requires OpenFOAM 14 tools on PATH"]
+async fn slip_faces_carry_the_flow_and_walls_hold_it() {
+    let _lock = common::openfoam_lock::openfoam_lock();
+    for (label, walls) in [("slip", &[][..]), ("wall", &SIDES[..])] {
+        let dir = test_dirs::tempdir().unwrap();
+        let s = solve(dir.path(), walls, Advection::SecondOrder, 0.2).await;
+        check_faces(label, &s, walls);
+    }
+}
+
+/// The ground plane: a No-slip wall on z-min alone, Slip/Symmetry on the
+/// other three faces along the flow (#157's amendment). The wall holds the
+/// flow on z-min only. Same case and run as above.
+#[tokio::test]
+#[ignore = "requires OpenFOAM 14 tools on PATH"]
+async fn a_wall_on_z_min_alone_is_a_ground_plane() {
+    let _lock = common::openfoam_lock::openfoam_lock();
+    let dir = test_dirs::tempdir().unwrap();
+    let walls = [Face::ZMin];
+    let s = solve(dir.path(), &walls, Advection::SecondOrder, 0.2).await;
+    check_faces("ground", &s, &walls);
 }
 
 /// The saved times from `from` seconds on, in order.
@@ -314,7 +362,7 @@ async fn second_order_keeps_the_wake_sharper_than_first_order() {
     let mut peaks = Vec::new();
     for advection in [Advection::FirstOrder, Advection::SecondOrder] {
         let dir = test_dirs::tempdir().unwrap();
-        let s = solve(dir.path(), &Boundary::Slip {}, advection, 1.5).await;
+        let s = solve(dir.path(), &[], advection, 1.5).await;
         // The run reconstructs only its last time from the ranks.
         let out = std::process::Command::new("reconstructPar")
             .args(["-time", "1:"])
