@@ -1,6 +1,6 @@
 //! Mesh sizing (#29, #28, docs/adr/0012, CONTEXT.md **Mesh sizing**):
 //! the Mesh branch has no task pane. Its right-click menu (and the Ribbon's
-//! Mesh and Autosize) holds **Mesh sizes…**, **Autosize**, **Generate
+//! Mesh) holds **Mesh sizes…**, **Autosize**, **Generate
 //! mesh** and **Remove all**. The **Mesh sizes** dialog shows each surface
 //! with its size in the study's length unit: Automatic sizing (Autosize,
 //! then a **Size adjustment** of the ticked surfaces with Apply changes,
@@ -327,7 +327,7 @@ impl Workspace {
         ]
     }
 
-    /// An item of the Mesh branch's menu (or the Ribbon's Autosize).
+    /// An item of the Mesh branch's menu.
     pub(super) fn mesh_action(&mut self, action: &str, back: Option<egui::Id>) {
         match action {
             action::MESH_SIZES => self.open_mesh_dialog(back),

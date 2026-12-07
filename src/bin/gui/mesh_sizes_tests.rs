@@ -374,9 +374,10 @@ fn the_mesh_row_is_a_keyboard_and_screen_reader_route() {
     }
 }
 
-/// The Ribbon's Mesh opens Mesh sizes…; its Autosize runs Autosize.
+/// The Ribbon's Mesh opens Mesh sizes…; Autosize lives under Mesh (its menu
+/// and the dialog), not on the Ribbon.
 #[test]
-fn the_ribbon_opens_mesh_sizes_and_runs_autosize() {
+fn the_ribbon_mesh_opens_mesh_sizes() {
     let ctx = context();
     let size = SIZES[1];
     let (mut app, root) = pipe("mesh-ribbon");
@@ -406,11 +407,9 @@ fn the_ribbon_opens_mesh_sizes_and_runs_autosize() {
             )],
         );
     };
-    press(&mut app, "Autosize");
-    assert!(!sizes(&app).is_empty(), "{}", app.status);
-    assert_eq!(app.selected_branch(), Branch::Mesh);
     press(&mut app, "Mesh");
     assert!(app.mesh_dialog.is_some());
+    assert_eq!(app.selected_branch(), Branch::Mesh);
     let _ = std::fs::remove_dir_all(root);
 }
 

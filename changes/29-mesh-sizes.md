@@ -1,7 +1,8 @@
 ### Added
 
 - Mesh sizes (#29, #28, docs/adr/0012). Right-click Mesh (or Shift+F10; the Ribbon's
-  Mesh and Autosize): **Mesh sizes…**, **Autosize**, **Generate mesh** and **Remove all**.
+  Mesh): **Mesh sizes…**, **Autosize**, **Generate mesh** and **Remove all**. Autosize
+  lives under Mesh (its menu and the dialog), not on the Ribbon.
   The **Mesh sizes** dialog lists each surface with its size in the study's length unit:
   Automatic (Autosize, then a **Size adjustment** of the ticked surfaces, 0.2 to 5 on the
   slider, with Apply changes, Cancel and Use uniform) or Manual (a size per surface); the

@@ -70,7 +70,9 @@ const fn later(label: &'static str, later: &'static str) -> Tool {
 }
 
 /// The Setup tab, in study order; Import geometry beside Geometry.
-pub(super) const SETUP: [Tool; 9] = [
+/// Autosize is not here: it lives under Mesh (its menu and the Mesh sizes
+/// dialog).
+pub(super) const SETUP: [Tool; 8] = [
     tool("Geometry", Branch::Geometry),
     action(
         "Import geometry",
@@ -87,12 +89,6 @@ pub(super) const SETUP: [Tool; 9] = [
     tool("Boundary Conditions", Branch::BoundaryConditions),
     tool("Initial Conditions", Branch::InitialConditions),
     tool("Mesh", Branch::Mesh),
-    // Setup › Mesh › Autosize (CONTEXT.md **Autosize**, #29).
-    action(
-        "Autosize",
-        Branch::Mesh,
-        super::mesh_sizes::action::AUTOSIZE,
-    ),
     tool("Solve", Branch::Solve),
 ];
 
@@ -134,10 +130,6 @@ impl Workspace {
         let mut chosen = None;
         let mut run: Option<(Branch, &str)> = None;
         ui.horizontal(|ui| {
-            // Nine Setup tools plus the two tabs must stay on the one row
-            // down to a 900 px window (stage_layout_tests), so the gaps
-            // are tighter than the default.
-            ui.spacing_mut().item_spacing.x = 2.0;
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .id_salt("ribbon_tabs")
@@ -271,7 +263,6 @@ mod tests {
                 "Boundary Conditions",
                 "Initial Conditions",
                 "Mesh",
-                "Autosize",
                 "Solve"
             ]
         );
