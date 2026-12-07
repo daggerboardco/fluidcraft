@@ -84,6 +84,24 @@ fn assert_advection(app: &Workspace, first_order: bool) {
     assert_eq!(app.solve_settings.settings.advection, expected);
 }
 
+/// The External volume's outer faces (#159): a wall below only where it
+/// was saved; a study saved before them has Slip/Symmetry on every side
+/// (docs/adr/0026) and saves none.
+fn assert_outer_faces(app: &Workspace, wall_below: bool) {
+    use fluidcraft::domain::{OuterFaces, Side};
+    let expected = OuterFaces {
+        lower: if wall_below { Side::Wall } else { Side::Slip },
+        ..Default::default()
+    };
+    assert_eq!(app.domain.setup.outer_faces, expected);
+    let saved = &app.setup_value()["domain_setup"]["outer_faces"];
+    if wall_below {
+        assert_eq!(*saved, serde_json::json!({"lower": "wall"}));
+    } else {
+        assert!(saved.is_null(), "{saved}");
+    }
+}
+
 fn assert_units(app: &Workspace, pressure_unit: bool) {
     assert_eq!(app.unit_system, UnitSystem::Centimetre);
     assert_eq!(
@@ -199,6 +217,7 @@ fn round_trip(era: &str, check: impl Fn(&Workspace)) {
 fn a_study_saved_before_units_148_opens_and_saves() {
     round_trip("before-148-units", |app| {
         assert_advection(app, false);
+        assert_outer_faces(app, false);
         assert_common(app);
         // No Unit system then: none is written for it (it takes its
         // model's length unit); no field units.
@@ -214,6 +233,7 @@ fn a_study_saved_before_units_148_opens_and_saves() {
 fn a_study_saved_before_materials_149_opens_and_saves() {
     round_trip("before-149-materials", |app| {
         assert_advection(app, false);
+        assert_outer_faces(app, false);
         assert_common(app);
         assert_units(app, false);
         assert_pressures(app, true);
@@ -226,6 +246,7 @@ fn a_study_saved_before_materials_149_opens_and_saves() {
 fn a_study_saved_before_pressure_in_pa_181_opens_and_saves() {
     round_trip("before-181-pressure-pa", |app| {
         assert_advection(app, false);
+        assert_outer_faces(app, false);
         assert_common(app);
         assert_units(app, false);
         assert_pressures(app, true);
@@ -238,6 +259,7 @@ fn a_study_saved_before_pressure_in_pa_181_opens_and_saves() {
 fn a_study_saved_before_initial_conditions_182_opens_and_saves() {
     round_trip("before-182-initial-conditions", |app| {
         assert_advection(app, false);
+        assert_outer_faces(app, false);
         assert_common(app);
         assert_units(app, true);
         assert_pressures(app, false);
@@ -250,6 +272,7 @@ fn a_study_saved_before_initial_conditions_182_opens_and_saves() {
 fn a_study_saved_before_material_sources_189_opens_and_saves() {
     round_trip("before-189-material-sources", |app| {
         assert_advection(app, false);
+        assert_outer_faces(app, false);
         assert_common(app);
         assert_units(app, true);
         assert_pressures(app, false);
@@ -262,6 +285,7 @@ fn a_study_saved_before_material_sources_189_opens_and_saves() {
 fn a_study_saved_before_boundary_condition_types_150_opens_and_saves() {
     round_trip("before-150-boundary-conditions", |app| {
         assert_advection(app, false);
+        assert_outer_faces(app, false);
         assert_common(app);
         assert_units(app, true);
         assert_pressures(app, false);
@@ -301,6 +325,7 @@ fn assert_flow_rates_total_and_slip(app: &Workspace) {
 fn a_study_saved_before_templates_123_opens_and_saves() {
     round_trip("before-123-templates", |app| {
         assert_advection(app, false);
+        assert_outer_faces(app, false);
         assert_flow_rates_total_and_slip(app);
         // No waiting conditions and no flow box fit were saved then.
         assert!(app.domain.unplaced.is_empty());
@@ -329,6 +354,7 @@ fn a_study_saved_before_advection_158_opens_and_saves() {
     round_trip("before-158-advection", |app| {
         assert_waiting_vent_and_fit(app);
         assert_advection(app, false);
+        assert_outer_faces(app, false);
         // Nothing is added for the default.
         assert!(app.setup_value().get("solve_settings").is_none());
     });
@@ -340,6 +366,8 @@ fn a_study_saved_by_this_release_opens_and_saves() {
         assert_waiting_vent_and_fit(app);
         // First order, chosen (#158).
         assert_advection(app, true);
+        // A wall below, kept for External flow (#159).
+        assert_outer_faces(app, true);
         assert_eq!(
             app.setup_value()["solve_settings"],
             serde_json::json!({"advection": "first_order"})
