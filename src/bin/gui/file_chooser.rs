@@ -92,8 +92,7 @@ impl Default for Chooser {
 impl Chooser {
     /// Asks on a worker named `worker`; `reply` turns the answer into what
     /// the receiver gets (a chooser that panics answers an error), and the
-    /// UI repaints. A worker that can't start drops the sender: the
-    /// receiver reads as disconnected.
+    /// UI repaints. A worker that can't start answers its error at once.
     pub(super) fn ask<T: Send + 'static>(
         &self,
         ask: Ask,
@@ -105,12 +104,25 @@ impl Chooser {
         let (sender, receiver) = mpsc::channel();
         let chooser = self.clone();
         let ctx = ctx.clone();
-        let _ = std::thread::Builder::new()
+        // The reply is taken by the worker, or here when it can't start.
+        let reply = std::sync::Arc::new(std::sync::Mutex::new(Some(reply)));
+        let take =
+            |reply: &std::sync::Mutex<Option<_>>| reply.lock().ok().and_then(|mut r| r.take());
+        let (on_worker, to_worker) = (reply.clone(), sender.clone());
+        let spawned = std::thread::Builder::new()
             .name(worker.into())
             .spawn(move || {
-                let _ = sender.send(reply(chooser.answer(&ask)));
+                let answer = chooser.answer(&ask);
+                if let Some(reply) = take(&on_worker) {
+                    let _ = to_worker.send(reply(answer));
+                }
                 ctx.request_repaint();
             });
+        if let Err(error) = spawned {
+            if let Some(reply) = take(&reply) {
+                let _ = sender.send(reply(Err(error.to_string())));
+            }
+        }
         receiver
     }
 
@@ -229,5 +241,56 @@ mod tests {
         let (recording, asked) = Chooser::recording();
         let _ = wait(recording.ask(ask(), "test-picker", &ctx, |a| a));
         assert_eq!(asked.lock().unwrap().as_slice(), &[ask()]);
+        let here = std::thread::current().id();
+        let on_worker = Chooser::answering(move |_| {
+            let worker = std::thread::current();
+            assert_ne!(worker.id(), here, "answered on the asking thread");
+            Ok(worker.name().map(PathBuf::from))
+        });
+        let named = on_worker.ask(ask(), "test-picker", &ctx, |a| a);
+        assert_eq!(wait(named), Ok(Some("test-picker".into())));
+    }
+
+    /// Open document and Save setup as template say why the chooser could
+    /// not open, as the other choosers do.
+    #[test]
+    fn open_document_and_save_template_say_when_the_chooser_fails() {
+        let ctx = egui::Context::default();
+        let mut app = crate::Workspace::default();
+        for (failure, said) in [
+            (
+                Err("no portal".to_owned()),
+                "File chooser unavailable: no portal.",
+            ),
+            (Ok(()), "File chooser unavailable: native chooser failed."),
+        ] {
+            app.files = Chooser::answering(move |_| match &failure {
+                Err(error) => Err(error.clone()),
+                Ok(()) => panic!("chooser crashed"),
+            });
+            app.documents.error.clear();
+            app.document_picker(false, &ctx);
+            for _ in 0..2000 {
+                if app.documents.picker.is_none() {
+                    break;
+                }
+                ctx.run_ui(Default::default(), |ui| app.document_frame(ui.ctx()))
+                    .textures_delta
+                    .clear();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(app.documents.error, said);
+            app.save_template(&ctx);
+            for _ in 0..2000 {
+                if !app.simulations.template_picker_open() {
+                    break;
+                }
+                ctx.run_ui(Default::default(), |ui| app.history_windows(ui.ctx()))
+                    .textures_delta
+                    .clear();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(app.simulations.error(), said);
+        }
     }
 }

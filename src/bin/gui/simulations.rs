@@ -149,7 +149,7 @@ pub(super) struct Simulations {
     pub(super) source: String,
     pub(super) show: bool,
     error: String,
-    template_picker: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+    template_picker: Option<std::sync::mpsc::Receiver<crate::file_chooser::Answer>>,
 }
 impl Simulations {
     pub(super) fn clear_results(&mut self) {
@@ -865,9 +865,7 @@ impl Workspace {
         }
         let ask = crate::file_chooser::Ask::new(crate::file_chooser::Kind::Save)
             .file_name("Setup-template.flc");
-        let picker = self
-            .files
-            .ask(ask, "template-picker", ctx, |answer| answer.ok().flatten());
+        let picker = self.files.ask(ask, "template-picker", ctx, |answer| answer);
         self.simulations.template_picker = Some(picker);
     }
     /// Case → Use current case results.
@@ -904,12 +902,16 @@ impl Workspace {
             .as_ref()
             .map(|rx| rx.try_recv())
         {
-            Some(Ok(result)) => {
+            Some(Ok(answer)) => {
                 self.simulations.template_picker = None;
-                if let Some(path) = result {
-                    if let Err(e) = self.export_template(path) {
-                        self.simulations.error = e.to_string();
+                match answer {
+                    Ok(Some(path)) => {
+                        if let Err(e) = self.export_template(path) {
+                            self.simulations.error = e.to_string();
+                        }
                     }
+                    Ok(None) => {}
+                    Err(e) => self.simulations.error = format!("File chooser unavailable: {e}."),
                 }
             }
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {

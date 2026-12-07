@@ -423,7 +423,7 @@ pub(super) struct Documents {
     pub(super) after_recovery: std::collections::VecDeque<Queued>,
     prompt_focused: bool,
     pub(super) selection_prompt_focused: bool,
-    pub(super) picker: Option<std::sync::mpsc::Receiver<(bool, Option<PathBuf>)>>,
+    pub(super) picker: Option<std::sync::mpsc::Receiver<(bool, crate::file_chooser::Answer)>>,
     pub(super) last_recovery: Option<Instant>,
     recovery_keyboard_activity: Option<Instant>,
     recovery_keyboard_deferred: Option<Instant>,
@@ -932,9 +932,9 @@ impl Workspace {
         }
         .filter("Fluidcraft document", &["flc"])
         .directory(self.documents.picker_start.clone());
-        let picker = self.files.ask(ask, "document-picker", ctx, move |answer| {
-            (save, answer.ok().flatten())
-        });
+        let picker = self
+            .files
+            .ask(ask, "document-picker", ctx, move |answer| (save, answer));
         self.documents.picker = Some(picker);
     }
     pub(super) fn save_document(&mut self, path: PathBuf) -> anyhow::Result<()> {
@@ -1742,22 +1742,25 @@ impl Workspace {
             }
             _ => None,
         };
-        if let Some((save, path)) = picked {
+        if let Some((save, answer)) = picked {
             self.documents.picker = None;
             self.documents.prompt_focused = false;
             if self.documents.pending.is_none() {
                 self.restore_commands_focus = 2;
             }
-            if let Some(path) = path {
-                let result = if save {
-                    self.save_document(path)
-                } else {
-                    self.start_open(path, false)
-                };
-                match result {
-                    Ok(()) => {}
-                    Err(e) => self.documents.error = format!("{e:#}"),
+            match answer {
+                Ok(Some(path)) => {
+                    let result = if save {
+                        self.save_document(path)
+                    } else {
+                        self.start_open(path, false)
+                    };
+                    if let Err(e) = result {
+                        self.documents.error = format!("{e:#}");
+                    }
                 }
+                Ok(None) => {}
+                Err(e) => self.documents.error = format!("File chooser unavailable: {e}."),
             }
         }
         if self.documents.pending.is_some()
@@ -3291,7 +3294,7 @@ mod tests {
             app.documents.picker = Some(rx);
             app.documents.prompt_focused = true;
             if !disconnected {
-                tx.send((true, None))?;
+                tx.send((true, Ok(None)))?;
             }
             drop(tx);
             gui_frame(&mut app, &ctx, vec![]);
