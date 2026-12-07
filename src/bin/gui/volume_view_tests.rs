@@ -1400,3 +1400,172 @@ fn a_dragged_face_label_keeps_clear_of_the_compass() {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+/// #198: after Fit to model, each clearance typed in turn below half of
+/// Fit's (Fit puts the mesher's seed point halfway into the clearance)
+/// leaves the setup valid, as do Undo and Redo of it; the settings show no
+/// field for the point.
+#[test]
+fn a_clearance_typed_below_half_of_fits_keeps_the_setup_valid() {
+    use fluidcraft::external_volume::{clearance, downstream, role};
+    let ctx = context();
+    let size = SIZES[1];
+    let (mut app, root) = pipe_on_geometry("volume-seed-typed");
+    app.select_volume();
+    assert!(app.fit_volume());
+    let model = app.preview_bounds().unwrap();
+    frame_at(&mut app, &ctx, size, vec![]);
+    let out = frame_at(&mut app, &ctx, size, vec![]);
+    let tree = out.platform_output.accesskit_update.unwrap();
+    assert!(
+        !(tree.nodes.iter()).any(|(_, n)| [n.label(), n.value()]
+            .into_iter()
+            .flatten()
+            .any(|t| t.contains("fluid point"))),
+        "no field for the seed point"
+    );
+    let fitted = app.domain.setup.clone();
+    for face in Face::ALL {
+        let fit = clearance(&fitted.envelope(), &model, face);
+        let down = downstream(&fitted.faces);
+        let label = format!("{} ({}) [mm]", role(face, down).name(), face.key());
+        let typed_mm = (0.4 * fit * 1000.).round();
+        act(
+            &mut app,
+            &ctx,
+            size,
+            &label,
+            egui::accesskit::Action::SetValue,
+            Some(egui::accesskit::ActionData::NumericValue(typed_mm)),
+        );
+        let typed = app.domain.setup.clone();
+        let now = clearance(&typed.envelope(), &model, face);
+        assert!(now < 0.5 * fit, "{label}: {now} m of {fit} m");
+        let valid = |app: &Workspace, when: &str| {
+            if let Err(e) = app.domain.setup.validate(Some(model)) {
+                panic!("{label}, {when}: {e}");
+            }
+        };
+        valid(&app, "typed");
+        app.undo();
+        assert_eq!(app.domain.setup, fitted, "{label}: Undo");
+        valid(&app, "Undo");
+        app.redo();
+        assert_eq!(app.domain.setup, typed, "{label}: Redo");
+        valid(&app, "Redo");
+        app.undo();
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// #198: the same with the face handles: after Fit to model, each handle
+/// drawn and not seen edge-on (z-min and at least two more), dragged in
+/// past half of Fit's clearance, leaves the setup valid, as do Undo and
+/// Redo of the Move External volume face.
+#[test]
+fn a_handle_dragged_in_past_the_seed_point_keeps_the_setup_valid() {
+    use fluidcraft::external_volume::clearance;
+    let ctx = context();
+    let size = SIZES[0];
+    let (mut app, root) = pipe_on_geometry("volume-seed-drag");
+    app.select_volume();
+    assert!(app.fit_volume());
+    let model = app.preview_bounds().unwrap();
+    let fitted = app.domain.setup.clone();
+    let mut dragged = Vec::new();
+    for face in Face::ALL {
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        if app.volume_handle(face).is_none() {
+            continue;
+        }
+        // Drags of four fifths of the way to the model's face, as seen on
+        // screen, until the clearance is below half of Fit's (a face seen
+        // at a slant may need more than one); each one is valid.
+        let fit = clearance(&fitted.envelope(), &model, face);
+        let mut drags = 0;
+        let mut before = fitted.clone();
+        while clearance(&app.domain.setup.envelope(), &model, face) >= 0.5 * fit {
+            assert!(drags < 4, "{face:?}: {}", app.status);
+            for _ in 0..3 {
+                frame_at(&mut app, &ctx, size, vec![]);
+            }
+            let from = app.volume_handle(face).expect("still drawn");
+            let cache = app.volume_cache.as_ref().unwrap();
+            let bounds = app.domain.setup.envelope();
+            let mut centre: [f64; 3] =
+                std::array::from_fn(|i| (bounds.min[i] + bounds.max[i]) * 0.5);
+            let axis = face.axis();
+            centre[axis] += face.outward()[axis] * bounds.max_extent();
+            let along = (cache.to_screen(centre) - from).normalized();
+            let mut on_model = model.center();
+            on_model[axis] = face.coordinate(&model);
+            let to_model = (cache.to_screen(on_model) - from).dot(along);
+            if drags == 0 && to_model.abs() < 40. {
+                // Seen nearly edge-on: too short a drag to test here.
+                break;
+            }
+            before = app.domain.setup.clone();
+            drag_handle(&mut app, &ctx, size, face, 0.8 * to_model);
+            drags += 1;
+            assert_eq!(
+                app.history.undo_names().last(),
+                Some(&super::commands::MOVE_VOLUME_FACE),
+                "{face:?}: {}",
+                app.status
+            );
+            if let Err(e) = app.domain.setup.validate(Some(model)) {
+                panic!("{face:?}, drag {drags}: {e}");
+            }
+        }
+        if drags == 0 {
+            continue;
+        }
+        let moved = app.domain.setup.clone();
+        app.undo();
+        assert_eq!(app.domain.setup, before, "{face:?}: Undo");
+        app.domain.setup.validate(Some(model)).unwrap();
+        app.redo();
+        assert_eq!(app.domain.setup, moved, "{face:?}: Redo");
+        app.domain.setup.validate(Some(model)).unwrap();
+        for _ in 1..drags {
+            app.undo();
+        }
+        app.undo();
+        assert_eq!(app.domain.setup, fitted, "{face:?}: back to Fit's box");
+        dragged.push(face);
+    }
+    assert!(dragged.contains(&Face::ZMin), "dragged {dragged:?}");
+    assert!(dragged.len() >= 3, "dragged {dragged:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// #198: opening a document, a seed point saved outside its box or inside
+/// the model's bounds is placed again once the model's size is known; one
+/// that fits is kept exactly, so the case files stay as they were.
+#[test]
+fn opening_a_document_places_a_bad_seed_point_and_keeps_a_good_one() {
+    let (mut app, root) = pipe_on_geometry("volume-seed-open");
+    let model = app.preview_bounds().unwrap();
+    app.domain.fit_around(model);
+    let good = app.domain.setup.fluid_point;
+    let centre = model.center();
+    for (point, kept) in [
+        (good, true),
+        (
+            [good[0], good[1], app.domain.setup.envelope_min[2] - 0.01],
+            false,
+        ),
+        (centre, false),
+    ] {
+        app.domain.setup.fluid_point = point;
+        app.legacy_box_pending = true;
+        app.settle_legacy_box();
+        assert!(!app.legacy_box_pending);
+        assert_eq!(app.domain.setup.fluid_point == point, kept, "{point:?}");
+        app.domain.setup.validate(Some(model)).unwrap();
+        assert!(app.history.undo_names().is_empty(), "not a command");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}

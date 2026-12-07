@@ -599,8 +599,9 @@ struct Workspace {
     /// A face handle of the External volume being dragged (#169).
     volume_drag: Option<volume_view::VolumeDrag>,
     /// A document was loaded and its External volume may still be the box
-    /// its case generated: settled once the model's size is known, until
-    /// the first command (`settle_legacy_box`, #169).
+    /// its case generated, or its mesher seed point be outside it or inside
+    /// the model: settled once the model's size is known, until the first
+    /// command (`settle_legacy_box`, #169, #198).
     legacy_box_pending: bool,
     /// The 3D view takes focus again next frame: a click on it selected the
     /// External volume, whose settings pane changes the view's layout.
