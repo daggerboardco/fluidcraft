@@ -327,7 +327,7 @@ fn export(
     size_choice: &str,
     path: &std::path::Path,
 ) -> (String, Vec<Vec<u8>>) {
-    app.fields.export.chooser = Some(chooser_answering(path.to_owned()));
+    app.fields.export.chooser = crate::file_chooser::Chooser::choosing(path.to_owned());
     // A gate whose sender is gone lets every picture through.
     app.fields.export.gate = Some(std::sync::mpsc::channel().1);
     click(app, ctx, size, EXPORT_VIDEO);
@@ -666,7 +666,8 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
         // are in hand.
         let (open, gate) = std::sync::mpsc::channel();
         app.fields.export.gate = Some(gate);
-        app.fields.export.chooser = Some(chooser_answering(out.path().join("view.gif")));
+        app.fields.export.chooser =
+            crate::file_chooser::Chooser::choosing(out.path().join("view.gif"));
         click(&mut app, &ctx, size, EXPORT_VIDEO);
         frame_at(&mut app, &ctx, size, vec![]);
         click(&mut app, &ctx, size, Format::Gif.label());
@@ -836,7 +837,7 @@ fn progress_shows_while_writing_and_cancel_leaves_the_existing_file_as_it_was() 
     let mut app = animated(&ctx, size, &case);
     let (open, gate) = std::sync::mpsc::channel();
     app.fields.export.gate = Some(gate);
-    app.fields.export.chooser = Some(chooser_answering(target.clone()));
+    app.fields.export.chooser = crate::file_chooser::Chooser::choosing(target.clone());
     click(&mut app, &ctx, size, EXPORT_VIDEO);
     frame_at(&mut app, &ctx, size, vec![]);
     click(&mut app, &ctx, size, Format::Gif.label());
@@ -913,7 +914,7 @@ fn mp4_progress_counts_pictures_handed_over_then_says_the_file_is_being_finished
     let mut app = animated(&ctx, size, &case);
     let (open, gate) = std::sync::mpsc::channel();
     app.fields.export.gate = Some(gate);
-    app.fields.export.chooser = Some(chooser_answering(target.clone()));
+    app.fields.export.chooser = crate::file_chooser::Chooser::choosing(target.clone());
     click(&mut app, &ctx, size, EXPORT_VIDEO);
     frame_at(&mut app, &ctx, size, vec![]);
     click(&mut app, &ctx, size, EXPORT);
@@ -987,7 +988,8 @@ fn export_progress_stays_on_the_toolbar_after_the_animation_controls_at_every_si
         let mut app = animated(&ctx, size, &case);
         let (open, gate) = std::sync::mpsc::channel();
         app.fields.export.gate = Some(gate);
-        app.fields.export.chooser = Some(chooser_answering(out.path().join("flow.gif")));
+        app.fields.export.chooser =
+            crate::file_chooser::Chooser::choosing(out.path().join("flow.gif"));
         click(&mut app, &ctx, size, EXPORT_VIDEO);
         frame_at(&mut app, &ctx, size, vec![]);
         click(&mut app, &ctx, size, EXPORT);

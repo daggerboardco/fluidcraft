@@ -1311,7 +1311,7 @@ fn animation_scenes() {
         let sample = dir.join(format!("animation-export-sample-{suffix}.mp4"));
         let (open, gate) = std::sync::mpsc::channel();
         app.fields.export.gate = Some(gate);
-        app.fields.export.chooser = Some(v::chooser_answering(sample.clone()));
+        app.fields.export.chooser = crate::file_chooser::Chooser::choosing(sample.clone());
         shot.click(&mut app, "720p, 1280 × 720");
         shot.click(&mut app, v::EXPORT);
         open.send(()).unwrap();

@@ -16,6 +16,8 @@ mod examples;
 mod face_picking;
 #[path = "gui/fields.rs"]
 mod fields;
+#[path = "gui/file_chooser.rs"]
+mod file_chooser;
 #[path = "gui/geometry_dialogs.rs"]
 mod geometry_dialogs;
 #[path = "gui/geometry_import.rs"]
@@ -335,7 +337,7 @@ fn main() -> eframe::Result {
                 prefs,
                 store,
                 notice,
-                rfd::AsyncFileDialog::new().set_parent(cc),
+                file_chooser::Chooser::Native(rfd::AsyncFileDialog::new().set_parent(cc)),
             );
             (app.prefs_dialog.cards, app.prefs_dialog.active_card) = preferences::cards(cc);
             app.update_check.relaunch = shared;
@@ -641,9 +643,9 @@ struct Workspace {
     view_focus: accessibility::ViewFocus,
     closing: bool,
     recovery: Option<String>,
-    folder_dialog: rfd::AsyncFileDialog,
-    // Import geometry's file chooser (native in the app; tests answer it).
-    geometry_chooser: geometry_import::FileChooser,
+    /// The platform's file and folder choosers, parented to the app's
+    /// window; tests answer them (#171).
+    files: file_chooser::Chooser,
     folder_pick: Option<std::sync::mpsc::Receiver<Result<Option<std::path::PathBuf>, String>>>,
     prefs: preferences::Preferences,
     prefs_store: preferences::Store,
@@ -774,14 +776,9 @@ impl Default for Workspace {
             view_focus: Default::default(),
             closing: false,
             recovery: None,
-            folder_dialog: rfd::AsyncFileDialog::new(),
             // Tests never open a native window: their chooser is cancelled
             // unless a test gives its own answer.
-            geometry_chooser: if cfg!(test) {
-                std::sync::Arc::new(|_| Ok(None))
-            } else {
-                geometry_import::native_chooser()
-            },
+            files: Default::default(),
             folder_pick: None,
             prefs: Default::default(),
             prefs_store: preferences::Store::Memory,
@@ -800,7 +797,7 @@ impl Workspace {
         prefs: preferences::Preferences,
         prefs_store: preferences::Store,
         notice: Option<String>,
-        folder_dialog: rfd::AsyncFileDialog,
+        files: file_chooser::Chooser,
     ) -> Self {
         let mut app = Self {
             recent: prefs.recent.clone(),
@@ -808,11 +805,11 @@ impl Workspace {
             prefs: prefs.sanitized(),
             prefs_store,
             prefs_scale_pending: true,
-            folder_dialog,
+            files,
             ..Default::default()
         };
         // Export video's Save window, parented to the app's window (#143).
-        app.fields.export.dialog = Some(app.folder_dialog.clone());
+        app.fields.export.chooser = app.files.clone();
         // Start-up reads no case: a stale lock is cleared when its case is
         // opened, so a slow mount among the recent cases never delays it.
         let my_notice = app.load_my_materials();
@@ -1104,37 +1101,13 @@ impl Workspace {
         if !self.case_editable() {
             return;
         }
-        let mut dialog = self
-            .folder_dialog
-            .clone()
-            .set_title("Choose where to create the Study folder");
-        if let Some(start) = self.browse_start() {
-            dialog = dialog.set_directory(start);
-        }
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        match std::thread::Builder::new()
-            .name("case-folder-picker".into())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // AsyncFileDialog dispatches to the platform's appropriate native thread.
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map(|runtime| {
-                            runtime
-                                .block_on(dialog.pick_folder())
-                                .map(|file| file.path().to_owned())
-                        })
-                        .map_err(|error| error.to_string())
-                }))
-                .unwrap_or_else(|_| Err("native chooser failed".into()));
-                let _ = sender.send(result);
-                ctx.request_repaint();
-            }) {
-            Ok(_) => self.folder_pick = Some(receiver),
-            Err(error) => self.finish_folder_pick(Err(error.to_string())),
-        }
+        let ask = file_chooser::Ask::new(file_chooser::Kind::Folder)
+            .title("Choose where to create the Study folder")
+            .directory(self.browse_start());
+        let pick = self
+            .files
+            .ask(ask, "case-folder-picker", ctx, |answer| answer);
+        self.folder_pick = Some(pick);
     }
     fn poll_folder_pick(&mut self) {
         let result = self

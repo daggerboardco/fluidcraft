@@ -11,41 +11,17 @@ impl Workspace {
         if self.prefs_dialog.pick.is_some() {
             return;
         }
-        let mut dialog = self
-            .folder_dialog
-            .clone()
-            .set_title("Choose the OpenFOAM installation folder");
         let start = self
             .selected_install()
             .map(|info| info.root)
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-        if let Some(start) = start {
-            dialog = dialog.set_directory(start);
-        }
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new()
-            .name("openfoam-folder-picker".into())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map(|runtime| {
-                            runtime
-                                .block_on(dialog.pick_folder())
-                                .map(|folder| folder.path().to_owned())
-                        })
-                        .map_err(|error| error.to_string())
-                }))
-                .unwrap_or_else(|_| Err("native chooser failed".into()));
-                let _ = sender.send(result);
-                ctx.request_repaint();
-            });
-        match spawned {
-            Ok(_) => self.prefs_dialog.pick = Some(receiver),
-            Err(error) => self.finish_openfoam_pick(Err(error.to_string())),
-        }
+        let ask = crate::file_chooser::Ask::new(crate::file_chooser::Kind::Folder)
+            .title("Choose the OpenFOAM installation folder")
+            .directory(start);
+        let pick = self
+            .files
+            .ask(ask, "openfoam-folder-picker", ctx, |answer| answer);
+        self.prefs_dialog.pick = Some(pick);
     }
 
     pub(in crate::preferences) fn poll_openfoam_pick(&mut self) {
