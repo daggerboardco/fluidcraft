@@ -8,8 +8,13 @@ use crate::external_volume::{FIT_INTERNAL_FLOW, FIT_NEEDS_MODEL};
 /// A 4 × 80 × 120 mm plate (x × y × z) as an STL in millimetres, its
 /// corner at the origin: #169's and #192's plate.
 fn plate(dir: &std::path::Path) -> std::path::PathBuf {
-    let path = dir.join("plate.stl");
-    let size = [4., 80., 120.];
+    box_stl(dir, "plate", [4., 80., 120.])
+}
+
+/// A box `size` mm (x × y × z) as an STL `<name>.stl` in millimetres, its
+/// corner at the origin.
+fn box_stl(dir: &std::path::Path, name: &str, size: [f64; 3]) -> std::path::PathBuf {
+    let path = dir.join(format!("{name}.stl"));
     let p = |x: f64, y: f64, z: f64| [x * size[0], y * size[1], z * size[2]];
     let quads = [
         [p(0., 0., 0.), p(0., 1., 0.), p(1., 1., 0.), p(1., 0., 0.)],
@@ -100,8 +105,8 @@ async fn fit_writes_the_box_fit_to_model_makes() {
     );
     // What the command line says it did, to the micrometre.
     assert_eq!(
-        fitted_text(&setup),
-        "External volume fitted to the model: 15 H downstream and 5 H on every other side; cells of 0.032 m and a refinement region `near_model` near the model with cells of 0.002 m."
+        crate::external_volume::fitted_text(&setup, crate::units::Unit::Metre),
+        "External volume fitted to the model: 15 H downstream and 5 H on every other side; cells of 0.032 m and a refinement region near the model with cells of 0.002 m."
     );
 }
 
@@ -146,17 +151,26 @@ fn what_fit_sets_is_refused_with_it_naming_both() {
     let stl_arg = stl.display().to_string();
     let case = dir.path().join("case");
     for (keys, named) in [
-        (r#""envelope_min":[-1,-1,-1]"#, "`fit` and `envelope_min`"),
-        (r#""envelope_max":[2,1,1]"#, "`fit` and `envelope_max`"),
-        (r#""cell_size":0.01"#, "`fit` and `cell_size`"),
-        (r#""fluid_point":[-0.5,0,0]"#, "`fit` and `fluid_point`"),
+        (
+            r#""envelope_min":[-1,-1,-1]"#,
+            "`envelope_min` is given with `fit`",
+        ),
+        (
+            r#""envelope_max":[2,1,1]"#,
+            "`envelope_max` is given with `fit`",
+        ),
+        (r#""cell_size":0.01"#, "`cell_size` is given with `fit`"),
+        (
+            r#""fluid_point":[-0.5,0,0]"#,
+            "`fluid_point` is given with `fit`",
+        ),
         (
             r#""envelope_min":[-1,-1,-1],"envelope_max":[2,1,1]"#,
-            "`fit` and `envelope_min` and `envelope_max`",
+            "`envelope_min` and `envelope_max` are given with `fit`",
         ),
         (
             r#""envelope_min":[-1,-1,-1],"envelope_max":[2,1,1],"cell_size":0.1"#,
-            "`fit` and `envelope_min`, `envelope_max` and `cell_size`",
+            "`envelope_min`, `envelope_max` and `cell_size` are given with `fit`",
         ),
     ] {
         let domain = format!(r#"{{"fit":true,{keys}}}"#);
@@ -170,7 +184,6 @@ fn what_fit_sets_is_refused_with_it_naming_both() {
         ];
         let error = new_args(&case, &args).unwrap_err().to_string();
         assert!(error.contains(named), "{keys}: {error}");
-        assert!(error.contains("are given together"), "{keys}: {error}");
         assert!(!case.exists(), "{keys}");
     }
     // Only true or false; `fit: false` asks for the extents as before.
@@ -251,4 +264,49 @@ fn fit_with_internal_flow_is_refused_by_name() {
         "{error}"
     );
     assert!(!case.exists());
+}
+
+/// #192's sheet (2 × 200 × 300 mm) can't be resolved within the mesher's
+/// cell limit: `new` writes its case, and returns (and prints to stderr)
+/// the warning the app shows, lengths in metres. The plate gets none.
+#[tokio::test]
+async fn fit_warns_when_the_meshers_limit_keeps_the_cells_coarse() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let sheet = box_stl(dir.path(), "sheet", [2., 200., 300.]);
+    let profile = |input: &std::path::Path| crate::of::GeometryProfile {
+        input: input.to_owned(),
+        scale: 0.001,
+        add_layers: false,
+        solidcraft: None,
+    };
+    let setup = crate::domain::Setup::default();
+    let options = crate::of::CaseOptions::default();
+    let case = dir.path().join("sheet-case");
+    let fitted = crate::of::create_case_fitted_to_model(&case, profile(&sheet), &setup, &options)
+        .await
+        .unwrap();
+    assert_eq!(
+        fitted.warning.as_deref(),
+        Some("Mesh: the model can't be resolved within the mesher's limit of 500,000 cells: the cells near it are 0.008 m, larger than half its smallest extent (0.001 m). Make the External volume smaller to give it finer cells.")
+    );
+    assert!(case.join("system/snappyHexMeshDict").exists());
+    // On the command line it is a warning: the case is written.
+    let cli = dir.path().join("sheet-cli");
+    let stl = sheet.display().to_string();
+    let args = [
+        "--geometry",
+        &stl,
+        "--scale",
+        "0.001",
+        "--domain",
+        r#"{"fit":true}"#,
+    ];
+    run(new_args(&cli, &args).unwrap()).await.unwrap();
+    assert!(cli.join("system/blockMeshDict").exists());
+    let plate = plate(dir.path());
+    let case = dir.path().join("plate-case");
+    let fitted = crate::of::create_case_fitted_to_model(&case, profile(&plate), &setup, &options)
+        .await
+        .unwrap();
+    assert_eq!(fitted.warning, None);
 }

@@ -89,7 +89,10 @@ one `faces` gives the Pressure, x-max when none does), its cell size and, when t
 cap makes the cells coarser than half the model's smallest extent, its `near_model`
 refinement region ([below](#fits-refinement-region-near-the-model)). The plate above
 gets the box, cells and region the app gives it, and the same `blockMeshDict` and
-`snappyHexMeshDict`; `fluidcraft-domain.json` records the fitted box. `faces` and
+`snappyHexMeshDict`; `fluidcraft-domain.json` records the fitted box. `new` says what Fit
+did as the app's status does, in metres, and when the mesher's limit keeps the cells near
+the model coarser than half its smallest extent (the 2 × 200 × 300 mm sheet below), it
+prints the app's cell size warning to standard error; the case is still written. `faces` and
 `refinement_regions` are taken with `fit`, and the regions are checked against the
 fitted box. Refused by name before anything is written: `fit` with `envelope_min`,
 `envelope_max`, `fluid_point` or `cell_size` (Fit sets them; the message names both),

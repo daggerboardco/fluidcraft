@@ -1036,6 +1036,27 @@ impl Setup {
         }
         Ok(())
     }
+    /// The setup checked before the model is read (#190): all of it when
+    /// its box is `Given`; with Fit to model, only what Fit keeps (the
+    /// faces' values), as the box and its regions are checked once Fit
+    /// has sized it. Fit to model needs a model (`model_given`) and
+    /// External flow ([`crate::external_volume::FIT_NEEDS_MODEL`],
+    /// [`crate::external_volume::FIT_INTERNAL_FLOW`]).
+    pub fn validate_before_model(
+        &self,
+        sizing: crate::external_volume::Sizing,
+        model_given: bool,
+    ) -> Result<()> {
+        use crate::external_volume::{Sizing, FIT_INTERNAL_FLOW, FIT_NEEDS_MODEL};
+        match sizing {
+            Sizing::Given => self.validate(None),
+            Sizing::FitToModel => {
+                ensure!(self.internal.is_none(), FIT_INTERNAL_FLOW);
+                ensure!(model_given, FIT_NEEDS_MODEL);
+                self.faces.validate_values()
+            }
+        }
+    }
     pub fn box_snappy(&self, template: &str) -> String {
         let vector = |v: [f64; 3]| format!("({} {} {})", v[0], v[1], v[2]);
         template

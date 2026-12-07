@@ -998,7 +998,8 @@ pub async fn create_case_with_setup(
     setup: Option<&crate::domain::Setup>,
     options: &CaseOptions,
 ) -> Result<()> {
-    create_case_from(case, overwrite, geometry, setup, false, options)
+    let setup = setup.map(|s| (s, crate::external_volume::Sizing::Given));
+    create_case_from(case, overwrite, geometry, setup, options)
         .await
         .map(|_| ())
 }
@@ -1008,55 +1009,47 @@ pub async fn create_case_with_setup(
 /// known (#190): after the STEP model is converted, or the STL read, and
 /// before any file of the case is written, by the app's Fit to model
 /// ([`crate::external_volume::fit`]). Returns the fitted setup, which the
-/// case records. Refused without a model, and for Internal flow, which has
-/// no External volume.
+/// case records, and the cell warning the app would show for it. Refused
+/// for Internal flow, which has no External volume.
 pub async fn create_case_fitted_to_model(
     case: &Path,
     geometry: GeometryProfile,
     setup: &crate::domain::Setup,
     options: &CaseOptions,
-) -> Result<crate::domain::Setup> {
-    anyhow::ensure!(
-        setup.internal.is_none(),
-        crate::external_volume::FIT_INTERNAL_FLOW
-    );
-    let fitted = create_case_from(case, false, Some(geometry), Some(setup), true, options).await?;
-    Ok(fitted.expect("a fit with a model gives its setup"))
+) -> Result<crate::external_volume::Fitted> {
+    use crate::external_volume::{cell_warning, Fitted, Sizing, FIT_NEEDS_MODEL};
+    let setup = Some((setup, Sizing::FitToModel));
+    let (setup, model) = create_case_from(case, false, Some(geometry), setup, options)
+        .await?
+        .context(FIT_NEEDS_MODEL)?;
+    let warning = cell_warning(&setup, &model, crate::units::Unit::Metre);
+    Ok(Fitted { setup, warning })
 }
 
-/// [`create_case_with_setup`], fitting the External volume around the
-/// model first when `fit` ([`create_case_fitted_to_model`]); returns the
-/// fitted setup.
+/// [`create_case_with_setup`], with the External volume sized as the
+/// setup's [`crate::external_volume::Sizing`] says; returns the setup Fit
+/// to model made and the model's bounds it was fitted around.
 async fn create_case_from(
     case: &Path,
     overwrite: bool,
     geometry: Option<GeometryProfile>,
-    setup: Option<&crate::domain::Setup>,
-    fit: bool,
+    setup: Option<(&crate::domain::Setup, crate::external_volume::Sizing)>,
     options: &CaseOptions,
-) -> Result<Option<crate::domain::Setup>> {
-    anyhow::ensure!(
-        !fit || geometry.is_some(),
-        crate::external_volume::FIT_NEEDS_MODEL
-    );
+) -> Result<Option<(crate::domain::Setup, meshing::BoundingBox)>> {
+    let fit = setup.is_some_and(|(_, sizing)| sizing == crate::external_volume::Sizing::FitToModel);
     let CaseOptions {
         inputs,
         solve,
         faces,
     } = options;
     solve.validate()?;
-    if setup.is_none() {
+    if let Some((setup, sizing)) = setup {
+        setup.validate_before_model(sizing, geometry.is_some())?;
+        anyhow::ensure!(!overwrite, "Explicit domain setup requires a fresh case");
+    } else {
         faces.validate_values()?;
     }
-    if let Some(setup) = setup {
-        if fit {
-            // The box Fit makes is checked with the model, once it is made.
-            setup.faces.validate_values()?;
-        } else {
-            setup.validate(None)?;
-        }
-        anyhow::ensure!(!overwrite, "Explicit domain setup requires a fresh case");
-    }
+    let setup = setup.map(|(setup, _)| setup);
     if let Some(profile) = &geometry {
         geometry::validate_scale(profile.scale)?;
     }
@@ -1074,7 +1067,6 @@ async fn create_case_from(
     }
 
     if let Some(setup) = setup.filter(|s| s.internal.is_some()) {
-        anyhow::ensure!(!fit, crate::external_volume::FIT_INTERNAL_FLOW);
         return create_internal_case(&resolved, geometry.as_ref(), setup, inputs, solve)
             .await
             .map(|()| None);
@@ -1095,13 +1087,13 @@ async fn create_case_from(
             let fitted = fit.then(|| {
                 let mut fitted = setup.clone();
                 crate::external_volume::fit(&mut fitted, &bbox);
-                fitted
+                (fitted, bbox)
             });
             let dicts = external_dicts(
                 &bbox,
                 &stem,
                 profile.add_layers,
-                Some(fitted.as_ref().unwrap_or(setup)),
+                Some(fitted.as_ref().map_or(setup, |(fitted, _)| fitted)),
             )?;
             anyhow::Ok((dicts, fitted))
         }
@@ -1118,7 +1110,7 @@ async fn create_case_from(
     } else {
         (None, None)
     };
-    let setup = fitted.as_ref().or(setup);
+    let setup = fitted.as_ref().map(|(fitted, _)| fitted).or(setup);
     for sub in ["0", "system", "constant"] {
         crate::cancellation::check()?;
         tokio::fs::create_dir_all(resolved.join(sub))

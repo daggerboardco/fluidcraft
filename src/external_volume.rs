@@ -36,6 +36,22 @@ pub const FIT_INTERNAL_FLOW: &str = "Fit to model (`fit`) sizes External flow's 
 /// refused together with `fit`.
 pub const FIT_SETS: [&str; 4] = ["envelope_min", "envelope_max", "fluid_point", "cell_size"];
 
+/// How a new case's External volume is sized (#190): as the setup gives
+/// it, or by Fit to model once the model's size is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sizing {
+    Given,
+    FitToModel,
+}
+
+/// A case written with Fit to model (#190): the fitted setup it records,
+/// and the cell warning ([`cell_warning`]) for it, lengths in metres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fitted {
+    pub setup: Setup,
+    pub warning: Option<String>,
+}
+
 /// Each face's role around the model, named after where the flow goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -280,6 +296,66 @@ pub fn resolvable(envelope: &BoundingBox, model: &BoundingBox) -> bool {
     let capped = fit_cell_size(envelope, model);
     cell_too_coarse(capped, model).is_none()
         || near_model(envelope, capped, model).is_some_and(|near| !near.limited)
+}
+
+/// What Fit to model says it did (#169, #190), lengths in `unit`: the
+/// app's status (the study's unit) and `fluidcraft new` (metres).
+pub fn fitted_text(setup: &Setup, unit: Unit) -> String {
+    let mut text = format!(
+        "External volume fitted to the model: {DOWNSTREAM_H} H downstream and {OTHER_H} H on every other side; cells of {}",
+        length_text(unit, setup.cell_size)
+    );
+    if let Some((_, cell)) = fit_region(setup) {
+        text += &format!(
+            " and a refinement region near the model with cells of {}",
+            length_text(unit, cell)
+        );
+    }
+    text + "."
+}
+
+/// What the mesh setup, Messages and `fluidcraft new` say when the cells
+/// around `model` in `setup` are larger than half its smallest extent
+/// (#169, #190): the background cells, unless a refinement region around
+/// the model makes them finer ([`cell_near_model`], #192); and, when Fit
+/// can't make them fine enough within the mesher's limit
+/// ([`resolvable`]), that the model can't be resolved. Lengths in
+/// `unit`. A warning, never a refusal.
+pub fn cell_warning(setup: &Setup, model: &BoundingBox, unit: Unit) -> Option<String> {
+    let near = cell_near_model(setup, model);
+    let (cell, limit) = cell_too_coarse(near, model)?;
+    if !resolvable(&setup.envelope(), model) {
+        return Some(format!(
+            "Mesh: the model can't be resolved within the mesher's limit of {} cells: the cells near it are {}, larger than half its smallest extent ({}). Make the External volume smaller to give it finer cells.",
+            count_text(mesher_cell_limit()),
+            length_text(unit, cell),
+            length_text(unit, limit)
+        ));
+    }
+    Some(format!(
+        "Mesh: the cell size ({}) is larger than half the model's smallest extent ({}); the mesh may not resolve the model's thinnest part. Use a smaller cell size or a refinement region.",
+        length_text(unit, cell),
+        length_text(unit, limit)
+    ))
+}
+
+/// A cell count as said: to the nearest thousand from ten thousand on,
+/// with thousands separated by commas ("225,000", "9,876").
+pub fn count_text(cells: f64) -> String {
+    let rounded = if cells >= 10_000. {
+        (cells / 1000.).round() * 1000.
+    } else {
+        cells.round()
+    };
+    let digits = format!("{rounded:.0}");
+    let mut text = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(c);
+    }
+    text
 }
 
 /// The refinement region Fit made near the model in `setup` that the case
@@ -1090,6 +1166,36 @@ mod tests {
                 .validate(Some(plate()))
                 .unwrap_or_else(|e| panic!("{}: {e}", face.key()));
         }
+    }
+    /// Fit's status and the cell warning are one text for the app (the
+    /// study's unit) and the command line (metres), #190.
+    #[test]
+    fn fit_says_what_it_did_in_the_unit_given() {
+        let mut setup = Setup::default();
+        fit(&mut setup, &plate());
+        let said = "External volume fitted to the model: 15 H downstream and 5 H on every other side; cells of 32 mm and a refinement region near the model with cells of 2 mm.";
+        assert_eq!(fitted_text(&setup, Unit::Millimetre), said);
+        assert_eq!(cell_warning(&setup, &plate(), Unit::Millimetre), None);
+        setup.refinement_regions.clear();
+        assert_eq!(
+            fitted_text(&setup, Unit::Metre),
+            "External volume fitted to the model: 15 H downstream and 5 H on every other side; cells of 0.032 m."
+        );
+        assert_eq!(
+            cell_warning(&setup, &plate(), Unit::Millimetre).as_deref(),
+            Some("Mesh: the cell size (32 mm) is larger than half the model's smallest extent (2 mm); the mesh may not resolve the model's thinnest part. Use a smaller cell size or a refinement region.")
+        );
+        let sheet = BoundingBox {
+            min: [0.; 3],
+            max: [0.002, 0.2, 0.3],
+        };
+        fit(&mut setup, &sheet);
+        assert_eq!(
+            cell_warning(&setup, &sheet, Unit::Millimetre).as_deref(),
+            Some("Mesh: the model can't be resolved within the mesher's limit of 500,000 cells: the cells near it are 8 mm, larger than half its smallest extent (1 mm). Make the External volume smaller to give it finer cells.")
+        );
+        assert_eq!(count_text(9876.), "9,876");
+        assert_eq!(count_text(224_640.), "225,000");
     }
 
     #[test]

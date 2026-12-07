@@ -267,19 +267,7 @@ impl Workspace {
             .domain
             .units
             .unit("cell_size", fluidcraft::units::Quantity::Length);
-        self.status = format!(
-            "External volume fitted to the model: {} H downstream and {} H on every other side; cells of {}.",
-            fluidcraft::external_volume::DOWNSTREAM_H,
-            fluidcraft::external_volume::OTHER_H,
-            super::domain_editor::length_text(unit, self.domain.setup.cell_size)
-        );
-        if let Some((_, cell)) = fluidcraft::external_volume::fit_region(&self.domain.setup) {
-            self.status = format!(
-                "{} and a refinement region near the model with cells of {}.",
-                self.status.trim_end_matches('.'),
-                super::domain_editor::length_text(unit, cell)
-            );
-        }
+        self.status = fluidcraft::external_volume::fitted_text(&self.domain.setup, unit);
         if let Some(warning) = self.domain.cell_warning(Some(model)) {
             self.status = format!("{} {warning}", self.status);
         }
