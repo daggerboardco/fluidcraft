@@ -17,6 +17,11 @@ impl Workspace {
             return;
         }
         self.domain.set_internal(internal);
+        if !internal {
+            // A model imported while Internal flow was selected may cover
+            // the External volume's mesher seed point (#198).
+            self.keep_fluid_point_with_model();
+        }
         if self.marks.flow_before_review.get_or_insert(before) == &internal {
             // Back to what the stages were set up for: nothing to review.
             self.marks.review.remove(&GEOMETRY);

@@ -159,10 +159,13 @@ pub fn fluid_point_fits(
 /// Where the mesher's seed point goes in `envelope` around `model` (#198):
 /// midway across the widest gap between the model's bounds and a face of
 /// the box (the first such face in [`Face::ALL`]'s order on a tie), level
-/// with the model's centre on the other two axes. With no model, or no gap
-/// at all (the model fills the box, which validation refuses), the box's
-/// centre. The point is strictly inside the box whenever the box has a
-/// positive size, and outside the model's bounds whenever a gap exists.
+/// with the model's centre on the other two axes (the box's centre on an
+/// axis where the model's centre is outside the box). A gap counts only
+/// where the model's face is inside the box on its axis. With no model, or
+/// no gap at all (the model fills the box, or lies past its faces, which
+/// validation refuses), the box's centre. The point is strictly inside the
+/// box whenever the box has a positive size, and outside the model's
+/// bounds whenever a gap exists.
 pub fn place_fluid_point(envelope: &BoundingBox, model: Option<&BoundingBox>) -> [f64; 3] {
     let centre = envelope.center();
     let Some(model) = model.filter(|m| {
@@ -173,7 +176,13 @@ pub fn place_fluid_point(envelope: &BoundingBox, model: Option<&BoundingBox>) ->
     let gaps = clearances(envelope, model);
     let widest = Face::ALL
         .into_iter()
-        .filter(|f| gaps[*f as usize] > 0.)
+        // A gap only where the model's face is inside the box on its axis:
+        // a model past the far face leaves no gap there to be midway in.
+        .filter(|f| {
+            let near = f.coordinate(model);
+            let axis = f.axis();
+            gaps[*f as usize] > 0. && near > envelope.min[axis] && near < envelope.max[axis]
+        })
         .fold(None, |best: Option<Face>, f| match best {
             Some(b) if gaps[b as usize] >= gaps[f as usize] => Some(b),
             _ => Some(f),
@@ -417,7 +426,7 @@ mod tests {
         };
         let cube = |min: [f64; 3], max: [f64; 3]| BoundingBox { min, max };
         // (case, model, expected point; None: it must not fit)
-        let cases: [(&str, Option<BoundingBox>, [f64; 3], bool); 11] = [
+        let cases: [(&str, Option<BoundingBox>, [f64; 3], bool); 12] = [
             ("no model", None, [0.; 3], true),
             // A 0.2 m cube against each face: the widest gap is opposite it.
             (
@@ -475,6 +484,15 @@ mod tests {
             ),
             // The model fills the box: no gap, the centre, which can't fit.
             ("no gap", Some(cube([-1.; 3], [1.; 3])), [0.; 3], false),
+            // The model past the box's x-max face: no gap on x (x-min's
+            // "gap" would put the point outside the box); the widest is
+            // y-min's, with the box's centre on x.
+            (
+                "past the far face",
+                Some(cube([5., -0.1, -0.1], [6., 0.1, 0.1])),
+                [0., -0.55, 0.],
+                true,
+            ),
             // The model sticks out on x, its centre off the box there: the
             // box's centre on x; the widest gap is above it.
             (

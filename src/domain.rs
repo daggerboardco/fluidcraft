@@ -945,19 +945,6 @@ impl Setup {
                 extent.is_finite() && extent > 0.,
                 "Envelope minimum must be below maximum on every axis"
             );
-            let outside = [Face::ALL[2 * i], Face::ALL[2 * i + 1]]
-                .into_iter()
-                .find(|face| {
-                    (face.coordinate(&self.envelope()) - self.fluid_point[i]) * face.sign() <= 0.
-                });
-            if let Some(face) = outside {
-                return Err(FluidPointProblem::OutsideBox {
-                    face,
-                    point: self.fluid_point[i],
-                    face_at: face.coordinate(&self.envelope()),
-                }
-                .into());
-            }
         }
         let cells = cell_count(&self.envelope(), self.cell_size);
         ensure!(
@@ -982,6 +969,25 @@ impl Setup {
                     && s.max[i] < self.envelope_max[i]),
                 "Imported solid bounds must fit strictly inside the envelope"
             );
+        }
+        // The seed point after the box and the model's place in it, so a
+        // model outside the box is named as such first (#198).
+        for i in 0..3 {
+            let outside = [Face::ALL[2 * i], Face::ALL[2 * i + 1]]
+                .into_iter()
+                .find(|face| {
+                    (face.coordinate(&self.envelope()) - self.fluid_point[i]) * face.sign() <= 0.
+                });
+            if let Some(face) = outside {
+                return Err(FluidPointProblem::OutsideBox {
+                    face,
+                    point: self.fluid_point[i],
+                    face_at: face.coordinate(&self.envelope()),
+                }
+                .into());
+            }
+        }
+        if let Some(s) = solid {
             if (0..3).all(|i| self.fluid_point[i] >= s.min[i] && self.fluid_point[i] <= s.max[i]) {
                 return Err(FluidPointProblem::InsideModel {
                     point: self.fluid_point,
@@ -1762,6 +1768,15 @@ STL
             let text = s.validate(None).unwrap_err().to_string();
             assert!(text.contains(words), "{text}");
         }
+        // A model outside the box is named first, not the point it leaves
+        // outside too.
+        let mut s = setup.clone();
+        s.envelope_max[0] = -0.1;
+        s.fluid_point[0] = 5.;
+        assert_eq!(
+            s.validate(Some(plate)).unwrap_err().to_string(),
+            "Imported solid bounds must fit strictly inside the envelope"
+        );
         // Inside the model's bounds: all three values, the bounds, and the
         // nearest way out (x-max, 1 mm away).
         let mut s = setup.clone();

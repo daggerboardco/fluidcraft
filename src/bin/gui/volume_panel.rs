@@ -81,6 +81,22 @@ impl Workspace {
         }
     }
 
+    /// A model read again (Model unit… at another size, or put back by
+    /// Undo or Redo): the External volume's mesher seed point is kept if
+    /// it is still clear of the model, else placed again (#198). Not a
+    /// command of its own: the point is no setting the user sees, and the
+    /// model's own command is undone by reading the model again, which
+    /// checks the point again. Left to [`Workspace::settle_legacy_box`]
+    /// while a document is loading.
+    pub(super) fn keep_fluid_point_with_model(&mut self) {
+        if self.legacy_box_pending || !self.domain.enabled || self.domain.internal() {
+            return;
+        }
+        if let Some(model) = self.preview_bounds() {
+            self.domain.keep_fluid_point_valid(Some(model));
+        }
+    }
+
     /// After the External volume's values were drawn for editing: a change
     /// since `before` makes the box explicit and is (or continues) one
     /// Edit External volume command, recorded once the value is no longer
