@@ -116,9 +116,8 @@ and limits: [docs/gui.md](docs/gui.md). Contributing workflow and tests:
 *Water at 20 °C through a bent 10 mm pipe, Re ≈ 1000, laminar. Velocity magnitude on a
 slice through the bends.*
 
-Open it in Fluidcraft from **Home → Examples → Pipe flow**. The base run comes solved;
-two more scenarios (transitional at Re ≈ 2500, turbulent k-omega SST at Re ≈ 10,000)
-are set up for you to mesh, solve and compare. Details in
+Open it in Fluidcraft from **Home → Examples → Pipe flow**. The base run comes solved,
+and a transitional scenario (Re ≈ 2500) is set up for you to mesh, solve and compare. Details in
 [examples/pipe](examples/pipe/README.md).
 
 ## Command line
