@@ -177,7 +177,7 @@ impl Workspace {
                 format!("{sizes} {}", self.layers_text(sizing))
             }
             _ => format!(
-                "Background cell size {}; boundary layers {}.",
+                "Cell size {}; boundary layers {}.",
                 self.size_text(state.cell_size),
                 if state.layers { "on" } else { "off" }
             ),
@@ -241,7 +241,7 @@ impl Workspace {
     fn autosized(&self) -> Result<InternalSizing, String> {
         let flow = (self.domain.setup.internal.as_ref())
             .filter(|_| self.domain.internal())
-            .ok_or("Autosize sizes Internal flow's surfaces; External flow takes a background cell size in Mesh sizes….")?;
+            .ok_or("Autosize sizes Internal flow's surfaces; External flow takes a cell size in Mesh sizes….")?;
         let surface = self.fluid_surface().map_err(|e| e.to_string())?;
         let sized = flow.autosized(&surface, 1.0).map_err(|e| e.to_string())?;
         let mut sizing = InternalSizing::of(&sized);
@@ -303,8 +303,7 @@ impl Workspace {
         let mut generate = kit::menu::Item::action(action::GENERATE, GENERATE_ITEM, "");
         if !internal {
             autosize.enabled = false;
-            autosize.tip =
-                Some("External flow: set the background cell size in Mesh sizes….".into());
+            autosize.tip = Some("External flow: set the cell size in Mesh sizes….".into());
             remove.enabled = false;
             remove.tip = autosize.tip.clone();
         } else if self.needs_autosize() {
@@ -416,7 +415,7 @@ impl Workspace {
                 sizing.on(flow).validate().err().map(|e| e.to_string())
             }
             _ => (!(draft.cell_size.is_finite() && draft.cell_size > 0.0))
-                .then(|| "The background cell size must be positive.".into()),
+                .then(|| "The cell size must be positive.".into()),
         }
     }
 
@@ -504,7 +503,7 @@ impl Workspace {
                     }
                     _ => {
                         let spec = Spec {
-                            name: "Background cell size",
+                            name: "Cell size",
                             key: CELL_SIZE_KEY,
                             quantity: Quantity::Length,
                             range: None,
