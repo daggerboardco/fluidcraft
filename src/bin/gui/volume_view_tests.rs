@@ -64,6 +64,11 @@ fn clicking_a_face_of_the_box_selects_it_and_its_row() {
             let out = frame_at(&mut app, &ctx, size, vec![]);
             assert_eq!(row_selected(out, &row), Some(true), "{size:?}: {row}");
         }
+        // A click outside the box clears it.
+        let empty = app.volume_cache.as_ref().unwrap().rect.left_center() + egui::vec2(8., 0.);
+        click_at(&mut app, &ctx, size, empty, PRIMARY, NONE);
+        assert_eq!(app.selected_face, None, "{size:?}");
+        assert_eq!(app.status, "Face selection cleared");
     }
     let _ = std::fs::remove_dir_all(root);
 }

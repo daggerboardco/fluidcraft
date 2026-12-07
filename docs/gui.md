@@ -62,7 +62,9 @@ New case dialog, which defaults to the last one used; a template sets its own), 
 fluid's properties with buttons for Edit material… and Edit scenario environment… (#149),
 and the momentum model (laminar; turbulence models are not available yet). Geometry imports the model, names
 its boundary regions and, for External flow, holds the External volume. Boundary conditions
-sets the condition on each region named on Geometry. Mesh holds the cell size and wall
+sets the condition on each region named on Geometry; for External flow the 3D view draws
+the External volume's six faces over the model, coloured by condition with a legend, and a
+click on a face selects it and its row (#184). Mesh holds the cell size and wall
 layers. The old Domain and Materials stages are retired.
 
 The Design study tree shows each branch's state: a tick when done, or a line saying
