@@ -381,3 +381,40 @@ fn the_view_describes_the_faces_the_selection_and_the_keyboard_route() {
         app.surface_description()
     );
 }
+
+/// The box is framed clear of the legend and the hint line at the bottom
+/// of the view, at both sizes and whichever way the view is orbited: no
+/// pixel under them shows a face of the box.
+#[test]
+fn the_box_keeps_clear_of_the_legend_and_the_hint() {
+    let (mut app, root) = pipe_outside("volume-overlays");
+    let ctx = context();
+    for size in SIZES {
+        for (yaw, pitch) in [(0.65, 0.45), (0., 0.), (1.2, -0.6), (2.4, 1.2), (3.9, 0.3)] {
+            app.fit();
+            (app.yaw, app.pitch) = (yaw, pitch);
+            frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+            frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+            let cache = app.volume_cache.as_ref().expect("the box is drawn");
+            let (legend, hint) = app.volume_overlays;
+            assert!(legend.is_positive() && hint.is_positive(), "{size:?}");
+            for area in [legend, hint] {
+                let mut y = area.top();
+                while y <= area.bottom() {
+                    let mut x = area.left();
+                    while x <= area.right() {
+                        let at = egui::pos2(x, y);
+                        assert_eq!(
+                            cache.face_at(at),
+                            None,
+                            "{size:?} yaw {yaw} pitch {pitch}: the box under {at:?} ({area:?})"
+                        );
+                        x += 2.;
+                    }
+                    y += 2.;
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
+}

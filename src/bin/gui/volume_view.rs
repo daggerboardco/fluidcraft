@@ -27,10 +27,16 @@ impl Workspace {
     /// without a model). None elsewhere, and while the model the generated
     /// box is sized from has no current preview.
     pub(super) fn volume_box(&self) -> Option<BoundingBox> {
-        if self.stage == RESULTS
-            || self.selected_branch() != study_tree::Branch::BoundaryConditions
-            || self.domain.internal()
-        {
+        (self.selected_branch() == study_tree::Branch::BoundaryConditions)
+            .then(|| self.volume_bounds())
+            .flatten()
+    }
+
+    /// The External volume on every Setup branch of External flow, drawn or
+    /// not: the view frames the model with it, so the model has the same
+    /// size and place on every branch (#132, #184).
+    fn volume_bounds(&self) -> Option<BoundingBox> {
+        if self.stage == RESULTS || self.domain.internal() {
             return None;
         }
         if self.domain.enabled {
@@ -42,10 +48,11 @@ impl Workspace {
         (self.preview_bounds()).map(|model| fluidcraft::meshing::generated_box(&model))
     }
 
-    /// The bounds the view is framed on while the External volume is drawn:
-    /// the box with the model, in metres (#184: Fit takes in the box).
+    /// The bounds the view is framed on with External flow: the External
+    /// volume with the model, in metres, on every Setup branch (#184: Fit
+    /// takes in the box, and the model keeps its size and place).
     pub(super) fn view_frame(&self) -> Option<Bounds> {
-        let volume = self.volume_box()?;
+        let volume = self.volume_bounds()?;
         let (mut lo, mut hi) = (volume.min, volume.max);
         if let Some(model) = self.preview_bounds() {
             for i in 0..3 {
@@ -177,7 +184,7 @@ impl Workspace {
             cache.paint(ui, colours, stripes);
             self.volume_outline(ui, &faces);
         }
-        self.face_legend(ui, rect, Hint::Volume);
+        self.volume_overlays.0 = self.face_legend(ui, rect, Hint::Volume);
         self.face_menu(ui, response, open);
         true
     }

@@ -552,6 +552,9 @@ struct Workspace {
     /// the face under the pointer, and the faces kept for the box drawn.
     volume_cache: Option<face_picking::FaceCache>,
     volume_hover: Option<fluidcraft::domain::Face>,
+    /// Where the legend and the hint line were last drawn over the
+    /// External volume: the box is framed clear of them.
+    volume_overlays: (Rect, Rect),
     volume_faces: Option<(
         fluidcraft::meshing::BoundingBox,
         std::sync::Arc<Vec<fluidcraft::step_faces::FaceGroup>>,
@@ -743,6 +746,7 @@ impl Default for Workspace {
             face_cache: None,
             volume_cache: None,
             volume_hover: None,
+            volume_overlays: (Rect::NOTHING, Rect::NOTHING),
             volume_faces: None,
             face_menu_at: None,
             face_menu_open: false,
@@ -1697,11 +1701,11 @@ impl Workspace {
         self.viewport_accessibility(ui, &response);
         let hint = face_picking::viewport_hint(ui, rect, hint);
         let hint_width = hint.size().x;
-        ui.painter().with_clip_rect(rect).galley(
-            rect.left_bottom() + vec2(12.0, -12.0 - hint.size().y),
-            hint,
-            t.text_dim,
-        );
+        let hint_at = rect.left_bottom() + vec2(12.0, -12.0 - hint.size().y);
+        self.volume_overlays.1 = Rect::from_min_size(hint_at, hint.size());
+        ui.painter()
+            .with_clip_rect(rect)
+            .galley(hint_at, hint, t.text_dim);
         // Geometry shows the model's dimensions, bottom right (#147: what
         // the Geometry task pane showed), where the hint leaves room.
         if self.selected_branch() == study_tree::Branch::Geometry {
@@ -1808,18 +1812,17 @@ fn draw_wireframe(
         let (lo, hi) = mesh.bounding_box();
         (lo.map(f64::from), hi.map(f64::from))
     });
-    let extent = (0..3)
-        .map(|i| hi[i] - lo[i])
-        .fold(0.0_f64, f64::max)
-        .max(f64::from(f32::EPSILON)) as f32;
-    let factor = rect.width().min(rect.height()) * 0.65 * zoom / extent;
+    let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0_f64, f64::max);
+    let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
+    let (at, points) = face_picking::fit(rect, extent, diagonal, frame.is_some());
+    let factor = points as f32 * zoom;
     let stroke = egui::Stroke::new(0.6, colour);
     let painter = ui.painter();
     for triangle in mesh.triangles.iter().take(100_000) {
         let points = [triangle.v0, triangle.v1, triangle.v2].map(|v| {
             let d = std::array::from_fn(|i| f64::from(v[i]) - (lo[i] + hi[i]) * 0.5);
             let (p, _) = axes.pose(d);
-            rect.center() + pan + vec2(p[0] as f32 * factor, p[1] as f32 * factor)
+            at + pan + vec2(p[0] as f32 * factor, p[1] as f32 * factor)
         });
         for i in 0..3 {
             painter.line_segment([points[i], points[(i + 1) % 3]], stroke);

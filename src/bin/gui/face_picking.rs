@@ -24,6 +24,30 @@ use std::sync::Arc;
 /// Bounds to frame the view on: least and greatest corner.
 pub(super) type Bounds = ([f64; 3], [f64; 3]);
 
+/// The band at the bottom of the view an External flow framing leaves for
+/// the legend and the hint line, in points (#184).
+pub(super) const LEGEND_ROOM: f32 = 96.0;
+
+/// The view's fit before zoom and pan, for a frame of largest size
+/// `extent` and diagonal `diagonal`: the screen point its centre is drawn
+/// at and the points per unit, both in proportion to the view's smaller
+/// side, so a model keeps its size and place relative to the view on
+/// every branch. A model is fitted on its largest size, 0.65 of that side,
+/// about the view's centre. With the External volume (`room`, #184) the
+/// box and model are fitted on their diagonal, 0.7 of that side, about the
+/// centre of the view above [`LEGEND_ROOM`]: whichever way the view is
+/// orbited the box stays inside a circle of that diameter, clear of the
+/// legend and the hint line at the bottom in the 900×600 and larger windows.
+pub(super) fn fit(rect: Rect, extent: f64, diagonal: f64, room: bool) -> (egui::Pos2, f64) {
+    let side = f64::from(rect.width().min(rect.height()));
+    if room {
+        let above = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - LEGEND_ROOM));
+        (above.center(), side * 0.7 / diagonal.max(f64::EPSILON))
+    } else {
+        (rect.center(), side * 0.65 / extent.max(f64::EPSILON))
+    }
+}
+
 /// How opaque the External volume's faces are drawn over the model.
 pub(super) const VOLUME_OPACITY: f32 = 0.45;
 
@@ -58,7 +82,9 @@ pub(super) struct FaceCache {
     /// when not the faces' own.
     frame: Option<Bounds>,
     centre: [f64; 3],
+    /// The frame's largest size, and its diagonal.
     extent: f64,
+    diagonal: f64,
     /// How opaque the faces are painted (the External volume's are
     /// translucent, #184).
     pub(super) opacity: f32,
@@ -100,12 +126,14 @@ impl FaceCache {
             (lo, hi)
         });
         let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max);
+        let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
         (extent.is_finite() && extent > 0.).then(|| FaceCache {
             faces,
             frame,
             opacity: 1.,
             centre: std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5),
             extent,
+            diagonal,
             key: None,
             raster: FaceRaster {
                 width: 0,
@@ -152,14 +180,15 @@ impl FaceCache {
             .min(side / rect.height().max(1.));
         let width = ((rect.width() * ppp).round() as usize).clamp(1, side as usize);
         let height = ((rect.height() * ppp).round() as usize).clamp(1, side as usize);
-        let origin = (rect.center() + key.pan - rect.min) * ppp;
+        let (at, points) = fit(rect, self.extent, self.diagonal, self.frame.is_some());
+        let origin = (at + key.pan - rect.min) * ppp;
         self.camera = Camera {
             right: axes.right,
             up: axes.up,
             back: axes.back,
             centre: self.centre,
             origin: [f64::from(origin.x), f64::from(origin.y)],
-            scale: f64::from(rect.width().min(rect.height()) * 0.65 * key.zoom * ppp) / self.extent,
+            scale: points * f64::from(key.zoom * ppp),
         };
         self.raster = face_raster::rasterize_shown(
             &self.faces,
@@ -506,7 +535,7 @@ impl Workspace {
         if let Some(cache) = self.face_cache.as_mut() {
             cache.paint(ui, colours, stripes);
         }
-        self.face_legend(ui, rect, Hint::Picking);
+        let _ = self.face_legend(ui, rect, Hint::Picking);
         self.face_menu(ui, response, open);
     }
 
@@ -520,11 +549,11 @@ impl Workspace {
         axes: kit::view_compass::ViewAxes,
         faces: &Arc<Vec<FaceGroup>>,
     ) -> bool {
-        // On External flow's Boundary conditions the model is framed with
-        // the External volume (#184), in the model's own units.
+        // On External flow the model is framed with its External volume on
+        // every Setup branch (#184), in the model's own units.
         let scale = f64::from(self.scale);
         let frame = (self.view_frame())
-            .filter(|_| self.volume_box().is_some() && scale > 0.)
+            .filter(|_| scale > 0.)
             .map(|(lo, hi)| (lo.map(|v| v / scale), hi.map(|v| v / scale)));
         let shown = self.shown_faces();
         let view = (self.yaw, self.pitch, self.zoom, self.pan);
@@ -579,7 +608,7 @@ impl Workspace {
             self.paint_material_legend(ui, rect, Hint::Faces);
         } else if self.volume_box().is_none() {
             // The External volume draws its own legend (#184).
-            self.face_legend(ui, rect, Hint::Faces);
+            let _ = self.face_legend(ui, rect, Hint::Faces);
         }
     }
 
@@ -657,8 +686,10 @@ impl Workspace {
 
     /// The legend, bottom left above the hint: each condition's swatch,
     /// name, type and faces, then the walls.
-    pub(super) fn face_legend(&self, ui: &egui::Ui, rect: Rect, hint: Hint) {
+    /// Returns the area it covers.
+    pub(super) fn face_legend(&self, ui: &egui::Ui, rect: Rect, hint: Hint) -> Rect {
         let t = Tokens::get();
+        let mut covered = Rect::NOTHING;
         let entries = self.condition_legend();
         let row = 18.0;
         let hint = viewport_hint(ui, rect, hint).size().y;
@@ -666,19 +697,18 @@ impl Workspace {
         let painter = ui.painter().with_clip_rect(rect);
         for (i, (colour, text)) in entries.into_iter().enumerate() {
             let y = top + row * i as f32;
-            painter.rect_filled(
-                Rect::from_min_size(pos2(rect.left() + 12.0, y + 3.0), vec2(12.0, 12.0)),
-                2,
-                colour,
-            );
-            painter.text(
+            let swatch = Rect::from_min_size(pos2(rect.left() + 12.0, y + 3.0), vec2(12.0, 12.0));
+            painter.rect_filled(swatch, 2, colour);
+            covered = covered.union(swatch);
+            covered = covered.union(painter.text(
                 pos2(rect.left() + 30.0, y + 9.0),
                 egui::Align2::LEFT_CENTER,
                 text,
                 egui::FontId::proportional(13.0),
                 t.text,
-            );
+            ));
         }
+        covered
     }
 }
 
