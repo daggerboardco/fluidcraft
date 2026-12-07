@@ -1,18 +1,48 @@
 # Solve settings
 
-A Scenario's Solve settings belong to the Solve dialog (docs/adr/0013). Until that
-dialog exists (#30), they are taken on the command line as JSON and saved in the
-study's document; the dialog will give them their controls without a new format.
+A Scenario's Solve settings are set in the **Solve dialog** (docs/adr/0013), and the
+command line takes the same settings as JSON (`fluidcraft new --solve-settings`). Both
+write the same `solve_settings` in the study's document and the same case files.
+
+## The Solve dialog
+
+Open it from the Solve row in the Design study tree (right-click → **Solve…**, Enter or
+a double-click), the Ribbon's **Solve**, or the Solve branch's **Solve…** button. The
+toolbar's Solve (F8) solves again with the last settings. The dialog has one tab for
+now, **Control**; Physics, steady runs, Continue from and convergence come with #30 and
+#48.
+
+**Control** holds the run control of a transient run, in seconds:
+
+- **Fixed time step**: off, the run control is generated (see [Run control](#run-control)).
+  On, the time step is fixed and the four fields below set the run.
+- **Time step size** (s), **Stop time** (s), **Time steps to run** (empty: no limit;
+  whichever limit is met first stops the run) and **Save interval**, in **s** or in
+  **time steps**. They start at 0.001 s, 1 s, no limit and 0.01 s.
+- Under them, as values are typed, the save-interval warning and the estimate that
+  `fluidcraft new` prints (the disk estimate once the case is written). A value a run
+  cannot use is refused there with the reason (``Run control: the stop time must be
+  after the start (0 s)``), and Apply and Solve are unavailable until it is fixed;
+  nothing is written.
+
+**Solution control → Advection** offers **First order** and **Second order**, the
+default (see [Advection](#advection)).
+
+**Apply** records the named command **Edit solve settings** (docs/adr/0015): Undo and
+Redo put the previous settings back and say what they are. **Solve** applies them,
+closes the dialog and starts the run as the toolbar's Solve does. **Reset to defaults**
+fills in the defaults (second order, run control generated) for Apply. Each setting is
+saved in the document only when it differs from its default
+([In the study's document](#in-the-studys-document)). The keyboard and screen-reader
+route is in docs/accessibility.md.
+
+## On the command line
+
+The same settings, as JSON:
 
 ~~~sh
 fluidcraft new case --solve-settings '{"advection":"first_order"}'
 ~~~
-
-`--solve-settings` works with or without `--domain` or `--internal-flow`. A key left
-out takes its default. A key or value the command doesn't know, a value of the wrong
-type or a key given twice is refused before any file is written, with a message that
-names it (for example ``Solve settings: unknown variant `third_order`, expected
-`first_order` or `second_order` ``).
 
 ## Advection
 
@@ -85,6 +115,8 @@ wall layers usually add cells and snappyHexMesh removes the background cells ins
 body or outside the fluid, so it is a rough estimate, not a bound. A parallel run keeps each saved time in
 its `processorN` folders.
 
+In the dialog, these are its fields; the same values give the same `controlDict`.
+
 Without `run_control` the generated run control is as before (docs/adr/0026): an
 External flow box runs to 1 s with an adjustable time step, and Internal flow for three
 flow-through times; `system/controlDict` is unchanged. A case written again after a
@@ -93,7 +125,7 @@ warning and estimate as `new` (when the `controlDict` or the background mesh cha
 unset again, the generated `controlDict` comes back
 (an External flow case's `controlDict` that Fluidcraft did not write with run control is
 left as it is). Steady-state runs, Continue from and keeping only the last saved times
-come with the Solve dialog (#30) or later.
+come with the Solve dialog's later parts (#30, #48) or later.
 
 ## In the study's document
 

@@ -1,6 +1,6 @@
 //! The Scenario's Solve settings as the document saves them (#157), in the
-//! setup's `solve_settings`. The Solve dialog (#30) will give them their
-//! controls; until then they come from the document.
+//! setup's `solve_settings`. The Solve dialog (`solve_dialog.rs`, #183)
+//! changes them with Edit solve settings.
 use fluidcraft::solve_settings::SolveSettings;
 
 /// The Solve settings read from a document, and the entries this build
