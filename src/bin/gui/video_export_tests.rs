@@ -607,14 +607,32 @@ fn export_video_is_on_the_view_toolbar_only_while_animation_is_active() {
     }
 }
 
+/// What the screen draws over the picture, in the view's pixels: the
+/// compass's corner, the selected Plane's handle with its arrow, and its
+/// outline's sides (#195). Export video draws none of them.
+struct Controls {
+    rects: Vec<egui::Rect>,
+    lines: Vec<[egui::Pos2; 2]>,
+}
+
+impl Controls {
+    fn contain(&self, at: egui::Pos2) -> bool {
+        let near = |[a, b]: &[egui::Pos2; 2]| {
+            let (ab, ap) = (*b - *a, at - *a);
+            let t = (ap.dot(ab) / ab.length_sq().max(1e-6)).clamp(0., 1.);
+            (*a + ab * t).distance(at) < 4.0
+        };
+        self.rects.iter().any(|r| r.contains(at)) || self.lines.iter().any(near)
+    }
+}
+
 /// The view on screen now, rasterised as the export rasterises, at its
-/// size in pixels; and the rects of its controls in those pixels: the
-/// compass, and the selected Plane's handle with its arrow (#195).
+/// size in pixels; and its controls in those pixels.
 fn screen_view(
     app: &mut Workspace,
     ctx: &egui::Context,
     size: egui::Vec2,
-) -> (Vec<u8>, [u32; 2], Vec<egui::Rect>) {
+) -> (Vec<u8>, [u32; 2], Controls) {
     let output = frame_at(app, ctx, size, vec![]);
     let (rect, _) = app.fields.layout.unwrap();
     let ppp = output.pixels_per_point;
@@ -638,18 +656,18 @@ fn screen_view(
     };
     let handle = (app.fields.handle_drawn())
         .map(|h| egui::Rect::from_center_size(h.at, egui::vec2(80., 80.)));
-    let controls = std::iter::once(crate::compass_rect(rect))
+    let to_pixels = |p: egui::Pos2| ((p + offset).to_vec2() * ppp).to_pos2();
+    let rects = std::iter::once(crate::compass_rect(rect))
         .chain(handle)
         .map(|control| {
-            let control = control.translate(offset);
-            egui::Rect::from_min_max(
-                (control.min.to_vec2() * ppp).to_pos2(),
-                (control.max.to_vec2() * ppp).to_pos2(),
-            )
-            .expand(2.0)
+            egui::Rect::from_min_max(to_pixels(control.min), to_pixels(control.max)).expand(2.0)
         })
         .collect();
-    (raster(&picture), px, controls)
+    let lines = (app.fields.outline_drawn().into_iter())
+        .flat_map(|c| (0..4).map(move |k| [c[k], c[(k + 1) % 4]]))
+        .map(|line| line.map(to_pixels))
+        .collect();
+    (raster(&picture), px, Controls { rects, lines })
 }
 
 #[test]
@@ -665,7 +683,11 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
         app.fields.step_animation(1);
         settle(&mut app, &ctx, size);
         let (screen, px, controls) = screen_view(&mut app, &ctx, size);
-        assert_eq!(controls.len(), 2, "{size:?}: the compass and the handle");
+        assert_eq!(
+            (controls.rects.len(), controls.lines.len()),
+            (2, 4),
+            "{size:?}: the compass, the handle and the outline"
+        );
         let painted = crate::animation::tests::painted(&mut app, &ctx, size);
         assert!(
             painted.iter().any(|t| t == "t = 1 s, frame 3 of 5"),
@@ -691,13 +713,13 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
         let gif = decode(&out.path().join("view.gif"));
         assert_eq!(gif.size, px, "{size:?}: the view's size");
         // Picture 3 is the screen, pixel for pixel, but the compass and the
-        // selected Plane's handle (controls, not part of the picture).
+        // selected Plane's handle and outline (controls, not the picture).
         let [w, h] = px;
         let (mut differ, mut compared) = (0usize, 0usize);
         for y in 0..h {
             for x in 0..w {
                 let at = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
-                if controls.iter().any(|c| c.contains(at)) {
+                if controls.contain(at) {
                     continue;
                 }
                 let i = ((y * w + x) * 4) as usize;

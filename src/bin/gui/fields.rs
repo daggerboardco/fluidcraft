@@ -105,9 +105,9 @@ struct Scene {
     triangles: Vec<[u32; 3]>,
     /// Polygons drawn per slice, in draw order.
     slice_polygons: Vec<(u32, usize)>,
-    /// Each drawn slice's id and the end of its vertices (#195): the
-    /// slices' vertices come first, in draw order, then the boundary's.
-    slice_vertices: Vec<(u32, u32)>,
+    /// Each drawn Plane's id and the end of its vertices (#195): the
+    /// Planes' vertices come first, in draw order, then the boundary's.
+    plane_vertices: Vec<(u32, u32)>,
     boundary_thinned: bool,
     range: [f64; 2],
     range_label: String,
@@ -238,6 +238,10 @@ pub(super) fn pressure_note(field: &Field, units: &fluidcraft::units::Units) -> 
 
 /// What the field view's keys do, as its description says.
 pub(super) const FIELD_VIEW_KEYS: &str = "Focus the view: arrows orbit, Shift+arrows pan, plus/minus zoom, Home fits. Named controls also in View → Camera and surface.";
+
+/// The hint line over the field view (#195).
+pub(super) const FIELD_VIEW_HINT: &str =
+    "Click a plane to select it · drag its handle to move it · drag to orbit";
 
 /// The keys a focused 3D view takes for its camera.
 pub(super) const CAMERA_KEYS: [egui::Key; 8] = [
@@ -1288,15 +1292,9 @@ impl View {
                     "Cell values, flat per cell (not interpolated). Boundary: inlet blue, outlet orange, walls translucent grey."
                 });
             });
-        // Wrapped, not cut short, in a narrow view.
-        ui.add(
-            egui::Label::new(if self.slices.selected_slice().is_some_and(|s| s.visible) {
-                "Click a plane to select it · drag its handle to move it · drag to orbit · scroll to zoom · middle-drag to pan."
-            } else {
-                "Click a plane to select it · drag to orbit · scroll to zoom · middle-drag to pan."
-            })
-            .wrap(),
-        );
+        // One line at 900×600, whatever is selected or shown, so the view
+        // keeps its height (#195); zoom and pan are in its description.
+        ui.label(FIELD_VIEW_HINT);
         // A named image described by every visible slice's summary. It is a
         // Tab stop: with focus, its keys orbit, pan, zoom and fit (#131).
         let (rect, response) = ui.allocate_exact_size(
@@ -1313,10 +1311,11 @@ impl View {
             .description()
             .map(|d| format!("{d} "))
             .unwrap_or_default();
+        let has_handle = self.plane_handle(&mesh, rect).is_some();
         let description = format!(
             "{animation}{} {}{legend}{FIELD_VIEW_KEYS}",
             self.canvas_description(),
-            self.handle_description()
+            self.handle_description(has_handle)
         );
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Image);
@@ -1435,6 +1434,7 @@ impl View {
         #[cfg(test)]
         self.dimension_drawn.set(None);
         // Painted from the camera as it is now: the view may have turned.
+        self.paint_plane_outline(&painter, &mesh, rect);
         if let Some(handle) = self.plane_handle(&mesh, rect) {
             let hovered = response.hover_pos().is_some_and(near_handle) && !over_compass;
             self.paint_plane_handle(&painter, &handle, hovered, legend, &mesh);

@@ -43,8 +43,12 @@ field and cancel a running load; a document write alone keeps them.
    over the view.
    In the view (#195), a click on a drawn plane selects it, in step with its row and
    **Selected plane** (the nearest plane drawn under the pointer; a click on no plane
-   keeps the selection). The selected plane, when shown, has one handle at its centre
-   (the centre of the mesh extent on the plane) with an arrow along its normal; dragging
+   keeps the selection). The selected plane, when shown, is outlined in the selection
+   colour (the rectangle on it around its cut, so crossing planes show which is
+   selected) and has one handle at its centre (the centre of the mesh extent on the
+   plane; where that falls under the view compass's corner or too near the view's edge
+   to grab, the nearest point of the plane in the mesh extent that is clear of them)
+   with an arrow along its normal; dragging
    the handle moves the plane along its normal, snapping its offset to round values in
    the study's length unit (a power of ten about a fiftieth of the mesh's diagonal, as
    the External volume's handles snap, #169) and keeping it within the mesh extent, and
@@ -55,7 +59,10 @@ field and cancel a running load; a document write alone keeps them.
    document's view, not its setup ([ADR 0015](adr/0015-every-setup-change-is-a-named-undoable-command.md)
    covers setup changes). A plane whose normal points at the view can't be dragged
    along it, and the view says so. The slider and its arrow keys stay the keyboard route.
-   The handle is a control, like the compass: Export video… never draws it.
+   The handle and the outline are controls, like the compass: Export video… draws
+   neither. The hint line over the view says "Click a plane to select it · drag its
+   handle to move it · drag to orbit" whatever is selected, on one line at 900×600, so
+   the view keeps its height when a plane is hidden.
 5. Every visible plane is drawn with the loaded field. Planes share that field and
    its one colour bar: Fluidcraft holds one loaded field at a time, so a per-plane
    field would mean a load per plane. **Colour range** is **All visible planes** (one

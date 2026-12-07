@@ -49,7 +49,7 @@ hidden, the view paints the sentence that its description starts with. With no
 geometry it draws the External volume (a one-metre cube until it is set), otherwise a
 hint to import geometry. On the Results
 branch it is the section-plane field view ([saved results](saved-fields.md)): a click on a
-drawn Plane selects it, and the selected Plane has a handle at its centre that drags it
+drawn Plane selects it, and the selected Plane is outlined and has a handle at its centre (clear of the compass) that drags it
 along its normal, snapping to round values in the study's length unit, with its offset
 shown as a dimension while it moves (#195; the External volume's handles, #169, share
 the handle, snapping and label placement code).

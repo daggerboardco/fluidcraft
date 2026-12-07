@@ -340,7 +340,15 @@ fn a_drag_gives_the_slider_offset_and_the_same_saved_document() {
             offset(&dragged)
         );
         assert_eq!(typed.view_value(), dragged.view_value(), "{size:?}");
-        assert!(typed.history.undo_names().is_empty());
+        // Neither is a command (planes are saved with the document's view).
+        assert!(
+            typed.history.undo_names().is_empty(),
+            "{size:?}: the slider"
+        );
+        assert!(
+            dragged.history.undo_names().is_empty(),
+            "{size:?}: the drag"
+        );
     }
 }
 
@@ -394,7 +402,7 @@ fn a_plane_facing_the_view_says_so_and_stays() {
 }
 
 /// #195: the view's description names the handle and its keyboard route,
-/// the Plane offset slider, and the hint line says how to use it.
+/// the Plane offset slider.
 #[test]
 fn the_view_names_the_handle_and_its_keyboard_route() {
     for size in SIZES {
@@ -407,22 +415,10 @@ fn the_view_names_the_handle_and_its_keyboard_route() {
             .unwrap();
         assert!(
             description.contains(
-                "Plane 1 is selected, with a handle at its centre: drag it to move the plane along its normal (Y), snapping to round values in mm. By keyboard, use the Plane offset slider beside the view; its arrow keys step it."
+                "Plane 1 is selected, outlined, with a handle: drag it to move the plane along its normal (Y), snapping to round values in mm. By keyboard, use the Plane offset slider beside the view; its arrow keys step it."
             ),
             "{size:?}: {description}"
         );
-        const HINT: &str = "Click a plane to select it · drag its handle to move it · drag to orbit · scroll to zoom · middle-drag to pan.";
-        assert!(
-            (t.nodes.iter()).any(|(_, n)| n.role() == Role::Label && n.value() == Some(HINT)),
-            "{size:?}"
-        );
-        // Wrapped in a narrow view, never cut short: its rows make it whole.
-        let rows: String = (t.nodes.iter())
-            .filter(|(_, n)| n.role() == Role::TextRun)
-            .filter_map(|(_, n)| n.value())
-            .filter(|v| HINT.contains(v.trim()) && v.contains(" · "))
-            .collect();
-        assert_eq!(rows, HINT, "{size:?}");
         // Hidden, the selected Plane has no handle to name.
         let id = app.fields.slices.selected().unwrap();
         app.fields.set_slice_visible(id, false);
@@ -469,5 +465,229 @@ fn the_handle_drags_the_plane_while_an_animation_plays() {
             "{size:?}"
         );
         assert_eq!(app.fields.animation.state(), State::Playing, "{size:?}");
+    }
+}
+
+/// The hint line's accessibility node and its rows of text, and the field
+/// view's rect, as drawn at `size`.
+fn hint_rows(app: &mut crate::Workspace, ctx: &egui::Context, size: egui::Vec2) -> (usize, Rect) {
+    let t = tree(app, ctx, size);
+    let hint = crate::fields::FIELD_VIEW_HINT;
+    assert!(
+        (t.nodes.iter()).any(|(_, n)| n.role() == Role::Label && n.value() == Some(hint)),
+        "{size:?}: the hint"
+    );
+    // Each row of a wrapped label is a text run of its own.
+    let rows = (t.nodes.iter())
+        .filter(|(_, n)| n.role() == Role::TextRun)
+        .filter_map(|(_, n)| n.value())
+        .filter(|v| hint.contains(v.trim()) && v.contains(" · "))
+        .count();
+    (rows, app.fields.layout.unwrap().0)
+}
+
+/// #195 review: the hint line over the view is one line at 900×600 and
+/// 1280×800, the same whether the selected Plane is shown, hidden or there
+/// are no Planes, so the view keeps its height.
+#[test]
+fn the_hint_is_one_line_and_the_view_keeps_its_height_when_a_plane_is_hidden() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        let (rows, shown) = hint_rows(&mut app, &ctx, size);
+        assert_eq!(rows, 1, "{size:?}: one line");
+        let id = app.fields.slices.selected().unwrap();
+        app.fields.set_slice_visible(id, false);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let (rows, hidden) = hint_rows(&mut app, &ctx, size);
+        assert_eq!(rows, 1, "{size:?}: hidden");
+        assert_eq!(hidden, shown, "{size:?}: the view keeps its place and size");
+        app.fields.remove_slice(id);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let (_, none) = hint_rows(&mut app, &ctx, size);
+        assert_eq!(none, shown, "{size:?}: no planes");
+    }
+}
+
+/// The view's pixels (RGBA rows) and width, drawn from a fresh context at
+/// `size`.
+struct Pixels {
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+/// The view as pixels, drawn from a fresh context at `size`, and its rect.
+fn view_pixels(app: &mut crate::Workspace, size: egui::Vec2) -> (Pixels, Rect) {
+    let ctx = context();
+    let mut textures = std::collections::HashMap::new();
+    let mut last = None;
+    for _ in 0..8 {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        solidcraft_ui_kit::test_support::textures_update(&mut textures, &output.textures_delta);
+        output.textures_delta.clear();
+        last = Some(output);
+    }
+    let output = last.unwrap();
+    let (rect, _) = app.fields.layout.unwrap();
+    let image = solidcraft_ui_kit::test_support::raster(
+        &ctx,
+        output.shapes,
+        output.pixels_per_point,
+        rect,
+        &textures,
+    );
+    let (width, height) = (image.width(), image.height());
+    let rgba = image.into_raw();
+    (
+        Pixels {
+            rgba,
+            width,
+            height,
+        },
+        rect,
+    )
+}
+
+/// Whether the pixels around `at` (view coordinates) show the selection
+/// colour.
+fn selection_colour_near(image: &Pixels, rect: Rect, at: egui::Pos2) -> bool {
+    let want = crate::face_picking::SELECTED;
+    let (x, y) = ((at.x - rect.min.x) as i64, (at.y - rect.min.y) as i64);
+    (-2..=2)
+        .flat_map(|dx| (-2..=2).map(move |dy| (dx, dy)))
+        .any(|(dx, dy)| {
+            let (px, py) = (x + dx, y + dy);
+            if px < 0 || py < 0 || px >= image.width as i64 || py >= image.height as i64 {
+                return false;
+            }
+            let i = ((py * image.width as i64 + px) * 4) as usize;
+            let p = &image.rgba[i..i + 4];
+            (p[0].abs_diff(want.r()) as u32)
+                + (p[1].abs_diff(want.g()) as u32)
+                + (p[2].abs_diff(want.b()) as u32)
+                < 40
+        })
+}
+
+/// #195 review: the selected Plane is outlined in the selection colour, so
+/// with two Planes crossing it shows which is selected; the other is not.
+#[test]
+fn the_selected_plane_is_outlined_in_the_selection_colour() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        let one = app.fields.slices.selected().unwrap();
+        app.toolbar_slice();
+        let two = app.fields.slices.selected().unwrap();
+        let s = app.fields.slices.get_mut(two).unwrap();
+        (s.axis, s.offset) = (Axis::Z, 1.0);
+        (app.fields.yaw, app.fields.pitch) = (0.25, 0.2);
+        // Plane 1 (y = 0.5 m) selected: its outline is along its cut's edges
+        // at z = 0 and z = 2 m, where Plane 2 (z = 1 m) has none.
+        app.fields.select_slice(one);
+        for _ in 0..4 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        let edges = [[2.0, 0.5, 0.0], [2.0, 0.5, 2.0]];
+        let (image, rect) = view_pixels(&mut app, size);
+        let corners = app.fields.outline_drawn().expect("an outline");
+        for (k, edge) in edges.iter().enumerate() {
+            let at = screen_of(&app, *edge);
+            let on = (0..4).any(|c| {
+                let (a, b) = (corners[c], corners[(c + 1) % 4]);
+                a.lerp(b, 0.5).distance(at) < 1.0
+            });
+            assert!(on, "{size:?}: edge {k} is an edge of the outline");
+            assert!(
+                selection_colour_near(&image, rect, at),
+                "{size:?}: Plane 1's edge {k} in the selection colour"
+            );
+        }
+        // Plane 2 selected: Plane 1's edges are no longer outlined.
+        app.fields.select_slice(two);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let (image, rect) = view_pixels(&mut app, size);
+        for (k, edge) in edges.iter().enumerate() {
+            let at = screen_of(&app, *edge);
+            assert!(
+                !selection_colour_near(&image, rect, at),
+                "{size:?}: Plane 1's edge {k} not outlined"
+            );
+        }
+        // A hidden Plane has no outline.
+        app.fields.set_slice_visible(two, false);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(app.fields.outline_drawn().is_none(), "{size:?}");
+    }
+}
+
+/// #195 review: the handle, and its hit area, stay clear of the view
+/// compass and its Home chip and inside the view, at both sizes and many
+/// orbits; where the Plane's centre falls under the compass, the handle
+/// moves along the Plane, stays on it and still drags it.
+#[test]
+fn the_handle_stays_clear_of_the_compass() {
+    let reach = crate::drag_handle::HANDLE_REACH;
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        for yaw in (0..12).map(|k| k as f64 * std::f64::consts::TAU / 12.) {
+            for pitch in [-1.2, -0.4, 0.2, 0.9, 1.4] {
+                for zoom in [1.0, 2.5] {
+                    (app.fields.yaw, app.fields.pitch, app.fields.zoom) = (yaw, pitch, zoom);
+                    frame_at(&mut app, &ctx, size, vec![]);
+                    let (rect, _) = app.fields.layout.unwrap();
+                    if let Some(h) = app.fields.handle_drawn() {
+                        assert!(
+                            crate::compass_distance(rect, h.at) > reach
+                                && !crate::compass_rect(rect).expand(reach).contains(h.at),
+                            "{size:?} yaw {yaw} pitch {pitch} zoom {zoom}: {:?}",
+                            h.at
+                        );
+                        assert!(rect.shrink(reach).contains(h.at), "{size:?}");
+                    }
+                }
+            }
+        }
+        // Panned so the Plane's centre is under the compass.
+        (app.fields.yaw, app.fields.pitch, app.fields.zoom) = (0.25, 0.2, 1.0);
+        app.fields.pan = egui::Vec2::ZERO;
+        frame_at(&mut app, &ctx, size, vec![]);
+        let (rect, _) = app.fields.layout.unwrap();
+        let centre = screen_of(&app, [2.0, 0.5, 1.0]);
+        app.fields.pan = crate::compass_centre(rect) - centre;
+        frame_at(&mut app, &ctx, size, vec![]);
+        let centre = screen_of(&app, [2.0, 0.5, 1.0]);
+        assert!(
+            crate::compass_distance(rect, centre) < 0.0,
+            "{size:?}: under it"
+        );
+        let h = app
+            .fields
+            .handle_drawn()
+            .expect("a handle clear of the compass");
+        assert!(crate::compass_distance(rect, h.at) > reach, "{size:?}");
+        assert!(rect.shrink(reach).contains(h.at), "{size:?}");
+        // On the Plane: the point drawn there lies at y = 0.5 m.
+        let on_plane = (0..=24)
+            .flat_map(|a| (0..=24).map(move |b| (a, b)))
+            .any(|(a, b)| {
+                let p = [4.0 * a as f64 / 24., 0.5, 2.0 * b as f64 / 24.];
+                screen_of(&app, p).distance(h.at) < 0.5
+            });
+        assert!(on_plane, "{size:?}: on Plane 1");
+        // And it still drags the Plane (its normal is short on screen here:
+        // far enough to pass the drag threshold).
+        let before = offset(&app);
+        let by = points(&mut app, &ctx, size, 1.0);
+        drag(&mut app, &ctx, size, by, true);
+        assert_ne!(offset(&app), before, "{size:?}");
     }
 }

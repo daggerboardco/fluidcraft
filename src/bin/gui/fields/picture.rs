@@ -153,7 +153,7 @@ pub(super) fn build_scene(
         colors: Vec::new(),
         triangles: Vec::new(),
         slice_polygons: Vec::new(),
-        slice_vertices: Vec::new(),
+        plane_vertices: Vec::new(),
         boundary_thinned: false,
         range,
         range_label,
@@ -189,7 +189,7 @@ pub(super) fn build_scene(
             }
         }
         scene
-            .slice_vertices
+            .plane_vertices
             .push((*id, scene.positions.len() as u32));
     }
     if boundary != Boundary::Off {
@@ -225,8 +225,20 @@ pub(super) fn build_scene(
 /// mesh and scaled to unit extent.
 pub(super) fn local(bounds: &[[f64; 3]; 2], p: &[f64; 3]) -> [f32; 3] {
     let [lo, hi] = bounds;
-    let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max).max(1e-30);
+    let extent = extent(bounds);
     std::array::from_fn(|i| ((p[i] - 0.5 * (lo[i] + hi[i])) / extent) as f32)
+}
+
+/// The largest side of `bounds`, in metres; never zero.
+pub(super) fn extent(bounds: &[[f64; 3]; 2]) -> f64 {
+    let [lo, hi] = bounds;
+    (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max).max(1e-30)
+}
+
+/// The diagonal of `bounds`, in metres.
+pub(super) fn diagonal(bounds: &[[f64; 3]; 2]) -> f64 {
+    let [lo, hi] = bounds;
+    (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt()
 }
 
 /// The view's orthographic camera: where a scene position is drawn in a

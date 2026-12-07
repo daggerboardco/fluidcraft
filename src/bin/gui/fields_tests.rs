@@ -1006,7 +1006,7 @@ fn section_canvas_is_a_named_image_and_a_named_tab_stop() {
         Some(
             format!(
                 "{summary} {}Legend in m/s; Shift+F10 for its Units. {}",
-                view.handle_description(),
+                view.handle_description(true),
                 super::FIELD_VIEW_KEYS
             )
             .as_str()
