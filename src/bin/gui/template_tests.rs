@@ -638,11 +638,12 @@ fn undo_of_the_import_puts_back_the_flow_box_and_its_fit() {
     assert!(!app.domain.fit_to_model);
     let fitted = app.domain.setup.clone();
     assert_ne!(fitted, unfitted);
-    // 20 mm cube (read in single precision): 10 mm clear on every side,
-    // 2 mm cells.
-    assert!((fitted.envelope_min[0] + 0.01).abs() < 1e-6, "{fitted:?}");
-    assert!((fitted.envelope_max[0] - 0.03).abs() < 1e-6, "{fitted:?}");
-    assert!((fitted.cell_size - 0.002).abs() < 1e-6, "{fitted:?}");
+    // 20 mm cube (read in single precision): #17's clearances (#169),
+    // 5 H = 100 mm upstream and 15 H = 300 mm downstream, and cells as fine
+    // as the background mesh's cap allows.
+    assert!((fitted.envelope_min[0] + 0.1).abs() < 1e-6, "{fitted:?}");
+    assert!((fitted.envelope_max[0] - 0.32).abs() < 1e-6, "{fitted:?}");
+    assert!((fitted.cell_size - 0.0035).abs() < 1e-6, "{fitted:?}");
     assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
     app.undo();
     drain(&mut app);
@@ -687,13 +688,22 @@ fn an_import_with_nothing_to_fit_leaves_the_flow_box_alone() {
     app.import_model_command(cube_stl(root.path()), Some(0.001));
     drain(&mut app);
     assert_eq!(app.domain.setup, before);
-    // An edit to the box after the import, typed into the Mesh stage's
-    // Background cell size field, is not undone with it.
+    // An edit to the box after the import, typed into the Mesh settings'
+    // Background cell size field, is its own command (Edit External
+    // volume, #169): Undo reverses it alone, then the import, which leaves
+    // the box alone.
     set_field(&mut app, MESH, "Background cell size [mm]", 3.);
     assert_eq!(app.domain.setup.cell_size, 0.003);
+    assert_eq!(
+        app.history.undo_names().last().copied(),
+        Some(commands::EDIT_EXTERNAL_VOLUME)
+    );
     app.undo();
     drain(&mut app);
-    assert_eq!(app.domain.setup.cell_size, 0.003);
+    assert_eq!(app.domain.setup, before);
+    app.undo();
+    drain(&mut app);
+    assert_eq!(app.domain.setup, before);
     assert!(!app.domain.fit_to_model);
 }
 

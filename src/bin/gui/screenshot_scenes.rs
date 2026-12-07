@@ -1808,3 +1808,181 @@ fn external_volume_view_scenes() {
         shot.snap(&mut app, &dir, &format!("volume-no-preview-{suffix}"));
     }
 }
+
+/// An ASCII STL of a box `size` mm (x × y × z) from the origin, one unnamed
+/// solid, at `path`.
+fn box_stl(path: &std::path::Path, size: [f64; 3]) -> String {
+    let p = |x: u8, y: u8, z: u8| {
+        [
+            f64::from(x) * size[0],
+            f64::from(y) * size[1],
+            f64::from(z) * size[2],
+        ]
+    };
+    let quads = [
+        [p(0, 0, 0), p(0, 1, 0), p(1, 1, 0), p(1, 0, 0)],
+        [p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1)],
+        [p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1)],
+        [p(0, 1, 0), p(0, 1, 1), p(1, 1, 1), p(1, 1, 0)],
+        [p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0)],
+        [p(1, 0, 0), p(1, 1, 0), p(1, 1, 1), p(1, 0, 1)],
+    ];
+    let mut text = String::from("solid plate\n");
+    for [a, b, c, d] in quads {
+        for t in [[a, b, c], [a, c, d]] {
+            text.push_str("facet normal 0 0 0\nouter loop\n");
+            for v in t {
+                text.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+            }
+            text.push_str("endloop\nendfacet\n");
+        }
+    }
+    text.push_str("endsolid plate\n");
+    std::fs::write(path, text).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// A new External flow study whose first model is a 4 × 80 × 120 mm plate
+/// (x × y × z), imported as a new study's model is: its External volume is
+/// fitted with #17's clearances (#169).
+fn plate_study(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
+    let mut app = external_on(fixtures, GEOMETRY, name);
+    app.apply_setup_value(&serde_json::Value::Null, true);
+    app.domain.set_internal(false);
+    app.home_page = false;
+    app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
+    app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+    let folder = fixtures.join(format!("plate-{name}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let plate = box_stl(&folder.join("plate.stl"), [4., 80., 120.]);
+    app.import_model_command(plate, Some(0.001));
+    crate::home::tests::drain(&mut app);
+    assert!(!app.domain.fit_to_model, "{}", app.status);
+    app.history.clear();
+    app.navigate(Route::Setup(stage));
+    app
+}
+
+/// The External volume as a piece of the Design (#169), as
+/// `volume-*.png` at 1280×800 and 900×600: outlined on Geometry; selected,
+/// with its handles and its settings beside the view; a face handle being
+/// dragged, its clearance shown; a 4 × 80 × 120 mm plate after Fit to model
+/// (#17's clearances); the Boundary conditions branch showing the inflow;
+/// and the cell size warning on Mesh and in Messages.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn external_volume_169_scenes() {
+    use fluidcraft::domain::Face;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let fixtures = tmp.path();
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let open = |name: &str, stage: usize| {
+            let mut app = external_on(fixtures, stage, &format!("{name}-{suffix}"));
+            app.domain.enabled = false;
+            app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
+            app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+            app.legacy_box_pending = true;
+            app.settle_legacy_box();
+            app.history.clear();
+            app
+        };
+        // Outlined on Geometry.
+        let mut app = open("volume-outlined", GEOMETRY);
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(
+            &mut app,
+            &dir,
+            &format!("volume-outlined-geometry-{suffix}"),
+        );
+
+        // Selected by a click: its handles and its settings.
+        let mut app = open("volume-selected", GEOMETRY);
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![]);
+        shot.frame(&mut app, vec![]);
+        let at = app
+            .volume_cache
+            .as_ref()
+            .unwrap()
+            .point_inside(Face::ZMax as usize);
+        shot.click_and_leave(&mut app, at);
+        assert!(app.volume_selected(), "{}", app.status);
+        shot.snap(&mut app, &dir, &format!("volume-selected-{suffix}"));
+
+        // A drag of the x-max handle in progress.
+        let mut app = open("volume-drag", GEOMETRY);
+        app.select_volume();
+        let mut shot = Shot::at(size);
+        for _ in 0..4 {
+            shot.frame(&mut app, vec![]);
+        }
+        let from = app.volume_handle(Face::XMax).expect("its handle");
+        let to = app.volume_handle(Face::XMin).unwrap();
+        let along = (from - to).normalized();
+        shot.frame(&mut app, vec![egui::Event::PointerMoved(from)]);
+        shot.frame(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        for i in 1..=6 {
+            shot.frame(
+                &mut app,
+                vec![egui::Event::PointerMoved(from + along * 10. * i as f32)],
+            );
+        }
+        assert!(app.volume_dragging().is_some(), "{}", app.status);
+        // Held: the frames of the snapshot keep the button down.
+        shot.snap(&mut app, &dir, &format!("volume-handle-drag-{suffix}"));
+
+        // The plate, fitted: 600 mm on every side, 1800 mm downstream.
+        let mut app = plate_study(fixtures, GEOMETRY, &format!("volume-plate-fit-{suffix}"));
+        app.select_volume();
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("volume-plate-fit-{suffix}"));
+
+        // Boundary conditions: the inflow on its line.
+        let mut app = open("volume-inflow", BOUNDARY_CONDITIONS);
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("volume-inflow-line-{suffix}"));
+
+        // Boundary conditions: a double-click on a face opens its dialog.
+        let mut app = open("volume-face-double-click", BOUNDARY_CONDITIONS);
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![]);
+        shot.frame(&mut app, vec![]);
+        let at = app
+            .volume_cache
+            .as_ref()
+            .unwrap()
+            .point_inside(Face::XMin as usize);
+        shot.click_at(&mut app, at, egui::PointerButton::Primary);
+        shot.click_at(&mut app, at, egui::PointerButton::Primary);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        assert!(app.boundary_dialog.is_some(), "{}", app.status);
+        shot.snap(
+            &mut app,
+            &dir,
+            &format!("volume-face-double-click-{suffix}"),
+        );
+
+        // The plate's cell size: on Mesh and in Messages.
+        let mut app = plate_study(fixtures, MESH, &format!("volume-cell-{suffix}"));
+        app.output_started(Some(Operation::Solve));
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("volume-cell-warning-{suffix}"));
+    }
+}

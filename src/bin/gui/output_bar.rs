@@ -159,7 +159,15 @@ impl Workspace {
         state.step = None;
         state.warnings = 0;
         match operation {
-            Some(Operation::Mesh) => state.push(Kind::Info, "Meshing started.", None),
+            Some(Operation::Mesh) => {
+                state.push(Kind::Info, "Meshing started.", None);
+                // The cell size check (#169), where the mesh is made.
+                for (warning, stage) in self.volume_warnings() {
+                    if stage == MESH {
+                        self.output.push(Kind::Warning, warning, Some(stage));
+                    }
+                }
+            }
             Some(Operation::Solve) => {
                 state.history.clear();
                 state.quantity = None;
@@ -178,6 +186,10 @@ impl Workspace {
                 self.output.push(Kind::Info, summary, None);
                 if let Some(warning) = self.material_warning() {
                     self.output.push(Kind::Warning, warning, Some(PHYSICS));
+                }
+                // The External volume's clearances and cell size (#169).
+                for (warning, stage) in self.volume_warnings() {
+                    self.output.push(Kind::Warning, warning, Some(stage));
                 }
             }
             Some(Operation::Create) => state.push(Kind::Info, "Creating the case.", None),

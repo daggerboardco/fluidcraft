@@ -1,0 +1,171 @@
+//! External flow's External volume as a piece of the Design (#169): its row
+//! under Geometry in the Design study tree, its settings, Fit to model, and
+//! what Solve and the mesh setup warn about.
+//!
+//! The box is always there: a document saved without its size opens with
+//! the box its case used ([`super::domain_editor::Editor::settle_legacy_box`]).
+//! Selecting the box (its row, or a click on it in the 3D view away from
+//! Boundary conditions) shows its settings beside the 3D view on Geometry, and
+//! its face handles in the view ([`super::volume_view`]). The Ribbon's
+//! External volume… button, Enter or a double-click on the row, and the
+//! Geometry row's right-click menu open the same settings as a dialog.
+//! Every change is a named command (docs/adr/0015): Edit External volume
+//! (a value typed or stepped), Move External volume face (a handle
+//! dragged) and Fit External volume to model.
+use super::commands::{Change, EDIT_EXTERNAL_VOLUME, FIT_EXTERNAL_VOLUME};
+use super::*;
+use fluidcraft::geometry_tree::Key;
+
+impl Workspace {
+    /// The External volume is selected: its row under Geometry, or the box
+    /// clicked in the view (External flow only).
+    pub(super) fn volume_selected(&self) -> bool {
+        !self.domain.internal() && self.geometry_tree.selected == Some(Key::FlowBox)
+    }
+
+    /// Select the External volume, as its row under Geometry does: the
+    /// Geometry branch opens with its settings beside the view.
+    pub(super) fn select_volume(&mut self) {
+        if self.domain.internal() {
+            return;
+        }
+        if self.stage != GEOMETRY {
+            self.navigate(Route::Setup(GEOMETRY));
+        }
+        if self.stage != GEOMETRY {
+            return;
+        }
+        self.select_piece(&Key::FlowBox);
+        let index = self
+            .geometry_pieces()
+            .iter()
+            .position(|p| p.key == Key::FlowBox);
+        if let Some(index) = index {
+            self.browser
+                .reveal(study_tree::child_id(GEOMETRY, index as u32));
+        }
+    }
+
+    /// While a document is loading: a box saved without its size becomes
+    /// the box its case used once the model's size is known, or keeps the
+    /// generated one-metre cube's values with no model (#169). Not a command: the box
+    /// is the one the case was already written with, and Open clears the
+    /// history. It runs only while [`Workspace::legacy_box_pending`] holds,
+    /// which document replacement sets and which the first command, or the
+    /// settling itself, clears; a box still generated later (Undo back to
+    /// one) is settled only by a command (Import geometry, or an edit).
+    pub(super) fn settle_legacy_box(&mut self) {
+        if !self.legacy_box_pending {
+            return;
+        }
+        if !self.domain.generated() {
+            self.legacy_box_pending = false;
+        } else if self.geometry.trim().is_empty() {
+            self.domain.keep_baseline_box();
+            self.legacy_box_pending = false;
+        } else if let Some(model) = self.preview_bounds() {
+            self.domain.make_generated_box_explicit(model);
+            self.legacy_box_pending = false;
+        }
+    }
+
+    /// After the External volume's values were drawn for editing: a change
+    /// since `before` makes the box explicit and is (or continues) one
+    /// Edit External volume command, recorded once the value is no longer
+    /// being typed or dragged (docs/adr/0015, #169).
+    pub(super) fn track_volume_edit(&mut self, ui: &egui::Ui, before: commands::VolumeState) {
+        if self.volume_state() != before {
+            self.domain.enabled = true;
+            self.begin_volume_edit(EDIT_EXTERNAL_VOLUME, before);
+        }
+        let ctx = ui.ctx();
+        let editing = ctx.dragged_id().is_some() || ctx.text_edit_focused();
+        if !editing {
+            self.commit_drafts();
+        }
+    }
+
+    /// The External volume's settings, beside the 3D view or in its dialog; the
+    /// id of their first control. Each change is a named command: a typed
+    /// or dragged value is one Edit External volume once the edit ends (or
+    /// [`Workspace::commit_drafts`] runs first), and Fit to model is Fit
+    /// External volume to model.
+    pub(super) fn volume_settings(&mut self, ui: &mut egui::Ui) -> egui::Id {
+        let before = self.volume_state();
+        let model = self.preview_bounds();
+        let (first, fit) = self.domain.flow_box(ui, model);
+        self.track_volume_edit(ui, before);
+        if fit {
+            self.fit_volume();
+        }
+        first
+    }
+
+    /// Fit to model: #17's clearances around the previewed model, as one
+    /// command (#169). Says what it did, and when the cell size it chose is
+    /// larger than half the model's smallest extent.
+    pub(super) fn fit_volume(&mut self) -> bool {
+        let Some(model) = self.preview_bounds() else {
+            self.status = domain_editor::NEEDS_MODEL_SIZE.into();
+            return false;
+        };
+        self.commit_drafts();
+        let mut fitted = self.domain.setup.clone();
+        fluidcraft::external_volume::fit(&mut fitted, &model);
+        let after = commands::VolumeState {
+            fits_model: false,
+            enabled: true,
+            size: commands::VolumeSize::of(&fitted),
+        };
+        let changed = self.execute(FIT_EXTERNAL_VOLUME, Change::Volume(after));
+        let unit = self
+            .domain
+            .units
+            .unit("cell_size", fluidcraft::units::Quantity::Length);
+        self.status = format!(
+            "External volume fitted to the model: {} H downstream and {} H on every other side; cells of {}.",
+            fluidcraft::external_volume::DOWNSTREAM_H,
+            fluidcraft::external_volume::OTHER_H,
+            super::domain_editor::length_text(unit, self.domain.setup.cell_size)
+        );
+        if let Some(warning) = self.domain.cell_warning(Some(model)) {
+            self.status = format!("{} {warning}", self.status);
+        }
+        changed
+    }
+
+    /// What Solve warns about the External volume without blocking (#169):
+    /// each side closer to the model than #17 asks (linked to Geometry), and
+    /// a background cell larger than half the model's smallest extent
+    /// (linked to Mesh).
+    pub(super) fn volume_warnings(&self) -> Vec<(String, usize)> {
+        if self.domain.internal() || self.geometry.trim().is_empty() {
+            return Vec::new();
+        }
+        let Some(model) = self.preview_bounds() else {
+            return Vec::new();
+        };
+        let short = if self.domain.enabled {
+            fluidcraft::external_volume::short_clearances(&self.domain.setup, &model)
+        } else {
+            Vec::new()
+        };
+        let mut warnings: Vec<(String, usize)> = (short.iter())
+            .map(|short| (self.domain.clearance_warning(short), GEOMETRY))
+            .collect();
+        if let Some(warning) = self.domain.cell_warning(Some(model)) {
+            warnings.push((warning, MESH));
+        }
+        warnings
+    }
+
+    /// The Ribbon's, the row's and the Geometry menu's External volume…:
+    /// select the box and open its settings with focus in them.
+    pub(super) fn open_volume_settings(&mut self, back: Option<egui::Id>) {
+        if self.domain.internal() {
+            return;
+        }
+        self.select_volume();
+        self.open_geometry_dialog(geometry_dialogs::GeometryDialog::ExternalVolume, back);
+    }
+}

@@ -373,7 +373,7 @@ fn the_six_faces_are_listed_with_or_without_a_set_size() {
         }
         assert_eq!(
             app.branch_settings(Branch::BoundaryConditions),
-            "x-min → x-max"
+            "x-min 0.1 m/s → x-max"
         );
         // The faces' legend in the 3D view (#184).
         let legend: Vec<String> = app.condition_legend().into_iter().map(|(_, t)| t).collect();
@@ -477,7 +477,7 @@ fn the_inlet_and_outlet_can_move_to_any_face() {
     );
     assert_eq!(
         app.branch_settings(Branch::BoundaryConditions),
-        "y-max → y-min"
+        "y-max 2 m/s → y-min"
     );
     assert_eq!(app.condition_rows()[4].label, "z-min · No-slip wall");
 }
@@ -991,5 +991,60 @@ fn undo_says_the_faces_values_in_their_units() {
         assert!(status.contains("x-min Velocity 100 mm/s"), "{status}");
         assert!(!status.contains(" m/s"), "{status}");
         assert!(!status.contains(" Pa"), "{status}");
+    }
+}
+
+/// #169: the Boundary conditions branch line shows each face that lets flow
+/// in with its value in its field's unit, so a new External flow study's
+/// 0.1 m/s is always on screen, and follows a unit chosen for the field.
+#[test]
+fn the_branch_line_shows_each_inflow_with_its_value() {
+    use fluidcraft::units::Unit;
+    let mut app = Workspace::default();
+    assert_eq!(
+        app.branch_settings(Branch::BoundaryConditions),
+        "x-min 0.1 m/s → x-max"
+    );
+    assert!(app.execute(
+        commands::CHANGE_UNIT,
+        commands::Change::FieldUnit {
+            key: super::velocity_key("x-min"),
+            unit: Some(Unit::MillimetrePerSecond),
+        }
+    ));
+    assert_eq!(
+        app.branch_settings(Branch::BoundaryConditions),
+        "x-min 100 mm/s → x-max"
+    );
+    // A second inflow, a volume flow rate, is listed with its own value.
+    app.domain.setup.faces.set(
+        Face::ZMin,
+        Boundary::VolumeFlowRate {
+            volume_flow_m3_s: 0.001,
+            profile: Default::default(),
+            reverse: false,
+        },
+    );
+    assert_eq!(
+        app.branch_settings(Branch::BoundaryConditions),
+        "x-min 100 mm/s, z-min 60 L/min → x-max"
+    );
+}
+
+/// #169: the inflow is on screen at every size: External flow's Boundary
+/// conditions row shows its line under the name, not cut off beside it.
+#[test]
+fn the_inflow_line_is_painted_at_every_size() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let texts = crate::stage_layout_tests::painted_texts(&out);
+        assert!(
+            texts.iter().any(|(t, _)| t == "x-min 0.1 m/s → x-max"),
+            "{size:?}: {texts:?}"
+        );
     }
 }

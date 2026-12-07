@@ -139,7 +139,7 @@ const COLLIDING_READS: [(&str, &str); 2] = [
 /// COMMAND entry names one. Field `*` is any setting, for the command
 /// layer itself and document replacement. Every entry must still match a
 /// write (a stale entry fails the test).
-pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 24] = [
+pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 28] = [
     // The command layer: these functions are what a command runs.
     ("commands.rs", "write", "*", "", "the command layer: a command's value written"),
     ("commands.rs", "put_model", "*", "", "the command layer: Undo and Redo of Import geometry"),
@@ -153,6 +153,35 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 24] = [
         "the command layer: Import geometry's flow box fit, kept in the import's result so Undo puts it back (docs/adr/0023)",
     ),
     ("boundary_conditions.rs", "put_boundaries", "domain", "", "the command layer: a boundary-conditions command"),
+    ("commands.rs", "put_volume", "domain", "", "the command layer: an External volume command's box (#169)"),
+    (
+        "volume_panel.rs",
+        "volume_settings",
+        "domain",
+        "self.domain.flow_box(",
+        "the command layer: the External volume's settings drawn for editing; track_volume_edit records the change as Edit External volume (#169)",
+    ),
+    (
+        "volume_panel.rs",
+        "track_volume_edit",
+        "domain",
+        "",
+        "the command layer: an External volume edit (its settings, the Mesh cell size), changed live and recorded as one Edit External volume when it ends (commit_drafts, #169)",
+    ),
+    (
+        "volume_view.rs",
+        "drag_volume_face",
+        "domain",
+        "",
+        "the command layer: a face handle's drag, changed live and recorded as one Move External volume face when it ends (#169)",
+    ),
+    (
+        "volume_panel.rs",
+        "settle_legacy_box",
+        "domain",
+        "",
+        "document loading: a box saved without its size becomes the one its case was written with (#169)",
+    ),
     ("geometry_import.rs", "import_model", "face_names", "", "run by the Import geometry command, which records the names"),
     ("geometry_import.rs", "import_model", "face_fingerprints", "", "run by the Import geometry command, which records them"),
     // Document replacement (Open, New, Close, recovery, a scenario switch).
@@ -181,13 +210,6 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 24] = [
     ("physics.rs", "physics_stage", "domain", "self.domain.momentum_settings(", "NOT YET A COMMAND: Momentum settings; Solve dialog #30"),
     ("gui.rs", "editor", "domain", "self.domain.mesh_settings(", "NOT YET A COMMAND: the Mesh panel's settings; Mesh Sizes dialog #29"),
     ("gui.rs", "editor", "layers", "&mut self.layers", "NOT YET A COMMAND: the Mesh panel's wall layers; Mesh Sizes dialog #29"),
-    (
-        "geometry_dialogs.rs",
-        "geometry_dialog_ui",
-        "domain",
-        "self.domain.flow_box(",
-        "NOT YET A COMMAND: the External volume dialog's flow box; #36",
-    ),
 ];
 
 /// The production code of a source file: every line except the test

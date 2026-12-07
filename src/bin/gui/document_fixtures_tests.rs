@@ -515,6 +515,7 @@ fn every_fixture_folder_is_tested() {
             "before-150-boundary-conditions",
             "before-158-advection",
             "before-160-run-control",
+            "before-169-generated-box",
             "before-181-pressure-pa",
             "before-182-external-volume-faces",
             "before-182-initial-conditions",
@@ -653,5 +654,77 @@ fn my_materials_open_and_save() {
         assert!(mine.named("Fixture oil", MaterialType::Fluid).is_some());
         assert!(mine.named("Fixture alloy", MaterialType::Solid).is_some());
         mine.save(&path).unwrap();
+    }
+}
+
+/// #169: a document saved without the External volume's size (`domain_enabled`
+/// false, External flow) opens unchanged and saves unchanged; once its
+/// model's size is known the box is the one its case generated, made
+/// explicit, and the case is written with the same mesh dictionaries and
+/// fields as before.
+#[test]
+fn a_study_saved_without_the_external_volume_size_169_keeps_its_case_files() {
+    round_trip("before-169-generated-box", |app| {
+        assert!(
+            !app.domain.enabled,
+            "kept as saved until the model is known"
+        );
+        assert!(!app.domain.internal());
+        assert_eq!(app.domain.setup.cell_size, 0.05);
+        assert_eq!(
+            app.domain.setup.faces.get(fluidcraft::domain::Face::YMin),
+            &Boundary::Wall {}
+        );
+    });
+    let (tmp, document) = copy("before-169-generated-box");
+    let mut app = open(&document);
+    // Its model: a 20 mm cube.
+    let cube = super::super::template_tests::cube_stl(tmp.path());
+    app.geometry = cube;
+    app.scale = 0.001;
+    app.preview_geometry();
+    super::super::home::tests::drain(&mut app);
+    let model = app.preview_bounds().expect("the model's size");
+    // The case as the build before #169 wrote it: the generated box.
+    let write = |app: &Workspace, name: &str| -> std::collections::BTreeMap<String, String> {
+        let case = tmp.path().join(name);
+        let mut command = app.create_command();
+        if let Command::New { path, .. } = &mut command {
+            *path = case.clone();
+        }
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(fluidcraft::cli::run(fluidcraft::cli::Args { command }))
+            .unwrap();
+        [
+            "system/blockMeshDict",
+            "system/snappyHexMeshDict",
+            "0/U",
+            "0/p",
+            "0/nut",
+            "0/nuTilda",
+        ]
+        .into_iter()
+        .map(|f| (f.to_owned(), std::fs::read_to_string(case.join(f)).unwrap()))
+        .collect()
+    };
+    assert!(!app.domain.enabled);
+    let before = write(&app, "before");
+    app.settle_legacy_box();
+    assert!(
+        app.domain.enabled,
+        "explicit once the model's size is known"
+    );
+    assert_eq!(
+        app.domain.setup.envelope(),
+        fluidcraft::meshing::generated_box(&model)
+    );
+    assert!(
+        app.history.undo_names().is_empty(),
+        "not a command: the same box"
+    );
+    let after = write(&app, "after");
+    for (file, text) in &before {
+        assert_eq!(&after[file], text, "{file}");
     }
 }

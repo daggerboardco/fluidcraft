@@ -789,6 +789,16 @@ fn tree_branch_rows_have_no_icons() {
         .rows
         .iter()
         .filter(|r| r.fold.is_none())
+        // A Geometry piece (the External volume, #169) has its eye.
+        .filter(|r| {
+            !matches!(
+                super::study_tree::target(r.id),
+                Some(super::study_tree::Target::Child {
+                    stage: GEOMETRY,
+                    ..
+                })
+            )
+        })
         .map(|r| r.rect)
         .collect();
     // Icons are drawn from their own textures; text uses the font atlas.
@@ -818,7 +828,7 @@ fn focused_node(output: egui::FullOutput) -> (Option<String>, egui::accesskit::T
 }
 
 /// One key, then the focused node's label once it has settled.
-fn key_focus(
+pub(super) fn key_focus(
     app: &mut Workspace,
     ctx: &egui::Context,
     size: egui::Vec2,
@@ -951,6 +961,11 @@ fn space_opens_a_tree_row() {
         app.navigate(Route::Setup(GEOMETRY));
         frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(tab_into_tree(&mut app, &ctx, size), "Geometry");
+        // Its row: the External volume (#169).
+        assert_eq!(
+            key_focus(&mut app, &ctx, size, ArrowDown).as_deref(),
+            Some("External volume")
+        );
         assert_eq!(
             key_focus(&mut app, &ctx, size, ArrowDown).as_deref(),
             Some("Scenario 1")
@@ -993,6 +1008,8 @@ fn the_tree_is_walked_with_the_arrow_keys_and_enter_opens_a_branch() {
         let walk = [
             "Design 1",
             "Geometry",
+            // Its row: the External volume (#169).
+            "External volume",
             "Scenario 1",
             "Materials",
             // Its rows: the flow box, with no material yet.
@@ -1833,9 +1850,14 @@ fn every_branch_row_is_a_tree_item_with_its_state_as_description() {
             );
             // Materials lists the flow box under Unassigned, and Boundary
             // conditions the External volume's six faces (#182), open.
+            // Geometry holds the External volume's row (#169).
             let folds = matches!(
                 branch,
-                Branch::Design | Branch::Scenario | Branch::Materials | Branch::BoundaryConditions
+                Branch::Design
+                    | Branch::Geometry
+                    | Branch::Scenario
+                    | Branch::Materials
+                    | Branch::BoundaryConditions
             );
             assert_eq!(row.is_expanded(), folds.then_some(true), "{name}");
         }
@@ -2202,7 +2224,19 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                     "{}",
                     tool.label
                 );
-                if tool.action.is_some() {
+                if tool.action == Some(geometry_dialogs::action::EXTERNAL_VOLUME) {
+                    // External volume opens its settings, over Geometry, with
+                    // the box selected (#169).
+                    assert_eq!(
+                        app.geometry_dialog.map(|d| d.dialog),
+                        Some(geometry_dialogs::GeometryDialog::ExternalVolume),
+                        "{size:?}: {}",
+                        tool.label
+                    );
+                    assert!(app.volume_selected());
+                    app.geometry_dialog = None;
+                    app.geometry_tree.selected = None;
+                } else if tool.action.is_some() {
                     // Import geometry runs the Geometry menu's action: the
                     // file chooser opens, over Geometry.
                     let opened = (0..2000).any(|_| {

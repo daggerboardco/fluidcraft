@@ -1,0 +1,69 @@
+{
+  "setup": {
+    "domain_enabled": false,
+    "domain_setup": {
+      "cell_size": 0.05,
+      "envelope_max": [
+        2.0,
+        2.0,
+        2.0
+      ],
+      "envelope_min": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "faces": {
+        "x-max": {
+          "pressure_pa": 0.0,
+          "type": "pressure_outlet"
+        },
+        "x-min": {
+          "speed": 0.25,
+          "type": "velocity_inlet"
+        },
+        "y-max": {
+          "type": "slip"
+        },
+        "y-min": {
+          "type": "wall"
+        },
+        "z-max": {
+          "type": "slip"
+        },
+        "z-min": {
+          "type": "slip"
+        }
+      },
+      "fluid_point": [
+        0.05,
+        0.05,
+        0.05
+      ],
+      "internal": null
+    },
+    "face_fingerprints": [],
+    "face_name_choices": [],
+    "face_names": [],
+    "field_units": {},
+    "flow_box_fits_model": false,
+    "fluid": null,
+    "initial_conditions": {},
+    "layers": true,
+    "materials": {
+      "assignments": {},
+      "environment": {
+        "pressure_pa": 101325.0,
+        "temperature_k": 293.15
+      },
+      "local": {},
+      "version": 1
+    },
+    "ranks": 3,
+    "scale": 0.0010000000474974513,
+    "solve_settings": {},
+    "temperature": 293.15,
+    "unit_system": "mm",
+    "unplaced_conditions": {}
+  }
+}
