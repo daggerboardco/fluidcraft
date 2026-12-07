@@ -2424,6 +2424,71 @@ cp "$(dirname "$0")/faces.3mf" "$out"
         assert_eq!(saved_preview(&path), (false, false));
     }
 
+    /// #41: putting back a kept preview whose read fails (the model file
+    /// changed again during it) keeps neither the stored preview nor the
+    /// opened one nor the source digest; a failed read of a new preview
+    /// leaves them as they are.
+    #[test]
+    fn a_failed_restore_keeps_no_preview() {
+        for restoring in [true, false] {
+            let dir = crate::test_dirs::tempdir().unwrap();
+            let (mut app, _root) = step_pipe_in(dir.path(), "restore-fails");
+            assert!(app.preview_store.is_some());
+            let digest = app.source_digest.clone();
+            let (send, receive) = std::sync::mpsc::channel();
+            app.reading_preview = true;
+            app.restoring_preview = restoring;
+            app.preview_read = Some(receive);
+            send.send(Err("the model file changed".into())).unwrap();
+            app.poll_preview();
+            assert_eq!(app.preview_store.is_none(), restoring, "{restoring}");
+            assert!(app.opened_preview.is_none(), "{restoring}");
+            if restoring {
+                assert_eq!(app.source_digest, None);
+            } else {
+                assert_eq!(app.source_digest, digest);
+            }
+            assert!(!app.restoring_preview);
+            assert!(
+                app.status.starts_with("Preview unavailable"),
+                "{}",
+                app.status
+            );
+        }
+    }
+
+    /// Review of #209: the read that puts back a kept preview is marked as
+    /// a restore by the code that starts it (a preview read with a kept
+    /// digest), and no other read is: each case starts from the opposite
+    /// mark, so a read that left it alone fails here.
+    #[test]
+    fn a_read_is_a_restore_only_when_it_puts_back_a_kept_preview() {
+        for (preview, kept, restoring) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            let dir = crate::test_dirs::tempdir().unwrap();
+            let (mut app, root) = step_pipe_in(dir.path(), "restore-mark");
+            let digest = kept.then(|| "a kept preview's digest".to_string());
+            app.restoring_preview = !restoring;
+            app.reading_preview = preview;
+            let path = if preview {
+                root.join("pipe.step")
+            } else {
+                root.clone()
+            };
+            app.read_surface_background(path, preview, app.scale, digest);
+            assert_eq!(
+                app.restoring_preview, restoring,
+                "preview {preview}, kept {kept}"
+            );
+            drain(&mut app);
+            assert!(!app.restoring_preview, "taken when the read ends");
+        }
+    }
+
     /// Review of #147 (round 2), finding 4: the model file is overwritten
     /// in place (same path) after its preview, and nothing is previewed
     /// since. Save keeps the new bytes as the source and neither the old
