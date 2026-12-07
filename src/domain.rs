@@ -1111,6 +1111,44 @@ STL
             .is_err());
     }
 
+    /// Outer faces read from any JSON (a document's too, whose keys are not
+    /// checked twice as the command line's are): each group once, by name.
+    #[test]
+    fn outer_faces_are_read_by_group_once_each() {
+        let read = |text: &str| serde_json::from_str::<OuterFaces>(text);
+        assert_eq!(
+            read(r#"{"upper":"wall","sides":"slip"}"#).unwrap(),
+            OuterFaces {
+                upper: Side::Wall,
+                ..Default::default()
+            }
+        );
+        for (text, says) in [
+            (
+                r#"{"lower":"wall","lower":"slip"}"#,
+                "Outer faces: `lower` is given twice",
+            ),
+            (
+                r#"{"outlet":"wall"}"#,
+                "Outer faces: the outlet keeps its condition",
+            ),
+            (
+                r#"{"front":"wall"}"#,
+                "Outer faces: unknown side group `front`",
+            ),
+            (
+                r#"{"sides":"open"}"#,
+                "Outer faces `sides`: unknown variant `open`",
+            ),
+            (
+                r#""wall""#,
+                "Outer faces: the External volume's side groups",
+            ),
+        ] {
+            let error = read(text).unwrap_err().to_string();
+            assert!(error.contains(says), "{text}: {error}");
+        }
+    }
     /// Internal flow has no External volume: a setup with a side group set
     /// is refused with a message, not written without it (#159).
     #[test]
