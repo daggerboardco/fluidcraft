@@ -50,10 +50,11 @@
     },
     {
       "name": "Turbulent: k-omega SST, 1.0 m/s",
-      "description": "Re ≈ 10,000 with the k-omega SST model, 5 % inlet intensity, 0.7 mm mixing length and 5 finer wall layers for wall functions; set up, not solved.",
+      "description": "Re ≈ 10,000 with the k-omega SST model, 5 % inlet intensity, 0.7 mm mixing length and 5 wall layers (Layer factor 1.2: first cell centre at y+ ≈ 2.5) for wall functions; set up, not solved.",
       "internal": {
         "cell_size": 0.0005,
         "wall_layers": 5,
+        "layer_factor": 1.2,
         "momentum": {
           "model": "k_omega_sst",
           "turbulence_intensity": 0.05,

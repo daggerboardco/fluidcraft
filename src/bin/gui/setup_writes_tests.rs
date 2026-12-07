@@ -139,7 +139,7 @@ const COLLIDING_READS: [(&str, &str); 2] = [
 /// COMMAND entry names one. Field `*` is any setting, for the command
 /// layer itself and document replacement. Every entry must still match a
 /// write (a stale entry fails the test).
-pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 28] = [
+pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 27] = [
     // The command layer: these functions are what a command runs.
     ("commands.rs", "write", "*", "", "the command layer: a command's value written"),
     ("commands.rs", "put_model", "*", "", "the command layer: Undo and Redo of Import geometry"),
@@ -153,6 +153,7 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 28] = [
         "the command layer: Import geometry's flow box fit, kept in the import's result so Undo puts it back (docs/adr/0023)",
     ),
     ("boundary_conditions.rs", "put_boundaries", "domain", "", "the command layer: a boundary-conditions command"),
+    ("mesh_sizes.rs", "put_mesh", "*", "", "the command layer: a mesh-sizes command, the dialog's Apply (#29)"),
     ("commands.rs", "put_volume", "domain", "", "the command layer: an External volume command's box (#169)"),
     (
         "volume_panel.rs",
@@ -208,8 +209,6 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 28] = [
     // the dialog its issue specifies, which must make them commands.
     ("physics.rs", "set_flow_type", "domain", "self.domain.set_internal(", "NOT YET A COMMAND: Flow type (Physics); #125"),
     ("physics.rs", "physics_stage", "domain", "self.domain.momentum_settings(", "NOT YET A COMMAND: Momentum settings; Solve dialog #30"),
-    ("gui.rs", "editor", "domain", "self.domain.mesh_settings(", "NOT YET A COMMAND: the Mesh panel's settings; Mesh Sizes dialog #29"),
-    ("gui.rs", "editor", "layers", "&mut self.layers", "NOT YET A COMMAND: the Mesh panel's wall layers; Mesh Sizes dialog #29"),
 ];
 
 /// The production code of a source file: every line except the test
@@ -1007,16 +1006,16 @@ fn a_method_is_a_read_only_when_nothing_declares_it_with_mut_self() {
 #[test]
 fn a_not_yet_a_command_exception_covers_only_its_call() {
     let source = r#"impl Workspace {
-    fn editor(&mut self, ui: &mut egui::Ui) {
+    fn physics_stage(&mut self, ui: &mut egui::Ui) {
         self.domain
-            .mesh_settings(ui, &mut self.layers, true);
+            .momentum_settings(ui, true);
         self.domain.set_internal(true);
     }
 }
 "#;
     assert_eq!(
-        bypasses(&[("gui.rs".into(), source.into())]),
-        ["gui.rs:5 (editor, domain): self.domain.set_internal(true);"]
+        bypasses(&[("physics.rs".into(), source.into())]),
+        ["physics.rs:5 (physics_stage, domain): self.domain.set_internal(true);"]
     );
     for (_, _, _, call, reason) in ALLOWED {
         if reason.starts_with("NOT YET A COMMAND") {

@@ -567,45 +567,6 @@ impl Editor {
         ))
     }
 
-    /// Mesh stage: cell size and wall layers.
-    pub fn mesh_settings(
-        &mut self,
-        ui: &mut egui::Ui,
-        layers: &mut bool,
-        part: bool,
-        model: Option<BoundingBox>,
-    ) {
-        if let Some(flow) = &mut self.setup.internal {
-            ui.label("The mesh fills the fluid region from a point found inside the fluid near the inlet.");
-            self.units.value(
-                ui,
-                &length(
-                    "Internal-flow cell size",
-                    "internal_cell_size",
-                    Some(1e-5..=0.1),
-                    0.0001,
-                    1e-6,
-                ),
-                &mut flow.cell_size,
-            );
-            number(ui, "Wall layers", &mut flow.wall_layers, Some(0..=10), 1.0);
-            return;
-        }
-        // An edit is an Edit External volume command, which makes the box
-        // explicit ([`super::Workspace::track_volume_edit`], #169).
-        self.units.value(
-            ui,
-            &length("Background cell size", "cell_size", None, 0.001, 1e-6),
-            &mut self.setup.cell_size,
-        );
-        if let Some(warning) = self.cell_warning(model) {
-            ui.colored_label(WARNING_COLOUR, warning);
-        }
-        if part {
-            ui.checkbox(layers, "Generate boundary layers");
-        }
-    }
-
     // Only what blocks generation; the Design study tree says when a branch is done.
     fn problem(&self, ui: &mut egui::Ui, solid: Option<BoundingBox>) {
         if !self.enabled {
@@ -712,121 +673,11 @@ fn momentum(ui: &mut egui::Ui, flow: &mut InternalFlow, units: &mut FieldUnits) 
     }
 }
 
-/// Labelled numeric field: the label is drawn and is the field's accessible
-/// name. Up and Down step it by `step` within `range` (#77, `spin`).
-fn number<T: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut T,
-    range: Option<std::ops::RangeInclusive<T>>,
-    step: f64,
-) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(label);
-        let response = super::spin::number(ui, value, range, step);
-        let name = label.to_owned();
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_label(name));
-    });
-}
 /// A volume flow rate starts at 0.1 L/s.
 pub(super) use super::boundary_conditions::VOLUME_FLOW_START;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "gui-tests")]
-    impl Editor {
-        /// The Mesh stage (Boundary conditions has no panel since #150).
-        fn show(&mut self, ui: &mut egui::Ui, _boundaries: bool, _solid: Option<BoundingBox>) {
-            self.mesh_settings(ui, &mut false, false, None);
-        }
-    }
-    #[cfg(feature = "gui-tests")]
-    #[test]
-    fn scalar_names_survive_keyboard_edit_mode() {
-        for (internal, boundaries, label) in [
-            (false, false, "Background cell size [mm]"),
-            (true, false, "Internal-flow cell size [mm]"),
-            (true, false, "Wall layers"),
-        ] {
-            let ctx = solidcraft_ui_kit::test_support::context();
-            ctx.enable_accesskit();
-            let mut editor = Editor {
-                enabled: true,
-                ..Default::default()
-            };
-            editor.setup.internal = internal.then(InternalFlow::default);
-            let mut frame = |events| {
-                let mut out = ctx.run_ui(
-                    egui::RawInput {
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| editor.show(ui, boundaries, None),
-                );
-                out.textures_delta.clear();
-                out.platform_output.accesskit_update.unwrap()
-            };
-            frame(vec![]);
-            let tree = frame(vec![]);
-            let (id, _) = tree
-                .nodes
-                .iter()
-                .find(|(_, n)| n.label() == Some(label) && n.role() != egui::accesskit::Role::Label)
-                .unwrap();
-            frame(vec![egui::Event::AccessKitActionRequest(
-                egui::accesskit::ActionRequest {
-                    action: egui::accesskit::Action::Focus,
-                    target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: *id,
-                    data: None,
-                },
-            )]);
-            let tree = frame(vec![]);
-            assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some(label)));
-            let tree = frame(vec![]);
-            assert!(ctx.text_edit_focused());
-            assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some(label)));
-        }
-    }
-    #[cfg(feature = "gui-tests")]
-    #[test]
-    fn internal_flow_controls_publish_names_and_values() {
-        let ctx = solidcraft_ui_kit::test_support::context();
-        ctx.enable_accesskit();
-        let mut editor = Editor {
-            enabled: true,
-            ..Default::default()
-        };
-        editor.setup.internal = Some(InternalFlow::default());
-        for (boundaries, expected) in [(
-            false,
-            vec![
-                ("Internal-flow cell size [mm]", None),
-                ("Wall layers", None),
-            ],
-        )] {
-            let mut tree = None;
-            for _ in 0..2 {
-                let mut out =
-                    ctx.run_ui(Default::default(), |ui| editor.show(ui, boundaries, None));
-                out.textures_delta.clear();
-                tree = out.platform_output.accesskit_update;
-            }
-            let tree = tree.unwrap();
-            for (label, value) in expected {
-                let node = tree
-                    .nodes
-                    .iter()
-                    .map(|(_, n)| n)
-                    .find(|n| n.label() == Some(label) && n.role() != egui::accesskit::Role::Label)
-                    .unwrap_or_else(|| panic!("missing named control {label}"));
-                if let Some(value) = value {
-                    assert_eq!(node.value(), Some(value), "{label}");
-                }
-            }
-        }
-    }
     #[cfg(feature = "gui-tests")]
     fn harness() -> (egui::Context, Editor) {
         let ctx = solidcraft_ui_kit::test_support::context();
@@ -837,23 +688,6 @@ mod tests {
         };
         editor.setup.internal = Some(InternalFlow::default());
         (ctx, editor)
-    }
-    #[cfg(feature = "gui-tests")]
-    fn frame(
-        ctx: &egui::Context,
-        editor: &mut Editor,
-        boundaries: bool,
-        events: Vec<egui::Event>,
-    ) -> egui::accesskit::TreeUpdate {
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                events,
-                ..Default::default()
-            },
-            |ui| editor.show(ui, boundaries, None),
-        );
-        out.textures_delta.clear();
-        out.platform_output.accesskit_update.unwrap()
     }
     #[cfg(feature = "gui-tests")]
     fn physics(
@@ -948,16 +782,13 @@ mod tests {
     fn length_fields_show_and_take_the_model_unit_and_store_metres() {
         use egui::accesskit::{Action, ActionData, ActionRequest, TreeId, TreeUpdate};
         type Field = fn(&Editor) -> f64;
-        // Stage (0 Flow box, 1 Mesh, 2 Physics), name, internal flow, stored value.
-        let fields: [(u8, &str, bool, Field); 6] = [
+        // Stage (0 Flow box, 2 Physics), name, internal flow, stored value.
+        // (The Mesh lengths are in Mesh sizes…, #29: mesh_sizes_tests.)
+        let fields: [(u8, &str, bool, Field); 4] = [
             (0, "Envelope minimum", false, |e| e.setup.envelope_min[0]),
             (0, "Envelope maximum", false, |e| e.setup.envelope_max[1]),
             (0, "Retained exterior fluid point", false, |e| {
                 e.setup.fluid_point[2]
-            }),
-            (1, "Background cell size", false, |e| e.setup.cell_size),
-            (1, "Internal-flow cell size", true, |e| {
-                e.setup.internal.as_ref().unwrap().cell_size
             }),
             (2, "Inlet mixing length", true, |e| {
                 match e.setup.internal.as_ref().unwrap().momentum {
@@ -995,7 +826,6 @@ mod tests {
                             0 => {
                                 editor.flow_box(ui, None);
                             }
-                            1 => editor.mesh_settings(ui, &mut false, false, None),
                             _ => editor.momentum_settings(ui),
                         },
                     );
@@ -1090,39 +920,6 @@ mod tests {
             .find(|(_, n)| n.label() == Some(label) && n.role() != egui::accesskit::Role::Label)
             .unwrap_or_else(|| panic!("no control {label}"))
             .0
-    }
-    #[cfg(feature = "gui-tests")]
-    #[test]
-    fn visible_labels_match_names_and_ranges_are_published() {
-        let (ctx, mut editor) = harness();
-        for (boundaries, controls) in [(
-            false,
-            vec![
-                ("Internal-flow cell size [mm]", Some(1e-2), Some(1e2)),
-                ("Wall layers", Some(0.), Some(10.)),
-            ],
-        )] {
-            frame(&ctx, &mut editor, boundaries, vec![]);
-            let tree = frame(&ctx, &mut editor, boundaries, vec![]);
-            for (label, min, max) in controls {
-                // A value with a unit selector shows its name, and the
-                // selector its unit; the control's name has both.
-                let visible = |text: &str| {
-                    tree.nodes.iter().any(|(_, n)| {
-                        n.role() == egui::accesskit::Role::Label
-                            && (n.value() == Some(text) || n.label() == Some(text))
-                    })
-                };
-                let name = label.split(" [").next().unwrap();
-                assert!(visible(label) || visible(name), "no visible text {label}");
-                let id = node_id(&tree, label);
-                let node = &tree.nodes.iter().find(|(i, _)| *i == id).unwrap().1;
-                if min.is_some() {
-                    assert_eq!(node.min_numeric_value(), min, "{label}");
-                    assert_eq!(node.max_numeric_value(), max, "{label}");
-                }
-            }
-        }
     }
     #[test]
     fn internal_flow_metadata_round_trips_and_switching_back_is_saved() {

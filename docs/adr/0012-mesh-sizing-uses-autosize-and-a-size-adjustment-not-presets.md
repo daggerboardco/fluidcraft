@@ -2,7 +2,7 @@
 
 Users previously typed a background cell size in metres, with no idea of a good value. Coarse, medium and fine presets were considered.
 
-Mesh sizing follows established CFD tools: **Autosize** gives every body and surface a size from the geometry; a **Size adjustment** (0.2 to 5, default 1) scales the size of the selected bodies or surfaces, with Apply changes, Spread changes and Use uniform; a global Resolution factor refines curved areas; gap and surface refinement handle thin passages; **Wall layers** are on by default (3 layers; layer factor 0.45, the height of the whole stack as a fraction of the local cell size; one Layer gradation, Auto = 1.2). Manual sizing in the study's units is the alternative. Defaults are listed in CONTEXT.md.
+Mesh sizing follows established CFD tools: **Autosize** gives every body and surface a size from the geometry; a **Size adjustment** (a slider from 0.2 to 5, default 1; values from 1/64 to 64 can be typed) scales the size of the selected bodies or surfaces, with Apply changes, Spread changes and Use uniform; a global Resolution factor refines curved areas; gap and surface refinement handle thin passages; **Wall layers** are on by default (3 layers; layer factor 0.45, the height of the whole stack as a fraction of the local cell size; one Layer gradation, Auto = 1.2). Manual sizing in the study's units is the alternative. Defaults are listed in CONTEXT.md.
 
 ## Considered options
 

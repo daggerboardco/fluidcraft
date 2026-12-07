@@ -5,7 +5,6 @@
 changes/139-animate-dialog.md:- Animate on the View toolbar on Results, a labelled button like Solve (the film strip and "Animate") that leads the Animation controls at the toolbar's right end: a short dialog chooses which saved times to animate (Resolution High, Medium or Low, or under Advanced an exact start time, end time and time step, and the frames per second), shows the number of frames and the memory they need, and warns when that is more than a third of the available memory. OK reads the chosen saved times with progress and Cancel, then shows the first frame paused with its time; pressing Animate again shows the result loaded before (#139).
 src/bin/gui/documents.rs:"Created unsaved template copy; Save chooses a new destination"
 src/bin/gui/documents.rs:"Opened the example as an unsaved copy at Results; loading the base run's saved field. Save chooses a new destination"
-src/bin/gui/domain_editor.rs:&length("Background cell size", "cell_size", None, 0.001, 1e-6),
 src/bin/gui/examples.rs:"Size {} · version {} · opens at Results with the base run solved; variants are set up in the simulation history, unsolved.",
 src/bin/gui/menu_bar.rs:"Task pane",
 src/bin/gui/preferences/pages.rs:"Show or hide the task pane from the View menu. Layout settings that are kept between sessions come later.",
