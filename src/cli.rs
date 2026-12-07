@@ -75,8 +75,11 @@ pub enum Command {
         initial: Option<Box<crate::initial::Initial>>,
         /// The Scenario's Solve settings as JSON (#157), e.g.
         /// {"advection":"first_order"}: `advection` is `second_order` (the
-        /// default) or `first_order` (docs/adr/0026). A key left out takes
-        /// its default; an unknown key or value is refused.
+        /// default) or `first_order` (docs/adr/0026); `run_control` sets a
+        /// transient run's time step, stop time, optional `time_steps` cap
+        /// and `save_interval` (`{"seconds":…}` or `{"time_steps":…}`), in
+        /// seconds (docs/solve-settings.md, #160). A key left out takes its
+        /// default; an unknown key or value is refused.
         #[arg(long, value_parser = parse_solve_settings)]
         solve_settings: Option<crate::solve_settings::SolveSettings>,
         /// The Environment's absolute pressure in Pa (#150): an absolute
