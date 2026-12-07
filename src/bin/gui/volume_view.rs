@@ -605,16 +605,29 @@ impl Workspace {
                 let near = |at: &egui::Pos2| forced || at.distance(centred) <= 2.0 * size.y + 8.0;
                 let at = match candidates.filter(near).find(fits) {
                     Some(at) => at,
+                    // The nearest clear place anywhere in the view, else
+                    // inside it.
                     None if forced => {
                         let inside = view.shrink(5.0);
-                        egui::pos2(
-                            centred
-                                .x
-                                .clamp(inside.left(), (inside.right() - size.x).max(inside.left())),
-                            centred
-                                .y
-                                .clamp(inside.top(), (inside.bottom() - size.y).max(inside.top())),
-                        )
+                        let grid = (0..=((inside.height() / 6.0) as usize)).flat_map(|row| {
+                            (0..=((inside.width() / 6.0) as usize)).map(move |col| {
+                                inside.min + vec2(col as f32 * 6.0, row as f32 * 6.0)
+                            })
+                        });
+                        grid.filter(fits)
+                            .min_by(|a, b| a.distance(centred).total_cmp(&b.distance(centred)))
+                            .unwrap_or_else(|| {
+                                egui::pos2(
+                                    centred.x.clamp(
+                                        inside.left(),
+                                        (inside.right() - size.x).max(inside.left()),
+                                    ),
+                                    centred.y.clamp(
+                                        inside.top(),
+                                        (inside.bottom() - size.y).max(inside.top()),
+                                    ),
+                                )
+                            })
                     }
                     None => return None,
                 };

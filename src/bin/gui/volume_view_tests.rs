@@ -1355,3 +1355,56 @@ fn the_selected_box_has_room_and_its_handles_never_overlap() {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+/// #169 review: the dragged face's label (the longest) is placed clear of
+/// the view compass and inside the view, at both sizes, for a face whose
+/// handle drags toward the compass.
+#[test]
+fn a_dragged_face_label_keeps_clear_of_the_compass() {
+    use crate::stage_layout_tests::painted_texts;
+    for size in SIZES {
+        let (mut app, root) = pipe_on_geometry("volume-drag-label");
+        let ctx = context();
+        app.select_volume();
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        let from = app.volume_handle(Face::XMax).unwrap();
+        let away = from - app.volume_handle(Face::XMin).unwrap();
+        frame_at(&mut app, &ctx, size, vec![egui::Event::PointerMoved(from)]);
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerButton {
+                pos: from,
+                button: PRIMARY,
+                pressed: true,
+                modifiers: NONE,
+            }],
+        );
+        let mut out = None;
+        for i in 1..=6 {
+            out = Some(frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::PointerMoved(
+                    from + away.normalized() * 10. * i as f32,
+                )],
+            ));
+        }
+        assert_eq!(app.volume_dragging(), Some(Face::XMax), "{size:?}");
+        let texts = painted_texts(&out.unwrap());
+        let (_, rect) = (texts.iter())
+            .find(|(t, _)| t.starts_with("Downstream (x-max): "))
+            .unwrap_or_else(|| panic!("{size:?}: {texts:?}"));
+        let view = app.volume_cache.as_ref().unwrap().rect;
+        assert!(view.contains_rect(*rect), "{size:?}: {rect:?}");
+        assert!(
+            crate::clear_of_compass(view, *rect),
+            "{size:?}: under the compass"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
