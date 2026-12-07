@@ -1,6 +1,6 @@
 # Default units
 
-The unit each quantity starts in, for each **Unit system** (see CONTEXT.md and ADR 0007, 0016). The value fields have their own unit selector, so any of these can be changed per field (not yet the slice offset, in the study's length unit); Preferences → Units changes the defaults, and under This study the open study's Unit system, which is saved with the study and only changes what is shown and typed (the model keeps its size). Values are always stored in SI. Setup and Results use the same defaults.
+The unit each quantity starts in, for each **Unit system** (see CONTEXT.md and ADR 0007, 0016). The value fields have their own unit selector, so any of these can be changed per field (not yet the Plane offset, in the study's length unit); Preferences → Units changes the defaults, and under This study the open study's Unit system, which is saved with the study and only changes what is shown and typed (the model keeps its size). Values are always stored in SI. Setup and Results use the same defaults.
 
 In the foot and inch systems, pressure and volume flow follow the fluid: gases start in in H₂O and cfm, liquids in psi and gpm. Changing the fluid can change that default (ADR 0016); a field that holds a value keeps the unit it is shown in, as part of the same Edit material command (Undo puts both back), and a field with no value entered (an outlet still at 0 Pa, a new outlet, the Environment pressure at 101 325 Pa) follows the new default.
 

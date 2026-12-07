@@ -50,7 +50,7 @@ These are the base run's values with their tolerances. They are recorded in
 | Outlet mean velocity Q / A (mass-conservation sanity check) | 0.1003 m/s | 1 % |
 | Largest \|U\| on the midplane section | 0.1850 m/s | 3 % |
 
-Build evidence: OpenFOAM Foundation 14, 250,346 cells, 14 ranks, final write at 7.86 s (three flow-throughs). Measured 0.019582 m²/s², 0.100259 m/s and 0.184954 m/s; over the last half flow-through they changed by at most 0.0004 %. Rebuilt with the study-order stages builder (Results with Slice 1): the same values to five figures. The mesh has more cells than the "about 170,000" first estimated for 0.5 mm cells with 3 layers.
+Build evidence: OpenFOAM Foundation 14, 250,346 cells, 14 ranks, final write at 7.86 s (three flow-throughs). Measured 0.019582 m²/s², 0.100259 m/s and 0.184954 m/s; over the last half flow-through they changed by at most 0.0004 %. Rebuilt with the study-order stages builder (Results with Plane 1): the same values to five figures. The mesh has more cells than the "about 170,000" first estimated for 0.5 mm cells with 3 layers.
 
 For comparison, a straight pipe of the same bore length (V / A ≈ 262 mm) has a fully
 developed Poiseuille drop of 32 ν U L / D² ≈ 0.0084 m²/s². The measured drop is

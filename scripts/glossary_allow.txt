@@ -3,44 +3,10 @@
 # when its line in that file contains the text. Reword it to the glossary term and
 # remove its line; never add a line for new wording.
 changes/139-animate-dialog.md:- Animate on the View toolbar on Results, a labelled button like Solve (the film strip and "Animate") that leads the Animation controls at the toolbar's right end: a short dialog chooses which saved times to animate (Resolution High, Medium or Low, or under Advanced an exact start time, end time and time step, and the frames per second), shows the number of frames and the memory they need, and warns when that is more than a third of the available memory. OK reads the chosen saved times with progress and Cancel, then shows the first frame paused with its time; pressing Animate again shows the result loaded before (#139).
-src/bin/gui.rs:Some("Fix the flow box in Geometry.".into())
-src/bin/gui/boundary_conditions.rs:"Flow box face x-max. {PRESSURE} {} (gage, static). Shift+F10 to edit.",
-src/bin/gui/boundary_conditions.rs:"Flow box face x-min. {VELOCITY} x {x}, y {y}, z {z}. Shift+F10 to edit."
-src/bin/gui/boundary_conditions.rs:Subject::FlowBoxInlet => "Boundary condition: inlet (flow box x-min)".to_string(),
-src/bin/gui/boundary_conditions.rs:Subject::FlowBoxOutlet => "Boundary condition: outlet (flow box x-max)".to_string(),
-src/bin/gui/boundary_conditions.rs:return "Flow box".into();
-src/bin/gui/boundary_conditions.rs:self.status = "External flow: the flow box's inlet and outlet are listed under Boundary conditions; right-click one to edit it.".into();
 src/bin/gui/documents.rs:"Created unsaved template copy; Save chooses a new destination"
 src/bin/gui/documents.rs:"Opened the example as an unsaved copy at Results; loading the base run's saved field. Save chooses a new destination"
-src/bin/gui/domain_editor.rs:"Cell size: the baseline box's. Choose Set the flow box in Geometry to set it.",
-src/bin/gui/domain_editor.rs:"The baseline box: inlet at x-min, outlet at x-max, walls on the other faces.",
 src/bin/gui/domain_editor.rs:&length("Background cell size", "cell_size", None, 0.001, 1e-6),
-src/bin/gui/domain_editor.rs:.ok_or_else(|| anyhow::anyhow!("invalid flow box fit flag"))?,
-src/bin/gui/domain_editor.rs:let first = ui.checkbox(&mut self.enabled, "Set the flow box").id;
-src/bin/gui/domain_editor.rs:ui.label("Flow box");
 src/bin/gui/examples.rs:"Size {} · version {} · opens at Results with the base run solved; variants are set up in the simulation history, unsolved.",
-src/bin/gui/fields.rs:"Computing slices…",
-src/bin/gui/fields.rs:"No slices".into()
-src/bin/gui/fields.rs:"No visible slices".into()
-src/bin/gui/fields.rs:"Removed {}. No slices left; Slice on the toolbar adds one",
-src/bin/gui/fields.rs:if self.status.starts_with("Loaded") || self.status.starts_with("Slice") {
-src/bin/gui/fields.rs:if ui.button("Default slice plane").clicked() {
-src/bin/gui/fields.rs:let label = ui.label(length.label("Slice offset"));
-src/bin/gui/fields.rs:super::accessibility::combo_with_id(ui, "Selected slice", &mut name, &names);
-src/bin/gui/fields.rs:super::accessibility::combo_with_id(ui, "Slice normal", &mut axis_name, &axes);
-src/bin/gui/fields.rs:ui.label("No slices. Slice on the toolbar adds one.");
-src/bin/gui/fields.rs:ui.strong("Slices");
-src/bin/gui/fields/picture.rs:"slices and boundary range".into()
-src/bin/gui/fields/picture.rs:let mut range_label = named.unwrap_or_else(|| "visible slices range".into());
-src/bin/gui/material_dialogs.rs:pub(super) const FLOW_BOX: &str = "Flow box";
 src/bin/gui/menu_bar.rs:"Task pane",
 src/bin/gui/preferences/pages.rs:"Show or hide the task pane from the View menu. Layout settings that are kept between sessions come later.",
 src/bin/gui/simulations.rs:ui.label("Path or scale changed. Existing case dictionaries and mesh are NOT updated automatically. Create an independent case at a fresh destination for the replacement geometry; inspect/edit its dictionaries outside this GUI. Do not reuse the old volume mesh.");
-src/bin/gui/stages.rs:Some("Fix the flow box.".into())
-src/bin/gui/study_tree.rs:0 => "No slices".into(),
-src/bin/gui/study_tree.rs:1 => "1 slice".into(),
-src/bin/gui/study_tree.rs:_ => "Flow box mesh".into(),
-src/bin/gui/study_tree.rs:n => format!("{n} slices"),
-src/bin/gui/toolbar.rs:"{} slices at most; remove one first.",
-src/bin/gui/toolbar.rs:if kit::icon_button_at(ui, rect, "section", "Slice").clicked() {
-src/bin/gui/toolbar.rs:self.status = "Load a saved field first, then slice it.".into();

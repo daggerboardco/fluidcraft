@@ -131,7 +131,7 @@ impl Editor {
             None => false,
             Some(value) => value
                 .as_bool()
-                .ok_or_else(|| anyhow::anyhow!("invalid flow box fit flag"))?,
+                .ok_or_else(|| anyhow::anyhow!("invalid External volume fit flag"))?,
         };
         Ok(Self {
             enabled,
@@ -302,11 +302,11 @@ impl Editor {
     /// The flow box's controls; returns its first control, where a dialog
     /// holding them puts focus first.
     pub fn flow_box(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) -> egui::Id {
-        ui.label("Flow box");
-        let first = ui.checkbox(&mut self.enabled, "Set the flow box").id;
+        ui.label("External volume");
+        let first = ui.checkbox(&mut self.enabled, "Set the External volume").id;
         if !self.enabled {
             ui.label(
-                "The baseline box: inlet at x-min, outlet at x-max, walls on the other faces.",
+                "The External volume: inlet at x-min, outlet at x-max, walls on the other faces.",
             );
             return first;
         }
@@ -368,7 +368,7 @@ impl Editor {
             );
         } else {
             ui.label(
-                "Cell size: the baseline box's. Choose Set the flow box in Geometry to set it.",
+                "Cell size: the External volume's. Choose Set the External volume in Geometry to set it.",
             );
         }
         if part {

@@ -93,7 +93,7 @@ impl Kind {
             Kind::FluidRegion => "Fluid region",
             Kind::SolidBody => "Solid body",
             Kind::BoundaryRegion => "Boundary region",
-            Kind::FlowBox => "Flow box",
+            Kind::FlowBox => "External volume",
         }
     }
 }
@@ -181,7 +181,7 @@ pub fn pieces(source: Source<'_>) -> Vec<Piece> {
     if source.flow_box && !source.internal {
         out.push(Piece {
             key: Key::FlowBox,
-            label: "Flow box".into(),
+            label: "External volume".into(),
             kind: Kind::FlowBox,
             depth: 1,
         });

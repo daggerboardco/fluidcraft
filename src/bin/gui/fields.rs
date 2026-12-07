@@ -272,7 +272,7 @@ impl View {
         if busy {
             // An operation may change the saved case: drop the in-memory copy.
             self.drop_results();
-            if self.status.starts_with("Loaded") || self.status.starts_with("Slice") {
+            if self.status.starts_with("Loaded") || self.status.starts_with("Plane") {
                 self.status.clear();
             }
         }
@@ -719,7 +719,7 @@ impl View {
             None => {
                 self.focus = Some(Focus::Shared);
                 self.say(format!(
-                    "Removed {}. No slices left; Slice on the toolbar adds one",
+                    "Removed {}. No planes left; Plane on the View toolbar adds one",
                     removed.name
                 ));
             }
@@ -996,9 +996,9 @@ impl View {
 
     /// The slice chooser and the selected slice's own controls.
     fn slice_controls(&mut self, ui: &mut egui::Ui, mesh: &Mesh) {
-        ui.strong("Slices");
+        ui.strong("Planes");
         if self.slices.items().is_empty() {
-            ui.label("No slices. Slice on the toolbar adds one.");
+            ui.label("No planes. Plane on the View toolbar adds one.");
             return;
         }
         let names: Vec<String> = self.slices.items().iter().map(|s| s.name.clone()).collect();
@@ -1008,7 +1008,7 @@ impl View {
             .map(|s| s.name.clone())
             .unwrap_or_default();
         let (changed, chooser) =
-            super::accessibility::combo_with_id(ui, "Selected slice", &mut name, &names);
+            super::accessibility::combo_with_id(ui, "Selected plane", &mut name, &names);
         if self.focus == Some(Focus::Chooser) {
             self.focus = None;
             ui.memory_mut(|m| m.request_focus(chooser));
@@ -1034,7 +1034,7 @@ impl View {
         let mut axis_name = axis.name().to_owned();
         let axes = Axis::ALL.map(|a| a.name().to_owned());
         let (changed, normal) =
-            super::accessibility::combo_with_id(ui, "Slice normal", &mut axis_name, &axes);
+            super::accessibility::combo_with_id(ui, "Plane normal", &mut axis_name, &axes);
         if self.focus == Some(Focus::Normal) {
             self.focus = None;
             ui.memory_mut(|m| m.request_focus(normal));
@@ -1059,7 +1059,7 @@ impl View {
         let exact = length.from_metres(offset);
         let mut shown = exact;
         ui.horizontal(|ui| {
-            let label = ui.label(length.label("Slice offset"));
+            let label = ui.label(length.label("Plane offset"));
             let slider = ui
                 .add(
                     egui::Slider::new(&mut shown, lo..=hi)
@@ -1086,7 +1086,7 @@ impl View {
         if shown.to_bits() != exact.to_bits() {
             offset = length.to_metres(shown);
         }
-        if ui.button("Default slice plane").clicked() {
+        if ui.button("Default plane").clicked() {
             (axis, offset) = section::default_plane(&mesh.bounds);
             (self.yaw, self.pitch) = orientation(axis);
             self.announce_section = true;
@@ -1232,9 +1232,9 @@ impl View {
             .collect();
         if visible.is_empty() {
             if self.slices.items().is_empty() {
-                "No slices".into()
+                "No planes".into()
             } else {
-                "No visible slices".into()
+                "No visible planes".into()
             }
         } else {
             visible.join("; ")
@@ -1383,7 +1383,7 @@ impl View {
             painter.text(
                 rect.left_top() + vec2(10.0, 10.0),
                 egui::Align2::LEFT_TOP,
-                "Computing slices…",
+                "Computing planes…",
                 egui::FontId::proportional(12.0),
                 Color32::LIGHT_GRAY,
             );

@@ -145,7 +145,7 @@ fn animate_sits_at_the_right_end_of_the_view_toolbar_on_results_only() {
         assert_eq!(button.toggled(), Some(Toggled::False));
         let (at, slice, view) = (
             button.bounds().unwrap(),
-            node(&t, "Slice").unwrap().bounds().unwrap(),
+            node(&t, "Plane").unwrap().bounds().unwrap(),
             node(&t, "Field section view").unwrap().bounds().unwrap(),
         );
         // Right of the Slice tool, at the right end over the 3D view.
@@ -258,7 +258,7 @@ fn animate_leads_the_animation_controls_while_active() {
             );
         }
         // The group stays at the right end, right of the Slice tool.
-        let (slice, view) = (bounds("Slice"), bounds("Field section view"));
+        let (slice, view) = (bounds("Plane"), bounds("Field section view"));
         assert!(order[0].x0 > slice.x1, "{size:?}");
         assert!(
             (order[5].x1 - view.x1).abs() < 16.0,
@@ -887,7 +887,7 @@ fn adding_hiding_showing_and_removing_a_plane_updates_the_current_frame() {
     let first = drawn(&app);
     assert_eq!(first.len(), 1);
     // Add: the Slice tool on the View toolbar.
-    click(&mut app, &ctx, size, "Slice");
+    click(&mut app, &ctx, size, "Plane");
     settle(&mut app, &ctx, size);
     assert_eq!(drawn_at_one_time(&mut app, &ctx, size), 1.5);
     let both = drawn(&app);
@@ -935,14 +935,14 @@ fn one_colour_range_over_all_frames_follows_the_colour_range_choice() {
         frame_at(&mut app, &ctx, size, vec![]);
         let (r, label) = app_range(&app);
         assert_eq!(r, expected, "frame {}", step + 1);
-        assert_eq!(label, "visible slices range over all frames");
+        assert_eq!(label, "visible planes range over all frames");
         click(&mut app, &ctx, size, STEP_FORWARD);
     }
     // Computed once, not per frame.
     assert_eq!(app.fields.animation.ranges_computed, computed);
     // A second Plane, and Selected slice: the selected slice's cells over
     // every frame.
-    click(&mut app, &ctx, size, "Slice");
+    click(&mut app, &ctx, size, "Plane");
     settle(&mut app, &ctx, size);
     let second = app.fields.section().unwrap();
     let both = all_frames_range(first.cells.iter().chain(&second.cells).copied());
@@ -984,7 +984,7 @@ fn one_colour_range_over_all_frames_follows_the_colour_range_choice() {
         .chain(owners)
         .collect();
     assert_eq!(r, all_frames_range(cells));
-    assert_eq!(label, "slices and boundary range over all frames");
+    assert_eq!(label, "planes and boundary range over all frames");
 }
 
 /// Clicks the centre of `bounds`.

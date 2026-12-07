@@ -83,7 +83,7 @@ fn a_set_initial_velocity_is_a_named_command_that_reaches_the_case() {
     );
     assert!(
         app.status
-            .contains("Flow box: velocity x 0.2 m/s, y 0 m/s, z 0 m/s; 0 Pa gage."),
+            .contains("External volume: velocity x 0.2 m/s, y 0 m/s, z 0 m/s; 0 Pa gage."),
         "{}",
         app.status
     );
@@ -244,7 +244,7 @@ fn the_initial_condition_applies_to_every_fluid_body() {
     frame_at(&mut app, &ctx, size, vec![]);
     let out = frame_at(&mut app, &ctx, size, vec![]);
     let t = out.platform_output.accesskit_update.clone().unwrap();
-    let title = "Initial condition: Body, Flow box";
+    let title = "Initial condition: Body, External volume";
     assert!(
         t.nodes
             .iter()
@@ -334,7 +334,7 @@ fn an_unreadable_entry_of_a_fluid_body_blocks_the_case_until_it_is_set() {
         .insert(flow_box(), raw.clone());
     let why = app.case_initial().unwrap_err();
     assert!(
-        why.contains("Flow box") && why.contains("could not be read"),
+        why.contains("External volume") && why.contains("could not be read"),
         "{why}"
     );
     assert!(app.initial_needs().is_some());
@@ -465,7 +465,8 @@ fn the_dialog_is_a_keyboard_and_screen_reader_route() {
             let t = out.platform_output.accesskit_update.clone().unwrap();
             assert!(
                 t.nodes.iter().any(|(_, n)| {
-                    n.role() == Role::Dialog && n.label() == Some("Initial condition: Flow box")
+                    n.role() == Role::Dialog
+                        && n.label() == Some("Initial condition: External volume")
                 }),
                 "{size:?}: the dialog is named"
             );

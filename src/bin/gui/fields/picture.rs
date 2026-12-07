@@ -88,7 +88,7 @@ pub(super) fn scene_range(
 ) -> ([f64; 2], String) {
     let (mut range, named) = slice_range(sections, range_from, field);
     let has_values = named.as_deref() != Some(FIELD_RANGE);
-    let mut range_label = named.unwrap_or_else(|| "visible slices range".into());
+    let mut range_label = named.unwrap_or_else(|| "visible planes range".into());
     if boundary == Boundary::Field {
         // One scale for the slices and the boundary faces' owner cells.
         if !has_values {
@@ -103,7 +103,7 @@ pub(super) fn scene_range(
         } else if range_from.is_some() {
             format!("{range_label} and boundary")
         } else {
-            "slices and boundary range".into()
+            "planes and boundary range".into()
         };
     }
     (range, range_label)
