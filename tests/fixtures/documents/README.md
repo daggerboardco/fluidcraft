@@ -37,7 +37,7 @@ mm/s; from #182 the outlet pressure in kPa; from #151 an initial condition on th
 box fit on; from `before-158-advection`, body 2 hidden with bodies numbered by the file; from
 `before-160-run-control`, first-order advection (`"solve_settings": {"advection": "first_order"}`) and a
 wall on the External volume's lower face (`"outer_faces": {"lower": "wall"}` in `domain_setup`,
-kept for External flow like the Flow box's corners; Internal flow refuses it when a case is written);
+kept for External flow like the External volume's corners; Internal flow refuses it when a case is written);
 from `before-182-external-volume-faces`, run control too: 0.5 ms time steps to 2.5 s, at most 4000, saved every 5 ms
 (`"run_control": {"time_step": 0.0005, "stop_time": 2.5, "time_steps": 4000, "save_interval": {"seconds": 0.005}}`);
 in `current`, the External volume's six faces in `domain_setup.faces` (#182): the inlet and outlet as before

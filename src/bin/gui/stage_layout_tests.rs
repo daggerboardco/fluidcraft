@@ -1728,7 +1728,7 @@ fn leftover_setup_text_is_gone() {
 }
 
 /// Every painted text in `output`, with its screen rect.
-fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
+pub(super) fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
     output
         .shapes
         .iter()

@@ -20,6 +20,11 @@ use fluidcraft::meshing::BoundingBox;
 use fluidcraft::step_faces::FaceGroup;
 use std::sync::Arc;
 
+/// What the view says on External flow's Boundary conditions branch while
+/// the box can't be drawn: the model it is generated around has no current
+/// preview, so its size is not known.
+pub(super) const PREVIEW_FOR_VOLUME: &str = "Preview geometry to draw the External volume";
+
 impl Workspace {
     /// The External volume the 3D view draws, in metres: on the Boundary
     /// conditions branch of External flow, its set size, or else the box
@@ -30,6 +35,18 @@ impl Workspace {
         (self.selected_branch() == study_tree::Branch::BoundaryConditions)
             .then(|| self.volume_bounds())
             .flatten()
+    }
+
+    /// True on the Boundary conditions branch of External flow while the
+    /// box can't be drawn: its size is not set and the model it is
+    /// generated around has no current preview (an older document, a
+    /// changed model). The view says [`PREVIEW_FOR_VOLUME`]; the faces'
+    /// rows stay the way to edit them.
+    pub(super) fn volume_needs_preview(&self) -> bool {
+        self.selected_branch() == study_tree::Branch::BoundaryConditions
+            && self.stage != RESULTS
+            && !self.domain.internal()
+            && self.volume_box().is_none()
     }
 
     /// The External volume on every Setup branch of External flow, drawn or

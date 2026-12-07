@@ -1732,5 +1732,44 @@ fn external_volume_view_scenes() {
         assert!(app.boundary_dialog.is_some(), "{}", app.status);
         shot.frame(&mut app, vec![egui::Event::PointerGone]);
         shot.snap(&mut app, &dir, &format!("volume-face-dialog-{suffix}"));
+
+        // Every face a different type: the legend's six rows, the box
+        // clear of them as it is fitted and orbited with a corner down.
+        for (view, yaw_pitch) in [("fit", None), ("corner-down", Some((0.785, 0.62)))] {
+            let name = format!("volume-six-types-{view}-{suffix}");
+            let mut app = open(&name);
+            let six = [
+                Boundary::velocity(1.),
+                Boundary::pressure(0.),
+                Boundary::Slip {},
+                Boundary::MassFlowRate {
+                    mass_flow_kg_s: 0.1,
+                    reverse: false,
+                },
+                Boundary::VolumeFlowRate {
+                    volume_flow_m3_s: 1e-4,
+                    profile: fluidcraft::internal_flow::Profile::Constant,
+                    reverse: false,
+                },
+                Boundary::Wall {},
+            ];
+            for (face, boundary) in Face::ALL.into_iter().zip(six) {
+                app.domain.setup.faces.set(face, boundary);
+            }
+            if let Some((yaw, pitch)) = yaw_pitch {
+                (app.yaw, app.pitch) = (yaw, pitch);
+            }
+            let mut shot = Shot::at(size);
+            shot.frame(&mut app, vec![egui::Event::PointerGone]);
+            shot.snap(&mut app, &dir, &name);
+        }
+
+        // A model without a current preview (an older document): the box
+        // can't be sized, and the view says so.
+        let mut app = open("volume-no-preview");
+        app.preview_mesh = None;
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("volume-no-preview-{suffix}"));
     }
 }

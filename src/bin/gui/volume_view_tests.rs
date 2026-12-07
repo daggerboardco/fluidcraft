@@ -6,6 +6,7 @@
 use super::*;
 use crate::geometry_import::gui_tests::{click_at, step_pipe};
 use crate::stage_layout_tests::{context, frame_at, SIZES};
+use crate::volume_view::PREVIEW_FOR_VOLUME;
 use egui::accesskit::Role;
 use fluidcraft::domain::Face;
 
@@ -387,34 +388,129 @@ fn the_view_describes_the_faces_the_selection_and_the_keyboard_route() {
 /// pixel under them shows a face of the box.
 #[test]
 fn the_box_keeps_clear_of_the_legend_and_the_hint() {
+    use fluidcraft::internal_flow::{Boundary, Profile};
     let (mut app, root) = pipe_outside("volume-overlays");
     let ctx = context();
+    // Every face a different type: the legend's largest, six rows.
+    let six = [
+        Boundary::velocity(1.),
+        Boundary::pressure(0.),
+        Boundary::Slip {},
+        Boundary::MassFlowRate {
+            mass_flow_kg_s: 0.1,
+            reverse: false,
+        },
+        Boundary::VolumeFlowRate {
+            volume_flow_m3_s: 1e-4,
+            profile: Profile::Constant,
+            reverse: false,
+        },
+        Boundary::Wall {},
+    ];
+    let defaults = app.domain.setup.faces.clone();
+    for (rows, six_types) in [(3, false), (6, true)] {
+        app.domain.setup.faces = defaults.clone();
+        if six_types {
+            for (face, boundary) in Face::ALL.into_iter().zip(six.clone()) {
+                app.domain.setup.faces.set(face, boundary);
+            }
+        }
+        assert_eq!(app.condition_legend().len(), rows);
+        the_box_keeps_clear_at_every_size(&mut app, &ctx, rows);
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn the_box_keeps_clear_at_every_size(app: &mut Workspace, ctx: &egui::Context, rows: usize) {
+    // Corners straight down too (a diagonal of the box upright).
+    let views = [
+        (0.65, 0.45),
+        (0., 0.),
+        (1.2, -0.6),
+        (2.4, 1.2),
+        (3.9, 0.3),
+        (0.785, 0.62),
+        (3.93, -0.62),
+        (2.36, 0.62),
+    ];
     for size in SIZES {
-        for (yaw, pitch) in [(0.65, 0.45), (0., 0.), (1.2, -0.6), (2.4, 1.2), (3.9, 0.3)] {
+        for (yaw, pitch) in views {
             app.fit();
             (app.yaw, app.pitch) = (yaw, pitch);
-            frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
-            frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+            frame_at(app, ctx, size, vec![egui::Event::PointerGone]);
+            frame_at(app, ctx, size, vec![egui::Event::PointerGone]);
             let cache = app.volume_cache.as_ref().expect("the box is drawn");
             let (legend, hint) = app.volume_overlays;
             assert!(legend.is_positive() && hint.is_positive(), "{size:?}");
-            for area in [legend, hint] {
-                let mut y = area.top();
-                while y <= area.bottom() {
-                    let mut x = area.left();
-                    while x <= area.right() {
-                        let at = egui::pos2(x, y);
-                        assert_eq!(
-                            cache.face_at(at),
-                            None,
-                            "{size:?} yaw {yaw} pitch {pitch}: the box under {at:?} ({area:?})"
-                        );
-                        x += 2.;
-                    }
-                    y += 2.;
+            assert!(
+                legend.height() > 18. * (rows - 1) as f32,
+                "{size:?}: {legend:?}"
+            );
+            // The band the legend and the hint take, across the view: no
+            // face of the box in it.
+            let view = cache.rect;
+            let band = Rect::from_min_max(
+                egui::pos2(view.left(), legend.top().min(hint.top())),
+                egui::pos2(view.right(), view.bottom()),
+            );
+            let mut y = band.top();
+            while y <= band.bottom() {
+                let mut x = band.left();
+                while x <= band.right() {
+                    let at = egui::pos2(x, y);
+                    assert_eq!(
+                        cache.face_at(at),
+                        None,
+                        "{size:?} {rows} rows, yaw {yaw} pitch {pitch}: the box under {at:?} (band {band:?})"
+                    );
+                    x += 3.;
                 }
+                y += 3.;
             }
         }
+    }
+}
+
+/// A model without a current preview (an older document, say) has no
+/// known size, so the generated box can't be drawn: the view says so in its
+/// hint line and its description, and the faces' rows stay the way to
+/// edit them.
+#[test]
+fn without_a_preview_the_view_asks_for_one_and_the_rows_stay_editable() {
+    use crate::stage_layout_tests::{key, painted_texts, tree_row_to};
+    let (mut app, root) = pipe_outside("volume-no-preview");
+    app.preview_mesh = None;
+    let ctx = context();
+    for size in SIZES {
+        app.selected_face = None;
+        app.boundary_dialog = None;
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        assert!(app.volume_box().is_none() && app.volume_cache.is_none());
+        let texts = painted_texts(&out);
+        assert!(
+            texts.iter().any(|(t, _)| t.starts_with(PREVIEW_FOR_VOLUME)),
+            "{size:?}: {texts:?}"
+        );
+        assert!(
+            app.surface_description().contains(PREVIEW_FOR_VOLUME),
+            "{}",
+            app.surface_description()
+        );
+        // Enter on the face's row opens its dialog.
+        let face = Face::XMax;
+        let label = app.condition_rows()[face as usize].label.clone();
+        assert!(tree_row_to(&mut app, &ctx, size, &label), "{size:?}");
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let dialog = app
+            .boundary_dialog
+            .as_ref()
+            .expect("the row opens its dialog");
+        assert_eq!(
+            dialog.subject,
+            crate::boundary_conditions::Subject::Face(face),
+            "{size:?}"
+        );
     }
     let _ = std::fs::remove_dir_all(root);
 }

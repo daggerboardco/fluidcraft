@@ -111,6 +111,7 @@ impl Workspace {
     /// the sentence it paints when nothing is drawn, else the surface, how
     /// much of it is drawn and its size in the study's length unit.
     pub(super) fn surface_description(&self) -> String {
+        const FACE_ROWS: &str = "By keyboard, the faces are rows under Boundary conditions: Enter on a row opens its Boundary condition dialog.";
         let regions = || {
             self.face_regions()
                 .iter()
@@ -154,8 +155,13 @@ impl Workspace {
                 None => "No face selected.".into(),
             };
             format!(
-                "External volume faces by boundary condition, striped, walls grey: {conditions}. {selected} Click a face to select it; right-click, Shift+F10 or the Menu key opens Boundary condition… for it. By keyboard, the faces are rows under Boundary conditions: Enter on a row opens its Boundary condition dialog. "
+                "External volume faces by boundary condition, striped, walls grey: {conditions}. {selected} Click a face to select it; right-click, Shift+F10 or the Menu key opens Boundary condition… for it. {FACE_ROWS} "
             )
+        });
+        // The box can't be drawn without the model's size (#184).
+        let volume = volume.or_else(|| {
+            (self.volume_needs_preview())
+                .then(|| format!("{}. {FACE_ROWS} ", super::volume_view::PREVIEW_FOR_VOLUME))
         });
         match self.view_surface() {
             home::ViewSurface::Said(text) => match volume {

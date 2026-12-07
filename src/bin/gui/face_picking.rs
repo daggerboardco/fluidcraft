@@ -24,27 +24,44 @@ use std::sync::Arc;
 /// Bounds to frame the view on: least and greatest corner.
 pub(super) type Bounds = ([f64; 3], [f64; 3]);
 
+/// The height of a legend row, in points.
+pub(super) const LEGEND_ROW: f32 = 18.0;
+
+/// The room the legend leaves under its last row for the hint line, beside
+/// the hint's own height, in points.
+const LEGEND_FOOT: f32 = 20.0;
+
 /// The band at the bottom of the view an External flow framing leaves for
-/// the legend and the hint line, in points (#184).
-pub(super) const LEGEND_ROOM: f32 = 96.0;
+/// the legend and the hint line, in points (#184): the External volume's
+/// largest legend, a row for each of its six faces when every face has a
+/// different type, over the hint line as it wraps in `rect`, and a margin.
+/// The band is the same on every branch and for every set of conditions,
+/// so the model keeps its size and place when a condition changes.
+pub(super) fn legend_room(ui: &egui::Ui, rect: Rect) -> f32 {
+    let hint = viewport_hint(ui, rect, Hint::Volume).size().y;
+    LEGEND_FOOT + hint + LEGEND_ROW * fluidcraft::domain::Face::ALL.len() as f32 + 8.0
+}
 
 /// The view's fit before zoom and pan, for a frame of largest size
 /// `extent` and diagonal `diagonal`: the screen point its centre is drawn
 /// at and the points per unit, both in proportion to the view's smaller
 /// side, so a model keeps its size and place relative to the view on
 /// every branch. A model is fitted on its largest size, 0.65 of that side,
-/// about the view's centre. With the External volume (`room`, #184) the
-/// box and model are fitted on their diagonal, 0.7 of that side, about the
-/// centre of the view above [`LEGEND_ROOM`]: whichever way the view is
+/// about the view's centre. With the External volume (`room`, the band
+/// [`legend_room`] leaves, #184) the box and model are fitted on their
+/// diagonal, 0.7 of that side but no more than the height above the band,
+/// about the centre of the view above it: whichever way the view is
 /// orbited the box stays inside a circle of that diameter, clear of the
-/// legend and the hint line at the bottom in the 900×600 and larger windows.
-pub(super) fn fit(rect: Rect, extent: f64, diagonal: f64, room: bool) -> (egui::Pos2, f64) {
+/// legend and the hint line at the bottom.
+pub(super) fn fit(rect: Rect, extent: f64, diagonal: f64, room: Option<f32>) -> (egui::Pos2, f64) {
     let side = f64::from(rect.width().min(rect.height()));
-    if room {
-        let above = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - LEGEND_ROOM));
-        (above.center(), side * 0.7 / diagonal.max(f64::EPSILON))
-    } else {
-        (rect.center(), side * 0.65 / extent.max(f64::EPSILON))
+    match room {
+        Some(room) => {
+            let above = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - room));
+            let across = (side * 0.7).min(f64::from(above.height().max(1.)));
+            (above.center(), across / diagonal.max(f64::EPSILON))
+        }
+        None => (rect.center(), side * 0.65 / extent.max(f64::EPSILON)),
     }
 }
 
@@ -76,6 +93,8 @@ struct RasterKey {
     pitch: f64,
     zoom: f32,
     pan: egui::Vec2,
+    /// The band left for the legend with an External volume frame.
+    room: Option<f32>,
 }
 
 /// The faces as last drawn: their bounds, the depth buffer and the coloured
@@ -184,7 +203,7 @@ impl FaceCache {
             .min(side / rect.height().max(1.));
         let width = ((rect.width() * ppp).round() as usize).clamp(1, side as usize);
         let height = ((rect.height() * ppp).round() as usize).clamp(1, side as usize);
-        let (at, points) = fit(rect, self.extent, self.diagonal, self.frame.is_some());
+        let (at, points) = fit(rect, self.extent, self.diagonal, key.room);
         let origin = (at + key.pan - rect.min) * ppp;
         self.camera = Camera {
             right: axes.right,
@@ -329,6 +348,8 @@ pub(super) enum Hint {
     Picking,
     /// The External volume's faces drawn for picking (#184).
     Volume,
+    /// The External volume not drawn: the model has no current preview.
+    PreviewForVolume,
     /// The model's shaded faces, without picking.
     Faces,
     /// A wireframe.
@@ -346,12 +367,22 @@ pub(super) fn viewport_hint(ui: &egui::Ui, rect: Rect, hint: Hint) -> Arc<egui::
         Hint::Volume => {
             "Click a face of the External volume to select · right-click or Shift+F10 for Boundary condition… · right-drag orbit · middle-drag pan · wheel zoom"
         }
+        Hint::PreviewForVolume => {
+            return layout_hint(ui, rect, format!(
+                "{} · right-drag orbit · middle-drag pan · wheel zoom",
+                super::volume_view::PREVIEW_FOR_VOLUME
+            ));
+        }
         Hint::Faces => "Model faces · right-drag orbit · middle-drag pan · wheel zoom",
         Hint::Wireframe => "Surface wireframe · right-drag orbit · middle-drag pan · wheel zoom",
         Hint::Camera => "Right-drag orbit · middle-drag pan · wheel zoom",
     };
+    layout_hint(ui, rect, text.into())
+}
+
+fn layout_hint(ui: &egui::Ui, rect: Rect, text: String) -> Arc<egui::Galley> {
     ui.painter().layout(
-        text.into(),
+        text,
         egui::FontId::proportional(12.0),
         Tokens::get().text_dim,
         (rect.width() - 24.0).max(40.0),
@@ -389,6 +420,7 @@ pub(super) fn refresh_cache(
         pitch,
         zoom,
         pan,
+        room: frame.map(|_| legend_room(ui, rect)),
     };
     let Some(cache) = slot.as_mut() else {
         return false;
@@ -695,9 +727,9 @@ impl Workspace {
         let t = Tokens::get();
         let mut covered = Rect::NOTHING;
         let entries = self.condition_legend();
-        let row = 18.0;
+        let row = LEGEND_ROW;
         let hint = viewport_hint(ui, rect, hint).size().y;
-        let top = rect.bottom() - 20.0 - hint - row * entries.len() as f32;
+        let top = rect.bottom() - LEGEND_FOOT - hint - row * entries.len() as f32;
         let painter = ui.painter().with_clip_rect(rect);
         for (i, (colour, text)) in entries.into_iter().enumerate() {
             let y = top + row * i as f32;

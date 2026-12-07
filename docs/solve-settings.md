@@ -50,7 +50,7 @@ How the solver carries the flow from cell to cell (CONTEXT.md, **Advection**). I
 it is the Solve dialog's **Solution control → Advection**; on the command line and in the
 document, the `advection` key:
 
-| `advection` | Velocity's convection scheme (`div(phi,U)` in `system/fvSchemes`) |
+| `advection` | What it writes for velocity (`div(phi,U)` in `system/fvSchemes`) |
 |---|---|
 | `second_order` (default) | `Gauss linearUpwind grad(U)`: linear upwind with the cell-limited velocity gradient |
 | `first_order` | `Gauss upwind` |
@@ -123,7 +123,7 @@ The dialog's fields and the command line's keys give the same `controlDict` for 
 values.
 
 Without `run_control` the generated run control is as before (docs/adr/0026): an
-External flow box runs to 1 s with an adjustable time step, and Internal flow for three
+External flow case runs to 1 s with an adjustable time step, and Internal flow for three
 flow-through times; `system/controlDict` is unchanged. A case written again after a
 setup change takes the run control, and the app's status line then shows the same
 warning and estimate as `new` (when the `controlDict` or the background mesh changed);

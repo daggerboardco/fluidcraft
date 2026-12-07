@@ -1693,7 +1693,11 @@ impl Workspace {
         } else {
             self.volume_cache = None;
             self.volume_hover = None;
-            hint
+            if self.volume_needs_preview() {
+                face_picking::Hint::PreviewForVolume
+            } else {
+                hint
+            }
         };
         if let Some(action) = compass_show(ui, rect, axes, compass_orbiting) {
             match action {
@@ -1820,7 +1824,8 @@ fn draw_wireframe(
     });
     let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0_f64, f64::max);
     let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
-    let (at, points) = face_picking::fit(rect, extent, diagonal, frame.is_some());
+    let room = frame.map(|_| face_picking::legend_room(ui, rect));
+    let (at, points) = face_picking::fit(rect, extent, diagonal, room);
     let factor = points as f32 * zoom;
     let stroke = egui::Stroke::new(0.6, colour);
     let painter = ui.painter();
