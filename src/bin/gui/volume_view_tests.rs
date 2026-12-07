@@ -251,3 +251,42 @@ fn shift_f10_in_the_view_offers_boundary_condition_for_the_picked_face() {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+/// The view's Fit takes in the whole External volume, and the model is
+/// drawn in the same frame: a point of the model is where the box puts
+/// it.
+#[test]
+fn fit_takes_in_the_whole_box_with_the_model_in_its_frame() {
+    let (mut app, root) = pipe_outside("volume-fit");
+    let ctx = context();
+    for size in SIZES {
+        app.zoom = 3.;
+        app.fit();
+        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let volume = app.volume_cache.as_ref().expect("the box is drawn");
+        let model = app.face_cache.as_ref().expect("the model is drawn");
+        let b = app.volume_box().unwrap();
+        let scale = f64::from(app.scale);
+        for corner in 0..8 {
+            let v: [f64; 3] = std::array::from_fn(|i| {
+                if corner >> i & 1 == 0 {
+                    b.min[i]
+                } else {
+                    b.max[i]
+                }
+            });
+            let on_screen = volume.to_screen(v);
+            assert!(
+                volume.rect.contains(on_screen),
+                "{size:?}: corner {v:?} at {on_screen:?}"
+            );
+            let as_model = model.to_screen(v.map(|c| c / scale));
+            assert!(
+                (as_model - on_screen).length() < 0.01,
+                "{size:?}: {as_model:?} and {on_screen:?}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
