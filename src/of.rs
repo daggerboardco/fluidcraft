@@ -1049,7 +1049,12 @@ async fn create_case_from(
         faces.validate_values()?;
     }
     if let Some(setup) = setup {
-        setup.validate(None)?;
+        if fit {
+            // The box Fit makes is checked with the model, once it is made.
+            setup.faces.validate_values()?;
+        } else {
+            setup.validate(None)?;
+        }
         anyhow::ensure!(!overwrite, "Explicit domain setup requires a fresh case");
     }
     if let Some(profile) = &geometry {

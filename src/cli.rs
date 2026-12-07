@@ -588,8 +588,12 @@ pub async fn run(args: Args) -> Result<()> {
                 (None, Some(domain)) => Some(domain.setup(density)?),
                 (None, None) => None,
             };
-            if let Some(setup) = &domain {
-                setup.validate(None)?;
+            match &domain {
+                // Fit's box and regions are checked once it has sized the
+                // box, before the case's files are written.
+                Some(setup) if fit => setup.faces.validate_values()?,
+                Some(setup) => setup.validate(None)?,
+                None => {}
             }
             if geometry.is_some() {
                 crate::geometry::validate_scale(scale)?;
@@ -1627,3 +1631,7 @@ mod setup_solver_tests {
 #[cfg(test)]
 #[path = "cli_faces_tests.rs"]
 mod faces_tests;
+
+#[cfg(test)]
+#[path = "cli_fit_tests.rs"]
+mod fit_tests;
