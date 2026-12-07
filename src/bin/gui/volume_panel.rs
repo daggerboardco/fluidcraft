@@ -11,17 +11,19 @@
 //! Geometry row's right-click menu open the same settings as a dialog.
 //! Every change is a named command (docs/adr/0015): Edit External volume
 //! (a value typed or stepped), Move External volume face (a handle
-//! dragged), Fit External volume to model and Remove refinement region.
+//! dragged), Fit External volume to model, and Refine near the model and
+//! Don't refine near the model (its check box).
 //!
 //! Fit adds a refinement region near the model when the cell cap makes the
-//! background cells coarser than half the model's smallest extent (#192).
-//! It is listed here, with its size, level and cells, and removed here,
-//! until the Mesh branch lists refinement regions (#132).
+//! External volume's cells coarser than half the model's smallest extent
+//! (#192). Refine near the model, checked by default, decides whether it
+//! does and whether the case uses the region; the region is listed under it,
+//! with its size, level and cells, until the Mesh branch lists refinement
+//! regions (#132).
 use super::commands::{
-    Change, EDIT_EXTERNAL_VOLUME, FIT_EXTERNAL_VOLUME, REMOVE_REFINEMENT_REGION,
+    Change, DONT_REFINE_NEAR_MODEL, EDIT_EXTERNAL_VOLUME, FIT_EXTERNAL_VOLUME, REFINE_NEAR_MODEL,
 };
 use super::*;
-use fluidcraft::external_volume::FIT_REGION;
 use fluidcraft::geometry_tree::Key;
 
 impl Workspace {
@@ -106,57 +108,98 @@ impl Workspace {
         if fit {
             self.fit_volume();
         }
-        if self.fit_region(ui, fit) {
-            self.remove_fit_region();
+        if let Some(on) = self.refine_near_model_box(ui, model, fit) {
+            self.set_refine_near_model(on);
         }
         first
     }
 
-    /// The refinement region Fit made near the model (#192), listed with
-    /// its size, its level and its cells, and its Remove refinement region
-    /// button; whether that was clicked. Nothing without one. Right after
-    /// Fit (`fitted`), the row is scrolled into view, so the region Fit
-    /// added is seen where the settings scroll.
-    fn fit_region(&self, ui: &mut egui::Ui, fitted: bool) -> bool {
+    /// Refine near the model (#192): its check box, the region Fit made
+    /// near the model listed under it (size, level, cells and estimate;
+    /// dimmed as not used while unchecked), and the cell size warning when
+    /// the cells near the model are too coarse. Returns the state chosen
+    /// when it was toggled. Right after Fit (`fitted`), the check box is
+    /// scrolled into view, so the region Fit added is seen where the
+    /// settings scroll. Nothing before the model's size is known.
+    fn refine_near_model_box(
+        &self,
+        ui: &mut egui::Ui,
+        model: Option<fluidcraft::meshing::BoundingBox>,
+        fitted: bool,
+    ) -> Option<bool> {
+        model?;
         let setup = &self.domain.setup;
-        let Some((region, cell)) = fluidcraft::external_volume::fit_region(setup) else {
-            return false;
-        };
-        let base = setup.cell_size;
-        let level = region.level(base);
-        let size_unit = self.domain.clearance_unit();
-        let cell_unit = self
-            .domain
-            .units
-            .unit("cell_size", fluidcraft::units::Quantity::Length);
-        let bounds = region.bounds();
-        let size: Vec<String> = (0..3)
-            .map(|i| super::domain_editor::length_text(size_unit, bounds.max[i] - bounds.min[i]))
-            .collect();
-        ui.label(format!(
-            "Refinement region near the model: {}, level {level} (cells of {}), about {} cells. Fit to model added it.",
-            size.join(" × "),
-            super::domain_editor::length_text(cell_unit, cell),
-            super::domain_editor::count_text(region.cell_estimate(base))
-        ));
-        let remove = ui.button(REMOVE_REFINEMENT_REGION);
+        let mut on = setup.refine_near_model;
+        let check = ui.checkbox(&mut on, REFINE_NEAR_MODEL);
         if fitted {
-            remove.scroll_to_me(None);
+            check.scroll_to_me(None);
         }
-        remove.clicked()
+        if let Some((region, cell)) = fluidcraft::external_volume::fit_region(setup) {
+            let base = setup.cell_size;
+            let size_unit = self.domain.clearance_unit();
+            let cell_unit = self
+                .domain
+                .units
+                .unit("cell_size", fluidcraft::units::Quantity::Length);
+            let bounds = region.bounds();
+            let size: Vec<String> = (0..3)
+                .map(|i| {
+                    super::domain_editor::length_text(size_unit, bounds.max[i] - bounds.min[i])
+                })
+                .collect();
+            let details = format!(
+                "{}, level {} (cells of {}), about {} cells.",
+                size.join(" × "),
+                region.level(base),
+                super::domain_editor::length_text(cell_unit, cell),
+                super::domain_editor::count_text(region.cell_estimate(base))
+            );
+            if setup.refine_near_model {
+                ui.label(format!(
+                    "Refinement region near the model: {details} Fit to model added it."
+                ));
+            } else {
+                ui.weak(format!(
+                    "Refinement region near the model, not used: {details}"
+                ));
+            }
+        }
+        if let Some(warning) = self.domain.cell_warning(model) {
+            ui.colored_label(domain_editor::WARNING_COLOUR, warning);
+        }
+        (on != setup.refine_near_model).then_some(on)
     }
 
-    /// Remove refinement region: the region Fit made goes, as one command
-    /// (#192); the user's regions stay.
-    pub(super) fn remove_fit_region(&mut self) -> bool {
+    /// Refine near the model (`on`) or Don't refine near the model: one
+    /// command each (#192, [`fluidcraft::external_volume::set_refine_near_model`]).
+    /// Off keeps Fit's region, unused; on again puts it back, or makes the
+    /// one Fit gives the current box once Fit has run since. Returns false,
+    /// recording nothing, when it is already so.
+    pub(super) fn set_refine_near_model(&mut self, on: bool) -> bool {
         self.commit_drafts();
-        let mut after = self.volume_state();
-        (after.size.refinement_regions).retain(|r| r.name() != FIT_REGION);
-        let removed = self.execute(REMOVE_REFINEMENT_REGION, Change::Volume(after));
-        if removed {
-            self.status = "Refinement region near the model removed.".into();
+        let mut setup = self.domain.setup.clone();
+        match self.preview_bounds() {
+            Some(model) => {
+                fluidcraft::external_volume::set_refine_near_model(&mut setup, &model, on)
+            }
+            None => setup.refine_near_model = on,
         }
-        removed
+        let mut after = self.volume_state();
+        after.size = commands::VolumeSize::of(&setup);
+        let name = if on {
+            REFINE_NEAR_MODEL
+        } else {
+            DONT_REFINE_NEAR_MODEL
+        };
+        let changed = self.execute(name, Change::Volume(after));
+        if changed {
+            self.status = if on {
+                "Refine near the model: Fit's refinement region near the model is used.".into()
+            } else {
+                "Don't refine near the model: Fit's refinement region near the model is kept but not used.".into()
+            };
+        }
+        changed
     }
 
     /// Fit to model: #17's clearances around the previewed model, as one

@@ -78,9 +78,11 @@ pub(super) const EDIT_EXTERNAL_VOLUME: &str = "Edit External volume";
 pub(super) const MOVE_VOLUME_FACE: &str = "Move External volume face";
 /// The name of Fit to model on the External volume (#169).
 pub(super) const FIT_EXTERNAL_VOLUME: &str = "Fit External volume to model";
-/// The name of removing the refinement region Fit made near the model, from
-/// the External volume's settings (#192).
-pub(super) const REMOVE_REFINEMENT_REGION: &str = "Remove refinement region";
+/// The External volume's check box that uses Fit's refinement region near
+/// the model, and the name of checking it (#192).
+pub(super) const REFINE_NEAR_MODEL: &str = "Refine near the model";
+/// The name of unchecking Refine near the model (#192).
+pub(super) const DONT_REFINE_NEAR_MODEL: &str = "Don't refine near the model";
 /// Import geometry commands, newest first, that keep the bytes of the
 /// model they replaced and of its preview (see the module documentation).
 const KEPT_MODELS: usize = 4;
@@ -229,6 +231,8 @@ pub(super) struct VolumeSize {
     pub(super) fluid_point: [f64; 3],
     pub(super) cell_size: f64,
     pub(super) refinement_regions: Vec<fluidcraft::domain::RefinementRegion>,
+    /// Refine near the model (#192).
+    pub(super) refine_near_model: bool,
 }
 
 impl VolumeSize {
@@ -240,6 +244,7 @@ impl VolumeSize {
             fluid_point: setup.fluid_point,
             cell_size: setup.cell_size,
             refinement_regions: setup.refinement_regions.clone(),
+            refine_near_model: setup.refine_near_model,
         }
     }
     /// Put these values in `setup`.
@@ -249,6 +254,7 @@ impl VolumeSize {
         setup.fluid_point = self.fluid_point;
         setup.cell_size = self.cell_size;
         setup.refinement_regions = self.refinement_regions.clone();
+        setup.refine_near_model = self.refine_near_model;
     }
 }
 

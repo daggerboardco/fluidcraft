@@ -1470,46 +1470,160 @@ fn fit_adds_a_refinement_region_near_the_plate_in_the_same_command() {
     assert_eq!(app.domain.setup, fitted);
 }
 
-/// #192: the region Fit made is listed in the External volume's settings
-/// with its size, level and estimated cells, and Remove refinement region
-/// takes it away as a named command, which Undo reverses.
+/// The texts of the accessibility tree: labels and values, so text
+/// scrolled out of the settings is found too.
+fn tree_texts(out: egui::FullOutput) -> Vec<String> {
+    let tree = out.platform_output.accesskit_update.unwrap();
+    (tree.nodes.iter())
+        .filter_map(|(_, n)| n.value().or(n.label()).map(str::to_owned))
+        .collect()
+}
+
+/// The check box `label`'s state in `out`, if there is one.
+fn check_box(out: egui::FullOutput, label: &str) -> Option<bool> {
+    let tree = out.platform_output.accesskit_update.unwrap();
+    (tree.nodes.iter())
+        .find(|(_, n)| n.role() == Role::CheckBox && n.label() == Some(label))
+        .map(|(_, n)| n.toggled() == Some(egui::accesskit::Toggled::True))
+}
+
+/// #192 (owner): the External volume's settings have Refine near the model,
+/// checked, with Fit's region listed under it (size, level, cells and
+/// estimate). Unchecking it is one command, Don't refine near the model:
+/// the region stays in the setup, listed as not used, the case is written
+/// without it, and the cell size warning is back, in the settings too;
+/// checking it again is Refine near the model and puts the same setup
+/// back. Undo and Redo reverse and repeat each.
 #[test]
-fn the_fit_region_is_listed_and_removed_in_the_volume_settings() {
+fn refine_near_model_is_a_check_box_and_each_toggle_a_command() {
+    use super::commands::{DONT_REFINE_NEAR_MODEL, REFINE_NEAR_MODEL};
     for size in SIZES {
-        let (mut app, _tmp) = plate_on(GEOMETRY, "fit-region-listed");
+        let (mut app, _tmp) = plate_on(GEOMETRY, "refine-near-model");
         let ctx = context();
         app.select_volume();
         frame_at(&mut app, &ctx, size, vec![]);
         let out = frame_at(&mut app, &ctx, size, vec![]);
-        // In the accessibility tree: the settings scroll at 900 × 600.
-        let tree = out.platform_output.accesskit_update.unwrap();
-        let texts: Vec<String> = (tree.nodes.iter())
-            .filter_map(|(_, n)| n.value().or(n.label()).map(str::to_owned))
-            .collect();
+        let texts = tree_texts(out.clone());
+        assert_eq!(check_box(out, REFINE_NEAR_MODEL), Some(true), "{size:?}");
         let listed = "Refinement region near the model: 68 mm × 144 mm × 184 mm, level 4 (cells of 2 mm), about 225,000 cells";
         assert!(
             texts.iter().any(|t| t.starts_with(listed)),
             "{size:?}: {texts:?}"
         );
-        let with = app.domain.setup.clone();
+        let on = app.domain.setup.clone();
         act(
             &mut app,
             &ctx,
             size,
-            super::commands::REMOVE_REFINEMENT_REGION,
+            REFINE_NEAR_MODEL,
             egui::accesskit::Action::Click,
             None,
         );
         assert_eq!(
             app.history.undo_names(),
-            [super::commands::REMOVE_REFINEMENT_REGION],
+            [DONT_REFINE_NEAR_MODEL],
             "{size:?}"
         );
-        assert!(app.domain.setup.refinement_regions.is_empty());
-        assert!(app.volume_warnings().iter().any(|(_, s)| *s == MESH));
+        assert!(!app.domain.setup.refine_near_model);
+        assert_eq!(app.domain.setup.refinement_regions, on.refinement_regions);
+        let warning = (app.volume_warnings().into_iter())
+            .find(|(_, s)| *s == MESH)
+            .expect("the cell warning is back")
+            .0;
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let texts = tree_texts(out.clone());
+        assert_eq!(check_box(out, REFINE_NEAR_MODEL), Some(false), "{size:?}");
+        let unused = "Refinement region near the model, not used: 68 mm × 144 mm × 184 mm";
+        assert!(
+            texts.iter().any(|t| t.starts_with(unused)),
+            "{size:?}: {texts:?}"
+        );
+        assert!(texts.contains(&warning), "{size:?}: {texts:?}");
+        let off = app.domain.setup.clone();
         app.undo();
-        assert_eq!(app.domain.setup, with);
+        assert_eq!(app.domain.setup, on);
+        app.redo();
+        assert_eq!(app.domain.setup, off);
+        act(
+            &mut app,
+            &ctx,
+            size,
+            REFINE_NEAR_MODEL,
+            egui::accesskit::Action::Click,
+            None,
+        );
+        assert_eq!(
+            app.history.undo_names(),
+            [DONT_REFINE_NEAR_MODEL, REFINE_NEAR_MODEL],
+            "{size:?}"
+        );
+        assert_eq!(app.domain.setup, on);
+        assert!(!app.volume_warnings().iter().any(|(_, s)| *s == MESH));
+        app.undo();
+        assert_eq!(app.domain.setup, off);
+        app.redo();
+        assert_eq!(app.domain.setup, on);
     }
+}
+
+/// #192 (owner): with Refine near the model off, Fit to model neither
+/// adds nor changes the region; checked again after that Fit, the region
+/// is the one Fit gives the box.
+#[test]
+fn fit_leaves_the_region_alone_while_refine_near_model_is_off() {
+    let (mut app, _tmp) = plate_on(GEOMETRY, "fit-while-off");
+    let on = app.domain.setup.clone();
+    app.select_volume();
+    assert!(app.set_refine_near_model(false));
+    app.history.clear();
+    app.fit_volume();
+    assert_eq!(app.domain.setup.refinement_regions, on.refinement_regions);
+    assert!((app.domain.setup.cell_size - 0.021).abs() < 1e-12);
+    assert!(app.status.contains("Mesh: the cell size"), "{}", app.status);
+    assert!(app.set_refine_near_model(true));
+    assert_eq!(app.domain.setup, on);
+}
+
+/// #192: Refine near the model is reached with Tab and read with its name
+/// and state.
+#[test]
+fn refine_near_model_is_a_tab_stop_with_its_state() {
+    use super::commands::REFINE_NEAR_MODEL;
+    let (mut app, _tmp) = plate_on(GEOMETRY, "refine-near-model-tab");
+    let ctx = context();
+    let size = SIZES[0];
+    app.select_volume();
+    // The next Tab stop after Fit to model.
+    act(
+        &mut app,
+        &ctx,
+        size,
+        "Fit to model",
+        egui::accesskit::Action::Focus,
+        None,
+    );
+    let tab = crate::stage_layout_tests::key(egui::Key::Tab, NONE);
+    frame_at(&mut app, &ctx, size, vec![tab]);
+    let out = frame_at(&mut app, &ctx, size, vec![]);
+    assert_eq!(
+        crate::stage_layout_tests::focus_label(out.clone()).as_deref(),
+        Some(REFINE_NEAR_MODEL)
+    );
+    assert_eq!(check_box(out, REFINE_NEAR_MODEL), Some(true));
+    app.history.clear();
+    // Space toggles it, as one command.
+    frame_at(
+        &mut app,
+        &ctx,
+        size,
+        vec![crate::stage_layout_tests::key(egui::Key::Space, NONE)],
+    );
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert!(!app.domain.setup.refine_near_model);
+    assert_eq!(
+        app.history.undo_names(),
+        [super::commands::DONT_REFINE_NEAR_MODEL]
+    );
 }
 
 /// #192: when Fit to model adds the region, its row is scrolled into view,
@@ -1536,9 +1650,9 @@ fn fit_shows_the_region_it_added() {
         let ppp = f64::from(out.pixels_per_point);
         let tree = out.platform_output.accesskit_update.unwrap();
         let bounds = (tree.nodes.iter())
-            .find(|(_, n)| n.label() == Some(super::commands::REMOVE_REFINEMENT_REGION))
+            .find(|(_, n)| n.label() == Some(super::commands::REFINE_NEAR_MODEL))
             .and_then(|(_, n)| n.bounds())
-            .expect("its Remove button");
+            .expect("its check box");
         shown = bounds.y1 / ppp <= 600. && bounds.y0 >= 0.;
         if shown {
             break;

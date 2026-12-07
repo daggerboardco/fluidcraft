@@ -172,6 +172,7 @@ impl Editor {
         let mut internal = None;
         // Saved only when there are any, so not among the default's keys.
         let mut regions = Vec::new();
+        let mut refine_near_model = true;
         let mut faces = Default::default();
         if let Some(value) = metadata.get("domain_setup") {
             let object = value
@@ -188,6 +189,12 @@ impl Editor {
             if let Some(value) = object.get("refinement_regions") {
                 regions = serde_json::from_value(value.clone())?;
             }
+            // Saved only when off (#192).
+            if let Some(value) = object.get("refine_near_model") {
+                refine_near_model = value
+                    .as_bool()
+                    .ok_or_else(|| anyhow::anyhow!("invalid Refine near the model flag"))?;
+            }
             // The External volume's faces (#182): `faces` over the keys
             // saved before it (the inlet velocity, the outlet pressure and
             // #159's side groups), docs/adr/0026.
@@ -198,6 +205,7 @@ impl Editor {
         let mut setup: Setup = serde_json::from_value(known)?;
         setup.internal = internal;
         setup.refinement_regions = regions;
+        setup.refine_near_model = refine_near_model;
         setup.faces = faces;
         let unplaced = match metadata.get(fluidcraft::template::UNPLACED_CONDITIONS) {
             None | Some(serde_json::Value::Null) => Default::default(),
@@ -1020,6 +1028,38 @@ mod tests {
         internal.setup.internal = Some(InternalFlow::default());
         assert!(!internal.make_generated_box_explicit(model));
         assert!(!internal.keep_baseline_box());
+    }
+    /// Refine near the model (#192) is saved only when off and opens as
+    /// saved; a document saved without it opens with it on. A flag that is
+    /// not true or false is refused.
+    #[test]
+    fn refine_near_model_is_saved_only_when_off() {
+        let mut editor = Editor {
+            enabled: true,
+            ..Default::default()
+        };
+        let saved = editor.metadata_value();
+        assert!(saved.get("refine_near_model").is_none(), "{saved}");
+        editor.setup.refine_near_model = false;
+        let saved = editor.metadata_value();
+        assert_eq!(saved["refine_near_model"], serde_json::json!(false));
+        let document = serde_json::json!({"domain_enabled": true, "domain_setup": saved});
+        assert!(
+            !Editor::from_metadata(&document)
+                .unwrap()
+                .setup
+                .refine_near_model
+        );
+        let older =
+            serde_json::json!({"domain_enabled": true, "domain_setup": {"cell_size": 0.05}});
+        assert!(
+            Editor::from_metadata(&older)
+                .unwrap()
+                .setup
+                .refine_near_model
+        );
+        let bad = serde_json::json!({"domain_enabled": true, "domain_setup": {"refine_near_model": "no"}});
+        assert!(Editor::from_metadata(&bad).is_err());
     }
     /// Fit uses #17's clearances (#169) and makes the box explicit.
     #[test]

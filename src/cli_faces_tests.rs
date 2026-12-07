@@ -295,3 +295,36 @@ fn domain_refuses_fits_region_name() {
     let given = region("near_model_2");
     Args::try_parse_from(["fluidcraft", "new", case_arg.as_str(), "--domain", &given]).unwrap();
 }
+
+/// #192: `--domain` takes Refine near the model off, saves it in the
+/// case's `fluidcraft-domain.json`, and a setup read back from that file
+/// leaves Fit's region out of the case; the user's regions are meshed.
+#[tokio::test]
+async fn domain_keeps_refine_near_model_off() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = dir.path().join("case");
+    let case_arg = case.display().to_string();
+    let given = r#"{"envelope_min":[0,0,0],"envelope_max":[1,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"refine_near_model":false,"refinement_regions":[{"name":"wake","shape":"box","min":[0.2,0.2,0.2],"max":[0.4,0.4,0.4],"cell_size":0.025}]}"#;
+    run(Args::try_parse_from(["fluidcraft", "new", case_arg.as_str(), "--domain", given]).unwrap())
+        .await
+        .unwrap();
+    let saved = std::fs::read_to_string(case.join("fluidcraft-domain.json")).unwrap();
+    let mut setup: crate::domain::Setup = serde_json::from_str(&saved).unwrap();
+    assert!(!setup.refine_near_model, "{saved}");
+    let snappy = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
+    assert!(snappy.contains("region_wake"), "{snappy}");
+    // Fit's region in the setup read back: left out of the case while off.
+    setup
+        .refinement_regions
+        .push(crate::domain::RefinementRegion::Box {
+            name: crate::external_volume::FIT_REGION.into(),
+            min: [0.45; 3],
+            max: [0.55; 3],
+            cell_size: 0.025,
+        });
+    let (_, written) = crate::of::box_dicts(Some(&setup));
+    assert!(written.contains("region_wake") && !written.contains("region_near_model"));
+    setup.refine_near_model = true;
+    let (_, written) = crate::of::box_dicts(Some(&setup));
+    assert!(written.contains("region_near_model"), "{written}");
+}
