@@ -707,7 +707,9 @@ pub fn stale_times(case: &Path) -> Result<Vec<String>> {
 
 /// Delete every saved time above `0/` plus the run report, under the case
 /// lock so nothing is deleted while a run is going (#202). Returns the
-/// number of deleted time directories.
+/// number of deleted time directories. A failure part way through leaves
+/// the earlier times deleted and the rest in place; the error names what
+/// could not be deleted, and running it again finishes the job.
 pub fn delete_saved_times(case: &Path) -> Result<usize> {
     let _lock = RunLock::acquire(case).context(
         "case is locked or unavailable; inspect any interrupted run before removing its lock",
@@ -1279,6 +1281,17 @@ mod delete_saved_times_tests {
         let case = saved_case().unwrap();
         std::fs::remove_file(case.path().join(REPORT)).unwrap();
         assert_eq!(delete_saved_times(case.path()).unwrap(), 2);
+    }
+
+    #[test]
+    fn delete_saved_times_drops_a_latest_time_pointer() {
+        let case = saved_case().unwrap();
+        std::fs::write(case.path().join("latestTime"), "0.008").unwrap();
+        assert_eq!(delete_saved_times(case.path()).unwrap(), 2);
+        assert!(
+            !case.path().join("latestTime").exists(),
+            "the pointer names a deleted time and must go"
+        );
     }
 
     #[test]

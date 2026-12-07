@@ -81,14 +81,20 @@ impl Workspace {
     }
 
     /// The confirmation's data from the case directory: the saved times
-    /// above `0/` and their latest. None when there is nothing to delete.
-    pub(super) fn stale_solve_prompt(&self) -> Option<StalePrompt> {
-        let times = fluidcraft::reports::stale_times(std::path::Path::new(&self.case)).ok()?;
-        let latest = times.last()?.clone();
-        Some(StalePrompt {
+    /// above `0/` and their latest. None when there is nothing to delete;
+    /// `Err` when the case directory cannot be listed, which the caller
+    /// says rather than letting the solve pass over results it cannot see
+    /// (#202).
+    pub(super) fn stale_solve_prompt(&self) -> Result<Option<StalePrompt>, String> {
+        let times = fluidcraft::reports::stale_times(std::path::Path::new(&self.case))
+            .map_err(|error| format!("Cannot check the saved results: {error:#}"))?;
+        let Some(latest) = times.last() else {
+            return Ok(None);
+        };
+        Ok(Some(StalePrompt {
             times: times.len(),
-            latest,
-        })
+            latest: latest.clone(),
+        }))
     }
 }
 
@@ -104,6 +110,9 @@ pub(super) struct State {
     needs: Vec<Need>,
     /// The delete-results confirmation, while a Solve waits on it (#202).
     pub(super) stale_prompt: Option<StalePrompt>,
+    /// Whether the confirmation's safe control has taken its first focus
+    /// yet, as in the history confirmation (#202).
+    pub(super) stale_prompt_focused: bool,
 }
 
 impl Workspace {
@@ -289,7 +298,7 @@ impl Workspace {
                 self.start(self.solve_command());
             }
             Err(error) => {
-                self.status = format!("Cannot delete the stale results: {error}");
+                self.status = format!("Cannot delete the stale results: {error:#}");
             }
         }
     }
@@ -323,16 +332,27 @@ impl Workspace {
                     action = Some(false);
                 }
                 // The safe control takes focus first, as in the other
-                // confirmations: Enter must not delete by accident.
-                if ctx.memory(|m| m.focused().is_none()) {
+                // confirmations: Enter must not delete by accident. The
+                // first frame forces it even when the Solve button still
+                // holds focus; later frames only take it when nothing is
+                // focused.
+                if self.toolbar.stale_prompt_focused || ctx.memory(|m| m.focused().is_none()) {
                     cancel.request_focus();
                 }
+                self.toolbar.stale_prompt_focused = true;
             });
         match action {
-            Some(true) => self.confirm_stale_solve(),
-            Some(false) => self.toolbar.stale_prompt = None,
+            Some(true) => {
+                self.toolbar.stale_prompt_focused = false;
+                self.confirm_stale_solve();
+            }
+            Some(false) => {
+                self.toolbar.stale_prompt_focused = false;
+                self.toolbar.stale_prompt = None;
+            }
             None => {
                 if modal.should_close() {
+                    self.toolbar.stale_prompt_focused = false;
                     self.toolbar.stale_prompt = None;
                 }
             }

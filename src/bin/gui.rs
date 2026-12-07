@@ -1268,10 +1268,20 @@ impl Workspace {
             // confirmation's Delete starts the solve again, which then
             // begins at 0.
             if self.results_stale() {
-                if let Some(prompt) = self.stale_solve_prompt() {
-                    self.announce(&toolbar::stale_prompt_message(&prompt));
-                    self.toolbar.stale_prompt = Some(prompt);
-                    return;
+                match self.stale_solve_prompt() {
+                    Ok(Some(prompt)) => {
+                        self.announce(&toolbar::stale_prompt_message(&prompt));
+                        self.toolbar.stale_prompt = Some(prompt);
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(why) => {
+                        // The saved results cannot be seen, so their
+                        // staleness cannot be confirmed either: say so and
+                        // let nothing start over them (#202).
+                        self.status = why;
+                        return;
+                    }
                 }
             }
         }
