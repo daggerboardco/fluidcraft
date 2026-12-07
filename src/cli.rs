@@ -253,8 +253,9 @@ pub enum GeometryCommand {
         solidcraft: Option<std::path::PathBuf>,
     },
     /// Split a STEP model into its faces: an ASCII STL with one solid per
-    /// face (`face_1`, `face_2`, …) in the model's units, for naming boundary
-    /// regions. Prints each face's area, centre, planar normal and guessed name.
+    /// face, named with its body (`face_1_body_1`, `face_2_body_1`, …), in
+    /// the model's units, for naming boundary regions. Prints each face's
+    /// area, centre, planar normal and guessed name.
     Faces {
         /// Input STEP file.
         input: std::path::PathBuf,
@@ -953,8 +954,12 @@ async fn geometry(command: GeometryCommand) -> Result<()> {
             solidcraft,
         } => {
             let bin = geometry::locate_solidcraft(solidcraft.as_deref())?;
-            let faces = crate::step_faces::step_to_faces(&input, &bin).await?;
-            std::fs::write(&out, crate::step_faces::tagged_surface(&faces).to_ascii())
+            // Each face's name says its body too (#39), so bodies that
+            // touch stay apart in the preview.
+            let (faces, bodies) =
+                crate::step_faces::step_to_faces_with_bodies(&input, &bin).await?;
+            let tagged = crate::step_faces::tagged_surface_with_bodies(&faces, &bodies);
+            std::fs::write(&out, tagged.to_ascii())
                 .with_context(|| format!("writing {}", out.display()))?;
             let names = crate::step_faces::guess_names(&faces);
             println!("{} faces -> {}", faces.len(), out.display());
@@ -975,6 +980,41 @@ async fn geometry(command: GeometryCommand) -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// `fluidcraft geometry faces` (#39, #163): a model of two touching solids
+/// is written with every face, each named with its body.
+#[cfg(all(test, unix))]
+mod geometry_faces_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn faces_of_a_two_body_model_name_their_bodies() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let fake = crate::step_faces::tests::fake_converter(
+            dir.path(),
+            &crate::step_faces::tests::two_touching_bodies(),
+        );
+        let input = dir.path().join("two.step");
+        std::fs::write(&input, b"ISO-10303-21;").unwrap();
+        let out = dir.path().join("faces.stl");
+        geometry(GeometryCommand::Faces {
+            input,
+            out: out.clone(),
+            solidcraft: Some(fake),
+        })
+        .await
+        .unwrap();
+        let surface = crate::internal_flow::FluidRegion::read(&out).unwrap();
+        let names = surface.region_names();
+        assert_eq!(names.len(), 12);
+        assert_eq!(names[0], "face_1_body_1");
+        assert_eq!(names[6], "face_7_body_2");
+        assert_eq!(
+            crate::step_faces::bodies_from_names(&surface),
+            Some([[0; 6], [1; 6]].concat())
+        );
     }
 }
 

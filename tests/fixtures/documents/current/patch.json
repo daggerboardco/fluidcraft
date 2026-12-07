@@ -588,15 +588,7 @@
     "ranks": 3,
     "scale": 0.0010000000474974513,
     "solve_settings": {
-      "advection": "first_order",
-      "run_control": {
-        "save_interval": {
-          "seconds": 0.005
-        },
-        "stop_time": 2.5,
-        "time_step": 0.0005,
-        "time_steps": 4000
-      }
+      "advection": "first_order"
     },
     "temperature": 300.0,
     "unit_system": "cm",
@@ -606,5 +598,12 @@
         "type": "pressure_outlet"
       }
     }
+  },
+  "view_geometry": {
+    "bodies": "file",
+    "hidden": [
+      "body:2"
+    ],
+    "version": 1
   }
 }

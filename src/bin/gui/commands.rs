@@ -43,6 +43,10 @@ pub(super) const EDIT_MATERIAL: &str = "Edit material";
 pub(super) const EDIT_ENVIRONMENT: &str = "Edit scenario environment";
 /// The name of a change of a fluid body's initial condition (#151).
 pub(super) const EDIT_INITIAL: &str = "Edit initial condition";
+/// The command that clears the materials and initial conditions saved on
+/// bodies of the earlier numbering, once a model's bodies are read from its
+/// file (#39).
+pub(super) const CLEAR_RENUMBERED_BODIES: &str = "Clear settings of renumbered bodies";
 /// The name of a change to the settings on the Solve stage.
 pub(super) const EDIT_SOLVE_SETTINGS: &str = "Edit solve settings";
 /// The name of a change of the study's Unit system.
