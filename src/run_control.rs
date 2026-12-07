@@ -49,6 +49,15 @@ pub struct SavedTimes {
 impl SavedTimes {
     /// How many of the first saved times are listed.
     pub const FIRST: usize = 6;
+
+    /// One more saved time, `time` s, after the others.
+    fn add(&mut self, time: f64) {
+        self.count += 1;
+        if self.first.len() < Self::FIRST {
+            self.first.push(time);
+        }
+        self.last = Some(time);
+    }
 }
 
 /// Bytes a saved time takes per value per cell, written in ASCII: an
@@ -111,77 +120,85 @@ impl RunControl {
     /// at the time step nearest a multiple of the interval; in time steps,
     /// every so many steps. The last time step is saved only if it is one.
     pub fn saved_times(&self) -> SavedTimes {
+        let steps = self.steps();
+        if steps <= STEPPED {
+            self.stepped()
+        } else {
+            self.counted(steps)
+        }
+    }
+
+    /// How many time steps the run takes: while the time is more than half
+    /// a step before the end time.
+    fn steps(&self) -> u64 {
+        ((self.end_time() / self.time_step) - 0.5).ceil().max(0.) as u64
+    }
+
+    /// [`Self::saved_times`] stepping through the run as the solver does.
+    ///
+    /// OpenFOAM starts the save index at `floor((Δt/2) / interval)`. That is
+    /// 0 unless the interval is at most half a time step, and then every
+    /// time step's index passes it by at least 2, so every step is saved
+    /// whatever it starts at: starting at 0 saves the same times.
+    fn stepped(&self) -> SavedTimes {
         let dt = self.time_step;
         let end = self.end_time();
-        let steps = ((end / dt) - 0.5).ceil().max(0.) as u64;
+        let mut saved = SavedTimes {
+            steps: 0,
+            count: 0,
+            first: Vec::new(),
+            last: None,
+        };
+        let mut t = 0f64;
+        let mut index = 0f64;
+        // Bounded: a run stepped here takes at most STEPPED + 1 time steps.
+        for step in 1..=STEPPED + 1 {
+            if t >= end - 0.5 * dt {
+                break;
+            }
+            t += dt;
+            saved.steps = step;
+            let save = match self.save_interval {
+                SaveInterval::Seconds(w) => {
+                    let now = ((t + 0.5 * dt) / w).floor();
+                    let passed = now > index;
+                    index = index.max(now);
+                    passed
+                }
+                SaveInterval::TimeSteps(n) => step % n == 0,
+            };
+            if save {
+                saved.add(steps_time(step, dt));
+            }
+        }
+        saved
+    }
+
+    /// [`Self::saved_times`] of a run of `steps` time steps in closed form:
+    /// the m-th multiple of an interval in seconds is saved at the time step
+    /// `ceil(m interval / Δt - 1/2)`.
+    fn counted(&self, steps: u64) -> SavedTimes {
+        let dt = self.time_step;
         let mut saved = SavedTimes {
             steps,
             count: 0,
             first: Vec::new(),
             last: None,
         };
-        let mut save = |step: u64| {
-            let time = steps_time(step, dt);
-            saved.count += 1;
-            if saved.first.len() < SavedTimes::FIRST {
-                saved.first.push(time);
-            }
-            saved.last = Some(time);
+        let (count, step_of): (u64, Box<dyn Fn(u64) -> u64>) = match self.save_interval {
+            SaveInterval::Seconds(w) if w > dt => (
+                (((steps as f64 + 0.5) * dt) / w).floor() as u64,
+                Box::new(move |m| ((m as f64 * w / dt) - 0.5).ceil() as u64),
+            ),
+            // At most a time step: every time step is saved.
+            SaveInterval::Seconds(_) => (steps, Box::new(|m| m)),
+            SaveInterval::TimeSteps(n) => (steps / n, Box::new(move |m| m * n)),
         };
-        if steps <= STEPPED {
-            let (mut t, mut step) = (0f64, 0u64);
-            let mut index = match self.save_interval {
-                SaveInterval::Seconds(w) => (0.5 * dt / w).floor(),
-                SaveInterval::TimeSteps(_) => 0.,
-            };
-            while t < end - 0.5 * dt {
-                t += dt;
-                step += 1;
-                match self.save_interval {
-                    SaveInterval::Seconds(w) => {
-                        let now = ((t + 0.5 * dt) / w).floor();
-                        if now > index {
-                            index = now;
-                            save(step);
-                        }
-                    }
-                    SaveInterval::TimeSteps(n) => {
-                        if step % n == 0 {
-                            save(step);
-                        }
-                    }
-                }
-            }
-            saved.steps = step;
-            return saved;
+        for m in 1..=count.min(SavedTimes::FIRST as u64) {
+            saved.add(steps_time(step_of(m), dt));
         }
-        // In closed form: the step of the m-th multiple of the interval.
-        match self.save_interval {
-            SaveInterval::Seconds(w) if w > dt => {
-                let skipped = (0.5 * dt / w).floor() as u64;
-                let total = (((steps as f64 + 0.5) * dt) / w).floor() as u64;
-                let step_of = |m: u64| ((m as f64 * w / dt) - 0.5).ceil() as u64;
-                for m in skipped + 1..=total.min(skipped + SavedTimes::FIRST as u64) {
-                    save(step_of(m));
-                }
-                saved.count = total - skipped;
-                saved.last = (total > skipped).then(|| steps_time(step_of(total), dt));
-            }
-            SaveInterval::Seconds(_) => {
-                for step in 1..=steps.min(SavedTimes::FIRST as u64) {
-                    save(step);
-                }
-                saved.count = steps;
-                saved.last = Some(steps_time(steps, dt));
-            }
-            SaveInterval::TimeSteps(n) => {
-                for m in 1..=(steps / n).min(SavedTimes::FIRST as u64) {
-                    save(m * n);
-                }
-                saved.count = steps / n;
-                saved.last = (steps >= n).then(|| steps_time(steps / n * n, dt));
-            }
-        }
+        saved.count = count;
+        saved.last = (count > 0).then(|| steps_time(step_of(count), dt));
         saved
     }
 
@@ -194,8 +211,7 @@ impl RunControl {
         let saved = self.saved_times();
         let mut lines = Vec::new();
         if let SaveInterval::Seconds(w) = self.save_interval {
-            let steps = w / self.time_step;
-            if (steps - steps.round()).abs() > 1e-9 * steps.max(1.) {
+            if !whole_steps(w, self.time_step) {
                 let mut times: Vec<String> = saved.first.iter().map(|t| format!("{t}")).collect();
                 if saved.count > saved.first.len() as u64 {
                     times.push(format!("… {}", saved.last.unwrap_or_default()));
@@ -213,6 +229,7 @@ impl RunControl {
             }
         }
         let saves = match saved.last {
+            Some(last) if saved.count == 1 => format!("1 saved time, at {last} s"),
             Some(last) => format!("{} saved times, the last at {last} s", saved.count),
             None => "no saved times (the run ends before the first save)".to_owned(),
         };
@@ -283,6 +300,13 @@ impl RunControl {
     }
 }
 
+/// Whether `interval` is a whole number of time steps of `time_step`, to a
+/// relative 1e-9 (the rounding of the two decimals typed).
+fn whole_steps(interval: f64, time_step: f64) -> bool {
+    let steps = interval / time_step;
+    (steps - steps.round()).abs() <= 1e-9 * steps.max(1.)
+}
+
 /// The cells of the case's background mesh (`system/blockMeshDict`'s
 /// blocks), if it has one.
 fn background_cells(case: &std::path::Path) -> Option<u64> {
@@ -317,18 +341,24 @@ fn saved_values(case: &std::path::Path) -> u64 {
 
 /// `n` bytes to two significant digits in decimal units (770 kB, 1.2 GB).
 fn bytes(n: f64) -> String {
-    let mut value = n;
-    let mut unit = 0;
     const UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
-    while value >= 999.5 && unit < UNITS.len() - 1 {
+    // Rounded first, so 999 B is 1.0 kB rather than 1000 B.
+    let rounded = if n > 0. {
+        let digits = 10f64.powi(n.log10().floor() as i32 - 1);
+        (n / digits).round() * digits
+    } else {
+        0.
+    };
+    let mut value = rounded;
+    let mut unit = 0;
+    while value >= 1000. && unit < UNITS.len() - 1 {
         value /= 1000.;
         unit += 1;
     }
-    if value >= 9.95 {
-        let digits = 10f64.powi(value.log10().floor() as i32 - 1);
-        format!("{} {}", (value / digits).round() * digits, UNITS[unit])
+    if value >= 10. {
+        format!("{value:.0} {}", UNITS[unit])
     } else {
-        format!("{:.1} {}", value, UNITS[unit])
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 

@@ -502,3 +502,158 @@ fn run_control_is_saved_only_when_set() {
         );
     }
 }
+
+/// The closed form gives what stepping through the run gives, for runs of
+/// every kind: intervals in seconds that are whole numbers of time steps or
+/// not, shorter than half a time step or than one, longer than the run, in
+/// time steps, with and without a step cap.
+#[test]
+fn the_closed_form_counts_what_stepping_saves() {
+    use crate::run_control::SaveInterval::{Seconds, TimeSteps};
+    let runs = [
+        control(0.001, 0.05, Seconds(0.005)),
+        control(0.001, 0.02, Seconds(0.0025)),
+        control(0.001, 0.0123, Seconds(0.0025)),
+        control(0.001, 0.012, Seconds(0.005)),
+        control(0.01, 0.05, Seconds(0.004)),
+        control(0.01, 0.05, Seconds(0.01)),
+        control(0.01, 0.05, Seconds(0.0151)),
+        control(0.001, 0.003, Seconds(0.005)),
+        control(0.0005, 2.5, Seconds(0.005)),
+        control(0.003, 0.1, Seconds(0.007)),
+        control(0.001, 0.05, TimeSteps(5)),
+        control(0.001, 0.012, TimeSteps(5)),
+        control(0.001, 0.003, TimeSteps(5)),
+        control(0.002, 1., TimeSteps(7)),
+        crate::run_control::RunControl {
+            time_steps: Some(30),
+            ..control(0.001, 1., Seconds(0.0045))
+        },
+    ];
+    for run in runs {
+        let stepped = run.stepped();
+        assert_eq!(run.steps(), stepped.steps, "{run:?}");
+        let counted = run.counted(run.steps());
+        assert_eq!(counted.steps, stepped.steps, "{run:?}");
+        assert_eq!(counted.count, stepped.count, "{run:?}");
+        assert_eq!(counted.first.len(), stepped.first.len(), "{run:?}");
+        for (a, b) in counted.first.iter().zip(&stepped.first) {
+            assert!((a - b).abs() < 1e-12, "{run:?}: {counted:?} {stepped:?}");
+        }
+        match (counted.last, stepped.last) {
+            (Some(a), Some(b)) => assert!((a - b).abs() < 1e-12, "{run:?}"),
+            (a, b) => assert_eq!(a, b, "{run:?}"),
+        }
+        assert_eq!(
+            run.saved_times(),
+            stepped,
+            "{run:?}: short runs are stepped"
+        );
+    }
+}
+
+/// A time step is taken only while the time is more than half a step
+/// before the end time (OpenFOAM's `Time::running`): 0.5 s steps to 1.25 s
+/// stop at 1 s.
+#[test]
+fn a_time_step_is_taken_only_more_than_half_a_step_before_the_end() {
+    let run = control(0.5, 1.25, crate::run_control::SaveInterval::TimeSteps(1));
+    let saved = run.saved_times();
+    assert_eq!((saved.steps, saved.count, saved.last), (2, 2, Some(1.)));
+    assert_eq!(run.steps(), 2);
+}
+
+/// Whole numbers of time steps, to the rounding of the typed decimals.
+#[test]
+fn whole_numbers_of_time_steps() {
+    for (interval, time_step, whole) in [
+        (0.005, 0.001, true),
+        (0.003, 0.001, true),
+        (0.005, 0.0005, true),
+        (0.007, 0.0007, true),
+        (0.1, 0.1, true),
+        (0.0025, 0.001, false),
+        (0.0015, 0.001, false),
+        (0.0004, 0.001, false),
+        // A million steps, off by 1e-10 of that: rounding, so whole.
+        (1.0000000001, 1e-6, true),
+        // Off by 1e-6 of a step in ten: not whole.
+        (0.010000001, 0.001, false),
+    ] {
+        assert_eq!(
+            super::whole_steps(interval, time_step),
+            whole,
+            "{interval} / {time_step}"
+        );
+    }
+}
+
+/// Sizes to two significant digits, up to terabytes.
+#[test]
+fn sizes_are_given_to_two_significant_digits() {
+    for (n, text) in [
+        (0., "0.0 B"),
+        (7.74, "7.7 B"),
+        (9.96, "10 B"),
+        (999., "1.0 kB"),
+        (994., "990 B"),
+        (999.6, "1.0 kB"),
+        (77_000., "77 kB"),
+        (770_000., "770 kB"),
+        (1.234e9, "1.2 GB"),
+        (5e15, "5000 TB"),
+    ] {
+        assert_eq!(super::bytes(n), text, "{n}");
+    }
+}
+
+/// A case without blocks in its background mesh (or without one) gives no
+/// disk estimate; the saved times are still reported.
+#[test]
+fn no_background_mesh_no_disk_estimate() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let run = control(0.001, 0.01, crate::run_control::SaveInterval::TimeSteps(5));
+    let without = run.report(dir.path());
+    std::fs::create_dir_all(dir.path().join("system")).unwrap();
+    std::fs::write(dir.path().join("system/blockMeshDict"), "blocks\n(\n);\n").unwrap();
+    let empty = run.report(dir.path());
+    for lines in [without, empty] {
+        assert_eq!(
+            lines,
+            ["Run control: 10 time steps of 0.001 s to 0.01 s; 2 saved times, the last at 0.01 s."]
+        );
+    }
+    std::fs::write(
+        dir.path().join("system/blockMeshDict"),
+        "blocks\n(\n    hex (0 1 2 3 4 5 6 7) (2 3 4) simpleGrading (1 1 1)\n    hex (0 1 2 3 4 5 6 7) (1 1 1) simpleGrading (1 1 1)\n);\n",
+    )
+    .unwrap();
+    assert_eq!(super::background_cells(dir.path()), Some(25));
+}
+
+/// A warning lists every saved time when there are only a few, with no
+/// "…", and says when nothing is saved.
+#[test]
+fn a_short_runs_warning_lists_its_few_saved_times() {
+    use crate::run_control::SaveInterval::Seconds;
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let few = control(0.001, 0.006, Seconds(0.0025)).report(dir.path());
+    assert!(
+        few[0].ends_with("the flow is saved at 0.002, 0.005 s."),
+        "{few:?}"
+    );
+    let six = control(0.001, 0.015, Seconds(0.0025)).report(dir.path());
+    assert!(
+        six[0].ends_with("the flow is saved at 0.002, 0.005, 0.007, 0.01, 0.012, 0.015 s."),
+        "{six:?}"
+    );
+    let one = control(0.001, 0.002, Seconds(0.0025)).report(dir.path());
+    assert!(one[0].ends_with("the flow is saved at 0.002 s."), "{one:?}");
+    assert!(one[1].ends_with("; 1 saved time, at 0.002 s."), "{one:?}");
+    let none = control(0.001, 0.001, Seconds(0.0025)).report(dir.path());
+    assert!(
+        none[0].ends_with("nothing is saved before the run ends."),
+        "{none:?}"
+    );
+    assert!(none[1].contains("no saved times"), "{none:?}");
+}
