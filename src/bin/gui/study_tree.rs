@@ -659,6 +659,9 @@ impl Workspace {
             return;
         };
         if let Some(back) = tab {
+            // Leaving the tree: a row still being scrolled into view must
+            // not take focus back once it is drawn.
+            self.study_tree.pending_focus = None;
             if !back {
                 // Forward to the panel's resize handle, the next stop: a
                 // long tree scrolls (#182), and the last row drawn may be
@@ -677,11 +680,23 @@ impl Workspace {
             return;
         }
         if entered {
-            let stop = rows.iter().rposition(|r| r.selected).unwrap_or(0);
-            if stop != at && rows[stop].selected {
-                let (widget, id) = (rows[stop].widget, rows[stop].id);
-                ctx.memory_mut(|m| m.request_focus(widget));
-                self.browser.reveal(id);
+            match rows.iter().rposition(|r| r.selected) {
+                Some(stop) if stop != at => {
+                    let (widget, id) = (rows[stop].widget, rows[stop].id);
+                    ctx.memory_mut(|m| m.request_focus(widget));
+                    self.browser.reveal(id);
+                }
+                Some(_) => {}
+                // The selected row is scrolled out of the view (a short
+                // window, or the Output bar taking height, #187): its
+                // branch takes focus once it is drawn.
+                None => {
+                    let id = self.selected_branch().id();
+                    if self.study_tree.order.contains(&id) && rows[at].id != id {
+                        self.study_tree.pending_focus = Some(id);
+                        self.browser.reveal(id);
+                    }
+                }
             }
             return;
         }

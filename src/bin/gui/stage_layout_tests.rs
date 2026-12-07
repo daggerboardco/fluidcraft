@@ -844,6 +844,14 @@ fn settled_tree_focus(
     size: egui::Vec2,
 ) -> (Option<String>, bool) {
     frame_at(app, ctx, size, vec![]);
+    // A selected row scrolled out of view is revealed first, then focused
+    // (#182; the Output bar leaves the tree less height, #187).
+    for _ in 0..30 {
+        if !app.study_tree.focus_pending() {
+            break;
+        }
+        frame_at(app, ctx, size, vec![]);
+    }
     let (label, tree) = focused_node(frame_at(app, ctx, size, vec![]));
     let item = tree
         .nodes
