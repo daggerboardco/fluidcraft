@@ -22,10 +22,6 @@ exclude_re = [
     # 1e-10. Exact line and column, so a moved line brings the mutant back for
     # a new look.
     "^src/grid_convergence.rs:58:29: replace < with <= in three_meshes$",
-    # Equivalent: the bound on the stepped loop is one more than the longest
-    # stepped run, against a step gained by summing 20 million time steps;
-    # STEPPED * 1 differs only if that sum gains one (#160). `- 1` is tested.
-    "^src/run_control.rs:155:33: replace \\+ with \\* in RunControl::stepped$",
     # Equivalent: with the interval equal to the time step, both arms save
     # every time step (count = steps, the m-th save at step m) (#160).
     "^src/run_control.rs:189:43: replace > with >= in RunControl::counted$",

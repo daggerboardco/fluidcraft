@@ -669,3 +669,19 @@ fn the_longest_stepped_run_is_stepped_to_its_end() {
     assert_eq!(saved.count, 40);
     assert!((saved.last.unwrap() - 20.).abs() < 1e-9, "{saved:?}");
 }
+
+/// Summing 20 million time steps can fall short of their product, and the
+/// solver then takes one more step: 0.1 ms steps to 2000.00005 s count
+/// 20 million time steps but sum to 1999.9999996 s after them, below the
+/// end less half a step, so the run takes step 20 000 001 (1e-4, 3e-4,
+/// 1.1e-6 and 2.3e-5 s steps all do; each costs the same 20 million steps).
+#[test]
+fn a_stepped_run_takes_the_step_its_summed_time_falls_short_by() {
+    let run = control(
+        1e-4,
+        2000.00005,
+        crate::run_control::SaveInterval::Seconds(500.),
+    );
+    assert_eq!(run.steps(), super::STEPPED);
+    assert_eq!(run.saved_times().steps, super::STEPPED + 1);
+}

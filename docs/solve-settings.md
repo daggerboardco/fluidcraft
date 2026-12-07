@@ -52,8 +52,8 @@ fluidcraft new case --solve-settings '{"run_control":{"time_step":0.0005,"stop_t
 | `time_steps` (optional) | At most this many time steps, at least 1. Whichever limit is met first stops the run: the end time written is the stop time or the last capped time step, the earlier. |
 | `save_interval` | `{"seconds": s}`, every so many seconds of simulated time, more than 0; or `{"time_steps": n}`, every so many time steps, at least 1. |
 
-Times are in seconds, the time unit of every **Unit system**, and stored in SI
-(docs/adr/0007, docs/adr/0016). `time_step`, `stop_time` and `save_interval` are
+Times are in seconds and stored in SI (docs/adr/0007, docs/adr/0016); the **Unit
+system** has no time unit yet (docs/units.md), so seconds are what every study enters. `time_step`, `stop_time` and `save_interval` are
 required; a key missing, unknown or given twice, or a value that is not positive, is
 refused before any file is written (``Run control: the stop time must be after the
 start (0 s)``).
@@ -74,14 +74,15 @@ reports how many time steps the run takes, how many times it saves, and roughly 
 they take:
 
 ~~~text
-Run control: 4000 time steps of 0.0005 s to 2 s; 400 saved times, the last at 2 s, roughly 31 MB on disk (77 kB each for the 1000-cell background mesh; refinement and wall layers add cells, and so disk).
+Run control: 4000 time steps of 0.0005 s to 2 s; 400 saved times, the last at 2 s, roughly 31 MB on disk (77 kB each for the 1000-cell background mesh; the meshed cells differ, so it is rough).
 ~~~
 
 The estimate counts the cells of the background mesh (`system/blockMeshDict`) and the
 values a saved time holds per cell in ASCII: velocity, pressure and the face fluxes (7
 values), and k, omega and nut with k-omega SST (10), at about 11 bytes each (measured on
 an OpenFOAM 14 case: 611 758 bytes for 8000 cells' U, p and phi). Refinement regions and
-wall layers add cells, so it is a lower bound. A parallel run keeps each saved time in
+wall layers usually add cells and snappyHexMesh removes the background cells inside the
+body or outside the fluid, so it is a rough estimate, not a bound. A parallel run keeps each saved time in
 its `processorN` folders.
 
 Without `run_control` the run settings are generated as before (docs/adr/0026): an

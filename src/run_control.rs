@@ -2,8 +2,8 @@
 //! (`solve_settings.run_control`): a fixed time step, a stop time, an
 //! optional cap on the number of time steps (the first limit met stops the
 //! run) and a save interval in seconds or in time steps. Times are in
-//! seconds, the time unit of every Unit system, and stored in SI
-//! (docs/adr/0007, docs/adr/0016). Left unset, the case writer's generated
+//! seconds, stored in SI (docs/adr/0007, docs/adr/0016); the Unit system
+//! has no time unit yet. Left unset, the case writer's generated
 //! run settings are used unchanged (docs/adr/0026).
 use serde::{Deserialize, Serialize};
 
@@ -151,7 +151,8 @@ impl RunControl {
         };
         let mut t = 0f64;
         let mut index = 0f64;
-        // Bounded: a run stepped here takes at most STEPPED + 1 time steps.
+        // Bounded: a run stepped here takes at most STEPPED + 1 time steps,
+        // the last when the summed time falls short of the product.
         for step in 1..=STEPPED + 1 {
             if t >= end - 0.5 * dt {
                 break;
@@ -238,7 +239,7 @@ impl RunControl {
                 let each = cells as f64 * saved_values(case) as f64 * BYTES_PER_VALUE;
                 format!(
                     ", roughly {} on disk ({} each for the {cells}-cell background mesh; \
-                     refinement and wall layers add cells, and so disk)",
+                     the meshed cells differ, so it is rough)",
                     bytes(each * saved.count as f64),
                     bytes(each)
                 )
