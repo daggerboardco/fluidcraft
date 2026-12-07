@@ -110,7 +110,7 @@ impl Workspace {
     /// What the 3D view shows, in the words of [`Workspace::view_surface`]:
     /// the sentence it paints when nothing is drawn, else the surface, how
     /// much of it is drawn and its size in the study's length unit.
-    fn surface_description(&self) -> String {
+    pub(super) fn surface_description(&self) -> String {
         let regions = || {
             self.face_regions()
                 .iter()
@@ -139,8 +139,29 @@ impl Workspace {
             "Visibility: {}. Surface preview is not volume-mesh or accuracy qualification.",
             self.visible
         );
+        // External flow's External volume, drawn over the model (#184).
+        let volume = self.volume_box().map(|_| {
+            let conditions = (self.condition_legend().into_iter())
+                .map(|(_, text)| text)
+                .collect::<Vec<String>>()
+                .join(", ");
+            let selected = match self.selected_face {
+                Some(face) => format!(
+                    "Selected: {} ({}).",
+                    face.key(),
+                    self.domain.setup.faces.get(face).label()
+                ),
+                None => "No face selected.".into(),
+            };
+            format!(
+                "External volume faces by boundary condition, striped, walls grey: {conditions}. {selected} Click a face to select it; right-click, Shift+F10 or the Menu key opens Boundary condition… for it. By keyboard, the faces are rows under Boundary conditions: Enter on a row opens its Boundary condition dialog. "
+            )
+        });
         match self.view_surface() {
-            home::ViewSurface::Said(text) => text,
+            home::ViewSurface::Said(text) => match volume {
+                Some(volume) => format!("{text} {}", volume.trim_end()),
+                None => text,
+            },
             home::ViewSurface::Faces(faces) => {
                 let conditions = || {
                     (self.condition_legend().into_iter())
@@ -148,7 +169,9 @@ impl Workspace {
                         .collect::<Vec<String>>()
                         .join(", ")
                 };
-                let legend = if self.pickable_faces().is_some() {
+                let legend = if let Some(volume) = &volume {
+                    volume.clone()
+                } else if self.pickable_faces().is_some() {
                     format!(
                         "Faces by boundary condition, striped, walls grey: {}. Click a face to select it, Shift or Ctrl+click adds; right-click, Shift+F10 or the Menu key opens Boundary condition… for the selection. By keyboard, Shift+F10 on the Boundary conditions row opens the same dialog, whose face list ticks faces. ",
                         conditions()
@@ -192,7 +215,8 @@ impl Workspace {
                 )
             }
             home::ViewSurface::Wireframe { mesh, generated } => format!(
-                "{}: {} triangles; dimensions in {}: {}. {tail}",
+                "{}{}: {} triangles; dimensions in {}: {}. {tail}",
+                volume.unwrap_or_default(),
                 if generated {
                     "Generated surface wireframe"
                 } else {

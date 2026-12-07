@@ -1627,3 +1627,72 @@ fn solve_dialog_scenes() {
         }
     }
 }
+
+/// The External volume's faces in the 3D view (#184), as
+/// `volume-*-<size>.png` at 1280×800 and 900×600: the Boundary conditions
+/// branch with the box drawn over the model, coloured by condition with
+/// the legend (a ground plane on z-min); a face picked by a click, its row
+/// selected in the tree; and Boundary condition… opened from the view's
+/// menu on the face picked.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn external_volume_view_scenes() {
+    use fluidcraft::domain::Face;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let fixtures = tmp.path();
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let open = |name: &str| {
+            let mut app = external_on(fixtures, BOUNDARY_CONDITIONS, &format!("{name}-{suffix}"));
+            app.domain.enabled = false;
+            app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
+            app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+            app.domain.setup.faces.set(Face::ZMin, Boundary::Wall {});
+            app
+        };
+        let mut app = open("volume-faces-in-view");
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("volume-faces-in-view-{suffix}"));
+
+        // y-min, the face toward the viewer, picked by a click.
+        let mut app = open("volume-face-picked");
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![]);
+        shot.frame(&mut app, vec![]);
+        let at = app
+            .volume_cache
+            .as_ref()
+            .unwrap()
+            .point_inside(Face::YMin as usize);
+        shot.click_and_leave(&mut app, at);
+        assert_eq!(app.selected_face, Some(Face::YMin));
+        for _ in 0..12 {
+            shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        }
+        shot.snap(&mut app, &dir, &format!("volume-face-picked-{suffix}"));
+
+        // Right-click on it, then Boundary condition….
+        let mut app = open("volume-face-dialog");
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![]);
+        shot.frame(&mut app, vec![]);
+        let at = app
+            .volume_cache
+            .as_ref()
+            .unwrap()
+            .point_inside(Face::YMin as usize);
+        shot.click_at(&mut app, at, egui::PointerButton::Secondary);
+        shot.click(
+            &mut app,
+            super::boundary_conditions::BOUNDARY_CONDITION_ITEM,
+        );
+        assert!(app.boundary_dialog.is_some(), "{}", app.status);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("volume-face-dialog-{suffix}"));
+    }
+}

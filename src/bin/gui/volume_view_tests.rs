@@ -333,3 +333,46 @@ fn the_box_drawn_is_the_case_box_and_only_on_boundary_conditions() {
     click_at(&mut app, &ctx, size, at, PRIMARY, NONE);
     assert_eq!(app.selected_face, Some(Face::ZMax));
 }
+
+/// Screen readers: the 3D view's description names the External volume's
+/// faces by condition, the face selected and the keyboard route, with or
+/// without a model.
+#[test]
+fn the_view_describes_the_faces_the_selection_and_the_keyboard_route() {
+    let (mut app, root) = pipe_outside("volume-description");
+    let ctx = context();
+    let size = SIZES[0];
+    frame_at(&mut app, &ctx, size, vec![]);
+    let text = app.surface_description();
+    assert!(
+        text.starts_with(
+            "External volume faces by boundary condition, striped, walls grey: Velocity · x-min, Pressure · x-max, Slip/Symmetry · y-min, y-max, z-min, z-max. No face selected."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("By keyboard, the faces are rows under Boundary conditions: Enter on a row opens its Boundary condition dialog."),
+        "{text}"
+    );
+    let at = volume_point(&app, Face::YMin);
+    click_at(&mut app, &ctx, size, at, PRIMARY, NONE);
+    assert!(
+        app.surface_description()
+            .contains("Selected: y-min (Slip/Symmetry)."),
+        "{}",
+        app.surface_description()
+    );
+    let _ = std::fs::remove_dir_all(root);
+    // Without a model: the sentence the view says, then the faces.
+    let mut app = Workspace {
+        home_page: false,
+        ..Default::default()
+    };
+    app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert!(
+        (app.surface_description()).contains("External volume faces by boundary condition"),
+        "{}",
+        app.surface_description()
+    );
+}
