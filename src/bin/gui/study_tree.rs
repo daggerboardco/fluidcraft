@@ -423,16 +423,16 @@ impl Workspace {
             Branch::InitialConditions => self.initial_settings(),
             Branch::Mesh => match &self.domain.setup.internal {
                 Some(flow) if internal => format!("Cell size {}", length.format(flow.cell_size, 2)),
-                _ => "Flow box mesh".into(),
+                _ => "External volume mesh".into(),
             },
             Branch::Solve => match self.ranks {
                 1 => "1 rank".into(),
                 n => format!("{n} ranks"),
             },
             Branch::Results => match self.fields.slices.items().len() {
-                0 => "No slices".into(),
-                1 => "1 slice".into(),
-                n => format!("{n} slices"),
+                0 => "No planes".into(),
+                1 => "1 plane".into(),
+                n => format!("{n} planes"),
             },
         }
     }

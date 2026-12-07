@@ -57,7 +57,10 @@ fn no_geometry_lists_nothing_and_the_flow_box_hook_adds_its_row() {
     });
     assert_eq!(
         labels(&tree),
-        [("Body", Kind::SolidBody, 1), ("Flow box", Kind::FlowBox, 1)]
+        [
+            ("Body", Kind::SolidBody, 1),
+            ("External volume", Kind::FlowBox, 1)
+        ]
     );
     // Internal flow has no flow box.
     let tree = pieces(Source {

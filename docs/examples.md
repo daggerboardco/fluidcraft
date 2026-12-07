@@ -78,8 +78,8 @@ The document is an ordinary native document ([native documents](native-documents
   (`face_name_choices`), the Physics fluid and temperature, as the app saves them for
   a STEP model with named faces;
 - view: the Results stage (`study_stage` 5, and `stage` 6 for versions before the
-  study order), Slice 1 on the default plane of the mesh, selected, and every
-  geometry piece shown, so it opens at Results with Slice 1;
+  study order), Plane 1 on the default plane of the mesh, selected, and every
+  geometry piece shown, so it opens at Results with Plane 1;
 - `case/`: the solved base case; `source/geometry.step`: the Fluid region;
 - simulation history ([simulation history](simulation-history.md)): one scenario per
   variant (the base first, selected), and one completed simulation, the base run,
@@ -210,8 +210,8 @@ the download.
   geometry, as Preview geometry and dimensions would: the Geometry stage shows it in
   3D with each face coloured by its saved region, and the geometry tree (the fluid
   region with its boundary regions) in the Stage list (a STEP model's faces need the
-  STEP converter). It then loads the base run's latest saved field (U) on Slice 1,
-  the slice saved with the document, as Discover then Load would; the slice summary
+  STEP converter). It then loads the base run's latest saved field (U) on Plane 1,
+  the plane saved with the document, as Discover then Load would; the plane summary
   is announced. The Mesh stage shows the existing mesh (cells, points, faces,
   patches) and the Solve stage the solved state ("Solved: saved results at time …").
   Opening changes nothing in the case, so every stage in the Stage list is Complete

@@ -65,7 +65,7 @@ fn length<'a>(
 /// What the baseline box is, with its side groups as saved (#159).
 fn baseline_text(faces: &OuterFaces) -> String {
     use fluidcraft::domain::{Side, SideGroup};
-    const START: &str = "The baseline box: inlet at x-min, outlet at x-max,";
+    const START: &str = "The External volume: inlet at x-min, outlet at x-max,";
     let walls: Vec<&str> = (SideGroup::ALL.into_iter())
         .filter(|&group| faces.side(group) == Side::Wall)
         .flat_map(|group| match group {
@@ -162,7 +162,7 @@ impl Editor {
             None => false,
             Some(value) => value
                 .as_bool()
-                .ok_or_else(|| anyhow::anyhow!("invalid flow box fit flag"))?,
+                .ok_or_else(|| anyhow::anyhow!("invalid External volume fit flag"))?,
         };
         Ok(Self {
             enabled,
@@ -342,8 +342,8 @@ impl Editor {
     /// The flow box's controls; returns its first control, where a dialog
     /// holding them puts focus first.
     pub fn flow_box(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) -> egui::Id {
-        ui.label("Flow box");
-        let first = ui.checkbox(&mut self.enabled, "Set the flow box").id;
+        ui.label("External volume");
+        let first = ui.checkbox(&mut self.enabled, "Set the External volume").id;
         if !self.enabled {
             ui.label(baseline_text(&self.setup.outer_faces));
             return first;
@@ -406,7 +406,7 @@ impl Editor {
             );
         } else {
             ui.label(
-                "Cell size: the baseline box's. Choose Set the flow box in Geometry to set it.",
+                "Cell size: the External volume's. Choose Set the External volume in Geometry to set it.",
             );
         }
         if part {
@@ -999,7 +999,7 @@ mod tests {
             assert!(Editor::from_metadata(&bad).is_err(), "{bad}");
         }
     }
-    /// Without Set the flow box, the External volume dialog says the
+    /// Without Set the External volume, the External volume dialog says the
     /// baseline box's other faces are Slip/Symmetry (#159), not walls.
     #[test]
     fn the_baseline_box_is_described_with_slip_sides() {
@@ -1019,7 +1019,7 @@ mod tests {
         }
         assert!(
             texts.iter().any(|t| t
-                == "The baseline box: inlet at x-min, outlet at x-max, Slip/Symmetry on the other faces."),
+                == "The External volume: inlet at x-min, outlet at x-max, Slip/Symmetry on the other faces."),
             "{texts:?}"
         );
         assert!(!texts.iter().any(|t| t.contains("walls")), "{texts:?}");
@@ -1120,7 +1120,7 @@ mod tests {
         ] {
             let said = baseline_text(&faces);
             assert!(
-                said.starts_with("The baseline box: inlet at x-min,"),
+                said.starts_with("The External volume: inlet at x-min,"),
                 "{said}"
             );
             assert!(said.ends_with(text), "{faces:?}: {said}");

@@ -1112,8 +1112,8 @@ mod tests {
         assert_eq!(LengthUnit::Metre.format(0.01, 4), "0.0100 m");
         assert_eq!(LengthUnit::Inch.format(-1e-9, 3), "0.000 in");
         assert_eq!(
-            LengthUnit::Millimetre.label("Slice offset"),
-            "Slice offset [mm]"
+            LengthUnit::Millimetre.label("Plane offset"),
+            "Plane offset [mm]"
         );
         assert_eq!(LengthUnit::Millimetre.decimals_for(6), 3);
         assert_eq!(LengthUnit::Metre.decimals_for(6), 6);

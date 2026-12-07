@@ -1218,7 +1218,7 @@ mod internal_flow_tests {
             (
                 wake.replace("[0.02,0.01,0.0]", "[0.1,0.01,0.0]")
                     .replace("[0.07,", "[0.2,"),
-                "outside the Flow box",
+                "outside the External volume",
             ),
             (wake.replace("\"wake\"", "\"wake; }\""), "only letters"),
             (format!("{wake},{wake}"), "unique"),

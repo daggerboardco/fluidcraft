@@ -458,7 +458,7 @@ pub fn view(case: &Path) -> Result<serde_json::Value> {
     let mut slices = crate::slices::Slices::default();
     slices
         .add_default(&mesh.bounds)
-        .context("adding the default slice")?;
+        .context("adding the default plane")?;
     Ok(serde_json::json!({
         "stage": LEGACY_RESULTS_STAGE,
         "study_stage": RESULTS_STAGE,

@@ -10,7 +10,7 @@ fn slices_are_named_in_order_and_the_new_one_is_selected() {
     let b = s.add_default(&BOUNDS).unwrap();
     let c = s.add_default(&BOUNDS).unwrap();
     let names: Vec<&str> = s.items().iter().map(|x| x.name.as_str()).collect();
-    assert_eq!(names, ["Slice 1", "Slice 2", "Slice 3"]);
+    assert_eq!(names, ["Plane 1", "Plane 2", "Plane 3"]);
     assert_eq!(s.selected(), Some(c));
     // The first takes the default plane (normal to the smallest extent), the
     // next ones the axes not used yet, through the centre.
@@ -28,13 +28,13 @@ fn removing_a_slice_selects_its_neighbour_and_names_keep_counting() {
     let b = s.add_default(&BOUNDS).unwrap();
     let c = s.add_default(&BOUNDS).unwrap();
     s.select(b);
-    assert_eq!(s.remove(b).map(|x| x.name), Some("Slice 2".into()));
+    assert_eq!(s.remove(b).map(|x| x.name), Some("Plane 2".into()));
     assert_eq!(s.selected(), Some(c), "the next one");
-    assert_eq!(s.remove(c).map(|x| x.name), Some("Slice 3".into()));
+    assert_eq!(s.remove(c).map(|x| x.name), Some("Plane 3".into()));
     assert_eq!(s.selected(), Some(a), "the previous one at the end");
     assert!(s.remove(c).is_none(), "already gone");
     let d = s.add_default(&BOUNDS).unwrap();
-    assert_eq!(s.get(d).unwrap().name, "Slice 4", "names are not reused");
+    assert_eq!(s.get(d).unwrap().name, "Plane 4", "names are not reused");
     s.remove(a);
     s.remove(d);
     assert_eq!(s.selected(), None);
@@ -66,12 +66,12 @@ fn slices_round_trip_through_the_document_view() {
     assert_eq!(value["version"], 1);
     assert_eq!(
         value["items"][1],
-        json!({"name": "Slice 2", "normal": "X", "offset": 0.25, "visible": true})
+        json!({"name": "Plane 2", "normal": "X", "offset": 0.25, "visible": true})
     );
     let back = Slices::from_value(&value);
     assert!(back.defined());
     assert_eq!(back.items().len(), 2);
-    assert_eq!(back.items()[0].name, "Slice 1");
+    assert_eq!(back.items()[0].name, "Plane 1");
     assert!(!back.items()[0].visible);
     assert_eq!(
         (back.items()[1].axis, back.items()[1].offset),
@@ -89,7 +89,7 @@ fn slices_round_trip_through_the_document_view() {
     assert_eq!(back.add_default(&BOUNDS), Some(back.items()[0].id));
     assert_eq!(
         back.items()[0].name,
-        "Slice 2",
+        "Plane 2",
         "naming continues after a reopen"
     );
 }
@@ -108,7 +108,7 @@ fn a_document_without_slices_migrates_to_the_one_default_slice() {
     let only = &legacy.items()[0];
     assert_eq!(
         (only.name.as_str(), only.axis, only.offset),
-        ("Slice 1", Axis::Y, 0.5)
+        ("Plane 1", Axis::Y, 0.5)
     );
     assert!(legacy.value()["items"]
         .as_array()
@@ -135,7 +135,7 @@ fn damaged_entries_are_skipped_and_unknown_values_default() {
         "range": "sideways"
     }));
     let names: Vec<&str> = s.items().iter().map(|x| x.name.as_str()).collect();
-    assert_eq!(names, ["Slice 1", "Mine"], "unnamed ones get a name");
+    assert_eq!(names, ["Plane 1", "Mine"], "unnamed ones get a name");
     assert!(s.items().iter().all(|x| x.visible), "visible by default");
     assert_eq!(
         s.selected(),
@@ -159,7 +159,7 @@ fn hostile_next_and_names_do_not_overflow() {
     }));
     let id = s.add_default(&BOUNDS).expect("room for one more");
     let name = s.get(id).unwrap().name.clone();
-    let n: u32 = name.strip_prefix("Slice ").unwrap().parse().unwrap();
+    let n: u32 = name.strip_prefix("Plane ").unwrap().parse().unwrap();
     assert!(n <= MAX_NUMBER, "{name}");
     let mut s =
         Slices::from_value(&json!({"version": 1, "items": [], "next": MAX_NUMBER as u64 + 5}));
@@ -206,5 +206,5 @@ fn naming_continues_from_loaded_names_without_next() {
         {"name": "Slice 3", "normal": "X", "offset": 0.0},
     ]}));
     let id = s.add_default(&BOUNDS).unwrap();
-    assert_eq!(s.get(id).unwrap().name, "Slice 8");
+    assert_eq!(s.get(id).unwrap().name, "Plane 8");
 }

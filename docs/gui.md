@@ -44,7 +44,7 @@ while they were set; the case does not record what it was generated from). The m
 has the same size and place on every branch. While
 the model is read, after a failed preview, without a current preview or with its body
 hidden, the view paints the sentence that its description starts with. With no
-geometry it draws the generated flow box if there is one, otherwise a hint to import
+geometry it draws the generated External volume if there is one, otherwise a hint to import
 geometry. On the Results
 branch it is the section-plane field view ([saved results](saved-fields.md)).
 General domain extraction and boundary assignment are explicitly unsupported in this
@@ -61,7 +61,7 @@ Materials (the Physics stage before #146) holds the flow type (Internal or Exter
 New case dialog, which defaults to the last one used; a template sets its own), a read-only summary of the materials in use, the Environment and the
 fluid's properties with buttons for Edit material… and Edit scenario environment… (#149),
 and the momentum model (laminar; turbulence models are not available yet). Geometry imports the model, names
-its boundary regions and, for External flow, holds the Flow box. Boundary conditions
+its boundary regions and, for External flow, holds the External volume. Boundary conditions
 sets the condition on each region named on Geometry. Mesh holds the cell size and wall
 layers. The old Domain and Materials stages are retired.
 
@@ -89,7 +89,7 @@ material dialog: Material DB Name (Default, My Materials; My Materials is empty 
 the Material Editor exists), Type (Fluid or Solid), Name, a summary of the chosen
 material at the Environment, Apply and Close. Apply is the named command Edit material.
 A Scenario has one fluid: a fluid assigned to some bodies goes to the other fluid bodies
-too, and the dialog says so before Apply. In External flow the flow box around the model
+too, and the dialog says so before Apply. In External flow the External volume around the model
 holds the fluid and is listed with the bodies until it is a geometry piece. Solve is
 blocked while a body is Unassigned, with a link per body that opens the dialog for it,
 and while no body has a fluid. Solids are drawn and listed but not part of the
@@ -109,7 +109,7 @@ The study keeps a Local copy of each material it uses, in the document's setup
 (`materials`: the Environment, the material of each body by its piece key, and the Local
 copies); a study's material values come only from them, so it opens the same after a
 library changes. A document saved before materials were assigned opens with its fluid
-on the body that holds it (the fluid region, or the flow box in External flow) and its
+on the body that holds it (the fluid region, or the External volume in External flow) and its
 temperature as the Environment's; documents still save the older `fluid` and
 `temperature` entries for earlier versions.
 
@@ -148,8 +148,8 @@ writes (see [units](units.md#a-step-files-length-unit)); a replacement that chan
 model's size says so. A STEP file that states no unit starts, on a first import, at the
 study's length unit, and a replacement keeps the model's unit. Either is previewed
 at once (Model unit… changes it later). An STL has no unit: the Import geometry dialog asks it first, starting
-at the study's length unit, and shows the size it gives before Import. Every length the app shows or takes (dimensions, Flow box
-envelope and fluid point, cell sizes, inlet mixing length, slice offsets and
+at the study's length unit, and shows the size it gives before Import. Every length the app shows or takes (dimensions, External volume
+envelope and fluid point, cell sizes, inlet mixing length, plane offsets and
 summaries) is in those model units, labelled with the unit ("Background cell size
 [mm]"), never with a metre duplicate; with no geometry lengths are in millimetres.
 Values are stored in metres (docs/adr/0007) (see [internal flow](internal-flow.md#native-app) and
@@ -158,7 +158,7 @@ keeps it.
 
 The start page's Examples (rail entry and cards) offer the Example packs: download on
 request with progress and Cancel, checked against the pinned SHA-256, then open at
-Results with the base run's field loaded on Slice 1 and every branch of the Design study tree ticked ([examples](examples.md#in-the-app)).
+Results with the base run's field loaded on Plane 1 and every branch of the Design study tree ticked ([examples](examples.md#in-the-app)).
 
 A setup page is the Ribbon under the menu bar, the Design study tree on the left, the
 viewport, the task pane on the right (the selected branch's panel under its heading;
@@ -166,7 +166,7 @@ Geometry has none, #147: right-click it for Import geometry…, Model unit… an
 actions; nor has Boundary conditions, #150: its conditions are rows under it, and faces
 picked in the view get one with right-click → Boundary condition…) and a status area below (#146, docs/adr/0004). The tree holds a Note, Design 1 with its
 Geometry (and Geometry pieces) and Scenario 1 with Materials, Boundary conditions,
-Initial conditions, Mesh, Solve and Results (and its slices); each branch shows its main
+Initial conditions, Mesh, Solve and Results (and its planes); each branch shows its main
 settings inline (the unit and model beside Geometry, the fluid and Environment
 temperature beside Materials, or how many bodies have no material, …) and a tick or what it needs, and the first unfinished branch is marked
 Next. Selecting a branch opens its panel; the Note, Design and Scenario have no panel
@@ -178,7 +178,7 @@ Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its t
 tools not built yet are greyed out, and the tab switches to Results once results exist.
 There is no Stage list, Case → stage, stage tab row, app bar or Previous/Next button.
 The toolbar over the viewport (the View toolbar) holds Solve and, on
-Results, Slice and, at its right end, the Animation controls: Animate (a labelled button like Solve: the film strip and "Animate") first, then Export video…, Loop, Step back, Play (Pause while playing) and Step forward while an Animation is shown ([saved results](saved-fields.md#animation)); Export video… saves an MP4 file with AV1 video (the default) or a GIF. The View toolbar has no view buttons (#131). The view is navigated on the view itself:
+Results, Plane and, at its right end, the Animation controls: Animate (a labelled button like Solve: the film strip and "Animate") first, then Export video…, Loop, Step back, Play (Pause while playing) and Step forward while an Animation is shown ([saved results](saved-fields.md#animation)); Export video… saves an MP4 file with AV1 video (the default) or a GIF. The View toolbar has no view buttons (#131). The view is navigated on the view itself:
 drag the compass (top right of the Geometry and Results views) to orbit, Shift while dragging snaps to
 the nearest axis view, click an axis tip to look along it or its fit chip to fit; right-drag
 orbits, middle-drag pans and the wheel zooms; with the view focused, arrows orbit,
@@ -192,6 +192,12 @@ route history: Home, the menu bar, the New and Templates pages' Back to Home lin
 the Design study tree and the Ribbon each name their destination. Navigation is blocked while a picker,
 the New case dialog, a worker, preview reader, closing or cleanup recovery is pending.
 Resume current setup returns to the current stage and never replaces the setup.
+
+The View toolbar's main actions, Solve and Animate, are labelled buttons, an icon with
+its text (`kit::icon_label_action`); its secondary tools (the Animation controls after
+Animate, and the Plane tool) are icon buttons with a tooltip (`kit::icon_button_at`). A new tool
+follows this: a labelled button only for an action that starts a main step of the work,
+otherwise an icon button.
 
 The built-in templates are the Internal flow and External flow setups in `templates/`
 (docs/adr/0023); a template's boundary conditions that no face has yet wait under
@@ -273,7 +279,7 @@ of the actual UI during frame tests. This is not evidence of desktop/GPU interac
 
 Screenshot scenes for reviews render named scenes at 1280×800 from a fresh workspace
 each (start page, New case dialog, Geometry with a model and the Design study tree,
-Materials, Mesh, Solve, Results with a slice, Edit menu and View menu open, Edit material
+Materials, Mesh, Solve, Results with a plane, Edit menu and View menu open, Edit material
 with a fluid and with a solid, Edit scenario environment, bodies under their materials
 with the coloured model, Solve held back by an Unassigned body, and the outside-data
 warning on Materials and Solve, Solve's lightning bolt ready and held back at 1280×800
@@ -287,6 +293,16 @@ Each scene is named in the source by a slug (lower-case words joined by `-`, use
 the files are numbered only as they are written, in the order the scenes run
 (`07-results-slice.png`), so adding a scene never renumbers the others in the source or
 collides with another pull request's number.
+
+The scenes make their studies and cases in a fixed folder of their own,
+`/tmp/fluidcraft-shots/<scene>` (the system's temporary folder outside Linux), whatever
+`TMPDIR` says, because the Study folder line and the Results source line show these
+paths: a screenshot never shows a folder in the user's home. The folder is emptied when
+a scene starts and removed when it ends; run one set of scenes at a time.
+
+The Results status line changes at most every 0.3 s of real time, so a scene captured
+right after a click can still show the previous message: a scene that clicks waits about
+350 ms before and after the click (as the Animation scenes do) before it captures.
 
 ## Third-party provenance
 
@@ -302,7 +318,10 @@ bolt, Animate's film strip (and its one-colour silhouette with the holes cut out
 `play`, used only for an Animation). They are Apache-2.0 ([licensing](../licensing.md#fluidcraft-icons)). A master
 uses only what the kit's renderer reads: `<path>` with absolute `M`, `L`, `C`, `Q`,
 `A` and `Z`, `<circle>`, `<g>`, `<mask>` and `<clipPath>`, in the look's palette
-colours; it has no `<rect>`, and a `transform` is ignored.
+colours. It has no `<rect>` or other shape, no `H`, `V`, relative or smooth path
+commands (the reader refuses them), and no `transform`, `style` or `class` (the
+reader ignores them, so the icon is drawn wrong); a test in `icons.rs` names the icon
+and the feature when a master uses one.
 
 See the pinned [NOTICE](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/NOTICE),
 [interface license](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/LICENSE-BRAND)

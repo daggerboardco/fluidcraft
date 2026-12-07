@@ -1012,7 +1012,7 @@ mod tests {
         assert_eq!(app.scenario_fluid_id(), None);
         assert_eq!(
             app.status,
-            "Undo Edit material. Flow box: Unassigned. Environment: 101325 Pa, 20 °C."
+            "Undo Edit material. External volume: Unassigned. Environment: 101325 Pa, 20 °C."
         );
         assert_eq!(undo_label(&app.history), "Undo");
         assert_eq!(redo_label(&app.history), "Redo Edit material");

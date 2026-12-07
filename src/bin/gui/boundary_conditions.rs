@@ -275,7 +275,7 @@ impl Workspace {
                     name: "inlet".into(),
                     label: format!("inlet · {VELOCITY}"),
                     description: format!(
-                        "Flow box face x-min. {VELOCITY} x {x}, y {y}, z {z}. Shift+F10 to edit."
+                        "External volume face x-min. {VELOCITY} x {x}, y {y}, z {z}. Shift+F10 to edit."
                     ),
                 },
                 ConditionRow {
@@ -283,7 +283,7 @@ impl Workspace {
                     name: "outlet".into(),
                     label: format!("outlet · {PRESSURE}"),
                     description: format!(
-                        "Flow box face x-max. {PRESSURE} {} (gage, static). Shift+F10 to edit.",
+                        "External volume face x-max. {PRESSURE} {} (gage, static). Shift+F10 to edit.",
                         short(pressure.format(self.domain.setup.outlet_pressure_pa, 6))
                     ),
                 },
@@ -359,7 +359,7 @@ impl Workspace {
     /// The branch's inline text: how many conditions, or the flow box.
     pub(super) fn boundary_settings(&self) -> String {
         if !self.domain.internal() {
-            return "Flow box".into();
+            return "External volume".into();
         }
         let count = match self.condition_rows().len() {
             0 => "No conditions".to_string(),
@@ -421,7 +421,7 @@ impl Workspace {
         let subject = match subject {
             Some(subject) => subject,
             None if !self.domain.internal() => {
-                self.status = "External flow: the flow box's inlet and outlet are listed under Boundary conditions; right-click one to edit it.".into();
+                self.status = "External flow: the External volume's inlet and outlet are listed under Boundary conditions; right-click one to edit it.".into();
                 return;
             }
             None if !self.faces_named() => {
@@ -829,8 +829,12 @@ impl Workspace {
         };
         let (reverse, tab) = material_dialogs::modal_tab(ctx);
         let title = match &dialog.subject {
-            Subject::FlowBoxInlet => "Boundary condition: inlet (flow box x-min)".to_string(),
-            Subject::FlowBoxOutlet => "Boundary condition: outlet (flow box x-max)".to_string(),
+            Subject::FlowBoxInlet => {
+                "Boundary condition: inlet (External volume x-min)".to_string()
+            }
+            Subject::FlowBoxOutlet => {
+                "Boundary condition: outlet (External volume x-max)".to_string()
+            }
             Subject::Region {
                 original: Some(name),
             } => format!("Boundary condition: {name}"),

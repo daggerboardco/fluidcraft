@@ -1,10 +1,10 @@
 # Supported domain and boundary setup
 
-The Flow box (Geometry stage, External flow), the inlet velocity and outlet pressure
+The External volume (Geometry stage, External flow), the inlet velocity and outlet pressure
 (Boundary conditions) and the cell size (Mesh) share one explicit setup, enabled with
-Set the flow box. Edits apply to the open case: once the case exists, its files are
+Set the External volume. Edits apply to the open case: once the case exists, its files are
 written again at once (see [GUI](gui.md#stages-in-study-order)). Fit envelope uses
-current preview bounds without changing the inlet or pressure. Without Set the flow box
+current preview bounds without changing the inlet or pressure. Without Set the External volume
 the historical generation defaults are kept.
 
 The companion CLI accepts the same engine settings as JSON:
@@ -58,7 +58,7 @@ changed dictionaries. Opening never applies settings or starts tools.
 
 ## Refinement regions
 
-A refinement region is a shape in the Flow box meshed with smaller cells than the
+A refinement region is a shape in the External volume meshed with smaller cells than the
 rest; it never makes cells coarser (#129). The command line takes them in `--domain`
 as a `refinement_regions` list, in metres like the rest of it:
 
@@ -80,7 +80,7 @@ model can't have a region's name there, a model file named `region` or `region_.
 is written as `importedSurface`, like other names the mesher can't take.
 
 Refused before any file is written: a `cell_size` not smaller than the base cell
-size, a region that doesn't overlap the Flow box (one partly outside is meshed only
+size, a region that doesn't overlap the External volume (one partly outside is meshed only
 inside it), a box whose minimum is not below its maximum, a number that is not
 finite, an empty or repeated name or one with anything but letters, digits and
 underscores, an unknown key, a `cell_size` more than 30 halving steps below the base
@@ -95,10 +95,10 @@ box by one step, so there a region adds cells only from two steps on (a
 
 ## Outer faces
 
-The Flow box is the study's **External volume** (CONTEXT.md). Its faces other than the
+The study's **External volume** (CONTEXT.md) is a box. Its faces other than the
 inlet and the outlet are in three side groups, each Slip/Symmetry or a no-slip wall
 (#159). The command line takes them in `--domain` as `outer_faces`, or, for the
-baseline box (no `--domain`), as `--outer-faces`; a group left out is Slip/Symmetry:
+External volume generated without `--domain`, as `--outer-faces`; a group left out is Slip/Symmetry:
 
 ~~~json
 "outer_faces": {"lower": "wall"}
@@ -137,10 +137,10 @@ group or value, a group given twice, `--outer-faces` with `--domain` or
 `--internal-flow`, and any side group given with Internal flow, even as `slip`, which has
 no External volume (its surfaces take Boundary conditions instead). The choices are saved
 in `fluidcraft-domain.json` (with `--domain`) and in the study's document (in its setup's
-`domain_setup`, only when a group is a wall, with or without "Set the flow box"), and are
+`domain_setup`, only when a group is a wall, with or without "Set the External volume"), and are
 kept when the case is written again; a group set back to Slip/Symmetry removes the saved
-entry. Without "Set the flow box", the External volume dialog names the baseline box's
-walls. A document
+entry. Without "Set the External volume", the External volume dialog names the generated
+box's walls. A document
 saved before them opens with Slip/Symmetry sides. Model unit… with Resize the setup
 with the model leaves them alone. The face groups are interim: once the External volume is a part (#17), its
 faces take Boundary conditions like any other.

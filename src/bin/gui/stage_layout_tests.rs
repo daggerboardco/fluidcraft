@@ -377,10 +377,10 @@ fn the_toolbar_has_no_view_buttons_and_tab_goes_from_solve_to_the_next_region() 
             let after = |i: usize| &stops[(solve + i) % stops.len()];
             let next = after(1);
             if stage == RESULTS {
-                assert_eq!(next, "Slice", "{size:?}: {stops:?}");
-                assert_ne!(after(2), "Slice", "{size:?}: {stops:?}");
+                assert_eq!(next, "Plane", "{size:?}: {stops:?}");
+                assert_ne!(after(2), "Plane", "{size:?}: {stops:?}");
             } else {
-                assert_ne!(next, "Slice", "{size:?} stage {stage}: {stops:?}");
+                assert_ne!(next, "Plane", "{size:?} stage {stage}: {stops:?}");
             }
         }
     }
@@ -967,7 +967,7 @@ fn the_tree_is_walked_with_the_arrow_keys_and_enter_opens_a_branch() {
             "Materials",
             // Its rows: the flow box, with no material yet.
             "Unassigned",
-            "Flow box",
+            "External volume",
             "Boundary conditions",
             "Initial conditions",
             "Mesh",
@@ -1831,14 +1831,14 @@ fn the_first_unfinished_branch_is_marked_next() {
     ));
     let description = app.branch_description(Branch::Materials);
     assert!(
-        description.contains("Needs: Assign a material to Flow box")
+        description.contains("Needs: Assign a material to External volume")
             && description.ends_with("Next step"),
         "{description}"
     );
     assert_eq!(app.branch_mark(Branch::Scenario), study_tree::Mark::Plain);
     let texts = painted_texts(&frame(&mut app, &ctx, vec![]));
     let row = app.branch_rect(Branch::Materials);
-    for text in ["Next", "Assign a material to Flow box"] {
+    for text in ["Next", "Assign a material to External volume"] {
         assert!(
             texts
                 .iter()

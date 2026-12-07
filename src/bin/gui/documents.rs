@@ -4356,8 +4356,8 @@ mod tests {
         assert_eq!(
             slices,
             [
-                ("Slice 1".to_owned(), Axis::Y, 0.5, false),
-                ("Slice 2".to_owned(), Axis::X, 3.5, true)
+                ("Plane 1".to_owned(), Axis::Y, 0.5, false),
+                ("Plane 2".to_owned(), Axis::X, 3.5, true)
             ]
         );
         assert_eq!(
@@ -4366,7 +4366,7 @@ mod tests {
                 .slices
                 .selected_slice()
                 .map(|s| s.name.as_str()),
-            Some("Slice 2")
+            Some("Plane 2")
         );
         reopened.sync_document(false)?;
         assert!(!reopened.documents.document.as_ref().unwrap().dirty());
@@ -4392,7 +4392,7 @@ mod tests {
         legacy.sync_document(false)?;
         let doc = legacy.documents.document.as_ref().unwrap();
         assert!(doc.dirty());
-        assert_eq!(doc.manifest().view["slices"]["items"][0]["name"], "Slice 1");
+        assert_eq!(doc.manifest().view["slices"]["items"][0]["name"], "Plane 1");
         Ok(())
     }
     /// Documents saved before the study order (#100) open on the stage that

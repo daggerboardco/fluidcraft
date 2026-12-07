@@ -187,7 +187,7 @@ impl Workspace {
                 } else if !self.geometry.is_empty() && !self.preview_ready() {
                     Some("Preview the geometry.".into())
                 } else if !self.domain.internal() && !self.domain.valid(self.preview_bounds()) {
-                    Some("Fix the flow box.".into())
+                    Some("Fix the External volume.".into())
                 } else {
                     None
                 }
@@ -989,7 +989,7 @@ pub(super) mod tests {
         assert!(app
             .earlier_missing(MESH)
             .iter()
-            .any(|l| l == "Materials is incomplete: Assign a material to Flow box."));
+            .any(|l| l == "Materials is incomplete: Assign a material to External volume."));
         app.give_water();
         assert!(!app
             .earlier_missing(MESH)

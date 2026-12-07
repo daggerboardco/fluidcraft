@@ -185,6 +185,155 @@ fn workspace() -> Workspace {
     }
 }
 
+/// Where scenes make their studies and cases: a fixed folder outside the
+/// user's home, whatever `TMPDIR` says, because the views show these paths
+/// (the Study folder, the Results source line) and a screenshot must not
+/// show the user's name. Screenshots are made on Linux; elsewhere the
+/// system's temporary folder is used.
+#[cfg(unix)]
+fn shots_root() -> std::path::PathBuf {
+    std::path::PathBuf::from("/tmp/fluidcraft-shots")
+}
+#[cfg(not(unix))]
+#[allow(clippy::disallowed_methods)] // a neutral folder, not a test folder
+fn shots_root() -> std::path::PathBuf {
+    std::env::temp_dir().join("fluidcraft-shots")
+}
+
+/// A scene's own folder, `<shots root>/<name>`, empty when made and removed
+/// when dropped (whether the scene passed or panicked). One left by a run
+/// that was killed is replaced. Two runs of the same scenes at once share
+/// it: run them one at a time.
+struct SceneFolder(std::path::PathBuf);
+
+impl SceneFolder {
+    fn new(name: &str) -> Self {
+        let root = shots_root();
+        std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{}: {e}", root.display()));
+        let path = root.join(name);
+        for folder in [&root, &path] {
+            if let Ok(meta) = std::fs::symlink_metadata(folder) {
+                assert!(
+                    !meta.file_type().is_symlink(),
+                    "{} is a link: remove it and run the scenes again",
+                    folder.display()
+                );
+            }
+        }
+        if path.exists() {
+            std::fs::remove_dir_all(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+        std::fs::create_dir(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        Self(path)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for SceneFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A saved case in `folder` with a 24 × 12 × 16 box of cells and U at
+/// each of `times`: a wave moving along x.
+fn saved_case(folder: &std::path::Path, times: &[&str]) -> String {
+    use fluidcraft::test_mesh::Style;
+    let case = folder.join("saved-case");
+    std::fs::create_dir_all(&case).unwrap();
+    let (n, hi) = ([24, 12, 16], [3.0, 1.5, 2.0]);
+    let mesh = test_mesh::grid(n, [0.0; 3], hi);
+    test_mesh::write_mesh(&case, &mesh, Style::Binary { label64: false }, false);
+    for time in times {
+        let t: f64 = time.parse().unwrap();
+        let u: Vec<[f64; 3]> = (0..mesh.cells)
+            .map(|c| {
+                let (i, k) = (c % n[0], c / (n[0] * n[1]));
+                let x = i as f64 / n[0] as f64;
+                let z = k as f64 / n[2] as f64;
+                let wave = (std::f64::consts::TAU * (x - 0.5 * t)).sin();
+                [1.0 + 0.5 * wave * (1.0 - (2.0 * z - 1.0).powi(2)), 0.0, 0.0]
+            })
+            .collect();
+        test_mesh::write_field(
+            &case,
+            time,
+            "U",
+            Style::Binary { label64: false },
+            false,
+            &[],
+            &u,
+        );
+    }
+    case.to_string_lossy().into_owned()
+}
+
+/// The Results view of `case`, read from disk as a user's case is, its
+/// first slice cut.
+fn results_read(shot: &mut Shot, case: &str) -> Workspace {
+    let mut app = Workspace {
+        converter: None,
+        stage: SOLVE,
+        home_page: false,
+        case: case.to_owned(),
+        ..Default::default()
+    };
+    shot.frame(&mut app, vec![]);
+    app.select_branch(crate::study_tree::Branch::Results);
+    let ctx = shot.ctx.clone();
+    app.fields.auto_load(&ctx, case);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while app.fields.reading() || app.fields.section().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{}",
+            app.fields.status
+        );
+        shot.frame(&mut app, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app
+}
+
+/// The scenes' paths are neutral: the Results source line names the case
+/// under the shots root, never a folder in the user's home, even when
+/// `TMPDIR` is one.
+#[test]
+fn the_results_source_line_shows_a_neutral_folder() {
+    let folder = SceneFolder::new(&format!("source-line-{}", std::process::id()));
+    let case = saved_case(folder.path(), &["1"]);
+    let mut shot = Shot::new();
+    let mut app = results_read(&mut shot, &case);
+    let shown = crate::stage_layout_tests::labels(shot.frame(&mut app, vec![]));
+    let source = shown
+        .iter()
+        .find(|l| l.starts_with("Source simulation:"))
+        .unwrap_or_else(|| panic!("no source line: {shown:?}"));
+    let expected = format!(
+        "Source simulation: saved case {}{}",
+        shots_root().display(),
+        std::path::MAIN_SEPARATOR
+    );
+    assert!(source.starts_with(&expected), "{source}");
+    for home in ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+    {
+        let home = home.to_string_lossy();
+        assert!(
+            home.len() < 2 || !source.contains(&*home),
+            "{source} is in {home}"
+        );
+    }
+    assert!(
+        !source.contains(crate::test_dirs::PREFIX.trim()),
+        "{source}"
+    );
+}
+
 thread_local! {
     /// The scene slugs written so far this run, in order.
     static WRITTEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -325,7 +474,7 @@ fn screenshot_scenes() {
     WRITTEN.with(|written| written.borrow_mut().clear());
     // Every fixture is made in here; it is removed when this test ends,
     // whether a scene passed or panicked.
-    let tmp = crate::test_dirs::tempdir().unwrap();
+    let tmp = SceneFolder::new("screenshot-scenes");
     let fixtures = tmp.path();
 
     let mut app = workspace();
@@ -1155,64 +1304,17 @@ fn solver_setup_scenes() {
 #[test]
 #[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
 fn animation_scenes() {
-    use fluidcraft::test_mesh::Style;
     let dir = std::path::PathBuf::from(
         std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
     );
     std::fs::create_dir_all(&dir).unwrap();
     WRITTEN.with(|written| written.borrow_mut().clear());
-    let fixtures = crate::test_dirs::tempdir().unwrap();
-    let case = fixtures.path().join("saved-case");
-    std::fs::create_dir_all(&case).unwrap();
-    let (n, hi) = ([24, 12, 16], [3.0, 1.5, 2.0]);
-    let mesh = test_mesh::grid(n, [0.0; 3], hi);
-    test_mesh::write_mesh(&case, &mesh, Style::Binary { label64: false }, false);
+    let fixtures = SceneFolder::new("animation-scenes");
     let times = ["0", "0.25", "0.5", "0.75", "1", "1.25", "1.5", "1.75", "2"];
-    for time in times {
-        let t: f64 = time.parse().unwrap();
-        let u: Vec<[f64; 3]> = (0..mesh.cells)
-            .map(|c| {
-                let (i, k) = (c % n[0], c / (n[0] * n[1]));
-                let x = i as f64 / n[0] as f64;
-                let z = k as f64 / n[2] as f64;
-                let wave = (std::f64::consts::TAU * (x - 0.5 * t)).sin();
-                [1.0 + 0.5 * wave * (1.0 - (2.0 * z - 1.0).powi(2)), 0.0, 0.0]
-            })
-            .collect();
-        test_mesh::write_field(
-            &case,
-            time,
-            "U",
-            Style::Binary { label64: false },
-            false,
-            &[],
-            &u,
-        );
-    }
-    let case = case.to_string_lossy().into_owned();
+    let case = saved_case(fixtures.path(), &times);
     for (size, suffix) in [(SMALL, "900x600"), (SIZE, "1280x800")] {
         let mut shot = Shot::at(size);
-        let mut app = Workspace {
-            converter: None,
-            stage: SOLVE,
-            home_page: false,
-            case: case.clone(),
-            ..Default::default()
-        };
-        shot.frame(&mut app, vec![]);
-        app.select_branch(crate::study_tree::Branch::Results);
-        let ctx = shot.ctx.clone();
-        app.fields.auto_load(&ctx, &case);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while app.fields.reading() || app.fields.section().is_none() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "{}",
-                app.fields.status
-            );
-            shot.frame(&mut app, vec![]);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        let mut app = results_read(&mut shot, &case);
         shot.click(&mut app, crate::animation::ANIMATE);
         assert_eq!(
             app.fields.animation.state(),

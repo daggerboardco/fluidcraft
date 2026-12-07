@@ -1,6 +1,6 @@
 ### Added
 
-- Outer faces on the command line: `fluidcraft new --domain` takes `"outer_faces": {"lower": "wall"}`, and `--outer-faces '{"lower":"wall"}'` does the same for the baseline box, to make the External volume's lower (y minimum), upper (y maximum) or side (both z ends) faces a no-slip wall. The choice is saved in the study's document and kept when the case is written again, with or without the Flow box set; the inlet and outlet can't be chosen, and an unknown group or value, or any side group with Internal flow, is refused before anything is written (#159).
+- Outer faces on the command line: `fluidcraft new --domain` takes `"outer_faces": {"lower": "wall"}`, and `--outer-faces '{"lower":"wall"}'` does the same without `--domain`, to make the External volume's lower (y minimum), upper (y maximum) or side (both z ends) faces a no-slip wall. The choice is saved in the study's document and kept when the case is written again, with or without "Set the External volume"; the inlet and outlet can't be chosen, and an unknown group or value, or any side group with Internal flow, is refused before anything is written (#159).
 
 ### Changed
 

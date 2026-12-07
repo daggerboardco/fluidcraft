@@ -130,7 +130,7 @@ fn a_new_study_has_every_body_unassigned_and_the_default_environment() {
             .iter()
             .map(|p| p.label.as_str())
             .collect::<Vec<_>>(),
-        ["Body", "Flow box"]
+        ["Body", "External volume"]
     );
     assert_eq!(app.material_needs().len(), 2);
     assert_eq!(app.materials_settings(), "2 bodies unassigned");
@@ -155,12 +155,15 @@ fn assigning_a_fluid_or_a_solid_shows_the_body_under_it_in_the_tree() {
             [
                 ("Unassigned".into(), 4),
                 ("Body".into(), 5),
-                ("Flow box".into(), 5)
+                ("External volume".into(), 5)
             ],
             "{size:?}"
         );
         // Water on the flow box, from the Unassigned row's Shift+F10.
-        assert!(tree_row_to(&mut app, &ctx, size, "Flow box"), "{size:?}");
+        assert!(
+            tree_row_to(&mut app, &ctx, size, "External volume"),
+            "{size:?}"
+        );
         frame_at(
             &mut app,
             &ctx,
@@ -201,7 +204,7 @@ fn assigning_a_fluid_or_a_solid_shows_the_body_under_it_in_the_tree() {
                 ("Stainless steel 304".into(), 4),
                 ("Body".into(), 5),
                 ("Water".into(), 4),
-                ("Flow box".into(), 5),
+                ("External volume".into(), 5),
             ],
             "{size:?}"
         );
@@ -219,7 +222,7 @@ fn assigning_a_fluid_or_a_solid_shows_the_body_under_it_in_the_tree() {
                 .into_iter()
                 .map(|(_, t)| t)
                 .collect::<Vec<_>>(),
-            ["Stainless steel 304 · Body", "Water · Flow box"]
+            ["Stainless steel 304 · Body", "Water · External volume"]
         );
         for branch in [Branch::Materials, Branch::Mesh, Branch::Solve] {
             app.select_branch(branch);
@@ -250,7 +253,7 @@ fn solve_is_blocked_while_a_body_is_unassigned_with_a_link_to_fix_it() {
             "{texts:?}"
         );
         assert!(
-            texts.contains(&"Materials: assign a material to Flow box."),
+            texts.contains(&"Materials: assign a material to External volume."),
             "{texts:?}"
         );
         frame_at(&mut app, &ctx, size, vec![]);
@@ -463,7 +466,7 @@ fn the_dialogs_are_keyboard_and_screen_reader_routes() {
         );
         let names = labels(frame_at(&mut app, &ctx, size, vec![]));
         for name in [
-            "Bodies: Body, Flow box",
+            "Bodies: Body, External volume",
             "Material DB Name: Default",
             "Type: Fluid",
             "Name: Water",
@@ -524,7 +527,8 @@ fn the_dialogs_are_keyboard_and_screen_reader_routes() {
         assert!(
             names
                 .iter()
-                .any(|n| n == "Flow box will also change to Dry air: a Scenario has one fluid."),
+                .any(|n| n
+                    == "External volume will also change to Dry air: a Scenario has one fluid."),
             "{size:?}: {names:?}"
         );
         press_in_dialog(&mut app, &ctx, size, "Apply");

@@ -306,7 +306,7 @@ impl RefinementRegion {
         let bounds = self.bounds();
         ensure!(
             (0..3).all(|i| bounds.min[i] < envelope.max[i] && bounds.max[i] > envelope.min[i]),
-            "Refinement region {name:?} lies outside the Flow box; move it so that it overlaps the Flow box"
+            "Refinement region {name:?} lies outside the External volume; move it so that it overlaps the External volume"
         );
         // TODO(#132): name the study's Unit system here once the app edits
         // regions; the command line takes metres.
@@ -942,7 +942,7 @@ mod tests {
             ([0.02, 0.01, -0.02], [0.07, 0.03, 0.]),
         ] {
             let error = with(&|r| set(r, min, max));
-            assert!(error.contains("outside the Flow box"), "{error}");
+            assert!(error.contains("outside the External volume"), "{error}");
         }
         // Partly outside is fine: the mesher refines the part inside.
         let mut setup = wake_setup();
