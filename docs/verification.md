@@ -59,6 +59,22 @@ FLUIDCRAFT_VERIFY_RANKS=4 cargo test --release --test pipe_verification_openfoam
 `src/grid_convergence.rs` implements the Celik et al. procedure and reproduces their
 Table 1 example (p = 1.53, φext = 6.1685, GCI 2.17 %).
 
+## Mesh acceptance: wall layers
+
+Approved by the owner on 2026-12-06 (#1). Each wall patch of a generated mesh, from
+`scripts/measure_layers.py`; inlets, outlets and the outer faces of an External volume
+take no layers and are not checked. `scripts/layer_criteria.py` applies them.
+
+| # | Quantity | Minimum | Why | Status |
+|---|---|---|---|---|
+| M1 | Covered area: share of the wall's area with at least one layer | 95 % | gaps leave cells with no wall resolution | approved; not enforced until one measured run with ADR 0012's layer settings is recorded (#152) |
+| M2 | Full-layer area: share with every requested layer | 80 % | layers collapse first near concave corners and feature edges | same |
+| M3 | Thickness: median over covered faces of the actual / requested stack height | 0.75 | a thinner stack moves the first cell and the y+ the wall treatment sees | same |
+
+A mesh that misses one is not refused: Fluidcraft warns in the Output bar's Messages (#153)
+and Solve stays available; the example cases are where M1–M3 are enforced. Why these
+measures exist, and earlier measurements, are in docs/boundary-layers.md.
+
 ## Not covered here
 
 Measured (experimental) validation, including pump data (#4): no dataset meets the
