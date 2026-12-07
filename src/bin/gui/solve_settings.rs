@@ -55,3 +55,7 @@ impl Saved {
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "solve_settings_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "run_control_tests.rs"]
+mod run_control_tests;

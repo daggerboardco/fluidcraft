@@ -459,3 +459,46 @@ async fn a_turbulent_run_saves_more_per_cell() {
     let want = cells * 10. * 11.;
     assert!((written / want - 1.).abs() < 0.05, "{want} B: {line}");
 }
+
+/// Run control is saved only when set, in seconds and counts, the step
+/// cap only when given, and reads back the same.
+#[test]
+fn run_control_is_saved_only_when_set() {
+    use crate::run_control::{RunControl, SaveInterval};
+    use crate::solve_settings::SolveSettings;
+    use serde_json::json;
+    let capped = RunControl {
+        time_step: 0.0005,
+        stop_time: 2.5,
+        time_steps: Some(4000),
+        save_interval: SaveInterval::Seconds(0.005),
+    };
+    let uncapped = RunControl {
+        time_steps: None,
+        save_interval: SaveInterval::TimeSteps(10),
+        ..capped
+    };
+    for (settings, saved) in [
+        (SolveSettings::default(), json!({})),
+        (
+            SolveSettings {
+                run_control: Some(capped),
+                ..Default::default()
+            },
+            json!({"run_control": {"time_step": 0.0005, "stop_time": 2.5, "time_steps": 4000, "save_interval": {"seconds": 0.005}}}),
+        ),
+        (
+            SolveSettings {
+                run_control: Some(uncapped),
+                ..Default::default()
+            },
+            json!({"run_control": {"time_step": 0.0005, "stop_time": 2.5, "save_interval": {"time_steps": 10}}}),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(settings).unwrap(), saved);
+        assert_eq!(
+            serde_json::from_value::<SolveSettings>(saved).unwrap(),
+            settings
+        );
+    }
+}
