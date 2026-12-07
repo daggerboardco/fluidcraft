@@ -75,16 +75,21 @@ const GAGE_TEXT: &str = "A gage pressure is relative to the Environment pressure
 const ABOUT_TYPES: &str = "Velocity and flow rates are positive into the fluid; Reverse makes the flow leave. Fully developed: the value is the mean over a flat surface. Pressure: Static fixes the pressure on the surface whichever way the flow crosses it; Total is the pressure of still fluid outside it, for openings. Slip/Symmetry: no friction.";
 
 /// The colour an External volume face is drawn in for its condition, and
-/// whether it is striped (#184, docs/adr/0010): each type its own colour,
-/// with stripes; a no-slip wall grey without, as the model's walls.
+/// whether it is striped (#184, docs/adr/0010). The faces are coloured by
+/// condition type (Internal flow's conditions are coloured by their names,
+/// [`fluidcraft::step_faces::region_colour`]), from the same colours: a
+/// Velocity the inlet's, a Pressure the outlet's, the other types the
+/// palette's first three, with stripes; a No-slip wall the view's wall grey
+/// without, as the model's walls.
 pub(super) fn face_colour(boundary: &Boundary) -> (Color32, bool) {
+    use fluidcraft::step_faces::{INLET_COLOUR, OUTLET_COLOUR, PALETTE};
     let [r, g, b] = match boundary {
-        Boundary::VelocityInlet { .. } => fluidcraft::step_faces::region_colour("inlet", &[]),
-        Boundary::PressureOutlet { .. } => fluidcraft::step_faces::region_colour("outlet", &[]),
-        Boundary::VolumeFlowRate { .. } => [38, 166, 154],
-        Boundary::MassFlowRate { .. } => [149, 117, 205],
-        Boundary::Slip {} => [76, 175, 80],
-        Boundary::Wall {} => return (Color32::from_gray(170), false),
+        Boundary::VelocityInlet { .. } => INLET_COLOUR,
+        Boundary::PressureOutlet { .. } => OUTLET_COLOUR,
+        Boundary::Slip {} => PALETTE[0],
+        Boundary::MassFlowRate { .. } => PALETTE[1],
+        Boundary::VolumeFlowRate { .. } => PALETTE[2],
+        Boundary::Wall {} => return (face_picking::WALL_GREY, false),
     };
     (Color32::from_rgb(r, g, b), true)
 }
@@ -811,7 +816,7 @@ impl Workspace {
                 Some(boundary) if self.listed(name, boundary) => {
                     (face_picking::region_colour_in(name, &order), true)
                 }
-                _ => (Color32::from_gray(170), false),
+                _ => (face_picking::WALL_GREY, false),
             })
             .collect()
     }
@@ -853,7 +858,7 @@ impl Workspace {
             .count();
         if walls > 0 {
             legend.push((
-                Color32::from_gray(170),
+                face_picking::WALL_GREY,
                 format!("Walls · {}", face_picking::faces_count(walls)),
             ));
         }

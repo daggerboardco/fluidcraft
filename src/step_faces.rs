@@ -492,7 +492,15 @@ pub fn assign(names: &mut [String], selection: &FaceSelection, name: &str) -> Re
 
 /// Colours of the regions without a fixed one, in turn: green, purple,
 /// teal, magenta, olive, brown, then again.
-const PALETTE: [[u8; 3]; 6] = [
+/// The colour of a region named inlet (#184: and of an External volume
+/// face with a Velocity), outlet (and a face with a Pressure) and wall.
+pub const INLET_COLOUR: [u8; 3] = [51, 120, 222];
+pub const OUTLET_COLOUR: [u8; 3] = [242, 140, 40];
+pub const WALL_COLOUR: [u8; 3] = [150, 150, 150];
+
+/// The colours of other region names, in the order the names were added
+/// (#184: and of the External volume faces' other condition types).
+pub const PALETTE: [[u8; 3]; 6] = [
     [76, 175, 80],
     [149, 117, 205],
     [38, 166, 154],
@@ -507,9 +515,9 @@ const PALETTE: [[u8; 3]; 6] = [
 /// faces change. Fixed names in `custom` are skipped.
 pub fn region_colour(name: &str, custom: &[String]) -> [u8; 3] {
     match name {
-        "inlet" => [51, 120, 222],
-        "outlet" => [242, 140, 40],
-        "wall" => [150, 150, 150],
+        "inlet" => INLET_COLOUR,
+        "outlet" => OUTLET_COLOUR,
+        "wall" => WALL_COLOUR,
         _ => {
             let custom = custom
                 .iter()

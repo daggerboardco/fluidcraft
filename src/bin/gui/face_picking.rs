@@ -55,6 +55,10 @@ pub(super) const VOLUME_OPACITY: f32 = 0.45;
 /// a lower resolution and scaled up.
 pub(super) const RASTER_PIXEL_LIMIT: usize = 4_000_000;
 
+/// The grey the view draws a wall in: faces with no condition, and an
+/// External volume face with a No-slip wall (#184).
+pub(super) const WALL_GREY: Color32 = Color32::from_gray(170);
+
 /// Highlight mixed into a selected face.
 pub(super) const SELECTED: Color32 = Color32::from_rgb(255, 214, 0);
 
@@ -598,7 +602,7 @@ impl Workspace {
             .map(|index| match conditions.get(index) {
                 _ if by_material => (body, false),
                 Some(&paint) => paint,
-                None => (Color32::from_gray(170), false),
+                None => (WALL_GREY, false),
             })
             .unzip();
         if let Some(cache) = self.face_cache.as_mut() {

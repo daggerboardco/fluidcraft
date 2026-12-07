@@ -114,7 +114,7 @@ fn the_faces_take_their_conditions_colours_and_the_legend_names_them() {
     app.domain.setup.faces.set(Face::ZMin, Boundary::Wall {});
     frame_at(&mut app, &ctx, size, vec![out.clone()]);
     let colours = painted(&app);
-    assert_eq!(colours[Face::ZMin as usize], Color32::from_gray(170));
+    assert_eq!(colours[Face::ZMin as usize], face_picking::WALL_GREY);
     assert_eq!(
         legend(&app),
         [
@@ -417,4 +417,47 @@ fn the_box_keeps_clear_of_the_legend_and_the_hint() {
         }
     }
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// The faces are coloured by condition type from the colours Internal flow
+/// uses for its condition names (no colour of their own): a Velocity the
+/// inlet's, a Pressure the outlet's, each other type a palette colour,
+/// striped, and a No-slip wall the view's wall grey, unstriped. Each type
+/// has its own colour.
+#[test]
+fn each_condition_type_takes_a_shared_colour_of_its_own() {
+    use crate::boundary_conditions::face_colour;
+    use fluidcraft::internal_flow::{Boundary, Profile};
+    use fluidcraft::step_faces::{region_colour, PALETTE};
+    let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+    let types = [
+        Boundary::velocity(1.),
+        Boundary::pressure(0.),
+        Boundary::Slip {},
+        Boundary::MassFlowRate {
+            mass_flow_kg_s: 0.1,
+            reverse: false,
+        },
+        Boundary::VolumeFlowRate {
+            volume_flow_m3_s: 1e-4,
+            profile: Profile::Constant,
+            reverse: false,
+        },
+        Boundary::Wall {},
+    ];
+    let colours: Vec<(Color32, bool)> = types.iter().map(face_colour).collect();
+    assert_eq!(
+        colours,
+        [
+            (rgb(region_colour("inlet", &[])), true),
+            (rgb(region_colour("outlet", &[])), true),
+            (rgb(PALETTE[0]), true),
+            (rgb(PALETTE[1]), true),
+            (rgb(PALETTE[2]), true),
+            (face_picking::WALL_GREY, false),
+        ]
+    );
+    for (i, a) in colours.iter().enumerate() {
+        assert!(colours[i + 1..].iter().all(|b| b.0 != a.0), "{i}");
+    }
 }

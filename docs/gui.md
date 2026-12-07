@@ -41,7 +41,8 @@ material colours, and on Boundary conditions in their conditions' colours with s
 walls grey, picked there only, #150), an STL model as a bounded wireframe. Mesh draws a
 generated surface instead once one is loaded for the current model and scale (loaded
 while they were set; the case does not record what it was generated from). The model
-has the same size and place on every branch. While
+has the same size and place on every branch; with External flow it is framed with its
+External volume on every branch, above a band left for the legend and the hint (#184). While
 the model is read, after a failed preview, without a current preview or with its body
 hidden, the view paints the sentence that its description starts with. With no
 geometry it draws the generated External volume if there is one, otherwise a hint to import
@@ -63,7 +64,8 @@ fluid's properties with buttons for Edit material… and Edit scenario environme
 and the momentum model (laminar; turbulence models are not available yet). Geometry imports the model, names
 its boundary regions and, for External flow, holds the External volume. Boundary conditions
 sets the condition on each region named on Geometry; for External flow the 3D view draws
-the External volume's six faces over the model, coloured by condition with a legend, and a
+the External volume's six faces over the model, coloured by condition type with a legend
+(Internal flow's conditions are coloured by their names, from the same colours), and a
 click on a face selects it and its row (#184). Mesh holds the cell size and wall
 layers. The old Domain and Materials stages are retired.
 
