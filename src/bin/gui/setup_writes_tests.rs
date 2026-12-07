@@ -139,7 +139,7 @@ const COLLIDING_READS: [(&str, &str); 2] = [
 /// COMMAND entry names one. Field `*` is any setting, for the command
 /// layer itself and document replacement. Every entry must still match a
 /// write (a stale entry fails the test).
-pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 27] = [
+pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 28] = [
     // The command layer: these functions are what a command runs.
     ("commands.rs", "write", "*", "", "the command layer: a command's value written"),
     ("commands.rs", "put_model", "*", "", "the command layer: Undo and Redo of Import geometry"),
@@ -175,6 +175,13 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 27] = [
         "domain",
         "",
         "the command layer: a face handle's drag, changed live and recorded as one Move External volume face when it ends (#169)",
+    ),
+    (
+        "volume_panel.rs",
+        "keep_fluid_point_with_model",
+        "domain",
+        "self.domain.keep_fluid_point_valid(",
+        "the model's own commands: the External volume's mesher seed point is kept valid when the model is read again (import, Model unit…, back to External flow); it is not a setting the user sees, and the model's command is undone by reading the model again, which checks the point again (#198)",
     ),
     (
         "volume_panel.rs",

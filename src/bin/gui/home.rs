@@ -863,6 +863,7 @@ impl Workspace {
                 self.say_after_preview();
                 self.refresh_preview();
                 self.settle_import_setup();
+                self.keep_fluid_point_with_model();
             }
             Err(error) => {
                 if self.reading_preview {

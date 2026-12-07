@@ -525,6 +525,9 @@ impl Workspace {
             }
         }
         if self.domain.setup != before {
+            // The mesher's seed point follows the face (#198).
+            let model = self.preview_bounds();
+            self.domain.keep_fluid_point_valid(model);
             self.domain.enabled = true;
         }
     }

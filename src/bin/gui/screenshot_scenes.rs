@@ -100,6 +100,29 @@ impl Shot {
         }
     }
 
+    /// Sets the value of the node named `name`, as a screen reader would
+    /// (a typed value, committed).
+    fn set_value(&mut self, app: &mut Workspace, name: &str, value: f64) {
+        let output = self.frame(app, vec![]);
+        let tree = output.platform_output.accesskit_update.expect("accesskit");
+        let target = (tree.nodes.iter())
+            .find(|(_, n)| n.label() == Some(name) && n.role() != egui::accesskit::Role::Label)
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("no node named {name}"));
+        self.frame(
+            app,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::SetValue,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: target,
+                    data: Some(egui::accesskit::ActionData::NumericValue(value)),
+                },
+            )],
+        );
+        self.frame(app, vec![]);
+    }
+
     /// The bounds of the node named `name`, in points.
     fn bounds(&mut self, app: &mut Workspace, name: &str) -> Rect {
         let output = self.frame(app, vec![]);
@@ -1883,8 +1906,9 @@ fn plate_study(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspac
 /// `volume-*.png` at 1280×800 and 900×600: outlined on Geometry; selected,
 /// with its handles and its settings beside the view; a face handle being
 /// dragged, its clearance shown; a 4 × 80 × 120 mm plate after Fit to model
-/// (#17's clearances); the Boundary conditions branch showing the inflow;
-/// and the cell size warning on Mesh and in Messages.
+/// (#17's clearances), and with Below then typed as 290 mm (#198); the
+/// Boundary conditions branch showing the inflow; and the cell size warning
+/// on Mesh and in Messages.
 #[test]
 #[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
 fn external_volume_169_scenes() {
@@ -1967,6 +1991,18 @@ fn external_volume_169_scenes() {
         let mut shot = Shot::at(size);
         shot.frame(&mut app, vec![egui::Event::PointerGone]);
         shot.snap(&mut app, &dir, &format!("volume-plate-fit-{suffix}"));
+
+        // #198: the plate fitted, then Below typed as 290 mm, less than
+        // half of Fit's 600 mm, where Fit put the mesher's seed point.
+        let mut app = plate_study(fixtures, GEOMETRY, &format!("volume-plate-below-{suffix}"));
+        app.select_volume();
+        let mut shot = Shot::at(size);
+        for _ in 0..3 {
+            shot.frame(&mut app, vec![]);
+        }
+        shot.set_value(&mut app, "Below (z-min) [mm]", 290.);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("volume-plate-below-290-{suffix}"));
 
         // Boundary conditions: the inflow on its line.
         let mut app = open("volume-inflow", BOUNDARY_CONDITIONS);

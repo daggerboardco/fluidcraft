@@ -137,7 +137,95 @@ pub fn fit(setup: &mut Setup, model: &BoundingBox) {
         set_face(setup, face, face_at(model, face, clear[face as usize]));
     }
     setup.fluid_point = std::array::from_fn(|i| model.min[i] - 0.5 * clear[2 * i]);
+    keep_fluid_point_valid(setup, Some(model));
     setup.cell_size = fit_cell_size(&setup.envelope(), model);
+}
+
+/// Whether `point` can be the mesher's seed point (the retained exterior
+/// fluid point, #198) in `envelope` around `model`: strictly inside the
+/// box, and outside the model's bounds on at least one axis. The rule
+/// [`Setup::validate_box`] checks.
+pub fn fluid_point_fits(
+    point: [f64; 3],
+    envelope: &BoundingBox,
+    model: Option<&BoundingBox>,
+) -> bool {
+    let inside = (0..3).all(|i| point[i] > envelope.min[i] && point[i] < envelope.max[i]);
+    let clear_of_model =
+        model.is_none_or(|m| (0..3).any(|i| point[i] < m.min[i] || point[i] > m.max[i]));
+    inside && clear_of_model
+}
+
+/// Where the mesher's seed point goes in `envelope` around `model` (#198):
+/// midway across the widest gap between the model's bounds and a face of
+/// the box (the first such face in [`Face::ALL`]'s order on a tie), level
+/// with the model's centre on the other two axes (the box's centre on an
+/// axis where the model's centre is outside the box). A gap counts only
+/// where the model's face is inside the box on its axis. With no model, or
+/// no gap at all (the model fills the box, or lies past its faces, which
+/// validation refuses), the box's centre. The point is strictly inside the
+/// box whenever the box has a positive size, and outside the model's
+/// bounds whenever a gap exists.
+pub fn place_fluid_point(envelope: &BoundingBox, model: Option<&BoundingBox>) -> [f64; 3] {
+    let centre = envelope.center();
+    let Some(model) = model.filter(|m| {
+        (0..3).all(|i| m.min[i].is_finite() && m.max[i].is_finite() && m.min[i] <= m.max[i])
+    }) else {
+        return centre;
+    };
+    let gaps = clearances(envelope, model);
+    let widest = Face::ALL
+        .into_iter()
+        // A gap only where the model's face is inside the box on its axis:
+        // a model past the far face leaves no gap there to be midway in.
+        .filter(|f| {
+            let near = f.coordinate(model);
+            let axis = f.axis();
+            gaps[*f as usize] > 0. && near > envelope.min[axis] && near < envelope.max[axis]
+        })
+        .fold(None, |best: Option<Face>, f| match best {
+            Some(b) if gaps[b as usize] >= gaps[f as usize] => Some(b),
+            _ => Some(f),
+        });
+    let Some(face) = widest else {
+        return centre;
+    };
+    let mid_model = model.center();
+    std::array::from_fn(|i| {
+        if i == face.axis() {
+            let near = face.coordinate(model);
+            near + 0.5 * (face.coordinate(envelope) - near)
+        } else if mid_model[i] > envelope.min[i] && mid_model[i] < envelope.max[i] {
+            mid_model[i]
+        } else {
+            centre[i]
+        }
+    })
+}
+
+/// Keep `setup`'s mesher seed point valid after its box or its model
+/// changed (#198): a point that still fits ([`fluid_point_fits`]) is kept,
+/// so the case files of a document whose point is valid stay as they were;
+/// one that no longer fits is placed again ([`place_fluid_point`]). A box
+/// with no positive size on some axis, or with values that are not finite,
+/// leaves the point alone: validation names the box's problem first, and
+/// the change that mends the box places the point. Internal flow has no
+/// External volume and is left alone. True when the point moved.
+pub fn keep_fluid_point_valid(setup: &mut Setup, model: Option<&BoundingBox>) -> bool {
+    let envelope = setup.envelope();
+    let usable = (0..3).all(|i| {
+        envelope.min[i].is_finite()
+            && envelope.max[i].is_finite()
+            && envelope.min[i] < envelope.max[i]
+    });
+    if setup.internal.is_some() || !usable || fluid_point_fits(setup.fluid_point, &envelope, model)
+    {
+        return false;
+    }
+    let placed = place_fluid_point(&envelope, model);
+    let moved = placed != setup.fluid_point;
+    setup.fluid_point = placed;
+    moved
 }
 
 /// The cell size Fit chooses for `envelope` around `model`:
@@ -324,6 +412,165 @@ mod tests {
         assert!(cells(&setup.envelope(), setup.cell_size * 0.9) > CELL_CAP);
         assert_eq!(cell_too_coarse(setup.cell_size, &cube), None);
         setup.validate(Some(cube)).unwrap();
+    }
+
+    /// #198: the placement rule, for a model near each face of a box
+    /// (−1 to 1 m on every axis), with tiny gaps, with no gap and with no
+    /// model: midway across the widest gap, level with the model's centre;
+    /// the box's centre with no model or no gap.
+    #[test]
+    fn the_seed_point_goes_midway_across_the_widest_gap() {
+        let envelope = BoundingBox {
+            min: [-1.; 3],
+            max: [1.; 3],
+        };
+        let cube = |min: [f64; 3], max: [f64; 3]| BoundingBox { min, max };
+        // (case, model, expected point; None: it must not fit)
+        let cases: [(&str, Option<BoundingBox>, [f64; 3], bool); 12] = [
+            ("no model", None, [0.; 3], true),
+            // A 0.2 m cube against each face: the widest gap is opposite it.
+            (
+                "near x-min",
+                Some(cube([-0.95, -0.1, -0.1], [-0.75, 0.1, 0.1])),
+                [0.125, 0., 0.],
+                true,
+            ),
+            (
+                "near x-max",
+                Some(cube([0.75, -0.1, -0.1], [0.95, 0.1, 0.1])),
+                [-0.125, 0., 0.],
+                true,
+            ),
+            (
+                "near y-min",
+                Some(cube([-0.1, -0.95, -0.1], [0.1, -0.75, 0.1])),
+                [0., 0.125, 0.],
+                true,
+            ),
+            (
+                "near y-max",
+                Some(cube([-0.1, 0.75, -0.1], [0.1, 0.95, 0.1])),
+                [0., -0.125, 0.],
+                true,
+            ),
+            (
+                "near z-min",
+                Some(cube([-0.1, -0.1, -0.95], [0.1, 0.1, -0.75])),
+                [0., 0., 0.125],
+                true,
+            ),
+            (
+                "near z-max",
+                Some(cube([-0.1, -0.1, 0.75], [0.1, 0.1, 0.95])),
+                [0., 0., -0.125],
+                true,
+            ),
+            // Centred: every gap 0.9 m, the first face (x-min) wins.
+            (
+                "centred",
+                Some(cube([-0.1; 3], [0.1; 3])),
+                [-0.55, 0., 0.],
+                true,
+            ),
+            // Gaps of a micrometre and less: still strictly between.
+            (
+                "tiny gaps",
+                Some(cube(
+                    [-1. + 1e-9, -1. + 1e-9, -1. + 1e-9],
+                    [1. - 1e-6, 1. - 1e-9, 1. - 1e-9],
+                )),
+                [1. - 0.5e-6, 0., 0.],
+                true,
+            ),
+            // The model fills the box: no gap, the centre, which can't fit.
+            ("no gap", Some(cube([-1.; 3], [1.; 3])), [0.; 3], false),
+            // The model past the box's x-max face: no gap on x (x-min's
+            // "gap" would put the point outside the box); the widest is
+            // y-min's, with the box's centre on x.
+            (
+                "past the far face",
+                Some(cube([5., -0.1, -0.1], [6., 0.1, 0.1])),
+                [0., -0.55, 0.],
+                true,
+            ),
+            // The model sticks out on x, its centre off the box there: the
+            // box's centre on x; the widest gap is above it.
+            (
+                "sticking out",
+                Some(cube([0.8, -0.1, -0.99], [1.4, 0.1, -0.95])),
+                [0., 0., 0.025],
+                true,
+            ),
+        ];
+        for (case, model, want, fits) in cases {
+            let got = place_fluid_point(&envelope, model.as_ref());
+            for i in 0..3 {
+                assert!(close(got[i], want[i]), "{case}: {got:?}, want {want:?}");
+            }
+            assert_eq!(
+                fluid_point_fits(got, &envelope, model.as_ref()),
+                fits,
+                "{case}: {got:?}"
+            );
+        }
+    }
+
+    /// #198: a point that still fits is kept (the case files stay as they
+    /// were); one outside the box or inside the model's bounds is placed
+    /// again; a box with no size, or Internal flow, is left alone.
+    #[test]
+    fn a_seed_point_is_kept_while_it_fits_and_placed_again_when_not() {
+        let mut setup = Setup::default();
+        fit(&mut setup, &plate());
+        let fitted = setup.fluid_point;
+        assert!(
+            fitted.iter().all(|v| close(*v, -0.3)),
+            "Fit's own point: {fitted:?}"
+        );
+        // Kept while it fits.
+        assert!(!keep_fluid_point_valid(&mut setup, Some(&plate())));
+        assert_eq!(setup.fluid_point, fitted);
+        // Below = 290 mm: the floor is above the point, which moves.
+        set_face(&mut setup, Face::ZMin, face_at(&plate(), Face::ZMin, 0.29));
+        assert!(setup.validate(Some(plate())).is_err());
+        assert!(keep_fluid_point_valid(&mut setup, Some(&plate())));
+        setup.validate(Some(plate())).unwrap();
+        // Inside the model's bounds: placed again.
+        setup.fluid_point = [0.002, 0.04, 0.06];
+        assert!(keep_fluid_point_valid(&mut setup, Some(&plate())));
+        setup.validate(Some(plate())).unwrap();
+        // Without the model's size, only the box counts.
+        setup.fluid_point = [0.002, 0.04, 0.06];
+        assert!(!keep_fluid_point_valid(&mut setup, None));
+        // A box with no size on x: left alone.
+        let mut flat = setup.clone();
+        flat.envelope_max[0] = flat.envelope_min[0];
+        flat.fluid_point = [9.; 3];
+        assert!(!keep_fluid_point_valid(&mut flat, Some(&plate())));
+        assert_eq!(flat.fluid_point, [9.; 3]);
+        // Internal flow has no External volume.
+        let mut internal = setup.clone();
+        internal.internal = Some(Default::default());
+        internal.fluid_point = [9.; 3];
+        assert!(!keep_fluid_point_valid(&mut internal, Some(&plate())));
+        assert_eq!(internal.fluid_point, [9.; 3]);
+    }
+
+    /// #198's regression, in the core: after Fit, each clearance in turn
+    /// cut to 40 % of Fit's (below the half where Fit put the point), the
+    /// setup stays valid once the point is kept valid.
+    #[test]
+    fn shrinking_any_clearance_after_fit_keeps_the_setup_valid() {
+        for face in Face::ALL {
+            let mut setup = Setup::default();
+            fit(&mut setup, &plate());
+            let fitted = clearance(&setup.envelope(), &plate(), face);
+            set_face(&mut setup, face, face_at(&plate(), face, 0.4 * fitted));
+            keep_fluid_point_valid(&mut setup, Some(&plate()));
+            setup
+                .validate(Some(plate()))
+                .unwrap_or_else(|e| panic!("{}: {e}", face.key()));
+        }
     }
 
     #[test]

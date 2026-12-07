@@ -4,7 +4,7 @@
 //! tree, edited through Boundary condition…, and framed by the view's Fit,
 //! at 900×600 and 1280×800.
 use super::*;
-use crate::geometry_import::gui_tests::{click_at, step_pipe};
+use crate::geometry_import::gui_tests::{click_at, step_model, step_pipe};
 use crate::stage_layout_tests::{context, frame_at, SIZES};
 use crate::volume_view::PREVIEW_FOR_VOLUME;
 use egui::accesskit::Role;
@@ -1399,4 +1399,336 @@ fn a_dragged_face_label_keeps_clear_of_the_compass() {
         );
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+/// #198: after Fit to model, each clearance typed in turn below half of
+/// Fit's (Fit puts the mesher's seed point halfway into the clearance)
+/// leaves the setup valid, as do Undo and Redo of it; the settings show no
+/// field for the point.
+#[test]
+fn a_clearance_typed_below_half_of_fits_keeps_the_setup_valid() {
+    use fluidcraft::external_volume::{clearance, downstream, role};
+    let ctx = context();
+    let size = SIZES[1];
+    let (mut app, root) = pipe_on_geometry("volume-seed-typed");
+    app.select_volume();
+    assert!(app.fit_volume());
+    let model = app.preview_bounds().unwrap();
+    frame_at(&mut app, &ctx, size, vec![]);
+    let out = frame_at(&mut app, &ctx, size, vec![]);
+    let tree = out.platform_output.accesskit_update.unwrap();
+    assert!(
+        !(tree.nodes.iter()).any(|(_, n)| [n.label(), n.value()]
+            .into_iter()
+            .flatten()
+            .any(|t| t.contains("fluid point"))),
+        "no field for the seed point"
+    );
+    let fitted = app.domain.setup.clone();
+    for face in Face::ALL {
+        let fit = clearance(&fitted.envelope(), &model, face);
+        let down = downstream(&fitted.faces);
+        let label = format!("{} ({}) [mm]", role(face, down).name(), face.key());
+        let typed_mm = (0.4 * fit * 1000.).round();
+        act(
+            &mut app,
+            &ctx,
+            size,
+            &label,
+            egui::accesskit::Action::SetValue,
+            Some(egui::accesskit::ActionData::NumericValue(typed_mm)),
+        );
+        let typed = app.domain.setup.clone();
+        let now = clearance(&typed.envelope(), &model, face);
+        assert!(now < 0.5 * fit, "{label}: {now} m of {fit} m");
+        let valid = |app: &Workspace, when: &str| {
+            if let Err(e) = app.domain.setup.validate(Some(model)) {
+                panic!("{label}, {when}: {e}");
+            }
+        };
+        valid(&app, "typed");
+        app.undo();
+        assert_eq!(app.domain.setup, fitted, "{label}: Undo");
+        valid(&app, "Undo");
+        app.redo();
+        assert_eq!(app.domain.setup, typed, "{label}: Redo");
+        valid(&app, "Redo");
+        app.undo();
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// #198: the same with the face handles: after Fit to model, each handle
+/// drawn and not seen edge-on (z-min and at least two more), dragged in
+/// past half of Fit's clearance, leaves the setup valid, as do Undo and
+/// Redo of the Move External volume face.
+#[test]
+fn a_handle_dragged_in_past_the_seed_point_keeps_the_setup_valid() {
+    use fluidcraft::external_volume::clearance;
+    let ctx = context();
+    let size = SIZES[0];
+    let (mut app, root) = pipe_on_geometry("volume-seed-drag");
+    app.select_volume();
+    assert!(app.fit_volume());
+    let model = app.preview_bounds().unwrap();
+    let fitted = app.domain.setup.clone();
+    let mut dragged = Vec::new();
+    for face in Face::ALL {
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        if app.volume_handle(face).is_none() {
+            continue;
+        }
+        // Drags of four fifths of the way to the model's face, as seen on
+        // screen, until the clearance is below half of Fit's (a face seen
+        // at a slant may need more than one); each one is valid.
+        let fit = clearance(&fitted.envelope(), &model, face);
+        let mut drags = 0;
+        let mut before = fitted.clone();
+        while clearance(&app.domain.setup.envelope(), &model, face) >= 0.5 * fit {
+            assert!(drags < 4, "{face:?}: {}", app.status);
+            for _ in 0..3 {
+                frame_at(&mut app, &ctx, size, vec![]);
+            }
+            let from = app.volume_handle(face).expect("still drawn");
+            let cache = app.volume_cache.as_ref().unwrap();
+            let bounds = app.domain.setup.envelope();
+            let mut centre: [f64; 3] =
+                std::array::from_fn(|i| (bounds.min[i] + bounds.max[i]) * 0.5);
+            let axis = face.axis();
+            centre[axis] += face.outward()[axis] * bounds.max_extent();
+            let along = (cache.to_screen(centre) - from).normalized();
+            let mut on_model = model.center();
+            on_model[axis] = face.coordinate(&model);
+            let to_model = (cache.to_screen(on_model) - from).dot(along);
+            if drags == 0 && to_model.abs() < 40. {
+                // Seen nearly edge-on: too short a drag to test here.
+                break;
+            }
+            before = app.domain.setup.clone();
+            drag_handle(&mut app, &ctx, size, face, 0.8 * to_model);
+            drags += 1;
+            assert_eq!(
+                app.history.undo_names().last(),
+                Some(&super::commands::MOVE_VOLUME_FACE),
+                "{face:?}: {}",
+                app.status
+            );
+            if let Err(e) = app.domain.setup.validate(Some(model)) {
+                panic!("{face:?}, drag {drags}: {e}");
+            }
+        }
+        if drags == 0 {
+            continue;
+        }
+        let moved = app.domain.setup.clone();
+        app.undo();
+        assert_eq!(app.domain.setup, before, "{face:?}: Undo");
+        app.domain.setup.validate(Some(model)).unwrap();
+        app.redo();
+        assert_eq!(app.domain.setup, moved, "{face:?}: Redo");
+        app.domain.setup.validate(Some(model)).unwrap();
+        for _ in 1..drags {
+            app.undo();
+        }
+        app.undo();
+        assert_eq!(app.domain.setup, fitted, "{face:?}: back to Fit's box");
+        dragged.push(face);
+    }
+    assert!(dragged.contains(&Face::ZMin), "dragged {dragged:?}");
+    assert!(dragged.len() >= 3, "dragged {dragged:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// #198: opening a document, a seed point saved outside its box or inside
+/// the model's bounds is placed again once the model's size is known; one
+/// that fits is kept exactly, so the case files stay as they were.
+#[test]
+fn opening_a_document_places_a_bad_seed_point_and_keeps_a_good_one() {
+    let (mut app, root) = pipe_on_geometry("volume-seed-open");
+    let model = app.preview_bounds().unwrap();
+    app.domain.fit_around(model);
+    let good = app.domain.setup.fluid_point;
+    let centre = model.center();
+    for (point, kept) in [
+        (good, true),
+        (
+            [good[0], good[1], app.domain.setup.envelope_min[2] - 0.01],
+            false,
+        ),
+        (centre, false),
+    ] {
+        // Saved and read again as a document's setup is, then settled as
+        // a document loads.
+        let mut setup = app.domain.metadata_value();
+        setup["fluid_point"] = serde_json::json!(point);
+        let saved = serde_json::json!({"domain_enabled": true, "domain_setup": setup});
+        app.domain = super::domain_editor::Editor::from_metadata(&saved).unwrap();
+        assert_eq!(app.domain.setup.fluid_point, point, "read as saved");
+        app.legacy_box_pending = true;
+        app.settle_legacy_box();
+        assert!(!app.legacy_box_pending);
+        assert_eq!(app.domain.setup.fluid_point == point, kept, "{point:?}");
+        app.domain.setup.validate(Some(model)).unwrap();
+        assert!(app.history.undo_names().is_empty(), "not a command");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// An ASCII STL of the box `min`…`max` (in the file's own unit).
+fn cube_stl(min: [f64; 3], max: [f64; 3]) -> String {
+    let c = |i: usize| {
+        [
+            if i & 1 == 0 { min[0] } else { max[0] },
+            if i & 2 == 0 { min[1] } else { max[1] },
+            if i & 4 == 0 { min[2] } else { max[2] },
+        ]
+    };
+    let quads: [[usize; 4]; 6] = [
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+    ];
+    let mut text = String::from("solid cover\n");
+    for q in quads {
+        for tri in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            text.push_str("facet normal 0 0 0\nouter loop\n");
+            for v in tri.map(c) {
+                text.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+            }
+            text.push_str("endloop\nendfacet\n");
+        }
+    }
+    text.push_str("endsolid cover\n");
+    text
+}
+
+/// Whether `point` is within `bounds` on every axis.
+fn within(point: [f64; 3], bounds: &fluidcraft::meshing::BoundingBox) -> bool {
+    (0..3).all(|i| point[i] >= bounds.min[i] && point[i] <= bounds.max[i])
+}
+
+/// A STEP pipe in External flow on Geometry whose model file outlives the
+/// preview's snapshot, as a user's file does: the tests below read the
+/// model again (#198).
+fn seed_pipe_on_geometry(name: &str) -> (Workspace, tempfile::TempDir) {
+    let (mut app, dir) = step_model(name);
+    app.domain.set_internal(false);
+    app.domain.enabled = false;
+    app.home_page = false;
+    app.navigate(Route::Setup(GEOMETRY));
+    // Opened as a document is: its box settled as it loads.
+    app.legacy_box_pending = true;
+    app.settle_legacy_box();
+    assert!(app.domain.enabled);
+    app.history.clear();
+    (app, dir)
+}
+
+/// #198: Import geometry of a model over the box's seed point (the box kept
+/// as it was) places the point again, as part of the import: Undo puts back
+/// the model and the point, Redo the new ones.
+#[test]
+fn a_new_model_over_the_seed_point_moves_it_with_the_import() {
+    let (mut app, dir) = seed_pipe_on_geometry("volume-seed-import");
+    let root = dir.path();
+    let pipe = app.preview_bounds().unwrap();
+    app.domain.fit_around(pipe);
+    app.history.clear();
+    let before = app.domain.setup.clone();
+    let point = before.fluid_point;
+    // A 20 mm cube round the point, in millimetres.
+    let stl = root.join("cover.stl");
+    let mm = point.map(|v| v * 1000.);
+    std::fs::write(&stl, cube_stl(mm.map(|v| v - 10.), mm.map(|v| v + 10.))).unwrap();
+    app.import_model_command(stl.to_string_lossy().into_owned(), Some(0.001));
+    let ctx = context();
+    for _ in 0..3 {
+        crate::home::tests::drain(&mut app);
+        frame_at(&mut app, &ctx, SIZES[0], vec![]);
+    }
+    crate::home::tests::drain(&mut app);
+    assert!(app.preview_ready(), "cover: {} {}", app.status, app.detail);
+    let cover = app.preview_bounds().unwrap();
+    assert!(within(point, &cover), "{cover:?} covers {point:?}");
+    assert_eq!(
+        app.domain.setup.envelope(),
+        before.envelope(),
+        "the box kept"
+    );
+    let after = app.domain.setup.clone();
+    assert!(!within(after.fluid_point, &cover));
+    after.validate(Some(cover)).unwrap();
+    app.undo();
+    crate::home::tests::drain(&mut app);
+    assert_eq!(app.domain.setup, before, "Undo: the point with the pipe");
+    app.domain.setup.validate(app.preview_bounds()).unwrap();
+    app.redo();
+    crate::home::tests::drain(&mut app);
+    assert_eq!(app.domain.setup, after, "Redo: the point placed again");
+}
+
+/// #198: Model unit… reads the model again at another size, which may now
+/// cover the seed point: it is placed again once the model is read, and
+/// after Undo and Redo the setup is valid too.
+#[test]
+fn a_model_unit_change_keeps_the_seed_point_clear_of_the_model() {
+    let (mut app, _dir) = seed_pipe_on_geometry("volume-seed-unit");
+    let old = app.preview_bounds().unwrap();
+    // A box roomy enough for the model ten times larger.
+    app.domain.setup.envelope_min = [-100.; 3];
+    app.domain.setup.envelope_max = [100.; 3];
+    app.domain.setup.cell_size = 5.;
+    let factor = 10.;
+    let new = fluidcraft::meshing::BoundingBox {
+        min: old.min.map(|v| v * factor),
+        max: old.max.map(|v| v * factor),
+    };
+    // A point outside the model now, inside it once ten times larger.
+    assert!(new.max[0] > old.max[0], "{old:?}");
+    let mut point = new.center();
+    point[0] = 0.5 * (old.max[0] + new.max[0]);
+    app.domain.setup.fluid_point = point;
+    app.domain.setup.validate(Some(old)).unwrap();
+    app.history.clear();
+    app.set_model_scale(app.scale * factor as f32);
+    crate::home::tests::drain(&mut app);
+    assert!(app.preview_ready(), "read: {} {}", app.status, app.detail);
+    let read = app.preview_bounds().unwrap();
+    assert!(within(point, &read), "{read:?} covers {point:?}");
+    assert_ne!(app.domain.setup.fluid_point, point);
+    app.domain.setup.validate(Some(read)).unwrap();
+    for step in ["Undo", "Redo"] {
+        if step == "Undo" {
+            app.undo();
+        } else {
+            app.redo();
+        }
+        crate::home::tests::drain(&mut app);
+        if let Err(e) = app.domain.setup.validate(app.preview_bounds()) {
+            panic!("{step}: {e}");
+        }
+    }
+}
+
+/// #198: back to External flow, a seed point a model covers (imported
+/// while Internal flow was selected, which has no External volume) is
+/// placed again.
+#[test]
+fn back_to_external_flow_the_seed_point_is_clear_of_the_model() {
+    let (mut app, root) = pipe_on_geometry("volume-seed-flow");
+    let model = app.preview_bounds().unwrap();
+    app.domain.fit_around(model);
+    app.set_flow_type(true);
+    assert!(app.domain.internal());
+    app.domain.setup.fluid_point = model.center();
+    app.set_flow_type(false);
+    assert!(!app.domain.internal());
+    assert!(!within(app.domain.setup.fluid_point, &model));
+    app.domain.setup.validate(Some(model)).unwrap();
+    let _ = std::fs::remove_dir_all(root);
 }
