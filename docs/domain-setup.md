@@ -92,10 +92,14 @@ gets the box, cells and region the app gives it, and the same `blockMeshDict` an
 `snappyHexMeshDict`; `fluidcraft-domain.json` records the fitted box. `new` says what Fit
 did as the app's status does, in metres, and when the mesher's limit keeps the cells near
 the model coarser than half its smallest extent (the 2 × 200 × 300 mm sheet below), it
-prints the app's cell size warning to standard error; the case is still written. `faces` and
-`refinement_regions` are taken with `fit`, and the regions are checked against the
-fitted box. Refused by name before anything is written: `fit` with `envelope_min`,
-`envelope_max`, `fluid_point` or `cell_size` (Fit sets them; the message names both),
+prints the app's cell size warning to standard error; the case is still written. `faces`,
+`refinement_regions` and `refine_near_model` are taken with `fit`, and the regions are
+checked against the fitted box; with `"refine_near_model": false` Fit adds no region and
+says none. The `fluidcraft-domain.json` a fitted case records, given back to `--domain`
+without `fit`, writes the same case. Refused by name before anything is written: `fit`
+with `envelope_min`, `envelope_max`, `fluid_point` or `cell_size` (Fit sets them; the
+message names both), `fit` with a region named `near_model` (Fit makes that region
+itself and would replace it),
 `fit` without `--geometry`, `fit` in `--internal-flow`'s JSON (Internal flow has no
 External volume) and a `fit` that is not `true` or `false`; `"fit": false` asks for the
 corners as before. A refinement region that lies outside the fitted box, or a model

@@ -310,3 +310,118 @@ async fn fit_warns_when_the_meshers_limit_keeps_the_cells_coarse() {
         .unwrap();
     assert_eq!(fitted.warning, None);
 }
+
+/// A region named `near_model` with `fit` is refused before anything is
+/// written, naming both: Fit makes that region itself and would replace
+/// it. A region of another name goes with `fit` (#190, #192).
+#[tokio::test]
+async fn near_model_with_fit_is_refused_naming_both() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let stl = plate(dir.path()).display().to_string();
+    let case = dir.path().join("case");
+    let region = |name: &str| {
+        format!(
+            r#"{{"fit":true,"refinement_regions":[{{"name":"{name}","shape":"box","min":[-0.1,-0.1,-0.1],"max":[0.2,0.2,0.2],"cell_size":0.008}}]}}"#
+        )
+    };
+    let given = region("near_model");
+    let args = ["--geometry", &stl, "--scale", "0.001", "--domain", &given];
+    let error = new_args(&case, &args).unwrap_err().to_string();
+    assert!(
+        error.contains("Refinement region \"near_model\" is given with `fit`")
+            && error.contains("Fit to model makes the region near the model itself"),
+        "{error}"
+    );
+    assert!(!case.exists());
+    // Off, Fit leaves `near_model` alone, but the name is still its own.
+    let off = given.replace(r#""fit":true,"#, r#""fit":true,"refine_near_model":false,"#);
+    let args = ["--geometry", &stl, "--scale", "0.001", "--domain", &off];
+    assert!(new_args(&case, &args).is_err());
+    let other = region("near_wake");
+    let args = ["--geometry", &stl, "--scale", "0.001", "--domain", &other];
+    run(new_args(&case, &args).unwrap()).await.unwrap();
+    let saved: crate::domain::Setup =
+        serde_json::from_slice(&std::fs::read(case.join("fluidcraft-domain.json")).unwrap())
+            .unwrap();
+    let names: Vec<_> = saved.refinement_regions.iter().map(|r| r.name()).collect();
+    assert_eq!(names, ["near_wake", crate::external_volume::FIT_REGION]);
+}
+
+/// The `fluidcraft-domain.json` a fitted case records, given back to
+/// `new --domain` without `fit`, writes the same snappyHexMeshDict and
+/// blockMeshDict, with Refine near the model on and off (#190, #192).
+#[tokio::test]
+async fn the_fitted_record_given_back_writes_the_same_case() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let stl = plate(dir.path()).display().to_string();
+    for (name, domain) in [
+        ("on", r#"{"fit":true}"#),
+        ("off", r#"{"fit":true,"refine_near_model":false}"#),
+    ] {
+        let fitted = dir.path().join(format!("fitted-{name}"));
+        let args = ["--geometry", &stl, "--scale", "0.001", "--domain", domain];
+        run(new_args(&fitted, &args).unwrap()).await.unwrap();
+        let record = std::fs::read_to_string(fitted.join("fluidcraft-domain.json")).unwrap();
+        let again = dir.path().join(format!("again-{name}"));
+        let args = ["--geometry", &stl, "--scale", "0.001", "--domain", &record];
+        run(new_args(&again, &args).unwrap()).await.unwrap();
+        for file in [
+            "system/snappyHexMeshDict",
+            "system/blockMeshDict",
+            "fluidcraft-domain.json",
+        ] {
+            let read = |case: &std::path::Path| std::fs::read_to_string(case.join(file)).unwrap();
+            assert_eq!(read(&again), read(&fitted), "{name}: {file}");
+        }
+        let snappy = std::fs::read_to_string(fitted.join("system/snappyHexMeshDict")).unwrap();
+        assert_eq!(snappy.contains("region_near_model"), name == "on", "{name}");
+    }
+}
+
+/// `"refine_near_model": false` with `fit`: Fit makes no region, and
+/// what `new` says of it names none (#192's Refine near the model off).
+#[tokio::test]
+async fn fit_with_refine_near_model_off_adds_no_region() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let stl = plate(dir.path());
+    let setup: crate::domain::Setup =
+        serde_json::from_str(r#"{"envelope_min":[0,0,0],"envelope_max":[1,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"refine_near_model":false}"#).unwrap();
+    let case = dir.path().join("case");
+    let fitted = crate::of::create_case_fitted_to_model(
+        &case,
+        crate::of::GeometryProfile {
+            input: stl,
+            scale: 0.001,
+            add_layers: false,
+            solidcraft: None,
+        },
+        &setup,
+        &crate::of::CaseOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        fitted.setup.refinement_regions.is_empty(),
+        "{:?}",
+        fitted.setup
+    );
+    let said = crate::external_volume::fitted_text(&fitted.setup, crate::units::Unit::Metre);
+    assert!(!said.contains("refinement region"), "{said}");
+    assert!(said.ends_with("cells of 0.021 m."), "{said}");
+    // The cells near the plate are then too coarse, and `new` says so.
+    assert!(
+        (fitted.warning.as_deref()).is_some_and(|w| w.starts_with("Mesh: the cell size (0.021 m)")),
+        "{:?}",
+        fitted.warning
+    );
+    let snappy = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
+    assert!(!snappy.contains("region_near_model"), "{snappy}");
+    // The command line takes the key with `fit`.
+    let cli = dir.path().join("cli");
+    let stl = dir.path().join("plate.stl").display().to_string();
+    let off = r#"{"fit":true,"refine_near_model":false}"#;
+    let args = ["--geometry", &stl, "--scale", "0.001", "--domain", off];
+    run(new_args(&cli, &args).unwrap()).await.unwrap();
+    let saved = std::fs::read_to_string(cli.join("fluidcraft-domain.json")).unwrap();
+    assert!(saved.contains("\"refine_near_model\": false"), "{saved}");
+}
