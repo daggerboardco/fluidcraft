@@ -193,6 +193,12 @@ the Design study tree and the Ribbon each name their destination. Navigation is 
 the New case dialog, a worker, preview reader, closing or cleanup recovery is pending.
 Resume current setup returns to the current stage and never replaces the setup.
 
+The View toolbar's main actions, Solve and Animate, are labelled buttons, an icon with
+its text (`kit::icon_label_action`); its secondary tools (the Animation controls after
+Animate, and the Plane tool, labelled Slice today) are icon buttons with a tooltip (`kit::icon_button_at`). A new tool
+follows this: a labelled button only for an action that starts a main step of the work,
+otherwise an icon button.
+
 The built-in templates are the Internal flow and External flow setups in `templates/`
 (docs/adr/0023); a template's boundary conditions that no face has yet wait under
 Boundary conditions until they are put on faces or removed. Starting from one creates
@@ -288,6 +294,16 @@ the files are numbered only as they are written, in the order the scenes run
 (`07-results-slice.png`), so adding a scene never renumbers the others in the source or
 collides with another pull request's number.
 
+The scenes make their studies and cases in a fixed folder of their own,
+`/tmp/fluidcraft-shots/<scene>` (the system's temporary folder outside Linux), whatever
+`TMPDIR` says, because the Study folder line and the Results source line show these
+paths: a screenshot never shows a folder in the user's home. The folder is emptied when
+a scene starts and removed when it ends; run one set of scenes at a time.
+
+The Results status line changes at most every 0.3 s of real time, so a scene captured
+right after a click can still show the previous message: a scene that clicks waits about
+350 ms before and after the click (as the Animation scenes do) before it captures.
+
 ## Third-party provenance
 
 SolidCraft components retain their original terms, including LICENSE-BRAND for the
@@ -302,7 +318,10 @@ bolt, Animate's film strip (and its one-colour silhouette with the holes cut out
 `play`, used only for an Animation). They are Apache-2.0 ([licensing](../licensing.md#fluidcraft-icons)). A master
 uses only what the kit's renderer reads: `<path>` with absolute `M`, `L`, `C`, `Q`,
 `A` and `Z`, `<circle>`, `<g>`, `<mask>` and `<clipPath>`, in the look's palette
-colours; it has no `<rect>`, and a `transform` is ignored.
+colours. It has no `<rect>` or other shape, no `H`, `V`, relative or smooth path
+commands (the reader refuses them), and no `transform`, `style` or `class` (the
+reader ignores them, so the icon is drawn wrong); a test in `icons.rs` names the icon
+and the feature when a master uses one.
 
 See the pinned [NOTICE](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/NOTICE),
 [interface license](https://github.com/tangency-labs/solidcraft/blob/eb7932b7ff6b622c20181bdb9e089c1daa2e7373/LICENSE-BRAND)

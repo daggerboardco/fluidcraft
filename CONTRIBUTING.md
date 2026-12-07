@@ -51,7 +51,14 @@ cargo clippy -- -D warnings
 cargo fmt -- --check
 python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/check_privacy.py --base <base-commit>
+python3 scripts/check_glossary.py
 ~~~
+
+`scripts/check_glossary.py` reports words [CONTEXT.md](CONTEXT.md) lists under _Avoid_
+in the GUI's strings and the changelog fragments, with the glossary term to use (its
+rules are at the top of the script); `--base <base-commit>` shows only your added lines.
+Wording already on `main` is listed in `scripts/glossary_allow.txt`: reword it and
+remove its line, never add one for new wording.
 
 CI has no STEP converter: also run the tests with `solidcraft-cli` off `PATH` and
 `FLUIDCRAFT_SOLIDCRAFT` unset. A test that needs the real converter is `#[ignore]`d.

@@ -39,6 +39,12 @@ Terms are those of the [domain glossary](CONTEXT.md).
   names (Geometry, Materials, Boundary conditions, Initial conditions, Mesh, Solve,
   Results) and the dialog and menu names it defines. Never say "stage" and never use a
   term listed under _Avoid_.
+- A judgement call for reviewers: a new tool on the **View toolbar** follows its
+  convention ([docs/gui.md](docs/gui.md#home-and-guided-setup-increment)): main actions
+  (Solve, Animate) are labelled buttons with icon and text, secondary tools are icon
+  buttons.
+- `scripts/check_glossary.py` (CI) reports the _Avoid_ words it can judge on its own;
+  a word with a qualifier ("ribbon (for this row)") is the reviewer's to check.
 - Name the unit the user selected (the study's **Unit system** or the field's own unit),
   not the unit the value is stored in.
 - Never name proprietary engineering software (CFD, CAD and simulation tools) or the
