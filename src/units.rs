@@ -967,6 +967,22 @@ pub fn significant(value: f64, figures: usize) -> String {
     }
 }
 
+/// A formatted value without trailing zeros: "0.2000 m/s" → "0.2 m/s",
+/// "0.000 Pa" → "0 Pa"; an exponent is kept as it is.
+pub fn trim_zeros(text: String) -> String {
+    let (number, unit) = text.split_once(' ').unwrap_or((&text, ""));
+    if !number.contains('.') || number.contains(['e', 'E']) {
+        return text;
+    }
+    let number = number.trim_end_matches('0').trim_end_matches('.');
+    let number = if number == "-0" { "0" } else { number };
+    if unit.is_empty() {
+        number.to_owned()
+    } else {
+        format!("{number} {unit}")
+    }
+}
+
 /// The units a study shows: its **Unit system**, the fluid's phase (which
 /// the foot and inch systems' pressure and volume flow follow) and the
 /// user's **Default units** from Preferences → Units. A quantity missing

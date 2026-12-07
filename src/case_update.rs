@@ -295,7 +295,7 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
                 ("0/U".into(), prepared.u),
                 ("0/p".into(), prepared.p),
                 (
-                    "fluidcraft-domain.json".into(),
+                    crate::external_volume::CASE_RECORD.into(),
                     String::from_utf8(serde_json::to_vec_pretty(setup)?)?,
                 ),
             ]);
@@ -350,7 +350,7 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
             }
             if let Some(setup) = settings.setup {
                 files.push((
-                    "fluidcraft-domain.json".into(),
+                    crate::external_volume::CASE_RECORD.into(),
                     String::from_utf8(serde_json::to_vec_pretty(setup)?)?,
                 ));
             }
@@ -365,7 +365,8 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
 }
 
 /// The imported part of an external-flow case: `constant/geometry/<stem>.stl`.
-fn external_surface(case: &Path) -> Result<Option<(String, PathBuf)>> {
+/// Also where the command line's clearance warning finds the model (#191).
+pub(crate) fn external_surface(case: &Path) -> Result<Option<(String, PathBuf)>> {
     let dir = case.join("constant/geometry");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Ok(None);

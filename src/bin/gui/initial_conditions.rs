@@ -186,17 +186,7 @@ pub(super) fn load(value: &serde_json::Value) -> Conditions {
 /// A formatted value without trailing zeros: "0.2000 m/s" → "0.2 m/s",
 /// "0.000 Pa" → "0 Pa"; an exponent is kept as it is.
 pub(super) fn short(text: String) -> String {
-    let (number, unit) = text.split_once(' ').unwrap_or((&text, ""));
-    if !number.contains('.') || number.contains(['e', 'E']) {
-        return text;
-    }
-    let number = number.trim_end_matches('0').trim_end_matches('.');
-    let number = if number == "-0" { "0" } else { number };
-    if unit.is_empty() {
-        number.to_owned()
-    } else {
-        format!("{number} {unit}")
-    }
+    fluidcraft::units::trim_zeros(text)
 }
 
 /// The Initial condition dialog's state: the body it was opened for, the

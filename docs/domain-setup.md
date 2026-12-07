@@ -170,6 +170,22 @@ the app writes as it is, where `near_model` is a region like any other, kept as 
 meshed as `refine_near_model` says (left out of the case when it is `false`), so the case
 gets the same `snappyHexMeshDict`.
 
+`fluidcraft solve` and `fluidcraft parallel` check the External volume before they run
+(#191): each side closer to the model than recommended (15 H beyond the face holding the
+Pressure, 5 H on every other side, H being the model's height; #17, #169) is named on
+stderr in the app's Solve words, with lengths in metres, and the run goes on:
+
+~~~text
+External volume: the downstream clearance (x-max) is 0.05 m, less than the 0.15 m recommended (15 H downstream, 5 H elsewhere); the box may affect the flow.
+~~~
+
+The box and its faces' conditions come from the case's setup record,
+`fluidcraft-domain.json`, and the model's size from its one surface under
+`constant/geometry`. A hand edit to `system/blockMeshDict`, `0/U` or `0/p` is not seen.
+Nothing is printed for Internal flow, for a case without the record (the generated box,
+which the app does not warn of either), or for a case whose record or surface can't be
+read: damaged, missing, a link, not a regular file, or more than one surface.
+
 ## Refinement regions
 
 A refinement region is a shape in the External volume meshed with smaller cells than the

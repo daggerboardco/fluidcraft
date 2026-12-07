@@ -133,7 +133,7 @@ pub(super) fn count_text(cells: f64) -> String {
 /// A length in `unit` with four significant figures, trailing zeros
 /// dropped ("600 mm", "2.5 mm"), as the External volume's texts say it.
 pub(super) fn length_text(unit: fluidcraft::units::Unit, metres: f64) -> String {
-    super::initial_conditions::short(unit.format(metres, 4))
+    fluidcraft::external_volume::length_text(unit, metres)
 }
 
 /// Where a face's clearance is listed: upstream, downstream, the sides,
@@ -537,16 +537,7 @@ impl Editor {
         &self,
         short: &fluidcraft::external_volume::ShortClearance,
     ) -> String {
-        let unit = self.clearance_unit();
-        format!(
-            "External volume: the {} clearance ({}) is {}, less than the {} recommended ({} H downstream, {} H elsewhere); the box may affect the flow.",
-            short.role.name().to_lowercase(),
-            short.face.key(),
-            length_text(unit, short.clearance),
-            length_text(unit, short.recommended),
-            fluidcraft::external_volume::DOWNSTREAM_H,
-            fluidcraft::external_volume::OTHER_H,
-        )
+        short.warning(self.clearance_unit())
     }
 
     /// What the mesh setup and Messages say when the cells around the model

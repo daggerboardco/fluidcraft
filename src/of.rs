@@ -1016,7 +1016,7 @@ pub async fn create_case_with_setup(
     }
     let resolved = resolve_case(case);
     anyhow::ensure!(
-        !resolved.join("fluidcraft-domain.json").exists(),
+        !resolved.join(crate::external_volume::CASE_RECORD).exists(),
         "Recorded domain setup cannot be regenerated; use a fresh case"
     );
 
@@ -1161,7 +1161,7 @@ async fn create_internal_case(
             .with_context(|| format!("writing {path}"))?;
     }
     tokio::fs::write(
-        case.join("fluidcraft-domain.json"),
+        case.join(crate::external_volume::CASE_RECORD),
         serde_json::to_vec_pretty(setup)?,
     )
     .await?;
@@ -1243,7 +1243,7 @@ async fn write_files(
     tokio::fs::write(constant.join("momentumTransport"), MOMENTUM_TRANSPORT).await?;
     if let Some(setup) = setup {
         tokio::fs::write(
-            case.join("fluidcraft-domain.json"),
+            case.join(crate::external_volume::CASE_RECORD),
             serde_json::to_vec_pretty(setup)?,
         )
         .await?;
