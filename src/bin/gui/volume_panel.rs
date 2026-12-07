@@ -127,10 +127,12 @@ impl Workspace {
         let Some(model) = self.preview_bounds() else {
             return Vec::new();
         };
-        let mut warnings: Vec<(String, usize)> = (self.domain.enabled)
-            .then(|| fluidcraft::external_volume::short_clearances(&self.domain.setup, &model))
-            .unwrap_or_default()
-            .iter()
+        let short = if self.domain.enabled {
+            fluidcraft::external_volume::short_clearances(&self.domain.setup, &model)
+        } else {
+            Vec::new()
+        };
+        let mut warnings: Vec<(String, usize)> = (short.iter())
             .map(|short| (self.domain.clearance_warning(short), GEOMETRY))
             .collect();
         if let Some(warning) = self.domain.cell_warning(Some(model)) {

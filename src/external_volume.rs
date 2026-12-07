@@ -42,6 +42,11 @@ impl Role {
     }
 }
 
+/// Whether `face` is a box's minimum face on its axis (x-min, y-min, z-min).
+pub fn is_min(face: Face) -> bool {
+    (face as usize).is_multiple_of(2)
+}
+
 /// The face opposite `face`.
 pub fn opposite(face: Face) -> Face {
     Face::ALL[face as usize ^ 1]
@@ -111,7 +116,7 @@ pub fn clearances(envelope: &BoundingBox, model: &BoundingBox) -> [f64; 6] {
 /// The clearance between the model and face `face` of `envelope`.
 pub fn clearance(envelope: &BoundingBox, model: &BoundingBox, face: Face) -> f64 {
     let axis = face as usize / 2;
-    if face as usize % 2 == 0 {
+    if is_min(face) {
         model.min[axis] - envelope.min[axis]
     } else {
         envelope.max[axis] - model.max[axis]
@@ -122,7 +127,7 @@ pub fn clearance(envelope: &BoundingBox, model: &BoundingBox, face: Face) -> f64
 /// coordinate on its axis.
 pub fn face_at(model: &BoundingBox, face: Face, clearance: f64) -> f64 {
     let axis = face as usize / 2;
-    if face as usize % 2 == 0 {
+    if is_min(face) {
         model.min[axis] - clearance
     } else {
         model.max[axis] + clearance
@@ -132,7 +137,7 @@ pub fn face_at(model: &BoundingBox, face: Face, clearance: f64) -> f64 {
 /// Put face `face` of `setup`'s box at `coordinate` on its axis.
 pub fn set_face(setup: &mut Setup, face: Face, coordinate: f64) {
     let axis = face as usize / 2;
-    if face as usize % 2 == 0 {
+    if is_min(face) {
         setup.envelope_min[axis] = coordinate;
     } else {
         setup.envelope_max[axis] = coordinate;

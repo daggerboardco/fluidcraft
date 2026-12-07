@@ -494,7 +494,7 @@ impl Workspace {
                 let shown = snapped(unit.from_si(coordinate), step);
                 let opposite = volume::opposite(drag.face);
                 let other = before.envelope();
-                let other = if (opposite as usize) % 2 == 0 {
+                let other = if volume::is_min(opposite) {
                     other.min[axis]
                 } else {
                     other.max[axis]
@@ -546,7 +546,7 @@ impl Workspace {
         let centre: [f64; 3] = std::array::from_fn(|i| (envelope.min[i] + envelope.max[i]) * 0.5);
         let at_box = {
             let mut p = centre;
-            p[axis] = if (face as usize) % 2 == 0 {
+            p[axis] = if fluidcraft::external_volume::is_min(face) {
                 envelope.min[axis]
             } else {
                 envelope.max[axis]
@@ -556,7 +556,7 @@ impl Workspace {
         let (from, text) = match self.preview_bounds() {
             Some(model) => {
                 let mut p = at_box;
-                p[axis] = if (face as usize) % 2 == 0 {
+                p[axis] = if fluidcraft::external_volume::is_min(face) {
                     model.min[axis]
                 } else {
                     model.max[axis]
