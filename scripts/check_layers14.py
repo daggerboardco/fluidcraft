@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from case_patches import layer_patches
 from measure_layers import measure
 
 
@@ -22,6 +23,20 @@ def imported_surface_name(case):
     if len(surfaces) != 1:
         raise RuntimeError('expected exactly one generated surface')
     return surfaces[0].stem
+
+
+def check_coverage(case, measurement):
+    """Layers on every patch the case's snappyHexMeshDict names and on none other.
+
+    Detects missing extrusion, but sets no engineering coverage threshold."""
+    layered = layer_patches(case)
+    assert imported_surface_name(case) in layered, layered
+    assert set(layered) <= set(measurement), layered
+    for patch, measured in measurement.items():
+        if patch in layered:
+            assert measured['covered_face_fraction'] > 0, patch
+        else:
+            assert measured['covered_face_fraction'] == 0, patch
 
 
 def main():
@@ -61,11 +76,7 @@ def main():
             check = run(['checkMesh', '-case', case, '-latestTime'], root/(kind+'-check.log'))
             assert 'Mesh OK.' in check
     measurement = measure(root/'enabled')
-    for patch in ['inlet', 'outlet']:
-        assert measurement[patch]['covered_face_fraction'] == 0
-    # Detect missing extrusion, but do not set an engineering coverage threshold.
-    for patch in ['lowerWall', 'upperWall', 'sideWalls', imported_surface_name(root/'enabled')]:
-        assert measurement[patch]['covered_face_fraction'] > 0
+    check_coverage(root/'enabled', measurement)
     (root/'measurement.json').write_text(json.dumps({'hashes': hashes, 'patches': measurement}, indent=2, allow_nan=False))
     print('PASS: enabled/disabled mesh quality; missing-key failure propagation; layer diagnostics saved.')
     print('Coverage and thickness are descriptive only; engineering acceptance requires agreed criteria.')

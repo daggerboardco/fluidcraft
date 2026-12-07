@@ -2033,7 +2033,9 @@ endsolid test
         app.start(Command::New {
             domain: None,
             internal_flow: None,
+            faces: None,
             initial: None,
+            solve_settings: None,
             environment_pressure_pa: None,
             path: destination.clone(),
             fluid: Some("water".into()),
@@ -2095,7 +2097,9 @@ endsolid test
         app.start(Command::New {
             domain: None,
             internal_flow: None,
+            faces: None,
             initial: None,
+            solve_settings: None,
             environment_pressure_pa: None,
             path: app.case.clone().into(),
             fluid: Some("water".into()),

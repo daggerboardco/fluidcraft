@@ -8,11 +8,8 @@ use fluidcraft::{
     meshing::BoundingBox,
     units::Quantity,
 };
-/// The External flow outlet's pressure field: its name and unit key.
-pub(super) const OUTLET_PRESSURE: &str = "Outlet gage pressure";
+/// The start of every pressure condition's unit key.
 pub(super) const OUTLET_PRESSURE_KEY: &str = "outlet_pressure";
-/// What every outlet pressure is (CONTEXT.md, **Environment**).
-pub(super) const GAGE_NOTE: &str = "Outlet pressures are static gage pressures, relative to the Environment pressure (Materials → Edit scenario environment).";
 
 /// The unit key of the outlet pressure field of Internal flow region `name`.
 pub(super) fn outlet_pressure_key(name: &str) -> String {
@@ -62,6 +59,9 @@ fn length<'a>(
     }
 }
 
+/// What the generated box is, when the External volume's size is not set.
+const GENERATED_TEXT: &str = "The External volume is generated around the model. Its faces' conditions are under Boundary conditions.";
+
 impl FieldUnits {
     /// Draw `spec` over `si` in its unit and note a unit chosen for it.
     fn value(&mut self, ui: &mut egui::Ui, spec: &Spec<'_>, si: &mut f64) {
@@ -104,6 +104,7 @@ impl Editor {
         let mut internal = None;
         // Saved only when there are any, so not among the default's keys.
         let mut regions = Vec::new();
+        let mut faces = Default::default();
         if let Some(value) = metadata.get("domain_setup") {
             let object = value
                 .as_object()
@@ -119,10 +120,17 @@ impl Editor {
             if let Some(value) = object.get("refinement_regions") {
                 regions = serde_json::from_value(value.clone())?;
             }
+            // The External volume's faces (#182): `faces` over the keys
+            // saved before it (the inlet velocity, the outlet pressure and
+            // #159's side groups), docs/adr/0026.
+            faces = fluidcraft::domain::ExternalFaces::read(object)?;
         }
+        // Read above, from the document's keys.
+        known.as_object_mut().unwrap().remove("faces");
         let mut setup: Setup = serde_json::from_value(known)?;
         setup.internal = internal;
         setup.refinement_regions = regions;
+        setup.faces = faces;
         let unplaced = match metadata.get(fluidcraft::template::UNPLACED_CONDITIONS) {
             None | Some(serde_json::Value::Null) => Default::default(),
             Some(value) => serde_json::from_value(value.clone())?,
@@ -160,10 +168,16 @@ impl Editor {
     }
     /// The setup as document metadata. `internal` is always present (null for
     /// External flow), so switching back to External flow is saved too.
+    /// `faces` (#182) is always present too, as the older inlet and outlet
+    /// were: Internal flow keeps the External volume's faces for a switch
+    /// back. The document merge keeps the older keys a document has (an
+    /// older build reads them), and `faces` overrides them when it is read
+    /// again.
     pub(super) fn metadata_value(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(&self.setup).expect("finite editor controls");
         value["internal"] =
             serde_json::to_value(&self.setup.internal).expect("typed internal flow");
+        value["faces"] = serde_json::to_value(&self.setup.faces).expect("typed faces");
         value
     }
 
@@ -239,53 +253,55 @@ impl Editor {
     pub fn set_internal_draft(&mut self, draft: Option<InternalFlow>) {
         self.internal_draft = draft;
     }
-    /// The outlet pressure fields the setup uses, each with its unit key
-    /// and value in Pa: the flow box outlet (External flow, Set the flow
-    /// box) or each Internal flow pressure outlet.
-    pub(super) fn outlet_pressures(&self) -> Vec<(String, f64)> {
-        if !self.enabled {
-            return Vec::new();
-        }
-        match &self.setup.internal {
-            None => vec![(
-                OUTLET_PRESSURE_KEY.to_owned(),
-                self.setup.outlet_pressure_pa,
-            )],
+    /// The conditions the case is written with, each by the name its
+    /// fields' unit keys use: Internal flow's regions, or the External
+    /// volume's faces (#182), its size set or not.
+    fn conditions(&self) -> Vec<(&str, &Boundary)> {
+        match self.internal_flow() {
             Some(flow) => (flow.boundaries.iter())
-                .filter_map(|(name, boundary)| match boundary {
-                    Boundary::PressureOutlet { pressure_pa, .. } => {
-                        Some((outlet_pressure_key(name), *pressure_pa))
-                    }
-                    _ => None,
-                })
+                .map(|(name, boundary)| (name.as_str(), boundary))
+                .collect(),
+            None => (self.setup.faces.iter())
+                .map(|(face, boundary)| (face.key(), boundary))
                 .collect(),
         }
     }
-    /// Each Internal flow volume flow rate field, with its unit key and
-    /// value in m³/s (#174: its default unit follows the fluid).
+    /// Internal flow's settings, when the case is an Internal flow case.
+    fn internal_flow(&self) -> Option<&InternalFlow> {
+        self.setup.internal.as_ref().filter(|_| self.enabled)
+    }
+    /// The pressure fields the setup uses, each with its unit key and value
+    /// in Pa: each Pressure condition, on Internal flow's regions or the
+    /// External volume's faces.
+    pub(super) fn outlet_pressures(&self) -> Vec<(String, f64)> {
+        (self.conditions().into_iter())
+            .filter_map(|(name, boundary)| match boundary {
+                Boundary::PressureOutlet { pressure_pa, .. } => {
+                    Some((outlet_pressure_key(name), *pressure_pa))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    /// Each volume flow rate field, with its unit key and value in m³/s
+    /// (#174: its default unit follows the fluid).
     pub(super) fn volume_flows(&self) -> Vec<(String, f64)> {
-        match (&self.setup.internal, self.enabled) {
-            (Some(flow), true) => (flow.boundaries.iter())
-                .filter_map(|(name, boundary)| match boundary {
-                    Boundary::VolumeFlowRate {
-                        volume_flow_m3_s, ..
-                    } => Some((
-                        super::boundary_conditions::volume_flow_key(name),
-                        *volume_flow_m3_s,
-                    )),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
+        (self.conditions().into_iter())
+            .filter_map(|(name, boundary)| match boundary {
+                Boundary::VolumeFlowRate {
+                    volume_flow_m3_s, ..
+                } => Some((
+                    super::boundary_conditions::volume_flow_key(name),
+                    *volume_flow_m3_s,
+                )),
+                _ => None,
+            })
+            .collect()
     }
 
     /// A mass flow rate is set: the case needs the fluid's density.
     pub(super) fn has_mass_flow(&self) -> bool {
-        self.enabled
-            && (self.setup.internal.iter())
-                .flat_map(|f| f.boundaries.values())
-                .any(|b| matches!(b, Boundary::MassFlowRate { .. }))
+        (self.conditions().into_iter()).any(|(_, b)| matches!(b, Boundary::MassFlowRate { .. }))
     }
 
     pub fn selected(&self) -> Option<Setup> {
@@ -295,8 +311,10 @@ impl Editor {
     pub fn internal(&self) -> bool {
         self.enabled && self.setup.internal.is_some()
     }
+    /// Whether the External volume's size is usable (its faces' conditions
+    /// are Boundary conditions', not Geometry's).
     pub fn valid(&self, solid: Option<BoundingBox>) -> bool {
-        !self.enabled || self.setup.validate(solid).is_ok()
+        !self.enabled || self.setup.validate_box(solid).is_ok()
     }
     /// Geometry stage, External flow: the Flow box around the part.
     /// The flow box's controls; returns its first control, where a dialog
@@ -305,9 +323,7 @@ impl Editor {
         ui.label("External volume");
         let first = ui.checkbox(&mut self.enabled, "Set the External volume").id;
         if !self.enabled {
-            ui.label(
-                "The External volume: inlet at x-min, outlet at x-max, walls on the other faces.",
-            );
+            ui.label(GENERATED_TEXT);
             return first;
         }
         ui.label("Fluid region: the entire box, or the exterior of the case's one solid if it has geometry.");
@@ -957,6 +973,74 @@ mod tests {
         for bad in [
             serde_json::json!({"domain_setup":{"refinement_regions":{"wake":1}}}),
             serde_json::json!({"domain_setup":{"refinement_regions":[{"name":"wake","shape":"cone"}]}}),
+        ] {
+            assert!(Editor::from_metadata(&bad).is_err(), "{bad}");
+        }
+    }
+    /// Without Set the External volume, the External volume dialog says the
+    /// box is generated and sends the faces' conditions to Boundary
+    /// conditions (#182), where they are listed and set.
+    #[test]
+    fn the_generated_box_points_to_its_faces_conditions() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut editor = Editor::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                editor.flow_box(ui, None);
+            });
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.unwrap();
+            texts = (tree.nodes.iter())
+                .filter_map(|(_, n)| n.label().or(n.value()).map(str::to_owned))
+                .collect::<Vec<_>>();
+        }
+        assert!(texts.iter().any(|t| t == GENERATED_TEXT), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("walls")), "{texts:?}");
+    }
+    /// A document saved with #159's outer faces opens with them on the
+    /// faces they name, and saves every face in `faces`; one saved before
+    /// them opens with the new study's faces (docs/adr/0026). A face or
+    /// side group that can't be read is refused (#182).
+    #[test]
+    fn older_outer_faces_open_on_their_faces_and_save_as_faces() {
+        use fluidcraft::domain::{ExternalFaces, Face};
+        let metadata = serde_json::json!({
+            "domain_enabled": true,
+            "domain_setup": {"cell_size": 0.05, "outer_faces": {"lower": "wall"}},
+        });
+        let restored = Editor::from_metadata(&metadata).unwrap();
+        let mut faces = ExternalFaces::default();
+        faces.set(Face::YMin, Boundary::Wall {});
+        assert_eq!(restored.setup.faces, faces);
+        let saved = restored.metadata_value();
+        assert_eq!(saved["faces"]["y-min"], serde_json::json!({"type": "wall"}));
+        assert_eq!(saved.get("outer_faces"), None, "{saved}");
+        let older =
+            serde_json::json!({"domain_enabled": true, "domain_setup": {"cell_size": 0.05}});
+        let older = Editor::from_metadata(&older).unwrap();
+        assert_eq!(older.setup.faces, ExternalFaces::default());
+        // Internal flow keeps them for a switch back to External flow.
+        let mut internal = older;
+        internal.setup.internal = Some(InternalFlow::default());
+        internal.setup.faces.set(Face::ZMin, Boundary::Wall {});
+        let saved = internal.metadata_value();
+        assert_eq!(saved["faces"]["z-min"], serde_json::json!({"type": "wall"}));
+        assert_eq!(
+            Editor::from_metadata(
+                &serde_json::json!({"domain_enabled": true, "domain_setup": saved})
+            )
+            .unwrap()
+            .setup
+            .faces,
+            internal.setup.faces
+        );
+        for bad in [
+            serde_json::json!({"domain_setup":{"outer_faces":{"inlet":"wall"}}}),
+            serde_json::json!({"domain_setup":{"outer_faces":{"lower":"symmetry"}}}),
+            serde_json::json!({"domain_setup":{"faces":{"front":{"type":"wall"}}}}),
+            serde_json::json!({"domain_setup":{"faces":{"z-min":{"type":"door"}}}}),
         ] {
             assert!(Editor::from_metadata(&bad).is_err(), "{bad}");
         }

@@ -836,3 +836,26 @@ fn repeated_undo_of_an_import_keeps_one_private_copy() {
         app.status
     );
 }
+
+/// Model unit… with Resize the setup with the model scales the External
+/// volume's lengths and leaves its faces' conditions alone (#182, #172);
+/// Undo puts the lengths back and keeps the conditions.
+#[test]
+fn a_resize_leaves_the_faces_alone() {
+    use fluidcraft::domain::Face;
+    use fluidcraft::internal_flow::Boundary;
+    let mut app = Workspace::default();
+    app.domain.enabled = true;
+    let mut faces = app.domain.setup.faces.clone();
+    faces.set(Face::ZMin, Boundary::Wall {});
+    faces.set(Face::YMax, Boundary::velocity(3.));
+    app.domain.setup.faces = faces.clone();
+    let before = app.domain.setup.envelope_max;
+    // From the model's unit to one ten times larger.
+    assert!(app.resize_model_with_setup(app.scale * 10.0));
+    assert_ne!(app.domain.setup.envelope_max, before, "the lengths resize");
+    assert_eq!(app.domain.setup.faces, faces);
+    app.undo();
+    assert_eq!(app.domain.setup.envelope_max, before);
+    assert_eq!(app.domain.setup.faces, faces);
+}

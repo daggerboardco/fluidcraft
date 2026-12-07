@@ -33,6 +33,32 @@ impl BoundingBox {
     }
 }
 
+/// The External volume of an External flow case with neither a model nor
+/// a set size: the one-metre cube of the baseline `blockMeshDict`
+/// (`of.rs`).
+pub const BASELINE_BOX: BoundingBox = BoundingBox {
+    min: [0.; 3],
+    max: [1.; 3],
+};
+
+/// The clearance of the generated box around a model with these bounds:
+/// half its largest size.
+pub fn generated_margin(model: &BoundingBox) -> f64 {
+    0.5 * model.max_extent()
+}
+
+/// The External volume an external-flow case generates around a model with
+/// these bounds when its size is not set: half the model's largest size
+/// clear on every side, so snapping and boundary layers have room to
+/// develop. The 3D view draws this box too (#184).
+pub fn generated_box(model: &BoundingBox) -> BoundingBox {
+    let margin = generated_margin(model);
+    BoundingBox {
+        min: model.min.map(|v| v - margin),
+        max: model.max.map(|v| v + margin),
+    }
+}
+
 /// Parameters controlling mesh generation.
 #[derive(Debug, Clone)]
 pub struct MeshingConfig {
@@ -84,9 +110,9 @@ impl Default for MeshingConfig {
 }
 
 /// Generate a `blockMeshDict` hex box that encloses `bbox` with `margin` added
-/// on every side. The box has the six named boundary patches (`inlet`,
-/// `outlet`, `lowerWall`, `upperWall`, `sideWalls`) used by the Fluidcraft
-/// baseline fields, so generated cases stay consistent with `U`/`p`.
+/// on every side. The box has one patch per face of the External volume
+/// (`xMin` … `zMax`, [`crate::domain::BOX_PATCHES`]), each written in
+/// `U`/`p` with its face's condition.
 pub fn generate_block_mesh_dict(bbox: &BoundingBox, margin: f64, base_cell_size: f64) -> String {
     let min = [
         bbox.min[0] - margin,
@@ -145,12 +171,17 @@ pub fn generate_block_mesh_dict(bbox: &BoundingBox, margin: f64, base_cell_size:
     s.push_str("edges\n(\n);\n\n");
 
     s.push_str("boundary\n(\n");
-    // inlet = x-min face (0 4 7 3); outlet = x-max face (1 2 6 5).
-    s.push_str("    inlet\n    {\n        type patch;\n        faces ((0 4 7 3));\n    }\n");
-    s.push_str("    outlet\n    {\n        type patch;\n        faces ((1 2 6 5));\n    }\n");
-    s.push_str("    lowerWall\n    {\n        type patch;\n        faces ((0 1 5 4));\n    }\n");
-    s.push_str("    upperWall\n    {\n        type patch;\n        faces ((3 7 6 2));\n    }\n");
-    s.push_str("    sideWalls\n    {\n        type patch;\n        faces\n        (\n            ( 0 3 2 1 )\n            ( 4 5 6 7 )\n        );\n    }\n");
+    // One patch per face of the External volume (#182), named as
+    // `crate::domain::Face::patch`: x-min (0 4 7 3), x-max (1 2 6 5),
+    // y-min (0 1 5 4), y-max (3 7 6 2), z-min (0 3 2 1), z-max (4 5 6 7).
+    for (face, quad) in crate::domain::Face::ALL.into_iter().zip([
+        "0 4 7 3", "1 2 6 5", "0 1 5 4", "3 7 6 2", "0 3 2 1", "4 5 6 7",
+    ]) {
+        s.push_str(&format!(
+            "    {}\n    {{\n        type patch;\n        faces (({quad}));\n    }}\n",
+            face.patch()
+        ));
+    }
     s.push_str(");\n\n");
 
     s.push_str("mergePatchPairs\n(\n);\n");
@@ -263,7 +294,10 @@ pub fn generate_snappy_hex_mesh_dict_at(
     // calls subDict("layers") unconditionally, so this must exist or it throws.
     if config.add_layers {
         s.push_str("    layers\n    {\n");
-        for patch in ["lowerWall", "upperWall", "sideWalls", surface_name] {
+        // The model and the box's four sides, as before #182 (the faces
+        // other than x-min and x-max), whatever their conditions: the mesh
+        // does not change with a Boundary condition.
+        for patch in ["yMin", "yMax", "zMin", "zMax", surface_name] {
             s.push_str(&format!(
                 "        {patch}\n        {{\n            nSurfaceLayers {count};\n        }}\n",
                 count = config.layer_count
@@ -332,6 +366,22 @@ fn foam_file_header(object: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The generated box (#184: the 3D view draws the box the case gets)
+    /// clears the model by half its largest size on every side.
+    #[test]
+    fn the_generated_box_clears_the_model_by_half_its_largest_size() {
+        let model = super::BoundingBox {
+            min: [0., -1., 2.],
+            max: [4., 1., 3.],
+        };
+        assert_eq!(
+            super::generated_box(&model),
+            super::BoundingBox {
+                min: [-2., -3., 0.],
+                max: [6., 3., 5.],
+            }
+        );
+    }
     use super::*;
 
     fn washer_bbox() -> BoundingBox {
@@ -354,11 +404,16 @@ mod tests {
     }
 
     #[test]
-    fn block_mesh_dict_has_all_five_patches() {
+    fn block_mesh_dict_has_a_patch_per_face() {
         let dict = generate_block_mesh_dict(&washer_bbox(), 0.01, 0.01);
-        for patch in ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"] {
-            assert!(dict.contains(patch), "missing patch {patch}");
+        for patch in crate::domain::BOX_PATCHES {
+            assert_eq!(
+                dict.matches(&format!("    {patch}\n")).count(),
+                1,
+                "patch {patch}"
+            );
         }
+        assert_eq!(dict.matches("type patch;").count(), 6);
         // Brace balance.
         assert_eq!(
             dict.matches('{').count(),
@@ -479,12 +534,12 @@ mod tests {
             ..Default::default()
         };
         let dict = generate_snappy_hex_mesh_dict(&config, "part", "part.stl");
-        for patch in ["lowerWall", "upperWall", "sideWalls", "part"] {
+        for patch in ["yMin", "yMax", "zMin", "zMax", "part"] {
             assert!(dict.contains(&format!(
                 "{patch}\n        {{\n            nSurfaceLayers 3;"
             )));
         }
-        assert_eq!(dict.matches("nSurfaceLayers").count(), 4);
+        assert_eq!(dict.matches("nSurfaceLayers").count(), 5);
         assert!(dict.contains("expansionRatio 1.150000;"));
         assert!(dict.contains("finalLayerThickness 0.400000;"));
     }

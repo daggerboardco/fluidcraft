@@ -21,6 +21,11 @@ pub struct CaseSettings<'a> {
     /// The Environment's absolute pressure, Pa: an absolute boundary
     /// pressure is written less it (#150).
     pub environment_pressure_pa: f64,
+    /// The Scenario's Solve settings (#157).
+    pub solve: crate::solve_settings::SolveSettings,
+    /// The External volume's faces (#182) when its size is not set (the
+    /// generated box); a setup holds its own.
+    pub faces: crate::domain::ExternalFaces,
 }
 
 /// What [`update_case`] did.
@@ -34,6 +39,11 @@ pub struct CaseUpdate {
     pub has_mesh: bool,
     /// The case already had solved results (a time directory after 0).
     pub has_results: bool,
+    /// What the command line reports for a case written with run control
+    /// (#160): a warning when its save interval in seconds is not a whole
+    /// number of time steps, then its saved times and their disk use. Only
+    /// when the controlDict or the background mesh was rewritten.
+    pub notes: Vec<String>,
 }
 
 impl CaseUpdate {
@@ -153,6 +163,16 @@ pub fn update_case(case: &Path, settings: &CaseSettings) -> Result<CaseUpdate> {
             let _ = dir.sync_all();
         }
     }
+    if let Some(run) = &settings.solve.run_control {
+        let reported = ["system/controlDict", "system/blockMeshDict"];
+        if update
+            .changed
+            .iter()
+            .any(|path| reported.contains(&path.as_str()))
+        {
+            update.notes = run.report(case);
+        }
+    }
     Ok(update)
 }
 
@@ -225,6 +245,7 @@ fn stage(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
 
 /// Every setup file the settings decide, by case-relative path.
 fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)>> {
+    settings.solve.validate()?;
     let mut files = Vec::new();
     // Outlet pressures are in Pa; 0/p takes them as p/ρ with the fluid's
     // density, the one its transport properties are written with. Without a
@@ -263,8 +284,14 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
                     "system/snappyHexMeshDict".into(),
                     prepared.snappy_hex_mesh_dict,
                 ),
-                ("system/controlDict".into(), prepared.control_dict),
-                ("system/fvSchemes".into(), prepared.fv_schemes),
+                (
+                    "system/controlDict".into(),
+                    settings.solve.control_dict(&prepared.control_dict),
+                ),
+                (
+                    "system/fvSchemes".into(),
+                    settings.solve.fv_schemes(&prepared.fv_schemes),
+                ),
                 ("0/U".into(), prepared.u),
                 ("0/p".into(), prepared.p),
                 (
@@ -295,6 +322,7 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
             let [u, p, nut, nu_tilda] = crate::of::external_fields(
                 part.as_ref().map(|(stem, _)| stem.as_str()),
                 settings.setup,
+                &settings.faces,
                 &inputs,
             )?;
             files.extend([
@@ -304,7 +332,22 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
                 ("0/p".into(), p),
                 ("0/nut".into(), nut),
                 ("0/nuTilda".into(), nu_tilda),
+                (
+                    "system/fvSchemes".into(),
+                    crate::of::external_fv_schemes(&settings.solve),
+                ),
             ]);
+            // Run control (#160): written when set, and the generated
+            // controlDict again when it was set before; otherwise left as
+            // it is, as before.
+            let run_control_before = std::fs::read_to_string(case.join("system/controlDict"))
+                .is_ok_and(|dict| dict.starts_with(crate::run_control::MARKER));
+            if settings.solve.run_control.is_some() || run_control_before {
+                files.push((
+                    "system/controlDict".into(),
+                    crate::of::external_control_dict(&settings.solve),
+                ));
+            }
             if let Some(setup) = settings.setup {
                 files.push((
                     "fluidcraft-domain.json".into(),
@@ -390,12 +433,28 @@ mod tests {
             false,
             Some(profile),
             Some(&setup),
-            &crate::initial::FieldInputs::default(),
+            &Default::default(),
         )
         .await
         .unwrap();
         crate::materials::write_case(&case, &water(293.15)).unwrap();
         (case, setup)
+    }
+
+    /// A box case as the app creates it, of water: the baseline box
+    /// without `setup`.
+    async fn box_case(case: &Path, setup: Option<&Setup>) {
+        crate::of::create_case_with_setup(case, false, None, setup, &Default::default())
+            .await
+            .unwrap();
+        crate::materials::write_case(case, &water(293.15)).unwrap();
+    }
+
+    /// A mesh and a solved time in `case`, so updates mark them stale.
+    fn mesh_and_results(case: &Path) {
+        std::fs::create_dir_all(case.join("constant/polyMesh")).unwrap();
+        std::fs::write(case.join("constant/polyMesh/boundary"), "mesh").unwrap();
+        std::fs::create_dir_all(case.join("0.5")).unwrap();
     }
 
     fn settings<'a>(
@@ -409,6 +468,161 @@ mod tests {
             surface: None,
             initial: Default::default(),
             environment_pressure_pa: crate::material_library::DEFAULT_PRESSURE_PA,
+            solve: Default::default(),
+            faces: Default::default(),
+        }
+    }
+
+    /// Run control set (#160) rewrites `system/controlDict` alone, in box
+    /// and internal-flow cases; unset again, the generated one comes back.
+    /// The mesh stays current and solved results go stale.
+    #[tokio::test]
+    async fn run_control_rewrites_the_control_dict_alone() {
+        use crate::run_control::{RunControl, SaveInterval};
+        use crate::solve_settings::SolveSettings;
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let (internal, setup) = internal_case(dir.path()).await;
+        let boxed = dir.path().join("box");
+        box_case(&boxed, None).await;
+        let run = SolveSettings {
+            run_control: Some(RunControl {
+                time_step: 0.001,
+                stop_time: 2.5,
+                time_steps: None,
+                save_interval: SaveInterval::TimeSteps(5),
+            }),
+            ..Default::default()
+        };
+        for (case, setup) in [(&internal, Some(&setup)), (&boxed, None)] {
+            mesh_and_results(case);
+            let control = || std::fs::read_to_string(case.join("system/controlDict")).unwrap();
+            let generated = control();
+            let update = |solve| {
+                update_case(
+                    case,
+                    &CaseSettings {
+                        solve,
+                        ..settings(setup, &material)
+                    },
+                )
+                .unwrap()
+            };
+            let set = update(run);
+            assert_eq!(set.changed, ["system/controlDict"], "{}", case.display());
+            assert!(!set.mesh_stale());
+            assert!(set.results_stale());
+            assert!(
+                control().starts_with(crate::run_control::MARKER),
+                "{}",
+                control()
+            );
+            assert!(
+                control().contains("deltaT          0.001;"),
+                "{}",
+                control()
+            );
+            let unset = update(SolveSettings::default());
+            assert_eq!(unset.changed, ["system/controlDict"], "{}", case.display());
+            assert_eq!(control(), generated, "{}", case.display());
+            assert!(update(SolveSettings::default()).changed.is_empty());
+        }
+    }
+
+    /// A run control that cannot work is refused before any file changes.
+    #[tokio::test]
+    async fn a_run_that_cannot_work_changes_no_file() {
+        use crate::run_control::{RunControl, SaveInterval};
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let (case, setup) = internal_case(dir.path()).await;
+        let before = std::fs::read_to_string(case.join("system/controlDict")).unwrap();
+        let solve = crate::solve_settings::SolveSettings {
+            run_control: Some(RunControl {
+                time_step: 0.,
+                stop_time: 1.,
+                time_steps: None,
+                save_interval: SaveInterval::Seconds(0.1),
+            }),
+            ..Default::default()
+        };
+        let error = update_case(
+            &case,
+            &CaseSettings {
+                solve,
+                ..settings(Some(&setup), &material)
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("the time step must be more than 0 s"),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(case.join("system/controlDict")).unwrap(),
+            before
+        );
+    }
+
+    /// With run control unset, a box case's controlDict that Fluidcraft did
+    /// not write with run control (edited by hand) is left as it is, as
+    /// before #160.
+    #[tokio::test]
+    async fn run_control_unset_leaves_an_edited_box_control_dict() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let boxed = dir.path().join("box");
+        box_case(&boxed, None).await;
+        let edited = "/* edited by hand */\nendTime 7;\n";
+        std::fs::write(boxed.join("system/controlDict"), edited).unwrap();
+        let update = update_case(&boxed, &settings(None, &material)).unwrap();
+        assert!(!update.changed.contains(&"system/controlDict".to_owned()));
+        assert_eq!(
+            std::fs::read_to_string(boxed.join("system/controlDict")).unwrap(),
+            edited
+        );
+    }
+
+    /// A change of advection (#158) rewrites `system/fvSchemes` alone, in
+    /// box and internal-flow cases; the mesh stays current and solved
+    /// results go stale. Back at the default, velocity is second order again.
+    #[tokio::test]
+    async fn a_changed_advection_rewrites_the_schemes_alone() {
+        use crate::solve_settings::{Advection, SolveSettings};
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let (internal, setup) = internal_case(dir.path()).await;
+        let boxed = dir.path().join("box");
+        box_case(&boxed, None).await;
+        let first = SolveSettings {
+            advection: Advection::FirstOrder,
+            ..Default::default()
+        };
+        for (case, setup) in [(&internal, Some(&setup)), (&boxed, None)] {
+            mesh_and_results(case);
+            let schemes = || std::fs::read_to_string(case.join("system/fvSchemes")).unwrap();
+            for (solve, scheme) in [
+                (first, "div(phi,U)      Gauss upwind;"),
+                (
+                    SolveSettings::default(),
+                    "div(phi,U)      Gauss linearUpwind grad(U);",
+                ),
+            ] {
+                let update = update_case(
+                    case,
+                    &CaseSettings {
+                        solve,
+                        ..settings(setup, &material)
+                    },
+                )
+                .unwrap();
+                assert_eq!(update.changed, ["system/fvSchemes"], "{}", case.display());
+                assert!(!update.mesh_stale());
+                assert!(update.results_stale());
+                assert!(schemes().contains(scheme), "{}", schemes());
+            }
         }
     }
 
@@ -425,16 +639,7 @@ mod tests {
             let case = dir
                 .path()
                 .join(format!("box-{}", u8::from(explicit.is_some())));
-            crate::of::create_case_with_setup(
-                &case,
-                false,
-                None,
-                explicit.as_ref(),
-                &crate::initial::FieldInputs::default(),
-            )
-            .await
-            .unwrap();
-            crate::materials::write_case(&case, &material).unwrap();
+            box_case(&case, explicit.as_ref()).await;
             let update = update_case(&case, &settings(explicit.as_ref(), &material)).unwrap();
             assert_eq!(update.changed, Vec::<String>::new());
         }
@@ -458,15 +663,9 @@ mod tests {
             solidcraft: None,
             add_layers: false,
         };
-        crate::of::create_case_with_setup(
-            &case,
-            false,
-            Some(profile),
-            None,
-            &crate::initial::FieldInputs::default(),
-        )
-        .await
-        .unwrap();
+        crate::of::create_case_with_setup(&case, false, Some(profile), None, &Default::default())
+            .await
+            .unwrap();
         let material = water(293.15);
         crate::materials::write_case(&case, &material).unwrap();
         let update = update_case(&case, &settings(None, &material)).unwrap();
@@ -494,6 +693,125 @@ mod tests {
         let update = update_case(&case, &layers).unwrap();
         assert_eq!(update.changed, ["system/snappyHexMeshDict"]);
         assert!(update.mesh_changed && !update.mesh_stale());
+    }
+
+    /// A face set to a wall (#182) rewrites the fields whose condition
+    /// differs and the saved setup; the mesh stays current and solved
+    /// results go stale. Back at Slip, the fields are as before.
+    #[tokio::test]
+    async fn a_changed_face_rewrites_its_fields_but_not_the_mesh() {
+        use crate::domain::Face;
+        use crate::internal_flow::Boundary;
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let case = dir.path().join("box");
+        let mut setup = Setup::default();
+        box_case(&case, Some(&setup)).await;
+        mesh_and_results(&case);
+        let u = || std::fs::read_to_string(case.join("0/U")).unwrap();
+        let slip = u();
+        setup.faces.set(Face::YMin, Boundary::Wall {});
+        let update = update_case(&case, &settings(Some(&setup), &material)).unwrap();
+        assert_eq!(
+            update.changed,
+            ["0/U", "0/nuTilda", "fluidcraft-domain.json"]
+        );
+        assert!(!update.mesh_stale() && update.results_stale());
+        assert!(u().contains("yMin { type noSlip; }"), "{}", u());
+        setup.faces.set(Face::YMin, Boundary::Slip {});
+        update_case(&case, &settings(Some(&setup), &material)).unwrap();
+        assert_eq!(u(), slip);
+    }
+
+    /// The generated box (no set size) takes the faces too (#182): the
+    /// inlet moved to z-max is written there, and back at the default the
+    /// fields are as before. Nothing else changes.
+    #[tokio::test]
+    async fn the_generated_box_takes_the_faces() {
+        use crate::domain::{ExternalFaces, Face};
+        use crate::internal_flow::Boundary;
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let case = dir.path().join("box");
+        box_case(&case, None).await;
+        let u = || std::fs::read_to_string(case.join("0/U")).unwrap();
+        let before = u();
+        let mut faces = ExternalFaces::default();
+        faces.set(Face::XMin, Boundary::Slip {});
+        faces.set(Face::ZMax, Boundary::velocity(0.5));
+        let update = update_case(
+            &case,
+            &CaseSettings {
+                faces,
+                ..settings(None, &material)
+            },
+        )
+        .unwrap();
+        assert_eq!(update.changed, ["0/U", "0/nuTilda"]);
+        assert!(
+            u().contains("zMax { type fixedValue; value uniform (0 0 -0.5); }"),
+            "{}",
+            u()
+        );
+        assert!(u().contains("xMin { type slip; }"), "{}", u());
+        update_case(&case, &settings(None, &material)).unwrap();
+        assert_eq!(u(), before);
+    }
+
+    /// Run control written again from the document (#157 story 13) comes
+    /// back with the command line's report: the warning naming the saved
+    /// times when the save interval in seconds is not a whole number of
+    /// time steps, and the saved times and their disk use. Nothing is
+    /// reported without run control, or when nothing was written.
+    #[tokio::test]
+    async fn a_written_run_control_reports_its_saved_times() {
+        use crate::run_control::{RunControl, SaveInterval};
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let case = dir.path().join("box");
+        box_case(&case, None).await;
+        let run = |save_interval| CaseSettings {
+            solve: crate::solve_settings::SolveSettings {
+                run_control: Some(RunControl {
+                    time_step: 0.003,
+                    stop_time: 0.1,
+                    time_steps: None,
+                    save_interval,
+                }),
+                ..Default::default()
+            },
+            ..settings(None, &material)
+        };
+        let uneven = update_case(&case, &run(SaveInterval::Seconds(0.01))).unwrap();
+        assert_eq!(uneven.notes.len(), 2, "{:?}", uneven.notes);
+        assert!(
+            uneven.notes[0].starts_with(
+                "Warning: the save interval (0.01 s) is not a whole number of time steps (0.003 s)"
+            ),
+            "{:?}",
+            uneven.notes
+        );
+        assert!(
+            uneven.notes[1].starts_with("Run control: 33 time steps"),
+            "{:?}",
+            uneven.notes
+        );
+        assert!(uneven.notes[1].contains("on disk"), "{:?}", uneven.notes);
+        assert!(update_case(&case, &run(SaveInterval::Seconds(0.01)))
+            .unwrap()
+            .notes
+            .is_empty());
+        let even = update_case(&case, &run(SaveInterval::TimeSteps(3))).unwrap();
+        assert_eq!(even.notes.len(), 1, "{:?}", even.notes);
+        assert!(
+            even.notes[0].starts_with("Run control:"),
+            "{:?}",
+            even.notes
+        );
+        assert!(update_case(&case, &settings(None, &material))
+            .unwrap()
+            .notes
+            .is_empty());
     }
 
     #[tokio::test]

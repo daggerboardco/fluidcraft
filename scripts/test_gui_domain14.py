@@ -25,7 +25,7 @@ def main():
     run([binary, 'new', a.case, '--geometry', a.fixture, '--scale', '0.001'])
     run([binary, 'mesh', a.case])
     boundary = (a.case/'constant/polyMesh/boundary').read_text()
-    for patch in ['inlet', 'outlet', 'lowerWall', 'upperWall', 'sideWalls']:
+    for patch in ['xMin', 'xMax', 'yMin', 'yMax', 'zMin', 'zMax']:
         m = re.search(r'\b'+patch+r'\s*\{[^}]*nFaces\s+(\d+)', boundary)
         assert m and int(m[1]) > 0, patch
     quality = run(['checkMesh', '-case', a.case, '-constant'])

@@ -72,7 +72,7 @@ async fn mesh(case: &Path, stl: &Path, flow: InternalFlow) -> Mesh {
         false,
         Some(profile),
         Some(&setup),
-        &fluidcraft::initial::FieldInputs::default(),
+        &Default::default(),
     )
     .await
     .unwrap();

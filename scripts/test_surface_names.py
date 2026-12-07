@@ -28,7 +28,7 @@ endsolid p
 EOF
 ''')
             tool.chmod(0o755)
-            names = ["washer", "Part_02", "pump housing", "inlet", "outlet", "lowerWall", "upperWall", "sideWalls", "1part", "a.b", 'quote"part', "a;part", "café", "part-name"]
+            names = ["washer", "Part_02", "pump housing", "inlet", "outlet", "lowerWall", "upperWall", "sideWalls", "xMin", "zMax", "1part", "a.b", 'quote"part', "a;part", "café", "part-name"]
             for index, name in enumerate(names):
                 with self.subTest(name=name):
                     source = root / (name + ".step")
@@ -43,5 +43,5 @@ EOF
                     for field in ["U", "p", "nut", "nuTilda"]:
                         text = (case / "0" / field).read_text()
                         self.assertEqual(text.count(expected + chr(10)), 1)
-                    if name != expected and name not in ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"]:
+                    if name != expected and name not in ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls", "xMin", "zMax"]:
                         self.assertNotIn(name, snappy)

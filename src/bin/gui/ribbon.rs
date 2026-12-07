@@ -201,6 +201,11 @@ impl Workspace {
             {
                 self.open_initial_dialog(None, Some(button));
             }
+            // Solve opens the Solve dialog, as right-click → Solve… on the
+            // Solve branch does (#183).
+            if branch == Branch::Solve && self.selected_branch() == Branch::Solve {
+                self.open_solve_dialog(Some(button));
+            }
         }
         if let Some(action) = run {
             // As the menu runs it; focus returns to the Geometry row.

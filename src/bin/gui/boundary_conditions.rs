@@ -15,9 +15,11 @@
 //!
 //! An STL model's regions come named from its file, so its conditions are
 //! listed with their names and only their settings change. External flow's
-//! flow box keeps its fixed faces (inlet at x-min, outlet at x-max); its
-//! inlet velocity and outlet pressure are edited in the same dialog.
+//! External volume lists its six faces (x-min … z-max, #182), its size set
+//! or not; each takes any of the types, a no-slip wall too, through the same
+//! dialog, so any face can be the inlet or the outlet.
 use super::*;
+use fluidcraft::domain::{ExternalFaces, Face};
 use fluidcraft::internal_flow::{self, Boundary, Profile};
 use fluidcraft::units::Quantity;
 use std::collections::BTreeMap;
@@ -28,6 +30,8 @@ pub(super) const BOUNDARY_CONDITION_ITEM: &str = "Boundary condition…";
 /// A condition row's menu items.
 pub(super) const EDIT_ITEM: &str = "Edit boundary condition…";
 pub(super) const REMOVE_ITEM: &str = "Remove boundary condition";
+/// What Boundary condition… says on External flow with no face row selected.
+pub(super) const SELECT_A_FACE: &str = "External flow: select a face of the External volume under Boundary conditions (x-min … z-max), then press Enter or choose Boundary condition…";
 /// What the dialog and the branch say of faces with no condition.
 pub(super) const WALLS_TEXT: &str =
     "Faces without a condition are insulated no-slip walls and are not listed.";
@@ -45,6 +49,9 @@ const VOLUME_FLOW: &str = "Volume flow rate";
 const MASS_FLOW: &str = "Mass flow rate";
 const PRESSURE: &str = "Pressure";
 const SLIP: &str = "Slip/Symmetry";
+/// A face of the External volume can also be a no-slip wall (#182): its
+/// faces are listed, not automatic walls.
+const WALL_TYPE: &str = "No-slip wall";
 const CONSTANT: &str = "Constant";
 const FULLY_DEVELOPED: &str = "Fully developed";
 const GAGE: &str = "Gage";
@@ -53,6 +60,11 @@ const STATIC: &str = "Static";
 const TOTAL: &str = "Total";
 /// The types the dialog offers, in order (docs/adr/0010).
 pub(super) const TYPES: [&str; 5] = [VELOCITY, VOLUME_FLOW, MASS_FLOW, PRESSURE, SLIP];
+/// The types an External volume face takes (#182, docs/adr/0010).
+pub(super) const FACE_TYPES: [&str; 6] =
+    [VELOCITY, VOLUME_FLOW, MASS_FLOW, PRESSURE, SLIP, WALL_TYPE];
+/// What the dialog says of the External volume's faces.
+pub(super) const FACES_TEXT: &str = "Each face of the External volume has a condition: any face can be the inlet or the outlet. Solve needs flow coming in on one face and a Pressure on another.";
 /// A volume flow rate starts at 0.1 L/s.
 pub(super) const VOLUME_FLOW_START: f64 = 1e-4;
 /// A mass flow rate starts at 0.1 kg/s.
@@ -61,6 +73,26 @@ const MASS_FLOW_START: f64 = 0.1;
 const GAGE_TEXT: &str = "A gage pressure is relative to the Environment pressure (Materials → Edit scenario environment).";
 /// What the types mean, under the type in the dialog.
 const ABOUT_TYPES: &str = "Velocity and flow rates are positive into the fluid; Reverse makes the flow leave. Fully developed: the value is the mean over a flat surface. Pressure: Static fixes the pressure on the surface whichever way the flow crosses it; Total is the pressure of still fluid outside it, for openings. Slip/Symmetry: no friction.";
+
+/// The colour an External volume face is drawn in for its condition, and
+/// whether it is striped (#184, docs/adr/0010). The faces are coloured by
+/// condition type (Internal flow's conditions are coloured by their names,
+/// [`fluidcraft::step_faces::region_colour`]), from the same colours: a
+/// Velocity the inlet's, a Pressure the outlet's, the other types the
+/// palette's first three, with stripes; a No-slip wall the view's wall grey
+/// without, as the model's walls.
+pub(super) fn face_colour(boundary: &Boundary) -> (Color32, bool) {
+    use fluidcraft::step_faces::{INLET_COLOUR, OUTLET_COLOUR, PALETTE};
+    let [r, g, b] = match boundary {
+        Boundary::VelocityInlet { .. } => INLET_COLOUR,
+        Boundary::PressureOutlet { .. } => OUTLET_COLOUR,
+        Boundary::Slip {} => PALETTE[0],
+        Boundary::MassFlowRate { .. } => PALETTE[1],
+        Boundary::VolumeFlowRate { .. } => PALETTE[2],
+        Boundary::Wall {} => return (face_picking::WALL_GREY, false),
+    };
+    (Color32::from_rgb(r, g, b), true)
+}
 
 /// The condition a type name starts as.
 fn start(kind: &str) -> Boundary {
@@ -76,6 +108,7 @@ fn start(kind: &str) -> Boundary {
             reverse: false,
         },
         PRESSURE => Boundary::pressure(0.),
+        WALL_TYPE => Boundary::Wall {},
         _ => Boundary::Slip {},
     }
 }
@@ -94,15 +127,14 @@ pub(super) fn mass_flow_key(name: &str) -> String {
 }
 
 /// Every boundary value of the setup, as Boundary condition changes it:
-/// Internal flow's condition per region, and the flow box's inlet velocity
-/// and outlet pressure.
+/// Internal flow's condition per region, and the External volume's faces.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoundaryState {
     pub(super) internal: Option<BTreeMap<String, Boundary>>,
     /// Named conditions not on any faces (a template's, docs/adr/0023).
     pub(super) unplaced: BTreeMap<String, Boundary>,
-    pub(super) inlet_velocity: [f64; 3],
-    pub(super) outlet_pressure_pa: f64,
+    /// The External volume's faces (#182).
+    pub(super) faces: ExternalFaces,
 }
 
 /// What a dialog or a row is about.
@@ -111,10 +143,8 @@ pub(super) enum Subject {
     /// An Internal flow condition: `original` is the condition edited (None
     /// for a new one).
     Region { original: Option<String> },
-    /// The flow box's inlet (x-min), a velocity.
-    FlowBoxInlet,
-    /// The flow box's outlet (x-max), a pressure.
-    FlowBoxOutlet,
+    /// A face of the External volume (#182).
+    Face(Face),
 }
 
 /// One condition as the tree lists it.
@@ -136,8 +166,6 @@ pub(super) struct BoundaryDialog {
     pub(super) boundary: Boundary,
     /// The faces it applies to (a STEP model's), ticked in the dialog.
     pub(super) faces: Vec<usize>,
-    pub(super) inlet_velocity: [f64; 3],
-    pub(super) outlet_pressure_pa: f64,
     first: bool,
     back: Option<egui::Id>,
 }
@@ -153,8 +181,7 @@ impl Workspace {
         BoundaryState {
             internal: (self.domain.setup.internal.as_ref()).map(|flow| flow.boundaries.clone()),
             unplaced: self.domain.unplaced.clone(),
-            inlet_velocity: self.domain.setup.inlet_velocity,
-            outlet_pressure_pa: self.domain.setup.outlet_pressure_pa,
+            faces: self.domain.setup.faces.clone(),
         }
     }
 
@@ -164,8 +191,7 @@ impl Workspace {
             flow.boundaries = map.clone();
         }
         self.domain.unplaced = state.unplaced.clone();
-        self.domain.setup.inlet_velocity = state.inlet_velocity;
-        self.domain.setup.outlet_pressure_pa = state.outlet_pressure_pa;
+        self.domain.setup.faces = state.faces.clone();
     }
 
     /// Whether the faces of the model are named one by one (a STEP model):
@@ -256,38 +282,12 @@ impl Workspace {
     }
 
     /// The conditions the tree lists, in name order (Internal flow), or the
-    /// flow box's inlet and outlet (External flow with the flow box set).
+    /// External volume's six faces (External flow, its size set or not).
     pub(super) fn condition_rows(&self) -> Vec<ConditionRow> {
         if !self.domain.internal() {
-            if !self.domain.enabled {
-                return Vec::new();
-            }
-            let unit = self.field_unit("inlet_velocity", Quantity::Velocity);
-            let [x, y, z] = self
-                .domain
-                .setup
-                .inlet_velocity
-                .map(|v| short(unit.format(v, 4)));
-            let pressure = self.field_unit(domain_editor::OUTLET_PRESSURE_KEY, Quantity::Pressure);
-            return vec![
-                ConditionRow {
-                    subject: Subject::FlowBoxInlet,
-                    name: "inlet".into(),
-                    label: format!("inlet · {VELOCITY}"),
-                    description: format!(
-                        "External volume face x-min. {VELOCITY} x {x}, y {y}, z {z}. Shift+F10 to edit."
-                    ),
-                },
-                ConditionRow {
-                    subject: Subject::FlowBoxOutlet,
-                    name: "outlet".into(),
-                    label: format!("outlet · {PRESSURE}"),
-                    description: format!(
-                        "External volume face x-max. {PRESSURE} {} (gage, static). Shift+F10 to edit.",
-                        short(pressure.format(self.domain.setup.outlet_pressure_pa, 6))
-                    ),
-                },
-            ];
+            return (self.domain.setup.faces.iter())
+                .map(|(face, boundary)| self.face_row(face, boundary))
+                .collect();
         }
         let Some(flow) = &self.domain.setup.internal else {
             return Vec::new();
@@ -334,6 +334,20 @@ impl Workspace {
             .collect()
     }
 
+    /// The row of External volume face `face`, with condition `boundary`.
+    fn face_row(&self, face: Face, boundary: &Boundary) -> ConditionRow {
+        let key = face.key();
+        ConditionRow {
+            subject: Subject::Face(face),
+            name: key.into(),
+            label: format!("{key} · {}", boundary.label()),
+            description: format!(
+                "External volume face {key}. {}. Enter or Shift+F10 to edit.",
+                self.condition_text(key, boundary)
+            ),
+        }
+    }
+
     /// What Solve still needs from Boundary conditions for the named
     /// conditions waiting for faces (a template's): None when there are
     /// none, or before a model gives the faces.
@@ -356,10 +370,27 @@ impl Workspace {
         ))
     }
 
-    /// The branch's inline text: how many conditions, or the flow box.
+    /// The branch's inline text: how many conditions, or the External
+    /// volume's faces that let flow in and those that hold the pressure
+    /// ("x-min → x-max"), short enough for the tree.
     pub(super) fn boundary_settings(&self) -> String {
         if !self.domain.internal() {
-            return "External volume".into();
+            let faces = &self.domain.setup.faces;
+            let keys = |pick: fn(&Boundary) -> bool| {
+                let keys: Vec<&str> = (faces.iter())
+                    .filter(|(_, b)| pick(b))
+                    .map(|(f, _)| f.key())
+                    .collect();
+                keys.join(", ")
+            };
+            return match faces.missing() {
+                Some(_) => "Incomplete".into(),
+                None => format!(
+                    "{} → {}",
+                    keys(Boundary::is_inflow),
+                    keys(Boundary::is_pressure)
+                ),
+            };
         }
         let count = match self.condition_rows().len() {
             0 => "No conditions".to_string(),
@@ -416,14 +447,15 @@ impl Workspace {
             return self.announce_unavailable("Boundary condition");
         }
         self.commit_drafts();
-        let setup = &self.domain.setup;
-        let (inlet_velocity, outlet_pressure_pa) = (setup.inlet_velocity, setup.outlet_pressure_pa);
         let subject = match subject {
             Some(subject) => subject,
-            None if !self.domain.internal() => {
-                self.status = "External flow: the External volume's inlet and outlet are listed under Boundary conditions; right-click one to edit it.".into();
-                return;
-            }
+            None if !self.domain.internal() => match self.selected_face {
+                Some(face) => Subject::Face(face),
+                None => {
+                    self.status = SELECT_A_FACE.into();
+                    return;
+                }
+            },
             None if !self.faces_named() => {
                 self.status = "This model's regions are named in its file: right-click a condition under Boundary conditions to edit it.".into();
                 return;
@@ -480,16 +512,20 @@ impl Workspace {
                 });
                 (name, boundary, self.face_selection.faces().to_vec())
             }
-            Subject::FlowBoxInlet => ("inlet".into(), Boundary::Slip {}, Vec::new()),
-            Subject::FlowBoxOutlet => ("outlet".into(), Boundary::Slip {}, Vec::new()),
+            Subject::Face(face) => (
+                face.key().into(),
+                self.domain.setup.faces.get(*face).clone(),
+                Vec::new(),
+            ),
         };
+        if let Subject::Face(face) = &subject {
+            self.selected_face = Some(*face);
+        }
         self.boundary_dialog = Some(BoundaryDialog {
             subject,
             name,
             boundary,
             faces,
-            inlet_velocity,
-            outlet_pressure_pa,
             first: true,
             back,
         });
@@ -502,18 +538,11 @@ impl Workspace {
     ) -> Result<(BoundaryState, Option<Vec<String>>), String> {
         let mut state = self.boundary_state();
         match &dialog.subject {
-            Subject::FlowBoxInlet => {
-                if dialog.inlet_velocity.iter().any(|v| !v.is_finite()) {
-                    return Err("The inlet velocity must be numbers.".into());
-                }
-                state.inlet_velocity = dialog.inlet_velocity;
-                Ok((state, None))
-            }
-            Subject::FlowBoxOutlet => {
-                if !dialog.outlet_pressure_pa.is_finite() {
-                    return Err("The outlet pressure must be a number.".into());
-                }
-                state.outlet_pressure_pa = dialog.outlet_pressure_pa;
+            Subject::Face(face) => {
+                (dialog.boundary)
+                    .validate(face.key())
+                    .map_err(|e| format!("{e}."))?;
+                state.faces.set(*face, dialog.boundary.clone());
                 Ok((state, None))
             }
             Subject::Region { original } => {
@@ -620,12 +649,7 @@ impl Workspace {
             self.status = format!(
                 "Boundary condition {}: {}.",
                 dialog.name.trim(),
-                match &dialog.subject {
-                    Subject::FlowBoxInlet => self.condition_rows()[0].description.clone(),
-                    Subject::FlowBoxOutlet => self.condition_rows()[1].description.clone(),
-                    Subject::Region { .. } =>
-                        self.condition_text(dialog.name.trim(), &dialog.boundary,),
-                }
+                self.condition_text(dialog.name.trim(), &dialog.boundary)
             );
             self.face_selection.clear();
         }
@@ -711,14 +735,12 @@ impl Workspace {
                 }
             }
             _ => {
-                let velocity = self.field_unit("inlet_velocity", Quantity::Velocity);
-                let [x, y, z] = state.inlet_velocity.map(|v| short(velocity.format(v, 4)));
-                let pressure =
-                    self.field_unit(domain_editor::OUTLET_PRESSURE_KEY, Quantity::Pressure);
-                format!(
-                    "Boundary conditions: inlet velocity x {x}, y {y}, z {z}; outlet {}.",
-                    short(pressure.format(state.outlet_pressure_pa, 6))
-                )
+                let faces: Vec<String> = (state.faces.iter())
+                    .map(|(face, b)| {
+                        format!("{} {}", face.key(), self.condition_text(face.key(), b))
+                    })
+                    .collect();
+                format!("Boundary conditions: {}.", faces.join("; "))
             }
         }
     }
@@ -728,7 +750,7 @@ impl Workspace {
     pub(super) fn boundary_menu_items(&self) -> Vec<kit::menu::Item> {
         let mut item = kit::menu::Item::action("boundary_condition", BOUNDARY_CONDITION_ITEM, "");
         let why = if !self.domain.internal() {
-            Some("External flow: right-click the inlet or the outlet under Boundary conditions.")
+            self.selected_face.is_none().then_some(SELECT_A_FACE)
         } else if !self.faces_named() {
             Some("This model's regions are named in its file: right-click a condition to edit it.")
         } else {
@@ -762,6 +784,9 @@ impl Workspace {
         };
         match action {
             None => {
+                if let Subject::Face(face) = row.subject {
+                    self.selected_face = Some(face);
+                }
                 // Selecting a row selects its faces in the view.
                 self.face_selection.clear();
                 for face in self.condition_faces(&row.name) {
@@ -791,14 +816,32 @@ impl Workspace {
                 Some(boundary) if self.listed(name, boundary) => {
                     (face_picking::region_colour_in(name, &order), true)
                 }
-                _ => (Color32::from_gray(170), false),
+                _ => (face_picking::WALL_GREY, false),
             })
             .collect()
     }
 
     /// The legend on Boundary conditions: each condition with its type and
-    /// faces, then the walls.
+    /// faces, then the walls. On External flow, each type the External
+    /// volume's faces have with those faces, in their order (#184).
     pub(super) fn condition_legend(&self) -> Vec<(Color32, String)> {
+        if !self.domain.internal() {
+            let mut legend: Vec<(Color32, &str, Vec<&str>)> = Vec::new();
+            for (face, boundary) in self.domain.setup.faces.iter() {
+                match legend
+                    .iter_mut()
+                    .find(|(_, kind, _)| *kind == boundary.label())
+                {
+                    Some((_, _, faces)) => faces.push(face.key()),
+                    None => {
+                        legend.push((face_colour(boundary).0, boundary.label(), vec![face.key()]))
+                    }
+                }
+            }
+            return (legend.into_iter())
+                .map(|(colour, kind, faces)| (colour, format!("{kind} · {}", faces.join(", "))))
+                .collect();
+        }
         let order = self.custom_region_order();
         let mut legend: Vec<(Color32, String)> = (self.condition_rows().into_iter())
             .map(|row| {
@@ -815,7 +858,7 @@ impl Workspace {
             .count();
         if walls > 0 {
             legend.push((
-                Color32::from_gray(170),
+                face_picking::WALL_GREY,
                 format!("Walls · {}", face_picking::faces_count(walls)),
             ));
         }
@@ -829,11 +872,8 @@ impl Workspace {
         };
         let (reverse, tab) = material_dialogs::modal_tab(ctx);
         let title = match &dialog.subject {
-            Subject::FlowBoxInlet => {
-                "Boundary condition: inlet (External volume x-min)".to_string()
-            }
-            Subject::FlowBoxOutlet => {
-                "Boundary condition: outlet (External volume x-max)".to_string()
+            Subject::Face(face) => {
+                format!("Boundary condition: External volume face {}", face.key())
             }
             Subject::Region {
                 original: Some(name),
@@ -882,42 +922,12 @@ impl Workspace {
                 stops.push(field.id);
                 ui.label("The name is the OpenFOAM patch name: a letter first, then letters, digits and underscores.");
             }
-            match &dialog.subject {
-                Subject::FlowBoxInlet => {
-                    let key = "inlet_velocity";
-                    let spec = Spec {
-                        name: "Inlet velocity",
-                        key,
-                        quantity: Quantity::Velocity,
-                        range: None,
-                        speed: 0.01,
-                        precision: 1e-6,
-                    };
-                    let unit = self.field_unit(key, Quantity::Velocity);
-                    let (chosen, ids) =
-                        unit_fields::vector_with_ids(ui, &spec, unit, &mut dialog.inlet_velocity);
-                    stops.extend(ids);
-                    if let Some(chosen) = chosen {
-                        units.push((key.to_string(), Quantity::Velocity, chosen));
-                    }
-                }
-                Subject::FlowBoxOutlet => {
-                    let key = domain_editor::OUTLET_PRESSURE_KEY;
-                    let spec = pressure_spec(domain_editor::OUTLET_PRESSURE, key);
-                    let unit = self.field_unit(key, Quantity::Pressure);
-                    let (chosen, ids) =
-                        unit_fields::value_with_ids(ui, &spec, unit, &mut dialog.outlet_pressure_pa);
-                    stops.extend(ids);
-                    if let Some(chosen) = chosen {
-                        units.push((key.to_string(), Quantity::Pressure, chosen));
-                    }
-                    ui.label(domain_editor::GAGE_NOTE);
-                }
-                Subject::Region { .. } => {
-                    let key_name = dialog.name.trim().to_string();
-                    self.condition_controls(ui, &key_name, &mut dialog.boundary, &mut stops, &mut units);
-                }
-            }
+            let types: &[&str] = match &dialog.subject {
+                Subject::Face(_) => &FACE_TYPES,
+                Subject::Region { .. } => &TYPES,
+            };
+            let key_name = dialog.name.trim().to_string();
+            self.condition_controls(ui, &key_name, types, &mut dialog.boundary, &mut stops, &mut units);
             if !fixed_name && !face_names.is_empty() {
                 ui.separator();
                 ui.label(format!(
@@ -949,7 +959,10 @@ impl Workspace {
                         }
                     });
             }
-            ui.label(WALLS_TEXT);
+            ui.label(match &dialog.subject {
+                Subject::Face(_) => FACES_TEXT,
+                Subject::Region { .. } => WALLS_TEXT,
+            });
             if let Some(problem) = &problem {
                 accessibility::status(ui, problem);
             }
@@ -993,11 +1006,12 @@ impl Workspace {
         &self,
         ui: &mut egui::Ui,
         name: &str,
+        types: &[&str],
         boundary: &mut Boundary,
         stops: &mut Vec<egui::Id>,
         units: &mut Vec<(String, Quantity, fluidcraft::units::Unit)>,
     ) {
-        let types = TYPES.map(String::from);
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
         let mut kind = boundary.label().to_string();
         let (changed, id) = accessibility::combo_with_id(ui, "Type", &mut kind, &types);
         stops.push(id);

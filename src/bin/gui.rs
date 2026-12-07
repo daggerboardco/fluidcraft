@@ -60,6 +60,10 @@ mod screenshot_scenes;
 mod setup_writes_tests;
 #[path = "gui/simulations.rs"]
 mod simulations;
+#[path = "gui/solve_dialog.rs"]
+mod solve_dialog;
+#[path = "gui/solve_settings.rs"]
+mod solve_settings;
 #[path = "gui/solver_setup.rs"]
 mod solver_setup;
 #[path = "gui/spin.rs"]
@@ -99,6 +103,8 @@ mod video_mp4;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/view_focus_tests.rs"]
 mod view_focus_tests;
+#[path = "gui/volume_view.rs"]
+mod volume_view;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
 use fluidcraft::{
     cli::Command,
@@ -544,6 +550,17 @@ struct Workspace {
     face_hover: Option<usize>,
     // The faces as last drawn, for picking and redrawing.
     face_cache: Option<face_picking::FaceCache>,
+    /// The External volume's faces as drawn on Boundary conditions (#184),
+    /// the face under the pointer, and the faces kept for the box drawn.
+    volume_cache: Option<face_picking::FaceCache>,
+    volume_hover: Option<fluidcraft::domain::Face>,
+    /// Where the legend and the hint line were last drawn over the
+    /// External volume: the box is framed clear of them.
+    volume_overlays: (Rect, Rect),
+    volume_faces: Option<(
+        fluidcraft::meshing::BoundingBox,
+        std::sync::Arc<Vec<fluidcraft::step_faces::FaceGroup>>,
+    )>,
     // The assignment menu over the view: where it opens, whether it is open
     // and held focus, and whether a keyboard opening focuses its first item.
     face_menu_at: Option<egui::Pos2>,
@@ -619,6 +636,10 @@ struct Workspace {
     initial_conditions: initial_conditions::Conditions,
     /// The Initial condition dialog, while it is open.
     initial_dialog: Option<initial_conditions::InitialDialog>,
+    /// The Scenario's Solve settings (#157), as the document saved them.
+    solve_settings: solve_settings::SavedSolveSettings,
+    /// The Solve dialog, while it is open (#183).
+    solve_dialog: Option<solve_dialog::SolveDialog>,
     /// My Materials (#114), the user's library, and where it is written.
     my_materials: fluidcraft::my_materials::MyMaterials,
     my_store: material_editor::MyStore,
@@ -626,6 +647,9 @@ struct Workspace {
     material_editor: Option<material_editor::MaterialEditor>,
     /// The Boundary condition dialog, while open (#150).
     boundary_dialog: Option<boundary_conditions::BoundaryDialog>,
+    /// The External volume face whose row was selected last (#182), for
+    /// Boundary condition… on the branch and the Ribbon.
+    selected_face: Option<fluidcraft::domain::Face>,
     ranks: usize,
     status: String,
     detail: String,
@@ -724,6 +748,10 @@ impl Default for Workspace {
             face_selection: Default::default(),
             face_hover: None,
             face_cache: None,
+            volume_cache: None,
+            volume_hover: None,
+            volume_overlays: (Rect::NOTHING, Rect::NOTHING),
+            volume_faces: None,
             face_menu_at: None,
             face_menu_open: false,
             face_menu_had_focus: false,
@@ -764,10 +792,13 @@ impl Default for Workspace {
             environment_dialog: None,
             initial_conditions: Default::default(),
             initial_dialog: None,
+            solve_settings: Default::default(),
+            solve_dialog: None,
             my_materials: Default::default(),
             my_store: Default::default(),
             material_editor: None,
             boundary_dialog: None,
+            selected_face: None,
             ranks: 1,
             job: None,
             status: "Choose geometry or a template to begin".into(),
@@ -1315,9 +1346,14 @@ impl Workspace {
                 .selected()
                 .map(|setup| Box::new((&setup).into())),
             internal_flow: None,
+            // The External volume's faces when its size is not set (#182);
+            // a set size's setup holds them.
+            faces: (!self.domain.enabled).then(|| Box::new(self.domain.setup.faces.clone())),
             // The fluid's starting values (#151); a disagreement between
             // fluid bodies blocks creation first.
             initial: self.case_initial().ok().map(Box::new),
+            // The Scenario's Solve settings (#157).
+            solve_settings: Some(Box::new(self.solve_settings.settings)),
             environment_pressure_pa: Some(self.materials.environment.pressure_pa),
             path: self.case.clone().into(),
             fluid: None,
@@ -1428,6 +1464,13 @@ impl Workspace {
             Some("Preview the geometry before creating the case.".into())
         } else if !self.domain.valid(self.preview_bounds()) {
             Some("Fix the External volume in Geometry.".into())
+        } else if let Some(why) = (!self.domain.internal())
+            .then(|| self.domain.setup.faces.validate_values().err())
+            .flatten()
+        {
+            // A face's own value (#182); a missing inflow or pressure blocks
+            // only Solve (docs/adr/0010).
+            Some(format!("{why} (in Boundary conditions)").into())
         } else if !(self.scale.is_finite() && self.scale > 0.0) {
             Some("This document's geometry scale is invalid.".into())
         } else if self.scenario_snapshot().is_none()
@@ -1494,6 +1537,11 @@ impl Workspace {
                 }
             }
             SOLVE => {
+                // The keyboard route to the Solve dialog (#183).
+                let button = ui.button(solve_dialog::SOLVE_ITEM);
+                if button.clicked() {
+                    self.open_solve_dialog(Some(button.id));
+                }
                 self.ranks_field(ui);
                 let ready = std::path::Path::new(&self.case)
                     .join("constant/polyMesh/boundary")
@@ -1638,6 +1686,19 @@ impl Workspace {
             self.face_hover = None;
             self.draw_view_surface(ui, rect, axes)
         };
+        // External flow's External volume over the model (#184).
+        let hint = if self.visible && self.volume_viewport(ui, rect, &response, axes, compass_rect)
+        {
+            face_picking::Hint::Volume
+        } else {
+            self.volume_cache = None;
+            self.volume_hover = None;
+            if self.volume_needs_preview() {
+                face_picking::Hint::PreviewForVolume
+            } else {
+                hint
+            }
+        };
         if let Some(action) = compass_show(ui, rect, axes, compass_orbiting) {
             match action {
                 kit::view_compass::ViewAction::Home => self.fit(),
@@ -1650,11 +1711,11 @@ impl Workspace {
         self.viewport_accessibility(ui, &response);
         let hint = face_picking::viewport_hint(ui, rect, hint);
         let hint_width = hint.size().x;
-        ui.painter().with_clip_rect(rect).galley(
-            rect.left_bottom() + vec2(12.0, -12.0 - hint.size().y),
-            hint,
-            t.text_dim,
-        );
+        let hint_at = rect.left_bottom() + vec2(12.0, -12.0 - hint.size().y);
+        self.volume_overlays.1 = Rect::from_min_size(hint_at, hint.size());
+        ui.painter()
+            .with_clip_rect(rect)
+            .galley(hint_at, hint, t.text_dim);
         // Geometry shows the model's dimensions, bottom right (#147: what
         // the Geometry task pane showed), where the hint leaves room.
         if self.selected_branch() == study_tree::Branch::Geometry {
@@ -1710,7 +1771,9 @@ impl Workspace {
                 } else {
                     Tokens::get().accent
                 };
-                draw_wireframe(ui, rect, axes, mesh, self.zoom, self.pan, colour);
+                // Framed with the External volume when it is drawn (#184).
+                let frame = self.view_frame();
+                draw_wireframe(ui, rect, axes, mesh, (self.zoom, self.pan), frame, colour);
                 self.face_cache = None;
                 if by_material {
                     self.paint_material_legend(ui, rect, face_picking::Hint::Wireframe);
@@ -1749,23 +1812,31 @@ fn draw_wireframe(
     rect: Rect,
     axes: kit::view_compass::ViewAxes,
     mesh: &fluidcraft::geometry::StlMesh,
-    zoom: f32,
-    pan: egui::Vec2,
+    (zoom, pan): (f32, egui::Vec2),
+    frame: Option<fluidcraft::meshing::BoundingBox>,
     colour: Color32,
 ) {
-    let (lo, hi) = mesh.bounding_box();
-    let extent = (0..3)
-        .map(|i| hi[i] - lo[i])
-        .fold(0.0_f32, f32::max)
-        .max(f32::EPSILON);
-    let factor = rect.width().min(rect.height()) * 0.65 * zoom / extent;
+    // Framed on `frame` (metres, the surface's units) or the surface's
+    // own bounds.
+    let (lo, hi) = frame.map_or_else(
+        || {
+            let (lo, hi) = mesh.bounding_box();
+            (lo.map(f64::from), hi.map(f64::from))
+        },
+        |frame| (frame.min, frame.max),
+    );
+    let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0_f64, f64::max);
+    let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
+    let room = frame.map(|_| face_picking::legend_room(ui, rect));
+    let (at, points) = face_picking::fit(rect, extent, diagonal, room);
+    let factor = points as f32 * zoom;
     let stroke = egui::Stroke::new(0.6, colour);
     let painter = ui.painter();
     for triangle in mesh.triangles.iter().take(100_000) {
         let points = [triangle.v0, triangle.v1, triangle.v2].map(|v| {
-            let d = std::array::from_fn(|i| f64::from(v[i] - (lo[i] + hi[i]) * 0.5));
+            let d = std::array::from_fn(|i| f64::from(v[i]) - (lo[i] + hi[i]) * 0.5);
             let (p, _) = axes.pose(d);
-            rect.center() + pan + vec2(p[0] as f32 * factor, p[1] as f32 * factor)
+            at + pan + vec2(p[0] as f32 * factor, p[1] as f32 * factor)
         });
         for i in 0..3 {
             painter.line_segment([points[i], points[(i + 1) % 3]], stroke);
@@ -1956,6 +2027,7 @@ impl Workspace {
         self.geometry_dialog_ui(ctx);
         self.initial_dialog(ctx);
         self.boundary_dialog(ctx);
+        self.solve_dialog(ctx);
         if self.stage == RESULTS && !self.home_page {
             self.fields.animation_dialog(ctx);
         }
@@ -2082,7 +2154,10 @@ mod tests {
         };
         app.domain.enabled = true;
         assert_eq!(app.creation_blocker(), None);
-        app.domain.setup.outlet_pressure_pa = 10.0;
+        (app.domain.setup.faces).set(
+            fluidcraft::domain::Face::XMax,
+            fluidcraft::internal_flow::Boundary::pressure(10.0),
+        );
         assert_eq!(
             app.creation_blocker().as_deref(),
             Some(NO_FLUID_FOR_PRESSURE)

@@ -810,9 +810,14 @@ fn screenshot_scenes() {
     }
     let mut app = external_on(fixtures, BOUNDARY_CONDITIONS, "flow-box-outlet-pressure");
     app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
-    app.domain.setup.outlet_pressure_pa = 25.0;
+    (app.domain.setup.faces).set(
+        fluidcraft::domain::Face::XMax,
+        fluidcraft::internal_flow::Boundary::pressure(25.0),
+    );
     app.open_boundary_dialog(
-        Some(super::boundary_conditions::Subject::FlowBoxOutlet),
+        Some(super::boundary_conditions::Subject::Face(
+            fluidcraft::domain::Face::XMax,
+        )),
         None,
     );
     Shot::new().save(&mut app, &dir, "flow-box-outlet-pressure");
@@ -1565,4 +1570,206 @@ fn units_scenes() {
         .collect();
     app.output.tab = Tab::Plot;
     shot.save(&mut app, &dir, "convergence-plot");
+}
+
+/// The External volume's faces take Boundary conditions (#182), as
+/// `external-volume-*.png` at 1280×800: the Boundary conditions branch with
+/// its six faces (a ground plane on z-min), the Boundary condition dialog on
+/// a face, and Solve held back by faces with no flow coming in; then a new
+/// study's six faces, listed open, at 900×600.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn external_volume_faces_scenes() {
+    use fluidcraft::domain::Face;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let fixtures = tmp.path();
+    // The generated box: its size not set, its faces listed all the same.
+    let open = |name: &str, stage: usize| {
+        let mut app = external_on(fixtures, stage, name);
+        app.domain.enabled = false;
+        app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
+        app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+        app.domain.setup.faces.set(Face::ZMin, Boundary::Wall {});
+        app
+    };
+    let mut app = open("external-volume-faces", BOUNDARY_CONDITIONS);
+    app.condition_row_event(4, None, None);
+    Shot::new().save(&mut app, &dir, "external-volume-faces");
+
+    let mut app = open("external-volume-face-dialog", BOUNDARY_CONDITIONS);
+    app.condition_row_event(3, None, None);
+    app.open_boundary_dialog(None, None);
+    if let Some(dialog) = app.boundary_dialog.as_mut() {
+        dialog.boundary = Boundary::velocity(2.0);
+    }
+    Shot::new().save(&mut app, &dir, "external-volume-face-dialog");
+
+    let mut app = open("external-volume-no-inflow", SOLVE);
+    app.domain.setup.faces.set(Face::XMin, Boundary::Slip {});
+    app.toolbar_solve();
+    Shot::new().save(&mut app, &dir, "external-volume-no-inflow");
+
+    // A new study at 900×600: the six faces listed open, as they start.
+    let mut app = external_on(
+        fixtures,
+        BOUNDARY_CONDITIONS,
+        "external-volume-faces-new-study",
+    );
+    app.domain.enabled = false;
+    app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
+    app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+    // The tree scrolls: Initial conditions, under the faces, in view.
+    app.browser
+        .reveal(super::study_tree::Branch::InitialConditions.id());
+    Shot::at(SMALL).save(&mut app, &dir, "external-volume-faces-new-study-900x600");
+}
+
+/// The Solve dialog (#183) at 1280×800 and 900×600, over a meshed
+/// Internal flow case: Control with a save interval that is not a whole
+/// number of time steps (the warning and the estimate), then Solution
+/// control → Advection with First order chosen and focused.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn solve_dialog_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        for advection in [false, true] {
+            let name = if advection {
+                format!("solve-dialog-advection-{suffix}")
+            } else {
+                format!("solve-dialog-control-warning-{suffix}")
+            };
+            let folder = SceneFolder::new(&name);
+            let (mut app, _case) = super::stages::tests::open_case(folder.path());
+            app.select_branch(super::study_tree::Branch::Solve);
+            app.open_solve_dialog(None);
+            if let Some(dialog) = app.solve_dialog.as_mut() {
+                dialog.fields.fixed = true;
+                dialog.fields.save_interval = "0.0025".into();
+            }
+            let mut shot = Shot::at(size);
+            shot.frame(&mut app, vec![]);
+            if advection {
+                shot.click(&mut app, "Advection: First order");
+            }
+            shot.snap(&mut app, &dir, &name);
+        }
+    }
+}
+
+/// The External volume's faces in the 3D view (#184), as
+/// `volume-*-<size>.png` at 1280×800 and 900×600: the Boundary conditions
+/// branch with the box drawn over the model, coloured by condition with
+/// the legend (a ground plane on z-min); a face picked by a click, its row
+/// selected in the tree; and Boundary condition… opened from the view's
+/// menu on the face picked.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn external_volume_view_scenes() {
+    use fluidcraft::domain::Face;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let fixtures = tmp.path();
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let open = |name: &str| {
+            let mut app = external_on(fixtures, BOUNDARY_CONDITIONS, &format!("{name}-{suffix}"));
+            app.domain.enabled = false;
+            app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
+            app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+            app.domain.setup.faces.set(Face::ZMin, Boundary::Wall {});
+            app
+        };
+        let mut app = open("volume-faces-in-view");
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("volume-faces-in-view-{suffix}"));
+
+        // y-min, the face toward the viewer, picked by a click.
+        let mut app = open("volume-face-picked");
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![]);
+        shot.frame(&mut app, vec![]);
+        let at = app
+            .volume_cache
+            .as_ref()
+            .unwrap()
+            .point_inside(Face::YMin as usize);
+        shot.click_and_leave(&mut app, at);
+        assert_eq!(app.selected_face, Some(Face::YMin));
+        for _ in 0..12 {
+            shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        }
+        shot.snap(&mut app, &dir, &format!("volume-face-picked-{suffix}"));
+
+        // Right-click on it, then Boundary condition….
+        let mut app = open("volume-face-dialog");
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![]);
+        shot.frame(&mut app, vec![]);
+        let at = app
+            .volume_cache
+            .as_ref()
+            .unwrap()
+            .point_inside(Face::YMin as usize);
+        shot.click_at(&mut app, at, egui::PointerButton::Secondary);
+        shot.click(
+            &mut app,
+            super::boundary_conditions::BOUNDARY_CONDITION_ITEM,
+        );
+        assert!(app.boundary_dialog.is_some(), "{}", app.status);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("volume-face-dialog-{suffix}"));
+
+        // Every face a different type: the legend's six rows, the box
+        // clear of them as it is fitted and orbited with a corner down.
+        for (view, yaw_pitch) in [("fit", None), ("corner-down", Some((0.785, 0.62)))] {
+            let name = format!("volume-six-types-{view}-{suffix}");
+            let mut app = open(&name);
+            let six = [
+                Boundary::velocity(1.),
+                Boundary::pressure(0.),
+                Boundary::Slip {},
+                Boundary::MassFlowRate {
+                    mass_flow_kg_s: 0.1,
+                    reverse: false,
+                },
+                Boundary::VolumeFlowRate {
+                    volume_flow_m3_s: 1e-4,
+                    profile: fluidcraft::internal_flow::Profile::Constant,
+                    reverse: false,
+                },
+                Boundary::Wall {},
+            ];
+            for (face, boundary) in Face::ALL.into_iter().zip(six) {
+                app.domain.setup.faces.set(face, boundary);
+            }
+            if let Some((yaw, pitch)) = yaw_pitch {
+                (app.yaw, app.pitch) = (yaw, pitch);
+            }
+            let mut shot = Shot::at(size);
+            shot.frame(&mut app, vec![egui::Event::PointerGone]);
+            shot.snap(&mut app, &dir, &name);
+        }
+
+        // A model without a current preview (an older document): the box
+        // can't be sized, and the view says so.
+        let mut app = open("volume-no-preview");
+        app.preview_mesh = None;
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("volume-no-preview-{suffix}"));
+    }
 }

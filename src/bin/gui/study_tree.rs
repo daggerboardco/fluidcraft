@@ -13,7 +13,9 @@
 //! row (or the first), and the next Tab leaves it. Up and Down walk its rows,
 //! Right opens a branch or geometry piece (or goes to its first row), Left
 //! closes it (or goes to its parent), Home and End go to the first and last
-//! row, and Enter or Space opens the row. Shift+F10 or the Menu key on a row
+//! row, and Enter or Space opens the row (a Boundary condition row: its
+//! dialog). A tree too long for the window scrolls; the keys walk every row
+//! and reveal one out of view (#182). Shift+F10 or the Menu key on a row
 //! with a right-click menu (Geometry and its pieces) opens the same menu:
 //! Up and Down walk it, Enter chooses, Escape closes it and focus returns
 //! to the row.
@@ -278,8 +280,14 @@ pub(super) struct State {
     /// A selected branch with no panel of its own (the Note, Design,
     /// Scenario or Initial conditions); None: the current panel's branch.
     pub(super) selected: Option<Branch>,
-    /// The rows as last drawn, in order.
+    /// The rows as last drawn, in order: those on screen.
     pub(super) rows: Vec<TreeRow>,
+    /// Every row's id as last laid out, in order, on screen or scrolled
+    /// out of it (a long tree scrolls, #182): what the keys walk.
+    order: Vec<u64>,
+    /// A row the keys moved to while it was scrolled out of the view: it
+    /// takes focus once it is drawn.
+    pending_focus: Option<u64>,
     /// Each branch row as last drawn.
     pub(super) branch_rows: Vec<(Rect, Branch)>,
     /// Geometry pieces the user closed, by their row key.
@@ -300,6 +308,14 @@ pub(super) struct State {
     materials_menu: Option<KeyboardMenu>,
     /// A row's menu opened by Shift+F10 or the Menu key.
     pub(super) key_menu: Option<KeyMenu>,
+}
+
+impl State {
+    /// A row the keys moved to is still being scrolled into view.
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn focus_pending(&self) -> bool {
+        self.pending_focus.is_some()
+    }
 }
 
 /// A branch's right-click menu opened with the keyboard, below its row.
@@ -604,7 +620,21 @@ impl Workspace {
 
     /// The keys on a focused tree row, before the rows are drawn: Tab in
     /// and out of the tree as one stop, and the arrow keys within it.
-    fn study_tree_keys(&mut self, ctx: &egui::Context) {
+    fn study_tree_keys(&mut self, ctx: &egui::Context, after_tree: egui::Id) {
+        // A row the keys moved to off screen, now drawn: it takes focus.
+        if let Some(id) = self.study_tree.pending_focus {
+            match self.study_tree.rows.iter().find(|r| r.id == id) {
+                Some(row) => {
+                    let widget = row.widget;
+                    ctx.memory_mut(|m| m.request_focus(widget));
+                    self.study_tree.pending_focus = None;
+                }
+                None if !self.study_tree.order.contains(&id) => {
+                    self.study_tree.pending_focus = None;
+                }
+                None => {}
+            }
+        }
         let focused = ctx.memory(|m| m.focused());
         let rows = &self.study_tree.rows;
         let at = focused.and_then(|f| rows.iter().position(|r| r.widget == f));
@@ -629,49 +659,87 @@ impl Workspace {
             return;
         };
         if let Some(back) = tab {
-            // Leave from the last row forward or the first row back, so
-            // egui's own Tab order goes on past the tree.
-            let edge = if back { 0 } else { rows.len() - 1 };
-            let widget = rows[edge].widget;
+            // Leaving the tree: a row still being scrolled into view must
+            // not take focus back once it is drawn.
+            self.study_tree.pending_focus = None;
+            if !back {
+                // Forward to the panel's resize handle, the next stop: a
+                // long tree scrolls (#182), and the last row drawn may be
+                // clipped and move as it scrolls, so egui's order past it
+                // can land on another row.
+                ctx.memory_mut(|m| {
+                    m.request_focus(after_tree);
+                    m.move_focus(egui::FocusDirection::None);
+                });
+                return;
+            }
+            // Back from the first row, so egui's own Tab order goes on
+            // before the tree.
+            let widget = rows[0].widget;
             ctx.memory_mut(|m| m.request_focus(widget));
             return;
         }
         if entered {
-            let stop = rows.iter().rposition(|r| r.selected).unwrap_or(0);
-            if stop != at {
-                let (widget, id) = (rows[stop].widget, rows[stop].id);
-                ctx.memory_mut(|m| m.request_focus(widget));
-                self.browser.reveal(id);
+            match rows.iter().rposition(|r| r.selected) {
+                Some(stop) if stop != at => {
+                    let (widget, id) = (rows[stop].widget, rows[stop].id);
+                    ctx.memory_mut(|m| m.request_focus(widget));
+                    self.browser.reveal(id);
+                }
+                Some(_) => {}
+                // The selected row is scrolled out of the view (a short
+                // window, or the Output bar taking height, #187): its
+                // branch takes focus once it is drawn.
+                None => {
+                    let id = self.selected_branch().id();
+                    if self.study_tree.order.contains(&id) && rows[at].id != id {
+                        self.study_tree.pending_focus = Some(id);
+                        self.browser.reveal(id);
+                    }
+                }
             }
             return;
         }
         let take = |key: egui::Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
         let row = rows[at].clone();
+        // Walk every row laid out, not only those on screen: a long tree
+        // scrolls (#182), and a row scrolled out of view is revealed first.
+        let order = &self.study_tree.order;
+        let pos = order.iter().position(|id| *id == row.id);
+        let step = |delta: isize| -> Option<u64> {
+            let pos = pos? as isize;
+            let last = order.len().checked_sub(1)? as isize;
+            Some(order[(pos + delta).clamp(0, last) as usize])
+        };
         let mut to = None;
         if take(egui::Key::ArrowDown) {
-            to = Some((at + 1).min(rows.len() - 1));
+            to = step(1);
         } else if take(egui::Key::ArrowUp) {
-            to = Some(at.saturating_sub(1));
+            to = step(-1);
         } else if take(egui::Key::Home) {
-            to = Some(0);
+            to = order.first().copied();
         } else if take(egui::Key::End) {
-            to = Some(rows.len() - 1);
+            to = order.last().copied();
         } else if take(egui::Key::ArrowRight) {
             match row.fold {
                 Some(false) => self.fold_row(row.id, true),
-                Some(true) => to = Some((at + 1).min(rows.len() - 1)),
+                Some(true) => to = step(1),
                 None => {}
             }
         } else if take(egui::Key::ArrowLeft) {
             match row.fold {
                 Some(true) => self.fold_row(row.id, false),
-                _ => to = row.parent.and_then(|p| rows.iter().position(|r| r.id == p)),
+                _ => to = row.parent,
             }
         }
-        if let Some(to) = to {
-            let target = &self.study_tree.rows[to];
-            let (widget, id) = (target.widget, target.id);
-            ctx.memory_mut(|m| m.request_focus(widget));
+        if let Some(id) = to {
+            match self.study_tree.rows.iter().find(|r| r.id == id) {
+                Some(target) => {
+                    let widget = target.widget;
+                    ctx.memory_mut(|m| m.request_focus(widget));
+                }
+                None => self.study_tree.pending_focus = Some(id),
+            }
             self.browser.reveal(id);
         }
     }
@@ -718,6 +786,33 @@ impl Workspace {
         use geometry_tree::GeometryEvent;
         use kit::browser::Event;
         match event {
+            // Enter or a double-click on a condition's row edits it (#182).
+            // Enter on the focused row arrives as its click.
+            Event::Open(row) | Event::Click(row)
+                if matches!(
+                    target(row),
+                    Some(Target::Child {
+                        stage: BOUNDARY_CONDITIONS,
+                        ..
+                    })
+                ) && self.stage == BOUNDARY_CONDITIONS
+                    && (matches!(event, Event::Open(_))
+                        || ctx.input(|i| i.key_pressed(egui::Key::Enter))) =>
+            {
+                if let Some(Target::Child { id, .. }) = target(row) {
+                    let back = self.row_widget(child_id(BOUNDARY_CONDITIONS, id));
+                    self.condition_row_event(id, None, None);
+                    self.condition_row_event(id, Some("edit_boundary"), back);
+                }
+            }
+            // Enter or a double-click on Solve opens the Solve dialog (#183).
+            Event::Open(row) if target(row) == Some(Target::Branch(Branch::Solve)) => {
+                self.select_branch(Branch::Solve);
+                if self.selected_branch() == Branch::Solve {
+                    let back = self.row_widget(Branch::Solve.id());
+                    self.open_solve_dialog(back);
+                }
+            }
             Event::Click(row) | Event::Open(row) => match target(row) {
                 Some(Target::Branch(branch)) => self.select_branch(branch),
                 Some(Target::Child { stage, id }) => {
@@ -777,6 +872,12 @@ impl Workspace {
                 {
                     let back = self.row_widget(Branch::InitialConditions.id());
                     self.open_initial_dialog(None, back);
+                }
+                Some(Target::Branch(Branch::Solve))
+                    if action == solve_dialog::SOLVE_DIALOG_ACTION =>
+                {
+                    let back = self.row_widget(Branch::Solve.id());
+                    self.open_solve_dialog(back);
                 }
                 Some(Target::Branch(Branch::Geometry)) => {
                     let back = self.geometry_menu_return();
@@ -1047,7 +1148,12 @@ impl Workspace {
 
     /// The tree's panel on the left of the setup pages.
     pub(super) fn study_tree_panel(&mut self, root: &mut egui::Ui) {
-        self.study_tree_keys(root.ctx());
+        // The tree panel's resize handle: the Tab stop after the tree.
+        let after_tree = root
+            .scope_id()
+            .with_salt(egui::IdSalt::new("browser"))
+            .with("__resize");
+        self.study_tree_keys(root.ctx(), after_tree);
         let selected = self.selected_branch();
         let marks = self.branch_marks();
         let next = marks.next;
@@ -1056,6 +1162,15 @@ impl Workspace {
         let material_rows = self.material_rows();
         // The conditions under Boundary conditions (#150).
         let conditions = self.condition_rows();
+        // The External volume's selected face is the selected row (#184).
+        let condition_selected: Vec<bool> = (conditions.iter())
+            .map(|row| {
+                matches!(row.subject, boundary_conditions::Subject::Face(face)
+                    if self.selected_face == Some(face)
+                        && !self.domain.internal()
+                        && self.stage == BOUNDARY_CONDITIONS)
+            })
+            .collect();
         let open = |tree: &State, branch: Branch| !tree.closed.contains(&branch);
         let views: Vec<BranchView> = Branch::ALL
             .into_iter()
@@ -1143,6 +1258,9 @@ impl Workspace {
         // The Initial conditions branch's menu: Initial condition….
         let initial_menu = self.initial_menu_items();
         let initial_menu_fn = move || initial_menu.clone();
+        // The Solve branch's menu: Solve… (#183).
+        let solve_menu = self.solve_menu_items();
+        let solve_menu_fn = move || solve_menu.clone();
         let material_row_menu_fn = || {
             vec![kit::menu::Item::action(
                 "edit_material",
@@ -1216,6 +1334,7 @@ impl Workspace {
             .max_size((window * 0.25).max(min_width))
             .show(root, |ui| {
                 let mut drawn: Vec<(TreeRow, Option<Branch>, String)> = Vec::new();
+                let mut order: Vec<u64> = Vec::new();
                 let tree_scope = ui.scope_builder(
                     egui::UiBuilder::new()
                         .id_salt("design_study_tree")
@@ -1267,6 +1386,9 @@ impl Workspace {
                                         Branch::InitialConditions => {
                                             kit::browser::NodeMenu::Items(&initial_menu_fn)
                                         }
+                                        Branch::Solve => {
+                                            kit::browser::NodeMenu::Items(&solve_menu_fn)
+                                        }
                                         Branch::BoundaryConditions => {
                                             kit::browser::NodeMenu::Items(&boundary_menu_fn)
                                         }
@@ -1275,6 +1397,7 @@ impl Workspace {
                                     ..Default::default()
                                 });
                                 paint_branch(rows.ui(), &out, v);
+                                order.push(branch.id());
                                 if let Some(widget) = out.widget {
                                     drawn.push((
                                         TreeRow {
@@ -1383,7 +1506,7 @@ impl Workspace {
                                                         fold: None,
                                                         label: &row.label,
                                                         visible: None,
-                                                        selected: false,
+                                                        selected: condition_selected[index],
                                                         warning: None,
                                                         menu: kit::browser::NodeMenu::Items(
                                                             &*condition_menu_fns[index],
@@ -1397,7 +1520,7 @@ impl Workspace {
                                                     child_id(BOUNDARY_CONDITIONS, index as u32),
                                                     None,
                                                     branch.id(),
-                                                    false,
+                                                    condition_selected[index],
                                                 )
                                             })
                                             .collect()
@@ -1434,6 +1557,7 @@ impl Workspace {
                                     _ => Vec::new(),
                                 };
                                 for (out, label, id, fold, parent, selected) in children {
+                                    order.push(id);
                                     if let Some(widget) = out.widget {
                                         drawn.push((
                                             TreeRow {
@@ -1492,7 +1616,7 @@ impl Workspace {
                                 stage: BOUNDARY_CONDITIONS,
                                 id,
                             }) => (
-                                false,
+                                condition_selected.get(id as usize) == Some(&true),
                                 conditions.get(id as usize).map(|c| c.description.clone()),
                                 Branch::BoundaryConditions.depth() + 2,
                             ),
@@ -1557,6 +1681,7 @@ impl Workspace {
                     })
                     .collect();
                 self.study_tree.rows = drawn.into_iter().map(|(row, _, _)| row).collect();
+                self.study_tree.order = order;
                 // Shift+F10 or the Menu key on a focused geometry row or the
                 // Geometry branch: the row's menu, from the keyboard.
                 let focused = ctx.memory(|m| m.focused());
@@ -1639,6 +1764,22 @@ impl Workspace {
                     });
                     if menu {
                         self.open_initial_dialog(None, Some(widget));
+                    }
+                }
+                // Shift+F10, the Menu key or Enter on Solve: its one menu
+                // item, Solve… (#183).
+                let on_solve = self
+                    .study_tree
+                    .rows
+                    .iter()
+                    .find(|r| Some(r.widget) == focused)
+                    .filter(|r| r.id == Branch::Solve.id())
+                    .map(|r| r.widget);
+                if let Some(widget) = on_solve {
+                    let enter =
+                        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    if menu_key(ui) || enter {
+                        self.open_solve_dialog(Some(widget));
                     }
                 }
                 // Shift+F10 or the Menu key on Boundary conditions or a

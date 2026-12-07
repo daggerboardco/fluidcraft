@@ -52,12 +52,18 @@ pub enum Command {
 
     /// Generate an OpenFOAM case directory for a given meshing profile.
     New {
-        /// Explicit domain/BC setup as JSON; otherwise historical defaults.
-        /// The outlet pressure is `outlet_pressure_pa` (static gage, Pa,
-        /// written to 0/p as p/ρ with the fluid's density, or the default
-        /// transport properties' without --fluid); an older kinematic
-        /// `outlet_pressure` (m²/s²) is still taken and written as given;
-        /// not both.
+        /// The External volume's size and its faces' Boundary conditions as
+        /// JSON; otherwise the generated box with a Velocity inlet on x-min,
+        /// a Pressure outlet on x-max and Slip/Symmetry on the other faces.
+        /// `faces` gives any of the six faces (x-min, x-max, y-min, y-max,
+        /// z-min, z-max) a condition of Internal flow's types, e.g.
+        /// {"z-min":{"type":"wall"},"y-min":{"type":"velocity_inlet","speed":2}};
+        /// faces left out keep the default. Pressures are static gage Pa
+        /// (`pressure_pa`), written to 0/p as p/ρ with the fluid's density,
+        /// or the default transport properties' without --fluid. The older
+        /// `inlet_velocity` (x-min) and `outlet_pressure_pa` (x-max; or
+        /// kinematic `outlet_pressure`, m²/s²) are still taken for a face
+        /// `faces` leaves out.
         #[arg(long, value_parser = parse_domain)]
         domain: Option<Box<SetupJson>>,
         /// Internal flow (docs/adr/0002) as JSON: mesh the inside of the
@@ -67,12 +73,27 @@ pub enum Command {
         /// m²/s², is still taken and written as given).
         #[arg(long, value_parser = parse_internal_flow, conflicts_with_all = ["domain", "layers"], requires = "geometry")]
         internal_flow: Option<Box<SetupJson>>,
+        /// The window's External volume faces (#182) for the generated box,
+        /// when its size is not set (with `--domain` they are the setup's).
+        /// Not a command-line option: the command line gives faces in
+        /// `--domain`.
+        #[arg(skip)]
+        faces: Option<Box<crate::domain::ExternalFaces>>,
         /// Initial conditions as JSON (#151), e.g.
         /// {"velocity":[0.1,0,0],"pressure_pa":0}: the fluid's starting
         /// velocity (m/s) and static gage pressure (Pa, written to 0/p as
         /// p/ρ like the outlet pressure). Default: at rest at 0 Pa.
         #[arg(long, value_parser = parse_initial)]
         initial: Option<Box<crate::initial::Initial>>,
+        /// The Scenario's Solve settings as JSON (#157), e.g.
+        /// {"advection":"first_order"}: `advection` is `second_order` (the
+        /// default) or `first_order` (docs/adr/0026); `run_control` sets a
+        /// transient run's time step, stop time, optional `time_steps` cap
+        /// and `save_interval` (`{"seconds":…}` or `{"time_steps":…}`), in
+        /// seconds (docs/solve-settings.md, #160). A key left out takes its
+        /// default; an unknown key or value is refused.
+        #[arg(long, value_parser = parse_solve_settings)]
+        solve_settings: Option<Box<crate::solve_settings::SolveSettings>>,
         /// The Environment's absolute pressure in Pa (#150): an absolute
         /// boundary pressure is written less it. Default 101325.
         #[arg(long, value_parser = parse_environment_pressure)]
@@ -374,9 +395,26 @@ fn parse_initial(text: &str) -> std::result::Result<Box<crate::initial::Initial>
     Ok(Box::new(initial))
 }
 
+fn parse_solve_settings(
+    text: &str,
+) -> std::result::Result<Box<crate::solve_settings::SolveSettings>, String> {
+    unique_keys(text)?;
+    let settings: crate::solve_settings::SolveSettings =
+        serde_json::from_str(text).map_err(|e| format!("Solve settings: {e}"))?;
+    settings.validate().map_err(|e| e.to_string())?;
+    Ok(Box::new(settings))
+}
+
 fn parse_internal_flow(text: &str) -> std::result::Result<Box<SetupJson>, String> {
     unique_keys(text)?;
     let json = SetupJson(serde_json::from_str(text).map_err(|e| e.to_string())?);
+    // Named rather than refused as an unknown key (#157 story 25).
+    if json.0.get("outer_faces").is_some() {
+        return Err(crate::domain::INTERNAL_FLOW_OUTER_FACES.to_owned());
+    }
+    if json.0.get("faces").is_some() {
+        return Err(crate::domain::INTERNAL_FLOW_FACES.to_owned());
+    }
     let flow = json
         .internal_flow(crate::pressure::DEFAULT_PROPERTIES_DENSITY)
         .map_err(|e| e.to_string())?;
@@ -412,7 +450,9 @@ pub async fn run(args: Args) -> Result<()> {
         Command::New {
             domain,
             internal_flow,
+            faces,
             initial,
+            solve_settings,
             environment_pressure_pa,
             path,
             overwrite,
@@ -507,26 +547,41 @@ pub async fn run(args: Args) -> Result<()> {
                 anyhow::ensure!(!path.join("constant").join(filename).exists(),
                     "existing higher-priority property dictionary conflicts with generated transport properties; use a fresh case");
             }
+            let faces = faces.map(|f| *f).unwrap_or_default();
+            // External flow's faces without an inflow or a pressure are
+            // written; Solve is what they block (docs/adr/0010, #182).
+            let incomplete = match &domain {
+                Some(setup) if setup.internal.is_some() => None,
+                Some(setup) => setup.faces.missing(),
+                None => faces.missing(),
+            };
             let result = new(
                 path.clone(),
                 overwrite,
-                geometry,
-                scale,
-                layers,
-                solidcraft,
-                (
-                    domain.as_ref(),
-                    crate::initial::FieldInputs {
+                geometry.map(|input| of::GeometryProfile {
+                    input,
+                    scale,
+                    add_layers: layers,
+                    solidcraft,
+                }),
+                domain.as_ref(),
+                &of::CaseOptions {
+                    inputs: crate::initial::FieldInputs {
                         density_kg_m3: Some(density),
                         initial: initial.map(|i| *i).unwrap_or_default(),
                         environment_pressure_pa: environment_pressure_pa
                             .unwrap_or(crate::material_library::DEFAULT_PRESSURE_PA),
                     },
-                ),
+                    solve: solve_settings.map(|s| *s).unwrap_or_default(),
+                    faces,
+                },
             )
             .await;
             lock.retain_on_uncertain_cleanup(&result);
             result?;
+            if let Some(why) = incomplete {
+                println!("{why} The case is written and can be meshed; Solve needs it.");
+            }
             crate::cancellation::check()?;
             if let Some(snapshot) = material {
                 crate::materials::write_case(&path, &snapshot)?;
@@ -768,24 +823,17 @@ async fn check() -> Result<()> {
 async fn new(
     path: std::path::PathBuf,
     overwrite: bool,
-    geometry: Option<std::path::PathBuf>,
-    scale: f32,
-    layers: bool,
-    solidcraft: Option<std::path::PathBuf>,
-    // The explicit setup; the density pressures are written with and the
-    // initial conditions.
-    (domain, inputs): (Option<&crate::domain::Setup>, crate::initial::FieldInputs),
+    geometry: Option<of::GeometryProfile>,
+    // The explicit setup, if any.
+    domain: Option<&crate::domain::Setup>,
+    // The density pressures are written with, the initial conditions, the
+    // Scenario's Solve settings and the baseline box's side groups.
+    options: &of::CaseOptions,
 ) -> Result<()> {
     match geometry {
-        Some(input) => {
-            let profile = of::GeometryProfile {
-                input,
-                scale,
-                add_layers: layers,
-                solidcraft,
-            };
+        Some(profile) => {
             let geometry_path = profile.input.display().to_string();
-            of::create_case_with_setup(&path, overwrite, Some(profile), domain, &inputs).await?;
+            of::create_case_with_setup(&path, overwrite, Some(profile), domain, options).await?;
             println!(
                 "Created OpenFOAM case with geometry {} at {}",
                 geometry_path,
@@ -793,8 +841,14 @@ async fn new(
             );
         }
         None => {
-            of::create_case_with_setup(&path, overwrite, None, domain, &inputs).await?;
+            of::create_case_with_setup(&path, overwrite, None, domain, options).await?;
             println!("Created OpenFOAM case at {}", path.display());
+        }
+    }
+    // Run control (#160): the saved times and their disk use.
+    if let Some(run) = &options.solve.run_control {
+        for line in run.report(&path) {
+            println!("{line}");
         }
     }
     Ok(())
@@ -1071,7 +1125,7 @@ mod internal_flow_tests {
         };
         let written = |case: &std::path::Path| -> f64 {
             let p = std::fs::read_to_string(case.join("0/p")).unwrap();
-            let line = p.lines().find(|l| l.starts_with("outlet")).unwrap();
+            let line = p.lines().find(|l| l.starts_with("xMax")).unwrap();
             let value = line.split("uniform ").nth(1).unwrap();
             value.trim_end_matches("; }").parse().unwrap()
         };
@@ -1109,7 +1163,7 @@ mod internal_flow_tests {
                 crate::pressure::DEFAULT_PROPERTIES_DENSITY
             };
             assert_eq!(
-                saved["outlet_pressure_pa"],
+                saved["faces"]["x-max"]["pressure_pa"],
                 serde_json::json!(2.0 * density)
             );
             assert!(saved.get("outlet_pressure").is_none(), "{saved}");
@@ -1205,7 +1259,9 @@ mod internal_flow_tests {
         let command = |fluid: Option<String>, path: std::path::PathBuf| Command::New {
             domain: None,
             internal_flow: None,
+            faces: None,
             initial: None,
+            solve_settings: None,
             environment_pressure_pa: None,
             path,
             fluid: fluid.clone(),
@@ -1254,6 +1310,138 @@ mod internal_flow_tests {
                 Err("the Environment pressure must be above 0 Pa and at most 1e9 Pa".into()),
                 "{text}"
             );
+        }
+    }
+}
+
+/// The Scenario's Solve settings on the command line (#158): `new
+/// --solve-settings` JSON reaches the written case.
+#[cfg(test)]
+mod solve_settings_tests {
+    use super::*;
+
+    /// `new` with `args` after the case path; the case's `system/fvSchemes`.
+    async fn schemes(args: &[&str]) -> String {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let case = dir.path().join("case");
+        let case_arg = case.display().to_string();
+        let all = ["fluidcraft", "new", case_arg.as_str()]
+            .into_iter()
+            .chain(args.iter().copied());
+        run(Args::try_parse_from(all).unwrap()).await.unwrap();
+        std::fs::read_to_string(case.join("system/fvSchemes")).unwrap()
+    }
+
+    const SECOND_ORDER: &str = "    div(phi,U)      Gauss linearUpwind grad(U);\n";
+
+    /// With nothing set, velocity is carried with second-order advection
+    /// (docs/adr/0026); never in its bounded form, as every run is transient.
+    #[tokio::test]
+    async fn with_nothing_set_velocity_is_second_order() {
+        let written = schemes(&[]).await;
+        assert!(written.contains(SECOND_ORDER), "{written}");
+        assert!(!written.contains("upwind;"), "{written}");
+        assert!(!written.contains("bounded"), "{written}");
+    }
+
+    /// First order must be chosen; it writes the upwind scheme velocity had
+    /// before #158, with or without an explicit domain.
+    #[tokio::test]
+    async fn first_order_writes_upwind_for_velocity() {
+        const FIRST: &str = r#"{"advection":"first_order"}"#;
+        const UPWIND: &str = "    div(phi,U)      Gauss upwind;\n";
+        let domain = r#"{"envelope_min":[0,0,0],"envelope_max":[1,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"inlet_velocity":[0.25,0,0]}"#;
+        for args in [
+            vec!["--solve-settings", FIRST],
+            vec!["--domain", domain, "--solve-settings", FIRST],
+        ] {
+            let written = schemes(&args).await;
+            assert!(written.contains(UPWIND), "{args:?}: {written}");
+            assert!(!written.contains("linearUpwind"), "{args:?}: {written}");
+        }
+        let second = schemes(&["--solve-settings", r#"{"advection":"second_order"}"#]).await;
+        assert!(second.contains(SECOND_ORDER), "{second}");
+    }
+
+    /// Internal flow with k-omega SST: advection sets velocity's scheme
+    /// only; k and omega keep the schemes they had before #158.
+    #[tokio::test]
+    async fn turbulence_keeps_its_schemes_whatever_the_advection() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let stl = dir.path().join("fluid.stl");
+        std::fs::write(
+            &stl,
+            crate::internal_flow::fixtures::cylinder(5., 30., 32).to_ascii(),
+        )
+        .unwrap();
+        let stl = stl.display().to_string();
+        let flow = r#"{"cell_size":0.001,"wall_layers":0,"momentum":{"model":"k_omega_sst","turbulence_intensity":0.05,"mixing_length":0.0007},"boundaries":{"inlet":{"type":"velocity_inlet","speed":1},"outlet":{"type":"pressure_outlet","pressure_pa":0},"wall":{"type":"wall"}}}"#;
+        let internal = [
+            "--geometry",
+            stl.as_str(),
+            "--scale",
+            "0.001",
+            "--internal-flow",
+            flow,
+            "--fluid",
+            "water",
+            "--temperature-k",
+            "293.15",
+        ];
+        const TURBULENCE: [&str; 2] = [
+            "    div(phi,k)      Gauss limitedLinear 1;\n",
+            "    div(phi,omega)  Gauss limitedLinear 1;\n",
+        ];
+        let default = schemes(&internal).await;
+        assert!(default.contains(SECOND_ORDER), "{default}");
+        let first = [
+            &internal[..],
+            &["--solve-settings", r#"{"advection":"first_order"}"#],
+        ]
+        .concat();
+        let first = schemes(&first).await;
+        assert!(
+            first.contains("    div(phi,U)      Gauss upwind;\n"),
+            "{first}"
+        );
+        for written in [&default, &first] {
+            for line in TURBULENCE {
+                assert!(written.contains(line), "{line}: {written}");
+            }
+            assert!(!written.contains("bounded"), "{written}");
+        }
+    }
+
+    /// A mistyped key or value is refused when the command line is read,
+    /// before anything is written, with a message that names it.
+    #[test]
+    fn an_unknown_key_or_value_is_refused_by_name() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let case = dir.path().join("case");
+        for (given, names) in [
+            (r#"{"advektion":"first_order"}"#, "advektion"),
+            (r#"{"advection":"third_order"}"#, "third_order"),
+            (r#"{"advection":1}"#, "advection"),
+            (
+                r#"{"advection":"first_order","advection":"second_order"}"#,
+                "`advection` is assigned twice",
+            ),
+        ] {
+            let error = Args::try_parse_from([
+                "fluidcraft",
+                "new",
+                &case.display().to_string(),
+                "--solve-settings",
+                given,
+            ])
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains(names), "{given}: {error}");
+            assert!(
+                error.contains("Solve settings") || error.contains("assigned twice"),
+                "{given}: {error}"
+            );
+            assert!(!case.exists(), "{given}");
         }
     }
 }
@@ -1334,3 +1522,7 @@ mod setup_solver_tests {
         assert_eq!(exit_code(&error), EXIT_TRY_AGAIN);
     }
 }
+
+#[cfg(test)]
+#[path = "cli_faces_tests.rs"]
+mod faces_tests;

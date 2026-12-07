@@ -27,9 +27,9 @@ pub struct Openfoam {
 /// When present, `create_case_with_geometry` converts the STEP model to a
 /// normalized ASCII STL, derives the mesh bounding box from it, and generates
 /// geometry-aware `blockMeshDict` / `snappyHexMeshDict` entries that enclose
-/// the part. The generated blockMesh patches (`inlet`, `outlet`, `lowerWall`,
-/// `upperWall`, `sideWalls`) match the baseline field BCs, so cases stay
-/// consistent whether or not geometry is imported.
+/// the part. The generated blockMesh patches are the External volume's six
+/// faces (`xMin` … `zMax`, [`crate::domain::BOX_PATCHES`]), each written with
+/// its condition, whether or not geometry is imported.
 #[derive(Debug, Clone)]
 pub struct GeometryProfile {
     /// Input STEP file path.
@@ -970,29 +970,43 @@ pub async fn create_case_with_geometry(
     overwrite: bool,
     geometry: Option<GeometryProfile>,
 ) -> Result<()> {
-    create_case_with_setup(
-        case,
-        overwrite,
-        geometry,
-        None,
-        &crate::initial::FieldInputs::default(),
-    )
-    .await
+    create_case_with_setup(case, overwrite, geometry, None, &CaseOptions::default()).await
 }
 
-/// Generate a case using the explicit supported domain contract.
-/// `inputs` holds the density of the fluid the case is for (outlet and
-/// initial pressures, entered in Pa, are written to `0/p` as p/ρ,
-/// [`crate::pressure::written`]) and the initial conditions (#151). The caller writes that fluid's
-/// transport properties (or leaves the defaults, whose density is
-/// [`crate::pressure::DEFAULT_PROPERTIES_DENSITY`]).
+/// What a new case is written with besides its geometry and setup.
+#[derive(Clone, Debug, Default)]
+pub struct CaseOptions {
+    /// The density of the fluid the case is for (outlet and initial
+    /// pressures, entered in Pa, are written to `0/p` as p/ρ,
+    /// [`crate::pressure::written`]) and the initial conditions (#151).
+    pub inputs: crate::initial::FieldInputs,
+    /// The Scenario's Solve settings (#157).
+    pub solve: crate::solve_settings::SolveSettings,
+    /// The External volume's faces (#182) when its size is not set (the
+    /// generated box); a setup holds its own.
+    pub faces: crate::domain::ExternalFaces,
+}
+
+/// Generate a case using the explicit supported domain contract, or the
+/// baseline box without `setup`, written with `options`. The caller
+/// writes the fluid's transport properties (or leaves the defaults, whose
+/// density is [`crate::pressure::DEFAULT_PROPERTIES_DENSITY`]).
 pub async fn create_case_with_setup(
     case: &Path,
     overwrite: bool,
     geometry: Option<GeometryProfile>,
     setup: Option<&crate::domain::Setup>,
-    inputs: &crate::initial::FieldInputs,
+    options: &CaseOptions,
 ) -> Result<()> {
+    let CaseOptions {
+        inputs,
+        solve,
+        faces,
+    } = options;
+    solve.validate()?;
+    if setup.is_none() {
+        faces.validate_values()?;
+    }
     if let Some(setup) = setup {
         setup.validate(None)?;
         anyhow::ensure!(!overwrite, "Explicit domain setup requires a fresh case");
@@ -1014,7 +1028,7 @@ pub async fn create_case_with_setup(
     }
 
     if let Some(setup) = setup.filter(|s| s.internal.is_some()) {
-        return create_internal_case(&resolved, geometry.as_ref(), setup, inputs).await;
+        return create_internal_case(&resolved, geometry.as_ref(), setup, inputs, solve).await;
     }
 
     // Explicit imports are converted and validated before touching case contents.
@@ -1056,7 +1070,15 @@ pub async fn create_case_with_setup(
         )
         .await?;
     }
-    write_files(&resolved, geometry.as_ref(), setup, prepared, inputs).await?;
+    write_files(
+        &resolved,
+        geometry.as_ref(),
+        (setup, faces),
+        prepared,
+        inputs,
+        solve,
+    )
+    .await?;
     Ok(())
 }
 
@@ -1068,6 +1090,7 @@ async fn create_internal_case(
     geometry: Option<&GeometryProfile>,
     setup: &crate::domain::Setup,
     inputs: &crate::initial::FieldInputs,
+    solve: &crate::solve_settings::SolveSettings,
 ) -> Result<()> {
     let flow = setup.internal.as_ref().expect("internal-flow setup");
     let profile = geometry.context(
@@ -1093,6 +1116,8 @@ async fn create_internal_case(
     })
     .await
     .context("internal-flow preparation stopped")??;
+    let fv_schemes = solve.fv_schemes(&prepared.fv_schemes);
+    let control_dict = solve.control_dict(&prepared.control_dict);
     crate::cancellation::check()?;
     for sub in ["0", "system", "constant/geometry"] {
         tokio::fs::create_dir_all(case.join(sub))
@@ -1109,9 +1134,9 @@ async fn create_internal_case(
             "system/snappyHexMeshDict".into(),
             &prepared.snappy_hex_mesh_dict,
         ),
-        ("system/controlDict".into(), &prepared.control_dict),
+        ("system/controlDict".into(), &control_dict),
         ("system/decomposeParDict".into(), DECOMPOSE_DICT),
-        ("system/fvSchemes".into(), &prepared.fv_schemes),
+        ("system/fvSchemes".into(), &fv_schemes),
         ("system/fvSolution".into(), &prepared.fv_solution),
         ("0/U".into(), &prepared.u),
         ("0/p".into(), &prepared.p),
@@ -1169,9 +1194,10 @@ async fn case_exists(case: &Path) -> Result<bool> {
 async fn write_files(
     case: &Path,
     geometry: Option<&GeometryProfile>,
-    setup: Option<&crate::domain::Setup>,
+    (setup, faces): (Option<&crate::domain::Setup>, &crate::domain::ExternalFaces),
     prepared: Option<(String, String)>,
     inputs: &crate::initial::FieldInputs,
+    solve: &crate::solve_settings::SolveSettings,
 ) -> Result<()> {
     let system = case.join("system");
     let constant = case.join("constant");
@@ -1190,11 +1216,11 @@ async fn write_files(
     crate::cancellation::check()?;
     tokio::fs::write(system.join("snappyHexMeshDict"), snappy_dict).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("controlDict"), CONTROL_DICT).await?;
+    tokio::fs::write(system.join("controlDict"), external_control_dict(solve)).await?;
     crate::cancellation::check()?;
     tokio::fs::write(system.join("decomposeParDict"), DECOMPOSE_DICT).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("fvSchemes"), FV_SCHEMES).await?;
+    tokio::fs::write(system.join("fvSchemes"), external_fv_schemes(solve)).await?;
     crate::cancellation::check()?;
     tokio::fs::write(system.join("fvSolution"), FV_SOLUTION).await?;
 
@@ -1202,7 +1228,7 @@ async fn write_files(
     // snappy generator creates a wall patch for the imported triSurface, so the
     // fields must define a matching BC for that patch (audit 2026-11-05).
     let stem = geometry.map(|g| imported_surface_name(&g.input));
-    let [u, p, nut, nu_tilda] = external_fields(stem.as_deref(), setup, inputs)?;
+    let [u, p, nut, nu_tilda] = external_fields(stem.as_deref(), setup, faces, inputs)?;
     crate::cancellation::check()?;
     tokio::fs::write(case.join("0").join("U"), u).await?;
     crate::cancellation::check()?;
@@ -1230,13 +1256,16 @@ async fn write_files(
 /// into OpenFOAM syntax. One imported surface is supported per generated case.
 /// `region` and names starting `region_` are kept for refinement regions
 /// ([`crate::domain::RefinementRegion`]), whose shapes are named
-/// `region_<name>`, so a model can't take a region's name.
+/// `region_<name>`, so a model can't take a region's name. The box's patch
+/// names before #182 stay reserved too, so a model is named as it was.
 fn imported_surface_name(input: &Path) -> String {
+    const EARLIER: [&str; 5] = ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"];
     let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let reserved = ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"];
+    let reserved = crate::domain::BOX_PATCHES;
     if name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
         && !reserved.contains(&name)
+        && !EARLIER.contains(&name)
         && name != "region"
         && !name.starts_with("region_")
     {
@@ -1326,7 +1355,9 @@ pub(crate) fn external_dicts(
         }
     }
     let surface_file = format!("{stem}.stl");
-    let margin = 0.5 * bbox.max_extent();
+    // The generated box's margin ([`meshing::generated_box`], which the
+    // 3D view draws, #184).
+    let margin = meshing::generated_margin(bbox);
     let config = meshing::MeshingConfig {
         geometry: *bbox,
         box_margin: margin,
@@ -1356,32 +1387,54 @@ pub(crate) fn external_dicts(
 }
 
 /// The initial fields `0/U`, `0/p`, `0/nut` and `0/nuTilda` of an
-/// external-flow case, with a wall condition for the imported surface `stem`;
+/// external-flow case: each face of the External volume with its
+/// condition (the setup's, or `generated`'s for the generated box), and the
+/// imported surface `stem` a wall ([`crate::domain::ExternalFaces::fields`]);
 /// pressures are written as p/ρ with the density in `inputs`, and its
 /// initial conditions are the `internalField`s of `0/U` and `0/p`.
 pub(crate) fn external_fields(
     stem: Option<&str>,
     setup: Option<&crate::domain::Setup>,
+    generated: &crate::domain::ExternalFaces,
     inputs: &crate::initial::FieldInputs,
 ) -> Result<[String; 4]> {
-    let wall = |base: &str, kind: &str, value: Option<&str>| match stem {
-        Some(stem) => with_surface_bc(base, &surface_wall_bc(stem, kind, value)),
-        None => base.to_string(),
-    };
-    let (u, p) = match setup {
-        Some(s) => s.fields(stem, inputs.density_kg_m3)?,
-        None => (
-            wall(FIELD_U, "noSlip", None),
-            wall(FIELD_P, "zeroGradient", None),
-        ),
-    };
+    let faces = setup.map_or(generated, |s| &s.faces);
+    let [u, p, nut, nu_tilda] = faces.fields(stem, inputs)?;
     let (u, p) = inputs.apply(&u, &p)?;
-    Ok([
-        u,
-        p,
-        wall(FIELD_NUT, "zeroGradient", None),
-        wall(FIELD_NUTTILDA, "fixedValue", Some("uniform 1e-05")),
-    ])
+    Ok([u, p, nut, nu_tilda])
+}
+
+/// `system/controlDict` of an external-flow case with the Solve settings `solve`.
+pub(crate) fn external_control_dict(solve: &crate::solve_settings::SolveSettings) -> String {
+    solve.control_dict(CONTROL_DICT)
+}
+
+/// `template` (a dictionary the app generates) with what lies between its
+/// one `open` and the next `close` replaced by `with`; `entry` names it.
+/// The templates are the app's own: anything but one entry is a bug.
+pub(crate) fn replace_entry(
+    template: &str,
+    open: &str,
+    close: &str,
+    with: &str,
+    entry: &str,
+) -> String {
+    assert_eq!(
+        template.matches(open).count(),
+        1,
+        "the template has no single {entry} entry"
+    );
+    let start = template.find(open).unwrap() + open.len();
+    let end = start
+        + template[start..]
+            .find(close)
+            .unwrap_or_else(|| panic!("the template's {entry} entry does not end"));
+    format!("{}{with}{}", &template[..start], &template[end..])
+}
+
+/// `system/fvSchemes` of an external-flow case with the Solve settings `solve`.
+pub(crate) fn external_fv_schemes(solve: &crate::solve_settings::SolveSettings) -> String {
+    solve.fv_schemes(FV_SCHEMES)
 }
 
 /// Run `blockMesh` for the base hex mesh, then `snappyHexMesh` for
@@ -1625,34 +1678,35 @@ edges
 
 boundary
 (
-    inlet
+    xMin
     {
         type            patch;
         faces           ((0 4 7 3));
     }
-    outlet
+    xMax
     {
         type            patch;
         faces           ((1 2 6 5));
     }
-    lowerWall
+    yMin
     {
         type            patch;
         faces           ((0 1 5 4));
     }
-    upperWall
+    yMax
     {
         type            patch;
         faces           ((3 7 6 2));
     }
-    sideWalls
+    zMin
     {
         type            patch;
-        faces
-        (
-            ( 0 3 2 1 )
-            ( 4 5 6 7 )
-        );
+        faces           ((0 3 2 1));
+    }
+    zMax
+    {
+        type            patch;
+        faces           ((4 5 6 7));
     }
 );
 
@@ -1968,207 +2022,42 @@ relaxationFactors
 }
 "#;
 
-// Initial + boundary-condition field U (laminar inflow, no-slip walls).
-const FIELD_U: &str = r#"/* Fluidcraft default U */
-FoamFile {
-    version     2.0;
-    format      ascii;
-    class       volVectorField;
-    object      U;
-}
-
-dimensions      [0 1 -1 0 0 0 0];
-
-internalField   uniform (0.1 0 0);
-
-boundaryField
-{
-    inlet
-    {
-        type            fixedValue;
-        value           uniform (0.1 0 0);
-    }
-    outlet
-    {
-        type            zeroGradient;
-    }
-    lowerWall
-    {
-        type            noSlip;
-    }
-    upperWall
-    {
-        type            noSlip;
-    }
-    sideWalls
-    {
-        type            noSlip;
-    }
-};
-"#;
-
-// Initial + boundary-condition field p (reference at outlet).
-const FIELD_P: &str = r#"/* Fluidcraft default p */
-FoamFile {
-    version     2.0;
-    format      ascii;
-    class       volScalarField;
-    object      p;
-}
-
-dimensions      [0 2 -2 0 0 0 0];
-
-internalField   uniform 0;
-
-boundaryField
-{
-    inlet
-    {
-        type            zeroGradient;
-    }
-    outlet
-    {
-        type            fixedValue;
-        value           uniform 0;
-    }
-    lowerWall
-    {
-        type            zeroGradient;
-    }
-    upperWall
-    {
-        type            zeroGradient;
-    }
-    sideWalls
-    {
-        type            zeroGradient;
-    }
-};
-"#;
-
-// Initial + boundary-condition field nut (SpalartAllmaras working variable).
-// Required by the RAS momentumTransport model even when turbulence is off.
-const FIELD_NUT: &str = r#"/* Fluidcraft default nut */
-FoamFile {
-    version     2.0;
-    format      ascii;
-    class       volScalarField;
-    object      nut;
-}
-
-dimensions      [0 2 -1 0 0 0 0];
-
-internalField   uniform 0;
-
-boundaryField
-{
-    inlet
-    {
-        type            zeroGradient;
-    }
-    outlet
-    {
-        type            zeroGradient;
-    }
-    lowerWall
-    {
-        type            zeroGradient;
-    }
-    upperWall
-    {
-        type            zeroGradient;
-    }
-    sideWalls
-    {
-        type            zeroGradient;
-    }
-};
-"#;
-
-// Initial + boundary-condition field nuTilda (SpalartAllmaras transport var).
-// Required alongside nut by the RAS momentumTransport model.
-const FIELD_NUTTILDA: &str = r#"/* Fluidcraft default nuTilda */
-FoamFile {
-    version     2.0;
-    format      ascii;
-    class       volScalarField;
-    object      nuTilda;
-}
-
-dimensions      [0 2 -1 0 0 0 0];
-
-internalField   uniform 0;
-
-boundaryField
-{
-    inlet
-    {
-        type            fixedValue;
-        value           uniform 1e-05;
-    }
-    outlet
-    {
-        type            zeroGradient;
-    }
-    lowerWall
-    {
-        type            fixedValue;
-        value           uniform 1e-05;
-    }
-    upperWall
-    {
-        type            fixedValue;
-        value           uniform 1e-05;
-    }
-    sideWalls
-    {
-        type            fixedValue;
-        value           uniform 1e-05;
-    }
-};
-"#;
-
-/// Build a wall boundary-condition block for the imported-surface patch that
-/// snappyHexMesh creates from the triSurface. `value` is optional (None for
-/// noSlip / zeroGradient).
-fn surface_wall_bc(name: &str, bc_type: &str, value: Option<&str>) -> String {
-    match value {
-        Some(v) => format!(
-            "    {name}\n    {{\n        type            {bt};\n        value           {val};\n    }}\n",
-            name = name,
-            bt = bc_type,
-            val = v
-        ),
-        None => format!(
-            "    {name}\n    {{\n        type            {bt};\n    }}\n",
-            name = name,
-            bt = bc_type
-        ),
-    }
-}
-
-/// Inject a boundary-condition block into a field template's `boundaryField`,
-/// right after the `boundaryField {` opening. Used to add the imported-surface
-/// wall patch to a geometry case. Brace balance and the patch-set parser are
-/// preserved because exactly one `{` and one `}` are inserted.
-fn with_surface_bc(base: &str, entry: &str) -> String {
-    const MARKER: &str = "boundaryField\n{";
-    match base.find(MARKER) {
-        Some(pos) => {
-            let open = pos + MARKER.len();
-            let mut out = String::with_capacity(base.len() + entry.len());
-            out.push_str(&base[..open]);
-            out.push_str(entry);
-            out.push_str(&base[open..]);
-            out
-        }
-        None => base.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The 3D view draws the baseline box as the External volume of a study
+    /// with neither a model nor a set size (#184): the baseline
+    /// `blockMeshDict`'s corners are its corners.
+    #[test]
+    fn the_baseline_box_is_the_baseline_block_mesh() {
+        let b = meshing::BASELINE_BOX;
+        let vertices = BLOCK_MESH_DICT
+            .split("vertices")
+            .nth(1)
+            .and_then(|rest| rest.split(");").next())
+            .unwrap();
+        let corners: Vec<[f64; 3]> = vertices
+            .lines()
+            .filter_map(|l| {
+                l.trim()
+                    .strip_prefix('(')?
+                    .strip_suffix(')')
+                    .map(str::to_owned)
+            })
+            .map(|l| {
+                let v: Vec<f64> = l.split_whitespace().map(|c| c.parse().unwrap()).collect();
+                [v[0], v[1], v[2]]
+            })
+            .collect();
+        assert_eq!(corners.len(), 8);
+        for c in corners {
+            for i in 0..3 {
+                assert!(c[i] == b.min[i] || c[i] == b.max[i], "{c:?}");
+            }
+        }
+        assert!(BLOCK_MESH_DICT.contains("scale     1.0;"));
+    }
 
     /// Every OpenFOAM tool runs in its Case folder; one whose path OpenFOAM
     /// refuses gets the case's configDict first (docs/adr/0024), and the
@@ -2288,23 +2177,6 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn with_surface_bc_injects_patch_and_keeps_balance() {
-        let injected = with_surface_bc(FIELD_U, &surface_wall_bc("washer", "noSlip", None));
-        assert_eq!(
-            injected.matches('{').count(),
-            injected.matches('}').count(),
-            "brace balance must hold after injection"
-        );
-        assert!(injected.contains("boundaryField"));
-        assert!(injected.contains("washer"));
-        assert!(injected.contains("noSlip"));
-        // Original box patches survive.
-        for patch in ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"] {
-            assert!(injected.contains(patch), "lost box patch {patch}");
-        }
-    }
-
-    #[test]
     fn resolve_case_returns_absolute_path() {
         // A relative input is resolved against the current directory into an
         // absolute path, so `-case` is unambiguous regardless of cwd.
@@ -2408,7 +2280,7 @@ mod tests {
         assert!(dir.join("0").join("p").exists());
         // Every patch defined in blockMeshDict must have matching BCs in U.
         let u_text = std::fs::read_to_string(dir.join("0").join("U")).unwrap_or_default();
-        for patch in ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"] {
+        for patch in crate::domain::BOX_PATCHES {
             assert!(
                 u_text.contains(patch),
                 "U boundary conditions must define patch '{patch}'"
@@ -2416,6 +2288,16 @@ mod tests {
         }
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    // The patches of a field file the app writes, one line each
+    // (`name { type ...; }`) in its `boundaryField`.
+    fn field_patch_names(text: &str) -> Vec<String> {
+        let start = text.find("boundaryField\n{\n").expect("a boundaryField") + 16;
+        (text[start..].lines())
+            .take_while(|line| *line != "}")
+            .filter_map(|line| line.split_once(" {").map(|(name, _)| name.to_string()))
+            .collect()
     }
 
     // Extract the ordered list of patch names declared in a dictionary's
@@ -2490,8 +2372,8 @@ mod tests {
         }
 
         let mut mesh = patch_names(&read("system/blockMeshDict"), "boundary");
-        let mut u = patch_names(&read("0/U"), "boundaryField");
-        let mut p = patch_names(&read("0/p"), "boundaryField");
+        let mut u = field_patch_names(&read("0/U"));
+        let mut p = field_patch_names(&read("0/p"));
         mesh.sort();
         u.sort();
         p.sort();
@@ -3088,6 +2970,12 @@ mod surface_name_tests {
             "lowerWall",
             "upperWall",
             "sideWalls",
+            "xMin",
+            "xMax",
+            "yMin",
+            "yMax",
+            "zMin",
+            "zMax",
             "1part",
             "part-name",
             "a.b",

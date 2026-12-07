@@ -21,12 +21,64 @@ use fluidcraft::face_raster::{self, Camera, FaceRaster};
 use fluidcraft::step_faces::{self, FaceGroup};
 use std::sync::Arc;
 
+use fluidcraft::meshing::BoundingBox;
+
+/// The height of a legend row, in points.
+pub(super) const LEGEND_ROW: f32 = 18.0;
+
+/// The room the legend leaves under its last row for the hint line, beside
+/// the hint's own height, in points.
+const LEGEND_FOOT: f32 = 20.0;
+
+/// The band at the bottom of the view an External flow framing leaves for
+/// the legend and the hint line, in points (#184): the External volume's
+/// largest legend, a row for each of its six faces when every face has a
+/// different type, over two lines of hint (the Boundary conditions view's
+/// hint takes one at 1280×800 and two at 900×600), and a margin. It does
+/// not depend on the view's width or the conditions, so the model keeps
+/// its size and place on every branch (the others' views are narrower)
+/// and when a condition changes.
+pub(super) fn legend_room(ui: &egui::Ui, rect: Rect) -> f32 {
+    let hint = 2.0 * layout_hint(ui, rect, "·".into()).size().y;
+    LEGEND_FOOT + hint + LEGEND_ROW * fluidcraft::domain::Face::ALL.len() as f32 + 8.0
+}
+
+/// The view's fit before zoom and pan, for a frame of largest size
+/// `extent` and diagonal `diagonal`: the screen point its centre is drawn
+/// at and the points per unit, both in proportion to the view's smaller
+/// side, so a model keeps its size and place relative to the view on
+/// every branch. A model is fitted on its largest size, 0.65 of that side,
+/// about the view's centre. With the External volume (`room`, the band
+/// [`legend_room`] leaves, #184) the box and model are fitted on their
+/// diagonal, 0.7 of that side but no more than the height above the band,
+/// about the centre of the view above it: whichever way the view is
+/// orbited the box stays inside a circle of that diameter, clear of the
+/// legend and the hint line at the bottom.
+pub(super) fn fit(rect: Rect, extent: f64, diagonal: f64, room: Option<f32>) -> (egui::Pos2, f64) {
+    let side = f64::from(rect.width().min(rect.height()));
+    match room {
+        Some(room) => {
+            let above = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - room));
+            let across = (side * 0.7).min(f64::from(above.height().max(1.)));
+            (above.center(), across / diagonal.max(f64::EPSILON))
+        }
+        None => (rect.center(), side * 0.65 / extent.max(f64::EPSILON)),
+    }
+}
+
+/// How opaque the External volume's faces are drawn over the model.
+pub(super) const VOLUME_OPACITY: f32 = 0.45;
+
 /// Most raster pixels drawn for the view; a larger viewport is drawn at
 /// a lower resolution and scaled up.
 pub(super) const RASTER_PIXEL_LIMIT: usize = 4_000_000;
 
+/// The grey the view draws a wall in: faces with no condition, and an
+/// External volume face with a No-slip wall (#184).
+pub(super) const WALL_GREY: Color32 = Color32::from_gray(170);
+
 /// Highlight mixed into a selected face.
-const SELECTED: Color32 = Color32::from_rgb(255, 214, 0);
+pub(super) const SELECTED: Color32 = Color32::from_rgb(255, 214, 0);
 
 /// What the depth buffer was drawn for: the faces, the viewport and the
 /// camera. Another key draws it again.
@@ -42,14 +94,24 @@ struct RasterKey {
     pitch: f64,
     zoom: f32,
     pan: egui::Vec2,
+    /// The band left for the legend with an External volume frame.
+    room: Option<f32>,
 }
 
 /// The faces as last drawn: their bounds, the depth buffer and the coloured
 /// image, each kept until what it depends on changes.
 pub(super) struct FaceCache {
     faces: Arc<Vec<FaceGroup>>,
+    /// The bounds the view is framed on (#184: the External volume's too),
+    /// when not the faces' own.
+    frame: Option<BoundingBox>,
     centre: [f64; 3],
+    /// The frame's largest size, and its diagonal.
     extent: f64,
+    diagonal: f64,
+    /// How opaque the faces are painted (the External volume's are
+    /// translucent, #184).
+    pub(super) opacity: f32,
     key: Option<RasterKey>,
     pub(super) raster: FaceRaster,
     /// The viewport the raster covers and its pixels per point.
@@ -60,7 +122,7 @@ pub(super) struct FaceCache {
     /// Which faces are drawn with stripes (a boundary condition's).
     stripes: Vec<bool>,
     texture: Option<egui::TextureHandle>,
-    hover_at: Option<egui::Pos2>,
+    pub(super) hover_at: Option<egui::Pos2>,
     /// How many times the depth buffer and the image were made.
     pub(super) rasterized: usize,
     pub(super) coloured: usize,
@@ -73,20 +135,29 @@ impl FaceCache {
         &self.colours
     }
 
-    fn new(faces: Arc<Vec<FaceGroup>>) -> Option<Self> {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for v in faces.iter().flat_map(|f| f.triangles.iter().flatten()) {
-            for i in 0..3 {
-                lo[i] = lo[i].min(v[i]);
-                hi[i] = hi[i].max(v[i]);
+    /// The cache of `faces`, framed on `frame` (in the faces' units) or,
+    /// without one, on the faces' own bounds.
+    fn new(faces: Arc<Vec<FaceGroup>>, frame: Option<BoundingBox>) -> Option<Self> {
+        let BoundingBox { min: lo, max: hi } = frame.unwrap_or_else(|| {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for v in faces.iter().flat_map(|f| f.triangles.iter().flatten()) {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(v[i]);
+                    hi[i] = hi[i].max(v[i]);
+                }
             }
-        }
+            BoundingBox { min: lo, max: hi }
+        });
         let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max);
+        let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
         (extent.is_finite() && extent > 0.).then(|| FaceCache {
             faces,
+            frame,
+            opacity: 1.,
             centre: std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5),
             extent,
+            diagonal,
             key: None,
             raster: FaceRaster {
                 width: 0,
@@ -133,14 +204,15 @@ impl FaceCache {
             .min(side / rect.height().max(1.));
         let width = ((rect.width() * ppp).round() as usize).clamp(1, side as usize);
         let height = ((rect.height() * ppp).round() as usize).clamp(1, side as usize);
-        let origin = (rect.center() + key.pan - rect.min) * ppp;
+        let (at, points) = fit(rect, self.extent, self.diagonal, key.room);
+        let origin = (at + key.pan - rect.min) * ppp;
         self.camera = Camera {
             right: axes.right,
             up: axes.up,
             back: axes.back,
             centre: self.centre,
             origin: [f64::from(origin.x), f64::from(origin.y)],
-            scale: f64::from(rect.width().min(rect.height()) * 0.65 * key.zoom * ppp) / self.extent,
+            scale: points * f64::from(key.zoom * ppp),
         };
         self.raster = face_raster::rasterize_shown(
             &self.faces,
@@ -170,11 +242,50 @@ impl FaceCache {
         self.raster.face_at([f64::from(p.x), f64::from(p.y)])
     }
 
+    /// The screen position a point of the faces is drawn at.
+    pub(super) fn to_screen(&self, v: [f64; 3]) -> egui::Pos2 {
+        let ([x, y], _) = self.camera.project(v);
+        self.rect.min + vec2(x as f32, y as f32) / self.pixels_per_point
+    }
+
+    /// Tests: a screen point inside face `face` as drawn, a pixel whose
+    /// neighbours all show the same face, nearest the middle of those.
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn point_inside(&self, face: usize) -> egui::Pos2 {
+        let r = &self.raster;
+        let at = |x: usize, y: usize| {
+            self.rect.min + vec2(x as f32 + 0.5, y as f32 + 0.5) / self.pixels_per_point
+        };
+        let mut points = Vec::new();
+        for y in 2..r.height.saturating_sub(2) {
+            for x in 2..r.width.saturating_sub(2) {
+                let solid = (y - 2..=y + 2)
+                    .all(|v| (x - 2..=x + 2).all(|u| r.face[v * r.width + u] == face as u32));
+                if solid {
+                    points.push(at(x, y));
+                }
+            }
+        }
+        assert!(!points.is_empty(), "face {face} is in view");
+        let mid =
+            points.iter().fold(egui::Vec2::ZERO, |m, p| m + p.to_vec2()) / points.len() as f32;
+        let p = *points
+            .iter()
+            .min_by(|a, b| {
+                (a.to_vec2() - mid)
+                    .length()
+                    .total_cmp(&(b.to_vec2() - mid).length())
+            })
+            .unwrap();
+        assert_eq!(self.face_at(p), Some(face));
+        p
+    }
+
     /// Paint the faces in `colours`, recolouring only when they changed.
     /// Faces in `stripes` are drawn with diagonal stripes of a lighter
     /// shade, so a condition reads apart from a plain wall also without
     /// its colour.
-    fn paint(&mut self, ui: &egui::Ui, colours: Vec<Color32>, stripes: Vec<bool>) {
+    pub(super) fn paint(&mut self, ui: &egui::Ui, colours: Vec<Color32>, stripes: Vec<bool>) {
         if self.texture.is_none() || colours != self.colours || stripes != self.stripes {
             let width = self.raster.width.max(1);
             // Stripes about 6 points wide whatever the resolution.
@@ -219,7 +330,7 @@ impl FaceCache {
                 texture.id(),
                 self.rect,
                 Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                Color32::WHITE,
+                Color32::WHITE.gamma_multiply(self.opacity),
             );
         }
     }
@@ -236,6 +347,10 @@ pub(super) fn region_colour_in(name: &str, custom: &[String]) -> Color32 {
 pub(super) enum Hint {
     /// Faces drawn for picking (Boundary conditions).
     Picking,
+    /// The External volume's faces drawn for picking (#184).
+    Volume,
+    /// The External volume not drawn: the model has no current preview.
+    PreviewForVolume,
     /// The model's shaded faces, without picking.
     Faces,
     /// A wireframe.
@@ -250,21 +365,124 @@ pub(super) fn viewport_hint(ui: &egui::Ui, rect: Rect, hint: Hint) -> Arc<egui::
         Hint::Picking => {
             "Click a face to select · Shift or Ctrl+click adds · right-click or Shift+F10 for Boundary condition… · right-drag orbit · middle-drag pan · wheel zoom"
         }
+        Hint::Volume => {
+            "Click a face of the External volume to select · right-click or Shift+F10 for Boundary condition… · right-drag orbit · middle-drag pan · wheel zoom"
+        }
+        Hint::PreviewForVolume => {
+            return layout_hint(ui, rect, format!(
+                "{} · right-drag orbit · middle-drag pan · wheel zoom",
+                super::volume_view::PREVIEW_FOR_VOLUME
+            ));
+        }
         Hint::Faces => "Model faces · right-drag orbit · middle-drag pan · wheel zoom",
         Hint::Wireframe => "Surface wireframe · right-drag orbit · middle-drag pan · wheel zoom",
         Hint::Camera => "Right-drag orbit · middle-drag pan · wheel zoom",
     };
+    layout_hint(ui, rect, text.into())
+}
+
+fn layout_hint(ui: &egui::Ui, rect: Rect, text: String) -> Arc<egui::Galley> {
     ui.painter().layout(
-        text.into(),
+        text,
         egui::FontId::proportional(12.0),
         Tokens::get().text_dim,
         (rect.width() - 24.0).max(40.0),
     )
 }
 
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+/// Make the cache in `slot` for `faces` framed on `frame` if it is for
+/// other faces or another frame, and draw its depth buffer again if the
+/// camera, the viewport or the faces `shown` changed; true when it was
+/// drawn again.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn refresh_cache(
+    slot: &mut Option<FaceCache>,
+    ui: &egui::Ui,
+    rect: Rect,
+    axes: kit::view_compass::ViewAxes,
+    faces: &Arc<Vec<FaceGroup>>,
+    frame: Option<BoundingBox>,
+    shown: Vec<bool>,
+    (yaw, pitch, zoom, pan): (f64, f64, f32, egui::Vec2),
+) -> bool {
+    if slot
+        .as_ref()
+        .is_none_or(|cache| !Arc::ptr_eq(&cache.faces, faces) || cache.frame != frame)
+    {
+        *slot = FaceCache::new(faces.clone(), frame);
+    }
+    let key = RasterKey {
+        faces: Arc::as_ptr(faces) as usize,
+        shown,
+        max_texture_side: ui.input(|i| i.max_texture_side),
+        rect,
+        pixels_per_point: ui.ctx().pixels_per_point(),
+        yaw,
+        pitch,
+        zoom,
+        pan,
+        room: frame.map(|_| legend_room(ui, rect)),
+    };
+    let Some(cache) = slot.as_mut() else {
+        return false;
+    };
+    let before = cache.rasterized;
+    cache.update(key, axes);
+    cache.rasterized != before
+}
+
+pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// A face's colour with the selection and hover highlights mixed in, as
+/// the model's faces (#150) and the External volume's (#184) are drawn.
+pub(super) fn highlighted(colour: Color32, selected: bool, hovered: bool) -> Color32 {
+    let colour = if selected {
+        mix(colour, SELECTED, 0.55)
+    } else {
+        colour
+    };
+    if hovered {
+        mix(colour, Color32::WHITE, 0.4)
+    } else {
+        colour
+    }
+}
+
+/// What the pointer did over a view of picked faces this frame: the face
+/// under it, and the point clicked with the face there; never over the
+/// view compass.
+pub(super) struct Pointer {
+    pub(super) hover: Option<usize>,
+    pub(super) at: Option<egui::Pos2>,
+    pub(super) pick: Option<usize>,
+}
+
+impl FaceCache {
+    /// The pointer over `response`, picking the hovered face again only
+    /// when the pointer moved or the drawing changed (`redrawn`); else the
+    /// face last hovered, `hover`, stays.
+    pub(super) fn pointer(
+        &mut self,
+        response: &egui::Response,
+        compass: Rect,
+        redrawn: bool,
+        hover: Option<usize>,
+    ) -> Pointer {
+        let outside = |p: &egui::Pos2| !compass.contains(*p);
+        let over = response.hover_pos().filter(outside);
+        let hover = if over != self.hover_at || redrawn {
+            self.hover_at = over;
+            over.and_then(|p| self.face_at(p))
+        } else {
+            hover
+        };
+        let at = response.interact_pointer_pos().filter(outside);
+        let pick = at.and_then(|p| self.face_at(p));
+        Pointer { hover, at, pick }
+    }
 }
 
 /// "1 face" or "3 faces".
@@ -344,66 +562,40 @@ impl Workspace {
         let Some(cache) = self.face_cache.as_mut() else {
             return;
         };
-        // Pick again only when the pointer moved or the drawing changed.
-        let pointer = response.hover_pos().filter(|p| !compass.contains(*p));
-        if pointer != cache.hover_at || redrawn {
-            cache.hover_at = pointer;
-            self.face_hover = pointer.and_then(|p| cache.face_at(p));
-        }
-        let click_at = response
-            .interact_pointer_pos()
-            .filter(|p| !compass.contains(*p));
-        let pick = click_at.and_then(|p| cache.face_at(p));
-        if response.clicked_by(egui::PointerButton::Primary) && click_at.is_some() {
+        let pointer = cache.pointer(response, compass, redrawn, self.face_hover);
+        self.face_hover = pointer.hover;
+        if response.clicked_by(egui::PointerButton::Primary) && pointer.at.is_some() {
             let extend = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command);
             let before = self.face_selection.clone();
-            self.face_selection.click(pick, extend);
+            self.face_selection.click(pointer.pick, extend);
             if before != self.face_selection {
                 self.announce_selection();
             }
         }
-        // Right-click on a face outside the selection selects it first;
-        // over the compass it does nothing.
-        let mut open = None;
-        if response.secondary_clicked() && click_at.is_some() {
-            if let Some(face) = pick.filter(|f| !self.face_selection.contains(*f)) {
+        // Right-click on a face outside the selection selects it first.
+        if response.secondary_clicked() && pointer.at.is_some() {
+            if let Some(face) = pointer.pick.filter(|f| !self.face_selection.contains(*f)) {
                 self.face_selection.click(Some(face), false);
                 self.announce_selection();
             }
-            self.face_menu_at = click_at;
-            open = Some(true);
         }
-        let keyboard = response.has_focus()
-            && ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
-                    || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
-            });
-        if keyboard {
-            self.face_menu_at = Some(rect.center());
-            self.face_menu_focus_first = true;
-            open = Some(true);
-        }
-        if response.clicked_by(egui::PointerButton::Primary) {
-            open = Some(false);
-        }
+        let open = self.view_menu_open(ui, response, rect, pointer.at);
         let (colours, stripes): (Vec<Color32>, Vec<bool>) = self
             .condition_colours()
             .into_iter()
             .enumerate()
-            .map(|(index, (mut colour, striped))| {
-                if self.face_selection.contains(index) {
-                    colour = mix(colour, SELECTED, 0.55);
-                }
-                if self.face_hover == Some(index) {
-                    colour = mix(colour, Color32::WHITE, 0.4);
-                }
-                (colour, striped)
+            .map(|(index, (colour, striped))| {
+                let selected = self.face_selection.contains(index);
+                (
+                    highlighted(colour, selected, self.face_hover == Some(index)),
+                    striped,
+                )
             })
             .unzip();
         if let Some(cache) = self.face_cache.as_mut() {
             cache.paint(ui, colours, stripes);
         }
-        self.face_legend(ui, rect, Hint::Picking);
+        let _ = self.face_legend(ui, rect, Hint::Picking);
         self.face_menu(ui, response, open);
     }
 
@@ -417,30 +609,27 @@ impl Workspace {
         axes: kit::view_compass::ViewAxes,
         faces: &Arc<Vec<FaceGroup>>,
     ) -> bool {
-        if self
-            .face_cache
-            .as_ref()
-            .is_none_or(|cache| !Arc::ptr_eq(&cache.faces, faces))
-        {
-            self.face_cache = FaceCache::new(faces.clone());
-        }
-        let key = RasterKey {
-            faces: Arc::as_ptr(faces) as usize,
-            shown: self.shown_faces(),
-            max_texture_side: ui.input(|i| i.max_texture_side),
+        // On External flow the model is framed with its External volume on
+        // every Setup branch (#184), in the model's own units.
+        let scale = f64::from(self.scale);
+        let frame = (self.view_frame())
+            .filter(|_| scale > 0.)
+            .map(|frame| BoundingBox {
+                min: frame.min.map(|v| v / scale),
+                max: frame.max.map(|v| v / scale),
+            });
+        let shown = self.shown_faces();
+        let view = (self.yaw, self.pitch, self.zoom, self.pan);
+        refresh_cache(
+            &mut self.face_cache,
+            ui,
             rect,
-            pixels_per_point: ui.ctx().pixels_per_point(),
-            yaw: self.yaw,
-            pitch: self.pitch,
-            zoom: self.zoom,
-            pan: self.pan,
-        };
-        let Some(cache) = self.face_cache.as_mut() else {
-            return false;
-        };
-        let before = cache.rasterized;
-        cache.update(key, axes);
-        cache.rasterized != before
+            axes,
+            faces,
+            frame,
+            shown,
+            view,
+        )
     }
 
     /// Draw the model's faces shaded in their regions' colours, as Geometry
@@ -472,7 +661,7 @@ impl Workspace {
             .map(|index| match conditions.get(index) {
                 _ if by_material => (body, false),
                 Some(&paint) => paint,
-                None => (Color32::from_gray(170), false),
+                None => (WALL_GREY, false),
             })
             .unzip();
         if let Some(cache) = self.face_cache.as_mut() {
@@ -480,18 +669,65 @@ impl Workspace {
         }
         if by_material {
             self.paint_material_legend(ui, rect, Hint::Faces);
-        } else {
-            self.face_legend(ui, rect, Hint::Faces);
+        } else if self.volume_box().is_none() {
+            // The External volume draws its own legend (#184).
+            let _ = self.face_legend(ui, rect, Hint::Faces);
         }
+    }
+
+    /// Whether the view's menu opens (Some(true)), closes (Some(false)) or
+    /// stays as it is: a right-click at `at` opens it there (the caller
+    /// selects the face first), the Menu key or Shift+F10 with the view
+    /// focused opens it at the centre with its first item focused, and a
+    /// click closes it.
+    pub(super) fn view_menu_open(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        rect: Rect,
+        at: Option<egui::Pos2>,
+    ) -> Option<bool> {
+        let mut open = None;
+        if response.secondary_clicked() && at.is_some() {
+            self.face_menu_at = at;
+            open = Some(true);
+        }
+        let keyboard = response.has_focus()
+            && ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+                    || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+            });
+        if keyboard {
+            self.face_menu_at = Some(rect.center());
+            self.face_menu_focus_first = true;
+            open = Some(true);
+        }
+        if response.clicked_by(egui::PointerButton::Primary) {
+            open = Some(false);
+        }
+        open
     }
 
     /// The view's menu on Boundary conditions: Boundary condition… for the
     /// selected faces, and Clear selection.
-    fn face_menu(&mut self, ui: &egui::Ui, response: &egui::Response, open: Option<bool>) {
+    /// On External flow the selection is one face of the External volume
+    /// (#184).
+    pub(super) fn face_menu(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        open: Option<bool>,
+    ) {
         let mut condition = false;
         let mut clear = false;
         let mut focused = false;
-        let selected = self.face_selection.len();
+        let selected = match self.volume_box() {
+            Some(_) => self
+                .selected_face
+                .map(|face| format!("{} selected", face.key())),
+            None => (!self.face_selection.is_empty())
+                .then(|| format!("{} selected", faces_count(self.face_selection.len()))),
+        };
         let at = self.face_menu_at.unwrap_or(response.rect.center());
         let mut focus_first = std::mem::take(&mut self.face_menu_focus_first);
         let mut first = |ui: &egui::Ui, r: &egui::Response| {
@@ -503,10 +739,8 @@ impl Workspace {
             .open_memory(open.map(egui::SetOpenCommand::Bool))
             .at_position(at)
             .show(|ui| {
-                if selected == 0 {
-                    ui.label("No faces selected");
-                } else {
-                    ui.label(format!("{} selected", faces_count(selected)));
+                if let Some(selected) = &selected {
+                    ui.label(selected);
                     let r = ui.button(super::boundary_conditions::BOUNDARY_CONDITION_ITEM);
                     first(ui, &r);
                     focused |= r.has_focus();
@@ -514,6 +748,8 @@ impl Workspace {
                         condition = true;
                         ui.close();
                     }
+                } else {
+                    ui.label("No faces selected");
                 }
                 let r = ui.button("Clear selection");
                 first(ui, &r);
@@ -527,7 +763,10 @@ impl Workspace {
         if condition {
             self.open_boundary_dialog(None, Some(response.id));
         }
-        if clear {
+        if clear && self.volume_box().is_some() {
+            self.selected_face = None;
+            self.status = "Face selection cleared".into();
+        } else if clear {
             self.face_selection.clear();
             self.announce_selection();
         }
@@ -543,27 +782,32 @@ impl Workspace {
 
     /// The legend, bottom left above the hint: each condition's swatch,
     /// name, type and faces, then the walls.
-    fn face_legend(&self, ui: &egui::Ui, rect: Rect, hint: Hint) {
+    /// Returns the area it covers.
+    pub(super) fn face_legend(&self, ui: &egui::Ui, rect: Rect, hint: Hint) -> Rect {
         let t = Tokens::get();
+        let mut covered = Rect::NOTHING;
         let entries = self.condition_legend();
-        let row = 18.0;
+        let row = LEGEND_ROW;
         let hint = viewport_hint(ui, rect, hint).size().y;
-        let top = rect.bottom() - 20.0 - hint - row * entries.len() as f32;
+        let top = rect.bottom() - LEGEND_FOOT - hint - row * entries.len() as f32;
         let painter = ui.painter().with_clip_rect(rect);
         for (i, (colour, text)) in entries.into_iter().enumerate() {
             let y = top + row * i as f32;
-            painter.rect_filled(
-                Rect::from_min_size(pos2(rect.left() + 12.0, y + 3.0), vec2(12.0, 12.0)),
-                2,
-                colour,
-            );
-            painter.text(
+            let swatch = Rect::from_min_size(pos2(rect.left() + 12.0, y + 3.0), vec2(12.0, 12.0));
+            painter.rect_filled(swatch, 2, colour);
+            covered = covered.union(swatch);
+            covered = covered.union(painter.text(
                 pos2(rect.left() + 30.0, y + 9.0),
                 egui::Align2::LEFT_CENTER,
                 text,
                 egui::FontId::proportional(13.0),
                 t.text,
-            );
+            ));
         }
+        covered
     }
 }
+
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "volume_view_tests.rs"]
+mod volume_view_tests;

@@ -1625,10 +1625,13 @@ fn the_tree_nests_slices_under_results_with_eye_toggles() {
         let ctx = context();
         let mut app = slices_app(&ctx, size);
         app.toolbar_slice();
-        let out = (0..3)
-            .map(|_| frame_at(&mut app, &ctx, size, vec![]))
-            .last()
-            .unwrap();
+        // A long tree scrolls (#182): the Results rows as shown.
+        let out = crate::stage_layout_tests::reveal_row(
+            &mut app,
+            &ctx,
+            size,
+            crate::study_tree::Branch::Results.id(),
+        );
         let names: Vec<&str> = app.slice_rows.iter().map(|(_, _, n)| n.as_str()).collect();
         assert_eq!(names, ["Plane 1", "Plane 2"], "{size:?}");
         let results = app.branch_rect(crate::study_tree::Branch::Results);
@@ -1802,15 +1805,18 @@ fn the_offset_slider_reaches_past_the_fluid() {
 #[cfg(feature = "gui-tests")]
 #[test]
 fn a_slice_that_misses_says_so_in_its_row_and_pane_not_over_the_view() {
-    use crate::stage_layout_tests::{context, frame_at, SIZES};
+    use crate::stage_layout_tests::{context, SIZES};
     for size in SIZES {
         let ctx = context();
         let mut app = slices_app(&ctx, size);
         app.fields.set_plane(Axis::Z, 9.0);
-        let out = (0..3)
-            .map(|_| frame_at(&mut app, &ctx, size, vec![]))
-            .last()
-            .unwrap();
+        // A long tree scrolls (#182): the Results rows as shown.
+        let out = crate::stage_layout_tests::reveal_row(
+            &mut app,
+            &ctx,
+            size,
+            crate::study_tree::Branch::Results.id(),
+        );
         let (canvas, _) = app.fields.layout.unwrap();
         let texts: Vec<(String, Rect)> = out
             .shapes

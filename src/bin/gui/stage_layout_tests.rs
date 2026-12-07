@@ -34,6 +34,21 @@ pub(super) fn frame_at(
     output
 }
 
+/// Scroll the Design study tree to row `id` (a long tree scrolls, #182)
+/// and draw until it settles; the last frame's output.
+pub(super) fn reveal_row(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    id: u64,
+) -> egui::FullOutput {
+    app.browser.reveal(id);
+    for _ in 0..12 {
+        frame_at(app, ctx, size, vec![]);
+    }
+    frame_at(app, ctx, size, vec![])
+}
+
 pub(super) fn frame(
     app: &mut Workspace,
     ctx: &egui::Context,
@@ -811,6 +826,13 @@ fn key_focus(
 ) -> Option<String> {
     frame_at(app, ctx, size, vec![key(pressed, egui::Modifiers::NONE)]);
     frame_at(app, ctx, size, vec![]);
+    // A row scrolled out of view is revealed first, then focused (#182).
+    for _ in 0..30 {
+        if !app.study_tree.focus_pending() {
+            break;
+        }
+        frame_at(app, ctx, size, vec![]);
+    }
     focused_node(frame_at(app, ctx, size, vec![])).0
 }
 
@@ -822,6 +844,14 @@ fn settled_tree_focus(
     size: egui::Vec2,
 ) -> (Option<String>, bool) {
     frame_at(app, ctx, size, vec![]);
+    // A selected row scrolled out of view is revealed first, then focused
+    // (#182; the Output bar leaves the tree less height, #187).
+    for _ in 0..30 {
+        if !app.study_tree.focus_pending() {
+            break;
+        }
+        frame_at(app, ctx, size, vec![]);
+    }
     let (label, tree) = focused_node(frame_at(app, ctx, size, vec![]));
     let item = tree
         .nodes
@@ -969,6 +999,13 @@ fn the_tree_is_walked_with_the_arrow_keys_and_enter_opens_a_branch() {
             "Unassigned",
             "External volume",
             "Boundary conditions",
+            // Its rows: the External volume's six faces (#182).
+            "x-min · Velocity",
+            "x-max · Pressure",
+            "y-min · Slip/Symmetry",
+            "y-max · Slip/Symmetry",
+            "z-min · Slip/Symmetry",
+            "z-max · Slip/Symmetry",
             "Initial conditions",
             "Mesh",
         ];
@@ -1031,6 +1068,19 @@ fn the_tree_is_walked_with_the_arrow_keys_and_enter_opens_a_branch() {
         );
         frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(app.route(), Route::Setup(SOLVE), "{size:?}");
+        // Enter on Solve also opens the Solve dialog (#183); Escape
+        // closes it and focus comes back to the row.
+        assert!(app.solve_dialog.is_some(), "{size:?}");
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(Escape, egui::Modifiers::NONE)],
+        );
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        assert!(app.solve_dialog.is_none(), "{size:?}");
         assert!(labels(frame_at(&mut app, &ctx, size, vec![]))
             .iter()
             .any(|l| l == "Start simulation"));
@@ -1678,7 +1728,7 @@ fn leftover_setup_text_is_gone() {
 }
 
 /// Every painted text in `output`, with its screen rect.
-fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
+pub(super) fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
     output
         .shapes
         .iter()
@@ -1699,9 +1749,10 @@ fn branch_names_never_run_into_their_inline_settings() {
         let mut app = Workspace::default();
         app.navigate(Route::Setup(PHYSICS));
         frame_at(&mut app, &ctx, size, vec![]);
-        let texts = painted_texts(&frame_at(&mut app, &ctx, size, vec![]));
         let mut rows = 0;
         for branch in Branch::ALL {
+            // A long tree scrolls (#182): each row as it is shown.
+            let texts = painted_texts(&reveal_row(&mut app, &ctx, size, branch.id()));
             let rect = app.branch_rect(branch);
             let name = app.branch_name(branch);
             let settings = app.branch_settings(branch);
@@ -1733,7 +1784,7 @@ fn branch_names_never_run_into_their_inline_settings() {
                 );
             }
         }
-        assert!(rows >= 5, "{size:?}: settings shown inline: {texts:?}");
+        assert!(rows >= 5, "{size:?}: settings shown inline in {rows} rows");
     }
 }
 
@@ -1758,6 +1809,8 @@ fn every_branch_row_is_a_tree_item_with_its_state_as_description() {
         assert_eq!(container.1.label(), Some(study_tree::TREE_NAME));
         for branch in Branch::ALL {
             let name = app.branch_name(branch);
+            // A long tree scrolls (#182): each row as it is shown.
+            let tree = tree_of(reveal_row(&mut app, &ctx, size, branch.id()));
             let row = tree
                 .nodes
                 .iter()
@@ -1778,10 +1831,11 @@ fn every_branch_row_is_a_tree_item_with_its_state_as_description() {
                 Some(branch == Branch::Materials),
                 "{name}"
             );
-            // Materials lists the flow box under Unassigned, so it folds.
+            // Materials lists the flow box under Unassigned, and Boundary
+            // conditions the External volume's six faces (#182), open.
             let folds = matches!(
                 branch,
-                Branch::Design | Branch::Scenario | Branch::Materials
+                Branch::Design | Branch::Scenario | Branch::Materials | Branch::BoundaryConditions
             );
             assert_eq!(row.is_expanded(), folds.then_some(true), "{name}");
         }
@@ -2183,6 +2237,14 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                     );
                 }
                 app.initial_dialog = None;
+                // Solve opens the Solve dialog (#183).
+                assert_eq!(
+                    app.solve_dialog.is_some(),
+                    branch == Branch::Solve,
+                    "{size:?}: {}",
+                    tool.label
+                );
+                app.solve_dialog = None;
             }
         }
         assert_eq!(app.ribbon.tab, ribbon::Tab::Results, "no results: stays");

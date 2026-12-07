@@ -98,7 +98,7 @@ async fn create_case(case: &Path, stl: &Path) {
         false,
         Some(profile),
         Some(&setup),
-        &fluidcraft::initial::FieldInputs::default(),
+        &Default::default(),
     )
     .await
     .unwrap();

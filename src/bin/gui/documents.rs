@@ -503,6 +503,29 @@ fn merge_metadata(
     }
     merged
 }
+/// [`merge_metadata`] for an object the editor writes all of (`baseline`
+/// is its own value when opened): a key it wrote then and no longer writes
+/// (an `outer_faces` set back to Slip, the last refinement region removed)
+/// is removed, so the saved value no longer overrides the default. Keys it
+/// never wrote are kept.
+fn merge_owned_metadata(
+    original: &serde_json::Value,
+    baseline: &serde_json::Value,
+    known: serde_json::Value,
+) -> serde_json::Value {
+    let dropped: Vec<String> = (baseline.as_object().into_iter().flatten())
+        .map(|(key, _)| key)
+        .filter(|key| known.get(key.as_str()).is_none())
+        .cloned()
+        .collect();
+    let mut merged = merge_metadata(original, baseline, known);
+    if let Some(object) = merged.as_object_mut() {
+        for key in dropped {
+            object.remove(&key);
+        }
+    }
+    merged
+}
 /// Stage indices before the study order (#100): Geometry, Domain, Mesh,
 /// Materials, Boundaries, Solve, Results. Domain and Materials became
 /// Physics; Boundaries became Boundary conditions.
@@ -548,6 +571,7 @@ impl Workspace {
                 "temperature":self.materials.environment.temperature_k,
                 "materials": self.materials.value(),
                 "initial_conditions": super::initial_conditions::value(&self.initial_conditions),
+                "solve_settings": self.solve_settings.value(),
                 "ranks":self.ranks,
                 "unit_system": self.unit_system,
                 "field_units": self.field_units,
@@ -557,7 +581,7 @@ impl Workspace {
                 "face_names": self.face_names,
                 "face_name_choices": self.face_name_choices,
                 "face_fingerprints": self.face_fingerprints,
-                "domain_setup": merge_metadata(
+                "domain_setup": merge_owned_metadata(
                     &self.documents.setup_metadata["domain_setup"],
                     &self.documents.domain_baseline,
                     self.domain.metadata_value())}),
@@ -667,6 +691,12 @@ impl Workspace {
         let stored_initial = super::initial_conditions::load(&setup["initial_conditions"]);
         self.initial_conditions = stored_initial;
         self.initial_dialog = None;
+        // The Scenario's Solve settings (#157); none saved: the defaults
+        // (docs/adr/0026).
+        let stored_solve =
+            super::solve_settings::SavedSolveSettings::load(&setup["solve_settings"]);
+        self.solve_settings = stored_solve;
+        self.solve_dialog = None;
         let default_ranks = if new_case {
             self.prefs.solver_cores() as u64
         } else {
@@ -4061,6 +4091,8 @@ mod tests {
     /// saved in Pa only, and the case it writes has the same 0/p.
     #[test]
     fn an_older_kinematic_outlet_pressure_opens_in_pascals() -> anyhow::Result<()> {
+        use fluidcraft::domain::Face;
+        use fluidcraft::internal_flow::Boundary;
         use fluidcraft::units::{Quantity, Unit};
         let older = serde_json::json!({
             "fluid": "water",
@@ -4091,10 +4123,11 @@ mod tests {
         app.apply_setup_value(&older, false);
         let rho = app.scenario_snapshot().expect("water").density_kg_m3;
         assert!((rho - 998.2).abs() < 0.05, "{rho}");
-        assert_eq!(app.domain.setup.outlet_pressure_pa, 2.0 * rho);
+        let x_max = |app: &Workspace| app.domain.setup.faces.get(Face::XMax).clone();
+        assert_eq!(x_max(&app), Boundary::pressure(2.0 * rho));
         assert_eq!(
             app.field_unit(
-                super::super::domain_editor::OUTLET_PRESSURE_KEY,
+                &super::super::domain_editor::outlet_pressure_key("x-max"),
                 Quantity::Pressure
             ),
             Unit::Pascal
@@ -4110,7 +4143,7 @@ mod tests {
         let p = std::fs::read_to_string(dir.path().join("case/0/p"))?;
         let outlet: f64 = p
             .lines()
-            .find(|l| l.starts_with("outlet"))
+            .find(|l| l.starts_with("xMax"))
             .and_then(|l| l.split("uniform ").nth(1))
             .map(|v| v.trim_end_matches("; }").parse())
             .expect("an outlet value")?;
@@ -4120,6 +4153,8 @@ mod tests {
         let flow_box = [fluidcraft::geometry_tree::Key::FlowBox.text()];
         assert!(app.apply_material(&flow_box, "default/fluid/dry_air"));
         let saved = app.setup_value();
+        // The faces are unchanged, so the older key holds the outlet, in
+        // Pa now, as earlier builds read it.
         assert_eq!(
             saved["domain_setup"]["outlet_pressure_pa"],
             serde_json::json!(2.0 * rho)
@@ -4127,7 +4162,7 @@ mod tests {
         assert!(saved["domain_setup"].get("outlet_pressure").is_none());
         let mut reopened = Workspace::default();
         reopened.apply_setup_value(&saved, false);
-        assert_eq!(reopened.domain.setup.outlet_pressure_pa, 2.0 * rho);
+        assert_eq!(x_max(&reopened), Boundary::pressure(2.0 * rho));
         // Internal flow: each pressure outlet the same way.
         let mut internal = older.clone();
         internal["domain_setup"]["internal"] = serde_json::json!({
@@ -4148,6 +4183,47 @@ mod tests {
         );
         Ok(())
     }
+    /// #182: the generated box (no size set) takes the faces too. A wall
+    /// saved below by #159 (`outer_faces`) opens as a Wall on y-min and
+    /// reaches the case the document writes; opening alone changes nothing
+    /// in the document; a face changed since is saved in `faces`, which
+    /// overrides the older key when the document is opened again.
+    #[test]
+    fn the_generated_box_faces_reach_the_case_and_are_saved() -> anyhow::Result<()> {
+        use fluidcraft::domain::Face;
+        use fluidcraft::internal_flow::Boundary;
+        let saved = serde_json::json!({
+            "fluid": "water",
+            "temperature": 293.15,
+            "domain_setup": {"outer_faces": {"lower": "wall"}}
+        });
+        let mut app = Workspace::default();
+        app.apply_setup_value(&saved, false);
+        assert!(!app.domain.enabled);
+        assert_eq!(app.domain.setup.faces.get(Face::YMin), &Boundary::Wall {});
+        assert_eq!(app.setup_value(), saved);
+        let dir = crate::test_dirs::tempdir()?;
+        app.case = dir.path().join("case").to_string_lossy().into_owned();
+        tokio::runtime::Runtime::new()?.block_on(fluidcraft::cli::run(fluidcraft::cli::Args {
+            command: app.create_command(),
+        }))?;
+        let u = std::fs::read_to_string(dir.path().join("case/0/U"))?;
+        let words = u.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("yMin { type noSlip; }"), "{u}");
+        assert!(words.contains("yMax { type slip; }"), "{u}");
+        app.domain.setup.faces.set(Face::YMin, Boundary::Slip {});
+        app.domain.setup.faces.set(Face::ZMin, Boundary::Wall {});
+        let changed = app.setup_value();
+        assert_eq!(
+            changed["domain_setup"]["faces"]["y-min"],
+            serde_json::json!({"type": "slip"}),
+            "{changed}"
+        );
+        let mut reopened = Workspace::default();
+        reopened.apply_setup_value(&changed, false);
+        assert_eq!(reopened.domain.setup.faces, app.domain.setup.faces);
+        Ok(())
+    }
     #[test]
     fn domain_controls_round_trip() -> anyhow::Result<()> {
         let root = crate::test_dirs::tempdir()?;
@@ -4155,8 +4231,14 @@ mod tests {
         let mut app = Workspace::default();
         app.domain.enabled = true;
         app.domain.setup.envelope_max = [2., 3., 4.];
-        app.domain.setup.inlet_velocity = [0.25, 0.01, 0.02];
-        app.domain.setup.outlet_pressure_pa = 1.5;
+        (app.domain.setup.faces).set(
+            fluidcraft::domain::Face::YMax,
+            fluidcraft::internal_flow::Boundary::velocity(0.25),
+        );
+        (app.domain.setup.faces).set(
+            fluidcraft::domain::Face::XMin,
+            fluidcraft::internal_flow::Boundary::pressure(1.5),
+        );
         let expected = app.domain.setup.clone();
         app.save_document(path.clone())?;
         finish(&mut app);

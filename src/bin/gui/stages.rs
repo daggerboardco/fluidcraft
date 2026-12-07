@@ -194,7 +194,14 @@ impl Workspace {
             }
             PHYSICS => self.materials_missing(),
             BOUNDARY_CONDITIONS => match &self.domain.setup.internal {
-                Some(_) if !self.domain.internal() => None,
+                // The External volume's faces (#182): flow coming in and a
+                // pressure condition, and each face's own values.
+                _ if !self.domain.internal() => self.domain.setup.faces.validate().err().map(|e| {
+                    let text = e.to_string();
+                    let prefix = format!("{}: ", STAGES[BOUNDARY_CONDITIONS]);
+                    text.strip_prefix(&prefix)
+                        .map_or(text.clone(), str::to_owned)
+                }),
                 Some(flow) if flow.boundaries.is_empty() => {
                     Some("Import a model in Geometry first.".into())
                 }
@@ -293,6 +300,8 @@ impl Workspace {
             case: self.case.clone(),
             settings: serde_json::json!({
                 "setup": self.domain.selected(),
+                // The generated box's faces when the size is not set (#182).
+                "faces": (!self.domain.enabled).then_some(&self.domain.setup.faces),
                 "layers": self.layers && !internal,
                 // The fluid as the case files take it: its Local copy's
                 // properties at the Environment.
@@ -304,6 +313,7 @@ impl Workspace {
                     s.dynamic_viscosity_pa_s,
                 )),
                 "initial": self.case_initial().ok(),
+                "solve": self.solve_settings.settings,
             })
             .to_string(),
             regions: serde_json::json!({
@@ -480,6 +490,8 @@ impl Workspace {
             layers: self.layers && !internal,
             material,
             surface,
+            solve: self.solve_settings.settings,
+            faces: self.domain.setup.faces.clone(),
         })
     }
 
@@ -556,6 +568,8 @@ struct OwnedSettings {
     surface: Option<(std::path::PathBuf, f64)>,
     initial: fluidcraft::initial::Initial,
     environment_pressure_pa: f64,
+    solve: fluidcraft::solve_settings::SolveSettings,
+    faces: fluidcraft::domain::ExternalFaces,
 }
 
 impl OwnedSettings {
@@ -569,6 +583,8 @@ impl OwnedSettings {
                 surface: self.surface.as_ref().map(|(p, s)| (p.as_path(), *s)),
                 initial: self.initial,
                 environment_pressure_pa: self.environment_pressure_pa,
+                solve: self.solve,
+                faces: self.faces.clone(),
             },
         )
     }
@@ -585,6 +601,12 @@ pub(super) fn update_text(update: &CaseUpdate) -> Option<String> {
     }
     if update.results_stale() {
         text.push_str(" The results come from an earlier setup: they are kept and marked stale; solve again to update them.");
+    }
+    // Run control written (#160): its saved times, and a warning when
+    // they are not at the save interval.
+    for note in &update.notes {
+        text.push(' ');
+        text.push_str(note);
     }
     Some(text)
 }
@@ -627,7 +649,7 @@ pub(super) mod tests {
                 false,
                 Some(profile),
                 Some(&setup),
-                &fluidcraft::initial::FieldInputs::default(),
+                &Default::default(),
             ))
             .unwrap();
         let water = fluidcraft::materials::builtin("water").unwrap();
@@ -662,6 +684,161 @@ pub(super) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("the case files were not updated: {:?}", app.sync.error);
+    }
+
+    /// An External flow case with the External volume's size set (#182):
+    /// the new study's faces, water, written and settled.
+    fn open_external_case(dir: &std::path::Path) -> (Workspace, std::path::PathBuf) {
+        let case = dir.join("case");
+        let setup = fluidcraft::domain::Setup::default();
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(fluidcraft::of::create_case_with_setup(
+                &case,
+                false,
+                None,
+                Some(&setup),
+                &Default::default(),
+            ))
+            .unwrap();
+        let water = fluidcraft::materials::builtin("water").unwrap();
+        fluidcraft::materials::write_case(&case, &water.evaluate(293.15, None).unwrap()).unwrap();
+        let mut app = Workspace {
+            case: case.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.domain.enabled = true;
+        app.give_water();
+        app.documents.last_recovery = Some(std::time::Instant::now());
+        app.settle_case_files();
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        (app, case)
+    }
+
+    /// Moving the inlet from x-min to y-max (#182), one face at a time: in
+    /// between, the faces have no inflow, and the case files are still
+    /// written (x-min Slip/Symmetry) with no error; only Solve is held
+    /// back, naming what is missing. Once y-max takes the Velocity, Solve
+    /// is no longer held back by Boundary conditions.
+    #[test]
+    fn moving_the_inlet_between_faces_keeps_the_case_files_written() {
+        use super::super::boundary_conditions::Subject;
+        use fluidcraft::domain::Face;
+        use fluidcraft::internal_flow::Boundary;
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case) = open_external_case(dir.path());
+        let ctx = context();
+        frame(&mut app, &ctx, vec![]);
+        let u = || std::fs::read_to_string(case.join("0/U")).unwrap();
+        let bc_need = |app: &Workspace| {
+            (app.solve_needs().into_iter())
+                .find(|n| n.stage == Some(BOUNDARY_CONDITIONS))
+                .map(|n| n.text)
+        };
+        let set = |app: &mut Workspace, face: Face, boundary: Boundary| {
+            app.open_boundary_dialog(Some(Subject::Face(face)), None);
+            let mut dialog = app.boundary_dialog.take().unwrap();
+            dialog.boundary = boundary;
+            assert!(app.apply_boundary(&dialog), "{face:?}: {}", app.status);
+        };
+        set(&mut app, Face::XMin, Boundary::Slip {});
+        settle(&mut app, &ctx);
+        assert_eq!(app.sync.error, None);
+        assert!(u().contains("xMin { type slip; }"), "{}", u());
+        assert_eq!(
+            bc_need(&app).as_deref(),
+            Some(fluidcraft::domain::NO_INFLOW)
+        );
+        assert_eq!(app.creation_blocker(), None);
+        set(&mut app, Face::YMax, Boundary::velocity(2.0));
+        settle(&mut app, &ctx);
+        assert_eq!(app.sync.error, None);
+        assert!(
+            u().contains("yMax { type fixedValue; value uniform (0 -2 0); }"),
+            "{}",
+            u()
+        );
+        assert_eq!(bc_need(&app), None);
+    }
+
+    /// A new External flow study whose faces have no pressure condition is
+    /// created and can be meshed (#182): the case's mesh dictionaries are
+    /// written and Mesh needs only the mesh generated; Solve is what the
+    /// faces hold back.
+    #[test]
+    fn a_case_with_incomplete_faces_is_created_and_can_be_meshed() {
+        use fluidcraft::domain::Face;
+        use fluidcraft::internal_flow::Boundary;
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let mut app = Workspace {
+            case: dir.path().join("case").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.give_water();
+        app.domain.setup.faces.set(Face::XMax, Boundary::Wall {});
+        assert_eq!(app.creation_blocker(), None);
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(fluidcraft::cli::run(fluidcraft::cli::Args {
+                command: app.create_command(),
+            }))
+            .unwrap();
+        let case = dir.path().join("case");
+        assert!(case.join("system/blockMeshDict").is_file());
+        let u = std::fs::read_to_string(case.join("0/U")).unwrap();
+        assert!(u.contains("xMax { type noSlip; }"), "{u}");
+        app.recheck_disk();
+        app.refresh_disk();
+        assert!(app.mesh_ready() && app.bodies_blocker().is_none());
+        assert_eq!(
+            app.stage_state(MESH),
+            State::Missing("Generate the mesh.".into())
+        );
+        let needs = app.solve_needs();
+        assert!(
+            (needs.iter()).any(|n| n.stage == Some(BOUNDARY_CONDITIONS)
+                && n.text == fluidcraft::domain::NO_PRESSURE),
+            "{needs:?}"
+        );
+    }
+
+    /// A case update that wrote run control shows its report in the status
+    /// (#157 story 13): the saved-times warning and the disk estimate.
+    #[test]
+    fn the_status_carries_the_run_control_report() {
+        let update = CaseUpdate {
+            changed: vec!["system/controlDict".into()],
+            notes: vec![
+                "Warning: uneven saves.".into(),
+                "Run control: 3 saved times.".into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            update_text(&update).unwrap(),
+            "Case files updated: system/controlDict. Warning: uneven saves. Run control: 3 saved times."
+        );
+    }
+
+    /// A changed advection (#158) reaches the open case's fvSchemes; the
+    /// mesh still fits, the results do not.
+    #[test]
+    fn a_changed_advection_applies_to_the_open_case() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case) = open_case(dir.path());
+        let ctx = context();
+        frame(&mut app, &ctx, vec![]);
+        let read = || std::fs::read_to_string(case.join("system/fvSchemes")).unwrap();
+        assert!(read().contains("Gauss linearUpwind grad(U);"), "{}", read());
+        app.solve_settings.settings.advection = fluidcraft::solve_settings::Advection::FirstOrder;
+        settle(&mut app, &ctx);
+        assert!(
+            read().contains("div(phi,U)      Gauss upwind;"),
+            "{}",
+            read()
+        );
+        assert!(!app.marks.mesh_stale && app.marks.results_stale);
+        assert!(app.status.contains("system/fvSchemes"), "{}", app.status);
     }
 
     #[test]

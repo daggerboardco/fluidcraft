@@ -2037,7 +2037,10 @@ mod tests {
         wait_history(&mut app)?;
         app.domain.enabled = true;
         app.domain.setup.envelope_max = [2., 1., 1.];
-        app.domain.setup.inlet_velocity = [0.25, 0., 0.];
+        (app.domain.setup.faces).set(
+            fluidcraft::domain::Face::XMin,
+            fluidcraft::internal_flow::Boundary::velocity(0.25),
+        );
         assert_ne!(app.case, original);
         assert!(!std::path::Path::new(&app.case).join("1/p").exists());
         app.materials.environment.temperature_k = 330.0;
@@ -2074,7 +2077,10 @@ mod tests {
         let restored = super::super::domain_editor::Editor::from_metadata(varied)?;
         assert!(restored.enabled);
         assert_eq!(restored.setup.envelope_max, [2., 1., 1.]);
-        assert_eq!(restored.setup.inlet_velocity, [0.25, 0., 0.]);
+        assert_eq!(
+            restored.setup.faces.get(fluidcraft::domain::Face::XMin),
+            &fluidcraft::internal_flow::Boundary::velocity(0.25)
+        );
         assert_eq!(
             std::fs::read_to_string(std::path::Path::new(&result).join("1/p"))?,
             "original output"

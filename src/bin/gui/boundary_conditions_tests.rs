@@ -7,6 +7,7 @@ use super::*;
 use crate::geometry_import::gui_tests::{click_at, face_point, step_pipe};
 use crate::stage_layout_tests::{context, focus_label, frame_at, key, labels, tree_row_to, SIZES};
 use egui::accesskit::Role;
+use fluidcraft::domain::Face;
 use fluidcraft::internal_flow::{Boundary, InternalFlow, Profile};
 
 const NONE: egui::Modifiers = egui::Modifiers::NONE;
@@ -323,33 +324,298 @@ fn an_stl_lists_its_named_regions_and_keeps_their_names() {
     assert!(app.status.contains("named in its file"), "{}", app.status);
 }
 
-/// External flow lists the flow box's inlet and outlet; the dialog edits
-/// their values as one command.
-#[test]
-fn the_flow_box_inlet_and_outlet_are_edited_in_the_dialog() {
+/// External flow on Boundary conditions, its size set or not.
+fn external(size_set: bool) -> Workspace {
     let mut app = Workspace::default();
-    app.domain.enabled = true;
+    app.domain.enabled = size_set;
     app.domain.set_internal(false);
-    let rows = app.condition_rows();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].subject, Subject::FlowBoxInlet);
-    assert_eq!(rows[1].label, "outlet · Pressure");
-    assert!(Workspace::condition_menu_items(&rows[1])
-        .iter()
-        .all(|i| i.id != "remove_boundary"));
-    app.open_boundary_dialog(Some(Subject::FlowBoxOutlet), None);
+    app.history.clear();
+    app
+}
+
+/// The External volume's six faces are listed under Boundary conditions
+/// whether or not its size is set (#182), each with its condition; a new
+/// study has the inlet on x-min, the outlet on x-max and Slip/Symmetry on
+/// the other four. A face is not removed, only edited.
+#[test]
+fn the_six_faces_are_listed_with_or_without_a_set_size() {
+    for size_set in [false, true] {
+        let app = external(size_set);
+        let rows = app.condition_rows();
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "x-min · Velocity",
+                "x-max · Pressure",
+                "y-min · Slip/Symmetry",
+                "y-max · Slip/Symmetry",
+                "z-min · Slip/Symmetry",
+                "z-max · Slip/Symmetry",
+            ],
+            "size set: {size_set}"
+        );
+        assert_eq!(rows[0].subject, Subject::Face(Face::XMin));
+        assert_eq!(
+            rows[0].description,
+            "External volume face x-min. Velocity 0.1 m/s. Enter or Shift+F10 to edit."
+        );
+        assert_eq!(
+            rows[1].description,
+            "External volume face x-max. Pressure 0 Pa (gage, static). Enter or Shift+F10 to edit."
+        );
+        for row in &rows {
+            let items = Workspace::condition_menu_items(row);
+            assert_eq!(
+                items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+                ["edit_boundary"]
+            );
+        }
+        assert_eq!(
+            app.branch_settings(Branch::BoundaryConditions),
+            "x-min → x-max"
+        );
+        // The faces' legend in the 3D view (#184).
+        let legend: Vec<String> = app.condition_legend().into_iter().map(|(_, t)| t).collect();
+        assert_eq!(legend[0], "Velocity · x-min", "size set: {size_set}");
+    }
+}
+
+/// A new study's tree lists the six faces open under Boundary conditions
+/// at both sizes, as tree items one level below it (#182): selectable and
+/// editable without opening anything first.
+#[test]
+fn a_new_study_lists_the_six_faces_open_in_the_tree() {
+    use crate::stage_layout_tests::reveal_row;
+    let ctx = context();
+    for size in SIZES {
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = reveal_row(&mut app, &ctx, size, Branch::BoundaryConditions.id());
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let item = |label: &str| {
+            (tree.nodes.iter())
+                .find(|(_, n)| n.role() == Role::TreeItem && n.label() == Some(label))
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| panic!("{size:?}: no tree item {label}"))
+        };
+        let branch = item("Boundary conditions");
+        assert_eq!(branch.is_expanded(), Some(true), "{size:?}");
+        for row in app.condition_rows() {
+            let node = item(&row.label);
+            assert_eq!(
+                node.level(),
+                Some(branch.level().unwrap() + 1),
+                "{}",
+                row.label
+            );
+        }
+        assert_eq!(app.condition_rows().len(), 6);
+    }
+}
+
+/// Every face takes each type the dialog offers, a no-slip wall too, as
+/// one named command that Undo and Redo reverse (ADR 0015).
+#[test]
+fn every_face_takes_each_type_as_one_undoable_command() {
+    assert_eq!(FACE_TYPES.len(), 6);
+    for face in Face::ALL {
+        for kind in FACE_TYPES {
+            let mut app = external(true);
+            let before = app.domain.setup.faces.clone();
+            app.open_boundary_dialog(Some(Subject::Face(face)), None);
+            let mut dialog = app.boundary_dialog.take().expect("opened");
+            assert_eq!(dialog.name, face.key());
+            assert_eq!(&dialog.boundary, before.get(face));
+            dialog.boundary = start(kind);
+            let changed = &dialog.boundary != before.get(face);
+            assert_eq!(app.apply_boundary(&dialog), changed, "{face:?} {kind}");
+            assert_eq!(app.domain.setup.faces.get(face), &start(kind));
+            if !changed {
+                continue;
+            }
+            assert_eq!(app.history.undo_names(), vec![commands::BOUNDARY_CONDITION]);
+            app.undo();
+            assert_eq!(app.domain.setup.faces, before, "{face:?} {kind}");
+            app.redo();
+            assert_eq!(
+                app.domain.setup.faces.get(face),
+                &start(kind),
+                "{face:?} {kind}"
+            );
+        }
+    }
+}
+
+/// The inlet and outlet move to other faces: a Velocity on y-max and a
+/// Pressure on y-min with x-min and x-max Slip/Symmetry is ready to solve;
+/// a Wall on z-min alone gives a ground plane.
+#[test]
+fn the_inlet_and_outlet_can_move_to_any_face() {
+    let mut app = external(false);
+    for (face, boundary) in [
+        (Face::YMax, Boundary::velocity(2.0)),
+        (Face::YMin, Boundary::pressure(0.0)),
+        (Face::XMin, Boundary::Slip {}),
+        (Face::XMax, Boundary::Slip {}),
+        (Face::ZMin, Boundary::Wall {}),
+    ] {
+        app.open_boundary_dialog(Some(Subject::Face(face)), None);
+        let mut dialog = app.boundary_dialog.take().unwrap();
+        dialog.boundary = boundary;
+        assert!(app.apply_boundary(&dialog), "{face:?}: {}", app.status);
+    }
+    assert_eq!(app.history.undo_names().len(), 5);
+    assert!(
+        !(app.solve_needs().iter()).any(|n| n.stage == Some(BOUNDARY_CONDITIONS)),
+        "{:?}",
+        app.solve_needs()
+    );
+    assert_eq!(
+        app.branch_settings(Branch::BoundaryConditions),
+        "y-max → y-min"
+    );
+    assert_eq!(app.condition_rows()[4].label, "z-min · No-slip wall");
+}
+
+/// Solve is blocked until the faces have flow coming in and a pressure
+/// condition, each time with what is missing named, said once as a link to
+/// Boundary conditions. Only Solve: creating the case is not held back
+/// (docs/adr/0010).
+#[test]
+fn solve_is_blocked_without_an_inflow_and_a_pressure() {
+    use fluidcraft::domain::{NO_INFLOW, NO_INFLOW_OR_PRESSURE, NO_PRESSURE};
+    let table = [
+        (vec![(Face::XMax, Boundary::Wall {})], NO_PRESSURE),
+        (vec![(Face::XMin, Boundary::Slip {})], NO_INFLOW),
+        (
+            vec![
+                (Face::XMin, Boundary::Wall {}),
+                (Face::XMax, Boundary::Slip {}),
+            ],
+            NO_INFLOW_OR_PRESSURE,
+        ),
+    ];
+    for (set, why) in table {
+        let mut app = external(false);
+        app.case = "case".into();
+        for (face, boundary) in set {
+            app.domain.setup.faces.set(face, boundary);
+        }
+        assert!(
+            matches!(
+                app.branch_mark(Branch::BoundaryConditions),
+                study_tree::Mark::Needs(ref text) if why.ends_with(text.as_str())
+            ),
+            "{why}: {:?}",
+            app.branch_mark(Branch::BoundaryConditions)
+        );
+        let needs = app.solve_needs();
+        let need = (needs.iter())
+            .find(|n| n.stage == Some(BOUNDARY_CONDITIONS))
+            .expect("Boundary conditions holds Solve back");
+        assert_eq!(need.text, why, "{needs:?}");
+        assert_eq!(app.creation_blocker(), None, "{why}");
+    }
+}
+
+/// The routes to a face's dialog (#182): Enter on its row, a double-click
+/// on it, and Boundary condition… on the branch once the row is selected;
+/// without a selected face, Boundary condition… says what to do. The
+/// dialog is named after the face and offers the six types.
+#[test]
+fn enter_double_click_and_boundary_condition_edit_the_selected_face() {
+    let ctx = context();
+    for size in SIZES {
+        // Enter on the row.
+        let mut app = external(false);
+        app.home_page = false;
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        frame_at(&mut app, &ctx, size, vec![]);
+        // The faces are listed, open, under the branch.
+        assert!(
+            tree_row_to(&mut app, &ctx, size, "z-min · Slip/Symmetry"),
+            "{size:?}"
+        );
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let dialog = app.boundary_dialog.as_ref().unwrap_or_else(|| {
+            panic!("{size:?}: Enter opens it: {} / {:?}", app.status, app.stage)
+        });
+        assert_eq!(dialog.subject, Subject::Face(Face::ZMin), "{size:?}");
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let t = out.platform_output.accesskit_update.clone().unwrap();
+        assert!(
+            t.nodes.iter().any(|(_, n)| n.role() == Role::Dialog
+                && n.label() == Some("Boundary condition: External volume face z-min")),
+            "{size:?}: the dialog is named"
+        );
+        on_screen(&out, "Close", size);
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Escape, NONE)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(app.boundary_dialog.is_none(), "{size:?}: closed");
+
+        // A double-click on the row.
+        let mut app = external(true);
+        app.home_page = false;
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        frame_at(&mut app, &ctx, size, vec![]);
+        let row = crate::geometry_import::gui_tests::node_centre(
+            frame_at(&mut app, &ctx, size, vec![]),
+            "y-max · Slip/Symmetry",
+        );
+        for _ in 0..2 {
+            click_at(
+                &mut app,
+                &ctx,
+                size,
+                row,
+                egui::PointerButton::Primary,
+                NONE,
+            );
+        }
+        frame_at(&mut app, &ctx, size, vec![]);
+        let dialog = app
+            .boundary_dialog
+            .as_ref()
+            .expect("a double-click opens it");
+        assert_eq!(dialog.subject, Subject::Face(Face::YMax), "{size:?}");
+    }
+    // Boundary condition… on the branch: the selected face, else guidance.
+    let mut app = external(false);
+    let item = &app.boundary_menu_items()[0];
+    assert!(!item.enabled);
+    assert_eq!(item.tip.as_deref(), Some(SELECT_A_FACE));
+    app.open_boundary_dialog(None, None);
+    assert!(app.boundary_dialog.is_none());
+    assert_eq!(app.status, SELECT_A_FACE);
+    app.condition_row_event(1, None, None);
+    assert!(app.boundary_menu_items()[0].enabled);
+    app.open_boundary_dialog(None, None);
+    assert_eq!(
+        app.boundary_dialog.as_ref().map(|d| &d.subject),
+        Some(&Subject::Face(Face::XMax))
+    );
+}
+
+/// A face's value that can't apply is said in the dialog, not applied.
+#[test]
+fn a_face_value_that_cannot_apply_is_refused_with_the_reason() {
+    let mut app = external(true);
+    app.open_boundary_dialog(Some(Subject::Face(Face::XMin)), None);
     let mut dialog = app.boundary_dialog.take().unwrap();
-    dialog.outlet_pressure_pa = 25.0;
-    assert!(app.apply_boundary(&dialog));
-    assert_eq!(app.domain.setup.outlet_pressure_pa, 25.0);
-    app.open_boundary_dialog(Some(Subject::FlowBoxInlet), None);
-    let mut dialog = app.boundary_dialog.take().unwrap();
-    dialog.inlet_velocity = [2.0, 0.0, 0.0];
-    assert!(app.apply_boundary(&dialog));
-    assert_eq!(app.domain.setup.inlet_velocity, [2.0, 0.0, 0.0]);
-    app.undo();
-    app.undo();
-    assert_eq!(app.domain.setup.outlet_pressure_pa, 0.0);
+    dialog.boundary = Boundary::velocity(0.0);
+    assert!(!app.apply_boundary(&dialog));
+    assert!(
+        app.status.contains("`x-min` needs a speed above 0"),
+        "{}",
+        app.status
+    );
+    assert!(app.history.undo_names().is_empty());
 }
 
 /// Boundary conditions has no task pane, and nothing on Geometry names
@@ -693,40 +959,37 @@ fn a_name_another_condition_has_is_refused() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Undo and Redo say the flow box's values in the units their fields
-/// show, not raw SI with fixed m/s and Pa.
+/// Undo and Redo say the faces' values in the units their fields show,
+/// not raw SI with fixed m/s and Pa.
 #[test]
-fn undo_says_the_flow_box_values_in_their_units() {
+fn undo_says_the_faces_values_in_their_units() {
     use fluidcraft::units::Unit;
-    let mut app = Workspace::default();
-    app.domain.enabled = true;
-    app.domain.set_internal(false);
+    let mut app = external(true);
     assert!(app.choose_field_unit(
-        "inlet_velocity",
+        &velocity_key("x-min"),
         Quantity::Velocity,
         Unit::MillimetrePerSecond
     ));
     assert!(app.choose_field_unit(
-        domain_editor::OUTLET_PRESSURE_KEY,
+        &domain_editor::outlet_pressure_key("x-max"),
         Quantity::Pressure,
         Unit::Kilopascal
     ));
-    app.open_boundary_dialog(Some(Subject::FlowBoxOutlet), None);
+    app.open_boundary_dialog(Some(Subject::Face(Face::XMax)), None);
     let mut dialog = app.boundary_dialog.take().unwrap();
-    dialog.outlet_pressure_pa = 2500.0;
+    dialog.boundary = Boundary::pressure(2500.0);
     assert!(app.apply_boundary(&dialog));
     app.undo();
     let undone = app.status.clone();
     app.redo();
     let redone = app.status.clone();
-    for (status, kpa) in [(&undone, "0 kPa"), (&redone, "2.5 kPa")] {
+    for (status, kpa) in [
+        (&undone, "x-max Pressure 0 kPa"),
+        (&redone, "x-max Pressure 2.5 kPa"),
+    ] {
         assert!(status.contains(kpa), "{status}");
-        assert!(status.contains("mm/s"), "{status}");
+        assert!(status.contains("x-min Velocity 100 mm/s"), "{status}");
         assert!(!status.contains(" m/s"), "{status}");
         assert!(!status.contains(" Pa"), "{status}");
     }
-    assert!(
-        undone.contains("x 100 mm/s,"),
-        "the inlet's 0.1 m/s in mm/s: {undone}"
-    );
 }

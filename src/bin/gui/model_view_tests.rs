@@ -280,14 +280,27 @@ fn the_imported_model_is_drawn_on_every_setup_branch() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Internal flow, and External flow (#184), whose model is framed with its
+/// External volume on every branch, not only where the box is drawn.
 #[test]
 fn the_model_has_the_same_size_and_place_on_geometry_and_other_branches() {
-    let (mut app, root) = imported("model-view-same-size");
+    for internal in [true, false] {
+        let (mut app, root) = imported("model-view-same-size");
+        if !internal {
+            app.domain.enabled = false;
+            app.domain.set_internal(false);
+        }
+        same_size_and_place(&mut app, internal);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+fn same_size_and_place(app: &mut Workspace, internal: bool) {
     let ctx = context();
     for size in SIZES {
         app.select_branch(Branch::Geometry);
-        frame_at(&mut app, &ctx, size, vec![]);
-        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(app, &ctx, size, vec![]);
+        frame_at(app, &ctx, size, vec![]);
         // Geometry has no task pane (#147), so its view is wider than the
         // other branches': the model keeps its orientation and its size and
         // place relative to the view (the same framing, zoom and pan).
@@ -308,17 +321,16 @@ fn the_model_has_the_same_size_and_place_on_geometry_and_other_branches() {
         let geometry = framing(cache.rect, cache.camera);
         for branch in BRANCHES {
             app.select_branch(branch);
-            frame_at(&mut app, &ctx, size, vec![]);
-            frame_at(&mut app, &ctx, size, vec![]);
+            frame_at(app, &ctx, size, vec![]);
+            frame_at(app, &ctx, size, vec![]);
             let cache = app.face_cache.as_ref().expect("faces drawn");
             assert_eq!(
                 framing(cache.rect, cache.camera),
                 geometry,
-                "{size:?} {branch:?}: the model is framed otherwise than on Geometry"
+                "{size:?} {branch:?} (internal {internal}): the model is framed otherwise than on Geometry"
             );
         }
     }
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
