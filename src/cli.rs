@@ -52,12 +52,18 @@ pub enum Command {
 
     /// Generate an OpenFOAM case directory for a given meshing profile.
     New {
-        /// Explicit domain/BC setup as JSON; otherwise historical defaults.
-        /// The outlet pressure is `outlet_pressure_pa` (static gage, Pa,
-        /// written to 0/p as p/ρ with the fluid's density, or the default
-        /// transport properties' without --fluid); an older kinematic
-        /// `outlet_pressure` (m²/s²) is still taken and written as given;
-        /// not both.
+        /// The External volume's size and its faces' Boundary conditions as
+        /// JSON; otherwise the generated box with a Velocity inlet on x-min,
+        /// a Pressure outlet on x-max and Slip/Symmetry on the other faces.
+        /// `faces` gives any of the six faces (x-min, x-max, y-min, y-max,
+        /// z-min, z-max) a condition of Internal flow's types, e.g.
+        /// {"z-min":{"type":"wall"},"y-min":{"type":"velocity_inlet","speed":2}};
+        /// faces left out keep the default. Pressures are static gage Pa
+        /// (`pressure_pa`), written to 0/p as p/ρ with the fluid's density,
+        /// or the default transport properties' without --fluid. The older
+        /// `inlet_velocity` (x-min) and `outlet_pressure_pa` (x-max; or
+        /// kinematic `outlet_pressure`, m²/s²) are still taken for a face
+        /// `faces` leaves out.
         #[arg(long, value_parser = parse_domain)]
         domain: Option<Box<SetupJson>>,
         /// Internal flow (docs/adr/0002) as JSON: mesh the inside of the
@@ -67,13 +73,12 @@ pub enum Command {
         /// m²/s², is still taken and written as given).
         #[arg(long, value_parser = parse_internal_flow, conflicts_with_all = ["domain", "layers"], requires = "geometry")]
         internal_flow: Option<Box<SetupJson>>,
-        /// The baseline box's side groups as JSON (#159), without --domain
-        /// (whose setup takes them as `outer_faces`), e.g. {"lower":"wall"}:
-        /// `lower` (the y-minimum face), `upper` (y maximum) and `sides`
-        /// (both z ends, so the ground below with z up), each `slip`
-        /// (Slip/Symmetry, the default, docs/adr/0026) or `wall` (no-slip).
-        #[arg(long, value_parser = parse_outer_faces, conflicts_with_all = ["domain", "internal_flow"])]
-        outer_faces: Option<crate::domain::OuterFaces>,
+        /// The window's External volume faces (#182) for the generated box,
+        /// when its size is not set (with `--domain` they are the setup's).
+        /// Not a command-line option: the command line gives faces in
+        /// `--domain`.
+        #[arg(skip)]
+        faces: Option<Box<crate::domain::ExternalFaces>>,
         /// Initial conditions as JSON (#151), e.g.
         /// {"velocity":[0.1,0,0],"pressure_pa":0}: the fluid's starting
         /// velocity (m/s) and static gage pressure (Pa, written to 0/p as
@@ -400,17 +405,15 @@ fn parse_solve_settings(
     Ok(Box::new(settings))
 }
 
-fn parse_outer_faces(text: &str) -> std::result::Result<crate::domain::OuterFaces, String> {
-    unique_keys(text)?;
-    serde_json::from_str(text).map_err(|e| e.to_string())
-}
-
 fn parse_internal_flow(text: &str) -> std::result::Result<Box<SetupJson>, String> {
     unique_keys(text)?;
     let json = SetupJson(serde_json::from_str(text).map_err(|e| e.to_string())?);
     // Named rather than refused as an unknown key (#157 story 25).
     if json.0.get("outer_faces").is_some() {
         return Err(crate::domain::INTERNAL_FLOW_OUTER_FACES.to_owned());
+    }
+    if json.0.get("faces").is_some() {
+        return Err(crate::domain::INTERNAL_FLOW_FACES.to_owned());
     }
     let flow = json
         .internal_flow(crate::pressure::DEFAULT_PROPERTIES_DENSITY)
@@ -447,7 +450,7 @@ pub async fn run(args: Args) -> Result<()> {
         Command::New {
             domain,
             internal_flow,
-            outer_faces,
+            faces,
             initial,
             solve_settings,
             environment_pressure_pa,
@@ -562,7 +565,7 @@ pub async fn run(args: Args) -> Result<()> {
                             .unwrap_or(crate::material_library::DEFAULT_PRESSURE_PA),
                     },
                     solve: solve_settings.map(|s| *s).unwrap_or_default(),
-                    outer_faces: outer_faces.unwrap_or_default(),
+                    faces: faces.map(|f| *f).unwrap_or_default(),
                 },
             )
             .await;
@@ -1111,7 +1114,7 @@ mod internal_flow_tests {
         };
         let written = |case: &std::path::Path| -> f64 {
             let p = std::fs::read_to_string(case.join("0/p")).unwrap();
-            let line = p.lines().find(|l| l.starts_with("outlet")).unwrap();
+            let line = p.lines().find(|l| l.starts_with("xMax")).unwrap();
             let value = line.split("uniform ").nth(1).unwrap();
             value.trim_end_matches("; }").parse().unwrap()
         };
@@ -1149,7 +1152,7 @@ mod internal_flow_tests {
                 crate::pressure::DEFAULT_PROPERTIES_DENSITY
             };
             assert_eq!(
-                saved["outlet_pressure_pa"],
+                saved["faces"]["x-max"]["pressure_pa"],
                 serde_json::json!(2.0 * density)
             );
             assert!(saved.get("outlet_pressure").is_none(), "{saved}");
@@ -1245,7 +1248,7 @@ mod internal_flow_tests {
         let command = |fluid: Option<String>, path: std::path::PathBuf| Command::New {
             domain: None,
             internal_flow: None,
-            outer_faces: None,
+            faces: None,
             initial: None,
             solve_settings: None,
             environment_pressure_pa: None,
@@ -1510,5 +1513,5 @@ mod setup_solver_tests {
 }
 
 #[cfg(test)]
-#[path = "cli_outer_faces_tests.rs"]
-mod outer_faces_tests;
+#[path = "cli_faces_tests.rs"]
+mod faces_tests;

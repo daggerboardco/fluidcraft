@@ -590,7 +590,17 @@ fn a_case_from_the_external_flow_template_fits_its_box_around_the_model() {
     assert_eq!(app.materials.reference_of("flow_box"), Some(AIR));
     assert_eq!(app.materials.reference_of("body"), Some(ALUMINIUM));
     let rows: Vec<String> = app.condition_rows().into_iter().map(|r| r.label).collect();
-    assert_eq!(rows, ["inlet · Velocity", "outlet · Pressure"]);
+    assert_eq!(
+        rows,
+        [
+            "x-min · Velocity",
+            "x-max · Pressure",
+            "y-min · Slip/Symmetry",
+            "y-max · Slip/Symmetry",
+            "z-min · Slip/Symmetry",
+            "z-max · Slip/Symmetry"
+        ]
+    );
     // With a model: the box is fitted around it, once.
     let root = crate::test_dirs::tempdir().unwrap();
     let app = start_with(EXTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
@@ -604,7 +614,7 @@ fn a_case_from_the_external_flow_template_fits_its_box_around_the_model() {
     );
     assert!((0..3)
         .all(|i| setup.envelope_min[i] < bounds.min[i] && setup.envelope_max[i] > bounds.max[i]));
-    assert_eq!(setup.inlet_velocity, [0.1, 0., 0.]);
+    assert_eq!(setup.faces, fluidcraft::domain::ExternalFaces::default());
     assert_eq!(app.creation_blocker(), None);
     assert_eq!(
         texts(&app.solve_needs()),

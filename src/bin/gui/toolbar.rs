@@ -1143,13 +1143,15 @@ mod tests {
         app.domain.enabled = true;
         app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         app.open_boundary_dialog(
-            Some(super::super::boundary_conditions::Subject::FlowBoxOutlet),
+            Some(super::super::boundary_conditions::Subject::Face(
+                fluidcraft::domain::Face::XMax,
+            )),
             None,
         );
         assert!(super::super::stage_layout_tests::tab_to(
             &mut app,
             &ctx,
-            "Outlet gage pressure [Pa]"
+            "Gage pressure [Pa]"
         ));
         frame_at(&mut app, &ctx, SIZES[0], vec![]);
         assert!(ctx.text_edit_focused());

@@ -4090,6 +4090,8 @@ mod tests {
     /// saved in Pa only, and the case it writes has the same 0/p.
     #[test]
     fn an_older_kinematic_outlet_pressure_opens_in_pascals() -> anyhow::Result<()> {
+        use fluidcraft::domain::Face;
+        use fluidcraft::internal_flow::Boundary;
         use fluidcraft::units::{Quantity, Unit};
         let older = serde_json::json!({
             "fluid": "water",
@@ -4120,10 +4122,11 @@ mod tests {
         app.apply_setup_value(&older, false);
         let rho = app.scenario_snapshot().expect("water").density_kg_m3;
         assert!((rho - 998.2).abs() < 0.05, "{rho}");
-        assert_eq!(app.domain.setup.outlet_pressure_pa, 2.0 * rho);
+        let x_max = |app: &Workspace| app.domain.setup.faces.get(Face::XMax).clone();
+        assert_eq!(x_max(&app), Boundary::pressure(2.0 * rho));
         assert_eq!(
             app.field_unit(
-                super::super::domain_editor::OUTLET_PRESSURE_KEY,
+                &super::super::domain_editor::outlet_pressure_key("x-max"),
                 Quantity::Pressure
             ),
             Unit::Pascal
@@ -4139,7 +4142,7 @@ mod tests {
         let p = std::fs::read_to_string(dir.path().join("case/0/p"))?;
         let outlet: f64 = p
             .lines()
-            .find(|l| l.starts_with("outlet"))
+            .find(|l| l.starts_with("xMax"))
             .and_then(|l| l.split("uniform ").nth(1))
             .map(|v| v.trim_end_matches("; }").parse())
             .expect("an outlet value")?;
@@ -4149,6 +4152,8 @@ mod tests {
         let flow_box = [fluidcraft::geometry_tree::Key::FlowBox.text()];
         assert!(app.apply_material(&flow_box, "default/fluid/dry_air"));
         let saved = app.setup_value();
+        // The faces are unchanged, so the older key holds the outlet, in
+        // Pa now, as earlier builds read it.
         assert_eq!(
             saved["domain_setup"]["outlet_pressure_pa"],
             serde_json::json!(2.0 * rho)
@@ -4156,7 +4161,7 @@ mod tests {
         assert!(saved["domain_setup"].get("outlet_pressure").is_none());
         let mut reopened = Workspace::default();
         reopened.apply_setup_value(&saved, false);
-        assert_eq!(reopened.domain.setup.outlet_pressure_pa, 2.0 * rho);
+        assert_eq!(x_max(&reopened), Boundary::pressure(2.0 * rho));
         // Internal flow: each pressure outlet the same way.
         let mut internal = older.clone();
         internal["domain_setup"]["internal"] = serde_json::json!({
@@ -4177,13 +4182,15 @@ mod tests {
         );
         Ok(())
     }
-    /// #157: a wall saved for the baseline box (no Flow box set) reaches
-    /// the case the document writes, and a wall set back to Slip saves no
-    /// `outer_faces` at all, so the earlier wall no longer overrides the
-    /// default when the document is opened again.
+    /// #182: the generated box (no size set) takes the faces too. A wall
+    /// saved below by #159 (`outer_faces`) opens as a Wall on y-min and
+    /// reaches the case the document writes; opening alone changes nothing
+    /// in the document; a face changed since is saved in `faces`, which
+    /// overrides the older key when the document is opened again.
     #[test]
-    fn baseline_box_outer_faces_reach_the_case_and_clear_at_slip() -> anyhow::Result<()> {
-        use fluidcraft::domain::{OuterFaces, Side, SideGroup};
+    fn the_generated_box_faces_reach_the_case_and_are_saved() -> anyhow::Result<()> {
+        use fluidcraft::domain::Face;
+        use fluidcraft::internal_flow::Boundary;
         let saved = serde_json::json!({
             "fluid": "water",
             "temperature": 293.15,
@@ -4192,10 +4199,7 @@ mod tests {
         let mut app = Workspace::default();
         app.apply_setup_value(&saved, false);
         assert!(!app.domain.enabled);
-        assert_eq!(
-            app.domain.setup.outer_faces.side(SideGroup::Lower),
-            Side::Wall
-        );
+        assert_eq!(app.domain.setup.faces.get(Face::YMin), &Boundary::Wall {});
         assert_eq!(app.setup_value(), saved);
         let dir = crate::test_dirs::tempdir()?;
         app.case = dir.path().join("case").to_string_lossy().into_owned();
@@ -4204,14 +4208,19 @@ mod tests {
         }))?;
         let u = std::fs::read_to_string(dir.path().join("case/0/U"))?;
         let words = u.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(words.contains("lowerWall { type noSlip; }"), "{u}");
-        assert!(words.contains("upperWall { type slip; }"), "{u}");
-        app.domain.setup.outer_faces = OuterFaces::default();
-        let slip = app.setup_value();
-        assert_eq!(slip["domain_setup"].get("outer_faces"), None, "{slip}");
+        assert!(words.contains("yMin { type noSlip; }"), "{u}");
+        assert!(words.contains("yMax { type slip; }"), "{u}");
+        app.domain.setup.faces.set(Face::YMin, Boundary::Slip {});
+        app.domain.setup.faces.set(Face::ZMin, Boundary::Wall {});
+        let changed = app.setup_value();
+        assert_eq!(
+            changed["domain_setup"]["faces"]["y-min"],
+            serde_json::json!({"type": "slip"}),
+            "{changed}"
+        );
         let mut reopened = Workspace::default();
-        reopened.apply_setup_value(&slip, false);
-        assert_eq!(reopened.domain.setup.outer_faces, OuterFaces::default());
+        reopened.apply_setup_value(&changed, false);
+        assert_eq!(reopened.domain.setup.faces, app.domain.setup.faces);
         Ok(())
     }
     #[test]
@@ -4221,8 +4230,14 @@ mod tests {
         let mut app = Workspace::default();
         app.domain.enabled = true;
         app.domain.setup.envelope_max = [2., 3., 4.];
-        app.domain.setup.inlet_velocity = [0.25, 0.01, 0.02];
-        app.domain.setup.outlet_pressure_pa = 1.5;
+        (app.domain.setup.faces).set(
+            fluidcraft::domain::Face::YMax,
+            fluidcraft::internal_flow::Boundary::velocity(0.25),
+        );
+        (app.domain.setup.faces).set(
+            fluidcraft::domain::Face::XMin,
+            fluidcraft::internal_flow::Boundary::pressure(1.5),
+        );
         let expected = app.domain.setup.clone();
         app.save_document(path.clone())?;
         finish(&mut app);

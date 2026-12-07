@@ -17,9 +17,10 @@ mod common;
 mod test_dirs;
 
 use fluidcraft::{
-    domain::{OuterFaces, RefinementRegion, Setup, Side, SideGroup},
+    domain::{ExternalFaces, Face, RefinementRegion, Setup},
     fields::{self, Limits, Progress},
     flow_metrics,
+    internal_flow::Boundary,
     of::{self, GeometryProfile},
     run_control::{RunControl, SaveInterval},
     section::{Axis, Plane},
@@ -80,14 +81,17 @@ fn box_stl(min: [f64; 3], max: [f64; 3]) -> String {
 
 /// The case: lengths in metres. 4 mm background cells, the app's surface
 /// refinement (levels 2–3) on the body and 1 mm cells in the wake region.
-fn setup(outer_faces: OuterFaces) -> Setup {
+fn setup(sides: &Boundary) -> Setup {
+    let mut faces = ExternalFaces::default();
+    faces.set(Face::XMin, Boundary::velocity(SPEED));
+    for face in SIDES {
+        faces.set(face, sides.clone());
+    }
     Setup {
         envelope_min: [-0.04, -0.03, 0.],
         envelope_max: [0.12, 0.03, 0.03],
         fluid_point: [-0.03, -0.02, 0.002],
         cell_size: 0.004,
-        inlet_velocity: [SPEED, 0., 0.],
-        outlet_pressure_pa: 0.,
         internal: None,
         refinement_regions: vec![RefinementRegion::Box {
             name: "wake".into(),
@@ -95,9 +99,12 @@ fn setup(outer_faces: OuterFaces) -> Setup {
             max: [0.09, 0.015, 0.03],
             cell_size: 0.001,
         }],
-        outer_faces,
+        faces,
     }
 }
+
+/// The four faces along the flow.
+const SIDES: [Face; 4] = [Face::YMin, Face::YMax, Face::ZMin, Face::ZMax];
 
 struct Solved {
     case: PathBuf,
@@ -107,7 +114,7 @@ struct Solved {
 
 /// Create, mesh and solve the case to `end` seconds, saving every 0.05 s
 /// and keeping every saved time.
-async fn solve(dir: &Path, outer_faces: OuterFaces, advection: Advection, end: f64) -> Solved {
+async fn solve(dir: &Path, sides: &Boundary, advection: Advection, end: f64) -> Solved {
     let mm = SIDE * 1e3 / 2.;
     let stl = dir.join("body.stl");
     std::fs::write(&stl, box_stl([-mm, -mm, 5.], [mm, mm, 25.])).unwrap();
@@ -121,7 +128,7 @@ async fn solve(dir: &Path, outer_faces: OuterFaces, advection: Advection, end: f
             solidcraft: None,
             add_layers: false,
         }),
-        Some(&setup(outer_faces)),
+        Some(&setup(sides)),
         &of::CaseOptions {
             solve: SolveSettings {
                 advection,
@@ -150,7 +157,7 @@ async fn solve(dir: &Path, outer_faces: OuterFaces, advection: Advection, end: f
     post_process(&solved, &solved.time, &["-func", "CourantNo"]);
     let co = largest_cell_value(&solved.case.join(&solved.time).join("Co"));
     println!(
-        "{advection:?}, {outer_faces:?}: {} cells, final time {} s, Δt {TIME_STEP} s, largest Courant number {co:.3}",
+        "{advection:?}, {sides:?}: {} cells, final time {} s, Δt {TIME_STEP} s, largest Courant number {co:.3}",
         solved.mesh.cells, solved.time
     );
     assert!(co < 1., "Courant number {co}");
@@ -223,7 +230,7 @@ fn patch_value(s: &Solved, patch: &str, field: &str, operation: &str) -> f64 {
 /// Area-weighted mean and largest speed on `patch`, and its largest speed
 /// through the patch (the velocity component along its normal).
 fn face_speeds(s: &Solved, patch: &str) -> [f64; 3] {
-    let normal = if patch == "sideWalls" { "Uz" } else { "Uy" };
+    let normal = if patch.starts_with('z') { "Uz" } else { "Uy" };
     let through = (patch_value(s, patch, normal, "max").abs())
         .max(patch_value(s, patch, normal, "min").abs());
     [
@@ -241,16 +248,11 @@ fn face_speeds(s: &Solved, patch: &str) -> [f64; 3] {
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
 async fn slip_sides_carry_the_flow_and_walls_hold_it() {
     let _lock = common::openfoam_lock::openfoam_lock();
-    let walls = OuterFaces {
-        lower: Some(Side::Wall),
-        upper: Some(Side::Wall),
-        sides: Some(Side::Wall),
-    };
-    for (label, faces) in [("slip", OuterFaces::default()), ("wall", walls)] {
+    for (label, sides) in [("slip", Boundary::Slip {}), ("wall", Boundary::Wall {})] {
         let dir = test_dirs::tempdir().unwrap();
-        let s = solve(dir.path(), faces, Advection::SecondOrder, 0.2).await;
+        let s = solve(dir.path(), &sides, Advection::SecondOrder, 0.2).await;
         post_process(&s, &s.time, &["-funcs", "(mag(U) components(U))"]);
-        for patch in SideGroup::ALL.map(SideGroup::patch) {
+        for patch in SIDES.map(Face::patch) {
             let [mean_t, max_t, max_n] = face_speeds(&s, patch);
             println!(
                 "{label} {patch}: face speed mean {mean_t:.5} m/s ({:.1} % of inlet), max {max_t:.5} m/s; through the face max {max_n:.2e} m/s",
@@ -312,7 +314,7 @@ async fn second_order_keeps_the_wake_sharper_than_first_order() {
     let mut peaks = Vec::new();
     for advection in [Advection::FirstOrder, Advection::SecondOrder] {
         let dir = test_dirs::tempdir().unwrap();
-        let s = solve(dir.path(), OuterFaces::default(), advection, 1.5).await;
+        let s = solve(dir.path(), &Boundary::Slip {}, advection, 1.5).await;
         // The run reconstructs only its last time from the ranks.
         let out = std::process::Command::new("reconstructPar")
             .args(["-time", "1:"])

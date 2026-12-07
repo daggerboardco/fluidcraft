@@ -194,7 +194,14 @@ impl Workspace {
             }
             PHYSICS => self.materials_missing(),
             BOUNDARY_CONDITIONS => match &self.domain.setup.internal {
-                Some(_) if !self.domain.internal() => None,
+                // The External volume's faces (#182): flow coming in and a
+                // pressure condition, and each face's own values.
+                _ if !self.domain.internal() => self.domain.setup.faces.validate().err().map(|e| {
+                    let text = e.to_string();
+                    let prefix = format!("{}: ", STAGES[BOUNDARY_CONDITIONS]);
+                    text.strip_prefix(&prefix)
+                        .map_or(text.clone(), str::to_owned)
+                }),
                 Some(flow) if flow.boundaries.is_empty() => {
                     Some("Import a model in Geometry first.".into())
                 }
@@ -293,7 +300,8 @@ impl Workspace {
             case: self.case.clone(),
             settings: serde_json::json!({
                 "setup": self.domain.selected(),
-                "outer_faces": self.domain.baseline_outer_faces(),
+                // The generated box's faces when the size is not set (#182).
+                "faces": (!self.domain.enabled).then_some(&self.domain.setup.faces),
                 "layers": self.layers && !internal,
                 // The fluid as the case files take it: its Local copy's
                 // properties at the Environment.
@@ -483,7 +491,7 @@ impl Workspace {
             material,
             surface,
             solve: self.solve_settings.settings,
-            outer_faces: self.domain.baseline_outer_faces().unwrap_or_default(),
+            faces: self.domain.setup.faces.clone(),
         })
     }
 
@@ -561,7 +569,7 @@ struct OwnedSettings {
     initial: fluidcraft::initial::Initial,
     environment_pressure_pa: f64,
     solve: fluidcraft::solve_settings::SolveSettings,
-    outer_faces: fluidcraft::domain::OuterFaces,
+    faces: fluidcraft::domain::ExternalFaces,
 }
 
 impl OwnedSettings {
@@ -576,7 +584,7 @@ impl OwnedSettings {
                 initial: self.initial,
                 environment_pressure_pa: self.environment_pressure_pa,
                 solve: self.solve,
-                outer_faces: self.outer_faces,
+                faces: self.faces.clone(),
             },
         )
     }

@@ -152,6 +152,42 @@ impl Boundary {
     pub fn is_pressure(&self) -> bool {
         matches!(self, Self::PressureOutlet { .. })
     }
+    /// Check the condition's own values: flows above 0, a finite
+    /// pressure, an absolute one above 0. `name` names it in the reason.
+    pub fn validate(&self, name: &str) -> Result<()> {
+        match self {
+            Boundary::VelocityInlet { speed, .. } => ensure!(
+                speed.is_finite() && *speed > 0.,
+                "Velocity `{name}` needs a speed above 0 m/s (Reverse makes the flow leave)"
+            ),
+            Boundary::VolumeFlowRate {
+                volume_flow_m3_s, ..
+            } => ensure!(
+            volume_flow_m3_s.is_finite() && *volume_flow_m3_s > 0.,
+            "Volume flow rate `{name}` needs a flow above 0 m³/s (Reverse makes the flow leave)"
+        ),
+            Boundary::MassFlowRate { mass_flow_kg_s, .. } => ensure!(
+                mass_flow_kg_s.is_finite() && *mass_flow_kg_s > 0.,
+                "Mass flow rate `{name}` needs a flow above 0 kg/s (Reverse makes the flow leave)"
+            ),
+            Boundary::PressureOutlet {
+                pressure_pa,
+                absolute,
+                ..
+            } => {
+                ensure!(
+                    pressure_pa.is_finite(),
+                    "Pressure `{name}` needs a finite pressure in Pa"
+                );
+                ensure!(
+                    !absolute || *pressure_pa > 0.,
+                    "Pressure `{name}`: an absolute pressure must be above 0 Pa"
+                );
+            }
+            Boundary::Slip {} | Boundary::Wall {} => {}
+        }
+        Ok(())
+    }
     fn patch_type(&self) -> &'static str {
         match self {
             Self::Wall {} => "wall",
@@ -339,37 +375,7 @@ impl InternalFlow {
         );
         for (name, boundary) in &self.boundaries {
             validate_region_name(name)?;
-            match boundary {
-                Boundary::VelocityInlet { speed, .. } => ensure!(
-                    speed.is_finite() && *speed > 0.,
-                    "Velocity `{name}` needs a speed above 0 m/s (Reverse makes the flow leave)"
-                ),
-                Boundary::VolumeFlowRate {
-                    volume_flow_m3_s, ..
-                } => ensure!(
-                    volume_flow_m3_s.is_finite() && *volume_flow_m3_s > 0.,
-                    "Volume flow rate `{name}` needs a flow above 0 m³/s (Reverse makes the flow leave)"
-                ),
-                Boundary::MassFlowRate { mass_flow_kg_s, .. } => ensure!(
-                    mass_flow_kg_s.is_finite() && *mass_flow_kg_s > 0.,
-                    "Mass flow rate `{name}` needs a flow above 0 kg/s (Reverse makes the flow leave)"
-                ),
-                Boundary::PressureOutlet {
-                    pressure_pa,
-                    absolute,
-                    ..
-                } => {
-                    ensure!(
-                        pressure_pa.is_finite(),
-                        "Pressure `{name}` needs a finite pressure in Pa"
-                    );
-                    ensure!(
-                        !absolute || *pressure_pa > 0.,
-                        "Pressure `{name}`: an absolute pressure must be above 0 Pa"
-                    );
-                }
-                Boundary::Slip {} | Boundary::Wall {} => {}
-            }
+            boundary.validate(name)?;
         }
         // docs/adr/0010: an inflow needs somewhere for the fluid to go.
         let inflow = self.boundaries.values().any(Boundary::is_inflow);
@@ -1222,7 +1228,6 @@ fn fields(
     outward: f64,
     inputs: &crate::initial::FieldInputs,
 ) -> Result<(String, String)> {
-    let density_kg_m3 = inputs.density_kg_m3;
     let mut u = String::from(
         "FoamFile { version 2.0; format ascii; class volVectorField; object U; }\ndimensions [0 1 -1 0 0 0 0];\ninternalField uniform (0 0 0);\nboundaryField\n{\n",
     );
@@ -1238,90 +1243,113 @@ fn fields(
         let name = &region.name;
         let boundary = &flow.boundaries[name];
         let (area, normal) = area_and_normal(surface, region, outward);
-        let flat = area > 0. && norm(normal) >= 0.99 * area;
-        let developed_profile = matches!(
-            boundary,
-            Boundary::VelocityInlet {
-                profile: Profile::FullyDeveloped,
-                ..
-            } | Boundary::VolumeFlowRate {
-                profile: Profile::FullyDeveloped,
-                ..
-            }
-        );
-        ensure!(
-            !developed_profile || flat,
-            "`{name}` must be flat for a Fully developed profile"
-        );
-        match boundary {
-            Boundary::VelocityInlet {
-                speed,
-                profile: Profile::Constant,
-                reverse,
-            } => {
-                ensure!(
-                    flat,
-                    "Velocity `{name}` must be flat: a constant velocity is applied along one normal; use a Volume flow rate on a curved surface"
-                );
-                let into = if *reverse { *speed } else { -speed };
-                let v = scale(normalize(normal), into);
-                let v = format!("({} {} {})", tidy(v[0]), tidy(v[1]), tidy(v[2]));
-                u.push_str(&format!(
-                    "{name} {{ type fixedValue; value uniform {v}; }}\n"
-                ));
-                p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
-            }
-            Boundary::VelocityInlet { speed, reverse, .. } => {
-                let mean = if *reverse { -speed } else { *speed };
-                u.push_str(&format!("{name} {{ type flowRateInletVelocity; meanVelocity {mean}; profile {developed}; value uniform (0 0 0); }}\n"));
-                p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
-            }
-            Boundary::VolumeFlowRate { .. } | Boundary::MassFlowRate { .. } => {
-                let q = volume_flow(boundary, area, density_kg_m3, name)?.expect("a flow rate");
-                let profile = if developed_profile {
-                    format!(" profile {developed};")
-                } else {
-                    String::new()
-                };
-                u.push_str(&format!("{name} {{ type flowRateInletVelocity; volumetricFlowRate {q:e};{profile} value uniform (0 0 0); }}\n"));
-                p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
-            }
-            Boundary::PressureOutlet {
-                pressure_pa,
-                absolute,
-                total,
-            } => {
-                let gage = if *absolute {
-                    pressure_pa - inputs.environment_pressure_pa
-                } else {
-                    *pressure_pa
-                };
-                let pressure = crate::pressure::written(gage, density_kg_m3)?;
-                u.push_str(&format!(
-                    "{name} {{ type pressureInletOutletVelocity; value uniform (0 0 0); }}\n"
-                ));
-                if *total {
-                    p.push_str(&format!("{name} {{ type totalPressure; p0 uniform {pressure}; value uniform {pressure}; }}\n"));
-                } else {
-                    p.push_str(&format!(
-                        "{name} {{ type fixedValue; value uniform {pressure}; }}\n"
-                    ));
-                }
-            }
-            Boundary::Slip {} => {
-                u.push_str(&format!("{name} {{ type slip; }}\n"));
-                p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
-            }
-            Boundary::Wall {} => {
-                u.push_str(&format!("{name} {{ type noSlip; }}\n"));
-                p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
-            }
-        }
+        let (u_entry, p_entry) = boundary_entries(name, boundary, area, normal, developed, inputs)?;
+        u.push_str(&u_entry);
+        p.push_str(&p_entry);
     }
     u.push_str(&format!("{BACKGROUND_PATCH} {{ type noSlip; }}\n}}\n"));
     p.push_str(&format!(
         "{BACKGROUND_PATCH} {{ type zeroGradient; }}\n}}\n"
     ));
+    Ok((u, p))
+}
+
+/// The `0/U` and `0/p` entries of patch `name` with condition `boundary`:
+/// one line each. `area` is the patch's area and `outward` its summed
+/// normal out of the fluid; `developed` names the boundary-layer profile
+/// of a Fully developed value (`laminarBL` or `turbulentBL`). Internal
+/// flow's regions and the External volume's faces (#182) are written by
+/// it alike.
+pub(crate) fn boundary_entries(
+    name: &str,
+    boundary: &Boundary,
+    area: f64,
+    outward: Vec3,
+    developed: &str,
+    inputs: &crate::initial::FieldInputs,
+) -> Result<(String, String)> {
+    let density_kg_m3 = inputs.density_kg_m3;
+    let normal = outward;
+    let flat = area > 0. && norm(normal) >= 0.99 * area;
+    let developed_profile = matches!(
+        boundary,
+        Boundary::VelocityInlet {
+            profile: Profile::FullyDeveloped,
+            ..
+        } | Boundary::VolumeFlowRate {
+            profile: Profile::FullyDeveloped,
+            ..
+        }
+    );
+    ensure!(
+        !developed_profile || flat,
+        "`{name}` must be flat for a Fully developed profile"
+    );
+    let (mut u, mut p) = (String::new(), String::new());
+    match boundary {
+        Boundary::VelocityInlet {
+            speed,
+            profile: Profile::Constant,
+            reverse,
+        } => {
+            ensure!(
+                flat,
+                "Velocity `{name}` must be flat: a constant velocity is applied along one normal; use a Volume flow rate on a curved surface"
+            );
+            let into = if *reverse { *speed } else { -speed };
+            let v = scale(normalize(normal), into);
+            let v = format!("({} {} {})", tidy(v[0]), tidy(v[1]), tidy(v[2]));
+            u.push_str(&format!(
+                "{name} {{ type fixedValue; value uniform {v}; }}\n"
+            ));
+            p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
+        }
+        Boundary::VelocityInlet { speed, reverse, .. } => {
+            let mean = if *reverse { -speed } else { *speed };
+            u.push_str(&format!("{name} {{ type flowRateInletVelocity; meanVelocity {mean}; profile {developed}; value uniform (0 0 0); }}\n"));
+            p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
+        }
+        Boundary::VolumeFlowRate { .. } | Boundary::MassFlowRate { .. } => {
+            let q = volume_flow(boundary, area, density_kg_m3, name)?.expect("a flow rate");
+            let profile = if developed_profile {
+                format!(" profile {developed};")
+            } else {
+                String::new()
+            };
+            u.push_str(&format!("{name} {{ type flowRateInletVelocity; volumetricFlowRate {q:e};{profile} value uniform (0 0 0); }}\n"));
+            p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
+        }
+        Boundary::PressureOutlet {
+            pressure_pa,
+            absolute,
+            total,
+        } => {
+            let gage = if *absolute {
+                pressure_pa - inputs.environment_pressure_pa
+            } else {
+                *pressure_pa
+            };
+            let pressure = crate::pressure::written(gage, density_kg_m3)?;
+            u.push_str(&format!(
+                "{name} {{ type pressureInletOutletVelocity; value uniform (0 0 0); }}\n"
+            ));
+            if *total {
+                p.push_str(&format!("{name} {{ type totalPressure; p0 uniform {pressure}; value uniform {pressure}; }}\n"));
+            } else {
+                p.push_str(&format!(
+                    "{name} {{ type fixedValue; value uniform {pressure}; }}\n"
+                ));
+            }
+        }
+        Boundary::Slip {} => {
+            u.push_str(&format!("{name} {{ type slip; }}\n"));
+            p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
+        }
+        Boundary::Wall {} => {
+            u.push_str(&format!("{name} {{ type noSlip; }}\n"));
+            p.push_str(&format!("{name} {{ type zeroGradient; }}\n"));
+        }
+    }
     Ok((u, p))
 }
 

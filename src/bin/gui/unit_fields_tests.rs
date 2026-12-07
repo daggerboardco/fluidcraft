@@ -279,7 +279,7 @@ fn a_value_field_has_its_own_unit_selector_reached_by_tab() {
 fn an_outlet_gage_pressure_has_its_own_unit_selector() {
     use fluidcraft::internal_flow::Boundary;
     for size in SIZES {
-        for (internal, name) in [(true, "Gage pressure"), (false, "Outlet gage pressure")] {
+        for (internal, name) in [(true, "Gage pressure"), (false, "Gage pressure")] {
             let ctx = context();
             let mut app = Workspace {
                 home_page: false,
@@ -303,7 +303,7 @@ fn an_outlet_gage_pressure_has_its_own_unit_selector() {
                     original: Some("outlet".into()),
                 }
             } else {
-                crate::boundary_conditions::Subject::FlowBoxOutlet
+                crate::boundary_conditions::Subject::Face(fluidcraft::domain::Face::XMax)
             };
             app.open_boundary_dialog(Some(subject), None);
             frame_at(&mut app, &ctx, size, vec![]);
@@ -346,7 +346,10 @@ fn an_outlet_gage_pressure_has_its_own_unit_selector() {
                     _ => panic!("an outlet"),
                 }
             } else {
-                app.domain.setup.outlet_pressure_pa
+                match app.domain.setup.faces.get(fluidcraft::domain::Face::XMax) {
+                    Boundary::PressureOutlet { pressure_pa, .. } => *pressure_pa,
+                    _ => panic!("the x-max outlet"),
+                }
             };
             assert!((pa - 2.0 * 6894.757).abs() < 0.01, "{size:?} {name}: {pa}");
             assert!(
@@ -357,7 +360,7 @@ fn an_outlet_gage_pressure_has_its_own_unit_selector() {
             let key = if internal {
                 crate::domain_editor::outlet_pressure_key("outlet")
             } else {
-                crate::domain_editor::OUTLET_PRESSURE_KEY.to_owned()
+                crate::domain_editor::outlet_pressure_key("x-max")
             };
             assert_eq!(app.field_units.get(&key), Some(&Unit::Kilopascal));
             assert_eq!(app.history.undo_name(), Some(crate::commands::CHANGE_UNIT));

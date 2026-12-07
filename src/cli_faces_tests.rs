@@ -1,0 +1,266 @@
+//! The External volume's faces on the command line (#182), the second
+//! route after the app: `new --domain` takes `faces`, each face's
+//! condition reaches the case's field files, and `--outer-faces` is gone.
+use super::*;
+
+/// An External volume setup with `extra` added to its keys.
+fn domain(extra: &str) -> String {
+    let comma = if extra.is_empty() { "" } else { "," };
+    format!(
+        r#"{{"envelope_min":[0,0,0],"envelope_max":[1,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1{comma}{extra}}}"#
+    )
+}
+
+/// The condition of `patch` in a written field file: what is between its
+/// braces, with the spacing made single.
+fn condition(field: &str, patch: &str) -> String {
+    let words = field.split_whitespace().collect::<Vec<_>>().join(" ");
+    let start = words
+        .find(&format!(" {patch} {{ "))
+        .unwrap_or_else(|| panic!("no {patch} in {field}"))
+        + patch.len()
+        + 4;
+    let end = start + words[start..].find(" }").unwrap();
+    words[start..end].to_string()
+}
+
+/// `new` with `args` after the case path: each of `0/U`, `0/p`, `0/nut`
+/// and `0/nuTilda` as written.
+async fn fields(args: &[&str]) -> [String; 4] {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = dir.path().join("case");
+    let case_arg = case.display().to_string();
+    let all = ["fluidcraft", "new", case_arg.as_str()]
+        .into_iter()
+        .chain(args.iter().copied());
+    run(Args::try_parse_from(all).unwrap()).await.unwrap();
+    ["U", "p", "nut", "nuTilda"]
+        .map(|name| std::fs::read_to_string(case.join("0").join(name)).unwrap())
+}
+
+/// `new` with `--domain setup` refused when the command line is read:
+/// its message. Nothing is written.
+fn refused(setup: &str) -> String {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = dir.path().join("case");
+    let error = Args::try_parse_from([
+        "fluidcraft",
+        "new",
+        &case.display().to_string(),
+        "--domain",
+        setup,
+    ])
+    .unwrap_err()
+    .to_string();
+    assert!(!case.exists(), "{setup}");
+    error
+}
+
+/// With no faces given, the generated box and a set size both start as a
+/// new study does: a Velocity inlet on x-min, a Pressure outlet on x-max,
+/// Slip/Symmetry on the other four (docs/adr/0026).
+#[tokio::test]
+async fn with_no_faces_given_the_new_study_conditions_are_written() {
+    let explicit = domain("");
+    for args in [vec![], vec!["--domain", explicit.as_str()]] {
+        let [u, p, ..] = fields(&args).await;
+        assert_eq!(
+            condition(&u, "xMin"),
+            "type fixedValue; value uniform (0.1 0 0);"
+        );
+        assert_eq!(condition(&p, "xMax"), "type fixedValue; value uniform 0;");
+        for side in ["yMin", "yMax", "zMin", "zMax"] {
+            assert_eq!(condition(&u, side), "type slip;", "{args:?} {side}");
+            assert_eq!(condition(&p, side), "type zeroGradient;", "{args:?} {side}");
+        }
+    }
+}
+
+/// `faces` gives any face any condition: here the inlet on y-max blowing
+/// down, the outlet on y-min, a ground plane on z-min, and the x faces
+/// Slip/Symmetry. Faces left out keep their default.
+#[tokio::test]
+async fn domain_faces_reach_each_field() {
+    let setup = domain(
+        r#""faces":{"y-max":{"type":"velocity_inlet","speed":2},"y-min":{"type":"pressure_outlet","pressure_pa":0},"z-min":{"type":"wall"},"x-min":{"type":"slip"},"x-max":{"type":"slip"}}"#,
+    );
+    let [u, p, nut, nu_tilda] = fields(&["--domain", &setup]).await;
+    let table = [
+        (
+            "yMax",
+            "type fixedValue; value uniform (0 -2 0);",
+            "type zeroGradient;",
+            "type fixedValue; value uniform 1e-05;",
+        ),
+        (
+            "yMin",
+            "type pressureInletOutletVelocity; value uniform (0 0 0);",
+            "type fixedValue; value uniform 0;",
+            "type zeroGradient;",
+        ),
+        (
+            "zMin",
+            "type noSlip;",
+            "type zeroGradient;",
+            "type fixedValue; value uniform 1e-05;",
+        ),
+        (
+            "zMax",
+            "type slip;",
+            "type zeroGradient;",
+            "type zeroGradient;",
+        ),
+        (
+            "xMin",
+            "type slip;",
+            "type zeroGradient;",
+            "type zeroGradient;",
+        ),
+        (
+            "xMax",
+            "type slip;",
+            "type zeroGradient;",
+            "type zeroGradient;",
+        ),
+    ];
+    for (patch, u_expected, p_expected, nu_tilda_expected) in table {
+        assert_eq!(condition(&u, patch), u_expected, "{patch}");
+        assert_eq!(condition(&p, patch), p_expected, "{patch}");
+        assert_eq!(condition(&nut, patch), "type zeroGradient;", "{patch}");
+        assert_eq!(condition(&nu_tilda, patch), nu_tilda_expected, "{patch}");
+    }
+}
+
+/// An unknown face, type or key, a face given twice or both ways, and
+/// faces without an inflow or a pressure condition are refused by name
+/// when the command line is read, before anything is written.
+#[test]
+fn faces_are_refused_by_name_before_anything_is_written() {
+    let table = [
+        (
+            r#""faces":{"front":{"type":"wall"}}"#,
+            "unknown face `front`",
+        ),
+        (
+            r#""faces":{"z-min":{"type":"door"}}"#,
+            "Faces `z-min`: unknown variant `door`",
+        ),
+        (
+            r#""faces":{"z-min":{"type":"wall","speed":1}}"#,
+            "Faces `z-min`: unknown field `speed`",
+        ),
+        (
+            r#""faces":{"z-min":{"type":"wall"},"z-min":{"type":"slip"}}"#,
+            "`z-min` is assigned twice",
+        ),
+        (
+            r#""faces":{"x-min":{"type":"slip"}},"inlet_velocity":[1,0,0]"#,
+            "x-min is given in `faces` and by the older `inlet_velocity`",
+        ),
+        (
+            r#""faces":{"z-min":{"type":"wall"}},"outer_faces":{"sides":"wall"}"#,
+            "`outer_faces` is the older form",
+        ),
+        (
+            r#""faces":{"x-min":{"type":"slip"}}"#,
+            crate::domain::NO_INFLOW,
+        ),
+        (
+            r#""faces":{"x-max":{"type":"wall"}}"#,
+            crate::domain::NO_PRESSURE,
+        ),
+        (
+            r#""faces":{"y-min":{"type":"velocity_inlet","speed":0}}"#,
+            "Velocity `y-min` needs a speed above 0",
+        ),
+    ];
+    for (extra, says) in table {
+        let error = refused(&domain(extra));
+        assert!(error.contains(says), "{extra}: {error}");
+    }
+}
+
+/// `--outer-faces` is gone: `--domain`'s `faces` replaces it.
+#[test]
+fn the_outer_faces_option_is_gone() {
+    let error = Args::try_parse_from([
+        "fluidcraft",
+        "new",
+        "case",
+        "--outer-faces",
+        r#"{"lower":"wall"}"#,
+    ])
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("unexpected argument '--outer-faces'"),
+        "{error}"
+    );
+}
+
+/// Internal flow has no External volume: `faces` and `outer_faces` are
+/// refused by name, not as unknown keys (#157 story 25).
+#[test]
+fn internal_flow_refuses_faces() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = dir.path().join("case");
+    for (extra, key) in [
+        (r#""faces":{"z-min":{"type":"wall"}}"#, "`faces`"),
+        (r#""outer_faces":{"sides":"wall"}"#, "`outer_faces`"),
+    ] {
+        let flow = format!(
+            r#"{{"cell_size":0.001,"wall_layers":0,"boundaries":{{"inlet":{{"type":"velocity_inlet","speed":0.1}},"outlet":{{"type":"pressure_outlet","pressure_pa":0}},"wall":{{"type":"wall"}}}},{extra}}}"#
+        );
+        let error = Args::try_parse_from([
+            "fluidcraft",
+            "new",
+            &case.display().to_string(),
+            "--geometry",
+            "fluid.stl",
+            "--internal-flow",
+            &flow,
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(key), "{error}");
+        assert!(error.contains("Internal flow has none"), "{error}");
+        assert!(!error.contains("unknown field"), "{error}");
+        assert!(!case.exists());
+    }
+}
+
+/// The case keeps every face's condition in `fluidcraft-domain.json`, and
+/// none of the older keys.
+#[tokio::test]
+async fn the_case_keeps_every_faces_condition() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = dir.path().join("case");
+    let setup = domain(r#""inlet_velocity":[0.25,0,0],"faces":{"z-min":{"type":"wall"}}"#);
+    let args = [
+        "fluidcraft",
+        "new",
+        &case.display().to_string(),
+        "--domain",
+        &setup,
+    ];
+    run(Args::try_parse_from(args).unwrap()).await.unwrap();
+    let kept: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(case.join("fluidcraft-domain.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        kept["faces"]["z-min"],
+        serde_json::json!({"type": "wall"}),
+        "{kept}"
+    );
+    assert_eq!(
+        kept["faces"]["x-min"],
+        serde_json::json!({"type": "velocity_inlet", "speed": 0.25}),
+        "{kept}"
+    );
+    assert_eq!(
+        kept["faces"]["y-max"],
+        serde_json::json!({"type": "slip"}),
+        "{kept}"
+    );
+    assert_eq!(kept.get("inlet_velocity"), None, "{kept}");
+}

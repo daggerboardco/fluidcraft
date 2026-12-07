@@ -4,62 +4,431 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SetupRepr", into = "SetupRepr")]
 pub struct Setup {
     pub envelope_min: [f64; 3],
     pub envelope_max: [f64; 3],
     /// Retained exterior fluid point in metres, not a solid-interior selector.
     pub fluid_point: [f64; 3],
     pub cell_size: f64,
-    pub inlet_velocity: [f64; 3],
-    /// The outlet's static gage pressure in Pa, relative to the Scenario's
-    /// Environment pressure. `0/p` gets it as p/ρ ([`crate::pressure`]);
-    /// older saved forms held that kinematic value as `outlet_pressure`.
-    #[serde(default)]
-    pub outlet_pressure_pa: f64,
     /// Internal flow (docs/adr/0002): mesh the inside of a named-region Fluid
     /// region STL instead of a box. The box fields above are then unused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internal: Option<crate::internal_flow::InternalFlow>,
-    /// Shapes in the Flow box meshed with smaller cells (#129). Saved only
-    /// when there are any, so a setup without them is written as before.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Shapes in the External volume meshed with smaller cells (#129).
     pub refinement_regions: Vec<RefinementRegion>,
-    /// The External volume's side groups (#159), each Slip/Symmetry
-    /// unless a wall is chosen (docs/adr/0026). Saved only when one is a
-    /// wall, so a setup without them is Slip on every side.
-    #[serde(default, skip_serializing_if = "OuterFaces::is_default")]
-    pub outer_faces: OuterFaces,
+    /// The External volume's six faces, each with its Boundary condition
+    /// (#182, docs/adr/0010). Kept while Internal flow is selected, so
+    /// switching back finds them, but neither saved nor written then.
+    pub faces: ExternalFaces,
 }
-/// The condition on each side group of the External volume (#159): the
-/// generated box's faces other than the inlet and the outlet, which keep
-/// theirs. A group left out is Slip/Symmetry (docs/adr/0026); one given,
-/// even as `slip`, is remembered as given, so Internal flow can refuse it
-/// (#157 story 25). Interim: once the External volume is a part (#17),
-/// these are conditions on its faces.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+
+/// [`Setup`] as it is saved: `faces` holds the External volume's faces;
+/// the keys before #182 (`inlet_velocity`, `outlet_pressure_pa` and #159's
+/// `outer_faces`) are still read, for the faces `faces` leaves out
+/// (docs/adr/0026), and no longer written.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupRepr {
+    envelope_min: [f64; 3],
+    envelope_max: [f64; 3],
+    fluid_point: [f64; 3],
+    cell_size: f64,
+    #[serde(default, skip_serializing)]
+    inlet_velocity: Option<[f64; 3]>,
+    #[serde(default, skip_serializing)]
+    outlet_pressure_pa: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    internal: Option<crate::internal_flow::InternalFlow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refinement_regions: Vec<RefinementRegion>,
+    #[serde(default, skip_serializing)]
+    outer_faces: Option<OuterFaces>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    faces: Option<FacesGiven>,
+}
+
+impl From<Setup> for SetupRepr {
+    fn from(setup: Setup) -> Self {
+        // Internal flow has no External volume: its faces are not saved.
+        let faces = (setup.internal.is_none())
+            .then(|| FacesGiven(setup.faces.iter().map(|(f, b)| (f, b.clone())).collect()));
+        Self {
+            envelope_min: setup.envelope_min,
+            envelope_max: setup.envelope_max,
+            fluid_point: setup.fluid_point,
+            cell_size: setup.cell_size,
+            inlet_velocity: None,
+            outlet_pressure_pa: None,
+            internal: setup.internal,
+            refinement_regions: setup.refinement_regions,
+            outer_faces: None,
+            faces,
+        }
+    }
+}
+
+impl TryFrom<SetupRepr> for Setup {
+    type Error = String;
+    /// A setup given by hand (the command line's `--domain`, a case's
+    /// `fluidcraft-domain.json`) names each face once: in `faces`, or for
+    /// x-min and x-max by the older keys, never both; and Internal flow,
+    /// which has no External volume, takes none.
+    fn try_from(repr: SetupRepr) -> Result<Self, String> {
+        let given = repr.faces.unwrap_or_default();
+        if repr.internal.is_some() {
+            if !given.0.is_empty() {
+                return Err(INTERNAL_FLOW_FACES.into());
+            }
+            if repr.outer_faces.is_some_and(|o| o.any_given()) {
+                return Err(INTERNAL_FLOW_OUTER_FACES.into());
+            }
+        }
+        if !given.0.is_empty() {
+            if repr.outer_faces.is_some() {
+                return Err("Faces: give the External volume's faces in `faces` only; `outer_faces` is the older form of the same setting".into());
+            }
+            for (face, key) in [
+                (Face::XMin, "inlet_velocity"),
+                (Face::XMax, "outlet_pressure_pa"),
+            ] {
+                let older = match face {
+                    Face::XMin => repr.inlet_velocity.is_some(),
+                    _ => repr.outlet_pressure_pa.is_some(),
+                };
+                if older && given.0.contains_key(&face) {
+                    return Err(format!(
+                        "Faces: {} is given in `faces` and by the older `{key}`; give it once, in `faces`",
+                        face.key()
+                    ));
+                }
+            }
+        }
+        let faces = ExternalFaces::from_legacy(
+            repr.inlet_velocity,
+            repr.outlet_pressure_pa,
+            &repr.outer_faces.unwrap_or_default(),
+        )
+        .with_given(&given);
+        Ok(Self {
+            envelope_min: repr.envelope_min,
+            envelope_max: repr.envelope_max,
+            fluid_point: repr.fluid_point,
+            cell_size: repr.cell_size,
+            internal: repr.internal,
+            refinement_regions: repr.refinement_regions,
+            faces,
+        })
+    }
+}
+
+/// One of the External volume's six faces (#182). The generated box is
+/// axis-aligned; z is up (gravity is −Z), so the ground under a body is
+/// z-min.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Face {
+    XMin,
+    XMax,
+    YMin,
+    YMax,
+    ZMin,
+    ZMax,
+}
+
+impl Face {
+    pub const ALL: [Self; 6] = [
+        Self::XMin,
+        Self::XMax,
+        Self::YMin,
+        Self::YMax,
+        Self::ZMin,
+        Self::ZMax,
+    ];
+    /// The face's name, in the tree and as its key in `faces`: "x-min".
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::XMin => "x-min",
+            Self::XMax => "x-max",
+            Self::YMin => "y-min",
+            Self::YMax => "y-max",
+            Self::ZMin => "z-min",
+            Self::ZMax => "z-max",
+        }
+    }
+    /// The face's patch in the generated box: "xMin".
+    pub fn patch(self) -> &'static str {
+        match self {
+            Self::XMin => "xMin",
+            Self::XMax => "xMax",
+            Self::YMin => "yMin",
+            Self::YMax => "yMax",
+            Self::ZMin => "zMin",
+            Self::ZMax => "zMax",
+        }
+    }
+    /// The face named `key`, if it is one.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.key() == key)
+    }
+    /// The unit normal out of the fluid.
+    pub fn outward(self) -> [f64; 3] {
+        let axis = self as usize / 2;
+        let mut normal = [0.; 3];
+        normal[axis] = if (self as usize).is_multiple_of(2) {
+            -1.
+        } else {
+            1.
+        };
+        normal
+    }
+}
+
+/// The generated box's patches, one per face, in [`Face::ALL`]'s order.
+pub const BOX_PATCHES: [&str; 6] = ["xMin", "xMax", "yMin", "yMax", "zMin", "zMax"];
+/// Why Internal flow refuses the older outer faces (#157 story 25).
+pub const INTERNAL_FLOW_OUTER_FACES: &str = "Outer faces belong to External flow's External volume; Internal flow has none, so remove `outer_faces` from the setup and set its surfaces' Boundary conditions instead";
+/// Why Internal flow refuses `faces` (#182).
+pub const INTERNAL_FLOW_FACES: &str = "Faces belong to External flow's External volume; Internal flow has none, so remove `faces` from the setup and set its surfaces' Boundary conditions instead";
+/// Why Solve is blocked: no face lets flow in, and none fixes the pressure
+/// (docs/adr/0010).
+pub const NO_INFLOW_OR_PRESSURE: &str = "Boundary conditions: the External volume needs flow coming in and a pressure condition. Give one face a Velocity, Volume flow rate or Mass flow rate, and one a Pressure.";
+/// Why Solve is blocked: no face lets flow in.
+pub const NO_INFLOW: &str = "Boundary conditions: no face of the External volume has flow coming in. Give one face a Velocity, Volume flow rate or Mass flow rate.";
+/// Why Solve is blocked: flow comes in, but no face fixes the pressure.
+pub const NO_PRESSURE: &str = "Boundary conditions: the External volume has flow coming in but no pressure condition. Add a Pressure where the flow leaves.";
+
+/// The External volume's six faces, each with a Boundary condition of
+/// Internal flow's types (#182, docs/adr/0010): any face can be the inlet
+/// or the outlet. Saved as a map from each face's key to its condition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExternalFaces([Boundary; 6]);
+
+use crate::internal_flow::Boundary;
+
+impl Default for ExternalFaces {
+    /// A new External flow study: a Velocity inlet on x-min, a Pressure
+    /// outlet on x-max, Slip/Symmetry on the other four (docs/adr/0026).
+    fn default() -> Self {
+        Self::from_legacy(None, None, &OuterFaces::default())
+    }
+}
+
+impl Serialize for ExternalFaces {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(Some(6))?;
+        for (face, boundary) in self.iter() {
+            map.serialize_entry(face.key(), boundary)?;
+        }
+        map.end()
+    }
+}
+
+impl ExternalFaces {
+    /// The faces of a setup saved before #182: x-min a Velocity of the
+    /// inlet velocity's x component (0.1 m/s when none was saved), x-max
+    /// a static gage Pressure of the outlet pressure (0 Pa), and each
+    /// side group as saved, Slip/Symmetry unless a wall (#159). The inlet
+    /// velocity's y and z components, along the face, are not kept.
+    pub fn from_legacy(
+        inlet_velocity: Option<[f64; 3]>,
+        outlet_pressure_pa: Option<f64>,
+        outer: &OuterFaces,
+    ) -> Self {
+        let side = |group: SideGroup| match outer.side(group) {
+            Side::Slip => Boundary::Slip {},
+            Side::Wall => Boundary::Wall {},
+        };
+        Self([
+            Boundary::velocity(inlet_velocity.map_or(0.1, |v| v[0])),
+            Boundary::pressure(outlet_pressure_pa.unwrap_or(0.)),
+            side(SideGroup::Lower),
+            side(SideGroup::Upper),
+            side(SideGroup::Sides),
+            side(SideGroup::Sides),
+        ])
+    }
+    /// These faces with each face `given` names taking its condition.
+    pub fn with_given(mut self, given: &FacesGiven) -> Self {
+        for (face, boundary) in &given.0 {
+            self.set(*face, boundary.clone());
+        }
+        self
+    }
+    /// The faces of a saved document's `domain_setup` object: `faces`
+    /// over the older keys, as [`Setup`] reads them, but without refusing
+    /// a document that holds both (an older build keeps `faces` and may
+    /// have written the older keys beside it): `faces` wins.
+    pub fn read(object: &serde_json::Map<String, serde_json::Value>) -> anyhow::Result<Self> {
+        let value = |key: &str| object.get(key).filter(|v| !v.is_null()).cloned();
+        let inlet = value("inlet_velocity")
+            .map(serde_json::from_value)
+            .transpose()?;
+        let outlet = value("outlet_pressure_pa")
+            .map(serde_json::from_value)
+            .transpose()?;
+        let outer: OuterFaces = value("outer_faces")
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        let given: FacesGiven = value("faces")
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self::from_legacy(inlet, outlet, &outer).with_given(&given))
+    }
+    pub fn get(&self, face: Face) -> &Boundary {
+        &self.0[face as usize]
+    }
+    pub fn set(&mut self, face: Face, boundary: Boundary) {
+        self.0[face as usize] = boundary;
+    }
+    /// Each face with its condition, in [`Face::ALL`]'s order.
+    pub fn iter(&self) -> impl Iterator<Item = (Face, &Boundary)> {
+        Face::ALL.into_iter().zip(self.0.iter())
+    }
+    /// What Solve still needs from the faces (docs/adr/0010): flow coming
+    /// in and a pressure condition. None when both are there.
+    pub fn missing(&self) -> Option<&'static str> {
+        let inflow = self.0.iter().any(Boundary::is_inflow);
+        let pressure = self.0.iter().any(Boundary::is_pressure);
+        match (inflow, pressure) {
+            (true, true) => None,
+            (false, false) => Some(NO_INFLOW_OR_PRESSURE),
+            (false, true) => Some(NO_INFLOW),
+            (true, false) => Some(NO_PRESSURE),
+        }
+    }
+    /// Each face's own values, then what Solve needs ([`Self::missing`]).
+    pub fn validate(&self) -> Result<()> {
+        for (face, boundary) in self.iter() {
+            boundary.validate(face.key())?;
+        }
+        match self.missing() {
+            Some(why) => anyhow::bail!("{why}"),
+            None => Ok(()),
+        }
+    }
+    /// `0/U`, `0/p`, `0/nut` and `0/nuTilda` of an External flow case: each
+    /// face's patch with its condition, written for `0/U` and `0/p` as
+    /// Internal flow writes the same condition on a surface
+    /// ([`crate::internal_flow::boundary_entries`]; the case is laminar, so a
+    /// Fully developed value has the laminar profile), and the imported
+    /// model's surface `surface`, if any, a no-slip wall. External flow's
+    /// `0/nut` and `0/nuTilda` (read by no laminar solver) keep what the
+    /// box's faces had before #182: zero gradient, and a fixed 1e-05
+    /// `nuTilda` on walls and where flow comes in.
+    pub fn fields(
+        &self,
+        surface: Option<&str>,
+        inputs: &crate::initial::FieldInputs,
+    ) -> Result<[String; 4]> {
+        let start = |class: &str, object: &str, dimensions: &str, value: &str| {
+            format!("FoamFile {{ version 2.0; format ascii; class {class}; object {object}; }}\ndimensions {dimensions};\ninternalField uniform {value};\nboundaryField\n{{\n")
+        };
+        let mut u = start("volVectorField", "U", "[0 1 -1 0 0 0 0]", "(0 0 0)");
+        let mut p = start("volScalarField", "p", "[0 2 -2 0 0 0 0]", "0");
+        let mut nut = start("volScalarField", "nut", "[0 2 -1 0 0 0 0]", "0");
+        let mut nu_tilda = start("volScalarField", "nuTilda", "[0 2 -1 0 0 0 0]", "0");
+        const ZERO_GRADIENT: &str = "type zeroGradient;";
+        const FIXED: &str = "type fixedValue; value uniform 1e-05;";
+        for (face, boundary) in self.iter() {
+            let patch = face.patch();
+            let (u_entry, p_entry) = crate::internal_flow::boundary_entries(
+                patch,
+                boundary,
+                1.,
+                face.outward(),
+                "laminarBL",
+                inputs,
+            )
+            .map_err(|e| anyhow::anyhow!("External volume face {}: {e}", face.key()))?;
+            u.push_str(&u_entry);
+            p.push_str(&p_entry);
+            nut.push_str(&format!("{patch} {{ {ZERO_GRADIENT} }}\n"));
+            let fixed = matches!(boundary, Boundary::Wall {}) || boundary.is_inflow();
+            nu_tilda.push_str(&format!(
+                "{patch} {{ {} }}\n",
+                if fixed { FIXED } else { ZERO_GRADIENT }
+            ));
+        }
+        if let Some(surface) = surface {
+            u.push_str(&format!("{surface} {{ type noSlip; }}\n"));
+            p.push_str(&format!("{surface} {{ {ZERO_GRADIENT} }}\n"));
+            nut.push_str(&format!("{surface} {{ {ZERO_GRADIENT} }}\n"));
+            nu_tilda.push_str(&format!("{surface} {{ {FIXED} }}\n"));
+        }
+        let mut fields = [u, p, nut, nu_tilda];
+        for field in &mut fields {
+            field.push_str("}\n");
+        }
+        Ok(fields)
+    }
+}
+
+/// The faces a setup names in `faces`, each with its condition: the faces
+/// left out keep theirs. A face named twice, or a key that is not a face,
+/// is refused with its name; a condition that can't be read is refused
+/// with its face's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct FacesGiven(pub std::collections::BTreeMap<Face, Boundary>);
+
+impl Serialize for Face {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.key())
+    }
+}
+
+impl<'de> Deserialize<'de> for FacesGiven {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, Visitor};
+        struct Faces;
+        impl<'de> Visitor<'de> for Faces {
+            type Value = FacesGiven;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("Faces: the External volume's faces (x-min, x-max, y-min, y-max, z-min, z-max), each with a condition")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<FacesGiven, A::Error> {
+                let mut faces = FacesGiven::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    let Some(face) = Face::from_key(&key) else {
+                        return Err(A::Error::custom(format!(
+                            "Faces: unknown face `{key}`, expected x-min, x-max, y-min, y-max, z-min or z-max"
+                        )));
+                    };
+                    if faces.0.contains_key(&face) {
+                        return Err(A::Error::custom(format!("Faces: `{key}` is given twice")));
+                    }
+                    let boundary = map
+                        .next_value::<Boundary>()
+                        .map_err(|e: A::Error| A::Error::custom(format!("Faces `{key}`: {e}")))?;
+                    faces.0.insert(face, boundary);
+                }
+                Ok(faces)
+            }
+        }
+        d.deserialize_map(Faces)
+    }
+}
+
+/// The older condition on each side group of the generated box (#159),
+/// still read from setups saved before #182: a group left out is
+/// Slip/Symmetry; one given, even as `slip`, is remembered as given, so
+/// Internal flow can refuse it (#157 story 25).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OuterFaces {
     /// [`SideGroup::Lower`].
-    #[serde(skip_serializing_if = "is_slip")]
     pub lower: Option<Side>,
     /// [`SideGroup::Upper`].
-    #[serde(skip_serializing_if = "is_slip")]
     pub upper: Option<Side>,
     /// [`SideGroup::Sides`].
-    #[serde(skip_serializing_if = "is_slip")]
     pub sides: Option<Side>,
 }
-/// A side group of the generated box: its key in the setup JSON, the box
-/// faces it holds and their patch. The box's inlet is at x minimum and its
-/// outlet at x maximum; z is up (gravity is −Z), so the ground under a body
-/// is the z-minimum face, one of [`SideGroup::Sides`].
+/// A side group of the box before #182: `lower` is y-min, `upper` y-max
+/// and `sides` both z-min and z-max.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SideGroup {
-    /// The y-minimum face, patch `lowerWall`.
     Lower,
-    /// The y-maximum face, patch `upperWall`.
     Upper,
-    /// The z-minimum and z-maximum faces, patch `sideWalls`.
     Sides,
 }
 impl SideGroup {
@@ -72,63 +441,16 @@ impl SideGroup {
             Self::Sides => "sides",
         }
     }
-    /// The group's patch in the generated box.
-    pub fn patch(self) -> &'static str {
-        match self {
-            Self::Lower => "lowerWall",
-            Self::Upper => "upperWall",
-            Self::Sides => "sideWalls",
-        }
-    }
 }
-/// The generated box's patches: the inlet, the outlet and each side group's.
-pub const BOX_PATCHES: [&str; 5] = ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"];
-/// Why Internal flow refuses outer faces (#157 story 25).
-pub const INTERNAL_FLOW_OUTER_FACES: &str = "Outer faces belong to External flow's External volume; Internal flow has none, so remove `outer_faces` from the setup and set its surfaces' Boundary conditions instead";
-/// A side group's condition: Slip/Symmetry (docs/adr/0010) or a no-slip
-/// wall.
+/// A side group's older condition: Slip/Symmetry or a no-slip wall.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
-    /// Slip/Symmetry: no friction and no flow through the face.
     #[default]
     Slip,
-    /// A no-slip wall.
     Wall,
 }
-/// A field file of an External flow case, for the condition a side group
-/// gets in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CaseField {
-    U,
-    P,
-    Nut,
-    NuTilda,
-}
-/// A group left out or given as Slip/Symmetry: saved as nothing.
-fn is_slip(side: &Option<Side>) -> bool {
-    side.unwrap_or_default() == Side::Slip
-}
-impl Side {
-    /// What this side's patch gets in `field`, inside its braces: Slip is
-    /// OpenFOAM's `slip` for velocity and zero gradient for the others, as
-    /// Internal flow's Slip/Symmetry (docs/adr/0010); a wall is no-slip
-    /// with the conditions the box's walls had before #159.
-    pub fn condition(self, field: CaseField) -> &'static str {
-        match (self, field) {
-            (Self::Slip, CaseField::U) => "type slip;",
-            (Self::Wall, CaseField::U) => "type noSlip;",
-            (Self::Wall, CaseField::NuTilda) => "type fixedValue; value uniform 1e-05;",
-            (_, CaseField::P | CaseField::Nut | CaseField::NuTilda) => "type zeroGradient;",
-        }
-    }
-}
 impl OuterFaces {
-    /// Slip/Symmetry on every side group, as with none given: nothing is
-    /// saved.
-    pub fn is_default(&self) -> bool {
-        SideGroup::ALL.iter().all(|&g| self.side(g) == Side::Slip)
-    }
     /// Whether any side group is given, even as Slip/Symmetry.
     pub fn any_given(&self) -> bool {
         SideGroup::ALL.iter().any(|&g| self.given(g).is_some())
@@ -151,10 +473,6 @@ impl OuterFaces {
             SideGroup::Upper => &mut self.upper,
             SideGroup::Sides => &mut self.sides,
         }
-    }
-    /// Each side group's patch in the generated box, with its condition.
-    pub fn patches(&self) -> [(&'static str, Side); 3] {
-        SideGroup::ALL.map(|g| (g.patch(), self.side(g)))
     }
 }
 impl<'de> Deserialize<'de> for OuterFaces {
@@ -334,11 +652,9 @@ impl Default for Setup {
             envelope_max: [1.; 3],
             fluid_point: [0.05; 3],
             cell_size: 0.1,
-            inlet_velocity: [0.1, 0., 0.],
-            outlet_pressure_pa: 0.,
             internal: None,
             refinement_regions: Vec::new(),
-            outer_faces: OuterFaces::default(),
+            faces: ExternalFaces::default(),
         }
     }
 }
@@ -383,13 +699,23 @@ impl Setup {
             max: self.envelope_max,
         }
     }
+    /// The whole setup: Internal flow's, or the External volume's size and
+    /// its faces' conditions ([`ExternalFaces::validate`]).
     pub fn validate(&self, solid: Option<BoundingBox>) -> Result<()> {
+        self.validate_box(solid)?;
+        if self.internal.is_none() {
+            self.faces.validate()?;
+        }
+        Ok(())
+    }
+    /// The setup without the External volume's faces: Internal flow's, or
+    /// the box, its cells and refinement regions, and the model inside it.
+    pub fn validate_box(&self, solid: Option<BoundingBox>) -> Result<()> {
         if let Some(internal) = &self.internal {
             ensure!(
                 self.refinement_regions.is_empty(),
                 "Refinement regions are not available for Internal flow yet; remove them from the setup"
             );
-            ensure!(!self.outer_faces.any_given(), INTERNAL_FLOW_OUTER_FACES);
             // The fluid region's own regions are checked when its STL is read.
             return internal.validate();
         }
@@ -398,17 +724,11 @@ impl Setup {
                 .iter()
                 .chain(&self.envelope_max)
                 .chain(&self.fluid_point)
-                .chain(&self.inlet_velocity)
                 .all(|v| v.is_finite())
-                && self.cell_size.is_finite()
-                && self.outlet_pressure_pa.is_finite(),
-            "All domain and boundary values must be finite"
+                && self.cell_size.is_finite(),
+            "All domain values must be finite"
         );
         ensure!(self.cell_size > 0., "Background cell size must be positive");
-        ensure!(
-            self.inlet_velocity[0] > 0.,
-            "Inlet x velocity must be positive for the supported inlet/outlet roles"
-        );
         let mut cells = 1.0;
         for i in 0..3 {
             let extent = self.envelope_max[i] - self.envelope_min[i];
@@ -502,53 +822,6 @@ impl Setup {
     pub fn block_mesh(&self) -> String {
         crate::meshing::generate_block_mesh_dict(&self.envelope(), 0., self.cell_size)
     }
-    /// `0/U` and `0/p`; the outlet pressure is written as p/ρ with the
-    /// fluid's density `density_kg_m3` ([`crate::pressure::written`]).
-    pub fn fields(
-        &self,
-        surface: Option<&str>,
-        density_kg_m3: Option<f64>,
-    ) -> Result<(String, String)> {
-        let outlet = crate::pressure::written(self.outlet_pressure_pa, density_kg_m3)?;
-        let v = self.inlet_velocity;
-        let vector = format!("({} {} {})", v[0], v[1], v[2]);
-        let mut u = format!(
-            "FoamFile {{ version 2.0; format ascii; class volVectorField; object U; }}
-dimensions [0 1 -1 0 0 0 0];
-internalField uniform {vector};
-boundaryField
-{{
-inlet {{ type fixedValue; value uniform {vector}; }}
-outlet {{ type zeroGradient; }}
-"
-        );
-        let mut p = format!(
-            "FoamFile {{ version 2.0; format ascii; class volScalarField; object p; }}
-dimensions [0 2 -2 0 0 0 0];
-internalField uniform {};
-boundaryField
-{{
-inlet {{ type zeroGradient; }}
-outlet {{ type fixedValue; value uniform {}; }}
-",
-            outlet, outlet
-        );
-        // The model's surface is a wall.
-        let surface = surface.map(|patch| (patch, Side::Wall));
-        for (patch, side) in self.outer_faces.patches().into_iter().chain(surface) {
-            u.push_str(&format!("{patch} {{ {} }}\n", side.condition(CaseField::U)));
-            p.push_str(&format!("{patch} {{ {} }}\n", side.condition(CaseField::P)));
-        }
-        u.push_str(
-            "}
-",
-        );
-        p.push_str(
-            "}
-",
-        );
-        Ok((u, p))
-    }
 }
 /// Private temporary conversion workspace, removed after owned converter cleanup.
 pub(crate) struct Staging {
@@ -611,8 +884,10 @@ mod tests {
         assert_eq!(resized.envelope_max, [25.4; 3]);
         assert_eq!(resized.fluid_point, [0.05 * 25.4; 3]);
         assert_eq!(resized.cell_size, 0.1 * 25.4);
-        assert_eq!(resized.inlet_velocity, setup.inlet_velocity, "not a length");
-        assert_eq!(resized.outlet_pressure_pa, setup.outlet_pressure_pa);
+        assert_eq!(
+            resized.faces, setup.faces,
+            "speeds and pressures are not lengths"
+        );
         let flow = resized.internal.unwrap();
         assert_eq!(flow.cell_size, 0.004 * 25.4);
         let RefinementRegion::Box {
@@ -1072,13 +1347,13 @@ STL
     async fn explicit_case_files_and_rejection() {
         let test_dir = crate::test_dirs::tempdir().unwrap();
         let root = test_dir.path().join("domain-generation");
-        let setup = Setup {
+        let mut setup = Setup {
             envelope_max: [2., 1., 1.],
-            inlet_velocity: [0.25, 0.01, 0.],
-            // 2000 Pa gage in a fluid of 1000 kg/m³: 2 m²/s² in 0/p.
-            outlet_pressure_pa: 2000.,
             ..Default::default()
         };
+        setup.faces.set(Face::XMin, Boundary::velocity(0.25));
+        // 2000 Pa gage in a fluid of 1000 kg/m³: 2 m²/s² in 0/p.
+        setup.faces.set(Face::XMax, Boundary::pressure(2000.));
         crate::of::create_case_with_setup(
             &root,
             false,
@@ -1107,8 +1382,8 @@ STL
             "internalField uniform (0 0 0);"
         );
         assert_eq!(
-            line("0/U", "inlet"),
-            "inlet { type fixedValue; value uniform (0.25 0.01 0); }"
+            line("0/U", "xMin"),
+            "xMin { type fixedValue; value uniform (0.25 0 0); }"
         );
         assert_eq!(line("0/p", "internalField"), "internalField uniform 0;");
         assert!(read("0/p").contains("value uniform 2;"));
@@ -1116,7 +1391,7 @@ STL
             serde_json::from_str::<Setup>(&read("fluidcraft-domain.json")).unwrap(),
             setup
         );
-        for patch in ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"] {
+        for patch in BOX_PATCHES {
             assert!(read("0/U").contains(patch));
             assert!(read("0/p").contains(patch));
         }
@@ -1152,12 +1427,25 @@ STL
             setup.fluid_point,
         );
         assert!(dict.contains("insidePoint (5.000000000e-2 5.000000000e-2 5.000000000e-2)"));
-        let (u, p) = setup.fields(Some("part"), Some(1000.)).unwrap();
+        let with = |density: Option<f64>| crate::initial::FieldInputs {
+            density_kg_m3: density,
+            ..Default::default()
+        };
+        let [u, p, nut, nu_tilda] = setup
+            .faces
+            .fields(Some("part"), &with(Some(1000.)))
+            .unwrap();
         // Without a fluid, a pressure other than 0 Pa is not written.
-        let error = setup.fields(None, None).unwrap_err().to_string();
+        let error = setup
+            .faces
+            .fields(None, &with(None))
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("Assign a fluid"), "{error}");
         assert!(u.contains("part { type noSlip; }"));
         assert!(p.contains("part { type zeroGradient; }"));
+        assert!(nut.contains("part { type zeroGradient; }"));
+        assert!(nu_tilda.contains("part { type fixedValue; value uniform 1e-05; }"));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1176,7 +1464,7 @@ STL
         s.fluid_point[0] = 0.;
         assert!(s.validate(None).is_err());
         s = valid.clone();
-        s.inlet_velocity[0] = -0.1;
+        s.faces.set(Face::XMin, Boundary::velocity(-0.1));
         assert!(s.validate(None).is_err());
         s = valid.clone();
         s.cell_size = 1e-20;
@@ -1236,44 +1524,7 @@ STL
             assert!(error.contains(says), "{text}: {error}");
         }
     }
-    /// Internal flow has no External volume: a setup with a side group set
-    /// is refused with a message, not written without it (#159).
-    #[test]
-    fn internal_flow_refuses_outer_faces() {
-        let mut setup = Setup {
-            internal: Some(crate::internal_flow::InternalFlow::default()),
-            ..Default::default()
-        };
-        setup.validate(None).unwrap();
-        setup.outer_faces.sides = Some(Side::Wall);
-        let error = setup.validate(None).unwrap_err().to_string();
-        assert!(
-            error.contains("Outer faces") && error.contains("Internal flow"),
-            "{error}"
-        );
-    }
-    /// A side group given on Internal flow is refused even when it is the
-    /// default, Slip/Symmetry: it is never dropped without a word (#157
-    /// story 25). An empty `outer_faces` gives no group and is taken.
-    #[test]
-    fn internal_flow_refuses_any_side_group_given() {
-        let read = |faces: &str| -> Setup {
-            let mut value = serde_json::to_value(Setup {
-                internal: Some(crate::internal_flow::InternalFlow::default()),
-                ..Default::default()
-            })
-            .unwrap();
-            value["outer_faces"] = serde_json::from_str(faces).unwrap();
-            serde_json::from_value(value).unwrap()
-        };
-        read("{}").validate(None).unwrap();
-        for faces in [
-            r#"{"lower":"slip"}"#,
-            r#"{"sides":"slip"}"#,
-            r#"{"upper":"wall"}"#,
-        ] {
-            let error = read(faces).validate(None).unwrap_err().to_string();
-            assert!(error.contains("Internal flow has none"), "{faces}: {error}");
-        }
-    }
 }
+#[cfg(test)]
+#[path = "domain_faces_tests.rs"]
+mod faces_tests;

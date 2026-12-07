@@ -810,9 +810,14 @@ fn screenshot_scenes() {
     }
     let mut app = external_on(fixtures, BOUNDARY_CONDITIONS, "flow-box-outlet-pressure");
     app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
-    app.domain.setup.outlet_pressure_pa = 25.0;
+    (app.domain.setup.faces).set(
+        fluidcraft::domain::Face::XMax,
+        fluidcraft::internal_flow::Boundary::pressure(25.0),
+    );
     app.open_boundary_dialog(
-        Some(super::boundary_conditions::Subject::FlowBoxOutlet),
+        Some(super::boundary_conditions::Subject::Face(
+            fluidcraft::domain::Face::XMax,
+        )),
         None,
     );
     Shot::new().save(&mut app, &dir, "flow-box-outlet-pressure");

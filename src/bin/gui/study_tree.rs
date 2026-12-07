@@ -718,6 +718,25 @@ impl Workspace {
         use geometry_tree::GeometryEvent;
         use kit::browser::Event;
         match event {
+            // Enter or a double-click on a condition's row edits it (#182).
+            // Enter on the focused row arrives as its click.
+            Event::Open(row) | Event::Click(row)
+                if matches!(
+                    target(row),
+                    Some(Target::Child {
+                        stage: BOUNDARY_CONDITIONS,
+                        ..
+                    })
+                ) && self.stage == BOUNDARY_CONDITIONS
+                    && (matches!(event, Event::Open(_))
+                        || ctx.input(|i| i.key_pressed(egui::Key::Enter))) =>
+            {
+                if let Some(Target::Child { id, .. }) = target(row) {
+                    let back = self.row_widget(child_id(BOUNDARY_CONDITIONS, id));
+                    self.condition_row_event(id, None, None);
+                    self.condition_row_event(id, Some("edit_boundary"), back);
+                }
+            }
             Event::Click(row) | Event::Open(row) => match target(row) {
                 Some(Target::Branch(branch)) => self.select_branch(branch),
                 Some(Target::Child { stage, id }) => {

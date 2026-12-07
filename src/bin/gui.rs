@@ -624,6 +624,9 @@ struct Workspace {
     material_editor: Option<material_editor::MaterialEditor>,
     /// The Boundary condition dialog, while open (#150).
     boundary_dialog: Option<boundary_conditions::BoundaryDialog>,
+    /// The External volume face whose row was selected last (#182), for
+    /// Boundary condition… on the branch and the Ribbon.
+    selected_face: Option<fluidcraft::domain::Face>,
     ranks: usize,
     status: String,
     detail: String,
@@ -765,6 +768,7 @@ impl Default for Workspace {
             my_store: Default::default(),
             material_editor: None,
             boundary_dialog: None,
+            selected_face: None,
             ranks: 1,
             job: None,
             status: "Choose geometry or a template to begin".into(),
@@ -1311,8 +1315,9 @@ impl Workspace {
                 .selected()
                 .map(|setup| Box::new((&setup).into())),
             internal_flow: None,
-            // Without the Flow box, the baseline box's side groups (#159).
-            outer_faces: self.domain.baseline_outer_faces(),
+            // The External volume's faces when its size is not set (#182);
+            // a set size's setup holds them.
+            faces: (!self.domain.enabled).then(|| Box::new(self.domain.setup.faces.clone())),
             // The fluid's starting values (#151); a disagreement between
             // fluid bodies blocks creation first.
             initial: self.case_initial().ok().map(Box::new),
@@ -1428,6 +1433,12 @@ impl Workspace {
             Some("Preview the geometry before creating the case.".into())
         } else if !self.domain.valid(self.preview_bounds()) {
             Some("Fix the External volume in Geometry.".into())
+        } else if let Some(why) = (!self.domain.internal())
+            .then(|| self.domain.setup.faces.validate().err())
+            .flatten()
+        {
+            // The External volume's faces (#182), said where they are set.
+            Some(format!("{why} (in Boundary conditions)").into())
         } else if !(self.scale.is_finite() && self.scale > 0.0) {
             Some("This document's geometry scale is invalid.".into())
         } else if self.scenario_snapshot().is_none()
@@ -2089,7 +2100,10 @@ mod tests {
         };
         app.domain.enabled = true;
         assert_eq!(app.creation_blocker(), None);
-        app.domain.setup.outlet_pressure_pa = 10.0;
+        (app.domain.setup.faces).set(
+            fluidcraft::domain::Face::XMax,
+            fluidcraft::internal_flow::Boundary::pressure(10.0),
+        );
         assert_eq!(
             app.creation_blocker().as_deref(),
             Some(NO_FLUID_FOR_PRESSURE)

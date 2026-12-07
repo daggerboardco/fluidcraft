@@ -59,7 +59,12 @@ fn assert_common(app: &Workspace) {
     assert!(app.layers);
     assert!(app.domain.enabled);
     assert_eq!(app.domain.setup.cell_size, 0.004);
-    assert_eq!(app.domain.setup.inlet_velocity, [0.25, 0.0, 0.0]);
+    // The External volume's x-min inlet, kept while Internal flow is
+    // selected (#182: from `inlet_velocity` before it).
+    assert_eq!(
+        app.domain.setup.faces.get(fluidcraft::domain::Face::XMin),
+        &Boundary::velocity(0.25)
+    );
     assert_eq!(app.face_names, ["inlet", "outlet", "wall"]);
     assert_eq!(app.face_name_choices, ["inlet", "outlet"]);
     let flow = app.domain.setup.internal.as_ref().expect("internal flow");
@@ -84,16 +89,25 @@ fn assert_advection(app: &Workspace, first_order: bool) {
     assert_eq!(app.solve_settings.settings.advection, expected);
 }
 
-/// The External volume's outer faces (#159): a wall below only where it
-/// was saved; a study saved before them has Slip/Symmetry on every side
-/// (docs/adr/0026) and saves none.
+/// The External volume's faces (#182), kept while Internal flow is
+/// selected: a Wall on y-min where #159's `outer_faces` saved a wall below,
+/// Slip/Symmetry there in a study saved before (docs/adr/0026). Opening and
+/// saving unchanged keeps the older key as saved.
 fn assert_outer_faces(app: &Workspace, wall_below: bool) {
-    use fluidcraft::domain::{OuterFaces, Side};
-    let expected = OuterFaces {
-        lower: wall_below.then_some(Side::Wall),
-        ..Default::default()
+    use fluidcraft::domain::Face;
+    let y_min = if wall_below {
+        Boundary::Wall {}
+    } else {
+        Boundary::Slip {}
     };
-    assert_eq!(app.domain.setup.outer_faces, expected);
+    assert_eq!(app.domain.setup.faces.get(Face::YMin), &y_min);
+    for face in [Face::YMax, Face::ZMin, Face::ZMax] {
+        assert_eq!(
+            app.domain.setup.faces.get(face),
+            &Boundary::Slip {},
+            "{face:?}"
+        );
+    }
     let saved = &app.setup_value()["domain_setup"]["outer_faces"];
     if wall_below {
         assert_eq!(*saved, serde_json::json!({"lower": "wall"}));
@@ -117,7 +131,18 @@ fn assert_units(app: &Workspace, pressure_unit: bool) {
 /// Pressures saved before #181 were kinematic (p/ρ): read in Pa with the
 /// water's density at 300 K. Since then, as entered.
 fn assert_pressures(app: &Workspace, kinematic: bool) {
-    let outlet = app.domain.setup.outlet_pressure_pa;
+    // The External volume's x-max outlet (#182: `outlet_pressure_pa`, or
+    // the kinematic `outlet_pressure`, before it).
+    let Boundary::PressureOutlet {
+        pressure_pa: outlet,
+        ..
+    } = *app.domain.setup.faces.get(fluidcraft::domain::Face::XMax)
+    else {
+        panic!(
+            "x-max: {:?}",
+            app.domain.setup.faces.get(fluidcraft::domain::Face::XMax)
+        );
+    };
     let flow = app.domain.setup.internal.as_ref().unwrap();
     let Some(Boundary::PressureOutlet { pressure_pa, .. }) = flow.boundaries.get("outlet") else {
         panic!("outlet: {:?}", flow.boundaries.get("outlet"));

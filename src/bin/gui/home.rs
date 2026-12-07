@@ -1994,7 +1994,7 @@ endsolid test
         app.start(Command::New {
             domain: None,
             internal_flow: None,
-            outer_faces: None,
+            faces: None,
             initial: None,
             solve_settings: None,
             environment_pressure_pa: None,
@@ -2058,7 +2058,7 @@ endsolid test
         app.start(Command::New {
             domain: None,
             internal_flow: None,
-            outer_faces: None,
+            faces: None,
             initial: None,
             solve_settings: None,
             environment_pressure_pa: None,

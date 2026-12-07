@@ -23,9 +23,9 @@ pub struct CaseSettings<'a> {
     pub environment_pressure_pa: f64,
     /// The Scenario's Solve settings (#157).
     pub solve: crate::solve_settings::SolveSettings,
-    /// The baseline box's side groups (#159), used without an explicit
-    /// setup; an explicit setup holds its own.
-    pub outer_faces: crate::domain::OuterFaces,
+    /// The External volume's faces (#182) when its size is not set (the
+    /// generated box); a setup holds its own.
+    pub faces: crate::domain::ExternalFaces,
 }
 
 /// What [`update_case`] did.
@@ -322,7 +322,7 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
             let [u, p, nut, nu_tilda] = crate::of::external_fields(
                 part.as_ref().map(|(stem, _)| stem.as_str()),
                 settings.setup,
-                &settings.outer_faces,
+                &settings.faces,
                 &inputs,
             )?;
             files.extend([
@@ -469,7 +469,7 @@ mod tests {
             initial: Default::default(),
             environment_pressure_pa: crate::material_library::DEFAULT_PRESSURE_PA,
             solve: Default::default(),
-            outer_faces: Default::default(),
+            faces: Default::default(),
         }
     }
 
@@ -695,11 +695,13 @@ mod tests {
         assert!(update.mesh_changed && !update.mesh_stale());
     }
 
-    /// A side group set to a wall (#159) rewrites the fields whose
-    /// condition differs and the saved setup; the mesh stays current and
-    /// solved results go stale. Back at Slip, the fields are as before.
+    /// A face set to a wall (#182) rewrites the fields whose condition
+    /// differs and the saved setup; the mesh stays current and solved
+    /// results go stale. Back at Slip, the fields are as before.
     #[tokio::test]
-    async fn a_changed_outer_face_rewrites_its_fields_but_not_the_mesh() {
+    async fn a_changed_face_rewrites_its_fields_but_not_the_mesh() {
+        use crate::domain::Face;
+        use crate::internal_flow::Boundary;
         let dir = crate::test_dirs::tempdir().unwrap();
         let material = water(293.15);
         let case = dir.path().join("box");
@@ -708,48 +710,52 @@ mod tests {
         mesh_and_results(&case);
         let u = || std::fs::read_to_string(case.join("0/U")).unwrap();
         let slip = u();
-        setup.outer_faces.lower = Some(crate::domain::Side::Wall);
+        setup.faces.set(Face::YMin, Boundary::Wall {});
         let update = update_case(&case, &settings(Some(&setup), &material)).unwrap();
         assert_eq!(
             update.changed,
             ["0/U", "0/nuTilda", "fluidcraft-domain.json"]
         );
         assert!(!update.mesh_stale() && update.results_stale());
-        assert!(u().contains("lowerWall { type noSlip; }"), "{}", u());
-        setup.outer_faces.lower = Some(crate::domain::Side::Slip);
+        assert!(u().contains("yMin { type noSlip; }"), "{}", u());
+        setup.faces.set(Face::YMin, Boundary::Slip {});
         update_case(&case, &settings(Some(&setup), &material)).unwrap();
         assert_eq!(u(), slip);
     }
 
-    /// The baseline box (no explicit setup) takes the saved side groups
-    /// too (#157): a wall below is written as no-slip, and back at Slip the
+    /// The generated box (no set size) takes the faces too (#182): the
+    /// inlet moved to z-max is written there, and back at the default the
     /// fields are as before. Nothing else changes.
     #[tokio::test]
-    async fn the_baseline_box_takes_the_outer_faces() {
+    async fn the_generated_box_takes_the_faces() {
+        use crate::domain::{ExternalFaces, Face};
+        use crate::internal_flow::Boundary;
         let dir = crate::test_dirs::tempdir().unwrap();
         let material = water(293.15);
         let case = dir.path().join("box");
         box_case(&case, None).await;
         let u = || std::fs::read_to_string(case.join("0/U")).unwrap();
-        let slip = u();
-        let wall = crate::domain::OuterFaces {
-            lower: Some(crate::domain::Side::Wall),
-            ..Default::default()
-        };
+        let before = u();
+        let mut faces = ExternalFaces::default();
+        faces.set(Face::XMin, Boundary::Slip {});
+        faces.set(Face::ZMax, Boundary::velocity(0.5));
         let update = update_case(
             &case,
             &CaseSettings {
-                outer_faces: wall,
+                faces,
                 ..settings(None, &material)
             },
         )
         .unwrap();
         assert_eq!(update.changed, ["0/U", "0/nuTilda"]);
-        let words = u().split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(words.contains("lowerWall { type noSlip; }"), "{}", u());
-        assert!(words.contains("upperWall { type slip; }"), "{}", u());
+        assert!(
+            u().contains("zMax { type fixedValue; value uniform (0 0 -0.5); }"),
+            "{}",
+            u()
+        );
+        assert!(u().contains("xMin { type slip; }"), "{}", u());
         update_case(&case, &settings(None, &material)).unwrap();
-        assert_eq!(u(), slip);
+        assert_eq!(u(), before);
     }
 
     /// Run control written again from the document (#157 story 13) comes
