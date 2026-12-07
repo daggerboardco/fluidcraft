@@ -944,3 +944,147 @@ fn assignments_of_the_earlier_numbering_are_reset_with_the_note() {
         assert_ne!(app.initial_of(&Key::Part(2).text()), moving);
     }
 }
+
+/// An STL of two separate closed shells, in `dir`, imported and previewed.
+fn two_shells(dir: &std::path::Path) -> Workspace {
+    let stl = dir.join("two.stl");
+    let mut surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 16);
+    let mut second = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 16);
+    for region in &mut second.regions {
+        region.name = format!("{}_2", region.name);
+        for t in &mut region.triangles {
+            for v in t.iter_mut() {
+                v[0] += 20.;
+            }
+        }
+    }
+    surface.regions.extend(second.regions);
+    std::fs::write(&stl, surface.to_ascii()).unwrap();
+    let mut app = Workspace {
+        case: dir.join("case").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    app.finish_geometry_pick(Ok(Some(stl)));
+    app.accept_import();
+    crate::home::tests::drain(&mut app);
+    assert!(app.preview_ready(), "{}", app.status);
+    app
+}
+
+/// Review of #40: a study saved before an STL's shells were pieces kept
+/// the whole model's hidden key, material and initial condition under
+/// `body`. Reopened, once the STL reads as two shells, each body has them
+/// (as a STEP model's do): hidden, the material and the starting values,
+/// and no `body` key is left without a row.
+#[test]
+fn an_older_study_of_an_stl_of_two_shells_gives_each_body_its_settings() {
+    use crate::home::tests::drain;
+    use fluidcraft::initial::Initial;
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let mut app = two_shells(dir.path());
+    let water = fluidcraft::material_library::lookup("default/fluid/water").unwrap();
+    app.materials = Default::default();
+    app.materials.assign(&[Key::Body.text()], &water);
+    app.geometry_tree.hidden = fluidcraft::geometry_tree::Hidden::from_value(
+        &serde_json::json!({"version": 1, "hidden": ["body"]}),
+    );
+    let moving = Initial {
+        velocity: [0.0, 0.0, 0.25],
+        pressure_pa: 12.0,
+    };
+    app.initial_conditions.set.clear();
+    app.initial_conditions.set.insert(Key::Body.text(), moving);
+    let path = dir.path().join("older-stl.flc");
+    app.save_document(path.clone()).unwrap();
+    drain(&mut app);
+    let mut reopened = Workspace::default();
+    reopened.open_document(path.clone(), false).unwrap();
+    reopened.preview_geometry();
+    drain(&mut reopened);
+    assert!(reopened.preview_ready(), "{}", reopened.status);
+    assert_eq!(reopened.body_count(), 2);
+    for body in [Key::Part(1), Key::Part(2)] {
+        assert_eq!(
+            reopened.materials.reference_of(&body.text()),
+            Some("default/fluid/water"),
+            "{body:?}"
+        );
+        assert!(!reopened.piece_visible(&body), "{body:?} hidden");
+        assert_eq!(reopened.initial_of(&body.text()), moving, "{body:?}");
+    }
+    assert_eq!(reopened.materials.reference_of(&Key::Body.text()), None);
+    assert!(!reopened
+        .initial_conditions
+        .set
+        .contains_key(&Key::Body.text()));
+    assert!(reopened.piece_visible(&Key::Body), "no key without a row");
+    // Saved again, the bodies keep them.
+    reopened.save_document(path.clone()).unwrap();
+    drain(&mut reopened);
+    let mut again = Workspace::default();
+    again.open_document(path, false).unwrap();
+    assert_eq!(again.initial_of(&Key::Part(2).text()), moving);
+    assert_eq!(
+        again.materials.reference_of(&Key::Part(2).text()),
+        Some("default/fluid/water")
+    );
+}
+
+/// #40: an STL of two separate closed shells lists two Geometry pieces,
+/// each with its own eye; a hidden shell is left out of the wireframe, and
+/// the hidden set is saved and reopened per piece.
+#[test]
+fn an_stl_of_two_shells_lists_two_pieces_hidden_per_piece() {
+    use crate::home::tests::drain;
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let mut app = two_shells(dir.path());
+    app.domain.enabled = true;
+    app.domain.set_internal(false);
+    assert_eq!(app.body_count(), 2);
+    let pieces: Vec<String> = app.geometry_pieces().into_iter().map(|p| p.label).collect();
+    assert_eq!(pieces, ["Body 1", "Body 2"]);
+    // Both drawn; hide the second: its triangles are left out.
+    let drawn = |app: &Workspace| match app.view_surface() {
+        crate::home::ViewSurface::Wireframe {
+            shells: Some((of, shown)),
+            ..
+        } => of.iter().filter(|s| shown[**s]).count(),
+        _ => panic!("a wireframe of shells"),
+    };
+    let all = app.preview_mesh.as_ref().unwrap().triangles.len();
+    assert_eq!(drawn(&app), all);
+    app.set_piece_visible(&Key::Part(2), false);
+    assert_eq!(drawn(&app), all / 2);
+    assert_eq!(app.status, "Body 2 hidden");
+    assert!(
+        app.surface_description()
+            .contains(&format!("{all} triangles ({} hidden)", all / 2)),
+        "{}",
+        app.surface_description()
+    );
+    // Saved and reopened per piece.
+    let path = dir.path().join("two.flc");
+    app.save_document(path.clone()).unwrap();
+    drain(&mut app);
+    let mut reopened = Workspace::default();
+    reopened.open_document(path, false).unwrap();
+    reopened.preview_geometry();
+    drain(&mut reopened);
+    assert!(reopened.preview_ready(), "{}", reopened.status);
+    assert_eq!(reopened.body_count(), 2);
+    assert!(reopened.piece_visible(&Key::Part(1)));
+    assert!(!reopened.piece_visible(&Key::Part(2)));
+    // Rows with eyes, by keyboard and screen reader, at both sizes.
+    for size in SIZES {
+        let ctx = context();
+        reopened.navigate(Route::Setup(GEOMETRY));
+        frame_at(&mut reopened, &ctx, size, vec![]);
+        let names = labels(frame_at(&mut reopened, &ctx, size, vec![]));
+        for row in ["Body 1", "Body 2"] {
+            assert!(
+                names.iter().any(|n| n == row),
+                "{size:?}: {row} in {names:?}"
+            );
+        }
+    }
+}
