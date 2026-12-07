@@ -638,11 +638,12 @@ fn undo_of_the_import_puts_back_the_flow_box_and_its_fit() {
     assert!(!app.domain.fit_to_model);
     let fitted = app.domain.setup.clone();
     assert_ne!(fitted, unfitted);
-    // 20 mm cube (read in single precision): 10 mm clear on every side,
-    // 2 mm cells.
-    assert!((fitted.envelope_min[0] + 0.01).abs() < 1e-6, "{fitted:?}");
-    assert!((fitted.envelope_max[0] - 0.03).abs() < 1e-6, "{fitted:?}");
-    assert!((fitted.cell_size - 0.002).abs() < 1e-6, "{fitted:?}");
+    // 20 mm cube (read in single precision): #17's clearances (#169),
+    // 5 H = 100 mm upstream and 15 H = 300 mm downstream, and cells as fine
+    // as the background mesh's cap allows.
+    assert!((fitted.envelope_min[0] + 0.1).abs() < 1e-6, "{fitted:?}");
+    assert!((fitted.envelope_max[0] - 0.32).abs() < 1e-6, "{fitted:?}");
+    assert!((fitted.cell_size - 0.0035).abs() < 1e-6, "{fitted:?}");
     assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
     app.undo();
     drain(&mut app);

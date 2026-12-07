@@ -59,8 +59,12 @@ fn length<'a>(
     }
 }
 
-/// What the generated box is, when the External volume's size is not set.
-const GENERATED_TEXT: &str = "The External volume is generated around the model. Its faces' conditions are under Boundary conditions.";
+/// The External volume's Fit button (#169).
+pub(super) const FIT_TO_MODEL: &str = "Fit to model";
+/// What the External volume's settings say before the model's size is
+/// known: the clearances and Fit need it.
+pub(super) const NEEDS_MODEL_SIZE: &str =
+    "Preview geometry to see the clearances around the model and to fit the External volume to it.";
 
 impl FieldUnits {
     /// Draw `spec` over `si` in its unit and note a unit chosen for it.
@@ -71,6 +75,31 @@ impl FieldUnits {
                 .push((spec.key.to_owned(), spec.quantity, chosen));
         }
     }
+    /// [`Self::value`], returning the number's id.
+    fn value_ids(&mut self, ui: &mut egui::Ui, spec: &Spec<'_>, si: &mut f64) -> egui::Id {
+        let unit = self.unit(spec.key, spec.quantity);
+        let (chosen, ids) = unit_fields::value_with_ids(ui, spec, unit, si);
+        if let Some(chosen) = chosen {
+            self.chosen
+                .push((spec.key.to_owned(), spec.quantity, chosen));
+        }
+        ids[0]
+    }
+    /// [`Self::vector`], returning the first number's id.
+    fn vector_ids(
+        &mut self,
+        ui: &mut egui::Ui,
+        spec: &Spec<'_>,
+        values: &mut [f64; 3],
+    ) -> egui::Id {
+        let unit = self.unit(spec.key, spec.quantity);
+        let (chosen, ids) = unit_fields::vector_with_ids(ui, spec, unit, values);
+        if let Some(chosen) = chosen {
+            self.chosen
+                .push((spec.key.to_owned(), spec.quantity, chosen));
+        }
+        ids[0]
+    }
     /// Draw `spec` over three values and note a unit chosen for it.
     fn vector(&mut self, ui: &mut egui::Ui, spec: &Spec<'_>, values: &mut [f64; 3]) {
         let unit = self.unit(spec.key, spec.quantity);
@@ -78,6 +107,24 @@ impl FieldUnits {
             self.chosen
                 .push((spec.key.to_owned(), spec.quantity, chosen));
         }
+    }
+}
+/// A length in `unit` with four significant figures, trailing zeros
+/// dropped ("600 mm", "2.5 mm"), as the External volume's texts say it.
+pub(super) fn length_text(unit: fluidcraft::units::Unit, metres: f64) -> String {
+    super::initial_conditions::short(unit.format(metres, 4))
+}
+
+/// Where a face's clearance is listed: upstream, downstream, the sides,
+/// above, below.
+fn role_order(role: fluidcraft::external_volume::Role) -> u8 {
+    use fluidcraft::external_volume::Role;
+    match role {
+        Role::Upstream => 0,
+        Role::Downstream => 1,
+        Role::Side => 2,
+        Role::Above => 3,
+        Role::Below => 4,
     }
 }
 impl Editor {
@@ -156,15 +203,63 @@ impl Editor {
         }
         self.unplaced.iter().collect()
     }
-    /// The flow box around a model with these bounds: half its largest size
-    /// clear on every side, a tenth of it per background cell, and the kept
-    /// fluid point outside the model.
+    /// Fit the External volume around a model with these bounds with #17's
+    /// clearances (#169, [`fluidcraft::external_volume::fit`]): 15 H beyond
+    /// the face holding the Pressure, 5 H on every other side. The box is
+    /// then explicit.
     pub fn fit_around(&mut self, s: BoundingBox) {
-        let margin = s.max_extent() * 0.5;
-        self.setup.envelope_min = s.min.map(|v| v - margin);
-        self.setup.envelope_max = s.max.map(|v| v + margin);
+        fluidcraft::external_volume::fit(&mut self.setup, &s);
+        self.enabled = true;
+    }
+    /// Make the box a document saved without a set size used explicit: the
+    /// box the case generated around a model with these bounds
+    /// ([`fluidcraft::meshing::generated_box`]: half the model's largest
+    /// size clear on every side, a tenth of it per background cell, the
+    /// retained fluid point halfway into the clearance), so the case files
+    /// stay as they were (#169).
+    pub fn fit_generated(&mut self, s: BoundingBox) {
+        let margin = fluidcraft::meshing::generated_margin(&s);
+        let generated = fluidcraft::meshing::generated_box(&s);
+        self.setup.envelope_min = generated.min;
+        self.setup.envelope_max = generated.max;
         self.setup.fluid_point = s.min.map(|v| v - margin * 0.5);
         self.setup.cell_size = s.max_extent() / 10.;
+        self.enabled = true;
+    }
+    /// External flow always has an explicit External volume (#169). A
+    /// document saved without one opens with the box its case used: around
+    /// a model, once the model's size (`model`) is known, the generated box
+    /// made explicit; with no model, the baseline box's values, kept as the
+    /// baseline (its case files differ from an explicit box's) until the
+    /// box is edited. A new study still to be fitted (`fit_to_model`) gets
+    /// #17's box instead. True when the setup changed.
+    pub fn settle_legacy_box(&mut self, geometry: bool, model: Option<BoundingBox>) -> bool {
+        if self.enabled || self.setup.internal.is_some() {
+            return false;
+        }
+        match model {
+            // A new study's box, fitted as its first import would (#17).
+            Some(model) if geometry && self.fit_to_model => {
+                self.fit_around(model);
+                self.fit_to_model = false;
+                true
+            }
+            Some(model) if geometry => {
+                self.fit_generated(model);
+                true
+            }
+            _ if !geometry => {
+                let baseline = fluidcraft::meshing::BASELINE_BOX;
+                let before = self.setup.clone();
+                let defaults = Setup::default();
+                self.setup.envelope_min = baseline.min;
+                self.setup.envelope_max = baseline.max;
+                self.setup.fluid_point = defaults.fluid_point;
+                self.setup.cell_size = defaults.cell_size;
+                before != self.setup
+            }
+            _ => false,
+        }
     }
     /// The setup as document metadata. `internal` is always present (null for
     /// External flow), so switching back to External flow is saved too.
@@ -316,23 +411,60 @@ impl Editor {
     pub fn valid(&self, solid: Option<BoundingBox>) -> bool {
         !self.enabled || self.setup.validate_box(solid).is_ok()
     }
-    /// Geometry stage, External flow: the Flow box around the part.
-    /// The flow box's controls; returns its first control, where a dialog
-    /// holding them puts focus first.
-    pub fn flow_box(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) -> egui::Id {
-        ui.label("External volume");
-        let first = ui.checkbox(&mut self.enabled, "Set the External volume").id;
-        if !self.enabled {
-            ui.label(GENERATED_TEXT);
-            return first;
+    /// The External volume's settings (#169): the clearance on each side of
+    /// the model (`solid`, once its size is known) by its role, the box's
+    /// extents, the retained fluid point and Fit to model. Returns its first
+    /// control, where a dialog holding them puts focus first, and whether
+    /// Fit to model was chosen (the caller runs it as a command).
+    pub fn flow_box(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) -> (egui::Id, bool) {
+        use fluidcraft::external_volume as volume;
+        let mut first = None;
+        let mut note = |id: egui::Id| {
+            first.get_or_insert(id);
+        };
+        match solid {
+            Some(model) => {
+                let down = volume::downstream(&self.setup.faces);
+                let unit = self.units.unit("clearance", Quantity::Length);
+                ui.label(format!(
+                    "H, the model's height: {}. Fit leaves {} H downstream and {} H on every other side.",
+                    length_text(unit, volume::height(&model)),
+                    volume::DOWNSTREAM_H,
+                    volume::OTHER_H
+                ));
+                ui.label("Clearance from the model");
+                let mut order = fluidcraft::domain::Face::ALL;
+                order.sort_by_key(|f| role_order(volume::role(*f, down)));
+                for face in order {
+                    let name = format!("{} ({})", volume::role(face, down).name(), face.key());
+                    let mut value = volume::clearance(&self.setup.envelope(), &model, face);
+                    let before = value;
+                    let ids = self.units.value_ids(
+                        ui,
+                        &length(&name, "clearance", None, 0.001, 1e-6),
+                        &mut value,
+                    );
+                    note(ids);
+                    if value != before {
+                        volume::set_face(
+                            &mut self.setup,
+                            face,
+                            volume::face_at(&model, face, value),
+                        );
+                    }
+                }
+            }
+            None => {
+                ui.label(NEEDS_MODEL_SIZE);
+            }
         }
         ui.label("Fluid region: the entire box, or the exterior of the case's one solid if it has geometry.");
         let units = &mut self.units;
-        units.vector(
+        note(units.vector_ids(
             ui,
             &length("Envelope minimum", "envelope_min", None, 0.01, 1e-6),
             &mut self.setup.envelope_min,
-        );
+        ));
         units.vector(
             ui,
             &length("Envelope maximum", "envelope_max", None, 0.01, 1e-6),
@@ -349,17 +481,64 @@ impl Editor {
             ),
             &mut self.setup.fluid_point,
         );
-        if let Some(s) = solid {
-            if ui.button("Fit envelope around preview bounds").clicked() {
-                self.fit_around(s);
+        let fit = ui
+            .add_enabled(solid.is_some(), egui::Button::new(FIT_TO_MODEL))
+            .on_disabled_hover_text(NEEDS_MODEL_SIZE)
+            .clicked();
+        self.problem(ui, solid);
+        if let Some(model) = solid {
+            for short in volume::short_clearances(&self.setup, &model) {
+                ui.colored_label(
+                    egui::Color32::from_rgb(230, 180, 60),
+                    self.clearance_warning(&short),
+                );
             }
         }
-        self.problem(ui, solid);
-        first
+        (first.unwrap_or_else(|| ui.next_auto_id()), fit)
+    }
+
+    /// What Solve and the settings say of a side closer than #17 asks.
+    pub(super) fn clearance_warning(
+        &self,
+        short: &fluidcraft::external_volume::ShortClearance,
+    ) -> String {
+        let unit = self.units.unit("clearance", Quantity::Length);
+        format!(
+            "External volume: the {} clearance ({}) is {}, less than the {} recommended (#17: {} H downstream, {} H elsewhere); the flow may be affected by the box.",
+            short.role.name().to_lowercase(),
+            short.face.key(),
+            length_text(unit, short.clearance),
+            length_text(unit, short.recommended),
+            fluidcraft::external_volume::DOWNSTREAM_H,
+            fluidcraft::external_volume::OTHER_H,
+        )
+    }
+
+    /// What the mesh setup and Messages say when the background cell is
+    /// larger than half the model's smallest extent (#169), in the study's
+    /// length unit.
+    pub(super) fn cell_warning(&self, model: Option<BoundingBox>) -> Option<String> {
+        if self.internal() {
+            return None;
+        }
+        let (cell, limit) =
+            fluidcraft::external_volume::cell_too_coarse(self.setup.cell_size, &model?)?;
+        let unit = self.units.unit("cell_size", Quantity::Length);
+        Some(format!(
+            "Mesh: the background cell size ({}) is larger than half the model's smallest extent ({}); the mesh may not resolve the model's thinnest part. Use a smaller cell size or a refinement region.",
+            length_text(unit, cell),
+            length_text(unit, limit)
+        ))
     }
 
     /// Mesh stage: cell size and wall layers.
-    pub fn mesh_settings(&mut self, ui: &mut egui::Ui, layers: &mut bool, part: bool) {
+    pub fn mesh_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        layers: &mut bool,
+        part: bool,
+        model: Option<BoundingBox>,
+    ) {
         if let Some(flow) = &mut self.setup.internal {
             ui.label("The mesh fills the fluid region from a point found inside the fluid near the inlet.");
             self.units.value(
@@ -376,16 +555,18 @@ impl Editor {
             number(ui, "Wall layers", &mut flow.wall_layers, Some(0..=10), 1.0);
             return;
         }
-        if self.enabled {
-            self.units.value(
-                ui,
-                &length("Background cell size", "cell_size", None, 0.001, 1e-6),
-                &mut self.setup.cell_size,
-            );
-        } else {
-            ui.label(
-                "Cell size: the External volume's. Choose Set the External volume in Geometry to set it.",
-            );
+        let before = self.setup.cell_size;
+        self.units.value(
+            ui,
+            &length("Background cell size", "cell_size", None, 0.001, 1e-6),
+            &mut self.setup.cell_size,
+        );
+        // An edit makes the box explicit (#169).
+        if self.setup.cell_size != before {
+            self.enabled = true;
+        }
+        if let Some(warning) = self.cell_warning(model) {
+            ui.colored_label(egui::Color32::from_rgb(230, 180, 60), warning);
         }
         if part {
             ui.checkbox(layers, "Generate boundary layers");
@@ -524,7 +705,7 @@ mod tests {
     impl Editor {
         /// The Mesh stage (Boundary conditions has no panel since #150).
         fn show(&mut self, ui: &mut egui::Ui, _boundaries: bool, _solid: Option<BoundingBox>) {
-            self.mesh_settings(ui, &mut false, false);
+            self.mesh_settings(ui, &mut false, false, None);
         }
     }
     #[cfg(feature = "gui-tests")]
@@ -781,7 +962,7 @@ mod tests {
                             0 => {
                                 editor.flow_box(ui, None);
                             }
-                            1 => editor.mesh_settings(ui, &mut false, false),
+                            1 => editor.mesh_settings(ui, &mut false, false, None),
                             _ => editor.momentum_settings(ui),
                         },
                     );
@@ -977,27 +1158,59 @@ mod tests {
             assert!(Editor::from_metadata(&bad).is_err(), "{bad}");
         }
     }
-    /// Without Set the External volume, the External volume dialog says the
-    /// box is generated and sends the faces' conditions to Boundary
-    /// conditions (#182), where they are listed and set.
+    /// A document saved without the External volume's size opens with the
+    /// box its case generated, explicit once the model's size is known, and
+    /// the baseline box's values with no model (#169). An explicit box, or
+    /// Internal flow, is left alone.
     #[test]
-    fn the_generated_box_points_to_its_faces_conditions() {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
+    fn a_box_saved_without_its_size_becomes_the_box_its_case_used() {
+        let model = BoundingBox {
+            min: [0.; 3],
+            max: [0.004, 0.08, 0.12],
+        };
         let mut editor = Editor::default();
-        let mut texts = Vec::new();
-        for _ in 0..2 {
-            let mut out = ctx.run_ui(Default::default(), |ui| {
-                editor.flow_box(ui, None);
-            });
-            out.textures_delta.clear();
-            let tree = out.platform_output.accesskit_update.unwrap();
-            texts = (tree.nodes.iter())
-                .filter_map(|(_, n)| n.label().or(n.value()).map(str::to_owned))
-                .collect::<Vec<_>>();
+        assert!(!editor.settle_legacy_box(true, None), "size not known yet");
+        assert!(!editor.enabled);
+        assert!(editor.settle_legacy_box(true, Some(model)));
+        assert!(editor.enabled);
+        assert_eq!(
+            editor.setup.envelope(),
+            fluidcraft::meshing::generated_box(&model)
+        );
+        assert_eq!(editor.setup.cell_size, 0.012);
+        assert!(!editor.settle_legacy_box(true, Some(model)), "once");
+        // No model: the baseline box, still generated.
+        let mut editor = Editor::default();
+        editor.setup.envelope_max = [2.; 3];
+        assert!(editor.settle_legacy_box(false, None));
+        assert!(!editor.enabled);
+        assert_eq!(editor.setup.envelope(), fluidcraft::meshing::BASELINE_BOX);
+        assert!(!editor.settle_legacy_box(false, None));
+        // Internal flow has no External volume.
+        let mut internal = Editor::default();
+        internal.setup.internal = Some(InternalFlow::default());
+        assert!(!internal.settle_legacy_box(true, Some(model)));
+    }
+    /// Fit uses #17's clearances (#169) and makes the box explicit.
+    #[test]
+    fn fit_to_model_uses_seventeens_clearances() {
+        let model = BoundingBox {
+            min: [0.; 3],
+            max: [0.004, 0.08, 0.12],
+        };
+        let mut editor = Editor::default();
+        editor.fit_around(model);
+        assert!(editor.enabled);
+        let got = fluidcraft::external_volume::clearances(&editor.setup.envelope(), &model);
+        let want = [0.6, 1.8, 0.6, 0.6, 0.6, 0.6];
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-9, "{got:?}");
         }
-        assert!(texts.iter().any(|t| t == GENERATED_TEXT), "{texts:?}");
-        assert!(!texts.iter().any(|t| t.contains("walls")), "{texts:?}");
+        // The cell can't be half the plate's 4 mm within the cell cap: the
+        // check says so.
+        assert!(editor
+            .cell_warning(Some(model))
+            .is_some_and(|w| w.contains("(2 mm)")));
     }
     /// A document saved with #159's outer faces opens with them on the
     /// faces they name, and saves every face in `faces`; one saved before

@@ -63,6 +63,13 @@ pub(super) const IMPORT_GEOMETRY: &str = "Import geometry";
 pub(super) const BOUNDARY_CONDITION: &str = "Boundary condition";
 /// The name of removing a boundary condition: its faces become walls.
 pub(super) const REMOVE_BOUNDARY_CONDITION: &str = "Remove boundary condition";
+/// The name of an edit of the External volume's size or fluid point in its
+/// settings (#169).
+pub(super) const EDIT_EXTERNAL_VOLUME: &str = "Edit External volume";
+/// The name of a drag of one of the External volume's face handles (#169).
+pub(super) const MOVE_VOLUME_FACE: &str = "Move External volume face";
+/// The name of Fit to model on the External volume (#169).
+pub(super) const FIT_EXTERNAL_VOLUME: &str = "Fit External volume to model";
 /// Import geometry commands, newest first, that keep the bytes of the
 /// model they replaced and of its preview (see the module documentation).
 const KEPT_MODELS: usize = 4;
@@ -96,6 +103,9 @@ pub(super) enum Change {
     FaceNames(FaceNaming),
     /// The model itself (Import geometry).
     Model(Box<ModelState>),
+    /// The External volume: its size, fluid point and cell size, whether
+    /// it is set, and whether it is still to be fitted (#169).
+    Volume(FlowBoxFit),
     /// Every boundary condition, whole (#150).
     Boundaries(Box<super::boundary_conditions::BoundaryState>),
     /// Several values changed by one command, written in order and undone
@@ -190,6 +200,8 @@ pub(super) struct ModelState {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FlowBoxFit {
     pub(super) fits_model: bool,
+    /// The box is explicit (a document saved before #169 may have none).
+    pub(super) enabled: bool,
     pub(super) envelope_min: [f64; 3],
     pub(super) envelope_max: [f64; 3],
     pub(super) fluid_point: [f64; 3],
@@ -324,6 +336,11 @@ pub(super) struct History {
     /// keystroke. Each arrow-key step on the focused field is its own
     /// command, as the field is not being dragged or typed in.
     ranks_draft: Option<usize>,
+    /// An External volume edit in progress (a value typed or dragged in its
+    /// settings, a face handle dragged in the 3D view, #169): its command's
+    /// name and the box before it. The box changes live; one command is
+    /// recorded when the edit is committed.
+    pub(super) volume_edit: Option<(&'static str, FlowBoxFit)>,
 }
 
 impl History {
@@ -404,6 +421,7 @@ impl Workspace {
             }),
             Change::Model(_) => Change::Model(Box::new(self.model_state())),
             Change::Boundaries(_) => Change::Boundaries(Box::new(self.boundary_state())),
+            Change::Volume(_) => Change::Volume(self.flow_box_fit()),
             Change::Several(changes) => {
                 Change::Several(changes.iter().map(|c| self.current(c)).collect())
             }
@@ -430,10 +448,11 @@ impl Workspace {
     }
 
     /// The flow box and its fit flag, as Import geometry keeps them.
-    fn flow_box_fit(&self) -> FlowBoxFit {
+    pub(super) fn flow_box_fit(&self) -> FlowBoxFit {
         let setup = &self.domain.setup;
         FlowBoxFit {
             fits_model: self.domain.fit_to_model,
+            enabled: self.domain.enabled,
             envelope_min: setup.envelope_min,
             envelope_max: setup.envelope_max,
             fluid_point: setup.fluid_point,
@@ -470,6 +489,10 @@ impl Workspace {
                 self.domain.fit_to_model = false;
             }
         }
+        // A box saved without its size becomes the one its case used
+        // (#169), as part of the import, so Undo puts back the model and
+        // the box together.
+        self.settle_legacy_box();
         let (fit, unplaced) = (self.flow_box_fit(), self.domain.unplaced.clone());
         let after = (self.history.undo.iter_mut().rev()).find_map(|c| match &mut c.after {
             Change::Model(after) => Some(after),
@@ -732,17 +755,12 @@ impl Workspace {
                 // The flow box only where the import fitted it.
                 if let Change::Model(from) = from {
                     if from.flow_box != state.flow_box {
-                        let fit = &state.flow_box;
-                        self.domain.fit_to_model = fit.fits_model;
-                        let setup = &mut self.domain.setup;
-                        setup.envelope_min = fit.envelope_min;
-                        setup.envelope_max = fit.envelope_max;
-                        setup.fluid_point = fit.fluid_point;
-                        setup.cell_size = fit.cell_size;
+                        self.put_flow_box(&state.flow_box);
                     }
                 }
             }
             Change::Boundaries(state) => self.put_boundaries(state),
+            Change::Volume(fit) => self.put_flow_box(fit),
             Change::Several(changes) => {
                 let Change::Several(from) = from else {
                     unreachable!("both ends of a command are the same kind")
@@ -789,6 +807,38 @@ impl Workspace {
         if let Some(ranks) = self.history.ranks_draft.take() {
             self.execute(EDIT_SOLVE_SETTINGS, Change::Ranks(ranks));
         }
+        if let Some((name, before)) = self.history.volume_edit.take() {
+            let after = self.flow_box_fit();
+            if after != before {
+                self.record(name, Change::Volume(before), Change::Volume(after));
+            }
+        }
+    }
+
+    /// Put back the External volume `fit`.
+    fn put_flow_box(&mut self, fit: &FlowBoxFit) {
+        self.domain.fit_to_model = fit.fits_model;
+        self.domain.enabled = fit.enabled;
+        let setup = &mut self.domain.setup;
+        setup.envelope_min = fit.envelope_min;
+        setup.envelope_max = fit.envelope_max;
+        setup.fluid_point = fit.fluid_point;
+        setup.cell_size = fit.cell_size;
+    }
+
+    /// Start or continue an External volume edit named `name` (#169): the
+    /// box before it is kept, and the command recorded by
+    /// [`Self::commit_drafts`]. An edit of another kind in progress is
+    /// recorded first, ending at `before`. Call it with the box as it was
+    /// before this change.
+    pub(super) fn begin_volume_edit(&mut self, name: &'static str, before: FlowBoxFit) {
+        if let Some((other, start)) = self.history.volume_edit.take_if(|(n, _)| *n != name) {
+            if start != before {
+                let end = before.clone();
+                self.record(other, Change::Volume(start), Change::Volume(end));
+            }
+        }
+        self.history.volume_edit.get_or_insert((name, before));
     }
 
     /// Undo is offered when there is a command and the setup can be edited.
@@ -864,6 +914,7 @@ impl Workspace {
                 None => "No model.".into(),
             },
             Change::Boundaries(state) => self.describe_boundaries(state),
+            Change::Volume(fit) => self.describe_volume(fit),
             // The first change is what the command is named after; the
             // units it keeps go with it unannounced.
             Change::Several(changes) => changes
@@ -871,6 +922,17 @@ impl Workspace {
                 .map(|c| self.describe(c))
                 .unwrap_or_default(),
         }
+    }
+
+    /// External volume: its size, in the study's length unit.
+    fn describe_volume(&self, fit: &FlowBoxFit) -> String {
+        let unit = (self.domain.units).unit("envelope_min", fluidcraft::units::Quantity::Length);
+        let size: Vec<String> = (0..3)
+            .map(|i| {
+                super::domain_editor::length_text(unit, fit.envelope_max[i] - fit.envelope_min[i])
+            })
+            .collect();
+        format!("External volume: {}.", size.join(" × "))
     }
 
     /// Change length units to `to` (Preferences → Units, #172): keep the

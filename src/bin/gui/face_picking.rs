@@ -351,6 +351,10 @@ pub(super) enum Hint {
     Volume,
     /// The External volume not drawn: the model has no current preview.
     PreviewForVolume,
+    /// The External volume's outline on Geometry (#169).
+    VolumeOutline,
+    /// The selected External volume's face handles on Geometry (#169).
+    VolumeHandles,
     /// The model's shaded faces, without picking.
     Faces,
     /// A wireframe.
@@ -373,6 +377,12 @@ pub(super) fn viewport_hint(ui: &egui::Ui, rect: Rect, hint: Hint) -> Arc<egui::
                 "{} · right-drag orbit · middle-drag pan · wheel zoom",
                 super::volume_view::PREVIEW_FOR_VOLUME
             ));
+        }
+        Hint::VolumeOutline => {
+            "Click the External volume to select it · right-drag orbit · middle-drag pan · wheel zoom"
+        }
+        Hint::VolumeHandles => {
+            "Drag a face handle to move that face (snaps to round values) · values in the External volume settings · right-drag orbit · middle-drag pan · wheel zoom"
         }
         Hint::Faces => "Model faces · right-drag orbit · middle-drag pan · wheel zoom",
         Hint::Wireframe => "Surface wireframe · right-drag orbit · middle-drag pan · wheel zoom",

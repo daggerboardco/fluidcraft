@@ -805,6 +805,16 @@ impl Workspace {
                     self.condition_row_event(id, Some("edit_boundary"), back);
                 }
             }
+            // Enter or a double-click on the External volume's row opens its
+            // settings (#169). Enter on the focused row arrives as its click.
+            Event::Open(row) | Event::Click(row)
+                if self.is_volume_row(row)
+                    && (matches!(event, Event::Open(_))
+                        || ctx.input(|i| i.key_pressed(egui::Key::Enter))) =>
+            {
+                let back = self.row_widget(row);
+                self.open_volume_settings(back);
+            }
             // Enter or a double-click on Solve opens the Solve dialog (#183).
             Event::Open(row) if target(row) == Some(Target::Branch(Branch::Solve)) => {
                 self.select_branch(Branch::Solve);
@@ -886,6 +896,18 @@ impl Workspace {
                 _ => {}
             },
             _ => {}
+        }
+    }
+
+    /// Whether tree row `row` is the External volume's, under Geometry.
+    fn is_volume_row(&self, row: u64) -> bool {
+        match target(row) {
+            Some(Target::Child {
+                stage: GEOMETRY,
+                id,
+            }) => (self.geometry_pieces().get(id as usize))
+                .is_some_and(|p| p.key == fluidcraft::geometry_tree::Key::FlowBox),
+            _ => false,
         }
     }
 

@@ -12,13 +12,55 @@
 //! the box, framed with the model so both share one camera, and the view's
 //! Fit takes in the whole box. The box is the size set under Geometry, or
 //! the box the case generates around the model
-//! ([`fluidcraft::meshing::generated_box`]).
+//! ([`fluidcraft::meshing::generated_box`]) until a document saved without
+//! its size is settled (#169).
+//!
+//! On every other Setup branch (#169) the box is a light outline, so the
+//! model and the room around it can be seen, framed the same. A click on the
+//! box selects it, as its row under Geometry does, and Geometry shows its
+//! settings in the task pane. The selected box has a handle on each face:
+//! dragging one moves that face along its normal, snapping to round values
+//! in the study's length unit, with the clearance shown as a dimension, and
+//! each drag is one Move External volume face command. The typed fields in
+//! the settings are the keyboard route to the same box.
 use super::face_picking::{self, Hint};
 use super::*;
 use fluidcraft::domain::Face;
 use fluidcraft::meshing::BoundingBox;
 use fluidcraft::step_faces::FaceGroup;
 use std::sync::Arc;
+
+/// How near a handle the pointer must be to grab it, in points.
+const HANDLE_REACH: f32 = 10.0;
+/// A handle's radius, in points.
+const HANDLE_RADIUS: f32 = 6.0;
+
+/// A face handle being dragged (#169): the face, where it and the pointer
+/// were when the drag started, and how far one metre along the face's
+/// outward normal moves on screen.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct VolumeDrag {
+    pub(super) face: Face,
+    /// The face's coordinate on its axis at the start.
+    start: f64,
+    /// The pointer at the start.
+    from: egui::Pos2,
+    /// The outward normal on screen: unit direction and points per metre.
+    direction: egui::Vec2,
+    per_metre: f32,
+}
+
+/// The round step a dragged face snaps to, in the study's length unit: a
+/// power of ten about a fiftieth of `size` (the box's diagonal), in that
+/// unit.
+pub(super) fn snap_step(size_in_unit: f64) -> f64 {
+    10f64.powf((size_in_unit / 50.).max(f64::MIN_POSITIVE).log10().floor())
+}
+
+/// `value` rounded to the nearest multiple of `step`.
+pub(super) fn snapped(value: f64, step: f64) -> f64 {
+    (value / step).round() * step
+}
 
 /// What the view says on External flow's Boundary conditions branch while
 /// the box can't be drawn: the model it is generated around has no current
@@ -35,6 +77,18 @@ impl Workspace {
         (self.selected_branch() == study_tree::Branch::BoundaryConditions)
             .then(|| self.volume_bounds())
             .flatten()
+    }
+
+    /// The External volume drawn as an outline (#169): on every Setup
+    /// branch of External flow but Boundary conditions (which draws its
+    /// faces), unless hidden from its row.
+    pub(super) fn volume_outline_box(&self) -> Option<BoundingBox> {
+        if self.selected_branch() == study_tree::Branch::BoundaryConditions
+            || !self.piece_visible(&fluidcraft::geometry_tree::Key::FlowBox)
+        {
+            return None;
+        }
+        self.volume_bounds()
     }
 
     /// True on the Boundary conditions branch of External flow while the
@@ -208,5 +262,366 @@ impl Workspace {
         if let Some(face) = self.selected_face {
             outline(&faces[face as usize], selected);
         }
+    }
+
+    /// The External volume as a light outline on the Setup branches other
+    /// than Boundary conditions (#169): a click on it selects it; on
+    /// Geometry the selected box has a handle per face to drag. None when
+    /// no box is drawn; Some(hint) when the hint line changes.
+    pub(super) fn volume_outline_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        response: &egui::Response,
+        axes: kit::view_compass::ViewAxes,
+        compass: Rect,
+    ) -> Option<Option<Hint>> {
+        let Some(bounds) = self.volume_outline_box() else {
+            self.volume_cache = None;
+            self.volume_drag = None;
+            return None;
+        };
+        let faces = self.volume_faces(bounds);
+        let frame = self.view_frame();
+        let view = (self.yaw, self.pitch, self.zoom, self.pan);
+        let redrawn = face_picking::refresh_cache(
+            &mut self.volume_cache,
+            ui,
+            rect,
+            axes,
+            &faces,
+            frame,
+            Vec::new(),
+            view,
+        );
+        let selected =
+            self.volume_selected() && self.selected_branch() == study_tree::Branch::Geometry;
+        let handles = selected.then(|| self.volume_handles(&faces)).flatten();
+        let cache = self.volume_cache.as_mut()?;
+        let pointer = cache.pointer(response, compass, redrawn, None);
+        let near = |at: egui::Pos2| {
+            (handles.iter().flatten())
+                .filter(|(_, p)| p.distance(at) <= HANDLE_REACH)
+                .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)))
+                .map(|(face, _)| *face)
+        };
+        let hovered = response.hover_pos().and_then(near);
+        // A drag on a handle moves its face; one command per drag.
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let at = ui.input(|i| i.pointer.press_origin());
+            if let Some(face) = at.and_then(near) {
+                self.start_volume_drag(face, at.unwrap_or_default(), bounds);
+            }
+        }
+        if let Some(drag) = self.volume_drag {
+            if response.dragged_by(egui::PointerButton::Primary) {
+                if let Some(now) = response.interact_pointer_pos() {
+                    self.drag_volume_face(drag, now);
+                }
+            }
+            if !response.dragged() || response.drag_stopped() {
+                self.volume_drag = None;
+                self.commit_drafts();
+                self.status = format!("{} moved. {}", drag.face.key(), self.volume_size_text());
+            }
+        }
+        // On Geometry, where its row is (#169); elsewhere the outline is
+        // only drawn.
+        let on_geometry = self.selected_branch() == study_tree::Branch::Geometry;
+        if on_geometry
+            && response.clicked_by(egui::PointerButton::Primary)
+            && self.volume_drag.is_none()
+        {
+            match pointer.pick {
+                // The settings pane opens or closes, which moves the view:
+                // it keeps the focus the click gave it.
+                Some(_) if !selected => {
+                    self.select_volume();
+                    self.refocus_view = true;
+                }
+                None if self.volume_selected() => {
+                    self.geometry_tree.selected = None;
+                    self.status = "External volume selection cleared".into();
+                    self.refocus_view = true;
+                }
+                _ => {}
+            }
+        }
+        // Draw the outline, then the handles and the dimension over it.
+        let painter = ui.painter().with_clip_rect(rect);
+        let Some(cache) = self.volume_cache.as_ref() else {
+            return Some(None);
+        };
+        let colour = if selected {
+            face_picking::SELECTED
+        } else {
+            Tokens::get().text_dim.gamma_multiply(0.6)
+        };
+        let stroke = egui::Stroke::new(if selected { 1.8 } else { 1.0 }, colour);
+        for face in faces.iter() {
+            let [a, b, c] = face.triangles[0];
+            let d = face.triangles[1][2];
+            let corners = [a, b, c, d].map(|v| cache.to_screen(v));
+            for i in 0..4 {
+                painter.line_segment([corners[i], corners[(i + 1) % 4]], stroke);
+            }
+        }
+        if let Some(handles) = &handles {
+            for (face, at) in handles {
+                let active =
+                    self.volume_drag.is_some_and(|d| d.face == *face) || hovered == Some(*face);
+                let fill = if active {
+                    Color32::WHITE
+                } else {
+                    face_picking::SELECTED
+                };
+                painter.circle(
+                    *at,
+                    HANDLE_RADIUS,
+                    fill,
+                    egui::Stroke::new(1.5, Color32::from_gray(40)),
+                );
+            }
+        }
+        if let Some(drag) = self.volume_drag {
+            self.paint_volume_dimension(&painter, drag.face);
+        }
+        if selected {
+            return Some(Some(Hint::VolumeHandles));
+        }
+        (self.selected_branch() == study_tree::Branch::Geometry)
+            .then_some(Hint::VolumeOutline)
+            .map(Some)
+            .or(Some(None))
+    }
+
+    /// Each face handle of the box `faces` and where it is on screen: the
+    /// face's centre.
+    fn volume_handles(&self, faces: &[FaceGroup]) -> Option<Vec<(Face, egui::Pos2)>> {
+        let cache = self.volume_cache.as_ref()?;
+        Some(
+            (Face::ALL.into_iter().zip(faces))
+                .map(|(face, group)| {
+                    let [a, _, c] = group.triangles[0];
+                    let centre = std::array::from_fn(|i| (a[i] + c[i]) * 0.5);
+                    (face, cache.to_screen(centre))
+                })
+                .collect(),
+        )
+    }
+
+    /// Start dragging face `face`'s handle, grabbed at `at`.
+    fn start_volume_drag(&mut self, face: Face, at: egui::Pos2, bounds: BoundingBox) {
+        let Some(cache) = self.volume_cache.as_ref() else {
+            return;
+        };
+        let axis = face as usize / 2;
+        let outward = face.outward();
+        let reach = bounds.max_extent().max(f64::EPSILON) * 0.1;
+        let centre: [f64; 3] = std::array::from_fn(|i| (bounds.min[i] + bounds.max[i]) * 0.5);
+        let mut on_face = centre;
+        on_face[axis] = if outward[axis] < 0. {
+            bounds.min[axis]
+        } else {
+            bounds.max[axis]
+        };
+        let beyond: [f64; 3] = std::array::from_fn(|i| on_face[i] + outward[i] * reach);
+        let along = cache.to_screen(beyond) - cache.to_screen(on_face);
+        // A face seen edge-on can't be dragged along its normal on screen.
+        if along.length() < 4.0 {
+            self.status = format!(
+                "{}: the face points at the view; turn the view or type its clearance in the External volume settings.",
+                face.key()
+            );
+            return;
+        }
+        let before = self.flow_box_fit();
+        self.begin_volume_edit(super::commands::MOVE_VOLUME_FACE, before);
+        self.volume_drag = Some(VolumeDrag {
+            face,
+            start: on_face[axis],
+            from: at,
+            direction: along.normalized(),
+            per_metre: along.length() / reach as f32,
+        });
+    }
+
+    /// Move the dragged face to where the pointer `now` puts it, snapped
+    /// to a round value in the study's length unit: its clearance from the
+    /// model when the model's size is known, else its coordinate. The same
+    /// value typed in the settings gives the same box.
+    fn drag_volume_face(&mut self, drag: VolumeDrag, now: egui::Pos2) {
+        use fluidcraft::external_volume as volume;
+        let moved = f64::from((now - drag.from).dot(drag.direction) / drag.per_metre);
+        let axis = drag.face as usize / 2;
+        let outward = drag.face.outward()[axis];
+        let coordinate = drag.start + moved * outward;
+        let unit = self
+            .domain
+            .units
+            .unit("clearance", fluidcraft::units::Quantity::Length);
+        let frame = self.view_frame().unwrap_or(self.domain.setup.envelope());
+        let diagonal = (0..3)
+            .map(|i| (frame.max[i] - frame.min[i]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let step = snap_step(unit.from_si(diagonal));
+        let before = self.domain.setup.clone();
+        match self.preview_bounds() {
+            Some(model) => {
+                let mut setup = self.domain.setup.clone();
+                volume::set_face(&mut setup, drag.face, coordinate);
+                let clearance = volume::clearance(&setup.envelope(), &model, drag.face);
+                let shown = snapped(unit.from_si(clearance), step).max(step);
+                volume::set_face(
+                    &mut self.domain.setup,
+                    drag.face,
+                    volume::face_at(&model, drag.face, unit.to_si(shown)),
+                );
+            }
+            None => {
+                let shown = snapped(unit.from_si(coordinate), step);
+                let opposite = volume::opposite(drag.face);
+                let other = before.envelope();
+                let other = if (opposite as usize) % 2 == 0 {
+                    other.min[axis]
+                } else {
+                    other.max[axis]
+                };
+                // The face never passes its opposite face.
+                let value = unit.to_si(shown);
+                if (value - other) * outward > 0. {
+                    volume::set_face(&mut self.domain.setup, drag.face, value);
+                }
+            }
+        }
+        if self.domain.setup != before {
+            self.domain.enabled = true;
+        }
+    }
+
+    /// The box's size in the study's length unit, as the status says it.
+    pub(super) fn volume_size_text(&self) -> String {
+        let unit = self
+            .domain
+            .units
+            .unit("clearance", fluidcraft::units::Quantity::Length);
+        let setup = &self.domain.setup;
+        let size: Vec<String> = (0..3)
+            .map(|i| {
+                super::domain_editor::length_text(
+                    unit,
+                    setup.envelope_max[i] - setup.envelope_min[i],
+                )
+            })
+            .collect();
+        format!("External volume: {}.", size.join(" × "))
+    }
+
+    /// While face `face` is dragged: its clearance from the model as a
+    /// dimension, a line from the model's face to the box's with the length
+    /// beside it (the face's coordinate when the model's size is not known).
+    fn paint_volume_dimension(&self, painter: &egui::Painter, face: Face) {
+        use fluidcraft::external_volume as volume;
+        let Some(cache) = self.volume_cache.as_ref() else {
+            return;
+        };
+        let unit = self
+            .domain
+            .units
+            .unit("clearance", fluidcraft::units::Quantity::Length);
+        let envelope = self.domain.setup.envelope();
+        let axis = face as usize / 2;
+        let centre: [f64; 3] = std::array::from_fn(|i| (envelope.min[i] + envelope.max[i]) * 0.5);
+        let at_box = {
+            let mut p = centre;
+            p[axis] = if (face as usize) % 2 == 0 {
+                envelope.min[axis]
+            } else {
+                envelope.max[axis]
+            };
+            p
+        };
+        let (from, text) = match self.preview_bounds() {
+            Some(model) => {
+                let mut p = at_box;
+                p[axis] = if (face as usize) % 2 == 0 {
+                    model.min[axis]
+                } else {
+                    model.max[axis]
+                };
+                let down = volume::downstream(&self.domain.setup.faces);
+                let clearance = volume::clearance(&envelope, &model, face);
+                let text = format!(
+                    "{} ({}): {} = {:.1} H",
+                    volume::role(face, down).name(),
+                    face.key(),
+                    super::domain_editor::length_text(unit, clearance),
+                    clearance / volume::height(&model)
+                );
+                (p, text)
+            }
+            None => (
+                centre,
+                format!(
+                    "{}: {}",
+                    face.key(),
+                    super::domain_editor::length_text(unit, at_box[axis])
+                ),
+            ),
+        };
+        let (a, b) = (cache.to_screen(from), cache.to_screen(at_box));
+        let stroke = egui::Stroke::new(1.5, Color32::WHITE);
+        painter.line_segment([a, b], stroke);
+        for end in [a, b] {
+            painter.circle_filled(end, 2.5, Color32::WHITE);
+        }
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), Color32::WHITE);
+        let at = egui::pos2(
+            (a.x + b.x) * 0.5 + 8.0,
+            (a.y + b.y) * 0.5 - galley.size().y - 4.0,
+        );
+        let back = Rect::from_min_size(at, galley.size()).expand(3.0);
+        painter.rect_filled(back, 3, Color32::from_black_alpha(190));
+        painter.galley(at, galley, Color32::WHITE);
+    }
+
+    /// What the view's description says of the External volume's outline
+    /// (#169): how to select it, and once selected its handles and their
+    /// keyboard route, the typed fields of its settings.
+    pub(super) fn volume_outline_description(&self) -> String {
+        let unit = self
+            .domain
+            .units
+            .unit("clearance", fluidcraft::units::Quantity::Length);
+        let size = self.volume_size_text();
+        if self.selected_branch() != study_tree::Branch::Geometry {
+            return format!("{size} Drawn as an outline; select it on Geometry.");
+        }
+        if self.volume_selected() {
+            format!(
+                "{size} Selected, with a handle on each face: drag a handle to move that face along its normal, snapping to round values in {}, with its clearance shown while dragging; each drag is one Move External volume face. By keyboard, type the clearances or extents in the External volume settings in the task pane (Enter on its row under Geometry opens them as a dialog).",
+                unit.symbol()
+            )
+        } else {
+            format!("{size} Drawn as an outline: click it, or its row under Geometry, to select it and show its settings and handles.")
+        }
+    }
+
+    /// Tests: where the handle of face `face` is drawn.
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn volume_handle(&self, face: Face) -> Option<egui::Pos2> {
+        let bounds = self.volume_outline_box()?;
+        let faces = fluidcraft::domain::external_volume_faces(&bounds);
+        self.volume_handles(&faces)?
+            .into_iter()
+            .find(|(f, _)| *f == face)
+            .map(|(_, p)| p)
+    }
+
+    /// Tests: the drag in progress.
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn volume_dragging(&self) -> Option<Face> {
+        self.volume_drag.map(|d| d.face)
     }
 }

@@ -33,6 +33,14 @@ pub(super) fn menu_items(piece: &Piece, visible: bool) -> Vec<Item> {
     } else {
         Item::action("show", &format!("Show {}", piece.label), "")
     }];
+    // External flow's External volume: its settings (#169).
+    if piece.key == Key::FlowBox {
+        items.push(Item::action(
+            geometry_dialogs::action::EXTERNAL_VOLUME,
+            geometry_dialogs::EXTERNAL_VOLUME_ITEM,
+            "",
+        ));
+    }
     if piece.kind.material().is_some() {
         items.push(Item::sep());
         items.push(Item::action(
@@ -58,8 +66,8 @@ impl Workspace {
             internal: self.domain.internal(),
             regions,
             bodies: self.body_count(),
-            // The flow box (#101) is not built yet.
-            flow_box: false,
+            // External flow's External volume, a piece of the Design (#169).
+            flow_box: true,
         })
     }
 
@@ -96,7 +104,9 @@ impl Workspace {
             (Some(_), None) => format!(". Material: {}", material_dialogs::UNASSIGNED),
             (None, _) => String::new(),
         };
-        let menu = if piece.kind.material().is_some() {
+        let menu = if piece.key == Key::FlowBox {
+            "Enter for its settings; Shift+F10 for Show, External volume, Edit material and Initial condition"
+        } else if piece.kind.material().is_some() {
             "Shift+F10 for Show, Edit material and Initial condition"
         } else {
             "Shift+F10 for Show"
@@ -205,6 +215,15 @@ impl Workspace {
             GeometryEvent::Select => self.select_piece(&piece.key),
             GeometryEvent::Visible(visible) => self.set_piece_visible(&piece.key, visible),
             GeometryEvent::Menu { action, .. } => match action.as_str() {
+                geometry_dialogs::action::EXTERNAL_VOLUME => {
+                    let back = self
+                        .study_tree
+                        .rows
+                        .iter()
+                        .find(|r| r.id == study_tree::child_id(GEOMETRY, index))
+                        .map(|r| r.widget);
+                    self.open_volume_settings(back);
+                }
                 "show" => self.set_piece_visible(&piece.key, true),
                 "hide" => self.set_piece_visible(&piece.key, false),
                 "edit_material" => {

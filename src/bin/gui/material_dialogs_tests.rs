@@ -159,9 +159,18 @@ fn assigning_a_fluid_or_a_solid_shows_the_body_under_it_in_the_tree() {
             ],
             "{size:?}"
         );
-        // Water on the flow box, from the Unassigned row's Shift+F10.
+        // Water on the flow box, from the Unassigned row's Shift+F10 (the
+        // tree's first "External volume" is the Geometry piece, #169).
+        assert!(tree_row_to(&mut app, &ctx, size, "Unassigned"), "{size:?}");
         assert!(
-            tree_row_to(&mut app, &ctx, size, "External volume"),
+            (0..3).any(|_| crate::stage_layout_tests::key_focus(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::ArrowDown
+            )
+            .as_deref()
+                == Some("External volume")),
             "{size:?}"
         );
         frame_at(

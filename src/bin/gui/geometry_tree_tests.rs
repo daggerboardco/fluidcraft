@@ -118,15 +118,16 @@ fn the_tree_lists_the_pieces_of_each_geometry_under_geometry() {
         app.domain.set_internal(false);
         frame_at(&mut app, &ctx, size, vec![]);
         let out = frame_at(&mut app, &ctx, size, vec![]);
-        assert_eq!(row_names(&app), ["Body"], "{size:?}");
+        // The External volume is a piece too (#169).
+        assert_eq!(row_names(&app), ["Body", "External volume"], "{size:?}");
         assert_eq!(
             description(out, "Body"),
             "Shown. Solid body. Material: Unassigned. Shift+F10 for Show, Edit material and Initial condition."
         );
-        // No geometry: no rows.
+        // No geometry: the External volume alone (#169).
         app.geometry.clear();
         frame_at(&mut app, &ctx, size, vec![]);
-        assert!(row_names(&app).is_empty(), "{size:?}");
+        assert_eq!(row_names(&app), ["External volume"], "{size:?}");
         let _ = std::fs::remove_dir_all(root);
     }
 }
@@ -538,12 +539,16 @@ fn each_body_of_a_step_model_is_a_piece_that_hides_its_own_faces() {
         .iter()
         .map(|p| p.label.clone())
         .collect();
-    assert_eq!(labels, ["Body 1", "Body 2"]);
+    assert_eq!(labels, ["Body 1", "Body 2", "External volume"]);
     let ctx = context();
     for size in SIZES {
         frame_at(&mut app, &ctx, size, vec![]);
         frame_at(&mut app, &ctx, size, vec![]);
-        assert_eq!(row_names(&app), ["Body 1", "Body 2"], "{size:?}");
+        assert_eq!(
+            row_names(&app),
+            ["Body 1", "Body 2", "External volume"],
+            "{size:?}"
+        );
     }
     app.set_piece_visible(&Key::Part(2), false);
     assert_eq!(app.status, "Body 2 hidden");
@@ -636,6 +641,7 @@ fn the_material_of_a_model_from_before_bodies_were_pieces_is_each_bodys() {
     let pieces = reopened.geometry_pieces();
     assert!(pieces
         .iter()
+        .filter(|p| p.key != Key::FlowBox)
         .all(|p| reopened.piece_material(p).as_deref() == Some("Stainless steel 304")));
     reopened.save_document(path.clone()).unwrap();
     crate::home::tests::drain(&mut reopened);

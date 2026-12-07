@@ -103,6 +103,8 @@ mod video_mp4;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/view_focus_tests.rs"]
 mod view_focus_tests;
+#[path = "gui/volume_panel.rs"]
+mod volume_panel;
 #[path = "gui/volume_view.rs"]
 mod volume_view;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
@@ -554,6 +556,11 @@ struct Workspace {
     /// the face under the pointer, and the faces kept for the box drawn.
     volume_cache: Option<face_picking::FaceCache>,
     volume_hover: Option<fluidcraft::domain::Face>,
+    /// A face handle of the External volume being dragged (#169).
+    volume_drag: Option<volume_view::VolumeDrag>,
+    /// The 3D view takes focus again next frame: a click on it selected the
+    /// External volume, whose settings pane changes the view's layout.
+    refocus_view: bool,
     /// Where the legend and the hint line were last drawn over the
     /// External volume: the box is framed clear of them.
     volume_overlays: (Rect, Rect),
@@ -750,6 +757,8 @@ impl Default for Workspace {
             face_cache: None,
             volume_cache: None,
             volume_hover: None,
+            volume_drag: None,
+            refocus_view: false,
             volume_overlays: (Rect::NOTHING, Rect::NOTHING),
             volume_faces: None,
             face_menu_at: None,
@@ -1493,6 +1502,12 @@ impl Workspace {
     // the Design study tree or on the Ribbon; the study is set by File → New.
     fn editor(&mut self, ui: &mut egui::Ui) {
         let branch = self.selected_branch();
+        if branch == study_tree::Branch::Geometry && self.volume_selected() {
+            ui.heading(geometry_dialogs::EXTERNAL_VOLUME_TITLE);
+            ui.separator();
+            self.volume_settings(ui);
+            return;
+        }
         ui.heading(self.branch_name(branch));
         ui.separator();
         if branch.panel().is_none() {
@@ -1511,8 +1526,9 @@ impl Workspace {
             // No task pane: see `render_panels` (#150).
             BOUNDARY_CONDITIONS => {}
             MESH => {
+                let model = self.preview_bounds();
                 self.domain
-                    .mesh_settings(ui, &mut self.layers, !self.geometry.is_empty());
+                    .mesh_settings(ui, &mut self.layers, !self.geometry.is_empty(), model);
                 ui.separator();
                 let refused = self.bodies_blocker();
                 let ready = self.mesh_ready() && refused.is_none();
@@ -1654,6 +1670,9 @@ impl Workspace {
         // the same size and place on each (#132); Geometry's face toolbar
         // is drawn over its top left afterwards.
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if std::mem::take(&mut self.refocus_view) {
+            response.request_focus();
+        }
         let t = Tokens::get();
         ui.painter().rect_filled(rect, 0, t.viewport_bottom);
         let compass_rect = compass_rect(rect);
@@ -1686,10 +1705,16 @@ impl Workspace {
             self.face_hover = None;
             self.draw_view_surface(ui, rect, axes)
         };
-        // External flow's External volume over the model (#184).
+        // External flow's External volume over the model (#184): its
+        // faces on Boundary conditions, its outline elsewhere (#169).
         let hint = if self.visible && self.volume_viewport(ui, rect, &response, axes, compass_rect)
         {
             face_picking::Hint::Volume
+        } else if let Some(outline) = (self.visible)
+            .then(|| self.volume_outline_view(ui, rect, &response, axes, compass_rect))
+            .flatten()
+        {
+            outline.unwrap_or(hint)
         } else {
             self.volume_cache = None;
             self.volume_hover = None;
@@ -2003,6 +2028,8 @@ impl Workspace {
         self.document_frame(ctx);
         self.history_worker_focus(ctx);
         self.poll_preview();
+        // External flow always has an explicit External volume (#169).
+        self.settle_legacy_box();
         self.operation_focus(ctx);
         self.refresh_preview();
         if self.preview_mesh.is_some() {
@@ -2098,10 +2125,12 @@ impl Workspace {
         self.study_tree_panel(root);
         // Geometry (#147) and Boundary conditions (#150) have no task pane:
         // their actions are in their menus, on the Ribbon and in the 3D view.
-        let no_pane = matches!(
-            self.selected_branch(),
-            study_tree::Branch::Geometry | study_tree::Branch::BoundaryConditions
-        );
+        // The selected External volume shows its settings there (#169).
+        let no_pane = match self.selected_branch() {
+            study_tree::Branch::Geometry => !self.volume_selected(),
+            study_tree::Branch::BoundaryConditions => true,
+            _ => false,
+        };
         if self.menu_bar.task_pane && !no_pane {
             egui::Panel::right("task")
                 .default_size(290.0)

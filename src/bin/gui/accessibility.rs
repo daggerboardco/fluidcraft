@@ -163,6 +163,11 @@ impl Workspace {
             (self.volume_needs_preview())
                 .then(|| format!("{}. {FACE_ROWS} ", super::volume_view::PREVIEW_FOR_VOLUME))
         });
+        // Elsewhere an outline, selectable on Geometry with its handles (#169).
+        let volume = volume.or_else(|| {
+            self.volume_outline_box()
+                .map(|_| format!("{} ", self.volume_outline_description()))
+        });
         match self.view_surface() {
             home::ViewSurface::Said(text) => match volume {
                 Some(volume) => format!("{text} {}", volume.trim_end()),
