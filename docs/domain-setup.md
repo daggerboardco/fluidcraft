@@ -68,13 +68,43 @@ The Boundary conditions branch shows each face that lets flow in with its value 
 field's unit, then the faces holding the pressure ("x-min 0.1 m/s → x-max"), so a new
 study's 0.1 m/s is always on screen.
 
-**On the command line.** `fluidcraft new --domain` takes the same settings as JSON (the
-box's corners; there is no Fit on the command line, because the model's size is known
-only once a STEP model is converted during case creation, #169):
+**On the command line.** `fluidcraft new --domain` takes the same settings as JSON, the
+box's corners:
 
 ~~~sh
 fluidcraft new case --domain '{"envelope_min":[0,0,0],"envelope_max":[2,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"faces":{"x-min":{"type":"velocity_inlet","speed":0.25}}}'
 ~~~
+
+or `"fit": true` instead of the corners, the retained fluid point and the cell size, for
+the app's **Fit to model** (#190):
+
+~~~sh
+fluidcraft new case --geometry plate.stl --scale 0.001 --domain '{"fit":true}'
+~~~
+
+The model's size is known only during case creation (once a STEP model is converted,
+or the STL read and scaled), so the box is fitted then, before any of the case's files
+is written, by the same Fit as the app's: #17's clearances (the downstream face is the
+one `faces` gives the Pressure, x-max when none does), its cell size and, when the cell
+cap makes the cells coarser than half the model's smallest extent, its `near_model`
+refinement region ([below](#fits-refinement-region-near-the-model)). The plate above
+gets the box, cells and region the app gives it, and the same `blockMeshDict` and
+`snappyHexMeshDict`; `fluidcraft-domain.json` records the fitted box. `new` says what Fit
+did as the app's status does, in metres, and when the mesher's limit keeps the cells near
+the model coarser than half its smallest extent (the 2 × 200 × 300 mm sheet below), it
+prints the app's cell size warning to standard error; the case is still written. `faces`,
+`refinement_regions` and `refine_near_model` are taken with `fit`, and the regions are
+checked against the fitted box; with `"refine_near_model": false` Fit adds no region and
+says none. The `fluidcraft-domain.json` a fitted case records, given back to `--domain`
+without `fit`, writes the same case. Refused by name before anything is written: `fit`
+with `envelope_min`, `envelope_max`, `fluid_point` or `cell_size` (Fit sets them; the
+message names both), `fit` with a region named `near_model` (Fit makes that region
+itself and would replace it),
+`fit` without `--geometry`, `fit` in `--internal-flow`'s JSON (Internal flow has no
+External volume) and a `fit` that is not `true` or `false`; `"fit": false` asks for the
+corners as before. A refinement region that lies outside the fitted box, or a model
+that does not fit in it, is refused once the model is read, before the case's files
+are written.
 
 Coordinates and cell size are metres, speeds m/s and pressures Pa. A Pressure is a
 static (or total) gage pressure relative to the Environment pressure, or an absolute
@@ -166,7 +196,7 @@ was changed), the region and the cells are those Fit gives the current box. The 
 and the case's `fluidcraft-domain.json` save `"refine_near_model": false` only when it is
 off. Each Fit replaces the region named `near_model` and keeps every other. The command
 line's `refinement_regions` are unchanged: `--domain` takes the `fluidcraft-domain.json`
-the app writes as it is, where `near_model` is a region like any other, kept as given and
+the app writes as it is, where `near_model` is a region like any other (without `fit`, #190), kept as given and
 meshed as `refine_near_model` says (left out of the case when it is `false`), so the case
 gets the same `snappyHexMeshDict`.
 

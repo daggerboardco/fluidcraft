@@ -1036,6 +1036,35 @@ impl Setup {
         }
         Ok(())
     }
+    /// The setup checked before the model is read (#190): all of it when
+    /// its box is `Given`; with Fit to model, only what Fit keeps (the
+    /// faces' values), as the box and its regions are checked once Fit
+    /// has sized it. Fit to model needs a model (`model_given`), no region
+    /// of the user's named as its own ([`crate::external_volume::FIT_REGION`])
+    /// and External flow ([`crate::external_volume::FIT_NEEDS_MODEL`],
+    /// [`crate::external_volume::FIT_INTERNAL_FLOW`]).
+    pub fn validate_before_model(
+        &self,
+        sizing: crate::external_volume::Sizing,
+        model_given: bool,
+    ) -> Result<()> {
+        use crate::external_volume::{Sizing, FIT_INTERNAL_FLOW, FIT_NEEDS_MODEL};
+        match sizing {
+            Sizing::Given => self.validate(None),
+            Sizing::FitToModel => {
+                ensure!(self.internal.is_none(), FIT_INTERNAL_FLOW);
+                ensure!(model_given, FIT_NEEDS_MODEL);
+                // Fit replaces its own region (#192), so a region of the
+                // user's can't have its name (#190).
+                let fit = crate::external_volume::FIT_REGION;
+                ensure!(
+                    self.refinement_regions.iter().all(|r| r.name() != fit),
+                    "Refinement region {fit:?} is given with `fit`: Fit to model makes the region near the model itself, named {fit:?}, and would replace it. Rename the region, or leave out `fit` to give the box yourself"
+                );
+                self.faces.validate_values()
+            }
+        }
+    }
     pub fn box_snappy(&self, template: &str) -> String {
         let vector = |v: [f64; 3]| format!("({} {} {})", v[0], v[1], v[2]);
         template
