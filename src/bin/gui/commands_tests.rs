@@ -358,7 +358,10 @@ fn typed_ranks_are_committed_before_a_solve_starts() {
     let ctx = context();
     for size in SIZES {
         let dir = crate::test_dirs::tempdir().unwrap();
-        let (mut app, _case) = crate::stages::tests::open_case(dir.path());
+        let (mut app, case) = crate::stages::tests::open_case(dir.path());
+        // No saved results: this test is about the ranks, not the #202
+        // stale-results confirmation.
+        std::fs::remove_dir_all(case.join("0.5")).unwrap();
         frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(app.solve_needs(), vec![], "{size:?}: {}", app.status);
         type_ranks(&mut app, &ctx, size, "8");

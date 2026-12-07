@@ -97,8 +97,12 @@ again shortly after the edit (0.4 s after the last change, on a worker thread, u
 the case lock), and only files whose contents change are rewritten. Mesh and Solve
 write pending edits before they start. A change to a mesh input (mesh dictionaries,
 or the fluid region after renamed regions) marks an existing mesh for rerun; any
-change marks existing results stale. The mesh and results are never deleted; the
-status says which files changed and what is stale. A successful mesh or solve clears
+change marks existing results stale. An edit never deletes the mesh or results;
+the status says which files changed and what is stale. Solving over stale results
+is the one deletion: Solve asks first ("Delete results?"), naming how many saved
+times and the latest time will be deleted, and confirming removes them plus the
+run report under the case lock while keeping the mesh, `0/` and every setup file,
+so the run starts at 0 (#202). A successful mesh or solve clears
 its mark. Changing the flow type of an existing case works where its files allow it
 (External to Internal needs named regions; Internal to External needs a new case),
 and an update that fails says why on the stage.

@@ -694,6 +694,44 @@ pub async fn execute(case: &Path, solver: &str, ranks: usize) -> Result<RunResul
     }
 }
 
+/// The saved times a re-solve must delete: every numeric time directory
+/// above `0/`. `0/` (the initial fields), the mesh and every setup file
+/// are kept, so no re-meshing is needed beyond what the change already
+/// requires (#202, #164).
+pub fn stale_times(case: &Path) -> Result<Vec<String>> {
+    Ok(crate::fields::times(case)?
+        .into_iter()
+        .filter(|t| t.parse::<f64>().is_ok_and(|n| n > 0.0))
+        .collect())
+}
+
+/// Delete every saved time above `0/` plus the run report, under the case
+/// lock so nothing is deleted while a run is going (#202). Returns the
+/// number of deleted time directories. A failure part way through leaves
+/// the earlier times deleted and the rest in place; the error names what
+/// could not be deleted, and running it again finishes the job.
+pub fn delete_saved_times(case: &Path) -> Result<usize> {
+    let _lock = RunLock::acquire(case).context(
+        "case is locked or unavailable; inspect any interrupted run before removing its lock",
+    )?;
+    let times = stale_times(case)?;
+    for time in &times {
+        std::fs::remove_dir_all(case.join(time))
+            .with_context(|| format!("cannot delete saved time {time}"))?;
+    }
+    match std::fs::remove_file(case.join(REPORT)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("cannot delete the run report"),
+    }
+    // A `latestTime` pointer left by a parallel run would name a deleted
+    // time: drop it too, so the next run picks its start from the directories.
+    if case.join("latestTime").exists() {
+        std::fs::remove_file(case.join("latestTime")).context("cannot delete latestTime")?;
+    }
+    Ok(times.len())
+}
+
 pub fn inspect(case: &Path, log: Option<&Path>) -> Result<RunResult> {
     anyhow::ensure!(
         !case.join(".fluidcraft-run.lock").exists(),
@@ -1204,5 +1242,64 @@ mod lock_tests {
         drop(mutation);
         std::fs::write(case.path().join(LOCK_FILE), "").unwrap();
         assert!(locked_for_reading(case.path()));
+    }
+}
+
+#[cfg(test)]
+mod delete_saved_times_tests {
+    use super::*;
+
+    fn saved_case() -> std::io::Result<tempfile::TempDir> {
+        let case = crate::test_dirs::tempdir().unwrap();
+        for time in ["0", "0.004", "0.008"] {
+            std::fs::create_dir(case.path().join(time)).unwrap();
+        }
+        std::fs::write(case.path().join(REPORT), "{}").unwrap();
+        Ok(case)
+    }
+
+    #[test]
+    fn stale_times_lists_only_times_above_zero() {
+        let case = saved_case().unwrap();
+        assert_eq!(
+            stale_times(case.path()).unwrap(),
+            vec!["0.004".to_owned(), "0.008".to_owned()]
+        );
+    }
+
+    #[test]
+    fn delete_saved_times_removes_every_stale_time_and_the_report() {
+        let case = saved_case().unwrap();
+        assert_eq!(delete_saved_times(case.path()).unwrap(), 2);
+        assert_eq!(stale_times(case.path()).unwrap(), Vec::<String>::new());
+        assert!(case.path().join("0").is_dir(), "0/ is kept");
+        assert!(!case.path().join(REPORT).exists(), "the report is deleted");
+    }
+
+    #[test]
+    fn delete_saved_times_without_a_report_succeeds() {
+        let case = saved_case().unwrap();
+        std::fs::remove_file(case.path().join(REPORT)).unwrap();
+        assert_eq!(delete_saved_times(case.path()).unwrap(), 2);
+    }
+
+    #[test]
+    fn delete_saved_times_drops_a_latest_time_pointer() {
+        let case = saved_case().unwrap();
+        std::fs::write(case.path().join("latestTime"), "0.008").unwrap();
+        assert_eq!(delete_saved_times(case.path()).unwrap(), 2);
+        assert!(
+            !case.path().join("latestTime").exists(),
+            "the pointer names a deleted time and must go"
+        );
+    }
+
+    #[test]
+    fn a_live_run_lock_blocks_delete_saved_times() {
+        let case = saved_case().unwrap();
+        let lock = RunLock::acquire(case.path()).unwrap();
+        assert!(delete_saved_times(case.path()).is_err());
+        drop(lock);
+        assert_eq!(delete_saved_times(case.path()).unwrap(), 2);
     }
 }

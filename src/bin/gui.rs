@@ -1263,6 +1263,27 @@ impl Workspace {
                 self.status = toolbar::readiness_announcement(&needs);
                 return;
             }
+            // Kept results from an earlier setup would be resumed from and
+            // crash the solver (#202): confirm deleting them first. The
+            // confirmation's Delete starts the solve again, which then
+            // begins at 0.
+            if self.results_stale() {
+                match self.stale_solve_prompt() {
+                    Ok(Some(prompt)) => {
+                        self.announce(&toolbar::stale_prompt_message(&prompt));
+                        self.toolbar.stale_prompt = Some(prompt);
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(why) => {
+                        // The saved results cannot be seen, so their
+                        // staleness cannot be confirmed either: say so and
+                        // let nothing start over them (#202).
+                        self.status = why;
+                        return;
+                    }
+                }
+            }
         }
         if let Command::New {
             geometry: Some(input),
@@ -2124,6 +2145,8 @@ impl Workspace {
         self.initial_dialog(ctx);
         self.boundary_dialog(ctx);
         self.solve_dialog(ctx);
+        // The delete-results confirmation while a Solve waits on it (#202).
+        self.stale_solve_modal(ctx);
         if self.stage == RESULTS && !self.home_page {
             self.fields.animation_dialog(ctx);
         }

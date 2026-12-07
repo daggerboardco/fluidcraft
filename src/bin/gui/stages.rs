@@ -239,7 +239,8 @@ impl Workspace {
             });
         }
         let mesh_stale = self.marks.mesh_stale && self.disk.mesh;
-        let results_stale = (self.marks.results_stale || mesh_stale) && self.disk.results;
+        // One test for staleness, shared with the solve confirmation (#202).
+        let results_stale = self.results_stale();
         match stage {
             MESH if self.disk.created && mesh_stale => {
                 return State::Rerun(
