@@ -616,7 +616,7 @@ struct Workspace {
     /// The Initial condition dialog, while it is open.
     initial_dialog: Option<initial_conditions::InitialDialog>,
     /// The Scenario's Solve settings (#157), as the document saved them.
-    solve_settings: solve_settings::Saved,
+    solve_settings: solve_settings::SavedSolveSettings,
     /// My Materials (#114), the user's library, and where it is written.
     my_materials: fluidcraft::my_materials::MyMaterials,
     my_store: material_editor::MyStore,

@@ -671,9 +671,9 @@ fn a_short_runs_warning_lists_its_few_saved_times() {
 #[test]
 fn the_longest_stepped_run_is_stepped_to_its_end() {
     let run = control(1e-6, 20., crate::run_control::SaveInterval::Seconds(0.5));
-    assert_eq!(run.steps(), super::STEPPED);
+    assert_eq!(run.steps(), super::LONGEST_STEPPED_RUN);
     let saved = run.saved_times();
-    assert_eq!(saved.steps, super::STEPPED);
+    assert_eq!(saved.steps, super::LONGEST_STEPPED_RUN);
     assert_eq!(saved.count, 40);
     assert!((saved.last.unwrap() - 20.).abs() < 1e-9, "{saved:?}");
 }
@@ -690,6 +690,6 @@ fn a_stepped_run_takes_the_step_its_summed_time_falls_short_by() {
         2000.00005,
         crate::run_control::SaveInterval::Seconds(500.),
     );
-    assert_eq!(run.steps(), super::STEPPED);
-    assert_eq!(run.saved_times().steps, super::STEPPED + 1);
+    assert_eq!(run.steps(), super::LONGEST_STEPPED_RUN);
+    assert_eq!(run.saved_times().steps, super::LONGEST_STEPPED_RUN + 1);
 }

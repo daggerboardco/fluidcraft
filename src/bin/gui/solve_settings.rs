@@ -7,12 +7,12 @@ use fluidcraft::solve_settings::SolveSettings;
 /// could not read (a key or a value from a later build), kept as saved so
 /// a save gives them back.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Saved {
+pub(super) struct SavedSolveSettings {
     pub settings: SolveSettings,
     unread: serde_json::Map<String, serde_json::Value>,
 }
 
-impl Saved {
+impl SavedSolveSettings {
     /// Read the setup's `solve_settings` entry by entry: each one this
     /// build reads is taken, every other one is kept as saved and the
     /// setting it would set keeps its default. Nothing in it stops a

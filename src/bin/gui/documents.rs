@@ -693,7 +693,8 @@ impl Workspace {
         self.initial_dialog = None;
         // The Scenario's Solve settings (#157); none saved: the defaults
         // (docs/adr/0026).
-        let stored_solve = super::solve_settings::Saved::load(&setup["solve_settings"]);
+        let stored_solve =
+            super::solve_settings::SavedSolveSettings::load(&setup["solve_settings"]);
         self.solve_settings = stored_solve;
         let default_ranks = if new_case {
             self.prefs.solver_cores() as u64

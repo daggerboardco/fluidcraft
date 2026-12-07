@@ -68,7 +68,7 @@ const BYTES_PER_VALUE: f64 = 11.;
 
 /// Runs of up to this many time steps are stepped through as the solver
 /// steps them; longer ones are counted with the same rule in closed form.
-const STEPPED: u64 = 20_000_000;
+const LONGEST_STEPPED_RUN: u64 = 20_000_000;
 
 /// The marker first line of a controlDict written with run control, so a
 /// case written again without it goes back to the generated one.
@@ -121,7 +121,7 @@ impl RunControl {
     /// every so many steps. The last time step is saved only if it is one.
     pub fn saved_times(&self) -> SavedTimes {
         let steps = self.steps();
-        if steps <= STEPPED {
+        if steps <= LONGEST_STEPPED_RUN {
             self.stepped()
         } else {
             self.counted(steps)
@@ -151,9 +151,9 @@ impl RunControl {
         };
         let mut t = 0f64;
         let mut index = 0f64;
-        // Bounded: a run stepped here takes at most STEPPED + 1 time steps,
+        // Bounded: a run stepped here takes at most LONGEST_STEPPED_RUN + 1 time steps,
         // the last when the summed time falls short of the product.
-        for step in 1..=STEPPED + 1 {
+        for step in 1..=LONGEST_STEPPED_RUN + 1 {
             if t >= end - 0.5 * dt {
                 break;
             }
