@@ -46,7 +46,9 @@ fluidcraft new case --solve-settings '{"advection":"first_order"}'
 
 ## Advection
 
-How the solver carries the flow from cell to cell (CONTEXT.md, **Advection**):
+How the solver carries the flow from cell to cell (CONTEXT.md, **Advection**). In the app
+it is the Solve dialog's **Solution control → Advection**; on the command line and in the
+document, the `advection` key:
 
 | `advection` | Velocity's convection scheme (`div(phi,U)` in `system/fvSchemes`) |
 |---|---|
@@ -69,7 +71,9 @@ it again gives different results for External flow, as the default changed
 
 ## Run control
 
-A transient run's time step, stop time and saved times (#160):
+A transient run's time step, stop time and saved times (#160). In the app they are the
+Solve dialog's **Control** fields with **Fixed time step** on ([The Solve
+dialog](#the-solve-dialog)); on the command line, the same values as `run_control`:
 
 ~~~sh
 fluidcraft new case --solve-settings '{"run_control":{"time_step":0.0005,"stop_time":2.5,"time_steps":4000,"save_interval":{"seconds":0.005}}}'
@@ -115,7 +119,8 @@ wall layers usually add cells and snappyHexMesh removes the background cells ins
 body or outside the fluid, so it is a rough estimate, not a bound. A parallel run keeps each saved time in
 its `processorN` folders.
 
-In the dialog, these are its fields; the same values give the same `controlDict`.
+The dialog's fields and the command line's keys give the same `controlDict` for the same
+values.
 
 Without `run_control` the generated run control is as before (docs/adr/0026): an
 External flow box runs to 1 s with an adjustable time step, and Internal flow for three
