@@ -1,5 +1,6 @@
-# cargo-mutants (https://mutants.rs): CI's `mutants` job mutates the code a pull
-# request changes and fails when a test suite does not notice a mutant.
+# cargo-mutants (https://mutants.rs): the weekly workflow (.github/workflows/mutants.yml)
+# mutates the code main changed since its last passing run and opens a tracking issue
+# for each week a test suite does not notice a mutant; it does not run on pull requests.
 # See CONTRIBUTING.md ("Mutation testing").
 
 # The GUI binary (src/bin/gui.rs, src/bin/gui/) needs the `gui` feature and its

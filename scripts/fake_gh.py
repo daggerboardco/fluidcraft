@@ -14,7 +14,9 @@ The state folder (FAKE_GH_STATE) holds:
                   --event, --branch and --status (a conclusion, as GitHub's own
                   status filter takes one) and keeps the settings' order (newest first).
                   "fail_issues": true makes every `issue` command fail.
-  issues.json     [{"number", "title", "state" (OPEN or CLOSED), "body", "comments"}];
+  issues.json     [{"number", "title", "state" (OPEN or CLOSED), "body", "comments",
+                   "labels"}]; `issue create --label` and `issue edit --add-label`
+                  add labels;
                   `issue list --search` finds every title holding the quoted words,
                   as GitHub's search does, not only the exact title
   notes.md        the notes `release create` was given
@@ -33,6 +35,11 @@ STATE = Path(os.environ['FAKE_GH_STATE'])
 
 def option(args, name):
     return args[args.index(name) + 1]
+
+
+def every(args, name):
+    """The values of an option given any number of times."""
+    return [args[i + 1] for i, a in enumerate(args[:-1]) if a == name]
 
 
 def not_found():
@@ -73,7 +80,7 @@ def create(args, settings, assets):
 
 
 def issue(args, settings):
-    """`issue list|create|reopen|comment ... --repo R`."""
+    """`issue list|create|reopen|comment|edit ... --repo R`."""
     if settings.get('fail_issues'):
         print('HTTP 502: Bad Gateway', file=sys.stderr)
         return 1
@@ -93,7 +100,8 @@ def issue(args, settings):
     if command == 'create':
         new = {'number': max([i['number'] for i in issues], default=0) + 1,
                'title': option(args, '--title'), 'state': 'OPEN',
-               'body': Path(option(args, '--body-file')).read_text(), 'comments': []}
+               'body': Path(option(args, '--body-file')).read_text(), 'comments': [],
+               'labels': every(args, '--label')}
         issues.append(new)
         path.write_text(json.dumps(issues))
         print(url(new))
@@ -105,6 +113,9 @@ def issue(args, settings):
         return 1
     if command == 'reopen':
         found[0]['state'] = 'OPEN'
+    elif command == 'edit' and '--add-label' in args:
+        labels = found[0].setdefault('labels', [])
+        labels += [label for label in every(args, '--add-label') if label not in labels]
     elif command == 'comment':
         found[0]['comments'].append(Path(option(args, '--body-file')).read_text())
         print(f'{url(found[0])}#issuecomment-{len(found[0]["comments"])}')

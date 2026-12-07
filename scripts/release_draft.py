@@ -144,11 +144,17 @@ class GitHub:
         found = json.loads(self._ok(done, f'looking for the issue "{title}"'))
         return [i for i in found if i.get('title') == title]
 
-    def create_issue(self, title, body):
-        """Opens an issue; returns its address."""
+    def create_issue(self, title, body, labels=()):
+        """Opens an issue with these labels; returns its address."""
+        flags = [a for label in labels for a in ('--label', label)]
         return self._ok(self._gh('issue', 'create', '--repo', self.repo, '--title', title,
-                                 '--body-file', str(body)),
+                                 '--body-file', str(body), *flags),
                         f'opening the issue "{title}"').strip()
+
+    def add_labels(self, number, labels):
+        flags = [a for label in labels for a in ('--add-label', label)]
+        self._ok(self._gh('issue', 'edit', str(number), '--repo', self.repo, *flags),
+                 f'labelling issue #{number}')
 
     def reopen_issue(self, number):
         self._ok(self._gh('issue', 'reopen', str(number), '--repo', self.repo),
