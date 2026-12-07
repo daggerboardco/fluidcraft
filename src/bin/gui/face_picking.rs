@@ -33,11 +33,13 @@ const LEGEND_FOOT: f32 = 20.0;
 /// The band at the bottom of the view an External flow framing leaves for
 /// the legend and the hint line, in points (#184): the External volume's
 /// largest legend, a row for each of its six faces when every face has a
-/// different type, over the hint line as it wraps in `rect`, and a margin.
-/// The band is the same on every branch and for every set of conditions,
-/// so the model keeps its size and place when a condition changes.
+/// different type, over two lines of hint (the Boundary conditions view's
+/// hint takes one at 1280×800 and two at 900×600), and a margin. It does
+/// not depend on the view's width or the conditions, so the model keeps
+/// its size and place on every branch (the others' views are narrower)
+/// and when a condition changes.
 pub(super) fn legend_room(ui: &egui::Ui, rect: Rect) -> f32 {
-    let hint = viewport_hint(ui, rect, Hint::Volume).size().y;
+    let hint = 2.0 * layout_hint(ui, rect, "·".into()).size().y;
     LEGEND_FOOT + hint + LEGEND_ROW * fluidcraft::domain::Face::ALL.len() as f32 + 8.0
 }
 
