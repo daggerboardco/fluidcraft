@@ -871,6 +871,7 @@ async fn solve(
 ) -> Result<()> {
     anyhow::ensure!(parallel >= 1, "parallel rank count must be at least one");
     let solver = of::solver_for_backend(solver, backend);
+    warn_of_short_clearances(&path);
     crate::reports::execute(&path, &solver, parallel).await?;
     println!(
         "Solve complete for {} (backend={}, ranks={})",
@@ -882,6 +883,15 @@ async fn solve(
         parallel
     );
     Ok(())
+}
+
+/// Print on stderr, before a run, the app's Solve warnings for each side of
+/// the case's External volume closer to the model than #17 asks (#191).
+/// The run goes on whatever this finds, or fails to read.
+fn warn_of_short_clearances(case: &std::path::Path) {
+    for warning in crate::external_volume::case_warnings(case) {
+        eprintln!("{warning}");
+    }
 }
 
 /// Inspect an existing report or explicitly selected log; never execute a tool.
@@ -909,6 +919,7 @@ async fn parallel(
     threshold: f64,
 ) -> Result<()> {
     crate::reports::validate_threshold(threshold)?;
+    warn_of_short_clearances(&path);
     let run = crate::reports::execute(&path, solver, ranks).await?;
     print_residual_report(&path, solver, &run, threshold);
     if run.converged(threshold) {

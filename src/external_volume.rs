@@ -6,10 +6,15 @@
 //! #17 (owner): the box starts 5 H upstream, above, below and to each side
 //! and 15 H beyond the face holding the Pressure outlet (downstream), and
 //! Solve warns, without blocking, when a clearance is smaller.
+//!
+//! The command line's `solve` and `parallel` give the same warning for a
+//! case written by `fluidcraft new` ([`case_warnings`], #191).
 use crate::domain::{
     cell_count as cells, ExternalFaces, Face, RefinementRegion, Setup, CELL_CAP, MAX_LEVEL,
 };
 use crate::meshing::BoundingBox;
+use crate::units::Unit;
+use std::path::Path;
 
 /// Clearance beyond the downstream face, in model heights (#17, owner).
 pub const DOWNSTREAM_H: f64 = 15.0;
@@ -435,6 +440,28 @@ pub struct ShortClearance {
     pub recommended: f64,
 }
 
+impl ShortClearance {
+    /// What Solve says of this side (#169), lengths in `unit`: the app's
+    /// Messages and the command line's `solve` and `parallel` (#191).
+    pub fn warning(&self, unit: Unit) -> String {
+        format!(
+            "External volume: the {} clearance ({}) is {}, less than the {} recommended ({} H downstream, {} H elsewhere); the box may affect the flow.",
+            self.role.name().to_lowercase(),
+            self.face.key(),
+            length_text(unit, self.clearance),
+            length_text(unit, self.recommended),
+            DOWNSTREAM_H,
+            OTHER_H,
+        )
+    }
+}
+
+/// A length in `unit` with four significant figures, trailing zeros
+/// dropped ("600 mm", "2.5 mm"), as the External volume's texts say it.
+pub fn length_text(unit: Unit, metres: f64) -> String {
+    crate::units::trim_zeros(unit.format(metres, 4))
+}
+
 /// The sides of `setup`'s box closer to `model` than #17 asks for. A
 /// clearance within a millionth of the recommended one is not short (a
 /// typed value in another unit).
@@ -460,6 +487,103 @@ pub fn short_clearances(setup: &Setup, model: &BoundingBox) -> Vec<ShortClearanc
 pub fn cell_too_coarse(cell_size: f64, model: &BoundingBox) -> Option<(f64, f64)> {
     let limit = CELL_OF_SMALLEST * smallest(model);
     (cell_size > limit * (1. + 1e-9)).then_some((cell_size, limit))
+}
+
+/// The record of the External volume `fluidcraft new` writes in a case
+/// made with an explicit setup (`--domain`, or the app's External volume).
+pub const CASE_RECORD: &str = "fluidcraft-domain.json";
+
+/// What `solve` and `parallel` warn of before running `case` (#191): each
+/// side of its External volume closer to the model than #17 asks, in the
+/// app's words, lengths in metres (the command line's unit). Nothing for
+/// Internal flow, a case without an explicit External volume (the app
+/// doesn't warn of the generated box either), or a case this can't read.
+pub fn case_warnings(case: &Path) -> Vec<String> {
+    let Some((setup, model)) = read_case(case) else {
+        return Vec::new();
+    };
+    (short_clearances(&setup, &model).iter())
+        .map(|short| short.warning(Unit::Metre))
+        .collect()
+}
+
+/// The External volume and the model's bounds a case holds: the setup
+/// record ([`CASE_RECORD`]), the box and face conditions the case's
+/// blockMeshDict, `0/U` and `0/p` were written from, and the model's
+/// surfaces under `constant/geometry`, in metres as `fluidcraft new`
+/// wrote them. `None` for Internal flow, or when either is missing,
+/// unreadable, or a link.
+pub fn read_case(case: &Path) -> Option<(Setup, BoundingBox)> {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&read_regular(&case.join(CASE_RECORD))?).ok()?;
+    // Only which face holds a Pressure matters here, not its value, so
+    // any density reads an older kinematic outlet pressure.
+    crate::pressure::migrate_setup(&mut value, crate::pressure::DEFAULT_PROPERTIES_DENSITY).ok()?;
+    let setup: Setup = serde_json::from_value(value).ok()?;
+    if setup.internal.is_some() {
+        return None;
+    }
+    Some((setup, model_bounds(case)?))
+}
+
+/// The bounds of every STL surface under the case's `constant/geometry`,
+/// together; `None` when there is none, or a folder on the way is a link.
+fn model_bounds(case: &Path) -> Option<BoundingBox> {
+    for folder in [case.join("constant"), case.join("constant/geometry")] {
+        if !std::fs::symlink_metadata(&folder).ok()?.is_dir() {
+            return None;
+        }
+    }
+    let mut bounds: Option<BoundingBox> = None;
+    for entry in std::fs::read_dir(case.join("constant/geometry")).ok()? {
+        let path = entry.ok()?.path();
+        if !(path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("stl")) {
+            continue;
+        }
+        let Some(bytes) = read_regular(&path) else {
+            continue;
+        };
+        // The import's reader: a plain STL, or one with named solids.
+        let Ok(surface) = crate::geometry::parse_surface(&bytes, 1.0) else {
+            continue;
+        };
+        if surface.mesh.triangles.is_empty() {
+            continue;
+        }
+        let (min, max) = surface.mesh.bounding_box();
+        let (min, max) = (min.map(f64::from), max.map(f64::from));
+        bounds = Some(match bounds {
+            None => BoundingBox { min, max },
+            Some(b) => BoundingBox {
+                min: std::array::from_fn(|i| b.min[i].min(min[i])),
+                max: std::array::from_fn(|i| b.max[i].max(max[i])),
+            },
+        });
+    }
+    bounds.filter(|b| b.min.iter().chain(&b.max).all(|v| v.is_finite()))
+}
+
+/// The bytes of the regular file at `path`, never following a link nor
+/// waiting on a pipe; `None` otherwise.
+fn read_regular(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 #[cfg(test)]
@@ -555,6 +679,23 @@ mod tests {
             vec![(Face::XMax, Role::Downstream), (Face::ZMin, Role::Below)]
         );
         assert!(close(short[0].clearance, 0.9) && close(short[0].recommended, 1.8));
+    }
+
+    /// The app's Messages and the command line say a short side in the
+    /// same words, lengths in the unit given, trailing zeros dropped.
+    #[test]
+    fn a_short_side_is_said_in_the_apps_words() {
+        let short = ShortClearance {
+            face: Face::ZMin,
+            role: Role::Below,
+            clearance: 0.1,
+            recommended: 0.6,
+        };
+        assert_eq!(
+            short.warning(Unit::Millimetre),
+            "External volume: the below clearance (z-min) is 100 mm, less than the 600 mm recommended (15 H downstream, 5 H elsewhere); the box may affect the flow."
+        );
+        assert_eq!(length_text(Unit::Metre, 0.0025), "0.0025 m");
     }
 
     /// The cell size is checked against half the model's smallest extent;
