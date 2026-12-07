@@ -36,6 +36,8 @@ pub enum SaveInterval {
 /// The times a run saves (see [`RunControl::saved_times`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedTimes {
+    /// How many time steps the run takes.
+    pub steps: u64,
     /// How many times are saved.
     pub count: u64,
     /// The first saved times, s (at most [`SavedTimes::FIRST`]).
@@ -48,6 +50,12 @@ impl SavedTimes {
     /// How many of the first saved times are listed.
     pub const FIRST: usize = 6;
 }
+
+/// Bytes a saved time takes per value per cell, written in ASCII: an
+/// OpenFOAM 14 case of 8000 cells saved U, p and the face fluxes phi (7
+/// values a cell: 3, 1 and about 3 faces) in 611 758 bytes. An estimate,
+/// not a limit.
+const BYTES_PER_VALUE: f64 = 11.;
 
 /// Runs of up to this many time steps are stepped through as the solver
 /// steps them; longer ones are counted with the same rule in closed form.
@@ -105,7 +113,9 @@ impl RunControl {
     pub fn saved_times(&self) -> SavedTimes {
         let dt = self.time_step;
         let end = self.end_time();
+        let steps = ((end / dt) - 0.5).ceil().max(0.) as u64;
         let mut saved = SavedTimes {
+            steps,
             count: 0,
             first: Vec::new(),
             last: None,
@@ -118,7 +128,6 @@ impl RunControl {
             }
             saved.last = Some(time);
         };
-        let steps = ((end / dt) - 0.5).ceil().max(0.) as u64;
         if steps <= STEPPED {
             let (mut t, mut step) = (0f64, 0u64);
             let mut index = match self.save_interval {
@@ -143,6 +152,7 @@ impl RunControl {
                     }
                 }
             }
+            saved.steps = step;
             return saved;
         }
         // In closed form: the step of the m-th multiple of the interval.
@@ -173,6 +183,58 @@ impl RunControl {
             }
         }
         saved
+    }
+
+    /// What the command line reports for the case written at `case` with
+    /// this run control: a warning naming the saved times when a save
+    /// interval in seconds is not a whole number of time steps, then the
+    /// number of time steps and saved times and roughly the disk they take,
+    /// from the case's background mesh and the fields its model saves.
+    pub fn report(&self, case: &std::path::Path) -> Vec<String> {
+        let saved = self.saved_times();
+        let mut lines = Vec::new();
+        if let SaveInterval::Seconds(w) = self.save_interval {
+            let steps = w / self.time_step;
+            if (steps - steps.round()).abs() > 1e-9 * steps.max(1.) {
+                let mut times: Vec<String> = saved.first.iter().map(|t| format!("{t}")).collect();
+                if saved.count > saved.first.len() as u64 {
+                    times.push(format!("… {}", saved.last.unwrap_or_default()));
+                }
+                let at = if times.is_empty() {
+                    "nothing is saved before the run ends".to_owned()
+                } else {
+                    format!("the flow is saved at {} s", times.join(", "))
+                };
+                lines.push(format!(
+                    "Warning: the save interval ({w} s) is not a whole number of time steps ({} s), \
+                     so each save is at the time step nearest a multiple of it: {at}.",
+                    self.time_step
+                ));
+            }
+        }
+        let saves = match saved.last {
+            Some(last) => format!("{} saved times, the last at {last} s", saved.count),
+            None => "no saved times (the run ends before the first save)".to_owned(),
+        };
+        let disk = match background_cells(case) {
+            Some(cells) => {
+                let each = cells as f64 * saved_values(case) as f64 * BYTES_PER_VALUE;
+                format!(
+                    ", roughly {} on disk ({} each for the {cells}-cell background mesh; \
+                     refinement and wall layers add cells, and so disk)",
+                    bytes(each * saved.count as f64),
+                    bytes(each)
+                )
+            }
+            None => String::new(),
+        };
+        lines.push(format!(
+            "Run control: {} time steps of {} s to {} s; {saves}{disk}.",
+            saved.steps,
+            self.time_step,
+            self.end_time()
+        ));
+        lines
     }
 
     /// `generated` (a controlDict the case writer generates) with this run
@@ -218,6 +280,55 @@ impl RunControl {
             lines[at[0]] = format!("{key:<16}{value};");
         }
         lines.join("\n") + "\n"
+    }
+}
+
+/// The cells of the case's background mesh (`system/blockMeshDict`'s
+/// blocks), if it has one.
+fn background_cells(case: &std::path::Path) -> Option<u64> {
+    let dict = std::fs::read_to_string(case.join("system/blockMeshDict")).ok()?;
+    let mut cells = 0;
+    for line in dict.lines().filter(|l| l.trim_start().starts_with("hex ")) {
+        // hex (0 1 2 3 4 5 6 7) (nx ny nz) simpleGrading (1 1 1)
+        let counts = line.split('(').nth(2)?.split(')').next()?;
+        let product: Option<u64> = counts
+            .split_whitespace()
+            .map(|n| n.parse::<u64>().ok())
+            .product();
+        cells += product?;
+    }
+    (cells > 0).then_some(cells)
+}
+
+/// Values a saved time holds per cell: U, p and the face fluxes, and k,
+/// omega and nut with a turbulence model.
+fn saved_values(case: &std::path::Path) -> u64 {
+    let model =
+        std::fs::read_to_string(case.join("constant/momentumTransport")).unwrap_or_default();
+    let laminar = model
+        .lines()
+        .any(|l| l.split_whitespace().collect::<Vec<_>>() == ["simulationType", "laminar;"]);
+    if laminar {
+        7
+    } else {
+        10
+    }
+}
+
+/// `n` bytes to two significant digits in decimal units (770 kB, 1.2 GB).
+fn bytes(n: f64) -> String {
+    let mut value = n;
+    let mut unit = 0;
+    const UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
+    while value >= 999.5 && unit < UNITS.len() - 1 {
+        value /= 1000.;
+        unit += 1;
+    }
+    if value >= 9.95 {
+        let digits = 10f64.powi(value.log10().floor() as i32 - 1);
+        format!("{} {}", (value / digits).round() * digits, UNITS[unit])
+    } else {
+        format!("{:.1} {}", value, UNITS[unit])
     }
 }
 

@@ -346,3 +346,116 @@ fn the_saved_times_of_a_very_long_run_are_counted_too() {
         assert!((saved.last.unwrap() - last).abs() < 1e-9, "{saved:?}");
     }
 }
+
+/// The report `new` prints for a case written with `json`'s run control.
+async fn report(json: &str) -> Vec<String> {
+    let (_dir, case) = created(&["--solve-settings", json]).await;
+    let solve: crate::solve_settings::SolveSettings = serde_json::from_str(json).unwrap();
+    solve.run_control.unwrap().report(&case)
+}
+
+/// `new` estimates how many times the run saves and roughly how much disk
+/// they take, from the background mesh's cells and the fields saved.
+#[tokio::test]
+async fn the_saved_times_and_their_disk_use_are_estimated() {
+    // The baseline box: 10 × 10 × 10 cells, laminar (U, p and the face
+    // fluxes), 10 saved times.
+    let lines = report(
+        r#"{"run_control":{"time_step":0.001,"stop_time":0.05,"save_interval":{"seconds":0.005}}}"#,
+    )
+    .await;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("50 time steps of 0.001 s"), "{lines:?}");
+    assert!(
+        lines[0].contains("10 saved times, the last at 0.05 s"),
+        "{lines:?}"
+    );
+    assert!(lines[0].contains("roughly 770 kB"), "{lines:?}");
+    assert!(lines[0].contains("1000-cell background mesh"), "{lines:?}");
+}
+
+/// A save interval in seconds that is not a whole number of time steps is
+/// allowed, with a warning naming the times that will be saved.
+#[tokio::test]
+async fn a_save_interval_between_time_steps_warns_with_the_saved_times() {
+    let lines = report(
+        r#"{"run_control":{"time_step":0.001,"stop_time":0.02,"save_interval":{"seconds":0.0025}}}"#,
+    )
+    .await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        "Warning: the save interval (0.0025 s) is not a whole number of time steps (0.001 s), \
+         so each save is at the time step nearest a multiple of it: \
+         the flow is saved at 0.002, 0.005, 0.007, 0.01, 0.012, 0.015, … 0.02 s."
+    );
+    assert!(lines[1].contains("8 saved times"), "{lines:?}");
+    for whole in [
+        r#"{"run_control":{"time_step":0.001,"stop_time":0.02,"save_interval":{"seconds":0.003}}}"#,
+        r#"{"run_control":{"time_step":0.001,"stop_time":0.02,"save_interval":{"time_steps":3}}}"#,
+    ] {
+        let lines = report(whole).await;
+        assert_eq!(lines.len(), 1, "{whole}: {lines:?}");
+    }
+}
+
+/// With k-omega SST a saved time also holds k, omega and nut: 10 values a
+/// cell instead of 7.
+#[tokio::test]
+async fn a_turbulent_run_saves_more_per_cell() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let stl = dir.path().join("fluid.stl");
+    std::fs::write(
+        &stl,
+        crate::internal_flow::fixtures::cylinder(5., 30., 32).to_ascii(),
+    )
+    .unwrap();
+    let stl = stl.display().to_string();
+    let flow = r#"{"cell_size":0.001,"wall_layers":0,"momentum":{"model":"k_omega_sst","turbulence_intensity":0.05,"mixing_length":0.0007},"boundaries":{"inlet":{"type":"velocity_inlet","speed":1},"outlet":{"type":"pressure_outlet","pressure_pa":0},"wall":{"type":"wall"}}}"#;
+    let json =
+        r#"{"run_control":{"time_step":0.001,"stop_time":0.01,"save_interval":{"time_steps":1}}}"#;
+    let (_dir, case) = created(&[
+        "--geometry",
+        stl.as_str(),
+        "--scale",
+        "0.001",
+        "--internal-flow",
+        flow,
+        "--fluid",
+        "water",
+        "--temperature-k",
+        "293.15",
+        "--solve-settings",
+        json,
+    ])
+    .await;
+    assert_eq!(entry(&case, "deltaT"), "0.001");
+    assert_eq!(entry(&case, "adjustTimeStep"), "no");
+    let solve: crate::solve_settings::SolveSettings = serde_json::from_str(json).unwrap();
+    let lines = solve.run_control.unwrap().report(&case);
+    let line = &lines[0];
+    // "… (<size> each for the <cells>-cell background mesh; …"
+    let cells: f64 = line
+        .split("-cell background mesh")
+        .next()
+        .and_then(|l| l.rsplit(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{line}"));
+    // "(<n> <unit> each": two significant digits of cells × 10 values × 11 B.
+    let each = line
+        .split(" each")
+        .next()
+        .unwrap()
+        .rsplit('(')
+        .next()
+        .unwrap();
+    let (n, unit) = each.split_once(' ').unwrap();
+    let scale = match unit {
+        "kB" => 1e3,
+        "MB" => 1e6,
+        _ => panic!("{line}"),
+    };
+    let written = n.parse::<f64>().unwrap() * scale;
+    let want = cells * 10. * 11.;
+    assert!((written / want - 1.).abs() < 0.05, "{want} B: {line}");
+}

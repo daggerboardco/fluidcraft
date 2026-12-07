@@ -820,6 +820,12 @@ async fn new(
             println!("Created OpenFOAM case at {}", path.display());
         }
     }
+    // Run control (#160): the saved times and their disk use.
+    if let Some(run) = &solve.run_control {
+        for line in run.report(&path) {
+            println!("{line}");
+        }
+    }
     Ok(())
 }
 
