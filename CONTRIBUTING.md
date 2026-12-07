@@ -45,6 +45,12 @@ statement; `tests/openfoam_lock.rs` checks that.
 Run existing CI checks and the privacy guard:
 
 ~~~sh
+python3 scripts/check_all.py            # every CI check, in CI's order; --quick skips the release build
+~~~
+
+or run them by hand:
+
+~~~sh
 cargo build --release
 cargo test
 cargo clippy -- -D warnings
@@ -59,6 +65,9 @@ in the GUI's strings and the changelog fragments, with the glossary term to use 
 rules are at the top of the script); `--base <base-commit>` shows only your added lines.
 Wording already on `main` is listed in `scripts/glossary_allow.txt`: reword it and
 remove its line, never add one for new wording.
+
+Run the checks at the exact commit you are about to push, after your last file is
+written: a check run before the final commit cannot see what that commit added.
 
 CI has no STEP converter: also run the tests with `solidcraft-cli` off `PATH` and
 `FLUIDCRAFT_SOLIDCRAFT` unset. A test that needs the real converter is `#[ignore]`d.
