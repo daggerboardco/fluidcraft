@@ -615,8 +615,8 @@ fn sizes_are_given_to_two_significant_digits() {
     }
 }
 
-/// A case without blocks in its background mesh (or without one) gives no
-/// disk estimate; the saved times are still reported.
+/// A case without blocks in its background mesh (or without one, or no
+/// case) gives no disk estimate; the saved times are still reported.
 #[test]
 fn no_background_mesh_no_disk_estimate() {
     let dir = crate::test_dirs::tempdir().unwrap();
@@ -625,7 +625,9 @@ fn no_background_mesh_no_disk_estimate() {
     std::fs::create_dir_all(dir.path().join("system")).unwrap();
     std::fs::write(dir.path().join("system/blockMeshDict"), "blocks\n(\n);\n").unwrap();
     let empty = run.report(dir.path());
-    for lines in [without, empty] {
+    // No case yet (the Solve dialog before the case is written).
+    let no_case = run.report_in(None);
+    for lines in [without, empty, no_case] {
         assert_eq!(
             lines,
             ["Run control: 10 time steps of 0.001 s to 0.01 s; 2 saved times, the last at 0.01 s."]

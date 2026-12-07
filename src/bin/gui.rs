@@ -58,6 +58,8 @@ mod screenshot_scenes;
 mod setup_writes_tests;
 #[path = "gui/simulations.rs"]
 mod simulations;
+#[path = "gui/solve_dialog.rs"]
+mod solve_dialog;
 #[path = "gui/solve_settings.rs"]
 mod solve_settings;
 #[path = "gui/solver_setup.rs"]
@@ -617,6 +619,8 @@ struct Workspace {
     initial_dialog: Option<initial_conditions::InitialDialog>,
     /// The Scenario's Solve settings (#157), as the document saved them.
     solve_settings: solve_settings::SavedSolveSettings,
+    /// The Solve dialog, while it is open (#183).
+    solve_dialog: Option<solve_dialog::SolveDialog>,
     /// My Materials (#114), the user's library, and where it is written.
     my_materials: fluidcraft::my_materials::MyMaterials,
     my_store: material_editor::MyStore,
@@ -764,6 +768,7 @@ impl Default for Workspace {
             initial_conditions: Default::default(),
             initial_dialog: None,
             solve_settings: Default::default(),
+            solve_dialog: None,
             my_materials: Default::default(),
             my_store: Default::default(),
             material_editor: None,
@@ -1506,6 +1511,11 @@ impl Workspace {
                 }
             }
             SOLVE => {
+                // The keyboard route to the Solve dialog (#183).
+                let button = ui.button(solve_dialog::SOLVE_ITEM);
+                if button.clicked() {
+                    self.open_solve_dialog(Some(button.id));
+                }
                 self.ranks_field(ui);
                 let ready = std::path::Path::new(&self.case)
                     .join("constant/polyMesh/boundary")
@@ -1966,6 +1976,7 @@ impl Workspace {
         self.geometry_dialog_ui(ctx);
         self.initial_dialog(ctx);
         self.boundary_dialog(ctx);
+        self.solve_dialog(ctx);
         if self.stage == RESULTS && !self.home_page {
             self.fields.animation_dialog(ctx);
         }

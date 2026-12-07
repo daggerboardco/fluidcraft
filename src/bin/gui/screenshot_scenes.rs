@@ -1575,3 +1575,40 @@ fn external_volume_faces_scenes() {
     app.toolbar_solve();
     Shot::new().save(&mut app, &dir, "external-volume-no-inflow");
 }
+
+/// The Solve dialog (#183) at 1280×800 and 900×600, over a meshed
+/// Internal flow case: Control with a save interval that is not a whole
+/// number of time steps (the warning and the estimate), then Solution
+/// control → Advection with First order chosen and focused.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn solve_dialog_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        for advection in [false, true] {
+            let name = if advection {
+                format!("solve-dialog-advection-{suffix}")
+            } else {
+                format!("solve-dialog-control-warning-{suffix}")
+            };
+            let folder = SceneFolder::new(&name);
+            let (mut app, _case) = super::stages::tests::open_case(folder.path());
+            app.select_branch(super::study_tree::Branch::Solve);
+            app.open_solve_dialog(None);
+            if let Some(dialog) = app.solve_dialog.as_mut() {
+                dialog.fields.fixed = true;
+                dialog.fields.save_interval = "0.0025".into();
+            }
+            let mut shot = Shot::at(size);
+            shot.frame(&mut app, vec![]);
+            if advection {
+                shot.click(&mut app, "Advection: First order");
+            }
+            shot.snap(&mut app, &dir, &name);
+        }
+    }
+}

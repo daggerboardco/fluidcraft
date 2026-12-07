@@ -1,6 +1,6 @@
 //! The Scenario's Solve settings (#157): saved in the document's setup as
-//! `solve_settings` and taken by `fluidcraft new --solve-settings` until the
-//! Solve dialog (#30) gives them their controls (docs/adr/0013). Each
+//! `solve_settings`, set in the Solve dialog (#183, docs/adr/0013) and taken
+//! by `fluidcraft new --solve-settings`. Each
 //! setting is saved only when it differs from its default, so a setup
 //! without one takes the default (docs/adr/0026).
 use serde::{Deserialize, Serialize};

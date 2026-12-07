@@ -48,7 +48,8 @@ pub(super) const EDIT_INITIAL: &str = "Edit initial condition";
 /// bodies of the earlier numbering, once a model's bodies are read from its
 /// file (#39).
 pub(super) const CLEAR_RENUMBERED_BODIES: &str = "Clear settings of renumbered bodies";
-/// The name of a change to the settings on the Solve stage.
+/// The name of a change of the Solve settings: Ranks, and the Solve
+/// dialog's run control and advection (#183).
 pub(super) const EDIT_SOLVE_SETTINGS: &str = "Edit solve settings";
 /// The name of a change of the study's Unit system.
 pub(super) const CHANGE_LENGTH_UNITS: &str = "Change length units";
@@ -80,6 +81,8 @@ pub(super) enum Change {
     Initial(Box<super::initial_conditions::Conditions>),
     /// Solve stage: the number of parallel ranks.
     Ranks(usize),
+    /// The Solve dialog's settings, whole (#183).
+    Solve(fluidcraft::solve_settings::SolveSettings),
     /// The study's Unit system: display only, no physical value changes.
     LengthUnits(UnitSystem),
     /// One value field's own unit, or `None` for its default.
@@ -383,6 +386,7 @@ impl Workspace {
         match like {
             Change::Materials(_) => Change::Materials(Box::new(self.materials.clone())),
             Change::Ranks(_) => Change::Ranks(self.ranks),
+            Change::Solve(_) => Change::Solve(self.solve_settings.settings),
             Change::Initial(_) => Change::Initial(Box::new(self.initial_conditions.clone())),
             Change::LengthUnits(_) => Change::LengthUnits(self.unit_system),
             Change::Resize(_) => Change::Resize(Box::new(Resized {
@@ -694,6 +698,7 @@ impl Workspace {
         match to {
             Change::Materials(materials) => self.materials = (**materials).clone(),
             Change::Ranks(ranks) => self.ranks = (*ranks).max(1),
+            Change::Solve(settings) => self.solve_settings.settings = *settings,
             Change::Initial(conditions) => self.initial_conditions = (**conditions).clone(),
             // Display only: no length changes.
             Change::LengthUnits(system) => self.unit_system = *system,
@@ -830,6 +835,7 @@ impl Workspace {
         match change {
             Change::Materials(materials) => self.describe_materials(materials),
             Change::Ranks(ranks) => format!("Ranks: {ranks}."),
+            Change::Solve(settings) => super::solve_dialog::describe(settings),
             Change::Initial(conditions) => self.describe_initial(conditions),
             Change::LengthUnits(system) => format!("Length units: {}.", system.label()),
             Change::FieldUnit { key, unit } => {

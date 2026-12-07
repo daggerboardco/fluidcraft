@@ -99,7 +99,7 @@ The turbulence carried into the model through inflow boundaries, set once per **
 _Avoid_: turbulent inlet, inlet k/omega (as user settings)
 
 **Advection**:
-How the solver carries the flow from cell to cell. **Second order** keeps vortices and shear layers sharp and is the default for every study; **First order** smears them but rarely diverges, so it is the fallback for a run that will not converge (docs/adr/0026). Set on the **Solve dialog**'s Control tab (#30; until then in the setup JSON).
+How the solver carries the flow from cell to cell. **Second order** keeps vortices and shear layers sharp and is the default for every study; **First order** smears them but rarely diverges, so it is the fallback for a run that will not converge (docs/adr/0026). Set on the **Solve dialog**'s Control tab, under Solution control (#183), or with `fluidcraft new --solve-settings`.
 _Avoid_: convection scheme, discretisation (in the app), accuracy (for this)
 
 **Steady state** / **Transient**:

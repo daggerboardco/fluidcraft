@@ -790,6 +790,14 @@ impl Workspace {
                     self.condition_row_event(id, Some("edit_boundary"), back);
                 }
             }
+            // Enter or a double-click on Solve opens the Solve dialog (#183).
+            Event::Open(row) if target(row) == Some(Target::Branch(Branch::Solve)) => {
+                self.select_branch(Branch::Solve);
+                if self.selected_branch() == Branch::Solve {
+                    let back = self.row_widget(Branch::Solve.id());
+                    self.open_solve_dialog(back);
+                }
+            }
             Event::Click(row) | Event::Open(row) => match target(row) {
                 Some(Target::Branch(branch)) => self.select_branch(branch),
                 Some(Target::Child { stage, id }) => {
@@ -849,6 +857,12 @@ impl Workspace {
                 {
                     let back = self.row_widget(Branch::InitialConditions.id());
                     self.open_initial_dialog(None, back);
+                }
+                Some(Target::Branch(Branch::Solve))
+                    if action == solve_dialog::SOLVE_DIALOG_ACTION =>
+                {
+                    let back = self.row_widget(Branch::Solve.id());
+                    self.open_solve_dialog(back);
                 }
                 Some(Target::Branch(Branch::Geometry)) => {
                     let back = self.geometry_menu_return();
@@ -1220,6 +1234,9 @@ impl Workspace {
         // The Initial conditions branch's menu: Initial condition….
         let initial_menu = self.initial_menu_items();
         let initial_menu_fn = move || initial_menu.clone();
+        // The Solve branch's menu: Solve… (#183).
+        let solve_menu = self.solve_menu_items();
+        let solve_menu_fn = move || solve_menu.clone();
         let material_row_menu_fn = || {
             vec![kit::menu::Item::action(
                 "edit_material",
@@ -1344,6 +1361,9 @@ impl Workspace {
                                         }
                                         Branch::InitialConditions => {
                                             kit::browser::NodeMenu::Items(&initial_menu_fn)
+                                        }
+                                        Branch::Solve => {
+                                            kit::browser::NodeMenu::Items(&solve_menu_fn)
                                         }
                                         Branch::BoundaryConditions => {
                                             kit::browser::NodeMenu::Items(&boundary_menu_fn)
@@ -1720,6 +1740,22 @@ impl Workspace {
                     });
                     if menu {
                         self.open_initial_dialog(None, Some(widget));
+                    }
+                }
+                // Shift+F10, the Menu key or Enter on Solve: its one menu
+                // item, Solve… (#183).
+                let on_solve = self
+                    .study_tree
+                    .rows
+                    .iter()
+                    .find(|r| Some(r.widget) == focused)
+                    .filter(|r| r.id == Branch::Solve.id())
+                    .map(|r| r.widget);
+                if let Some(widget) = on_solve {
+                    let enter =
+                        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    if menu_key(ui) || enter {
+                        self.open_solve_dialog(Some(widget));
                     }
                 }
                 // Shift+F10 or the Menu key on Boundary conditions or a
