@@ -235,16 +235,8 @@ fn open<'a>(
         fs::symlink_metadata(&actual)?.is_file(),
         "not a regular file"
     );
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let file = options.open(actual)?;
+    let file = open_regular(&actual)?;
     let meta = file.metadata()?;
-    ensure!(meta.is_file(), "not a regular file");
     progress.add_total(meta.len());
     let counted = crate::foam::Counting {
         inner: file,
@@ -259,6 +251,23 @@ fn open<'a>(
         Box::new(BufReader::with_capacity(1 << 16, counted))
     };
     Ok((Lexer::new(stream, limits.file_bytes), compressed))
+}
+
+/// Open the regular file at `path` for reading, never following a link
+/// at its last component nor waiting on a pipe or device: anything else is
+/// refused ("not a regular file"). Also the External volume's case reader
+/// ([`crate::external_volume`], #191).
+pub(crate) fn open_regular(path: &Path) -> Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    ensure!(file.metadata()?.is_file(), "not a regular file");
+    Ok(file)
 }
 
 fn case_root(case: &Path) -> Result<PathBuf> {

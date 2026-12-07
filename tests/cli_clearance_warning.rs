@@ -52,11 +52,27 @@ fn domain(downstream: f64) -> String {
     )
 }
 
+/// Run `fluidcraft` with `args`; a run that hangs (a reader waiting on a
+/// pipe) is killed after a minute and fails the test.
 fn fluidcraft(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fluidcraft"))
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fluidcraft"))
         .args(args)
-        .output()
-        .expect("fluidcraft runs")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("fluidcraft runs");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("fluidcraft {args:?} hung");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -127,11 +143,11 @@ fn parallel(case: &Path, solver: &Path) -> Output {
     ])
 }
 
-/// The two commands that run a solver, each on a fresh case (a second
-/// run on a solved case asks OpenFOAM for the time left).
 /// A command that runs `case` with `solver`.
 type Run = fn(&Path, &Path) -> Output;
 
+/// The two commands that run a solver, each on a fresh case (a second
+/// run on a solved case asks OpenFOAM for the time left).
 const RUNS: [(&str, Run); 2] = [("solve", solve), ("parallel", parallel)];
 
 /// The app's words for a 50 mm downstream clearance where 150 mm is
@@ -228,11 +244,28 @@ fn an_internal_flow_case_prints_nothing() {
 /// A change made to a case after `fluidcraft new`.
 type Breakage = fn(&Path);
 
-/// A case the check can't read prints nothing and is still run: a
-/// damaged setup record, a missing model surface, a record that is a link.
+/// Move `path` to `elsewhere` (outside the case) and put a link to it in
+/// its place: followed, the link would find the real file or folder, so
+/// the warning would be printed.
+fn replace_with_link(path: &Path, elsewhere: &Path) {
+    std::fs::rename(path, elsewhere).unwrap();
+    std::os::unix::fs::symlink(elsewhere, path).unwrap();
+}
+
+/// The model's surface `fluidcraft new` wrote (cube.stl → cube.stl).
+fn surface(case: &Path) -> PathBuf {
+    case.join("constant/geometry/cube.stl")
+}
+
+/// A case the check can't read prints nothing, never hangs, and is still
+/// run (CODING_STANDARDS.md: each refusal has a failure-path test): a
+/// damaged record, a missing model surface, a link where the record,
+/// `constant`, `constant/geometry` or the surface should be, a surface
+/// that is a pipe (FIFO; opened to read, it would wait for a writer), and
+/// a second surface (one per case, as the case's files are written again).
 #[test]
 fn a_case_the_check_cant_read_prints_nothing_and_still_runs() {
-    let breakages: [(&str, Breakage); 3] = [
+    let breakages: [(&str, Breakage); 8] = [
         ("damaged record", |case| {
             std::fs::write(case.join("fluidcraft-domain.json"), "{not json").unwrap()
         }),
@@ -240,10 +273,30 @@ fn a_case_the_check_cant_read_prints_nothing_and_still_runs() {
             std::fs::remove_dir_all(case.join("constant/geometry")).unwrap()
         }),
         ("record is a link", |case| {
-            let record = case.join("fluidcraft-domain.json");
-            let real = case.join("elsewhere.json");
-            std::fs::rename(&record, &real).unwrap();
-            std::os::unix::fs::symlink(&real, &record).unwrap();
+            let elsewhere = case.parent().unwrap().join("record.json");
+            replace_with_link(&case.join("fluidcraft-domain.json"), &elsewhere);
+        }),
+        ("constant is a link", |case| {
+            let elsewhere = case.parent().unwrap().join("constant");
+            replace_with_link(&case.join("constant"), &elsewhere);
+        }),
+        ("constant/geometry is a link", |case| {
+            let elsewhere = case.parent().unwrap().join("geometry");
+            replace_with_link(&case.join("constant/geometry"), &elsewhere);
+        }),
+        ("surface is a link", |case| {
+            let elsewhere = case.parent().unwrap().join("cube.stl");
+            replace_with_link(&surface(case), &elsewhere);
+        }),
+        ("surface is a pipe", |case| {
+            std::fs::remove_file(surface(case)).unwrap();
+            let path =
+                std::ffi::CString::new(surface(case).as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: a valid NUL-terminated path; mkfifo only creates it.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0);
+        }),
+        ("two surfaces", |case| {
+            std::fs::copy(surface(case), case.join("constant/geometry/other.stl")).unwrap();
         }),
     ];
     for (name, breakage) in breakages {
@@ -255,5 +308,25 @@ fn a_case_the_check_cant_read_prints_nothing_and_still_runs() {
         assert!(out.status.success(), "{name}: {stderr}");
         assert!(dir.path().join("ran").exists(), "{name}");
         assert!(!stderr.contains("External volume"), "{name}: {stderr}");
+    }
+}
+
+/// A case without the setup record (`fluidcraft new` without `--domain`,
+/// whose generated box the app doesn't warn of either) prints nothing and
+/// is run, even around a model its box is close to.
+#[test]
+fn a_case_without_the_setup_record_prints_nothing_and_runs() {
+    for record in [true, false] {
+        let dir = test_dirs::tempdir().unwrap();
+        let case = external_case(dir.path(), 5. * SIDE);
+        if !record {
+            std::fs::remove_file(case.join("fluidcraft-domain.json")).unwrap();
+        }
+        let out = solve(&case, &fake_solver(dir.path(), false));
+        let stderr = text(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert!(dir.path().join("ran").exists());
+        // With the record, the same case warns: the record is what is read.
+        assert_eq!(stderr.contains(SHORT_DOWNSTREAM), record, "{stderr}");
     }
 }

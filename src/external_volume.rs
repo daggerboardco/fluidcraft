@@ -508,12 +508,11 @@ pub fn case_warnings(case: &Path) -> Vec<String> {
 }
 
 /// The External volume and the model's bounds a case holds: the setup
-/// record ([`CASE_RECORD`]), the box and face conditions the case's
-/// blockMeshDict, `0/U` and `0/p` were written from, and the model's
-/// surfaces under `constant/geometry`, in metres as `fluidcraft new`
-/// wrote them. `None` for Internal flow, or when either is missing,
-/// unreadable, or a link.
-pub fn read_case(case: &Path) -> Option<(Setup, BoundingBox)> {
+/// record ([`CASE_RECORD`]), which the case's blockMeshDict, `0/U` and
+/// `0/p` were written from, and the model's one surface under
+/// `constant/geometry`, in metres as `fluidcraft new` wrote them. `None`
+/// for Internal flow, or when either is missing, unreadable, or a link.
+fn read_case(case: &Path) -> Option<(Setup, BoundingBox)> {
     let mut value: serde_json::Value =
         serde_json::from_slice(&read_regular(&case.join(CASE_RECORD))?).ok()?;
     // Only which face holds a Pressure matters here, not its value, so
@@ -526,63 +525,45 @@ pub fn read_case(case: &Path) -> Option<(Setup, BoundingBox)> {
     Some((setup, model_bounds(case)?))
 }
 
-/// The bounds of every STL surface under the case's `constant/geometry`,
-/// together; `None` when there is none, or a folder on the way is a link.
+/// The bounds of the model's surface, found as the case's files are
+/// written again after a change ([`crate::case_update::external_surface`]:
+/// one imported surface; a case with more is refused there, and quietly
+/// here). `None` when there is none, or `constant` or `constant/geometry`
+/// is a link.
 fn model_bounds(case: &Path) -> Option<BoundingBox> {
     for folder in [case.join("constant"), case.join("constant/geometry")] {
         if !std::fs::symlink_metadata(&folder).ok()?.is_dir() {
             return None;
         }
     }
-    let mut bounds: Option<BoundingBox> = None;
-    for entry in std::fs::read_dir(case.join("constant/geometry")).ok()? {
-        let path = entry.ok()?.path();
-        if !(path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("stl")) {
-            continue;
-        }
-        let Some(bytes) = read_regular(&path) else {
-            continue;
-        };
-        // The import's reader: a plain STL, or one with named solids.
-        let Ok(surface) = crate::geometry::parse_surface(&bytes, 1.0) else {
-            continue;
-        };
-        if surface.mesh.triangles.is_empty() {
-            continue;
-        }
-        let (min, max) = surface.mesh.bounding_box();
-        let (min, max) = (min.map(f64::from), max.map(f64::from));
-        bounds = Some(match bounds {
-            None => BoundingBox { min, max },
-            Some(b) => BoundingBox {
-                min: std::array::from_fn(|i| b.min[i].min(min[i])),
-                max: std::array::from_fn(|i| b.max[i].max(max[i])),
-            },
-        });
+    let (_, path) = crate::case_update::external_surface(case).ok()??;
+    // The import's reader: a plain STL, or one with named solids.
+    let surface = crate::geometry::parse_surface(&read_regular(&path)?, 1.0).ok()?;
+    if surface.mesh.triangles.is_empty() {
+        return None;
     }
-    bounds.filter(|b| b.min.iter().chain(&b.max).all(|v| v.is_finite()))
+    let (min, max) = surface.mesh.bounding_box();
+    let model = BoundingBox {
+        min: min.map(f64::from),
+        max: max.map(f64::from),
+    };
+    (model.min.iter().chain(&model.max))
+        .all(|v| v.is_finite())
+        .then_some(model)
 }
 
 /// The bytes of the regular file at `path`, never following a link nor
-/// waiting on a pipe; `None` otherwise.
+/// waiting on a pipe ([`crate::fields::open_regular`]); `None` otherwise.
 fn read_regular(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     if !std::fs::symlink_metadata(path).ok()?.is_file() {
         return None;
     }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let mut file = options.open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
+    crate::fields::open_regular(path)
+        .ok()?
+        .read_to_end(&mut bytes)
+        .ok()?;
     Some(bytes)
 }
 
