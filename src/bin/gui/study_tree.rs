@@ -1147,6 +1147,15 @@ impl Workspace {
         let material_rows = self.material_rows();
         // The conditions under Boundary conditions (#150).
         let conditions = self.condition_rows();
+        // The External volume's selected face is the selected row (#184).
+        let condition_selected: Vec<bool> = (conditions.iter())
+            .map(|row| {
+                matches!(row.subject, boundary_conditions::Subject::Face(face)
+                    if self.selected_face == Some(face)
+                        && !self.domain.internal()
+                        && self.stage == BOUNDARY_CONDITIONS)
+            })
+            .collect();
         let open = |tree: &State, branch: Branch| !tree.closed.contains(&branch);
         let views: Vec<BranchView> = Branch::ALL
             .into_iter()
@@ -1482,7 +1491,7 @@ impl Workspace {
                                                         fold: None,
                                                         label: &row.label,
                                                         visible: None,
-                                                        selected: false,
+                                                        selected: condition_selected[index],
                                                         warning: None,
                                                         menu: kit::browser::NodeMenu::Items(
                                                             &*condition_menu_fns[index],
@@ -1496,7 +1505,7 @@ impl Workspace {
                                                     child_id(BOUNDARY_CONDITIONS, index as u32),
                                                     None,
                                                     branch.id(),
-                                                    false,
+                                                    condition_selected[index],
                                                 )
                                             })
                                             .collect()
@@ -1592,7 +1601,7 @@ impl Workspace {
                                 stage: BOUNDARY_CONDITIONS,
                                 id,
                             }) => (
-                                false,
+                                condition_selected.get(id as usize) == Some(&true),
                                 conditions.get(id as usize).map(|c| c.description.clone()),
                                 Branch::BoundaryConditions.depth() + 2,
                             ),

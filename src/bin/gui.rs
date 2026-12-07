@@ -101,6 +101,8 @@ mod video_mp4;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/view_focus_tests.rs"]
 mod view_focus_tests;
+#[path = "gui/volume_view.rs"]
+mod volume_view;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
 use fluidcraft::{
     cli::Command,
@@ -546,6 +548,14 @@ struct Workspace {
     face_hover: Option<usize>,
     // The faces as last drawn, for picking and redrawing.
     face_cache: Option<face_picking::FaceCache>,
+    /// The External volume's faces as drawn on Boundary conditions (#184),
+    /// the face under the pointer, and the faces kept for the box drawn.
+    volume_cache: Option<face_picking::FaceCache>,
+    volume_hover: Option<fluidcraft::domain::Face>,
+    volume_faces: Option<(
+        fluidcraft::meshing::BoundingBox,
+        std::sync::Arc<Vec<fluidcraft::step_faces::FaceGroup>>,
+    )>,
     // The assignment menu over the view: where it opens, whether it is open
     // and held focus, and whether a keyboard opening focuses its first item.
     face_menu_at: Option<egui::Pos2>,
@@ -731,6 +741,9 @@ impl Default for Workspace {
             face_selection: Default::default(),
             face_hover: None,
             face_cache: None,
+            volume_cache: None,
+            volume_hover: None,
+            volume_faces: None,
             face_menu_at: None,
             face_menu_open: false,
             face_menu_had_focus: false,
@@ -1663,6 +1676,15 @@ impl Workspace {
             self.face_hover = None;
             self.draw_view_surface(ui, rect, axes)
         };
+        // External flow's External volume over the model (#184).
+        let hint = if self.visible && self.volume_viewport(ui, rect, &response, axes, compass_rect)
+        {
+            face_picking::Hint::Volume
+        } else {
+            self.volume_cache = None;
+            self.volume_hover = None;
+            hint
+        };
         if let Some(action) = compass_show(ui, rect, axes, compass_orbiting) {
             match action {
                 kit::view_compass::ViewAction::Home => self.fit(),
@@ -1735,7 +1757,9 @@ impl Workspace {
                 } else {
                     Tokens::get().accent
                 };
-                draw_wireframe(ui, rect, axes, mesh, self.zoom, self.pan, colour);
+                // Framed with the External volume when it is drawn (#184).
+                let frame = self.view_frame();
+                draw_wireframe(ui, rect, axes, mesh, (self.zoom, self.pan), frame, colour);
                 self.face_cache = None;
                 if by_material {
                     self.paint_material_legend(ui, rect, face_picking::Hint::Wireframe);
@@ -1774,21 +1798,26 @@ fn draw_wireframe(
     rect: Rect,
     axes: kit::view_compass::ViewAxes,
     mesh: &fluidcraft::geometry::StlMesh,
-    zoom: f32,
-    pan: egui::Vec2,
+    (zoom, pan): (f32, egui::Vec2),
+    frame: Option<face_picking::Bounds>,
     colour: Color32,
 ) {
-    let (lo, hi) = mesh.bounding_box();
+    // Framed on `frame` (metres, the surface's units) or the surface's
+    // own bounds.
+    let (lo, hi) = frame.unwrap_or_else(|| {
+        let (lo, hi) = mesh.bounding_box();
+        (lo.map(f64::from), hi.map(f64::from))
+    });
     let extent = (0..3)
         .map(|i| hi[i] - lo[i])
-        .fold(0.0_f32, f32::max)
-        .max(f32::EPSILON);
+        .fold(0.0_f64, f64::max)
+        .max(f64::from(f32::EPSILON)) as f32;
     let factor = rect.width().min(rect.height()) * 0.65 * zoom / extent;
     let stroke = egui::Stroke::new(0.6, colour);
     let painter = ui.painter();
     for triangle in mesh.triangles.iter().take(100_000) {
         let points = [triangle.v0, triangle.v1, triangle.v2].map(|v| {
-            let d = std::array::from_fn(|i| f64::from(v[i] - (lo[i] + hi[i]) * 0.5));
+            let d = std::array::from_fn(|i| f64::from(v[i]) - (lo[i] + hi[i]) * 0.5);
             let (p, _) = axes.pose(d);
             rect.center() + pan + vec2(p[0] as f32 * factor, p[1] as f32 * factor)
         });

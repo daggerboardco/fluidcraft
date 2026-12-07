@@ -33,6 +33,14 @@ impl BoundingBox {
     }
 }
 
+/// The External volume of an External flow case with neither a model nor
+/// a set size: the one-metre cube of the baseline `blockMeshDict`
+/// (`of.rs`).
+pub const BASELINE_BOX: BoundingBox = BoundingBox {
+    min: [0.; 3],
+    max: [1.; 3],
+};
+
 /// The clearance of the generated box around a model with these bounds:
 /// half its largest size.
 pub fn generated_margin(model: &BoundingBox) -> f64 {
