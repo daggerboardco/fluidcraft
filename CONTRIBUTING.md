@@ -211,7 +211,8 @@ Each release:
 
 **README pictures.** The pictures in `docs/images/readme/` are drawn by the app
 (`src/bin/gui/readme_scenes.rs`) and regenerated for each release, in its release pull
-request. Home, the pipe's Geometry and Boundary conditions and the logo's flow box need
+request. The one exception is `logo.png`, the Fluidcraft logo, which is a fixed asset
+and never regenerated. Home, the pipe's Geometry and Boundary conditions and the logo's flow box need
 only the STEP converter, and run with every GUI test run. The pipe's results, the logo's
 mesh and the animation at the top of the README need solved cases: the pipe example as
 Home → Examples downloads it, and the solved logo study (the letters
