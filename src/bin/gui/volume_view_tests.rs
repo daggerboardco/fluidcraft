@@ -121,3 +121,133 @@ fn the_faces_take_their_conditions_colours_and_the_legend_names_them() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Selecting a face's row in the tree highlights the face in the view;
+/// selecting another row moves the highlight.
+#[test]
+fn selecting_a_row_highlights_its_face() {
+    let (mut app, root) = pipe_outside("volume-row");
+    let ctx = context();
+    for size in SIZES {
+        let out = egui::Event::PointerGone;
+        app.selected_face = None;
+        frame_at(&mut app, &ctx, size, vec![out.clone()]);
+        let plain = app
+            .volume_cache
+            .as_ref()
+            .unwrap()
+            .painted_colours()
+            .to_vec();
+        for face in [Face::YMax, Face::XMin] {
+            let row = crate::stage_layout_tests::reveal_row(
+                &mut app,
+                &ctx,
+                size,
+                crate::study_tree::child_id(BOUNDARY_CONDITIONS, face as u32),
+            );
+            let label = app.condition_rows()[face as usize].label.clone();
+            let at = crate::geometry_import::gui_tests::node_centre(row, &label);
+            click_at(&mut app, &ctx, size, at, PRIMARY, NONE);
+            assert_eq!(app.selected_face, Some(face), "{size:?}");
+            frame_at(&mut app, &ctx, size, vec![out.clone()]);
+            let colours = app
+                .volume_cache
+                .as_ref()
+                .unwrap()
+                .painted_colours()
+                .to_vec();
+            for other in Face::ALL {
+                let i = other as usize;
+                if other == face {
+                    assert_ne!(colours[i], plain[i], "{size:?}: {other:?} highlighted");
+                } else {
+                    assert_eq!(colours[i], plain[i], "{size:?}: {other:?} not");
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A right-click on a face of the box selects it and offers Boundary
+/// condition…, which opens the dialog on that face; Apply changes that
+/// face's condition as one command Undo reverses (ADR 0015).
+#[test]
+fn boundary_condition_edits_the_face_picked_in_the_view() {
+    use crate::boundary_conditions::{Subject, BOUNDARY_CONDITION_ITEM};
+    use crate::stage_layout_tests::labels;
+    use fluidcraft::internal_flow::Boundary;
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, root) = pipe_outside("volume-menu");
+        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let at = volume_point(&app, Face::YMin);
+        click_at(
+            &mut app,
+            &ctx,
+            size,
+            at,
+            egui::PointerButton::Secondary,
+            NONE,
+        );
+        assert_eq!(app.selected_face, Some(Face::YMin), "{size:?}");
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        assert!(
+            names.iter().any(|l| l == "y-min selected"),
+            "{size:?}: {names:?}"
+        );
+        let item = crate::geometry_import::gui_tests::node_centre(
+            frame_at(&mut app, &ctx, size, vec![]),
+            BOUNDARY_CONDITION_ITEM,
+        );
+        click_at(&mut app, &ctx, size, item, PRIMARY, NONE);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let mut dialog = app.boundary_dialog.clone().expect("opened");
+        assert_eq!(dialog.subject, Subject::Face(Face::YMin), "{size:?}");
+        dialog.boundary = Boundary::Wall {};
+        assert!(app.apply_boundary(&dialog));
+        assert_eq!(*app.domain.setup.faces.get(Face::YMin), Boundary::Wall {});
+        app.undo();
+        assert_eq!(*app.domain.setup.faces.get(Face::YMin), Boundary::Slip {});
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// Keyboard route in the view: with a face picked and the view focused,
+/// Shift+F10 opens the view's menu with Boundary condition… for it.
+#[test]
+fn shift_f10_in_the_view_offers_boundary_condition_for_the_picked_face() {
+    use crate::boundary_conditions::BOUNDARY_CONDITION_ITEM;
+    use crate::stage_layout_tests::{focus_label, key};
+    let ctx = context();
+    for size in SIZES {
+        let (mut app, root) = pipe_outside("volume-keys");
+        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let at = volume_point(&app, Face::ZMax);
+        click_at(&mut app, &ctx, size, at, PRIMARY, NONE);
+        let picked = app.selected_face.expect("picked");
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::F10, egui::Modifiers::SHIFT)],
+        );
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(
+            focus_label(out).as_deref(),
+            Some(BOUNDARY_CONDITION_ITEM),
+            "{size:?}: focus on the menu's first item"
+        );
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let dialog = app.boundary_dialog.as_ref().expect("opened by keyboard");
+        assert_eq!(
+            dialog.subject,
+            crate::boundary_conditions::Subject::Face(picked),
+            "{size:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
