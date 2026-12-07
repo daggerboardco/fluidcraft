@@ -86,8 +86,15 @@
           }
         },
         "cell_size": 0.002,
+        "manual_sizes": true,
+        "sizes": {
+          "inlet": 0.002,
+          "outlet": 0.002,
+          "side": 0.002
+        },
         "wall_layers": 2
-      }
+      },
+      "refine_near_model": false
     },
     "face_fingerprints": [],
     "face_name_choices": [

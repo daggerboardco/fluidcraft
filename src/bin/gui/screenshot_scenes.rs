@@ -2016,9 +2016,11 @@ fn external_volume_169_scenes() {
 
 /// Fit's refinement region near the model (#192), as `fit-region-*.png` at
 /// 1280×800 and 900×600: the 4 × 80 × 120 mm plate after Fit to model, the
-/// External volume selected with the region listed in its settings; and
-/// the Mesh branch with Messages after Solve's checks, with no cell size
-/// warning.
+/// External volume selected with the region listed in its settings under
+/// Refine near the model; the same with Refine near the model unchecked,
+/// the region not used and the cell size warning back (in Messages after
+/// Solve's checks too); and the Mesh branch with Messages after Solve's
+/// checks, with no cell size warning.
 #[test]
 #[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
 fn fit_region_192_scenes() {
@@ -2060,6 +2062,29 @@ fn fit_region_192_scenes() {
             app.status
         );
         shot.snap(&mut app, &dir, &format!("fit-region-listed-{suffix}"));
+
+        // Refine near the model unchecked: the region listed as not used,
+        // and the cell size warning back, in the settings and in Messages.
+        let output = shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        let tree = output.platform_output.accesskit_update.expect("accesskit");
+        let (check, _) = (tree.nodes.iter())
+            .find(|(_, n)| n.label() == Some(super::commands::REFINE_NEAR_MODEL))
+            .expect("Refine near the model");
+        let check = *check;
+        shot.frame(
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: check,
+                    data: None,
+                },
+            )],
+        );
+        assert!(!app.domain.setup.refine_near_model, "{}", app.status);
+        app.output_started(Some(Operation::Solve));
+        shot.snap(&mut app, &dir, &format!("fit-region-off-{suffix}"));
 
         let mut app = plate_study(fixtures, MESH, &format!("fit-region-mesh-{suffix}"));
         assert!(

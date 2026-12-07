@@ -118,9 +118,9 @@ impl Workspace {
     /// near the model listed under it (size, level, cells and estimate;
     /// dimmed as not used while unchecked), and the cell size warning when
     /// the cells near the model are too coarse. Returns the state chosen
-    /// when it was toggled. Right after Fit (`fitted`), the check box is
-    /// scrolled into view, so the region Fit added is seen where the
-    /// settings scroll. Nothing before the model's size is known.
+    /// when it was toggled. Right after Fit (`fitted`) and after a toggle,
+    /// they are scrolled into view, so the region and the warning are seen
+    /// where the settings scroll. Nothing before the model's size is known.
     fn refine_near_model_box(
         &self,
         ui: &mut egui::Ui,
@@ -130,43 +130,59 @@ impl Workspace {
         model?;
         let setup = &self.domain.setup;
         let mut on = setup.refine_near_model;
-        let check = ui.checkbox(&mut on, REFINE_NEAR_MODEL);
-        if fitted {
-            check.scroll_to_me(None);
-        }
-        if let Some((region, cell)) = fluidcraft::external_volume::fit_region(setup) {
-            let base = setup.cell_size;
-            let size_unit = self.domain.clearance_unit();
-            let cell_unit = self
-                .domain
-                .units
-                .unit("cell_size", fluidcraft::units::Quantity::Length);
-            let bounds = region.bounds();
-            let size: Vec<String> = (0..3)
-                .map(|i| {
-                    super::domain_editor::length_text(size_unit, bounds.max[i] - bounds.min[i])
-                })
-                .collect();
-            let details = format!(
-                "{}, level {} (cells of {}), about {} cells.",
-                size.join(" × "),
-                region.level(base),
-                super::domain_editor::length_text(cell_unit, cell),
-                super::domain_editor::count_text(region.cell_estimate(base))
-            );
-            if setup.refine_near_model {
-                ui.label(format!(
-                    "Refinement region near the model: {details} Fit to model added it."
-                ));
-            } else {
-                ui.weak(format!(
-                    "Refinement region near the model, not used: {details}"
-                ));
+        // Shown whole right after Fit and after a toggle, for a few frames:
+        // the region's line and the warning change on the frame after it,
+        // and the settings' scroll range a frame after that.
+        const REVEAL_FRAMES: u8 = 4;
+        let reveal = ui.id().with("refine near the model shown");
+        let left = ui.data(|d| d.get_temp::<u8>(reveal).unwrap_or(0));
+        let show = fitted || left > 0;
+        let group = ui.scope(|ui| {
+            let check = ui.checkbox(&mut on, REFINE_NEAR_MODEL);
+            if let Some((region, cell)) = fluidcraft::external_volume::fit_region(setup) {
+                let base = setup.cell_size;
+                let size_unit = self.domain.clearance_unit();
+                let cell_unit = self
+                    .domain
+                    .units
+                    .unit("cell_size", fluidcraft::units::Quantity::Length);
+                let bounds = region.bounds();
+                let size: Vec<String> = (0..3)
+                    .map(|i| {
+                        super::domain_editor::length_text(size_unit, bounds.max[i] - bounds.min[i])
+                    })
+                    .collect();
+                let details = format!(
+                    "{}, level {} (cells of {}), about {} cells.",
+                    size.join(" × "),
+                    region.level(base),
+                    super::domain_editor::length_text(cell_unit, cell),
+                    super::domain_editor::count_text(region.cell_estimate(base))
+                );
+                if setup.refine_near_model {
+                    ui.label(format!(
+                        "Refinement region near the model: {details} Fit to model added it."
+                    ));
+                } else {
+                    ui.weak(format!(
+                        "Refinement region near the model, not used: {details}"
+                    ));
+                }
             }
+            if let Some(warning) = self.domain.cell_warning(model) {
+                ui.colored_label(domain_editor::WARNING_COLOUR, warning);
+            }
+            check.changed()
+        });
+        if show {
+            group.response.scroll_to_me(None);
         }
-        if let Some(warning) = self.domain.cell_warning(model) {
-            ui.colored_label(domain_editor::WARNING_COLOUR, warning);
-        }
+        let left = if group.inner || fitted {
+            REVEAL_FRAMES
+        } else {
+            left.saturating_sub(1)
+        };
+        ui.data_mut(|d| d.insert_temp(reveal, left));
         (on != setup.refine_near_model).then_some(on)
     }
 

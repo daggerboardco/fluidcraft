@@ -111,7 +111,8 @@ changed dictionaries. Opening never applies settings or starts tools.
 ### Fit's refinement region near the model
 
 When the cell cap makes Fit's cells coarser than half the model's smallest extent, Fit
-adds a box refinement region named `near_model` around the model, in the same command
+adds (with **Refine near the model** checked, below) a box refinement region named
+`near_model` around the model, in the same command
 (Undo removes both, #192). Its cells are half the smallest extent, and the External
 volume's cell size is that doubled the fewest times that keeps the box within the cap,
 so the region is a whole number of halving steps (its level) below the External
@@ -138,13 +139,23 @@ cells per level, `nCellsBetweenLevels 3`) outside the region, away from the mode
 region around the model and half a cell beyond it is what the cell size warning counts
 as refining near the model, whichever made it.
 
-The External volume's settings list the region ("Refinement region near the model: 68 mm
-× 144 mm × 184 mm, level 4 (cells of 2 mm), about 225,000 cells") with a **Remove
-refinement region** button, a named command, until the Mesh branch lists regions (#132).
-The estimate is the region's box at its cells, without the transition around it. Each
-Fit replaces the region named `near_model` and keeps every other. The command line's
-`refinement_regions` are unchanged, except that `--domain` refuses a region named
-`near_model`, the name Fit keeps for its own.
+The External volume's settings have a check box, **Refine near the model**, checked by
+default and in every document saved without it, with the region listed under it
+("Refinement region near the model: 68 mm × 144 mm × 184 mm, level 4 (cells of 2 mm), about
+225,000 cells") until the Mesh branch lists regions (#132). The estimate is the region's box
+at its cells, without the transition around it. Unchecked (**Don't refine near the
+model**, a named command, as is checking it again), the region stays in the setup but is
+left out of the case (no `region_near_model` in `system/snappyHexMeshDict`), listed dimmed
+as not used; Fit neither adds nor changes it and makes the cells as fine as the cap allows,
+and the cell size warning is back when the cells near the model are too coarse. Checked
+again, the same region is used, while the External volume's cells are those it was made
+with (one cell clear of the model); once they are not (Fit has run since, or the cell size
+was changed), the region and the cells are those Fit gives the current box. The document
+and the case's `fluidcraft-domain.json` save `"refine_near_model": false` only when it is
+off. Each Fit replaces the region named `near_model` and keeps every other. The command
+line's `refinement_regions` are unchanged, except that `--domain` refuses a region named
+`near_model`, the name Fit keeps for its own; it takes `"refine_near_model": false`, which
+leaves that region out of a case written from a setup that holds it.
 
 ## Refinement regions
 
