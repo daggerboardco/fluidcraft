@@ -127,8 +127,8 @@ group or value, a group given twice, and outer faces with Internal flow, which h
 External volume (its surfaces take Boundary conditions instead). The choices are saved
 in `fluidcraft-domain.json` and in the study's document (in its setup's `domain_setup`,
 only when a group is a wall), and are kept when the case is written again; a document
-saved before them opens with Slip/Symmetry sides. Change length units → resize leaves
-them alone. The face groups are interim: once the External volume is a part (#17), its
+saved before them opens with Slip/Symmetry sides. Model unit… with Resize the setup
+with the model leaves them alone. The face groups are interim: once the External volume is a part (#17), its
 faces take Boundary conditions like any other.
 
 ## Verification boundaries

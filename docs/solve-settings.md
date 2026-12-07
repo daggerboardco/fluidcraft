@@ -102,7 +102,8 @@ differs from its default (run control only when it is set, in seconds and counts
 "solve_settings": {"advection": "first_order", "run_control": {"time_step": 0.0005, "stop_time": 2.5, "save_interval": {"time_steps": 10}}}
 ~~~
 
-Change length units leaves them alone: they hold no lengths.
+Changing length units and Model unit… with Resize the setup with the model leave them
+alone: they hold no lengths.
 
 A document without it, or without one of its settings, takes the default. A setting
 this build can't read (a key or a value a later build wrote) does not stop the document

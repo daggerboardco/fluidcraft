@@ -3,7 +3,7 @@
 //! units.
 use crate::Workspace;
 use fluidcraft::run_control::{RunControl, SaveInterval};
-use fluidcraft::units::{Resize, UnitSystem};
+use fluidcraft::units::UnitSystem;
 use serde_json::json;
 
 /// `saved` opened as a study's setup.
@@ -77,14 +77,19 @@ fn run_control_is_saved_only_when_set() {
     );
 }
 
-/// Change length units → resize scales lengths only: run control is in
-/// seconds and counts, so it is the same after the change, its Undo and
-/// its Redo.
+/// Changing length units (Preferences → Units) and Model unit… with Resize
+/// the setup with the model (#172) change lengths only: run control is in
+/// seconds and counts, so it is the same after either, its Undo and its
+/// Redo.
 #[test]
 fn changing_length_units_leaves_run_control_alone() {
-    for resize in [Resize::KeepNumbers, Resize::KeepSize] {
+    for resize in [false, true] {
         let mut app = opened(&json!({"solve_settings": {"run_control": saved_run_control()}}));
-        assert!(app.change_length_units(UnitSystem::InchFahrenheit, resize));
+        if resize {
+            assert!(app.resize_model_with_setup(app.scale * 10.0));
+        } else {
+            assert!(app.change_length_units(UnitSystem::InchFahrenheit));
+        }
         assert_eq!(app.solve_settings.settings.run_control, Some(SHEDDING));
         assert_eq!(
             app.setup_value()["solve_settings"]["run_control"],
