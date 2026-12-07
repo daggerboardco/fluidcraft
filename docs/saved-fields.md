@@ -41,6 +41,28 @@ field and cancel a running load; a document write alone keeps them.
    the fluid says "Doesn't cut the fluid at this offset" in its row (a warning mark and
    tooltip, and its accessible description) and in the task pane; nothing is written
    over the view.
+   In the view (#195), a click on a drawn plane selects it, in step with its row and
+   **Selected plane** (the nearest plane drawn under the pointer; a click on no plane
+   keeps the selection). The selected plane, when shown, is outlined in the selection
+   colour (the rectangle on it around its cut, so crossing planes show which is
+   selected) and has one handle at its centre (the centre of the mesh extent on the
+   plane; where that falls under the view compass's corner or too near the view's edge
+   to grab, the nearest point of the plane in the mesh extent that is clear of them)
+   with an arrow along its normal; dragging
+   the handle moves the plane along its normal, snapping its offset to round values in
+   the study's length unit (a power of ten about a fiftieth of the mesh's diagonal, as
+   the External volume's handles snap, #169) and keeping it within the mesh extent, and
+   shows the offset as a dimension beside it ("Plane 1: Y = 620 mm"). The plane is cut
+   again as it moves, as with the slider, and its summary is said when the drag ends. A
+   drag gives the same offset, and the same saved document, as the slider set to that
+   value; like the slider's, it is not an undoable command: planes are saved with the
+   document's view, not its setup ([ADR 0015](adr/0015-every-setup-change-is-a-named-undoable-command.md)
+   covers setup changes). A plane whose normal points at the view can't be dragged
+   along it, and the view says so. The slider and its arrow keys stay the keyboard route.
+   The handle and the outline are controls, like the compass: Export video… draws
+   neither. The hint line over the view says "Click a plane to select it · drag its
+   handle to move it · drag to orbit" whatever is selected, on one line at 900×600, so
+   the view keeps its height when a plane is hidden.
 5. Every visible plane is drawn with the loaded field. Planes share that field and
    its one colour bar: Fluidcraft holds one loaded field at a time, so a per-plane
    field would mean a load per plane. **Colour range** is **All visible planes** (one
@@ -54,7 +76,7 @@ field and cancel a running load; a document write alone keeps them.
    translucent, by its owner cell's value instead: cell-centred like the planes, not
    the patch value, on one scale shared with them ("planes and boundary range" under
    the colour bar). The patch-kind colours remain the default context.
-7. The view orbits (drag, or the toolbar's Orbit view left/right/up/down icons), zooms
+7. The view orbits (drag away from the selected plane's handle, or the toolbar's Orbit view left/right/up/down icons), zooms
    (wheel, or Zoom view in/out), pans (middle drag) and fits (Fit view, facing the
    selected plane). Changing a plane's normal turns the view to face it.
 

@@ -48,7 +48,11 @@ the model is read, after a failed preview, without a current preview or with its
 hidden, the view paints the sentence that its description starts with. With no
 geometry it draws the External volume (a one-metre cube until it is set), otherwise a
 hint to import geometry. On the Results
-branch it is the section-plane field view ([saved results](saved-fields.md)).
+branch it is the section-plane field view ([saved results](saved-fields.md)): a click on a
+drawn Plane selects it, and the selected Plane is outlined and has a handle at its centre (clear of the compass) that drags it
+along its normal, snapping to round values in the study's length unit, with its offset
+shown as a dimension while it moves (#195; the External volume's handles, #169, share
+the handle, snapping and label placement code).
 General domain extraction and boundary assignment are explicitly unsupported in this
 initial workspace. Native document save/restore is available; an immutable
 simulation-history workflow remains separate.
@@ -65,8 +69,8 @@ fluid's properties with buttons for Edit material… and Edit scenario environme
 and the momentum model (laminar; turbulence models are not available yet). Geometry imports the model, names
 its boundary regions and, for External flow, holds the External volume, a row under it
 (#169): a click on the box in the view, or on its row, selects it and shows its settings
-(the clearances from the model, the box's extents, the retained fluid point and Fit to
-model, [domain setup](domain-setup.md)) in the panel beside the 3D view, and a handle on
+(the clearances from the model, the box's extents and Fit to
+model; the mesher's seed point follows the box, #198, [domain setup](domain-setup.md)) in the panel beside the 3D view, and a handle on
 each face to
 drag; the Ribbon's External volume and Enter on its row open the same settings as a
 dialog. Boundary conditions
@@ -165,7 +169,7 @@ model's size says so. A STEP file that states no unit starts, on a first import,
 study's length unit, and a replacement keeps the model's unit. Either is previewed
 at once (Model unit… changes it later). An STL has no unit: the Import geometry dialog asks it first, starting
 at the study's length unit, and shows the size it gives before Import. Every length the app shows or takes (dimensions, External volume
-envelope and fluid point, cell sizes, inlet mixing length, plane offsets and
+envelope, cell sizes, inlet mixing length, plane offsets and
 summaries) is in those model units, labelled with the unit ("Cell size [mm]"), never with a metre duplicate; with no geometry lengths are in millimetres.
 Values are stored in metres (docs/adr/0007) (see [internal flow](internal-flow.md#native-app) and
 [accessibility](accessibility.md#geometry-import)). A document saved with geometry
@@ -298,8 +302,9 @@ Materials, Mesh, Solve, Results with a plane, Edit menu and View menu open, Edit
 with a fluid and with a solid, Edit scenario environment, bodies under their materials
 with the coloured model, Solve held back by an Unassigned body, and the outside-data
 warning on Materials and Solve, Solve's lightning bolt ready and held back at 1280×800
-and 900×600, and the Geometry and Results views
-focused by a click and by Tab) as PNG
+and 900×600, the Geometry and Results views
+focused by a click and by Tab, and a Plane's handle selected, dragged with its
+dimension and moved, `plane-handle-*` at 1280×800 and 900×600, #195) as PNG
 files into the folder named by FLUIDCRAFT_SHOTS_DIR; the test is ignored otherwise:
 
     FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests --bin fluidcraft-gui screenshot_scenes -- --ignored

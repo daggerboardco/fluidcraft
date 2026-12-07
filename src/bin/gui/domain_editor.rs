@@ -252,8 +252,17 @@ impl Editor {
         self.setup.envelope_min = generated.min;
         self.setup.envelope_max = generated.max;
         self.setup.fluid_point = s.min.map(|v| v - margin * 0.5);
+        fluidcraft::external_volume::keep_fluid_point_valid(&mut self.setup, Some(&s));
         self.setup.cell_size = s.max_extent() / 10.;
         self.enabled = true;
+    }
+    /// After the box or the model changed: the mesher's seed point (the
+    /// retained exterior fluid point, which the user never sets) is kept
+    /// where it still fits, else placed again inside the box and clear of
+    /// the model (`model`, once its size is known; #198,
+    /// [`fluidcraft::external_volume::keep_fluid_point_valid`]).
+    pub fn keep_fluid_point_valid(&mut self, model: Option<BoundingBox>) -> bool {
+        fluidcraft::external_volume::keep_fluid_point_valid(&mut self.setup, model.as_ref())
     }
     /// Whether the External volume is still the box its case generates
     /// (a document saved before #169 without its size): External flow, not
@@ -442,7 +451,8 @@ impl Editor {
     }
     /// The External volume's settings (#169): the clearance on each side of
     /// the model (`solid`, once its size is known) by its role, the box's
-    /// extents, the retained fluid point and Fit to model. Returns its first
+    /// extents and Fit to model. The mesher's seed point is not among them:
+    /// it follows the box ([`Self::keep_fluid_point_valid`], #198). Returns its first
     /// control, where a dialog holding them puts focus first, and whether
     /// Fit to model was chosen (the caller runs it as a command).
     pub fn flow_box(&mut self, ui: &mut egui::Ui, solid: Option<BoundingBox>) -> (egui::Id, bool) {
@@ -451,6 +461,7 @@ impl Editor {
         let mut note = |id: egui::Id| {
             first.get_or_insert(id);
         };
+        let box_before = self.setup.envelope();
         match solid {
             Some(model) => {
                 let down = volume::downstream(&self.setup.faces);
@@ -499,17 +510,9 @@ impl Editor {
             &length("Envelope maximum", "envelope_max", None, 0.01, 1e-6),
             &mut self.setup.envelope_max,
         );
-        units.vector(
-            ui,
-            &length(
-                "Retained exterior fluid point",
-                "fluid_point",
-                None,
-                0.01,
-                1e-6,
-            ),
-            &mut self.setup.fluid_point,
-        );
+        if self.setup.envelope() != box_before {
+            self.keep_fluid_point_valid(solid);
+        }
         let fit = ui
             .add_enabled(solid.is_some(), egui::Button::new(FIT_TO_MODEL))
             .on_disabled_hover_text(NEEDS_MODEL_SIZE)
@@ -581,8 +584,22 @@ impl Editor {
             return;
         }
         if let Err(e) = self.setup.validate(solid) {
-            ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
+            ui.colored_label(egui::Color32::LIGHT_RED, self.problem_text(&e));
         }
+    }
+    /// A setup error as the settings say it: the mesher's seed point's in
+    /// the External volume's length unit with the app's fix (#198), any
+    /// other as it is.
+    fn problem_text(&self, error: &anyhow::Error) -> String {
+        use fluidcraft::domain::FluidPointProblem;
+        let Some(problem) = error.downcast_ref::<FluidPointProblem>() else {
+            return error.to_string();
+        };
+        let unit = self.clearance_unit();
+        problem.message(
+            |metres| length_text(unit, metres),
+            "press Fit to model or change a clearance, and the app places it again.",
+        )
     }
     /// Choose Internal or External flow. Internal flow starts from the
     /// imported geometry's regions, if it has named ones.
@@ -792,12 +809,9 @@ mod tests {
         type Field = fn(&Editor) -> f64;
         // Stage (0 Flow box, 2 Physics), name, internal flow, stored value.
         // (The Mesh lengths are in Mesh sizes…, #29: mesh_sizes_tests.)
-        let fields: [(u8, &str, bool, Field); 4] = [
+        let fields: [(u8, &str, bool, Field); 3] = [
             (0, "Envelope minimum", false, |e| e.setup.envelope_min[0]),
             (0, "Envelope maximum", false, |e| e.setup.envelope_max[1]),
-            (0, "Retained exterior fluid point", false, |e| {
-                e.setup.fluid_point[2]
-            }),
             (2, "Inlet mixing length", true, |e| {
                 match e.setup.internal.as_ref().unwrap().momentum {
                     Momentum::KOmegaSst { mixing_length, .. } => mixing_length.unwrap(),
@@ -850,7 +864,6 @@ mod tests {
                 };
                 let control = match stage {
                     0 if name == "Envelope maximum" => format!("{label} y: "),
-                    0 if name == "Retained exterior fluid point" => format!("{label} z: "),
                     _ => control,
                 };
                 // Labels name only the selected unit.
@@ -1164,5 +1177,32 @@ mod tests {
         assert!(selected.validate(None).is_ok());
         editor.enabled = false;
         assert!(editor.valid(None));
+    }
+
+    /// #198: the settings say a seed point the mesher can't use in the
+    /// External volume's length unit, with the app's fix (no field to type).
+    #[test]
+    fn a_bad_seed_point_is_said_in_the_study_unit() {
+        use fluidcraft::units::{LengthUnit, UnitSystem};
+        let plate = BoundingBox {
+            min: [0.; 3],
+            max: [0.004, 0.08, 0.12],
+        };
+        let mut editor = Editor {
+            enabled: true,
+            ..Default::default()
+        };
+        editor.units.units.system = UnitSystem::from_length(LengthUnit::Millimetre);
+        fluidcraft::external_volume::fit(&mut editor.setup, &plate);
+        editor.setup.envelope_min[2] = -0.29;
+        let error = editor.setup.validate(Some(plate)).unwrap_err();
+        assert_eq!(
+        editor.problem_text(&error),
+        "The mesher's seed point (z -300 mm) is below the External volume's bottom (z -290 mm); press Fit to model or change a clearance, and the app places it again."
+    );
+        // Any other problem is said as it is.
+        editor.setup.cell_size = -1.;
+        let other = editor.setup.validate(Some(plate)).unwrap_err();
+        assert_eq!(editor.problem_text(&other), other.to_string());
     }
 }

@@ -541,7 +541,11 @@ impl Workspace {
         // (#169), as part of the import, so Undo puts back the model and
         // the box together.
         if let Some(bounds) = self.preview_bounds() {
-            self.domain.make_generated_box_explicit(bounds);
+            if !self.domain.make_generated_box_explicit(bounds) && self.domain.enabled {
+                // A new model in a box kept as it was may cover the
+                // mesher's seed point: it is placed again (#198).
+                self.domain.keep_fluid_point_valid(Some(bounds));
+            }
         }
         let (fit, unplaced) = (self.volume_state(), self.domain.unplaced.clone());
         let after = (self.history.undo.iter_mut().rev()).find_map(|c| match &mut c.after {

@@ -759,6 +759,123 @@ pub fn cell_count(envelope: &BoundingBox, cell_size: f64) -> f64 {
         .product()
 }
 
+/// Why the mesher's seed point (the setup's retained exterior fluid point,
+/// `fluid_point`) can't seed the mesh (#198). The app places the point
+/// itself (`external_volume::keep_fluid_point_valid`), so this is met in a
+/// setup given by hand (`--domain`, a case's `fluidcraft-domain.json`) or
+/// an edited document. [`std::fmt::Display`] says it in metres with the
+/// command line's fix; [`FluidPointProblem::message`] in any unit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FluidPointProblem {
+    /// On or beyond face `face` of the External volume: `point` is its
+    /// coordinate on that face's axis, `face_at` the face's.
+    OutsideBox {
+        face: Face,
+        point: f64,
+        face_at: f64,
+    },
+    /// Within the model's bounds on every axis: the mesh would keep the
+    /// model's inside.
+    InsideModel { point: [f64; 3], model: BoundingBox },
+}
+
+const AXES: [&str; 3] = ["x", "y", "z"];
+
+impl FluidPointProblem {
+    /// The problem in words, each length written by `length` (a value in
+    /// metres, with its unit), ending with `fix`: what to do.
+    pub fn message(&self, length: impl Fn(f64) -> String, fix: &str) -> String {
+        match *self {
+            Self::OutsideBox {
+                face,
+                point,
+                face_at,
+            } => {
+                let axis = AXES[face.axis()];
+                let side = match face {
+                    Face::ZMin => "bottom".to_owned(),
+                    Face::ZMax => "top".to_owned(),
+                    _ => format!("{} face", face.key()),
+                };
+                let place = if point == face_at {
+                    "on"
+                } else {
+                    match face {
+                        Face::ZMin => "below",
+                        Face::ZMax => "above",
+                        _ => "beyond",
+                    }
+                };
+                format!(
+                    "The mesher's seed point ({axis} {}) is {place} the External volume's {side} ({axis} {}); {fix}",
+                    length(point),
+                    length(face_at)
+                )
+            }
+            Self::InsideModel { point, model } => {
+                let at: Vec<String> = (0..3)
+                    .map(|i| format!("{} {}", AXES[i], length(point[i])))
+                    .collect();
+                let bounds: Vec<String> = (0..3)
+                    .map(|i| {
+                        format!(
+                            "{} {} to {}",
+                            AXES[i],
+                            length(model.min[i]),
+                            length(model.max[i])
+                        )
+                    })
+                    .collect();
+                // The nearest way out of the bounds.
+                let (axis, out) = (0..3)
+                    .flat_map(|i| [(i, model.min[i]), (i, model.max[i])])
+                    .min_by(|a, b| {
+                        (a.1 - point[a.0])
+                            .abs()
+                            .total_cmp(&(b.1 - point[b.0]).abs())
+                    })
+                    .expect("six sides");
+                format!(
+                    "The mesher's seed point ({}) is inside the model's bounds ({}), so the mesh would keep the model's inside; it must be outside them on at least one axis, the nearest way out being past {} {}; {fix}",
+                    at.join(", "),
+                    bounds.join(", "),
+                    AXES[axis],
+                    length(out)
+                )
+            }
+        }
+    }
+
+    /// What to do, on the command line or in a setup given by hand.
+    pub fn command_line_fix(&self) -> &'static str {
+        match self {
+            Self::OutsideBox { .. } => {
+                "move `fluid_point` inside the box, or press Fit to model in the app."
+            }
+            Self::InsideModel { .. } => {
+                "move `fluid_point` outside the model's bounds, or press Fit to model in the app."
+            }
+        }
+    }
+}
+
+/// `value` in metres, as an error message gives it: at most six decimals,
+/// no trailing zeros ("-0.358 m").
+pub fn metres_text(value: f64) -> String {
+    let text = format!("{value:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    let text = if text == "-0" { "0" } else { text };
+    format!("{text} m")
+}
+
+impl std::fmt::Display for FluidPointProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(metres_text, self.command_line_fix()))
+    }
+}
+
+impl std::error::Error for FluidPointProblem {}
+
 impl Default for Setup {
     fn default() -> Self {
         Self {
@@ -860,17 +977,24 @@ impl Setup {
                 extent.is_finite() && extent > 0.,
                 "Envelope minimum must be below maximum on every axis"
             );
-            ensure!(
-                self.fluid_point[i] > self.envelope_min[i]
-                    && self.fluid_point[i] < self.envelope_max[i],
-                "Fluid point must be strictly inside the envelope"
-            );
         }
         let cells = cell_count(&self.envelope(), self.cell_size);
         ensure!(
             cells.is_finite() && cells <= CELL_CAP,
             "Background mesh exceeds the supported 500000-cell cap"
         );
+        // The model's place first: a model outside the box is named
+        // before a region the move left outside it too (#198).
+        if let Some(s) = solid {
+            ensure!(
+                (0..3).all(|i| s.min[i].is_finite()
+                    && s.max[i].is_finite()
+                    && s.min[i] < s.max[i]
+                    && s.min[i] > self.envelope_min[i]
+                    && s.max[i] < self.envelope_max[i]),
+                "Imported solid bounds must fit strictly inside the envelope"
+            );
+        }
         let mut names = std::collections::BTreeSet::new();
         for region in &self.refinement_regions {
             // An unused region near the model is kept as it is, unchecked:
@@ -884,16 +1008,31 @@ impl Setup {
                 region.name()
             );
         }
+        // The seed point after the box and the model's place in it, so a
+        // model outside the box is named as such first (#198).
+        for i in 0..3 {
+            let outside = [Face::ALL[2 * i], Face::ALL[2 * i + 1]]
+                .into_iter()
+                .find(|face| {
+                    (face.coordinate(&self.envelope()) - self.fluid_point[i]) * face.sign() <= 0.
+                });
+            if let Some(face) = outside {
+                return Err(FluidPointProblem::OutsideBox {
+                    face,
+                    point: self.fluid_point[i],
+                    face_at: face.coordinate(&self.envelope()),
+                }
+                .into());
+            }
+        }
         if let Some(s) = solid {
-            ensure!(
-                (0..3).all(|i| s.min[i].is_finite()
-                    && s.max[i].is_finite()
-                    && s.min[i] < s.max[i]
-                    && s.min[i] > self.envelope_min[i]
-                    && s.max[i] < self.envelope_max[i]),
-                "Imported solid bounds must fit strictly inside the envelope"
-            );
-            ensure!((0..3).any(|i| self.fluid_point[i] < s.min[i] || self.fluid_point[i] > s.max[i]), "External fluid point must be outside the solid bounding box; internal-volume extraction is unsupported");
+            if (0..3).all(|i| self.fluid_point[i] >= s.min[i] && self.fluid_point[i] <= s.max[i]) {
+                return Err(FluidPointProblem::InsideModel {
+                    point: self.fluid_point,
+                    model: s,
+                }
+                .into());
+            }
         }
         Ok(())
     }
@@ -1626,6 +1765,94 @@ STL
                 max: [0.8; 3]
             }))
             .is_err());
+    }
+
+    /// #198: a seed point the mesher can't use is named with its axis, its
+    /// value and the face or the model's bounds it is past, and what to do;
+    /// in metres, with the command line's fix, from `validate`.
+    #[test]
+    fn a_bad_seed_point_is_named_with_its_axis_values_and_fix() {
+        // The plate (4 × 80 × 120 mm) fitted, then Below = 290 mm.
+        let plate = BoundingBox {
+            min: [0.; 3],
+            max: [0.004, 0.08, 0.12],
+        };
+        let mut setup = Setup::default();
+        crate::external_volume::fit(&mut setup, &plate);
+        setup.envelope_min[2] = -0.29;
+        let error = setup.validate(Some(plate)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The mesher's seed point (z -0.3 m) is below the External volume's bottom (z -0.29 m); move `fluid_point` inside the box, or press Fit to model in the app."
+        );
+        assert!(error.downcast_ref::<FluidPointProblem>().is_some());
+        // Each side of each axis, and on a face.
+        let unit = Setup::default();
+        for (axis, value, words) in [
+            (
+                0,
+                -0.5,
+                "(x -0.5 m) is beyond the External volume's x-min face (x 0 m)",
+            ),
+            (
+                0,
+                1.5,
+                "(x 1.5 m) is beyond the External volume's x-max face (x 1 m)",
+            ),
+            (
+                1,
+                -0.5,
+                "(y -0.5 m) is beyond the External volume's y-min face (y 0 m)",
+            ),
+            (
+                1,
+                2.,
+                "(y 2 m) is beyond the External volume's y-max face (y 1 m)",
+            ),
+            (
+                2,
+                1.25,
+                "(z 1.25 m) is above the External volume's top (z 1 m)",
+            ),
+            (2, 0., "(z 0 m) is on the External volume's bottom (z 0 m)"),
+        ] {
+            let mut s = unit.clone();
+            s.fluid_point[axis] = value;
+            let text = s.validate(None).unwrap_err().to_string();
+            assert!(text.contains(words), "{text}");
+        }
+        // A model outside the box is named first, not the point it leaves
+        // outside too.
+        let mut s = setup.clone();
+        s.envelope_max[0] = -0.1;
+        s.fluid_point[0] = 5.;
+        assert_eq!(
+            s.validate(Some(plate)).unwrap_err().to_string(),
+            "Imported solid bounds must fit strictly inside the envelope"
+        );
+        // Inside the model's bounds: all three values, the bounds, and the
+        // nearest way out (x-max, 1 mm away).
+        let mut s = setup.clone();
+        s.envelope_min[2] = -0.6;
+        s.fluid_point = [0.003, 0.04, 0.06];
+        assert_eq!(
+            s.validate(Some(plate)).unwrap_err().to_string(),
+            "The mesher's seed point (x 0.003 m, y 0.04 m, z 0.06 m) is inside the model's bounds (x 0 m to 0.004 m, y 0 m to 0.08 m, z 0 m to 0.12 m), so the mesh would keep the model's inside; it must be outside them on at least one axis, the nearest way out being past x 0.004 m; move `fluid_point` outside the model's bounds, or press Fit to model in the app."
+        );
+    }
+
+    #[test]
+    fn metres_text_trims_its_zeros() {
+        for (value, text) in [
+            (-0.358, "-0.358 m"),
+            (0.1 + 0.2, "0.3 m"),
+            (-0., "0 m"),
+            (-1e-9, "0 m"),
+            (12., "12 m"),
+            (1.5e-6, "0.000002 m"),
+        ] {
+            assert_eq!(metres_text(value), text);
+        }
     }
 
     /// Outer faces read from any JSON (a document's too, whose keys are not

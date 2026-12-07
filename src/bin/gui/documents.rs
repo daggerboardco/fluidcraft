@@ -595,7 +595,7 @@ impl Workspace {
         }
         value
     }
-    fn view_value(&self) -> serde_json::Value {
+    pub(super) fn view_value(&self) -> serde_json::Value {
         let mut view = merge_metadata(
             &self.documents.view_metadata,
             &self.documents.view_baseline,

@@ -1142,7 +1142,7 @@ fn button<'a>(tree: &'a TreeUpdate, name: &str) -> Option<&'a Node> {
 
 /// Results of `case` animated over every saved time at `fps`, playing
 /// from the first frame after Play was pressed.
-fn playing(ctx: &egui::Context, size: egui::Vec2, case: &str, fps: u32) -> Workspace {
+pub(crate) fn playing(ctx: &egui::Context, size: egui::Vec2, case: &str, fps: u32) -> Workspace {
     let mut app = results(ctx, size, case);
     animate_every_time(&mut app, ctx, size, Some(fps));
     click(&mut app, ctx, size, PLAY);

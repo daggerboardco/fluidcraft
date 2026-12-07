@@ -64,18 +64,46 @@ impl Workspace {
     /// which document replacement sets and which the first command, or the
     /// settling itself, clears; a box still generated later (Undo back to
     /// one) is settled only by a command (Import geometry, or an edit).
+    ///
+    /// A box saved with its size keeps its mesher seed point when the point
+    /// is inside the box and clear of the model, so its case files stay as
+    /// they were; a point that is not (an older or edited document) is
+    /// placed again, once the model's size is known (#198,
+    /// [`fluidcraft::external_volume::keep_fluid_point_valid`]).
     pub(super) fn settle_legacy_box(&mut self) {
         if !self.legacy_box_pending {
             return;
         }
-        if !self.domain.generated() {
+        if self.domain.setup.internal.is_some() {
             self.legacy_box_pending = false;
         } else if self.geometry.trim().is_empty() {
-            self.domain.keep_baseline_box();
+            if self.domain.generated() {
+                self.domain.keep_baseline_box();
+            } else {
+                self.domain.keep_fluid_point_valid(None);
+            }
             self.legacy_box_pending = false;
         } else if let Some(model) = self.preview_bounds() {
-            self.domain.make_generated_box_explicit(model);
+            if !self.domain.make_generated_box_explicit(model) {
+                self.domain.keep_fluid_point_valid(Some(model));
+            }
             self.legacy_box_pending = false;
+        }
+    }
+
+    /// A model read again (Model unit… at another size, or put back by
+    /// Undo or Redo): the External volume's mesher seed point is kept if
+    /// it is still clear of the model, else placed again (#198). Not a
+    /// command of its own: the point is no setting the user sees, and the
+    /// model's own command is undone by reading the model again, which
+    /// checks the point again. Left to [`Workspace::settle_legacy_box`]
+    /// while a document is loading.
+    pub(super) fn keep_fluid_point_with_model(&mut self) {
+        if self.legacy_box_pending || !self.domain.enabled || self.domain.internal() {
+            return;
+        }
+        if let Some(model) = self.preview_bounds() {
+            self.domain.keep_fluid_point_valid(Some(model));
         }
     }
 
@@ -134,7 +162,7 @@ impl Workspace {
         // the region's line and the warning change on the frame after it,
         // and the settings' scroll range a frame after that.
         const REVEAL_FRAMES: u8 = 4;
-        let reveal = egui::Id::new("refine near the model shown");
+        let reveal = ui.make_persistent_id("refine near the model shown");
         let left = ui.data(|d| d.get_temp::<u8>(reveal).unwrap_or(0));
         let show = fitted || left > 0;
         let group = ui.scope(|ui| {
