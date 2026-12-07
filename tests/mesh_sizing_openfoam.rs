@@ -6,6 +6,10 @@
 //!
 //! `FLUIDCRAFT_KEEP_CASE=<dir>` writes the case there and keeps it (for
 //! `scripts/measure_layers.py`).
+mod common;
+#[path = "../src/test_dirs.rs"]
+mod test_dirs;
+
 use fluidcraft::{
     domain::Setup,
     example::Definition,
@@ -37,7 +41,8 @@ async fn pipe_surface(dir: &Path) -> (FluidRegion, PathBuf) {
 #[tokio::test]
 #[ignore = "requires OpenFOAM 14 tools and solidcraft-cli on PATH"]
 async fn autosize_on_the_pipe_example_meshes_with_three_wall_layers() {
-    let temp = tempfile::tempdir().unwrap();
+    let _lock = common::openfoam_lock::openfoam_lock();
+    let temp = test_dirs::tempdir().unwrap();
     let dir = std::env::var_os("FLUIDCRAFT_KEEP_CASE")
         .map(PathBuf::from)
         .unwrap_or_else(|| temp.path().to_owned());

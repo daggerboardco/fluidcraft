@@ -984,16 +984,16 @@ fn a_method_is_a_read_only_when_nothing_declares_it_with_mut_self() {
 #[test]
 fn a_not_yet_a_command_exception_covers_only_its_call() {
     let source = r#"impl Workspace {
-    fn editor(&mut self, ui: &mut egui::Ui) {
+    fn physics_stage(&mut self, ui: &mut egui::Ui) {
         self.domain
-            .mesh_settings(ui, &mut self.layers, true);
+            .momentum_settings(ui, true);
         self.domain.set_internal(true);
     }
 }
 "#;
     assert_eq!(
-        bypasses(&[("gui.rs".into(), source.into())]),
-        ["gui.rs:5 (editor, domain): self.domain.set_internal(true);"]
+        bypasses(&[("physics.rs".into(), source.into())]),
+        ["physics.rs:5 (physics_stage, domain): self.domain.set_internal(true);"]
     );
     for (_, _, _, call, reason) in ALLOWED {
         if reason.starts_with("NOT YET A COMMAND") {

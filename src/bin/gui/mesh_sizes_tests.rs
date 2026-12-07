@@ -420,7 +420,7 @@ fn the_ribbon_opens_mesh_sizes_and_runs_autosize() {
 fn generate_mesh_with_no_sizes_runs_autosize_first() {
     use std::os::unix::fs::PermissionsExt;
     let (mut app, root) = pipe("mesh-generate");
-    let tools = tempfile::tempdir().unwrap();
+    let tools = crate::test_dirs::tempdir().unwrap();
     let home = tools.path().join("OpenFOAM-14");
     let bin = home.join("platforms/bin");
     std::fs::create_dir_all(&bin).unwrap();
