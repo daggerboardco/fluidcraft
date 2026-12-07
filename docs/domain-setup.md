@@ -1,14 +1,15 @@
 # Supported domain and boundary setup
 
-The External volume (Geometry stage, External flow), the Boundary conditions of its six
-faces (Boundary conditions) and the cell size (Mesh) share one explicit setup. Set the
-External volume gives the box its size; without it the box is generated around the model,
-and its faces take Boundary conditions all the same ([Faces](#faces)). Edits apply to the
-open case: once the case exists, its files are written again at once (see
-[GUI](gui.md#stages-in-study-order)). Fit envelope uses current preview bounds without
-changing any face's condition.
+The External volume (Geometry, External flow), the Boundary conditions of its six
+faces (Boundary conditions) and the cell size (Mesh) share one explicit setup.
 
-The companion CLI accepts the same engine settings as JSON:
+**In the app.** Set the External volume gives the box its size; without it the box is
+generated around the model, and its faces take Boundary conditions all the same
+([Faces](#faces)). Edits apply to the open case: once the case exists, its files are
+written again at once (see [GUI](gui.md#stages-in-study-order)). Fit envelope uses
+current preview bounds without changing any face's condition.
+
+**On the command line.** `fluidcraft new --domain` takes the same settings as JSON:
 
 ~~~sh
 fluidcraft new case --domain '{"envelope_min":[0,0,0],"envelope_max":[2,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"faces":{"x-min":{"type":"velocity_inlet","speed":0.25}}}'
@@ -45,8 +46,8 @@ entered (a static pressure); the kinematic value in `0/p` follows the new densit
 no fluid assigned, a case is not created while a face holds a pressure other than 0 Pa
 or a Mass flow rate ("Materials: assign a fluid…"), as 0/p needs its density.
 
-Velocity is carried with second-order advection unless the Scenario's Solve
-settings choose first order ([Solve settings](solve-settings.md), docs/adr/0026);
+Velocity is carried with second-order advection unless the Solve dialog's Advection
+(or `--solve-settings`) chooses first order ([Solve settings](solve-settings.md), docs/adr/0026);
 before #158 the box was written with first order.
 
 A successful explicit creation retains fluidcraft-domain.json beside generated
@@ -57,8 +58,9 @@ changed dictionaries. Opening never applies settings or starts tools.
 ## Refinement regions
 
 A refinement region is a shape in the External volume meshed with smaller cells than the
-rest; it never makes cells coarser (#129). The command line takes them in `--domain`
-as a `refinement_regions` list, in metres like the rest of it:
+rest; it never makes cells coarser (#129). The app has no control for them yet (#132), so
+for now only the command line sets them, in `--domain` as a `refinement_regions` list, in
+metres like the rest of it:
 
 ~~~json
 "refinement_regions": [

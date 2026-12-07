@@ -44,6 +44,8 @@ mod model_view_tests;
 #[path = "../../tests/common/openfoam_lock.rs"]
 #[allow(dead_code)]
 mod openfoam_lock;
+#[path = "gui/output_bar.rs"]
+mod output_bar;
 #[path = "gui/physics.rs"]
 mod physics;
 #[path = "gui/preferences.rs"]
@@ -596,6 +598,8 @@ struct Workspace {
     preview_drawn: bool,
     recent: Vec<String>,
     creating_case: Option<String>,
+    /// The Output bar: Messages and the convergence plot (#32).
+    output: output_bar::State,
     stage: usize,
     browser: kit::browser::BrowserState,
     case: String,
@@ -768,6 +772,7 @@ impl Default for Workspace {
             preview_reader: None,
             recent: Vec::new(),
             creating_case: None,
+            output: Default::default(),
             stage: 0,
             browser: Default::default(),
             case: String::new(),
@@ -1291,6 +1296,7 @@ impl Workspace {
             Ok(job) => {
                 self.solving = solving;
                 self.operation = operation;
+                self.output_started(operation);
                 self.progress_step = None;
                 self.announcer = Default::default();
                 self.creating_case = creating_case;
@@ -1893,6 +1899,8 @@ impl Workspace {
                 self.remember_case(path);
             }
         }
+        // Why it ended, in Messages, while the job's residuals are readable.
+        self.output_finished(&result);
         let operation = self.operation.take();
         if result.is_ok() && !self.documents.capture_failed {
             self.operation_succeeded(operation);
@@ -2043,7 +2051,8 @@ impl Workspace {
         egui::Panel::top("ribbon").show(root, |ui| self.ribbon(ui));
         egui::Panel::bottom("run")
             .resizable(true)
-            .default_size(150.0)
+            // Room for the Output bar's messages or plot (#32).
+            .default_size(230.0)
             .show(root, |ui| {
                 if let Some(recovery) = &self.recovery {
                     ui.colored_label(Color32::LIGHT_RED, recovery);
@@ -2073,20 +2082,10 @@ impl Workspace {
                     // Not a live region: the status above announces each step.
                     ui.label(summary);
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("pane-content")
-                    .stick_to_bottom(progress.is_some())
-                    .show(ui, |ui| {
-                        ui.push_id("diagnostics", |ui| match &progress {
-                            Some(p) if !p.tail.is_empty() => {
-                                let tail: Vec<&str> = p.tail.iter().map(String::as_str).collect();
-                                ui.monospace(tail.join("\n"));
-                            }
-                            _ => {
-                                ui.monospace(&self.detail);
-                            }
-                        });
-                    });
+                // The Output bar: Messages and the convergence plot (#32).
+                self.output_follow();
+                ui.separator();
+                self.output_bar(ui);
             });
         self.study_tree_panel(root);
         // Geometry (#147) and Boundary conditions (#150) have no task pane:
