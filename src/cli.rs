@@ -81,7 +81,7 @@ pub enum Command {
         /// seconds (docs/solve-settings.md, #160). A key left out takes its
         /// default; an unknown key or value is refused.
         #[arg(long, value_parser = parse_solve_settings)]
-        solve_settings: Option<crate::solve_settings::SolveSettings>,
+        solve_settings: Option<Box<crate::solve_settings::SolveSettings>>,
         /// The Environment's absolute pressure in Pa (#150): an absolute
         /// boundary pressure is written less it. Default 101325.
         #[arg(long, value_parser = parse_environment_pressure)]
@@ -384,12 +384,12 @@ fn parse_initial(text: &str) -> std::result::Result<Box<crate::initial::Initial>
 
 fn parse_solve_settings(
     text: &str,
-) -> std::result::Result<crate::solve_settings::SolveSettings, String> {
+) -> std::result::Result<Box<crate::solve_settings::SolveSettings>, String> {
     unique_keys(text)?;
     let settings: crate::solve_settings::SolveSettings =
         serde_json::from_str(text).map_err(|e| format!("Solve settings: {e}"))?;
     settings.validate().map_err(|e| e.to_string())?;
-    Ok(settings)
+    Ok(Box::new(settings))
 }
 
 fn parse_internal_flow(text: &str) -> std::result::Result<Box<SetupJson>, String> {
@@ -541,7 +541,7 @@ pub async fn run(args: Args) -> Result<()> {
                         environment_pressure_pa: environment_pressure_pa
                             .unwrap_or(crate::material_library::DEFAULT_PRESSURE_PA),
                     },
-                    solve_settings.unwrap_or_default(),
+                    solve_settings.map(|s| *s).unwrap_or_default(),
                 ),
             )
             .await;

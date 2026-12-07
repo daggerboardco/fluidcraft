@@ -1337,7 +1337,7 @@ impl Workspace {
             // fluid bodies blocks creation first.
             initial: self.case_initial().ok().map(Box::new),
             // The Scenario's Solve settings (#157).
-            solve_settings: Some(self.solve_settings.settings),
+            solve_settings: Some(Box::new(self.solve_settings.settings)),
             environment_pressure_pa: Some(self.materials.environment.pressure_pa),
             path: self.case.clone().into(),
             fluid: None,
