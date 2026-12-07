@@ -16,10 +16,21 @@ pub struct Setup {
     pub internal: Option<crate::internal_flow::InternalFlow>,
     /// Shapes in the External volume meshed with smaller cells (#129).
     pub refinement_regions: Vec<RefinementRegion>,
+    /// Refine near the model (#192): whether Fit to model adds its region
+    /// near the model ([`crate::external_volume::FIT_REGION`]) and the case
+    /// is meshed with it. Off keeps the region in the setup, unused.
+    pub refine_near_model: bool,
     /// The External volume's six faces, each with its Boundary condition
     /// (#182, docs/adr/0010). Kept while Internal flow is selected, so
     /// switching back finds them, but neither saved nor written then.
     pub faces: ExternalFaces,
+}
+
+fn on() -> bool {
+    true
+}
+fn is_on(value: &bool) -> bool {
+    *value
 }
 
 /// [`Setup`] as it is saved: `faces` holds the External volume's faces;
@@ -41,6 +52,9 @@ struct SetupRepr {
     internal: Option<crate::internal_flow::InternalFlow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     refinement_regions: Vec<RefinementRegion>,
+    /// Saved only when off (#192): a setup saved without it is on.
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    refine_near_model: bool,
     #[serde(default, skip_serializing)]
     outer_faces: Option<OuterFaces>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +75,7 @@ impl From<Setup> for SetupRepr {
             outlet_pressure_pa: None,
             internal: setup.internal,
             refinement_regions: setup.refinement_regions,
+            refine_near_model: setup.refine_near_model,
             outer_faces: None,
             faces,
         }
@@ -116,6 +131,7 @@ impl TryFrom<SetupRepr> for Setup {
             cell_size: repr.cell_size,
             internal: repr.internal,
             refinement_regions: repr.refinement_regions,
+            refine_near_model: repr.refine_near_model,
             faces,
         })
     }
@@ -752,6 +768,7 @@ impl Default for Setup {
             cell_size: 0.1,
             internal: None,
             refinement_regions: Vec::new(),
+            refine_near_model: true,
             faces: ExternalFaces::default(),
         }
     }
@@ -790,6 +807,13 @@ impl Setup {
             .collect();
         lengths.push(("cell_size", &mut self.cell_size));
         lengths
+    }
+    /// The refinement regions the case is meshed with: every one, but
+    /// Fit's region near the model only while Refine near the model is on
+    /// (#192).
+    pub fn meshed_regions(&self) -> impl Iterator<Item = &RefinementRegion> {
+        let fit = crate::external_volume::FIT_REGION;
+        (self.refinement_regions.iter()).filter(move |r| self.refine_near_model || r.name() != fit)
     }
     pub fn envelope(&self) -> BoundingBox {
         BoundingBox {
@@ -849,7 +873,11 @@ impl Setup {
         );
         let mut names = std::collections::BTreeSet::new();
         for region in &self.refinement_regions {
-            region.validate(&self.envelope(), self.cell_size)?;
+            // An unused region near the model is kept as it is, unchecked:
+            // it is checked again once it is used (#192).
+            if self.meshed_regions().any(|r| std::ptr::eq(r, region)) {
+                region.validate(&self.envelope(), self.cell_size)?;
+            }
             ensure!(
                 names.insert(region.name()),
                 "Refinement region names must be unique: {:?} is given twice",
@@ -910,13 +938,13 @@ impl Setup {
         // The templates are the app's own: a missing place is a bug, and
         // writing the case without the regions would hide it.
         assert!(
-            self.refinement_regions.is_empty()
+            self.meshed_regions().next().is_none()
                 || (dict.matches(GEOMETRY).count() == 1 && dict.matches(REGIONS).count() == 1),
             "the snappyHexMeshDict template has no single place for refinement regions"
         );
         let vector = |v: [f64; 3]| format!("({} {} {})", v[0], v[1], v[2]);
         let (mut shapes, mut levels) = (String::new(), String::new());
-        for region in &self.refinement_regions {
+        for region in self.meshed_regions() {
             let entry = region.entry();
             match region {
                 RefinementRegion::Box { min, max, .. } => shapes.push_str(&format!(
@@ -1148,6 +1176,7 @@ mod tests {
         // Without regions, both dictionaries are as before.
         let plain = Setup {
             refinement_regions: Vec::new(),
+            refine_near_model: true,
             ..wake_setup()
         };
         let config = crate::meshing::MeshingConfig {

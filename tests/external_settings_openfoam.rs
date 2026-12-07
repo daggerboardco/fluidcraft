@@ -108,6 +108,7 @@ fn setup(walls: &[Face]) -> Setup {
             max: [0.09, 0.015, 0.03],
             cell_size: 0.001,
         }],
+        refine_near_model: true,
         faces,
     }
 }

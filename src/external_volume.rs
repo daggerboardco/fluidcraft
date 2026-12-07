@@ -139,7 +139,8 @@ pub fn set_face(setup: &mut Setup, face: Face, coordinate: f64) {
 /// largest extent ([`fit_cell_size`]). When the cap makes the cells
 /// coarser than half the smallest extent, the model gets a refinement
 /// region instead ([`near_model`], #192). The region Fit made before is
-/// replaced; the user's are kept.
+/// replaced; the user's are kept. With Refine near the model off, Fit
+/// neither adds nor changes its region.
 pub fn fit(setup: &mut Setup, model: &BoundingBox) {
     let clear = recommended(model, downstream(&setup.faces));
     for face in Face::ALL {
@@ -147,6 +148,36 @@ pub fn fit(setup: &mut Setup, model: &BoundingBox) {
     }
     setup.fluid_point = std::array::from_fn(|i| model.min[i] - 0.5 * clear[2 * i]);
     setup.cell_size = fit_cell_size(&setup.envelope(), model);
+    if setup.refine_near_model {
+        refine_near(setup, model);
+    }
+}
+
+/// Refine near the model on or off (#192). Off keeps Fit's region in the
+/// setup, unused ([`Setup::meshed_regions`]). On again puts it back as it
+/// was while the External volume's cells are still those it was made
+/// with (one cell clear of the model, [`near_model`]); once they are not
+/// (Fit has run since, or the cell size was changed), the region and the
+/// cells are those Fit gives the current box.
+pub fn set_refine_near_model(setup: &mut Setup, model: &BoundingBox, on: bool) {
+    setup.refine_near_model = on;
+    if !on {
+        return;
+    }
+    let base = setup.cell_size;
+    let made_for_these_cells = fit_region(setup).is_some_and(|(region, _)| {
+        let margin = model.min[0] - region.bounds().min[0];
+        (margin - base).abs() <= 1e-9 * base
+    });
+    if !made_for_these_cells {
+        setup.cell_size = fit_cell_size(&setup.envelope(), model);
+        refine_near(setup, model);
+    }
+}
+
+/// Fit's region near the model for `setup`'s box and cells, in place of
+/// the one it made before ([`near_model`]).
+fn refine_near(setup: &mut Setup, model: &BoundingBox) {
     setup.refinement_regions.retain(|r| r.name() != FIT_REGION);
     if let Some(near) = near_model(&setup.envelope(), setup.cell_size, model) {
         setup.cell_size = near.background;
@@ -253,7 +284,7 @@ pub fn fit_region(setup: &Setup) -> Option<(&RefinementRegion, f64)> {
 pub fn cell_near_model(setup: &Setup, model: &BoundingBox) -> f64 {
     let base = setup.cell_size;
     let half = 0.5 * base;
-    (setup.refinement_regions.iter())
+    (setup.meshed_regions())
         .filter(|r| {
             let b = r.bounds();
             (0..3).all(|i| b.min[i] <= model.min[i] - half && b.max[i] >= model.max[i] + half)
@@ -518,6 +549,60 @@ mod tests {
         );
         assert!(cell_too_coarse(cell_near_model(&setup, &sheet), &sheet).is_some());
         assert!(!resolvable(&setup.envelope(), &sheet));
+    }
+
+    /// #192, owner: Refine near the model unchecked keeps Fit's region but
+    /// leaves it out of the case, Fit neither adds nor changes it, and the
+    /// cells near the plate are the External volume's again. Checked again,
+    /// the same region comes back; after a Fit, the region for that box.
+    #[test]
+    fn refine_near_model_off_keeps_the_region_out_of_the_case() {
+        let dicts = |setup: &Setup| {
+            crate::of::external_dicts(&plate(), "plate", false, Some(setup))
+                .expect("written")
+                .1
+        };
+        let mut setup = Setup::default();
+        assert!(setup.refine_near_model);
+        fit(&mut setup, &plate());
+        let on = setup.clone();
+        set_refine_near_model(&mut setup, &plate(), false);
+        assert!(!setup.refine_near_model);
+        assert_eq!(setup.refinement_regions, on.refinement_regions);
+        assert!(!dicts(&setup).contains("region_near_model"));
+        assert!(close(cell_near_model(&setup, &plate()), 0.032));
+        assert!(cell_too_coarse(cell_near_model(&setup, &plate()), &plate()).is_some());
+        // Back on with nothing else changed: the same setup.
+        set_refine_near_model(&mut setup, &plate(), true);
+        assert_eq!(setup, on);
+        assert!(dicts(&setup).contains("region_near_model"));
+        // Off, then Fit: the cells as fine as the cap allows, the region
+        // as it was; on again: the region for that box.
+        set_refine_near_model(&mut setup, &plate(), false);
+        setup.envelope_max[0] += 0.3;
+        fit(&mut setup, &plate());
+        assert_eq!(setup.refinement_regions, on.refinement_regions);
+        assert!(close(setup.cell_size, 0.021), "{}", setup.cell_size);
+        set_refine_near_model(&mut setup, &plate(), true);
+        assert_eq!(setup, on);
+    }
+
+    /// The off state is saved only when off; a setup saved without it is on.
+    #[test]
+    fn refine_near_model_is_saved_only_when_off() {
+        let mut setup = Setup::default();
+        let json = serde_json::to_value(&setup).unwrap();
+        assert!(json.get("refine_near_model").is_none(), "{json}");
+        setup.refine_near_model = false;
+        let json = serde_json::to_value(&setup).unwrap();
+        assert_eq!(json["refine_near_model"], serde_json::json!(false));
+        assert_eq!(serde_json::from_value::<Setup>(json).unwrap(), setup);
+        let older = serde_json::to_value(Setup::default()).unwrap();
+        assert!(
+            serde_json::from_value::<Setup>(older)
+                .unwrap()
+                .refine_near_model
+        );
     }
 
     /// #192 at the case writer: the plate's snappyHexMeshDict refines the
