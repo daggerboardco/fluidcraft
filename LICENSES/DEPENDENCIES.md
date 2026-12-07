@@ -140,7 +140,7 @@ are solid geometry made from a typeface's outlines.
 
 | Component | Used in | Terms / evidence |
 |---|---|---|
-| Exo 2 Italic typeface (designer Natanael Gama; Copyright 2013 The Exo 2 Project Authors) | The outlines of the letters "FC" in `tests/fixtures/readme/FC-exo2-italic.step` the Fluidcraft logo (`docs/images/readme/logo.png`, a picture of the solved flow past those letters) and the pictures drawn from it: `docs/images/readme/hero.gif`, `logo-domain.png`, `logo-mesh.png` | SIL Open Font License 1.1; [upstream](https://github.com/googlefonts/Exo-2.0), [license text](https://github.com/google/fonts/blob/main/ofl/exo2/OFL.txt) |
+| Exo 2 Italic typeface (designer Natanael Gama; Copyright 2013 The Exo 2 Project Authors) | The outlines of the letters "FC" in `tests/fixtures/readme/FC-exo2-italic.step`, the Fluidcraft logo (the application icon `packaging/linux/fluidcraft.svg` and its `icons/` PNGs, a picture of the solved flow past those letters) and the pictures drawn from it: `docs/images/readme/hero.gif`, `logo-domain.png`, `logo-mesh.png` | SIL Open Font License 1.1; [upstream](https://github.com/googlefonts/Exo-2.0), [license text](https://github.com/google/fonts/blob/main/ofl/exo2/OFL.txt) |
 
 ## External Tools (not bundled)
 

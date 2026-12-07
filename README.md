@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/readme/logo.png" alt="Fluidcraft logo: the letters FC in the swirl of air flowing past them" width="128" height="128">
+  <img src="packaging/linux/icons/256x256.png" alt="Fluidcraft logo: the letters FC in the swirl of air flowing past them" width="128" height="128">
 </p>
 
 # Fluidcraft
