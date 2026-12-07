@@ -83,7 +83,7 @@ pub(super) enum Change {
     Initial(Box<super::initial_conditions::Conditions>),
     /// Solve stage: the number of parallel ranks.
     Ranks(usize),
-    /// The study's Unit system: display only, no stored value changes.
+    /// The study's Unit system: display only, no physical value changes.
     LengthUnits(UnitSystem),
     /// One value field's own unit, or `None` for its default.
     FieldUnit { key: String, unit: Option<Unit> },
@@ -651,6 +651,24 @@ impl Workspace {
             let (from, to) = (from.setup.internal.as_ref(), to.setup.internal.as_ref());
             resize_each(flow, from, to, factor, InternalFlow::lengths_mut);
         }
+        // Each refinement region, matched by name: one added since has no
+        // exact value at either end and is multiplied.
+        let named = |setup: &Setup, name: &str| {
+            (setup.refinement_regions.iter())
+                .find(|r| r.name() == name)
+                .cloned()
+        };
+        for region in &mut setup.refinement_regions {
+            let name = region.name().to_owned();
+            let (was, exact) = (named(&from.setup, &name), named(&to.setup, &name));
+            resize_each(
+                region,
+                was.as_ref(),
+                exact.as_ref(),
+                factor,
+                fluidcraft::domain::RefinementRegion::lengths_mut,
+            );
+        }
         self.domain.setup = setup;
         let mut draft = now.draft;
         if let Some(flow) = &mut draft {
@@ -860,7 +878,7 @@ impl Workspace {
 
     /// Change length units to `to` (Preferences → Units, #172): keep the
     /// model's size and convert the numbers shown and typed. Values are
-    /// stored in SI (ADR 0007), so no stored value changes. Returns false,
+    /// stored in SI (ADR 0007), so no physical value changes. Returns false,
     /// recording nothing, when locked or when `to` is already the system.
     pub(super) fn change_length_units(&mut self, to: UnitSystem) -> bool {
         // A value being typed is applied in the units it was typed in.
@@ -906,8 +924,13 @@ impl Workspace {
         }));
         self.write(&before, &after);
         self.record(CHANGE_MODEL_UNIT, before, after);
+        let figures = fluidcraft::units::significant(factor, 4);
+        let figures = match figures.contains('.') {
+            true => figures.trim_end_matches('0').trim_end_matches('.'),
+            false => &figures,
+        };
         self.status = format!(
-            "Model unit: {}. The model and every length of the setup are resized: their numbers stay.",
+            "Model unit: {}. The model and every length of the setup are resized by the same factor (×{figures}).",
             model_unit(scale)
         );
         true
@@ -1275,6 +1298,44 @@ mod tests {
         assert_eq!(app.scale, 0.0254);
         assert_eq!(app.domain.setup, setup.scaled(25.4));
         assert_eq!(slice_offsets(&app), [offsets[0] * 25.4]);
+    }
+
+    /// Review of #172: a refinement region is a length of the setup too;
+    /// Model unit… with the setup resized multiplies it, Undo puts it back
+    /// exactly, and a region edited since keeps its edit.
+    #[test]
+    fn resizing_scales_refinement_regions_and_undo_puts_them_back() {
+        use fluidcraft::domain::RefinementRegion;
+        let mut app = sized_app();
+        let wake = RefinementRegion::Box {
+            name: "wake".into(),
+            min: [0.1, 0.2, 0.3],
+            max: [0.4, 0.5, 0.6],
+            cell_size: 0.004,
+        };
+        app.domain.setup.refinement_regions = vec![wake.clone()];
+        let setup = app.domain.setup.clone();
+        assert!(app.resize_model_with_setup(0.0254));
+        assert_eq!(app.domain.setup, setup.scaled(25.4));
+        assert_eq!(
+            app.status,
+            "Model unit: in. The model and every length of the setup are resized by the same factor (×25.4)."
+        );
+        app.undo();
+        assert_eq!(
+            app.domain.setup.refinement_regions,
+            std::slice::from_ref(&wake),
+            "exact"
+        );
+        app.redo();
+        assert_eq!(app.domain.setup, setup.scaled(25.4));
+        // An edit after the resize is kept, resized back by Undo.
+        let RefinementRegion::Box { cell_size, .. } = &mut app.domain.setup.refinement_regions[0];
+        *cell_size = 0.5;
+        app.undo();
+        let RefinementRegion::Box { min, cell_size, .. } = &app.domain.setup.refinement_regions[0];
+        assert_eq!(*min, [0.1, 0.2, 0.3], "untouched lengths exact");
+        assert!(close(*cell_size, 0.5 / 25.4), "edit kept: {cell_size}");
     }
 
     #[test]

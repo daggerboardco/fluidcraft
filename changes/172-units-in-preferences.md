@@ -10,8 +10,9 @@
   (Startup length units and the default units) follow under New studies and defaults.
 - Keeping the numbers and resizing the model, formerly "Resize the model" in the Change
   length units dialog, is now Model unit…'s "Resize the setup with the model" check box:
-  the model and every length of the setup (flow box, mesh sizes, slice offsets) take the
-  new unit's numbers, as one Change model unit that Undo puts back (#172).
+  the model and every length of the setup (flow box, mesh sizes, refinement regions,
+  slice offsets) grow or shrink by the same factor, as one Change model unit that Undo
+  puts back (#172).
 
 ### Removed
 

@@ -51,8 +51,9 @@ pub(super) struct UnitDialog {
     /// The length unit a STEP model's file states (#173), with the scale
     /// that reads its model at that size, which the dialog says.
     pub(super) stated: Option<(fluidcraft::units::LengthUnit, f32)>,
-    /// Model unit…: resize every length of the setup with the model, so
-    /// their numbers stay (the flow box, mesh sizes, slice offsets).
+    /// Model unit…: resize every length of the setup with the model by the
+    /// same factor (the flow box, mesh sizes, refinement regions, slice
+    /// offsets).
     pub(super) resize_setup: bool,
     /// The model's extent in its own numbers once read, or why it was not.
     pub(super) extent: Option<Result<[f32; 3], String>>,
@@ -163,7 +164,7 @@ pub(super) const REVIEW_ITEM: &str = "Review geometry assignments…";
 pub(super) const REVIEW_TITLE: &str = "Review geometry assignments";
 /// Model unit…'s choice to resize the setup's lengths with the model.
 pub(super) const RESIZE_SETUP: &str =
-    "Resize the setup with the model: the flow box, mesh sizes and slice offsets keep their numbers";
+    "Resize the setup with the model: the flow box, mesh sizes, refinement regions and slice offsets grow or shrink by the same factor";
 
 /// A Geometry dialog other than the unit dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -669,7 +670,7 @@ mod tests {
 
     /// #172: Model unit… keeps what Change length units' "Resize the model"
     /// did: with Resize the setup with the model checked, the model and
-    /// every length of the setup take the new unit's numbers, as one
+    /// every length of the setup grow or shrink by the same factor, as one
     /// Change model unit that Undo puts back. Reached by keyboard: Tab
     /// goes from the unit to the choice, Space checks it.
     #[test]

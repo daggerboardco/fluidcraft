@@ -80,7 +80,7 @@ pub(in crate::preferences) const STUDY_UNIT_SYSTEM_NAME: &str = "This study's un
 pub(in crate::preferences) const NO_STUDY_OPEN: &str =
     "No study is open. A new study starts in the Startup length units below.";
 /// What This study's unit system does.
-pub(in crate::preferences) const STUDY_UNITS_NOTE: &str = "Saved with the study, not on this computer. It sets the units lengths and other values are shown and typed in; the model keeps its size, and the case files and results do not change. It applies at once: Edit → Undo puts it back. To fix a model read at the wrong size, use Model unit… on Geometry in the Design study tree.";
+pub(in crate::preferences) const STUDY_UNITS_NOTE: &str = "Saved with the study, not on this computer. It sets the units lengths and other values are shown and typed in; the model keeps its size, and the case files and results do not change. It applies at once, and the window's Cancel does not undo it: Edit → Undo puts it back. To fix a model read at the wrong size, use Model unit… on Geometry in the Design study tree.";
 
 /// Preferences → Units: the open study's **Unit system** (saved with the
 /// study, #172), then the settings kept on this computer: the Startup
