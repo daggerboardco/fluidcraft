@@ -57,7 +57,7 @@ async fn solve(dir: &Path, length_mm: f64, flow: InternalFlow) -> Solved {
             add_layers: false,
         }),
         Some(&setup),
-        &fluidcraft::initial::FieldInputs::default(),
+        &Default::default(),
     )
     .await
     .unwrap();

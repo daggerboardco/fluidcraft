@@ -503,6 +503,29 @@ fn merge_metadata(
     }
     merged
 }
+/// [`merge_metadata`] for an object the editor writes all of (`baseline`
+/// is its own value when opened): a key it wrote then and no longer writes
+/// (an `outer_faces` set back to Slip, the last refinement region removed)
+/// is removed, so the saved value no longer overrides the default. Keys it
+/// never wrote are kept.
+fn merge_owned_metadata(
+    original: &serde_json::Value,
+    baseline: &serde_json::Value,
+    known: serde_json::Value,
+) -> serde_json::Value {
+    let dropped: Vec<String> = (baseline.as_object().into_iter().flatten())
+        .map(|(key, _)| key)
+        .filter(|key| known.get(key.as_str()).is_none())
+        .cloned()
+        .collect();
+    let mut merged = merge_metadata(original, baseline, known);
+    if let Some(object) = merged.as_object_mut() {
+        for key in dropped {
+            object.remove(&key);
+        }
+    }
+    merged
+}
 /// Stage indices before the study order (#100): Geometry, Domain, Mesh,
 /// Materials, Boundaries, Solve, Results. Domain and Materials became
 /// Physics; Boundaries became Boundary conditions.
@@ -558,7 +581,7 @@ impl Workspace {
                 "face_names": self.face_names,
                 "face_name_choices": self.face_name_choices,
                 "face_fingerprints": self.face_fingerprints,
-                "domain_setup": merge_metadata(
+                "domain_setup": merge_owned_metadata(
                     &self.documents.setup_metadata["domain_setup"],
                     &self.documents.domain_baseline,
                     self.domain.metadata_value())}),
@@ -4151,6 +4174,43 @@ mod tests {
             flow.boundaries["outlet"],
             fluidcraft::internal_flow::Boundary::pressure(2.0 * rho)
         );
+        Ok(())
+    }
+    /// #157: a wall saved for the baseline box (no Flow box set) reaches
+    /// the case the document writes, and a wall set back to Slip saves no
+    /// `outer_faces` at all, so the earlier wall no longer overrides the
+    /// default when the document is opened again.
+    #[test]
+    fn baseline_box_outer_faces_reach_the_case_and_clear_at_slip() -> anyhow::Result<()> {
+        use fluidcraft::domain::{OuterFaces, Side, SideGroup};
+        let saved = serde_json::json!({
+            "fluid": "water",
+            "temperature": 293.15,
+            "domain_setup": {"outer_faces": {"lower": "wall"}}
+        });
+        let mut app = Workspace::default();
+        app.apply_setup_value(&saved, false);
+        assert!(!app.domain.enabled);
+        assert_eq!(
+            app.domain.setup.outer_faces.side(SideGroup::Lower),
+            Side::Wall
+        );
+        assert_eq!(app.setup_value(), saved);
+        let dir = crate::test_dirs::tempdir()?;
+        app.case = dir.path().join("case").to_string_lossy().into_owned();
+        tokio::runtime::Runtime::new()?.block_on(fluidcraft::cli::run(fluidcraft::cli::Args {
+            command: app.create_command(),
+        }))?;
+        let u = std::fs::read_to_string(dir.path().join("case/0/U"))?;
+        let words = u.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("lowerWall { type noSlip; }"), "{u}");
+        assert!(words.contains("upperWall { type slip; }"), "{u}");
+        app.domain.setup.outer_faces = OuterFaces::default();
+        let slip = app.setup_value();
+        assert_eq!(slip["domain_setup"].get("outer_faces"), None, "{slip}");
+        let mut reopened = Workspace::default();
+        reopened.apply_setup_value(&slip, false);
+        assert_eq!(reopened.domain.setup.outer_faces, OuterFaces::default());
         Ok(())
     }
     #[test]

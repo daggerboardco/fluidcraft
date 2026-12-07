@@ -846,8 +846,8 @@ fn a_resize_leaves_the_outer_faces_alone() {
     let mut app = Workspace::default();
     app.domain.enabled = true;
     let faces = OuterFaces {
-        lower: Side::Wall,
-        sides: Side::Wall,
+        lower: Some(Side::Wall),
+        sides: Some(Side::Wall),
         ..Default::default()
     };
     app.domain.setup.outer_faces = faces;

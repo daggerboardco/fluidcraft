@@ -33,20 +33,58 @@ pub struct Setup {
 }
 /// The condition on each side group of the External volume (#159): the
 /// generated box's faces other than the inlet and the outlet, which keep
-/// theirs. Interim: once the External volume is a part (#17), these are
-/// conditions on its faces.
+/// theirs. A group left out is Slip/Symmetry (docs/adr/0026); one given,
+/// even as `slip`, is remembered as given, so Internal flow can refuse it
+/// (#157 story 25). Interim: once the External volume is a part (#17),
+/// these are conditions on its faces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct OuterFaces {
-    /// The face below (y minimum), patch `lowerWall`.
-    #[serde(skip_serializing_if = "Side::is_default")]
-    pub lower: Side,
-    /// The face above (y maximum), patch `upperWall`.
-    #[serde(skip_serializing_if = "Side::is_default")]
-    pub upper: Side,
-    /// The two faces at the z ends, patch `sideWalls`.
-    #[serde(skip_serializing_if = "Side::is_default")]
-    pub sides: Side,
+    /// [`SideGroup::Lower`].
+    #[serde(skip_serializing_if = "is_slip")]
+    pub lower: Option<Side>,
+    /// [`SideGroup::Upper`].
+    #[serde(skip_serializing_if = "is_slip")]
+    pub upper: Option<Side>,
+    /// [`SideGroup::Sides`].
+    #[serde(skip_serializing_if = "is_slip")]
+    pub sides: Option<Side>,
 }
+/// A side group of the generated box: its key in the setup JSON, the box
+/// faces it holds and their patch. The box's inlet is at x minimum and its
+/// outlet at x maximum; z is up (gravity is −Z), so the ground under a body
+/// is the z-minimum face, one of [`SideGroup::Sides`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideGroup {
+    /// The y-minimum face, patch `lowerWall`.
+    Lower,
+    /// The y-maximum face, patch `upperWall`.
+    Upper,
+    /// The z-minimum and z-maximum faces, patch `sideWalls`.
+    Sides,
+}
+impl SideGroup {
+    pub const ALL: [Self; 3] = [Self::Lower, Self::Upper, Self::Sides];
+    /// The group's key in `outer_faces`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Lower => "lower",
+            Self::Upper => "upper",
+            Self::Sides => "sides",
+        }
+    }
+    /// The group's patch in the generated box.
+    pub fn patch(self) -> &'static str {
+        match self {
+            Self::Lower => "lowerWall",
+            Self::Upper => "upperWall",
+            Self::Sides => "sideWalls",
+        }
+    }
+}
+/// The generated box's patches: the inlet, the outlet and each side group's.
+pub const BOX_PATCHES: [&str; 5] = ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"];
+/// Why Internal flow refuses outer faces (#157 story 25).
+pub const INTERNAL_FLOW_OUTER_FACES: &str = "Outer faces belong to External flow's External volume; Internal flow has none, so remove `outer_faces` from the setup and set its surfaces' Boundary conditions instead";
 /// A side group's condition: Slip/Symmetry (docs/adr/0010) or a no-slip
 /// wall.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,40 +99,62 @@ pub enum Side {
 /// A field file of an External flow case, for the condition a side group
 /// gets in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Field {
+pub enum CaseField {
     U,
     P,
     Nut,
     NuTilda,
 }
+/// A group left out or given as Slip/Symmetry: saved as nothing.
+fn is_slip(side: &Option<Side>) -> bool {
+    side.unwrap_or_default() == Side::Slip
+}
 impl Side {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
     /// What this side's patch gets in `field`, inside its braces: Slip is
     /// OpenFOAM's `slip` for velocity and zero gradient for the others, as
     /// Internal flow's Slip/Symmetry (docs/adr/0010); a wall is no-slip
     /// with the conditions the box's walls had before #159.
-    pub fn condition(self, field: Field) -> &'static str {
+    pub fn condition(self, field: CaseField) -> &'static str {
         match (self, field) {
-            (Self::Slip, Field::U) => "type slip;",
-            (Self::Wall, Field::U) => "type noSlip;",
-            (Self::Wall, Field::NuTilda) => "type fixedValue; value uniform 1e-05;",
-            (_, Field::P | Field::Nut | Field::NuTilda) => "type zeroGradient;",
+            (Self::Slip, CaseField::U) => "type slip;",
+            (Self::Wall, CaseField::U) => "type noSlip;",
+            (Self::Wall, CaseField::NuTilda) => "type fixedValue; value uniform 1e-05;",
+            (_, CaseField::P | CaseField::Nut | CaseField::NuTilda) => "type zeroGradient;",
         }
     }
 }
 impl OuterFaces {
+    /// Slip/Symmetry on every side group, as with none given: nothing is
+    /// saved.
     pub fn is_default(&self) -> bool {
-        *self == Self::default()
+        SideGroup::ALL.iter().all(|&g| self.side(g) == Side::Slip)
+    }
+    /// Whether any side group is given, even as Slip/Symmetry.
+    pub fn any_given(&self) -> bool {
+        SideGroup::ALL.iter().any(|&g| self.given(g).is_some())
+    }
+    /// `group`'s condition as given, `None` when left out.
+    pub fn given(&self, group: SideGroup) -> Option<Side> {
+        match group {
+            SideGroup::Lower => self.lower,
+            SideGroup::Upper => self.upper,
+            SideGroup::Sides => self.sides,
+        }
+    }
+    /// `group`'s condition: Slip/Symmetry unless a wall is given.
+    pub fn side(&self, group: SideGroup) -> Side {
+        self.given(group).unwrap_or_default()
+    }
+    fn slot(&mut self, group: SideGroup) -> &mut Option<Side> {
+        match group {
+            SideGroup::Lower => &mut self.lower,
+            SideGroup::Upper => &mut self.upper,
+            SideGroup::Sides => &mut self.sides,
+        }
     }
     /// Each side group's patch in the generated box, with its condition.
     pub fn patches(&self) -> [(&'static str, Side); 3] {
-        [
-            ("lowerWall", self.lower),
-            ("upperWall", self.upper),
-            ("sideWalls", self.sides),
-        ]
+        SideGroup::ALL.map(|g| (g.patch(), self.side(g)))
     }
 }
 impl<'de> Deserialize<'de> for OuterFaces {
@@ -110,31 +170,29 @@ impl<'de> Deserialize<'de> for OuterFaces {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<OuterFaces, A::Error> {
                 let mut faces = OuterFaces::default();
-                let mut seen = std::collections::BTreeSet::new();
                 while let Some(key) = map.next_key::<String>()? {
-                    let (group, side) = match key.as_str() {
-                        "lower" => ("lower", &mut faces.lower),
-                        "upper" => ("upper", &mut faces.upper),
-                        "sides" => ("sides", &mut faces.sides),
-                        "inlet" | "outlet" => {
+                    let group = match SideGroup::ALL.into_iter().find(|g| g.key() == key) {
+                        Some(group) => group,
+                        None if key == "inlet" || key == "outlet" => {
                             return Err(A::Error::custom(format!(
                                 "Outer faces: the {key} keeps its condition and can't be chosen; only lower, upper and sides can"
                             )))
                         }
-                        _ => {
+                        None => {
                             return Err(A::Error::custom(format!(
                                 "Outer faces: unknown side group `{key}`, expected `lower`, `upper` or `sides`"
                             )))
                         }
                     };
-                    if !seen.insert(group) {
+                    let name = group.key();
+                    if faces.given(group).is_some() {
                         return Err(A::Error::custom(format!(
-                            "Outer faces: `{group}` is given twice"
+                            "Outer faces: `{name}` is given twice"
                         )));
                     }
-                    *side = map.next_value().map_err(|e: A::Error| {
-                        A::Error::custom(format!("Outer faces `{group}`: {e}"))
-                    })?;
+                    *faces.slot(group) = Some(map.next_value().map_err(|e: A::Error| {
+                        A::Error::custom(format!("Outer faces `{name}`: {e}"))
+                    })?);
                 }
                 Ok(faces)
             }
@@ -331,10 +389,7 @@ impl Setup {
                 self.refinement_regions.is_empty(),
                 "Refinement regions are not available for Internal flow yet; remove them from the setup"
             );
-            ensure!(
-                self.outer_faces.is_default(),
-                "Outer faces belong to External flow's External volume; Internal flow has none, so remove `outer_faces` from the setup and set its surfaces' Boundary conditions instead"
-            );
+            ensure!(!self.outer_faces.any_given(), INTERNAL_FLOW_OUTER_FACES);
             // The fluid region's own regions are checked when its STL is read.
             return internal.validate();
         }
@@ -481,8 +536,8 @@ outlet {{ type fixedValue; value uniform {}; }}
         // The model's surface is a wall.
         let surface = surface.map(|patch| (patch, Side::Wall));
         for (patch, side) in self.outer_faces.patches().into_iter().chain(surface) {
-            u.push_str(&format!("{patch} {{ {} }}\n", side.condition(Field::U)));
-            p.push_str(&format!("{patch} {{ {} }}\n", side.condition(Field::P)));
+            u.push_str(&format!("{patch} {{ {} }}\n", side.condition(CaseField::U)));
+            p.push_str(&format!("{patch} {{ {} }}\n", side.condition(CaseField::P)));
         }
         u.push_str(
             "}
@@ -625,15 +680,9 @@ mod tests {
             fluid_point: [2.05; 3],
             ..Default::default()
         };
-        crate::of::create_case_with_setup(
-            &case,
-            false,
-            None,
-            Some(&setup),
-            &crate::initial::FieldInputs::default(),
-        )
-        .await
-        .unwrap();
+        crate::of::create_case_with_setup(&case, false, None, Some(&setup), &Default::default())
+            .await
+            .unwrap();
         let text = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
         assert!(text.contains("min (2 2 2);"));
         assert!(text.contains("max (3 3 3);"));
@@ -662,15 +711,9 @@ mod tests {
         let test_dir = crate::test_dirs::tempdir().unwrap();
         let case = test_dir.path().join("case");
         let setup = wake_setup();
-        crate::of::create_case_with_setup(
-            &case,
-            false,
-            None,
-            Some(&setup),
-            &crate::initial::FieldInputs::default(),
-        )
-        .await
-        .unwrap();
+        crate::of::create_case_with_setup(&case, false, None, Some(&setup), &Default::default())
+            .await
+            .unwrap();
         let read = |p: &str| std::fs::read_to_string(case.join(p)).unwrap();
         let dict: String = read("system/snappyHexMeshDict")
             .split_whitespace()
@@ -773,7 +816,7 @@ mod tests {
                     add_layers: false,
                 }),
                 Some(&setup),
-                &crate::initial::FieldInputs::default(),
+                &Default::default(),
             )
             .await
             .unwrap();
@@ -1007,7 +1050,7 @@ STL
             false,
             Some(profile.clone()),
             Some(&setup),
-            &crate::initial::FieldInputs::default()
+            &Default::default()
         )
         .await
         .is_err());
@@ -1018,7 +1061,7 @@ STL
             false,
             Some(profile),
             Some(&setup),
-            &crate::initial::FieldInputs::default(),
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -1041,7 +1084,10 @@ STL
             false,
             None,
             Some(&setup),
-            &crate::initial::FieldInputs::with_density(1000.),
+            &crate::of::CaseOptions {
+                inputs: crate::initial::FieldInputs::with_density(1000.),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
@@ -1081,7 +1127,7 @@ STL
             true,
             None,
             Some(&setup),
-            &crate::initial::FieldInputs::default()
+            &Default::default()
         )
         .await
         .is_err());
@@ -1093,7 +1139,7 @@ STL
             true,
             None,
             Some(&invalid),
-            &crate::initial::FieldInputs::default()
+            &Default::default()
         )
         .await
         .is_err());
@@ -1159,7 +1205,8 @@ STL
         assert_eq!(
             read(r#"{"upper":"wall","sides":"slip"}"#).unwrap(),
             OuterFaces {
-                upper: Side::Wall,
+                upper: Some(Side::Wall),
+                sides: Some(Side::Slip),
                 ..Default::default()
             }
         );
@@ -1198,11 +1245,35 @@ STL
             ..Default::default()
         };
         setup.validate(None).unwrap();
-        setup.outer_faces.sides = Side::Wall;
+        setup.outer_faces.sides = Some(Side::Wall);
         let error = setup.validate(None).unwrap_err().to_string();
         assert!(
             error.contains("Outer faces") && error.contains("Internal flow"),
             "{error}"
         );
+    }
+    /// A side group given on Internal flow is refused even when it is the
+    /// default, Slip/Symmetry: it is never dropped without a word (#157
+    /// story 25). An empty `outer_faces` gives no group and is taken.
+    #[test]
+    fn internal_flow_refuses_any_side_group_given() {
+        let read = |faces: &str| -> Setup {
+            let mut value = serde_json::to_value(Setup {
+                internal: Some(crate::internal_flow::InternalFlow::default()),
+                ..Default::default()
+            })
+            .unwrap();
+            value["outer_faces"] = serde_json::from_str(faces).unwrap();
+            serde_json::from_value(value).unwrap()
+        };
+        read("{}").validate(None).unwrap();
+        for faces in [
+            r#"{"lower":"slip"}"#,
+            r#"{"sides":"slip"}"#,
+            r#"{"upper":"wall"}"#,
+        ] {
+            let error = read(faces).validate(None).unwrap_err().to_string();
+            assert!(error.contains("Internal flow has none"), "{faces}: {error}");
+        }
     }
 }

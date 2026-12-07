@@ -17,7 +17,7 @@ mod common;
 mod test_dirs;
 
 use fluidcraft::{
-    domain::{OuterFaces, RefinementRegion, Setup, Side},
+    domain::{OuterFaces, RefinementRegion, Setup, Side, SideGroup},
     fields::{self, Limits, Progress},
     flow_metrics,
     of::{self, GeometryProfile},
@@ -32,7 +32,6 @@ use std::path::{Path, PathBuf};
 const SPEED: f64 = 0.3;
 /// The square cylinder's side, m; it spans z = 5…25 mm, centred at the origin in x and y.
 const SIDE: f64 = 0.010;
-const SIDE_GROUPS: [&str; 3] = ["lowerWall", "upperWall", "sideWalls"];
 /// The fixed time step, s: about 0.45 m/s at most over the smallest
 /// cells (0.5 mm, the body's surface refinement) gives a Courant number
 /// near 0.45; each run checks it at its final time (measured about 0.3).
@@ -113,7 +112,7 @@ async fn solve(dir: &Path, outer_faces: OuterFaces, advection: Advection, end: f
     let stl = dir.join("body.stl");
     std::fs::write(&stl, box_stl([-mm, -mm, 5.], [mm, mm, 25.])).unwrap();
     let case = dir.join("case");
-    of::create_case_with_settings(
+    of::create_case_with_setup(
         &case,
         false,
         Some(GeometryProfile {
@@ -123,15 +122,17 @@ async fn solve(dir: &Path, outer_faces: OuterFaces, advection: Advection, end: f
             add_layers: false,
         }),
         Some(&setup(outer_faces)),
-        &fluidcraft::initial::FieldInputs::default(),
-        &SolveSettings {
-            advection,
-            run_control: Some(RunControl {
-                time_step: TIME_STEP,
-                stop_time: end,
-                time_steps: None,
-                save_interval: SaveInterval::Seconds(0.05),
-            }),
+        &of::CaseOptions {
+            solve: SolveSettings {
+                advection,
+                run_control: Some(RunControl {
+                    time_step: TIME_STEP,
+                    stop_time: end,
+                    time_steps: None,
+                    save_interval: SaveInterval::Seconds(0.05),
+                }),
+            },
+            ..Default::default()
         },
     )
     .await
@@ -241,24 +242,28 @@ fn face_speeds(s: &Solved, patch: &str) -> [f64; 3] {
 async fn slip_sides_carry_the_flow_and_walls_hold_it() {
     let _lock = common::openfoam_lock::openfoam_lock();
     let walls = OuterFaces {
-        lower: Side::Wall,
-        upper: Side::Wall,
-        sides: Side::Wall,
+        lower: Some(Side::Wall),
+        upper: Some(Side::Wall),
+        sides: Some(Side::Wall),
     };
     for (label, faces) in [("slip", OuterFaces::default()), ("wall", walls)] {
         let dir = test_dirs::tempdir().unwrap();
         let s = solve(dir.path(), faces, Advection::SecondOrder, 0.2).await;
         post_process(&s, &s.time, &["-funcs", "(mag(U) components(U))"]);
-        for patch in SIDE_GROUPS {
+        for patch in SideGroup::ALL.map(SideGroup::patch) {
             let [mean_t, max_t, max_n] = face_speeds(&s, patch);
             println!(
                 "{label} {patch}: face speed mean {mean_t:.5} m/s ({:.1} % of inlet), max {max_t:.5} m/s; through the face max {max_n:.2e} m/s",
                 100. * mean_t / SPEED
             );
             match label {
-                // Non-zero tangential velocity and no flow through the face.
+                // Non-zero tangential velocity (#161's first criterion)
+                // and no flow through the face.
                 "slip" => {
                     assert!(mean_t > 0.5 * SPEED, "{patch}: {mean_t}");
+                    // Slip/Symmetry lets no flow through the face (#157:
+                    // OpenFOAM's `slip`; measured 0): 1e-6 × the inlet speed
+                    // is a round-off tolerance on that zero, not a bound.
                     assert!(max_n < 1e-6 * SPEED, "{patch}: {max_n}");
                 }
                 _ => assert_eq!([max_t, max_n], [0., 0.], "{patch}"),

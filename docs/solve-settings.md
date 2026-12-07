@@ -85,10 +85,12 @@ wall layers usually add cells and snappyHexMesh removes the background cells ins
 body or outside the fluid, so it is a rough estimate, not a bound. A parallel run keeps each saved time in
 its `processorN` folders.
 
-Without `run_control` the run settings are generated as before (docs/adr/0026): an
+Without `run_control` the generated run control is as before (docs/adr/0026): an
 External flow box runs to 1 s with an adjustable time step, and Internal flow for three
 flow-through times; `system/controlDict` is unchanged. A case written again after a
-setup change takes the run control; unset again, the generated `controlDict` comes back
+setup change takes the run control, and the app's status line then shows the same
+warning and estimate as `new` (when the `controlDict` or the background mesh changed);
+unset again, the generated `controlDict` comes back
 (an External flow case's `controlDict` that Fluidcraft did not write with run control is
 left as it is). Steady-state runs, Continue from and keeping only the last saved times
 come with the Solve dialog (#30) or later.

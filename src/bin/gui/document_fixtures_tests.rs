@@ -90,7 +90,7 @@ fn assert_advection(app: &Workspace, first_order: bool) {
 fn assert_outer_faces(app: &Workspace, wall_below: bool) {
     use fluidcraft::domain::{OuterFaces, Side};
     let expected = OuterFaces {
-        lower: if wall_below { Side::Wall } else { Side::Slip },
+        lower: wall_below.then_some(Side::Wall),
         ..Default::default()
     };
     assert_eq!(app.domain.setup.outer_faces, expected);
@@ -391,7 +391,7 @@ fn a_study_saved_before_run_control_160_opens_and_saves() {
         assert_advection(app, true);
         // A wall below, kept for External flow (#159).
         assert_outer_faces(app, true);
-        // No run control: the generated run settings (#160).
+        // No run control: the generated run control (#160).
         assert_eq!(app.solve_settings.settings.run_control, None);
         assert_eq!(
             app.setup_value()["solve_settings"],

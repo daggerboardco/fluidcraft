@@ -183,10 +183,18 @@ async fn the_case_writer_refuses_a_run_that_cannot_work() {
         }),
         ..Default::default()
     };
-    let error =
-        crate::of::create_case_with_settings(&case, false, None, None, &Default::default(), &solve)
-            .await
-            .unwrap_err();
+    let error = crate::of::create_case_with_setup(
+        &case,
+        false,
+        None,
+        None,
+        &crate::of::CaseOptions {
+            solve,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
     assert!(
         error
             .to_string()

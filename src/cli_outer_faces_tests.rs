@@ -40,6 +40,9 @@ async fn fields(args: &[&str]) -> [String; 4] {
 
 const SIDES: [&str; 3] = ["lowerWall", "upperWall", "sideWalls"];
 
+/// Each side group's key, with its patch in [`SIDES`].
+const GROUPS: [&str; 3] = ["lower", "upper", "sides"];
+
 /// Each field's condition on a Slip/Symmetry side group.
 const SLIP: [&str; 4] = [
     "type slip;",
@@ -83,11 +86,7 @@ async fn each_side_group_can_be_a_wall_on_its_own() {
             .flat_map(|field| ["inlet", "outlet"].map(|end| condition(field, end)))
             .collect::<Vec<_>>()
     };
-    for (group, patch) in SIDES
-        .iter()
-        .enumerate()
-        .map(|(i, patch)| (["lower", "upper", "sides"][i], *patch))
-    {
+    for (group, patch) in GROUPS.into_iter().zip(SIDES) {
         let setup = domain(&format!(r#""outer_faces":{{"{group}":"wall"}}"#));
         let written = fields(&["--domain", &setup]).await;
         for (i, field) in written.iter().enumerate() {
@@ -97,6 +96,58 @@ async fn each_side_group_can_be_a_wall_on_its_own() {
             }
         }
         assert_eq!(ends(&written), ends(&plain), "{group}");
+    }
+}
+
+/// The baseline box (no --domain) takes the side groups from
+/// `--outer-faces` (#157): each one set to a wall on its own is written
+/// as no-slip, the others stay Slip/Symmetry.
+#[tokio::test]
+async fn the_baseline_box_takes_outer_faces_without_a_domain() {
+    for (group, patch) in GROUPS.into_iter().zip(SIDES) {
+        let faces = format!(r#"{{"{group}":"wall"}}"#);
+        let written = fields(&["--outer-faces", &faces]).await;
+        for (i, field) in written.iter().enumerate() {
+            for side in SIDES {
+                let expected = if side == patch { WALL[i] } else { SLIP[i] };
+                assert_eq!(condition(field, side), expected, "{group} {side}: {field}");
+            }
+        }
+    }
+}
+
+/// `--outer-faces` goes with the baseline box only: with --domain (whose
+/// setup takes `outer_faces`) or --internal-flow it is refused, and its
+/// keys and values are checked like the setup's.
+#[test]
+fn outer_faces_alone_are_checked_and_not_given_twice() {
+    let parse = |args: &[&str]| {
+        let all = ["fluidcraft", "new", "case"]
+            .into_iter()
+            .chain(args.iter().copied());
+        Args::try_parse_from(all)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+    };
+    let explicit = domain("");
+    let error = parse(&[
+        "--outer-faces",
+        r#"{"lower":"wall"}"#,
+        "--domain",
+        &explicit,
+    ]);
+    assert!(error.contains("cannot be used with"), "{error}");
+    for (faces, says) in [
+        (r#"{"inlet":"wall"}"#, "the inlet keeps its condition"),
+        (r#"{"lower":"open"}"#, "unknown variant `open`"),
+        (
+            r#"{"lower":"wall","lower":"slip"}"#,
+            "`lower` is assigned twice",
+        ),
+    ] {
+        let error = parse(&["--outer-faces", faces]);
+        assert!(error.contains(says), "{faces}: {error}");
     }
 }
 
@@ -160,6 +211,9 @@ fn internal_flow_refuses_outer_faces() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("`outer_faces`"), "{error}");
+    // Named as Internal flow's, not as an unknown key (#157 story 25).
+    assert!(error.contains("Internal flow has none"), "{error}");
+    assert!(!error.contains("unknown field"), "{error}");
     assert!(!case.exists());
 }
 

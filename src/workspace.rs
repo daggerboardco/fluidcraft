@@ -243,6 +243,7 @@ mod tests {
         let mut job = super::Job::start(crate::cli::Command::New {
             domain: None,
             internal_flow: None,
+            outer_faces: None,
             initial: None,
             solve_settings: None,
             environment_pressure_pa: None,

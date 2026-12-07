@@ -3,7 +3,7 @@
 use super::unit_fields::{self, FieldUnits, Spec};
 use eframe::egui;
 use fluidcraft::{
-    domain::Setup,
+    domain::{OuterFaces, Setup},
     internal_flow::{Boundary, InternalFlow, Momentum},
     meshing::BoundingBox,
     units::Quantity,
@@ -59,6 +59,30 @@ fn length<'a>(
         range,
         speed,
         precision,
+    }
+}
+
+/// What the baseline box is, with its side groups as saved (#159).
+fn baseline_text(faces: &OuterFaces) -> String {
+    use fluidcraft::domain::{Side, SideGroup};
+    const START: &str = "The baseline box: inlet at x-min, outlet at x-max,";
+    let walls: Vec<&str> = (SideGroup::ALL.into_iter())
+        .filter(|&group| faces.side(group) == Side::Wall)
+        .flat_map(|group| match group {
+            SideGroup::Lower => &["y-min"][..],
+            SideGroup::Upper => &["y-max"][..],
+            SideGroup::Sides => &["z-min", "z-max"][..],
+        })
+        .copied()
+        .collect();
+    match walls.as_slice() {
+        [] => format!("{START} Slip/Symmetry on the other faces."),
+        [_, _, _, _] => format!("{START} no-slip walls on the other faces."),
+        [one] => format!("{START} a no-slip wall at {one}, Slip/Symmetry on the other faces."),
+        [rest @ .., last] => format!(
+            "{START} no-slip walls at {} and {last}, Slip/Symmetry on the other faces.",
+            rest.join(", ")
+        ),
     }
 }
 
@@ -166,16 +190,21 @@ impl Editor {
         self.setup.cell_size = s.max_extent() / 10.;
     }
     /// The setup as document metadata. `internal` is always present (null for
-    /// External flow), so switching back to External flow is saved too;
-    /// `outer_faces` too (`{}` when Slip everywhere), so a document that
-    /// had none keeps none and a wall set back to Slip is saved.
+    /// External flow), so switching back to External flow is saved too.
+    /// `outer_faces` is saved only when a side group is a wall (#157); the
+    /// document merge drops a key the editor no longer writes, so a wall
+    /// set back to Slip is saved too.
     pub(super) fn metadata_value(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(&self.setup).expect("finite editor controls");
         value["internal"] =
             serde_json::to_value(&self.setup.internal).expect("typed internal flow");
-        value["outer_faces"] =
-            serde_json::to_value(self.setup.outer_faces).expect("typed outer faces");
         value
+    }
+    /// The baseline box's side groups, when the Flow box is not set and a
+    /// side group is a wall: the Flow box's setup holds them otherwise.
+    pub(super) fn baseline_outer_faces(&self) -> Option<OuterFaces> {
+        let faces = self.setup.outer_faces;
+        (!self.enabled && !faces.is_default()).then_some(faces)
     }
 
     /// The imported geometry's named regions: the internal-flow table (and
@@ -316,9 +345,7 @@ impl Editor {
         ui.label("Flow box");
         let first = ui.checkbox(&mut self.enabled, "Set the flow box").id;
         if !self.enabled {
-            ui.label(
-                "The baseline box: inlet at x-min, outlet at x-max, Slip/Symmetry on the other faces.",
-            );
+            ui.label(baseline_text(&self.setup.outer_faces));
             return first;
         }
         ui.label("Fluid region: the entire box, or the exterior of the case's one solid if it has geometry.");
@@ -1009,7 +1036,7 @@ mod tests {
         });
         let restored = Editor::from_metadata(&metadata).unwrap();
         let faces = OuterFaces {
-            lower: Side::Wall,
+            lower: Some(Side::Wall),
             ..Default::default()
         };
         assert_eq!(restored.setup.outer_faces, faces);
@@ -1021,14 +1048,99 @@ mod tests {
             serde_json::json!({"domain_enabled": true, "domain_setup": {"cell_size": 0.05}});
         let older = Editor::from_metadata(&older).unwrap();
         assert_eq!(older.setup.outer_faces, OuterFaces::default());
-        assert_eq!(older.setup.outer_faces.lower, Side::Slip);
-        assert_eq!(older.metadata_value()["outer_faces"], serde_json::json!({}));
+        assert_eq!(
+            older
+                .setup
+                .outer_faces
+                .side(fluidcraft::domain::SideGroup::Lower),
+            Side::Slip
+        );
+        // Nothing is saved at the default (#157).
+        assert_eq!(older.metadata_value().get("outer_faces"), None);
         for bad in [
             serde_json::json!({"domain_setup":{"outer_faces":{"inlet":"wall"}}}),
             serde_json::json!({"domain_setup":{"outer_faces":{"lower":"symmetry"}}}),
         ] {
             assert!(Editor::from_metadata(&bad).is_err(), "{bad}");
         }
+    }
+    /// The baseline box's text names its side groups as saved, so a wall
+    /// below is not called Slip/Symmetry (#157).
+    #[test]
+    fn the_baseline_box_text_names_its_walls() {
+        use fluidcraft::domain::{OuterFaces, Side};
+        let wall = Some(Side::Wall);
+        for (faces, text) in [
+            (OuterFaces::default(), "Slip/Symmetry on the other faces."),
+            (
+                OuterFaces {
+                    lower: Some(Side::Slip),
+                    ..Default::default()
+                },
+                "outlet at x-max, Slip/Symmetry on the other faces.",
+            ),
+            (
+                OuterFaces {
+                    lower: wall,
+                    ..Default::default()
+                },
+                "a no-slip wall at y-min, Slip/Symmetry on the other faces.",
+            ),
+            (
+                OuterFaces {
+                    sides: wall,
+                    ..Default::default()
+                },
+                "no-slip walls at z-min and z-max, Slip/Symmetry on the other faces.",
+            ),
+            (
+                OuterFaces {
+                    lower: wall,
+                    upper: wall,
+                    ..Default::default()
+                },
+                "no-slip walls at y-min and y-max, Slip/Symmetry on the other faces.",
+            ),
+            (
+                OuterFaces {
+                    lower: wall,
+                    upper: wall,
+                    sides: wall,
+                },
+                "outlet at x-max, no-slip walls on the other faces.",
+            ),
+            (
+                OuterFaces {
+                    upper: wall,
+                    sides: wall,
+                    ..Default::default()
+                },
+                "no-slip walls at y-max, z-min and z-max, Slip/Symmetry on the other faces.",
+            ),
+        ] {
+            let said = baseline_text(&faces);
+            assert!(
+                said.starts_with("The baseline box: inlet at x-min,"),
+                "{said}"
+            );
+            assert!(said.ends_with(text), "{faces:?}: {said}");
+        }
+    }
+    /// The baseline box's side groups go to a new case only without the
+    /// Flow box, whose setup holds them, and only off the default.
+    #[test]
+    fn baseline_outer_faces_only_without_the_flow_box() {
+        use fluidcraft::domain::{OuterFaces, Side};
+        let wall = OuterFaces {
+            lower: Some(Side::Wall),
+            ..Default::default()
+        };
+        let mut editor = Editor::default();
+        assert_eq!(editor.baseline_outer_faces(), None);
+        editor.setup.outer_faces = wall;
+        assert_eq!(editor.baseline_outer_faces(), Some(wall));
+        editor.enabled = true;
+        assert_eq!(editor.baseline_outer_faces(), None);
     }
     #[test]
     fn metadata_admission_preserves_drafts_and_rejects_bad_types() {

@@ -12,7 +12,7 @@ pub struct SolveSettings {
     /// How velocity is carried from cell to cell (CONTEXT.md, **Advection**).
     #[serde(default, skip_serializing_if = "Advection::is_default")]
     pub advection: Advection,
-    /// Transient run control (#160); unset: the generated run settings.
+    /// Transient run control (#160); unset: the generated run control.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_control: Option<crate::run_control::RunControl>,
 }
@@ -67,23 +67,12 @@ impl SolveSettings {
     /// `fv_schemes` (an fvSchemes dictionary with one `div(phi,U)` entry)
     /// with velocity's convection scheme set by [`Self::advection`].
     pub fn fv_schemes(&self, fv_schemes: &str) -> String {
-        const KEY: &str = "    div(phi,U)      ";
-        // The templates are the app's own: anything but one entry is a bug.
-        assert_eq!(
-            fv_schemes.matches(KEY).count(),
-            1,
-            "the fvSchemes template has no single div(phi,U) entry"
-        );
-        let start = fv_schemes.find(KEY).unwrap() + KEY.len();
-        let end = start
-            + fv_schemes[start..]
-                .find(";\n")
-                .expect("an entry ends with ;");
-        format!(
-            "{}{}{}",
-            &fv_schemes[..start],
+        crate::of::replace_entry(
+            fv_schemes,
+            "    div(phi,U)      ",
+            ";\n",
             self.advection.velocity_scheme(),
-            &fv_schemes[end..]
+            "div(phi,U)",
         )
     }
 }

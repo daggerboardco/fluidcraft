@@ -1311,6 +1311,8 @@ impl Workspace {
                 .selected()
                 .map(|setup| Box::new((&setup).into())),
             internal_flow: None,
+            // Without the Flow box, the baseline box's side groups (#159).
+            outer_faces: self.domain.baseline_outer_faces(),
             // The fluid's starting values (#151); a disagreement between
             // fluid bodies blocks creation first.
             initial: self.case_initial().ok().map(Box::new),

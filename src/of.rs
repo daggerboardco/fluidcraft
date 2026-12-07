@@ -970,50 +970,43 @@ pub async fn create_case_with_geometry(
     overwrite: bool,
     geometry: Option<GeometryProfile>,
 ) -> Result<()> {
-    create_case_with_setup(
-        case,
-        overwrite,
-        geometry,
-        None,
-        &crate::initial::FieldInputs::default(),
-    )
-    .await
+    create_case_with_setup(case, overwrite, geometry, None, &CaseOptions::default()).await
 }
 
-/// Generate a case using the explicit supported domain contract.
-/// `inputs` holds the density of the fluid the case is for (outlet and
-/// initial pressures, entered in Pa, are written to `0/p` as p/ρ,
-/// [`crate::pressure::written`]) and the initial conditions (#151). The caller writes that fluid's
-/// transport properties (or leaves the defaults, whose density is
-/// [`crate::pressure::DEFAULT_PROPERTIES_DENSITY`]).
+/// What a new case is written with besides its geometry and setup.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaseOptions {
+    /// The density of the fluid the case is for (outlet and initial
+    /// pressures, entered in Pa, are written to `0/p` as p/ρ,
+    /// [`crate::pressure::written`]) and the initial conditions (#151).
+    pub inputs: crate::initial::FieldInputs,
+    /// The Scenario's Solve settings (#157).
+    pub solve: crate::solve_settings::SolveSettings,
+    /// The baseline box's side groups (#159), for a case without an
+    /// explicit setup; an explicit setup holds its own.
+    pub outer_faces: crate::domain::OuterFaces,
+}
+
+/// Generate a case using the explicit supported domain contract, or the
+/// baseline box without `setup`, written with `options`. The caller
+/// writes the fluid's transport properties (or leaves the defaults, whose
+/// density is [`crate::pressure::DEFAULT_PROPERTIES_DENSITY`]).
 pub async fn create_case_with_setup(
     case: &Path,
     overwrite: bool,
     geometry: Option<GeometryProfile>,
     setup: Option<&crate::domain::Setup>,
-    inputs: &crate::initial::FieldInputs,
+    options: &CaseOptions,
 ) -> Result<()> {
-    create_case_with_settings(
-        case,
-        overwrite,
-        geometry,
-        setup,
+    let CaseOptions {
         inputs,
-        &Default::default(),
-    )
-    .await
-}
-
-/// [`create_case_with_setup`] with the Scenario's Solve settings `solve`
-/// (#157) instead of their defaults.
-pub async fn create_case_with_settings(
-    case: &Path,
-    overwrite: bool,
-    geometry: Option<GeometryProfile>,
-    setup: Option<&crate::domain::Setup>,
-    inputs: &crate::initial::FieldInputs,
-    solve: &crate::solve_settings::SolveSettings,
-) -> Result<()> {
+        solve,
+        outer_faces,
+    } = options;
+    anyhow::ensure!(
+        setup.is_none() || !outer_faces.any_given(),
+        "Outer faces are given in the domain setup when there is one; give them there, not beside it"
+    );
     solve.validate()?;
     if let Some(setup) = setup {
         setup.validate(None)?;
@@ -1078,7 +1071,15 @@ pub async fn create_case_with_settings(
         )
         .await?;
     }
-    write_files(&resolved, geometry.as_ref(), setup, prepared, inputs, solve).await?;
+    write_files(
+        &resolved,
+        geometry.as_ref(),
+        (setup, outer_faces),
+        prepared,
+        inputs,
+        solve,
+    )
+    .await?;
     Ok(())
 }
 
@@ -1194,7 +1195,7 @@ async fn case_exists(case: &Path) -> Result<bool> {
 async fn write_files(
     case: &Path,
     geometry: Option<&GeometryProfile>,
-    setup: Option<&crate::domain::Setup>,
+    (setup, outer_faces): (Option<&crate::domain::Setup>, &crate::domain::OuterFaces),
     prepared: Option<(String, String)>,
     inputs: &crate::initial::FieldInputs,
     solve: &crate::solve_settings::SolveSettings,
@@ -1228,7 +1229,7 @@ async fn write_files(
     // snappy generator creates a wall patch for the imported triSurface, so the
     // fields must define a matching BC for that patch (audit 2026-11-05).
     let stem = geometry.map(|g| imported_surface_name(&g.input));
-    let [u, p, nut, nu_tilda] = external_fields(stem.as_deref(), setup, inputs)?;
+    let [u, p, nut, nu_tilda] = external_fields(stem.as_deref(), setup, outer_faces, inputs)?;
     crate::cancellation::check()?;
     tokio::fs::write(case.join("0").join("U"), u).await?;
     crate::cancellation::check()?;
@@ -1259,7 +1260,7 @@ async fn write_files(
 /// `region_<name>`, so a model can't take a region's name.
 fn imported_surface_name(input: &Path) -> String {
     let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let reserved = ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"];
+    let reserved = crate::domain::BOX_PATCHES;
     if name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
         && !reserved.contains(&name)
@@ -1384,15 +1385,17 @@ pub(crate) fn external_dicts(
 /// The initial fields `0/U`, `0/p`, `0/nut` and `0/nuTilda` of an
 /// external-flow case, with a wall condition for the imported surface `stem`;
 /// pressures are written as p/ρ with the density in `inputs`, and its
-/// initial conditions are the `internalField`s of `0/U` and `0/p`.
+/// initial conditions are the `internalField`s of `0/U` and `0/p`. The side
+/// groups are the setup's, or `baseline` for the baseline box.
 pub(crate) fn external_fields(
     stem: Option<&str>,
     setup: Option<&crate::domain::Setup>,
+    baseline: &crate::domain::OuterFaces,
     inputs: &crate::initial::FieldInputs,
 ) -> Result<[String; 4]> {
-    use crate::domain::Field;
+    use crate::domain::CaseField as Field;
     // Slip/Symmetry sides unless a wall is chosen (#159, docs/adr/0026).
-    let outer = setup.map(|s| s.outer_faces).unwrap_or_default();
+    let outer = setup.map_or(*baseline, |s| s.outer_faces);
     let wall = |base: &str, field: Field, kind: &str, value: Option<&str>| {
         let base = with_outer_faces(base, field, &outer);
         match stem {
@@ -1430,23 +1433,43 @@ pub(crate) fn external_control_dict(solve: &crate::solve_settings::SolveSettings
 /// condition in `outer` for `field`.
 fn with_outer_faces(
     base: &str,
-    field: crate::domain::Field,
+    field: crate::domain::CaseField,
     outer: &crate::domain::OuterFaces,
 ) -> String {
     let mut written = base.to_string();
     for (patch, side) in outer.patches() {
-        let open = format!("    {patch}\n    {{\n");
-        // The templates are the app's own: anything but one entry is a bug.
-        assert_eq!(
-            written.matches(&open).count(),
-            1,
-            "the field template has no single {patch} entry"
+        written = replace_entry(
+            &written,
+            &format!("    {patch}\n    {{\n"),
+            "    }\n",
+            &format!("        {}\n", side.condition(field)),
+            patch,
         );
-        let start = written.find(&open).unwrap() + open.len();
-        let end = start + written[start..].find("    }\n").expect("an entry ends");
-        written.replace_range(start..end, &format!("        {}\n", side.condition(field)));
     }
     written
+}
+
+/// `template` (a dictionary the app generates) with what lies between its
+/// one `open` and the next `close` replaced by `with`; `entry` names it.
+/// The templates are the app's own: anything but one entry is a bug.
+pub(crate) fn replace_entry(
+    template: &str,
+    open: &str,
+    close: &str,
+    with: &str,
+    entry: &str,
+) -> String {
+    assert_eq!(
+        template.matches(open).count(),
+        1,
+        "the template has no single {entry} entry"
+    );
+    let start = template.find(open).unwrap() + open.len();
+    let end = start
+        + template[start..]
+            .find(close)
+            .unwrap_or_else(|| panic!("the template's {entry} entry does not end"));
+    format!("{}{with}{}", &template[..start], &template[end..])
 }
 
 /// `system/fvSchemes` of an external-flow case with the Solve settings `solve`.
@@ -2369,7 +2392,7 @@ mod tests {
         assert!(injected.contains("washer"));
         assert!(injected.contains("noSlip"));
         // Original box patches survive.
-        for patch in ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"] {
+        for patch in crate::domain::BOX_PATCHES {
             assert!(injected.contains(patch), "lost box patch {patch}");
         }
     }
@@ -2478,7 +2501,7 @@ mod tests {
         assert!(dir.join("0").join("p").exists());
         // Every patch defined in blockMeshDict must have matching BCs in U.
         let u_text = std::fs::read_to_string(dir.join("0").join("U")).unwrap_or_default();
-        for patch in ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"] {
+        for patch in crate::domain::BOX_PATCHES {
             assert!(
                 u_text.contains(patch),
                 "U boundary conditions must define patch '{patch}'"

@@ -97,12 +97,21 @@ box by one step, so there a region adds cells only from two steps on (a
 
 The Flow box is the study's **External volume** (CONTEXT.md). Its faces other than the
 inlet and the outlet are in three side groups, each Slip/Symmetry or a no-slip wall
-(#159). The command line takes them in `--domain` as `outer_faces`; a group left out is
-Slip/Symmetry:
+(#159). The command line takes them in `--domain` as `outer_faces`, or, for the
+baseline box (no `--domain`), as `--outer-faces`; a group left out is Slip/Symmetry:
 
 ~~~json
 "outer_faces": {"lower": "wall"}
 ~~~
+
+~~~sh
+fluidcraft new case --outer-faces '{"sides":"wall"}'
+~~~
+
+The box's inlet is at x minimum and its outlet at x maximum. z is up (gravity is −Z,
+CONTEXT.md), so the face below a body is the z-minimum face, one of the two in `sides`;
+`lower` and `upper` are the y-minimum and y-maximum faces, beside the flow, not under or
+above it.
 
 | Group | Faces (patch) | `slip` (default) | `wall` |
 |---|---|---|---|
@@ -113,7 +122,8 @@ Slip/Symmetry:
 Slip/Symmetry is a face with no friction and no flow through it, as for Internal flow's
 surfaces (docs/adr/0010): the flow passes along it freely, so the box does not hold a
 wake like a wind tunnel's walls. A wall is for a side that is a real wall, such as a
-ground plane under a body. The inlet and the outlet keep their conditions whatever is
+tunnel's. `sides` makes both z ends walls together, so the groups can't make only the
+ground (z minimum) a wall. The inlet and the outlet keep their conditions whatever is
 chosen.
 
 Every External flow study uses Slip/Symmetry sides unless a wall is chosen, including
@@ -123,10 +133,14 @@ External flow study again gives different results (no drag from the sides).
 
 Refused before any file is written, with a message that names it: the inlet or the
 outlet (`Outer faces: the inlet keeps its condition and can't be chosen`), an unknown
-group or value, a group given twice, and outer faces with Internal flow, which has no
-External volume (its surfaces take Boundary conditions instead). The choices are saved
-in `fluidcraft-domain.json` and in the study's document (in its setup's `domain_setup`,
-only when a group is a wall), and are kept when the case is written again; a document
+group or value, a group given twice, `--outer-faces` with `--domain` or
+`--internal-flow`, and any side group given with Internal flow, even as `slip`, which has
+no External volume (its surfaces take Boundary conditions instead). The choices are saved
+in `fluidcraft-domain.json` (with `--domain`) and in the study's document (in its setup's
+`domain_setup`, only when a group is a wall, with or without "Set the flow box"), and are
+kept when the case is written again; a group set back to Slip/Symmetry removes the saved
+entry. Without "Set the flow box", the External volume dialog names the baseline box's
+walls. A document
 saved before them opens with Slip/Symmetry sides. Model unit… with Resize the setup
 with the model leaves them alone. The face groups are interim: once the External volume is a part (#17), its
 faces take Boundary conditions like any other.

@@ -67,6 +67,13 @@ pub enum Command {
         /// m²/s², is still taken and written as given).
         #[arg(long, value_parser = parse_internal_flow, conflicts_with_all = ["domain", "layers"], requires = "geometry")]
         internal_flow: Option<Box<SetupJson>>,
+        /// The baseline box's side groups as JSON (#159), without --domain
+        /// (whose setup takes them as `outer_faces`), e.g. {"lower":"wall"}:
+        /// `lower` (the y-minimum face), `upper` (y maximum) and `sides`
+        /// (both z ends, so the ground below with z up), each `slip`
+        /// (Slip/Symmetry, the default, docs/adr/0026) or `wall` (no-slip).
+        #[arg(long, value_parser = parse_outer_faces, conflicts_with_all = ["domain", "internal_flow"])]
+        outer_faces: Option<crate::domain::OuterFaces>,
         /// Initial conditions as JSON (#151), e.g.
         /// {"velocity":[0.1,0,0],"pressure_pa":0}: the fluid's starting
         /// velocity (m/s) and static gage pressure (Pa, written to 0/p as
@@ -393,9 +400,18 @@ fn parse_solve_settings(
     Ok(Box::new(settings))
 }
 
+fn parse_outer_faces(text: &str) -> std::result::Result<crate::domain::OuterFaces, String> {
+    unique_keys(text)?;
+    serde_json::from_str(text).map_err(|e| e.to_string())
+}
+
 fn parse_internal_flow(text: &str) -> std::result::Result<Box<SetupJson>, String> {
     unique_keys(text)?;
     let json = SetupJson(serde_json::from_str(text).map_err(|e| e.to_string())?);
+    // Named rather than refused as an unknown key (#157 story 25).
+    if json.0.get("outer_faces").is_some() {
+        return Err(crate::domain::INTERNAL_FLOW_OUTER_FACES.to_owned());
+    }
     let flow = json
         .internal_flow(crate::pressure::DEFAULT_PROPERTIES_DENSITY)
         .map_err(|e| e.to_string())?;
@@ -431,6 +447,7 @@ pub async fn run(args: Args) -> Result<()> {
         Command::New {
             domain,
             internal_flow,
+            outer_faces,
             initial,
             solve_settings,
             environment_pressure_pa,
@@ -530,20 +547,23 @@ pub async fn run(args: Args) -> Result<()> {
             let result = new(
                 path.clone(),
                 overwrite,
-                geometry,
-                scale,
-                layers,
-                solidcraft,
-                (
-                    domain.as_ref(),
-                    crate::initial::FieldInputs {
+                geometry.map(|input| of::GeometryProfile {
+                    input,
+                    scale,
+                    add_layers: layers,
+                    solidcraft,
+                }),
+                domain.as_ref(),
+                &of::CaseOptions {
+                    inputs: crate::initial::FieldInputs {
                         density_kg_m3: Some(density),
                         initial: initial.map(|i| *i).unwrap_or_default(),
                         environment_pressure_pa: environment_pressure_pa
                             .unwrap_or(crate::material_library::DEFAULT_PRESSURE_PA),
                     },
-                    solve_settings.map(|s| *s).unwrap_or_default(),
-                ),
+                    solve: solve_settings.map(|s| *s).unwrap_or_default(),
+                    outer_faces: outer_faces.unwrap_or_default(),
+                },
             )
             .await;
             lock.retain_on_uncertain_cleanup(&result);
@@ -789,30 +809,17 @@ async fn check() -> Result<()> {
 async fn new(
     path: std::path::PathBuf,
     overwrite: bool,
-    geometry: Option<std::path::PathBuf>,
-    scale: f32,
-    layers: bool,
-    solidcraft: Option<std::path::PathBuf>,
-    // The explicit setup; the density pressures are written with and the
-    // initial conditions.
-    // initial conditions, and the Scenario's Solve settings.
-    (domain, inputs, solve): (
-        Option<&crate::domain::Setup>,
-        crate::initial::FieldInputs,
-        crate::solve_settings::SolveSettings,
-    ),
+    geometry: Option<of::GeometryProfile>,
+    // The explicit setup, if any.
+    domain: Option<&crate::domain::Setup>,
+    // The density pressures are written with, the initial conditions, the
+    // Scenario's Solve settings and the baseline box's side groups.
+    options: &of::CaseOptions,
 ) -> Result<()> {
     match geometry {
-        Some(input) => {
-            let profile = of::GeometryProfile {
-                input,
-                scale,
-                add_layers: layers,
-                solidcraft,
-            };
+        Some(profile) => {
             let geometry_path = profile.input.display().to_string();
-            of::create_case_with_settings(&path, overwrite, Some(profile), domain, &inputs, &solve)
-                .await?;
+            of::create_case_with_setup(&path, overwrite, Some(profile), domain, options).await?;
             println!(
                 "Created OpenFOAM case with geometry {} at {}",
                 geometry_path,
@@ -820,12 +827,12 @@ async fn new(
             );
         }
         None => {
-            of::create_case_with_settings(&path, overwrite, None, domain, &inputs, &solve).await?;
+            of::create_case_with_setup(&path, overwrite, None, domain, options).await?;
             println!("Created OpenFOAM case at {}", path.display());
         }
     }
     // Run control (#160): the saved times and their disk use.
-    if let Some(run) = &solve.run_control {
+    if let Some(run) = &options.solve.run_control {
         for line in run.report(&path) {
             println!("{line}");
         }
@@ -1238,6 +1245,7 @@ mod internal_flow_tests {
         let command = |fluid: Option<String>, path: std::path::PathBuf| Command::New {
             domain: None,
             internal_flow: None,
+            outer_faces: None,
             initial: None,
             solve_settings: None,
             environment_pressure_pa: None,

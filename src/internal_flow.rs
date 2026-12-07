@@ -2172,14 +2172,9 @@ mod tests {
             wall_layers: 0,
             ..flow
         };
-        let snappy = prepare(
-            &surface,
-            1.,
-            &no_layers,
-            &crate::initial::FieldInputs::default(),
-        )
-        .unwrap()
-        .snappy_hex_mesh_dict;
+        let snappy = prepare(&surface, 1., &no_layers, &Default::default())
+            .unwrap()
+            .snappy_hex_mesh_dict;
         assert!(snappy.contains("addLayers       off;"));
         assert!(!snappy.contains("nSurfaceLayers"));
     }
@@ -2485,13 +2480,7 @@ mod tests {
             cell_size: 0.001,
             ..Default::default()
         };
-        let p = prepare(
-            &surface,
-            0.001,
-            &flow,
-            &crate::initial::FieldInputs::default(),
-        )
-        .unwrap();
+        let p = prepare(&surface, 0.001, &flow, &Default::default()).unwrap();
         let mm = surface.signed_volume();
         assert!((p.volume - mm * 1e-9).abs() < 1e-12 * mm);
         // 10 mm + 3 cells of margin each side at 1 mm = 16 cells across.
@@ -2532,7 +2521,7 @@ mod tests {
                 cell_size: 1.,
                 ..Default::default()
             },
-            &crate::initial::FieldInputs::default(),
+            &Default::default(),
         )
         .unwrap_err()
         .to_string();
@@ -2575,25 +2564,13 @@ mod review_tests {
         let duct = cuboid([0.; 3], [20., 10., 1.]);
         let error = format!(
             "{:#}",
-            prepare(
-                &duct,
-                1.,
-                &duct_flow(0.5),
-                &crate::initial::FieldInputs::default()
-            )
-            .unwrap_err()
+            prepare(&duct, 1., &duct_flow(0.5), &Default::default()).unwrap_err()
         );
         assert!(
             error.contains("too coarse") && error.contains("inlet"),
             "{error}"
         );
-        prepare(
-            &duct,
-            1.,
-            &duct_flow(0.45),
-            &crate::initial::FieldInputs::default(),
-        )
-        .unwrap();
+        prepare(&duct, 1., &duct_flow(0.45), &Default::default()).unwrap();
     }
 
     #[test]
@@ -2654,13 +2631,7 @@ mod review_tests {
         }
         let error = format!(
             "{:#}",
-            prepare(
-                &two,
-                1.,
-                &duct_flow(1.),
-                &crate::initial::FieldInputs::default()
-            )
-            .unwrap_err()
+            prepare(&two, 1., &duct_flow(1.), &Default::default()).unwrap_err()
         );
         assert!(error.contains("2 disjoint shells"), "{error}");
     }
@@ -2687,7 +2658,7 @@ mod review_tests {
             false,
             Some(profile),
             Some(&setup),
-            &crate::initial::FieldInputs::default(),
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -2869,13 +2840,7 @@ mod review_tests {
             cell_size: 1.,
             ..Default::default()
         };
-        let prepared = prepare(
-            &cylinder(5., 20., 16),
-            1.,
-            &flow,
-            &crate::initial::FieldInputs::default(),
-        )
-        .unwrap();
+        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow, &Default::default()).unwrap();
         assert!(prepared
             .momentum_transport
             .contains("simulationType laminar;"));
@@ -2897,13 +2862,7 @@ mod review_tests {
         };
         flow.boundaries
             .insert("inlet".into(), Boundary::velocity(speed));
-        let prepared = prepare(
-            &cylinder(5., 20., 16),
-            1.,
-            &flow,
-            &crate::initial::FieldInputs::default(),
-        )
-        .unwrap();
+        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow, &Default::default()).unwrap();
         let transport = &prepared.momentum_transport;
         assert!(transport.contains("simulationType RAS;"), "{transport}");
         assert!(
@@ -2966,13 +2925,7 @@ mod review_tests {
             cell_size: 1.,
             ..Default::default()
         };
-        let prepared = prepare(
-            &cylinder(5., 20., 16),
-            1.,
-            &flow,
-            &crate::initial::FieldInputs::default(),
-        )
-        .unwrap();
+        let prepared = prepare(&cylinder(5., 20., 16), 1., &flow, &Default::default()).unwrap();
         assert!(!prepared.control_dict.contains("yPlus"));
         assert!(!prepared.fv_schemes.contains("wallDist"));
     }

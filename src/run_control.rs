@@ -3,11 +3,11 @@
 //! optional cap on the number of time steps (the first limit met stops the
 //! run) and a save interval in seconds or in time steps. Times are in
 //! seconds, stored in SI (docs/adr/0007, docs/adr/0016); the Unit system
-//! has no time unit yet. Left unset, the case writer's generated
-//! run settings are used unchanged (docs/adr/0026).
+//! has no time unit yet. Left unset, the case writer's generated run
+//! control is used unchanged (docs/adr/0026).
 use serde::{Deserialize, Serialize};
 
-/// The run settings of a transient run.
+/// The run control of a transient run.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunControl {
@@ -282,22 +282,22 @@ impl RunControl {
             ("timePrecision", precision.to_string()),
             ("adjustTimeStep", "no".to_owned()),
         ];
-        let mut lines: Vec<String> = generated.lines().map(str::to_owned).collect();
         // The generated dictionaries open with a comment naming their source.
-        assert!(lines[0].starts_with("/*"), "a controlDict opens with /*");
-        lines[0] = MARKER.to_owned();
+        let first = generated.find('\n').expect("a controlDict has lines");
+        assert!(generated.starts_with("/*"), "a controlDict opens with /*");
+        let mut dict = format!("{MARKER}{}", &generated[first..]);
         for (key, value) in entries {
-            let at: Vec<_> = lines
-                .iter()
-                .enumerate()
-                .filter(|(_, l)| l.split_whitespace().next() == Some(key))
-                .map(|(i, _)| i)
-                .collect();
-            // The templates are the app's own: anything but one entry is a bug.
-            assert_eq!(at.len(), 1, "the controlDict template has no single {key}");
-            lines[at[0]] = format!("{key:<16}{value};");
+            // Each entry is a line of its own: `key`, spaces, its value.
+            let pad = 16usize.saturating_sub(key.len() + 1);
+            dict = crate::of::replace_entry(
+                &dict,
+                &format!("\n{key} "),
+                ";\n",
+                &format!("{:pad$}{value}", ""),
+                key,
+            );
         }
-        lines.join("\n") + "\n"
+        dict
     }
 }
 

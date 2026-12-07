@@ -293,6 +293,7 @@ impl Workspace {
             case: self.case.clone(),
             settings: serde_json::json!({
                 "setup": self.domain.selected(),
+                "outer_faces": self.domain.baseline_outer_faces(),
                 "layers": self.layers && !internal,
                 // The fluid as the case files take it: its Local copy's
                 // properties at the Environment.
@@ -482,6 +483,7 @@ impl Workspace {
             material,
             surface,
             solve: self.solve_settings.settings,
+            outer_faces: self.domain.baseline_outer_faces().unwrap_or_default(),
         })
     }
 
@@ -559,6 +561,7 @@ struct OwnedSettings {
     initial: fluidcraft::initial::Initial,
     environment_pressure_pa: f64,
     solve: fluidcraft::solve_settings::SolveSettings,
+    outer_faces: fluidcraft::domain::OuterFaces,
 }
 
 impl OwnedSettings {
@@ -573,6 +576,7 @@ impl OwnedSettings {
                 initial: self.initial,
                 environment_pressure_pa: self.environment_pressure_pa,
                 solve: self.solve,
+                outer_faces: self.outer_faces,
             },
         )
     }
@@ -589,6 +593,12 @@ pub(super) fn update_text(update: &CaseUpdate) -> Option<String> {
     }
     if update.results_stale() {
         text.push_str(" The results come from an earlier setup: they are kept and marked stale; solve again to update them.");
+    }
+    // Run control written (#160): its saved times, and a warning when
+    // they are not at the save interval.
+    for note in &update.notes {
+        text.push(' ');
+        text.push_str(note);
     }
     Some(text)
 }
@@ -631,7 +641,7 @@ pub(super) mod tests {
                 false,
                 Some(profile),
                 Some(&setup),
-                &fluidcraft::initial::FieldInputs::default(),
+                &Default::default(),
             ))
             .unwrap();
         let water = fluidcraft::materials::builtin("water").unwrap();
@@ -666,6 +676,24 @@ pub(super) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("the case files were not updated: {:?}", app.sync.error);
+    }
+
+    /// A case update that wrote run control shows its report in the status
+    /// (#157 story 13): the saved-times warning and the disk estimate.
+    #[test]
+    fn the_status_carries_the_run_control_report() {
+        let update = CaseUpdate {
+            changed: vec!["system/controlDict".into()],
+            notes: vec![
+                "Warning: uneven saves.".into(),
+                "Run control: 3 saved times.".into(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            update_text(&update).unwrap(),
+            "Case files updated: system/controlDict. Warning: uneven saves. Run control: 3 saved times."
+        );
     }
 
     /// A changed advection (#158) reaches the open case's fvSchemes; the
