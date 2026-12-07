@@ -1156,14 +1156,14 @@ fn the_selected_box_shows_its_clearances_as_dimensions() {
             );
         }
         let view = app.volume_cache.as_ref().unwrap().rect;
-        let compass = crate::compass_rect(view);
+        let (compass, radius) = crate::compass_area(view);
         for (i, (text, rect)) in labels.iter().enumerate() {
             assert!(
                 view.contains_rect(*rect),
                 "{size:?}: {text} outside the view"
             );
             assert!(
-                !rect.intersects(compass),
+                rect.clamp(compass).distance(compass) > radius,
                 "{size:?}: {text} under the compass"
             );
             for (other, its) in &labels[i + 1..] {

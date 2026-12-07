@@ -1923,6 +1923,22 @@ fn external_volume_169_scenes() {
         shot.frame(&mut app, vec![egui::Event::PointerGone]);
         shot.snap(&mut app, &dir, &format!("volume-inflow-line-{suffix}"));
 
+        // Boundary conditions: a double-click on a face opens its dialog.
+        let mut app = open("volume-face-double-click", BOUNDARY_CONDITIONS);
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![]);
+        shot.frame(&mut app, vec![]);
+        let at = app
+            .volume_cache
+            .as_ref()
+            .unwrap()
+            .point_inside(Face::XMin as usize);
+        shot.click_at(&mut app, at, egui::PointerButton::Primary);
+        shot.click_at(&mut app, at, egui::PointerButton::Primary);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        assert!(app.boundary_dialog.is_some(), "{}", app.status);
+        shot.snap(&mut app, &dir, &format!("volume-face-double-click-{suffix}"));
+
         // The plate's cell size: on Mesh and in Messages.
         let mut app = plate_study(fixtures, MESH, &format!("volume-cell-{suffix}"));
         app.output_started(Some(Operation::Solve));

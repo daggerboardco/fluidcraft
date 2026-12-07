@@ -71,7 +71,8 @@ pub(super) fn fit(rect: Rect, extent: f64, diagonal: f64, room: Option<f32>) -> 
                 pos2(centre.x - side as f32 / 2.0, rect.top()),
                 pos2(centre.x + side as f32 / 2.0, rect.bottom()),
             );
-            let compass = f64::from(super::compass_rect(narrowest).distance_to_pos(centre));
+            let (compass, radius) = super::compass_area(narrowest);
+            let compass = f64::from((compass.distance(centre) - radius).max(0.));
             let across = (side * 0.7)
                 .min(f64::from(above.height().max(1.)))
                 .min(2. * compass);

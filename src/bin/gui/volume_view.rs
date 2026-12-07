@@ -540,33 +540,63 @@ impl Workspace {
         let length = |metres| super::domain_editor::length_text(unit, metres);
         let envelope = self.domain.setup.envelope();
         let view = painter.clip_rect();
-        let compass = compass_rect(view);
-        let mut taken: Vec<Rect> = Vec::new();
+        let (compass, compass_radius) = compass_area(view);
+        // The handles stay free to grab.
+        let mut taken: Vec<Rect> = (self
+            .volume_handles(&fluidcraft::domain::external_volume_faces(&envelope)))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, at)| Rect::from_center_size(at, vec2(2.0, 2.0) * (HANDLE_RADIUS + 2.0)))
+        .collect();
         let mut label = |line: [egui::Pos2; 2], text: String, required: bool| {
             let galley =
                 painter.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::WHITE);
             let size = galley.size();
-            let middle = line[0] + (line[1] - line[0]) * 0.5;
-            let candidates = (0..12).flat_map(|step| {
-                let shift = step as f32 * (size.y + 4.0);
-                [
-                    middle + vec2(8.0, -size.y - 4.0 - shift),
-                    middle + vec2(8.0, 4.0 + shift),
-                    middle + vec2(-8.0 - size.x, -size.y - 4.0 - shift),
-                    middle + vec2(-8.0 - size.x, 4.0 + shift),
-                ]
-            });
-            let fits = |at: egui::Pos2| {
-                let rect = Rect::from_min_size(at, size).expand(3.0);
+            // At the box's end of the line, beyond the face: the labels
+            // spread out round the box rather than crowd the model.
+            let out = (line[1] - line[0]).normalized();
+            let anchor = line[1] + out * 10.0;
+            let centred = anchor - size / 2.0
+                + out * (size.x.abs() * out.x.abs() + size.y * out.y.abs()) / 2.0;
+            let candidates: Vec<egui::Pos2> = (0..10)
+                .flat_map(|step| {
+                    let shift = step as f32 * (size.y + 4.0);
+                    [
+                        centred + vec2(0.0, -shift),
+                        centred + vec2(0.0, shift),
+                        centred + vec2(-shift, 0.0),
+                        centred + vec2(shift, 0.0),
+                    ]
+                })
+                .collect();
+            let clear = |rect: Rect| {
+                let nearest = rect.clamp(compass);
+                nearest.distance(compass) > compass_radius
+            };
+            let fits = |at: &egui::Pos2| {
+                let rect = Rect::from_min_size(*at, size).expand(3.0);
                 view.shrink(2.0).contains_rect(rect)
-                    && !rect.intersects(compass)
+                    && clear(rect)
                     && !taken.iter().any(|t| t.intersects(rect))
             };
-            let Some(at) = candidates.clone().find(|at| fits(*at)) else {
-                if !required {
-                    return;
+            // An optional label only near its face; a required one anywhere.
+            let near = |at: &&egui::Pos2| required || at.distance(centred) <= 2.0 * size.y + 8.0;
+            let at = match candidates.iter().filter(near).find(|at| fits(at)) {
+                Some(at) => *at,
+                // Upstream, downstream, a side and the face dragged are
+                // always shown: inside the view at least.
+                None if required => {
+                    let inside = view.shrink(5.0);
+                    egui::pos2(
+                        centred
+                            .x
+                            .clamp(inside.left(), (inside.right() - size.x).max(inside.left())),
+                        centred
+                            .y
+                            .clamp(inside.top(), (inside.bottom() - size.y).max(inside.top())),
+                    )
                 }
-                return;
+                None => return,
             };
             let back = Rect::from_min_size(at, size).expand(3.0);
             taken.push(back);
@@ -574,6 +604,14 @@ impl Workspace {
             painter.line_segment(line, stroke);
             for end in line {
                 painter.circle_filled(end, 2.5, Color32::WHITE);
+            }
+            // A leader from the face to a label placed away from it.
+            let nearest = back.clamp(line[1]);
+            if nearest.distance(line[1]) > 4.0 {
+                painter.line_segment(
+                    [line[1], nearest],
+                    egui::Stroke::new(1.0, Color32::from_white_alpha(150)),
+                );
             }
             painter.rect_filled(back, 3, Color32::from_black_alpha(190));
             painter.galley(at, galley, Color32::WHITE);

@@ -164,6 +164,13 @@ fn compass_centre(view: Rect) -> egui::Pos2 {
     compass_rect(view).center_top() + vec2(0.0, 55.0)
 }
 
+/// The round area the compass and its Home chip take in a 3D view: its
+/// centre and radius (the circle, with the Home chip at its top left).
+/// The External volume is framed clear of it (#169).
+fn compass_area(view: Rect) -> (egui::Pos2, f32) {
+    (compass_centre(view), COMPASS_RADIUS + 16.0)
+}
+
 /// The compass's axes for a camera's yaw and pitch.
 fn view_axes(yaw: f64, pitch: f64) -> kit::view_compass::ViewAxes {
     let (sy, cy) = yaw.sin_cos();
