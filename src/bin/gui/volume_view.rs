@@ -23,6 +23,7 @@
 //! in the study's length unit, with the clearance shown as a dimension, and
 //! each drag is one Move External volume face command. The typed fields in
 //! the settings are the keyboard route to the same box.
+use super::drag_handle::{self, snap_step, snapped, AxisDrag, Dimension};
 use super::face_picking::{self, Hint};
 use super::*;
 use fluidcraft::domain::Face;
@@ -30,36 +31,14 @@ use fluidcraft::meshing::BoundingBox;
 use fluidcraft::step_faces::FaceGroup;
 use std::sync::Arc;
 
-/// How near a handle the pointer must be to grab it, in points.
-pub(super) const HANDLE_REACH: f32 = 10.0;
-/// A handle's radius, in points.
-const HANDLE_RADIUS: f32 = 6.0;
-
-/// A face handle being dragged (#169): the face, where it and the pointer
-/// were when the drag started, and how far one metre along the face's
-/// outward normal moves on screen.
+/// A face handle being dragged (#169): the face, its coordinate on its
+/// axis at the start, and the drag along its outward normal on screen.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct VolumeDrag {
     pub(super) face: Face,
     /// The face's coordinate on its axis at the start.
     start: f64,
-    /// The pointer at the start.
-    from: egui::Pos2,
-    /// The outward normal on screen: unit direction and points per metre.
-    direction: egui::Vec2,
-    per_metre: f32,
-}
-
-/// The round step a dragged face snaps to, in the study's length unit: a
-/// power of ten about a fiftieth of `size` (the box's diagonal), in that
-/// unit.
-pub(super) fn snap_step(size_in_unit: f64) -> f64 {
-    10f64.powf((size_in_unit / 50.).max(f64::MIN_POSITIVE).log10().floor())
-}
-
-/// `value` rounded to the nearest multiple of `step`.
-pub(super) fn snapped(value: f64, step: f64) -> f64 {
-    (value / step).round() * step
+    drag: AxisDrag,
 }
 
 /// What the view says on External flow's Boundary conditions branch while
@@ -312,12 +291,8 @@ impl Workspace {
         let handles = selected.then(|| self.volume_handles(&faces)).flatten();
         let cache = self.volume_cache.as_mut()?;
         let pointer = cache.pointer(response, compass, redrawn, None);
-        let near = |at: egui::Pos2| {
-            (handles.iter().flatten())
-                .filter(|(_, p)| p.distance(at) <= HANDLE_REACH)
-                .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)))
-                .map(|(face, _)| *face)
-        };
+        let near =
+            |at: egui::Pos2| drag_handle::nearest(handles.as_deref().unwrap_or_default(), at);
         let hovered = response.hover_pos().and_then(near);
         // A drag on a handle moves its face; one command per drag.
         if response.drag_started_by(egui::PointerButton::Primary) {
@@ -383,17 +358,7 @@ impl Workspace {
             for (face, at) in handles {
                 let active =
                     self.volume_drag.is_some_and(|d| d.face == *face) || hovered == Some(*face);
-                let fill = if active {
-                    Color32::WHITE
-                } else {
-                    face_picking::SELECTED
-                };
-                painter.circle(
-                    *at,
-                    HANDLE_RADIUS,
-                    fill,
-                    egui::Stroke::new(1.5, Color32::from_gray(40)),
-                );
+                drag_handle::paint_handle(&painter, *at, active);
             }
         }
         if selected {
@@ -443,10 +408,11 @@ impl Workspace {
         let middle = cache.to_screen(box_centre);
         for (face, centre) in centres {
             let at = cache.to_screen(centre);
-            let clear = at.distance(middle) > 2.0 * HANDLE_REACH
+            let reach = drag_handle::HANDLE_REACH;
+            let clear = at.distance(middle) > 2.0 * reach
                 && kept
                     .iter()
-                    .all(|(_, other)| other.distance(at) > 2.0 * HANDLE_REACH);
+                    .all(|(_, other)| other.distance(at) > 2.0 * reach);
             if clear {
                 kept.push((face, at));
             }
@@ -467,21 +433,19 @@ impl Workspace {
         let beyond: [f64; 3] = std::array::from_fn(|i| on_face[i] + outward[i] * reach);
         let along = cache.to_screen(beyond) - cache.to_screen(on_face);
         // A face seen edge-on can't be dragged along its normal on screen.
-        if along.length() < 4.0 {
+        let Some(drag) = AxisDrag::new(at, along, reach) else {
             self.status = format!(
                 "{}: the face points at the view; turn the view or type its clearance in the External volume settings.",
                 face.key()
             );
             return;
-        }
+        };
         let before = self.volume_state();
         self.begin_volume_edit(super::commands::MOVE_VOLUME_FACE, before);
         self.volume_drag = Some(VolumeDrag {
             face,
             start: on_face[axis],
-            from: at,
-            direction: along.normalized(),
-            per_metre: along.length() / reach as f32,
+            drag,
         });
     }
 
@@ -491,7 +455,7 @@ impl Workspace {
     /// value typed in the settings gives the same box.
     fn drag_volume_face(&mut self, drag: VolumeDrag, now: egui::Pos2) {
         use fluidcraft::external_volume as volume;
-        let moved = f64::from((now - drag.from).dot(drag.direction) / drag.per_metre);
+        let moved = drag.drag.moved(now);
         let outward = drag.face.sign();
         let coordinate = drag.start + moved * outward;
         let unit = self.domain.clearance_unit();
@@ -568,107 +532,21 @@ impl Workspace {
             .volume_handles(&fluidcraft::domain::external_volume_faces(&envelope)))
         .unwrap_or_default()
         .into_iter()
-        .map(|(_, at)| Rect::from_center_size(at, vec2(2.0, 2.0) * HANDLE_REACH))
+        .map(|(_, at)| drag_handle::hit_area(at))
         .collect();
-        let font = egui::FontId::proportional(12.0);
-        let size_of = |text: &str| {
-            painter
-                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
-                .size()
+        let place = |items: &[Dimension], forced: bool| {
+            drag_handle::place_labels(painter, view, &handles, items, forced)
         };
-        // Where each label of `items` goes: each beyond its face, clear of
-        // the view's edges, the compass, the handles and the others. With
-        // `forced`, a label with no clear place near its face goes to the
-        // nearest clear place, else inside the view; without, the layout
-        // fails (None).
-        let place = |items: &[([egui::Pos2; 2], String)], forced: bool| -> Option<Vec<Rect>> {
-            let mut taken = handles.clone();
-            let mut placed = Vec::new();
-            for (line, text) in items {
-                let size = size_of(text);
-                let out = (line[1] - line[0]).normalized();
-                let anchor = line[1] + out * 10.0;
-                let centred =
-                    anchor - size / 2.0 + out * (size.x * out.x.abs() + size.y * out.y.abs()) / 2.0;
-                let candidates = (0..10).flat_map(|step| {
-                    let shift = step as f32 * (size.y + 4.0);
-                    [
-                        centred + vec2(0.0, -shift),
-                        centred + vec2(0.0, shift),
-                        centred + vec2(-shift, 0.0),
-                        centred + vec2(shift, 0.0),
-                    ]
-                });
-                let fits = |at: &egui::Pos2| {
-                    let rect = Rect::from_min_size(*at, size).expand(3.0);
-                    view.shrink(2.0).contains_rect(rect)
-                        && clear_of_compass(view, rect)
-                        && !taken.iter().any(|t: &Rect| t.intersects(rect))
-                };
-                let near = |at: &egui::Pos2| forced || at.distance(centred) <= 2.0 * size.y + 8.0;
-                let at = match candidates.filter(near).find(fits) {
-                    Some(at) => at,
-                    // The nearest clear place anywhere in the view, else
-                    // inside it.
-                    None if forced => {
-                        let inside = view.shrink(5.0);
-                        let grid = (0..=((inside.height() / 6.0) as usize)).flat_map(|row| {
-                            (0..=((inside.width() / 6.0) as usize)).map(move |col| {
-                                inside.min + vec2(col as f32 * 6.0, row as f32 * 6.0)
-                            })
-                        });
-                        grid.filter(fits)
-                            .min_by(|a, b| a.distance(centred).total_cmp(&b.distance(centred)))
-                            .unwrap_or_else(|| {
-                                egui::pos2(
-                                    centred.x.clamp(
-                                        inside.left(),
-                                        (inside.right() - size.x).max(inside.left()),
-                                    ),
-                                    centred.y.clamp(
-                                        inside.top(),
-                                        (inside.bottom() - size.y).max(inside.top()),
-                                    ),
-                                )
-                            })
-                    }
-                    None => return None,
-                };
-                let rect = Rect::from_min_size(at, size).expand(3.0);
-                taken.push(rect);
-                placed.push(rect);
-            }
-            Some(placed)
-        };
-        let paint = |items: &[([egui::Pos2; 2], String)], rects: Vec<Rect>| {
-            for ((line, text), back) in items.iter().zip(rects) {
-                let stroke = egui::Stroke::new(1.3, Color32::WHITE);
-                painter.line_segment(*line, stroke);
-                for end in line {
-                    painter.circle_filled(*end, 2.5, Color32::WHITE);
-                }
-                // A leader from the face to a label placed away from it.
-                let nearest = back.clamp(line[1]);
-                if nearest.distance(line[1]) > 4.0 {
-                    painter.line_segment(
-                        [line[1], nearest],
-                        egui::Stroke::new(1.0, Color32::from_white_alpha(150)),
-                    );
-                }
-                painter.rect_filled(back, 3, Color32::from_black_alpha(190));
-                let galley = painter.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE);
-                painter.galley(back.shrink(3.0).min, galley, Color32::WHITE);
-            }
-        };
+        let paint = |items: &[Dimension], rects| drag_handle::paint_labels(painter, items, rects);
         let Some(model) = self.preview_bounds() else {
             if let Some(face) = dragging {
                 let mut at_box = envelope.center();
                 at_box[face.axis()] = face.coordinate(&envelope);
                 let point = cache.to_screen(at_box);
-                let items = [(
-                    [point, point],
-                    format!("{}: {}", face.key(), length(at_box[face.axis()])),
-                )];
+                let items = [Dimension {
+                    line: [point, point],
+                    text: format!("{}: {}", face.key(), length(at_box[face.axis()])),
+                }];
                 if let Some(rects) = place(&items, true) {
                     paint(&items, rects);
                 }
@@ -693,7 +571,10 @@ impl Workspace {
             } else {
                 format!("{} {}", role.name(), length(clearance))
             };
-            ([cache.to_screen(from), cache.to_screen(to)], text)
+            Dimension {
+                line: [cache.to_screen(from), cache.to_screen(to)],
+                text,
+            }
         };
         // The face being dragged first, then by role.
         let rank = |face: &Face| match (Some(*face) == dragging, volume::role(*face, down)) {

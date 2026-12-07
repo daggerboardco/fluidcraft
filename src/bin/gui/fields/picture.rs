@@ -139,12 +139,7 @@ pub(super) fn build_scene(
     boundary: Boundary,
     key: SceneKey,
 ) -> Scene {
-    let [lo, hi] = mesh.bounds;
-    let centre: [f64; 3] = std::array::from_fn(|i| 0.5 * (lo[i] + hi[i]));
-    let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max).max(1e-30);
-    let local = |p: &[f64; 3]| -> [f32; 3] {
-        std::array::from_fn(|i| ((p[i] - centre[i]) / extent) as f32)
-    };
+    let local = |p: &[f64; 3]| local(&mesh.bounds, p);
     let t_of = |value: f64| {
         if range[1] > range[0] {
             (value - range[0]) / (range[1] - range[0])
@@ -158,6 +153,7 @@ pub(super) fn build_scene(
         colors: Vec::new(),
         triangles: Vec::new(),
         slice_polygons: Vec::new(),
+        plane_vertices: Vec::new(),
         boundary_thinned: false,
         range,
         range_label,
@@ -192,6 +188,9 @@ pub(super) fn build_scene(
                     .push([base, base + 1 + j, base + 1 + (j + 1) % n]);
             }
         }
+        scene
+            .plane_vertices
+            .push((*id, scene.positions.len() as u32));
     }
     if boundary != Boundary::Off {
         let total: usize = boundary_faces(mesh)
@@ -222,6 +221,66 @@ pub(super) fn build_scene(
     scene
 }
 
+/// A point of the mesh, in metres, where the scene puts it: centred on the
+/// mesh and scaled to unit extent.
+pub(super) fn local(bounds: &[[f64; 3]; 2], p: &[f64; 3]) -> [f32; 3] {
+    let [lo, hi] = bounds;
+    let extent = extent(bounds);
+    std::array::from_fn(|i| ((p[i] - 0.5 * (lo[i] + hi[i])) / extent) as f32)
+}
+
+/// The largest side of `bounds`, in metres; never zero.
+pub(super) fn extent(bounds: &[[f64; 3]; 2]) -> f64 {
+    let [lo, hi] = bounds;
+    (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max).max(1e-30)
+}
+
+/// The diagonal of `bounds`, in metres.
+pub(super) fn diagonal(bounds: &[[f64; 3]; 2]) -> f64 {
+    let [lo, hi] = bounds;
+    (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// The view's orthographic camera: where a scene position is drawn in a
+/// rect, and how far towards the viewer it is.
+pub(super) struct Projection {
+    right: [f32; 3],
+    up: [f32; 3],
+    back: [f32; 3],
+    centre: egui::Pos2,
+    scale: f32,
+}
+
+impl Projection {
+    pub(super) fn new(rect: Rect, yaw: f64, pitch: f64, zoom: f32, pan: egui::Vec2) -> Self {
+        let (sy, cy) = (yaw as f32).sin_cos();
+        let (sp, cp) = (pitch as f32).sin_cos();
+        Self {
+            right: [cy, -sy, 0.0],
+            up: [sy * sp, cy * sp, cp],
+            back: [-sy * cp, -cy * cp, sp],
+            centre: rect.center() + pan,
+            scale: rect.width().min(rect.height()) * 0.8 * zoom,
+        }
+    }
+    /// Where scene position `p` is drawn.
+    pub(super) fn screen(&self, p: &[f32; 3]) -> egui::Pos2 {
+        self.centre
+            + vec2(
+                dot(p, &self.right) * self.scale,
+                -dot(p, &self.up) * self.scale,
+            )
+    }
+    /// How far towards the viewer scene position `p` is.
+    pub(super) fn depth(&self, p: &[f32; 3]) -> f32 {
+        dot(p, &self.back)
+    }
+}
+
+fn dot(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 /// Orthographic projection, triangles drawn far to near (painter's order).
 pub(super) fn project(
     scene: &Scene,
@@ -231,15 +290,8 @@ pub(super) fn project(
     zoom: f32,
     pan: egui::Vec2,
 ) -> egui::Mesh {
-    let (sy, cy) = (yaw as f32).sin_cos();
-    let (sp, cp) = (pitch as f32).sin_cos();
-    let right = [cy, -sy, 0.0];
-    let up = [sy * sp, cy * sp, cp];
-    let back = [-sy * cp, -cy * cp, sp];
-    let dot = |a: &[f32; 3], b: &[f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let scale = rect.width().min(rect.height()) * 0.8 * zoom;
-    let centre = rect.center() + pan;
-    let depth: Vec<f32> = scene.positions.iter().map(|p| dot(p, &back)).collect();
+    let camera = Projection::new(rect, yaw, pitch, zoom, pan);
+    let depth: Vec<f32> = scene.positions.iter().map(|p| camera.depth(p)).collect();
     let mut order: Vec<u32> = (0..scene.triangles.len() as u32).collect();
     order.sort_unstable_by(|a, b| {
         let d = |t: u32| {
@@ -251,10 +303,7 @@ pub(super) fn project(
     let mut out = egui::Mesh::default();
     out.vertices.reserve(scene.positions.len());
     for (p, c) in scene.positions.iter().zip(&scene.colors) {
-        out.colored_vertex(
-            centre + vec2(dot(p, &right) * scale, -dot(p, &up) * scale),
-            *c,
-        );
+        out.colored_vertex(camera.screen(p), *c);
     }
     out.indices.reserve(order.len() * 3);
     for t in order {

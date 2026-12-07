@@ -1195,7 +1195,7 @@ fn the_selected_box_shows_its_clearances_as_dimensions() {
         for (face, at) in app.volume_handles_drawn() {
             for (text, rect) in &labels {
                 assert!(
-                    rect.clamp(at).distance(at) > crate::volume_view::HANDLE_REACH,
+                    rect.clamp(at).distance(at) > crate::drag_handle::HANDLE_REACH,
                     "{size:?}: {text} over {face:?}'s handle"
                 );
             }
@@ -1338,7 +1338,7 @@ fn the_selected_box_has_room_and_its_handles_never_overlap() {
             for (i, (face, at)) in handles.iter().enumerate() {
                 for (other, its) in &handles[i + 1..] {
                     assert!(
-                        at.distance(*its) > 2. * crate::volume_view::HANDLE_REACH,
+                        at.distance(*its) > 2. * crate::drag_handle::HANDLE_REACH,
                         "{size:?} yaw {yaw} pitch {pitch}: {face:?} and {other:?} overlap"
                     );
                 }

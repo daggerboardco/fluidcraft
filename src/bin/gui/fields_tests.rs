@@ -414,7 +414,11 @@ fn results_controls_bind_retained_case_not_active_setup() {
 }
 
 #[cfg(feature = "gui-tests")]
-fn named(tree: &egui::accesskit::TreeUpdate, node: &egui::accesskit::Node, name: &str) -> bool {
+pub(super) fn named(
+    tree: &egui::accesskit::TreeUpdate,
+    node: &egui::accesskit::Node,
+    name: &str,
+) -> bool {
     node.label()
         .is_some_and(|l| l == name || l.starts_with(&format!("{name}: ")))
         || node.labelled_by().iter().any(|id| {
@@ -1001,7 +1005,8 @@ fn section_canvas_is_a_named_image_and_a_named_tab_stop() {
         canvas[0].1.description(),
         Some(
             format!(
-                "{summary} Legend in m/s; Shift+F10 for its Units. {}",
+                "{summary} {}Legend in m/s; Shift+F10 for its Units. {}",
+                view.handle_description(true),
                 super::FIELD_VIEW_KEYS
             )
             .as_str()
@@ -1543,7 +1548,7 @@ fn slice_adds_a_selected_slice_and_says_so_when_nothing_is_loaded() {
 /// A Results page with the grid loaded (Plane 1 on the default plane),
 /// drawn with the Design study tree and task pane at `size`.
 #[cfg(feature = "gui-tests")]
-fn slices_app(ctx: &egui::Context, size: egui::Vec2) -> crate::Workspace {
+pub(super) fn slices_app(ctx: &egui::Context, size: egui::Vec2) -> crate::Workspace {
     use crate::stage_layout_tests::frame_at;
     let mut app = crate::Workspace {
         stage: 5,
@@ -2273,7 +2278,12 @@ fn field_compass(
 
 /// A click (press and release) at `at`.
 #[cfg(feature = "gui-tests")]
-fn click_at(app: &mut crate::Workspace, ctx: &egui::Context, size: egui::Vec2, at: egui::Pos2) {
+pub(super) fn click_at(
+    app: &mut crate::Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    at: egui::Pos2,
+) {
     for pressed in [true, false] {
         crate::stage_layout_tests::frame_at(
             app,
@@ -2422,9 +2432,10 @@ fn results_compass_drag_orbits_and_a_drag_elsewhere_is_unchanged() {
             "{size:?}: ({}, {})",
             app.fields.yaw, app.fields.pitch
         );
-        // Elsewhere the left button orbits and the middle one pans, as before.
+        // Elsewhere the left button orbits and the middle one pans, as before
+        // (away from the selected Plane's handle at the centre, #195).
         let (rect, _) = field_compass(&mut app, &ctx, size);
-        let from = rect.center();
+        let from = rect.center() + vec2(-90.0, 60.0);
         let steps = [vec2(10.0, 0.0), vec2(30.0, 4.0), vec2(50.0, 8.0)].map(|d| from + d);
         let (yaw, pitch) = (app.fields.yaw, app.fields.pitch);
         drag(
