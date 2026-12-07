@@ -290,3 +290,46 @@ fn fit_takes_in_the_whole_box_with_the_model_in_its_frame() {
     }
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// The box is the size set under Geometry, or the box the case generates
+/// (around the model, or the baseline box without one); it is drawn only
+/// on External flow's Boundary conditions branch.
+#[test]
+fn the_box_drawn_is_the_case_box_and_only_on_boundary_conditions() {
+    use fluidcraft::meshing::{generated_box, BASELINE_BOX};
+    let ctx = context();
+    let size = SIZES[0];
+    // The generated box around the model.
+    let (mut app, root) = pipe_outside("volume-which");
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert!(app.volume_cache.is_some());
+    let model = app.preview_bounds().unwrap();
+    assert_eq!(app.volume_box(), Some(generated_box(&model)));
+    // The size set.
+    app.domain.enabled = true;
+    app.domain.fit_around(model);
+    app.domain.setup.envelope_max[0] += 1.;
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert_eq!(app.volume_box(), Some(app.domain.setup.envelope()));
+    // Not on another branch, nor for Internal flow.
+    app.navigate(Route::Setup(GEOMETRY));
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert!(app.volume_box().is_none() && app.volume_cache.is_none());
+    app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+    app.domain.set_internal(true);
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert!(app.volume_box().is_none() && app.volume_cache.is_none());
+    let _ = std::fs::remove_dir_all(root);
+    // A new study without a model: the baseline box, drawn on its own.
+    let mut app = Workspace {
+        home_page: false,
+        ..Default::default()
+    };
+    app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+    frame_at(&mut app, &ctx, size, vec![]);
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert_eq!(app.volume_box(), Some(BASELINE_BOX));
+    let at = volume_point(&app, Face::ZMax);
+    click_at(&mut app, &ctx, size, at, PRIMARY, NONE);
+    assert_eq!(app.selected_face, Some(Face::ZMax));
+}

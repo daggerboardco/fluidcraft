@@ -2026,6 +2026,39 @@ relaxationFactors
 mod tests {
     use super::*;
 
+    /// The 3D view draws the baseline box as the External volume of a study
+    /// with neither a model nor a set size (#184): the baseline
+    /// `blockMeshDict`'s corners are its corners.
+    #[test]
+    fn the_baseline_box_is_the_baseline_block_mesh() {
+        let b = meshing::BASELINE_BOX;
+        let vertices = BLOCK_MESH_DICT
+            .split("vertices")
+            .nth(1)
+            .and_then(|rest| rest.split(");").next())
+            .unwrap();
+        let corners: Vec<[f64; 3]> = vertices
+            .lines()
+            .filter_map(|l| {
+                l.trim()
+                    .strip_prefix('(')?
+                    .strip_suffix(')')
+                    .map(str::to_owned)
+            })
+            .map(|l| {
+                let v: Vec<f64> = l.split_whitespace().map(|c| c.parse().unwrap()).collect();
+                [v[0], v[1], v[2]]
+            })
+            .collect();
+        assert_eq!(corners.len(), 8);
+        for c in corners {
+            for i in 0..3 {
+                assert!(c[i] == b.min[i] || c[i] == b.max[i], "{c:?}");
+            }
+        }
+        assert!(BLOCK_MESH_DICT.contains("scale     1.0;"));
+    }
+
     /// Every OpenFOAM tool runs in its Case folder; one whose path OpenFOAM
     /// refuses gets the case's configDict first (docs/adr/0024), and the
     /// MPI launcher's ranks too.
