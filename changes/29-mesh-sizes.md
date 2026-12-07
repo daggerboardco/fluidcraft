@@ -11,6 +11,19 @@
   is a mesh, run Autosize first when no size is set. A boundary condition that renames
   faces carries their sizes. Not yet: Spread changes, Suppress/Resume, the Resolution
   factor and Surface/Gap refinement (#46).
+- Mesh sizing in the case writer (#29, docs/adr/0012): **Autosize** gives every surface of
+  the Fluid region a size from the geometry (an opening's hydraulic diameter over 20, walls
+  the smallest opening size), a Size adjustment scales chosen surfaces, and each size is
+  written as the nearest snappyHexMesh refinement level. An approximate cell count comes
+  with it. Internal-flow settings keep the sizes (`sizes`), the Layer factor and the Layer
+  gradation; settings saved before read as unsized and are written unchanged. Wall layers
+  are a stack 0.45 of the local cell high, grown by 1.2 (ADR 0012), instead of a last layer
+  half a cell thick: up to 20 layers (was 10), in the app's Wall layers field too. The
+  laminar straight-pipe check now measures −0.62 % (dp/dx) and −0.68 % (centreline) against
+  Poiseuille (was −0.42 % and −0.51 %). The pipe example's turbulent case sets a Layer
+  factor of 1.2, keeping its first cell centre at y+ ≈ 2.5 (at 0.45 it would be y+ ≈ 0.95).
+  On the pipe example Autosize meshes 252,507 cells (about 265,000 estimated), checkMesh OK,
+  three wall layers on 99.7 % of the wall.
 
 ### Removed
 
