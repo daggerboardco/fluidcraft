@@ -70,9 +70,10 @@ centred at x = y = 0, in an External volume from (−40, −30, 0) to (120, 30, 
 Inlet (x minimum) 0.3 m/s, so Re = U D / ν ≈ 214; outlet (x maximum) 0 Pa. Background
 cells 4 mm, the writer's surface refinement on the body (2–3 halvings), and a `wake`
 refinement region from (−10, −15, 0) to (90, 15, 30) mm with 1 mm cells: 108 594 cells.
-Time step as the writer generates it (adaptive, maximum Courant number 1). Run control
-is not in the setup yet (#160), so each run edits only the generated `controlDict`:
-`endTime` as below, `writeInterval` 0.05 s and `purgeWrite` 0.
+Run control from the Solve settings (#160): a fixed time step of 0.5 ms (no adaptive
+time stepping), the stop time below, the flow saved every 0.05 s and every saved time
+kept. The largest Courant number at each run's final time, from OpenFOAM's `CourantNo`
+function object, is 0.28–0.32; the test requires it below 1.
 
 ### Slip sides carry the flow; walls hold it
 
@@ -84,9 +85,9 @@ normal for the flow through it), as `slip` writes no face values to the saved fi
 
 | Side group | Slip: mean speed on the faces | Slip: largest | Slip: through the face | Wall: largest speed |
 |---|---|---|---|---|
-| `lowerWall` (y min) | 0.3124 m/s (104 % of inlet) | 0.3451 m/s | 0 | 0 |
-| `upperWall` (y max) | 0.3125 m/s (104 %) | 0.3451 m/s | 0 | 0 |
-| `sideWalls` (z ends) | 0.3138 m/s (105 %) | 0.4206 m/s | 0 | 0 |
+| `lowerWall` (y min) | 0.3124 m/s (104 % of inlet) | 0.3455 m/s | 0 | 0 |
+| `upperWall` (y max) | 0.3125 m/s (104 %) | 0.3455 m/s | 0 | 0 |
+| `sideWalls` (z ends) | 0.3140 m/s (105 %) | 0.4206 m/s | 0 | 0 |
 
 With Slip the flow moves along the side faces at about the inlet speed (a little above
 it, accelerated past the body) and none passes through them; with walls the face
@@ -103,21 +104,34 @@ does not decide it. The largest cross-stream speed |Uy| there is printed alongsi
 
 | Section (x) | Peak vorticity, first order | Second order | Second / first | Peak \|Uy\|, first order | Second order |
 |---|---|---|---|---|---|
-| 1 D (15 mm) | 93.5 1/s | 160.2 1/s | 1.71 | 0.016 m/s | 0.053 m/s |
-| 3 D (35 mm) | 54.1 1/s | 115.4 1/s | 2.13 | 0.024 m/s | 0.090 m/s |
-| 5 D (55 mm) | 37.4 1/s | 91.4 1/s | 2.44 | 0.013 m/s | 0.125 m/s |
+| 1 D (15 mm) | 93.2 1/s | 157.5 1/s | 1.69 | 0.016 m/s | 0.057 m/s |
+| 3 D (35 mm) | 54.0 1/s | 112.9 1/s | 2.09 | 0.024 m/s | 0.114 m/s |
+| 5 D (55 mm) | 37.4 1/s | 108.4 1/s | 2.89 | 0.013 m/s | 0.144 m/s |
 
 With first order the peak vorticity falls by 60 % from 1 D to 5 D; with second order by
-43 %, and the wake starts to swing across (|Uy| up to 42 % of the inlet speed at 5 D,
-against 8 % with first order). The test asserts a higher peak with second order on
+31 %, and the wake starts to swing across (|Uy| up to 48 % of the inlet speed at 5 D,
+against at most 8 % with first order). The test asserts a higher peak with second order on
 every section.
 
 **Limitations.** One mesh and one run length, so no grid or time-step sensitivity is
 claimed; the comparison shows less numerical diffusion, not that either result is
 accurate. 1.5 s is too short to call the shedding periodic, so no Strouhal number is
-measured. Internal flow was already written with second order before #158 (the same
-`Gauss linearUpwind grad(U)`), so the pipe cases V1–V5 in docs/verification.md are
-unaffected by the new default.
+measured. The Courant number is checked at the final time only.
 
-Measured on 2026-12-06: OpenFOAM 14, 4 ranks; about 1.5 min for the two 0.2 s runs and
-6 min for the two 1.5 s runs on a desktop CPU.
+### ADR 0026's condition
+
+ADR 0026 says: "Second order is verified on the examples before release: the pipe
+example and an external case solve to the same docs/verification.md thresholds as
+before (#161), or the default is reconsidered."
+
+- **Pipe:** Internal flow's velocity scheme is the same before and after #158: it was
+  `div(phi,U) Gauss linearUpwind grad(U)` in `src/internal_flow.rs` before 73583aa, and
+  `SolveSettings::fv_schemes` writes that same entry at the default. The pipe cases
+  V1–V5 and the pipe example therefore solve exactly as before; they were not re-run
+  for #161.
+- **External:** no docs/verification.md threshold applies to an External flow case (V6,
+  mass imbalance, is not enforced yet). The runs above solve with second order, and the
+  comparison shows it keeps the wake sharper than first order.
+
+Measured on 2026-12-06: OpenFOAM 14, 4 ranks; about 19 min for all four runs on a
+desktop CPU.

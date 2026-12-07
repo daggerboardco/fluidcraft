@@ -9,9 +9,9 @@
 //! `FLUIDCRAFT_VERIFY_RANKS` (default 4) sets the rank count. Both tests mesh
 //! the same small case through the app's External flow writer: a square
 //! cylinder (10 mm side, 20 mm span) in a 160 × 60 × 30 mm External volume
-//! at Re ≈ 200, with a wake refinement region. Run control is not in the
-//! setup yet (#160), so each test shortens the generated `controlDict`
-//! (`endTime`, `writeInterval`, `purgeWrite`) and keeps everything else.
+//! at Re ≈ 200, with a wake refinement region. The run length comes from
+//! the Solve settings' run control (#160): a fixed 0.5 ms time step, the
+//! flow saved every 0.05 s, and every saved time kept.
 mod common;
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
@@ -21,6 +21,7 @@ use fluidcraft::{
     fields::{self, Limits, Progress},
     flow_metrics,
     of::{self, GeometryProfile},
+    run_control::{RunControl, SaveInterval},
     section::{Axis, Plane},
     solve_settings::{Advection, SolveSettings},
 };
@@ -32,6 +33,10 @@ const SPEED: f64 = 0.3;
 /// The square cylinder's side, m; it spans z = 5…25 mm, centred at the origin in x and y.
 const SIDE: f64 = 0.010;
 const SIDE_GROUPS: [&str; 3] = ["lowerWall", "upperWall", "sideWalls"];
+/// The fixed time step, s: about 0.45 m/s at most over the smallest
+/// cells (0.5 mm, the body's surface refinement) gives a Courant number
+/// near 0.45; each run checks it at its final time (measured about 0.3).
+const TIME_STEP: f64 = 0.0005;
 
 fn ranks() -> usize {
     std::env::var("FLUIDCRAFT_VERIFY_RANKS")
@@ -95,27 +100,6 @@ fn setup(outer_faces: OuterFaces) -> Setup {
     }
 }
 
-/// Replace `key`'s value in the case's `system/controlDict`.
-fn set_control(case: &Path, key: &str, value: &str) {
-    let path = case.join("system/controlDict");
-    let text = std::fs::read_to_string(&path).unwrap();
-    let mut found = false;
-    let text: String = text
-        .lines()
-        .map(|l| {
-            if l.split_whitespace().next() == Some(key) {
-                found = true;
-                format!("{key} {value};")
-            } else {
-                l.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(found, "controlDict has no {key}");
-    std::fs::write(path, text + "\n").unwrap();
-}
-
 struct Solved {
     case: PathBuf,
     mesh: fields::Mesh,
@@ -140,13 +124,18 @@ async fn solve(dir: &Path, outer_faces: OuterFaces, advection: Advection, end: f
         }),
         Some(&setup(outer_faces)),
         &fluidcraft::initial::FieldInputs::default(),
-        &SolveSettings { advection },
+        &SolveSettings {
+            advection,
+            run_control: Some(RunControl {
+                time_step: TIME_STEP,
+                stop_time: end,
+                time_steps: None,
+                save_interval: SaveInterval::Seconds(0.05),
+            }),
+        },
     )
     .await
     .unwrap();
-    set_control(&case, "endTime", &end.to_string());
-    set_control(&case, "writeInterval", "0.05");
-    set_control(&case, "purgeWrite", "0");
     of::mesh(&case).await.unwrap();
     fluidcraft::reports::execute(&case, "foamRun", ranks())
         .await
@@ -154,11 +143,37 @@ async fn solve(dir: &Path, outer_faces: OuterFaces, advection: Advection, end: f
     let (limits, progress) = (Limits::default(), Progress::default());
     let mesh = fields::load_mesh(&case, &limits, &progress).unwrap();
     let time = latest(&case);
+    let solved = Solved { case, mesh, time };
+    // The Courant number U Δt / Δx at the final time, from OpenFOAM's
+    // CourantNo function object.
+    post_process(&solved, &solved.time, &["-func", "CourantNo"]);
+    let co = largest_cell_value(&solved.case.join(&solved.time).join("Co"));
     println!(
-        "{advection:?}, {outer_faces:?}: {} cells, final time {time} s",
-        mesh.cells
+        "{advection:?}, {outer_faces:?}: {} cells, final time {} s, Δt {TIME_STEP} s, largest Courant number {co:.3}",
+        solved.mesh.cells, solved.time
     );
-    Solved { case, mesh, time }
+    assert!(co < 1., "Courant number {co}");
+    solved
+}
+
+/// The largest cell value of an ASCII scalar field file. Read here rather
+/// than with `fields::load_field`, which needs a field's dimensions and
+/// CourantNo writes `Co` with none (`dimensions [];`).
+fn largest_cell_value(path: &Path) -> f64 {
+    let text = std::fs::read_to_string(path).unwrap();
+    let field = &text[text.find("internalField").expect("internalField")..];
+    let field = &field[..field.find(';').unwrap()];
+    let values = match field.find('(') {
+        Some(open) => &field[open + 1..field.rfind(')').unwrap()],
+        None => field
+            .trim_start_matches("internalField")
+            .trim()
+            .trim_start_matches("uniform"),
+    };
+    values
+        .split_whitespace()
+        .map(|v| v.parse::<f64>().unwrap())
+        .fold(f64::MIN, f64::max)
 }
 
 fn latest(case: &Path) -> String {
