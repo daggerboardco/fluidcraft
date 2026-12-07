@@ -48,7 +48,11 @@ the model is read, after a failed preview, without a current preview or with its
 hidden, the view paints the sentence that its description starts with. With no
 geometry it draws the External volume (a one-metre cube until it is set), otherwise a
 hint to import geometry. On the Results
-branch it is the section-plane field view ([saved results](saved-fields.md)).
+branch it is the section-plane field view ([saved results](saved-fields.md)): a click on a
+drawn Plane selects it, and the selected Plane has a handle at its centre that drags it
+along its normal, snapping to round values in the study's length unit, with its offset
+shown as a dimension while it moves (#195; the External volume's handles, #169, share
+the handle, snapping and label placement code).
 General domain extraction and boundary assignment are explicitly unsupported in this
 initial workspace. Native document save/restore is available; an immutable
 simulation-history workflow remains separate.
@@ -297,8 +301,9 @@ Materials, Mesh, Solve, Results with a plane, Edit menu and View menu open, Edit
 with a fluid and with a solid, Edit scenario environment, bodies under their materials
 with the coloured model, Solve held back by an Unassigned body, and the outside-data
 warning on Materials and Solve, Solve's lightning bolt ready and held back at 1280×800
-and 900×600, and the Geometry and Results views
-focused by a click and by Tab) as PNG
+and 900×600, the Geometry and Results views
+focused by a click and by Tab, and a Plane's handle selected, dragged with its
+dimension and moved, `plane-handle-*` at 1280×800 and 900×600, #195) as PNG
 files into the folder named by FLUIDCRAFT_SHOTS_DIR; the test is ignored otherwise:
 
     FLUIDCRAFT_SHOTS_DIR=<folder> cargo test --features gui-tests --bin fluidcraft-gui screenshot_scenes -- --ignored

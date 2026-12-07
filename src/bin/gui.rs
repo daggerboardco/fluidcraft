@@ -10,6 +10,8 @@ mod commands;
 mod documents;
 #[path = "gui/domain_editor.rs"]
 mod domain_editor;
+#[path = "gui/drag_handle.rs"]
+mod drag_handle;
 #[path = "gui/examples.rs"]
 mod examples;
 #[path = "gui/face_picking.rs"]

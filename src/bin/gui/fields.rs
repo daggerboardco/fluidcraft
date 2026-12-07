@@ -1,5 +1,6 @@
 //! Results stage: colour-mapped slices through the saved mesh, with the
 //! boundary patches for context, read natively and off the UI thread.
+use super::drag_handle;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
 use fluidcraft::{
     fields::{self, Field, Limits, Mesh, PatchKind, Progress},
@@ -104,6 +105,9 @@ struct Scene {
     triangles: Vec<[u32; 3]>,
     /// Polygons drawn per slice, in draw order.
     slice_polygons: Vec<(u32, usize)>,
+    /// Each drawn slice's id and the end of its vertices (#195): the
+    /// slices' vertices come first, in draw order, then the boundary's.
+    slice_vertices: Vec<(u32, u32)>,
     boundary_thinned: bool,
     range: [f64; 2],
     range_label: String,
@@ -193,6 +197,11 @@ pub struct View {
     /// The colour legend's bounds as last drawn (bar and labels).
     #[cfg(test)]
     pub(super) legend: Option<Rect>,
+    /// The selected Plane's handle being dragged (#195).
+    plane_drag: Option<plane_handle::PlaneDrag>,
+    /// Tests: where the dragged Plane's dimension was last drawn.
+    #[cfg(test)]
+    pub(super) dimension_drawn: std::cell::Cell<Option<Rect>>,
 }
 
 /// What the solver's pressure p is shown as (#171): static gage pressure,
@@ -1077,7 +1086,8 @@ impl View {
                         .clamping(egui::SliderClamping::Always),
                 )
                 .labelled_by(label.id);
-            self.adjusting = slider.dragged();
+            // A drag of the Plane's handle in the view adjusts it too.
+            self.adjusting = slider.dragged() || self.plane_drag.is_some();
             if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 self.announce_section = true;
             }
@@ -1278,7 +1288,15 @@ impl View {
                     "Cell values, flat per cell (not interpolated). Boundary: inlet blue, outlet orange, walls translucent grey."
                 });
             });
-        ui.label("Drag to orbit · scroll to zoom · middle-drag to pan.");
+        // Wrapped, not cut short, in a narrow view.
+        ui.add(
+            egui::Label::new(if self.slices.selected_slice().is_some_and(|s| s.visible) {
+                "Click a plane to select it · drag its handle to move it · drag to orbit · scroll to zoom · middle-drag to pan."
+            } else {
+                "Click a plane to select it · drag to orbit · scroll to zoom · middle-drag to pan."
+            })
+            .wrap(),
+        );
         // A named image described by every visible slice's summary. It is a
         // Tab stop: with focus, its keys orbit, pan, zoom and fit (#131).
         let (rect, response) = ui.allocate_exact_size(
@@ -1296,8 +1314,9 @@ impl View {
             .map(|d| format!("{d} "))
             .unwrap_or_default();
         let description = format!(
-            "{animation}{} {legend}{FIELD_VIEW_KEYS}",
-            self.canvas_description()
+            "{animation}{} {}{legend}{FIELD_VIEW_KEYS}",
+            self.canvas_description(),
+            self.handle_description()
         );
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Image);
@@ -1328,11 +1347,36 @@ impl View {
                 .input(|i| i.pointer.press_origin())
                 .is_some_and(|p| compass.contains(p) && response.rect.contains(p));
         let over_compass = response.hover_pos().is_some_and(|p| compass.contains(p));
+        // The selected Plane's handle (#195): a press on it drags the Plane
+        // along its normal instead of orbiting.
+        let handle = self.plane_handle(&mesh, rect);
+        let near_handle = |at: egui::Pos2| {
+            handle.is_some_and(|h| drag_handle::nearest(&[(h.id, h.at)], at).is_some())
+        };
+        let on_handle = !on_compass
+            && ui
+                .input(|i| i.pointer.press_origin())
+                .is_some_and(|p| response.rect.contains(p) && near_handle(p));
+        if on_handle && response.drag_started_by(egui::PointerButton::Primary) {
+            if let (Some(h), Some(at)) = (handle, ui.input(|i| i.pointer.press_origin())) {
+                self.start_plane_drag(&h, at);
+            }
+        }
+        if let Some(drag) = self.plane_drag {
+            if response.dragged_by(egui::PointerButton::Primary) {
+                if let Some(now) = response.interact_pointer_pos() {
+                    self.drag_plane(drag, now, &mesh);
+                }
+            }
+            if !response.dragged() || response.drag_stopped() {
+                self.end_plane_drag();
+            }
+        }
         if on_compass {
             // The compass's drag, or a click on its tips and fit chip.
         } else if response.dragged_by(egui::PointerButton::Middle) {
             self.pan += ui.input(|i| i.pointer.delta());
-        } else if response.dragged() {
+        } else if response.dragged() && !on_handle && self.plane_drag.is_none() {
             let delta = ui.input(|i| i.pointer.delta());
             self.yaw += delta.x as f64 * 0.01;
             self.pitch = (self.pitch + delta.y as f64 * 0.01).clamp(-1.55, 1.55);
@@ -1364,6 +1408,15 @@ impl View {
             let mesh = project(scene, rect, self.yaw, self.pitch, self.zoom, self.pan);
             self.projected = Some((view, Arc::new(mesh)));
         }
+        // A click on a drawn Plane selects it, as its row does (#195).
+        let picked =
+            (response.clicked_by(egui::PointerButton::Primary) && !on_compass && !on_handle)
+                .then(|| {
+                    response
+                        .interact_pointer_pos()
+                        .and_then(|at| self.plane_at(at))
+                })
+                .flatten();
         // The picture, painted as Export video paints each frame (#143).
         let legend = paint_picture(
             &painter,
@@ -1379,6 +1432,13 @@ impl View {
         );
         // A slice that misses the fluid says so in its row and the task
         // pane, not over the view.
+        #[cfg(test)]
+        self.dimension_drawn.set(None);
+        // Painted from the camera as it is now: the view may have turned.
+        if let Some(handle) = self.plane_handle(&mesh, rect) {
+            let hovered = response.hover_pos().is_some_and(near_handle) && !over_compass;
+            self.paint_plane_handle(&painter, &handle, hovered, legend, &mesh);
+        }
         if self.cuts.values().any(|c| c.cutting.is_some()) {
             painter.text(
                 rect.left_top() + vec2(10.0, 10.0),
@@ -1411,6 +1471,9 @@ impl View {
         }
         if ring {
             super::accessibility::focus_ring(&painter, rect);
+        }
+        if let Some(id) = picked.filter(|id| self.slices.selected() != Some(*id)) {
+            self.select_slice(id);
         }
         if let Some(legend) = legend_response {
             legend.context_menu(|ui| self.legend_menu(ui));
@@ -1622,6 +1685,8 @@ fn number(v: f64) -> String {
 mod animation_control;
 #[path = "fields/picture.rs"]
 mod picture;
+#[path = "fields/plane_handle.rs"]
+mod plane_handle;
 #[cfg(test)]
 pub(super) use picture::color;
 #[cfg(test)]
