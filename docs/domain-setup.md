@@ -1,10 +1,10 @@
 # Supported domain and boundary setup
 
-The Flow box (Geometry stage, External flow), the inlet velocity and outlet pressure
+The External volume (Geometry stage, External flow), the inlet velocity and outlet pressure
 (Boundary conditions) and the cell size (Mesh) share one explicit setup, enabled with
-Set the flow box. Edits apply to the open case: once the case exists, its files are
+Set the External volume. Edits apply to the open case: once the case exists, its files are
 written again at once (see [GUI](gui.md#stages-in-study-order)). Fit envelope uses
-current preview bounds without changing the inlet or pressure. Without Set the flow box
+current preview bounds without changing the inlet or pressure. Without Set the External volume
 the historical generation defaults are kept.
 
 The companion CLI accepts the same engine settings as JSON:
@@ -53,7 +53,7 @@ changed dictionaries. Opening never applies settings or starts tools.
 
 ## Refinement regions
 
-A refinement region is a shape in the Flow box meshed with smaller cells than the
+A refinement region is a shape in the External volume meshed with smaller cells than the
 rest; it never makes cells coarser (#129). The command line takes them in `--domain`
 as a `refinement_regions` list, in metres like the rest of it:
 
@@ -75,7 +75,7 @@ model can't have a region's name there, a model file named `region` or `region_.
 is written as `importedSurface`, like other names the mesher can't take.
 
 Refused before any file is written: a `cell_size` not smaller than the base cell
-size, a region that doesn't overlap the Flow box (one partly outside is meshed only
+size, a region that doesn't overlap the External volume (one partly outside is meshed only
 inside it), a box whose minimum is not below its maximum, a number that is not
 finite, an empty or repeated name or one with anything but letters, digits and
 underscores, an unknown key, a `cell_size` more than 30 halving steps below the base
