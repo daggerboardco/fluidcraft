@@ -1418,7 +1418,7 @@ impl Workspace {
         } else if !self.geometry.is_empty() && !self.preview_ready() {
             Some("Preview the geometry before creating the case.".into())
         } else if !self.domain.valid(self.preview_bounds()) {
-            Some("Fix the flow box in Geometry.".into())
+            Some("Fix the External volume in Geometry.".into())
         } else if !(self.scale.is_finite() && self.scale > 0.0) {
             Some("This document's geometry scale is invalid.".into())
         } else if self.scenario_snapshot().is_none()

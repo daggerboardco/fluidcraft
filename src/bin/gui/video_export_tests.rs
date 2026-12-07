@@ -1009,7 +1009,7 @@ fn export_progress_stays_on_the_toolbar_after_the_animation_controls_at_every_si
                 .and_then(|n| n.bounds())
                 .unwrap_or_else(|| panic!("{size:?}: no {name}"))
         };
-        let (slice, view) = (bounds("Slice"), bounds("Field section view"));
+        let (slice, view) = (bounds("Plane"), bounds("Field section view"));
         let controls = [ANIMATE, EXPORT_VIDEO, LOOP, STEP_BACK, PLAY, STEP_FORWARD].map(&bounds);
         let (bar, cancel) = (bounds(EXPORT_PROGRESS), bounds(CANCEL_EXPORT));
         // Nothing runs off the toolbar or over Solve and Slice.

@@ -157,7 +157,7 @@ fn loading_chooses_the_default_plane_and_summarises_it() {
     assert_eq!(section.cell_count(), 8);
     assert_eq!(
         view.summary_text(),
-        "Slice 1: Y = 0.5000 m, |U| at time 1: min 0 m/s, max 7.000 m/s, area-weighted mean 3.500 m/s, over 8 cells"
+        "Plane 1: Y = 0.5000 m, |U| at time 1: min 0 m/s, max 7.000 m/s, area-weighted mean 3.500 m/s, over 8 cells"
     );
     assert_eq!(view.status, view.summary_text(), "the summary is announced");
     assert_eq!((view.yaw, view.pitch), orientation(Axis::Y));
@@ -181,7 +181,7 @@ fn moving_the_plane_recuts_and_reports_a_miss() {
     view.synchronize(&ctx, "saved-case", false);
     assert_eq!(
         view.summary_text(),
-        "Slice 1: Z = 9.000 m. Doesn't cut the fluid at this offset"
+        "Plane 1: Z = 9.000 m. Doesn't cut the fluid at this offset"
     );
 }
 
@@ -200,7 +200,7 @@ fn scene_colours_the_section_and_shows_boundary_patches() {
     let boundary_faces: usize = mesh.patches.iter().map(|p| p.len).sum();
     assert_eq!(with.triangles.len(), 32 + 2 * boundary_faces);
     assert_eq!(without.range, [0.0, 7.0]);
-    assert_eq!(with.range_label, "visible slices range");
+    assert_eq!(with.range_label, "visible planes range");
     assert!(without.colors.contains(&color(0.0)) && without.colors.contains(&color(1.0)));
     assert!(with.colors.contains(&patch_color(PatchKind::Inlet)));
     assert!(with.colors.contains(&patch_color(PatchKind::Outlet)));
@@ -269,7 +269,7 @@ fn files_load_off_the_ui_thread_with_progress_and_announcement() {
     assert_eq!(view.plane(), Some((Axis::Y, 0.25)));
     assert!(view
         .summary_text()
-        .starts_with("Slice 1: Y = 250.0 mm, |U| at time 2: min 0 m/s, max 29.00 m/s"));
+        .starts_with("Plane 1: Y = 250.0 mm, |U| at time 2: min 0 m/s, max 29.00 m/s"));
     assert_eq!(view.status, view.summary_text());
     // A second field reuses the loaded mesh.
     let mesh = view.mesh.clone().unwrap();
@@ -459,9 +459,9 @@ fn results_controls_expose_accessible_names_and_summary() {
             "Saved time",
             "Field",
             "Load saved field",
-            "Slice normal",
-            "Slice offset [m]",
-            "Default slice plane",
+            "Plane normal",
+            "Plane offset [m]",
+            "Default plane",
             "Show boundary surfaces",
         ] {
             assert!(
@@ -478,11 +478,11 @@ fn results_controls_expose_accessible_names_and_summary() {
         assert!(tree
             .nodes
             .iter()
-            .any(|(_, n)| named(&tree, n, "Slice normal") && n.value() == Some("Y")));
+            .any(|(_, n)| named(&tree, n, "Plane normal") && n.value() == Some("Y")));
         assert!(tree
             .nodes
             .iter()
-            .any(|(_, n)| named(&tree, n, "Slice offset [m]")
+            .any(|(_, n)| named(&tree, n, "Plane offset [m]")
                 && n.role() == Role::Slider
                 && n.numeric_value() == Some(0.5)));
         // The text summary is in the tree, and announced politely.
@@ -876,7 +876,7 @@ fn a_worker_cut_announces_only_the_summary_after_loading() {
     wait(&mut view, &ctx, "big-case");
     assert!(
         view.summary_text()
-            .starts_with("Slice 1: Z = 1000 mm, |U| at time 1:"),
+            .starts_with("Plane 1: Z = 1000 mm, |U| at time 1:"),
         "{}",
         view.summary_text()
     );
@@ -1037,10 +1037,7 @@ fn section_canvas_is_a_named_image_and_a_named_tab_stop() {
         );
         stops.push(name.unwrap());
     }
-    assert!(
-        stops.iter().any(|n| n == "Default slice plane"),
-        "{stops:?}"
-    );
+    assert!(stops.iter().any(|n| n == "Default plane"), "{stops:?}");
     assert!(
         stops.iter().any(|n| n == "Field section view"),
         "the view takes focus for its keys: {stops:?}"
@@ -1086,12 +1083,12 @@ fn status_updates_are_paced_so_the_latest_is_announced() {
     std::thread::sleep(STATUS_GAP);
     assert_eq!(shown(&mut view).as_deref(), Some("Loading p at time 1…"));
     // The outcome arrives at once: it waits, superseding nothing heard.
-    view.status = "Slice 1: Y = 0.5000 m, p at time 1: …".into();
+    view.status = "Plane 1: Y = 0.5000 m, p at time 1: …".into();
     assert_eq!(shown(&mut view).as_deref(), Some("Loading p at time 1…"));
     std::thread::sleep(STATUS_GAP);
     assert_eq!(
         shown(&mut view).as_deref(),
-        Some("Slice 1: Y = 0.5000 m, p at time 1: …")
+        Some("Plane 1: Y = 0.5000 m, p at time 1: …")
     );
     // A message replaced while waiting is skipped; the latest is shown.
     view.status = "first".into();
@@ -1117,7 +1114,7 @@ fn boundary_can_be_coloured_by_the_field() {
     let kind = one_slice_scene(&mesh, &section, &field, Boundary::Kind);
     assert_eq!(by.triangles.len(), kind.triangles.len());
     assert_eq!(by.range, [0.0, 7.0]);
-    assert_eq!(by.range_label, "slices and boundary range");
+    assert_eq!(by.range_label, "planes and boundary range");
     for k in [PatchKind::Inlet, PatchKind::Outlet, PatchKind::Wall] {
         assert!(!by.colors.contains(&patch_color(k)), "{k:?}");
     }
@@ -1165,13 +1162,13 @@ fn a_stale_cut_is_discarded_and_summaries_name_their_own_plane() {
         assert_eq!(s.plane, view.current_plane(), "stale section shown");
     }
     assert!(
-        !view.status.starts_with("Slice 1: Z = 0.5500 m") || view.section().is_some(),
+        !view.status.starts_with("Plane 1: Z = 0.5500 m") || view.section().is_some(),
         "{}",
         view.status
     );
     wait(&mut view, &ctx, "big-case");
     assert!(
-        view.summary_text().starts_with("Slice 1: Z = 550.0 mm"),
+        view.summary_text().starts_with("Plane 1: Z = 550.0 mm"),
         "{}",
         view.summary_text()
     );
@@ -1184,13 +1181,13 @@ fn a_stale_cut_is_discarded_and_summaries_name_their_own_plane() {
     .unwrap();
     assert!(
         view.selected_summary_for(&old)
-            .starts_with("Slice 1: Z = 1000 mm"),
+            .starts_with("Plane 1: Z = 1000 mm"),
         "{}",
         view.selected_summary_for(&old)
     );
 }
 
-/// The same outcome again (Default slice plane pressed twice) is announced
+/// The same outcome again (Default plane pressed twice) is announced
 /// again: the live region empties for a moment and refills. The node stays.
 #[cfg(feature = "gui-tests")]
 #[test]
@@ -1217,7 +1214,7 @@ fn a_repeated_outcome_is_announced_again() {
     };
     assert_eq!(shown(&mut view), summary);
     std::thread::sleep(STATUS_GAP);
-    // What Default slice plane does when the plane is already the default.
+    // What Default plane does when the plane is already the default.
     view.announce_section = true;
     let mut seen = vec![shown(&mut view)];
     for _ in 0..3 {
@@ -1510,11 +1507,11 @@ fn slice_adds_a_selected_slice_and_says_so_when_nothing_is_loaded() {
         .iter()
         .map(|s| s.name.as_str())
         .collect();
-    assert_eq!(names, ["Slice 1", "Slice 2"]);
+    assert_eq!(names, ["Plane 1", "Plane 2"]);
     let new = app.fields.slices.selected_slice().unwrap();
     assert_eq!(
         (new.name.as_str(), new.axis),
-        ("Slice 2", Axis::X),
+        ("Plane 2", Axis::X),
         "selected, on an unused axis"
     );
     let mut focus = None;
@@ -1529,21 +1526,21 @@ fn slice_adds_a_selected_slice_and_says_so_when_nothing_is_loaded() {
     assert!(
         focus
             .as_deref()
-            .is_some_and(|f| f.starts_with("Slice normal")),
+            .is_some_and(|f| f.starts_with("Plane normal")),
         "{focus:?}"
     );
     assert!(
-        app.fields.status.starts_with("Slice 2: X = 2000 mm"),
+        app.fields.status.starts_with("Plane 2: X = 2000 mm"),
         "{}",
         app.fields.status
     );
     // Nothing to slice before a field is loaded: said, nothing else.
     app.fields = View::default();
     assert_eq!(app.toolbar_slice(), Slice::NothingLoaded);
-    assert_eq!(app.status, "Load a saved field first, then slice it.");
+    assert_eq!(app.status, "Load a saved field first, then add a plane.");
 }
 
-/// A Results page with the grid loaded (Slice 1 on the default plane),
+/// A Results page with the grid loaded (Plane 1 on the default plane),
 /// drawn with the Design study tree and task pane at `size`.
 #[cfg(feature = "gui-tests")]
 fn slices_app(ctx: &egui::Context, size: egui::Vec2) -> crate::Workspace {
@@ -1633,7 +1630,7 @@ fn the_tree_nests_slices_under_results_with_eye_toggles() {
             .last()
             .unwrap();
         let names: Vec<&str> = app.slice_rows.iter().map(|(_, _, n)| n.as_str()).collect();
-        assert_eq!(names, ["Slice 1", "Slice 2"], "{size:?}");
+        assert_eq!(names, ["Plane 1", "Plane 2"], "{size:?}");
         let results = app.branch_rect(crate::study_tree::Branch::Results);
         for (rect, _, _) in &app.slice_rows {
             assert!(
@@ -1642,9 +1639,9 @@ fn the_tree_nests_slices_under_results_with_eye_toggles() {
             );
         }
         let tree = out.platform_output.accesskit_update.unwrap();
-        let one = node_description(&tree, "Slice 1").unwrap_or_default();
+        let one = node_description(&tree, "Plane 1").unwrap_or_default();
         assert!(
-            one.starts_with("Shown. Slice 1: Y = 500.0 mm, |U| at time 1:"),
+            one.starts_with("Shown. Plane 1: Y = 500.0 mm, |U| at time 1:"),
             "{size:?}: {one}"
         );
         // The eye: the one icon drawn in the slice's row.
@@ -1665,14 +1662,14 @@ fn the_tree_nests_slices_under_results_with_eye_toggles() {
             !app.fields.slices.get(id).unwrap().visible,
             "{size:?}: hidden"
         );
-        assert_eq!(app.fields.status, "Slice 1 hidden");
-        assert_eq!(app.fields.slices.selected_slice().unwrap().name, "Slice 2");
+        assert_eq!(app.fields.status, "Plane 1 hidden");
+        assert_eq!(app.fields.slices.selected_slice().unwrap().name, "Plane 2");
         let tree = frame_at(&mut app, &ctx, size, vec![])
             .platform_output
             .accesskit_update
             .unwrap();
         assert!(
-            node_description(&tree, "Slice 1").is_some_and(|d| d.starts_with("Hidden. Slice 1:"))
+            node_description(&tree, "Plane 1").is_some_and(|d| d.starts_with("Hidden. Plane 1:"))
         );
         click(&mut app, &ctx, size, eye.center());
         assert!(
@@ -1685,11 +1682,11 @@ fn the_tree_nests_slices_under_results_with_eye_toggles() {
         assert!(app
             .fields
             .status
-            .starts_with("Slice 1 selected. Slice 1: Y"));
+            .starts_with("Plane 1 selected. Plane 1: Y"));
         // By keyboard: Tab to the row, Enter.
         let two = app.slice_rows[1].1;
         assert!(
-            crate::stage_layout_tests::tree_row_to(&mut app, &ctx, size, "Slice 2"),
+            crate::stage_layout_tests::tree_row_to(&mut app, &ctx, size, "Plane 2"),
             "{size:?}"
         );
         frame_at(
@@ -1716,25 +1713,25 @@ fn slices_hide_and_remove_by_keyboard_with_focus_returned() {
         let mut app = slices_app(&ctx, size);
         app.toolbar_slice();
         frame_at(&mut app, &ctx, size, vec![]);
-        assert!(tab_to_at(&mut app, &ctx, size, "Show Slice 2"), "{size:?}");
+        assert!(tab_to_at(&mut app, &ctx, size, "Show Plane 2"), "{size:?}");
         frame_at(&mut app, &ctx, size, vec![space()]);
         frame_at(&mut app, &ctx, size, vec![]);
         assert!(!app.fields.slices.selected_slice().unwrap().visible);
-        assert_eq!(app.fields.status, "Slice 2 hidden");
+        assert_eq!(app.fields.status, "Plane 2 hidden");
         assert!(
-            tab_to_at(&mut app, &ctx, size, "Remove Slice 2"),
+            tab_to_at(&mut app, &ctx, size, "Remove Plane 2"),
             "{size:?}"
         );
         frame_at(&mut app, &ctx, size, vec![space()]);
-        assert_eq!(app.fields.status, "Removed Slice 2. Slice 1 selected");
+        assert_eq!(app.fields.status, "Removed Plane 2. Plane 1 selected");
         let focus = settled_focus_at(&mut app, &ctx, size);
         assert_eq!(
             focus.as_deref(),
-            Some("Selected slice: Slice 1"),
+            Some("Selected plane: Plane 1"),
             "{size:?}"
         );
         assert!(
-            tab_to_at(&mut app, &ctx, size, "Remove Slice 1"),
+            tab_to_at(&mut app, &ctx, size, "Remove Plane 1"),
             "{size:?}"
         );
         frame_at(&mut app, &ctx, size, vec![space()]);
@@ -1742,7 +1739,7 @@ fn slices_hide_and_remove_by_keyboard_with_focus_returned() {
         assert!(app
             .fields
             .status
-            .starts_with("Removed Slice 1. No slices left"));
+            .starts_with("Removed Plane 1. No planes left"));
         let focus = settled_focus_at(&mut app, &ctx, size);
         assert!(
             focus
@@ -1781,12 +1778,12 @@ fn the_offset_slider_reaches_past_the_fluid() {
         .platform_output
         .accesskit_update
         .unwrap();
-    // Slice 1 is y-normal; the grid spans y 0 to 1 m. With no geometry
+    // Plane 1 is y-normal; the grid spans y 0 to 1 m. With no geometry
     // the offset is in millimetres (the default unit).
     let (lo, hi) = tree
         .nodes
         .iter()
-        .find(|(_, n)| named(&tree, n, "Slice offset [mm]"))
+        .find(|(_, n)| named(&tree, n, "Plane offset [mm]"))
         .map(|(_, n)| {
             (
                 n.min_numeric_value().unwrap(),
@@ -1844,7 +1841,7 @@ fn a_slice_that_misses_says_so_in_its_row_and_pane_not_over_the_view() {
         );
         let tree = out.platform_output.accesskit_update.unwrap();
         assert!(
-            node_description(&tree, "Slice 1").is_some_and(|d| d.contains(super::MISSES)),
+            node_description(&tree, "Plane 1").is_some_and(|d| d.contains(super::MISSES)),
             "{size:?}: the row says it"
         );
         assert!(
@@ -1887,7 +1884,7 @@ fn every_visible_slice_is_drawn_and_described() {
     // Y = 0.5 cuts all eight cells; X = 2 two; Z = 1 four.
     assert_eq!(drawn.iter().map(|(_, n)| *n).collect::<Vec<_>>(), [8, 2, 4]);
     let canvas = node_description(&tree, "Field section view").unwrap();
-    for name in ["Slice 1:", "Slice 2:", "Slice 3:"] {
+    for name in ["Plane 1:", "Plane 2:", "Plane 3:"] {
         assert!(canvas.contains(name), "{canvas}");
     }
     assert_eq!(app.fields.scene.as_ref().unwrap().range, [0.0, 7.0]);
@@ -1901,7 +1898,7 @@ fn every_visible_slice_is_drawn_and_described() {
     assert_eq!(drawn.len(), 2, "the hidden slice is not drawn");
     let canvas = node_description(&tree, "Field section view").unwrap();
     assert!(
-        !canvas.contains("Slice 1:") && canvas.contains("Slice 3:"),
+        !canvas.contains("Plane 1:") && canvas.contains("Plane 3:"),
         "{canvas}"
     );
     // The selected slice's own range.
@@ -1916,7 +1913,7 @@ fn every_visible_slice_is_drawn_and_described() {
     let scene = app.fields.scene.as_ref().unwrap();
     assert_eq!(
         (scene.range, scene.range_label.as_str()),
-        (own, "Slice 3 range")
+        (own, "Plane 3 range")
     );
     assert_ne!(own, other);
     // Shared over the visible slices.
@@ -1926,7 +1923,7 @@ fn every_visible_slice_is_drawn_and_described() {
     let shared = [own[0].min(other[0]), own[1].max(other[1])];
     assert_eq!(
         (scene.range, scene.range_label.as_str()),
-        (shared, "visible slices range")
+        (shared, "visible planes range")
     );
 }
 
@@ -2063,7 +2060,7 @@ fn a_hidden_slice_keeps_its_summary() {
     let row = &loaded.slice_rows()[0];
     assert!(
         row.description
-            .starts_with("Hidden. Slice 1: Y = 0.5000 m, |U|"),
+            .starts_with("Hidden. Plane 1: Y = 0.5000 m, |U|"),
         "{}",
         row.description
     );
@@ -2141,7 +2138,7 @@ fn slice_refuses_past_the_limit() {
         assert_eq!(app.toolbar_slice(), Slice::Created);
     }
     assert_eq!(app.toolbar_slice(), Slice::Full);
-    assert_eq!(app.status, "64 slices at most; remove one first.");
+    assert_eq!(app.status, "64 planes at most; remove one first.");
 }
 
 /// The slice offset is shown and typed in the model's unit and stored in
@@ -2153,18 +2150,18 @@ fn the_slice_offset_shows_and_takes_the_model_unit() {
     for (unit, label, summary) in [
         (
             LengthUnit::Millimetre,
-            "Slice offset [mm]",
-            "Slice 1: Y = 500.0 mm, |U|",
+            "Plane offset [mm]",
+            "Plane 1: Y = 500.0 mm, |U|",
         ),
         (
             LengthUnit::Metre,
-            "Slice offset [m]",
-            "Slice 1: Y = 0.5000 m, |U|",
+            "Plane offset [m]",
+            "Plane 1: Y = 0.5000 m, |U|",
         ),
         (
             LengthUnit::Inch,
-            "Slice offset [in]",
-            "Slice 1: Y = 19.69 in, |U|",
+            "Plane offset [in]",
+            "Plane 1: Y = 19.69 in, |U|",
         ),
     ] {
         let ctx = solidcraft_ui_kit::test_support::context();

@@ -249,7 +249,7 @@ fn download_open_auto_loads_results_and_remove_by_keyboard() {
     assert_eq!(f.app.examples.open, None);
     assert_eq!(ctx.memory(|m| m.focused()), Some(card));
     assert!(f.app.examples.card_hint(0).ends_with("Downloaded"));
-    // Open: an unsaved copy at Results, the saved field loaded on Slice 1
+    // Open: an unsaved copy at Results, the saved field loaded on Plane 1
     // without Discover or Load.
     press(&mut f.app, &ctx, ENTER);
     let output = press(&mut f.app, &ctx, ENTER);
@@ -257,7 +257,7 @@ fn download_open_auto_loads_results_and_remove_by_keyboard() {
     let mut summary = None;
     for _ in 0..2000 {
         let output = frame(&mut f.app, &ctx, vec![]);
-        if !f.app.home_page && f.app.fields.status.starts_with("Slice 1:") {
+        if !f.app.home_page && f.app.fields.status.starts_with("Plane 1:") {
             summary = Some((f.app.fields.status.clone(), output));
             break;
         }
@@ -442,10 +442,10 @@ fn assert_every_stage(app: &mut Workspace, ctx: &egui::Context, e: &Expected) {
         app.status
     );
     assert_eq!(app.stage, RESULTS, "the example opens at Results");
-    // Results shows Slice 1, selected, with the loaded field.
+    // Results shows Plane 1, selected, with the loaded field.
     let slices = app.fields.slices.items();
     assert_eq!(slices.len(), 1, "one slice");
-    assert_eq!(slices[0].name, "Slice 1");
+    assert_eq!(slices[0].name, "Plane 1");
     assert!(slices[0].visible);
     assert_eq!(app.fields.slices.selected(), Some(slices[0].id));
     let mut regions = app.regions.clone().expect("named regions");

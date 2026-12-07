@@ -43,7 +43,7 @@ pub(super) const UNASSIGNED: &str = "Unassigned";
 /// What Materials needs when no body is a fluid.
 pub(super) const NEEDS_FLUID: &str = "assign a fluid to at least one body.";
 /// The label of the flow box around the model in External flow.
-pub(super) const FLOW_BOX: &str = "Flow box";
+pub(super) const FLOW_BOX: &str = "External volume";
 
 /// The Environment pressure field: absolute, in its own unit.
 pub(super) const PRESSURE: Spec<'static> = Spec {
