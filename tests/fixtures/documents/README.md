@@ -21,22 +21,21 @@ version 2's `unit_system`; My Materials reads, saves and reads again.
 | `before-123-templates` | `63612f8` | flow rates, Total pressure, Slip; preferences version 3 before the solver setup answers (#108), which `current` has |
 | `before-58-step-bodies` | `b9c3a75` | conditions waiting for a face (`unplaced_conditions`) and the flow box fit (`flow_box_fits_model`); My Materials version 1; preferences version 3 with the solver setup answers (`solver_setup_declined`, `solver_upgrade_declined`, #108) |
 | `before-158-advection` | #58 (`5fb48b8`) | as `before-58-step-bodies`, and the view says how its hidden bodies are numbered: `"bodies": "file"` with `body:2` hidden (`view_geometry` in `patch.json`); no Solve settings |
-| `before-160-run-control` | #157 (merge of #58 into #158, `ae90225`) | as `before-158-advection`, and the Scenario's Solve settings (`solve_settings`) with first-order advection; no run control |
-| `current` | #160 (`ae5dfb5`) | as `before-160-run-control`, and run control in the Solve settings (`solve_settings.run_control`) |
+| `current` | #159 (merge of #157's `730cb88` into #159, `28def72`) | as `before-158-advection`, and the Scenario's Solve settings (`solve_settings`) with first-order advection; the External volume's outer faces (`domain_setup.outer_faces`) with a wall below |
 
 The numbers in the folder names before `before-123-templates` are pull requests and
 issues of the previous repository ([previous numbers](../../../docs/previous-numbers.md));
-`before-123-templates`, `before-58-step-bodies`, `before-158-advection` and `before-160-run-control` are this repository's #123, #58, #158 and #160.
+`before-123-templates`, `before-58-step-bodies` and `before-158-advection` are this repository's #123, #58 and #158.
 
 Every study is the same: internal flow with inlet, outlet and wall regions, 3 ranks, a
 model in mm (`scale` 0.001), wall layers on, water at 300 K on the body, a 0.004 m cell
 size, a 0.25 m/s inlet velocity; from #148 the Unit system cm and the inlet velocity in
 mm/s; from #182 the outlet pressure in kPa; from #151 an initial condition on the body; from
 `before-58-step-bodies`, a pressure outlet waiting for a face named `vent` (20 Pa) and the flow
-box fit on; from `before-158-advection`, body 2 hidden with bodies numbered by the file; from
-`before-160-run-control`, first-order advection (`"solve_settings": {"advection": "first_order"}`);
-in `current`, run control too: 0.5 ms time steps to 2.5 s, at most 4000, saved every 5 ms
-(`"run_control": {"time_step": 0.0005, "stop_time": 2.5, "time_steps": 4000, "save_interval": {"seconds": 0.005}}`).
+box fit on; from `before-158-advection`, body 2 hidden with bodies numbered by the file; in
+`current`, first-order advection (`"solve_settings": {"advection": "first_order"}`) and a
+wall on the External volume's lower face (`"outer_faces": {"lower": "wall"}` in `domain_setup`,
+kept for External flow like the Flow box's corners; Internal flow refuses it when a case is written).
 A file is the study's document (`study.flc`) and its Study folder's marker
 (`study/.fluidcraft-study`); the tests copy both to a temporary folder before opening.
 Each folder's `patch.json` holds what regenerates it: `setup`, the study's whole saved

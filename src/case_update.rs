@@ -705,6 +705,43 @@ mod tests {
         assert!(update.mesh_changed && !update.mesh_stale());
     }
 
+    /// A side group set to a wall (#159) rewrites the fields whose
+    /// condition differs and the saved setup; the mesh stays current and
+    /// solved results go stale. Back at Slip, the fields are as before.
+    #[tokio::test]
+    async fn a_changed_outer_face_rewrites_its_fields_but_not_the_mesh() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let case = dir.path().join("box");
+        let mut setup = Setup::default();
+        crate::of::create_case_with_setup(
+            &case,
+            false,
+            None,
+            Some(&setup),
+            &crate::initial::FieldInputs::default(),
+        )
+        .await
+        .unwrap();
+        crate::materials::write_case(&case, &material).unwrap();
+        std::fs::create_dir_all(case.join("constant/polyMesh")).unwrap();
+        std::fs::write(case.join("constant/polyMesh/boundary"), "mesh").unwrap();
+        std::fs::create_dir_all(case.join("0.5")).unwrap();
+        let u = || std::fs::read_to_string(case.join("0/U")).unwrap();
+        let slip = u();
+        setup.outer_faces.lower = crate::domain::Side::Wall;
+        let update = update_case(&case, &settings(Some(&setup), &material)).unwrap();
+        assert_eq!(
+            update.changed,
+            ["0/U", "0/nuTilda", "fluidcraft-domain.json"]
+        );
+        assert!(!update.mesh_stale() && update.results_stale());
+        assert!(u().contains("lowerWall { type noSlip; }"), "{}", u());
+        setup.outer_faces.lower = crate::domain::Side::Slip;
+        update_case(&case, &settings(Some(&setup), &material)).unwrap();
+        assert_eq!(u(), slip);
+    }
+
     #[tokio::test]
     async fn a_temperature_edit_rewrites_the_fluid_properties_only() {
         let dir = crate::test_dirs::tempdir().unwrap();

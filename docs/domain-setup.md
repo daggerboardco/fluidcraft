@@ -38,8 +38,9 @@ Internal flow, which meshes a named-region fluid region, is described in
 [internal-flow.md](internal-flow.md).
 
 Patch roles remain fixed: x-min inlet has prescribed U and zeroGradient p; x-max
-outlet has zeroGradient U and prescribed p. y-min lowerWall, y-max upperWall, both
-z sideWalls and the imported solid have noSlip U and zeroGradient p. No new physics
+outlet has zeroGradient U and prescribed p. The imported solid has noSlip U and
+zeroGradient p. The other faces of the box (y-min lowerWall, y-max upperWall, both
+z sideWalls) are Slip/Symmetry unless a wall is chosen ([Outer faces](#outer-faces)). No new physics
 or wall models are added. Initial fields use the selected inlet velocity and outlet
 pressure. Changing the fluid keeps the outlet pressure in Pa as entered (a static
 pressure); the kinematic value in `0/p` follows the new density. With no fluid
@@ -91,6 +92,44 @@ scaled with the other lengths; the app's controls for regions arrive with #132.
 Without an imported solid, the case's mesher settings already refine the whole Flow
 box by one step, so there a region adds cells only from two steps on (a
 `cell_size` of 0.35 × the base cell size or smaller); #136 follows this up.
+
+## Outer faces
+
+The Flow box is the study's **External volume** (CONTEXT.md). Its faces other than the
+inlet and the outlet are in three side groups, each Slip/Symmetry or a no-slip wall
+(#159). The command line takes them in `--domain` as `outer_faces`; a group left out is
+Slip/Symmetry:
+
+~~~json
+"outer_faces": {"lower": "wall"}
+~~~
+
+| Group | Faces (patch) | `slip` (default) | `wall` |
+|---|---|---|---|
+| `lower` | y minimum (`lowerWall`) | `0/U` `slip`; `0/p`, `0/nut`, `0/nuTilda` `zeroGradient` | `0/U` `noSlip`; `0/p`, `0/nut` `zeroGradient`; `0/nuTilda` `fixedValue` 1e-05 |
+| `upper` | y maximum (`upperWall`) | as above | as above |
+| `sides` | both z ends (`sideWalls`) | as above | as above |
+
+Slip/Symmetry is a face with no friction and no flow through it, as for Internal flow's
+surfaces (docs/adr/0010): the flow passes along it freely, so the box does not hold a
+wake like a wind tunnel's walls. A wall is for a side that is a real wall, such as a
+ground plane under a body. The inlet and the outlet keep their conditions whatever is
+chosen.
+
+Every External flow study uses Slip/Symmetry sides unless a wall is chosen, including
+cases written without `--domain` and studies saved before #159 (docs/adr/0026). Before
+#159 the three side groups were always written as no-slip walls, so solving an existing
+External flow study again gives different results (no drag from the sides).
+
+Refused before any file is written, with a message that names it: the inlet or the
+outlet (`Outer faces: the inlet keeps its condition and can't be chosen`), an unknown
+group or value, a group given twice, and outer faces with Internal flow, which has no
+External volume (its surfaces take Boundary conditions instead). The choices are saved
+in `fluidcraft-domain.json` and in the study's document (in its setup's `domain_setup`,
+only when a group is a wall), and are kept when the case is written again; a document
+saved before them opens with Slip/Symmetry sides. Change length units → resize leaves
+them alone. The face groups are interim: once the External volume is a part (#17), its
+faces take Boundary conditions like any other.
 
 ## Verification boundaries
 

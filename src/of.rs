@@ -1390,29 +1390,63 @@ pub(crate) fn external_fields(
     setup: Option<&crate::domain::Setup>,
     inputs: &crate::initial::FieldInputs,
 ) -> Result<[String; 4]> {
-    let wall = |base: &str, kind: &str, value: Option<&str>| match stem {
-        Some(stem) => with_surface_bc(base, &surface_wall_bc(stem, kind, value)),
-        None => base.to_string(),
+    use crate::domain::Field;
+    // Slip/Symmetry sides unless a wall is chosen (#159, docs/adr/0026).
+    let outer = setup.map(|s| s.outer_faces).unwrap_or_default();
+    let wall = |base: &str, field: Field, kind: &str, value: Option<&str>| {
+        let base = with_outer_faces(base, field, &outer);
+        match stem {
+            Some(stem) => with_surface_bc(&base, &surface_wall_bc(stem, kind, value)),
+            None => base,
+        }
     };
     let (u, p) = match setup {
         Some(s) => s.fields(stem, inputs.density_kg_m3)?,
         None => (
-            wall(FIELD_U, "noSlip", None),
-            wall(FIELD_P, "zeroGradient", None),
+            wall(FIELD_U, Field::U, "noSlip", None),
+            wall(FIELD_P, Field::P, "zeroGradient", None),
         ),
     };
     let (u, p) = inputs.apply(&u, &p)?;
     Ok([
         u,
         p,
-        wall(FIELD_NUT, "zeroGradient", None),
-        wall(FIELD_NUTTILDA, "fixedValue", Some("uniform 1e-05")),
+        wall(FIELD_NUT, Field::Nut, "zeroGradient", None),
+        wall(
+            FIELD_NUTTILDA,
+            Field::NuTilda,
+            "fixedValue",
+            Some("uniform 1e-05"),
+        ),
     ])
 }
 
 /// `system/controlDict` of an external-flow case with the Solve settings `solve`.
 pub(crate) fn external_control_dict(solve: &crate::solve_settings::SolveSettings) -> String {
     solve.control_dict(CONTROL_DICT)
+}
+
+/// The field template `base` with each side group's entry holding its
+/// condition in `outer` for `field`.
+fn with_outer_faces(
+    base: &str,
+    field: crate::domain::Field,
+    outer: &crate::domain::OuterFaces,
+) -> String {
+    let mut written = base.to_string();
+    for (patch, side) in outer.patches() {
+        let open = format!("    {patch}\n    {{\n");
+        // The templates are the app's own: anything but one entry is a bug.
+        assert_eq!(
+            written.matches(&open).count(),
+            1,
+            "the field template has no single {patch} entry"
+        );
+        let start = written.find(&open).unwrap() + open.len();
+        let end = start + written[start..].find("    }\n").expect("an entry ends");
+        written.replace_range(start..end, &format!("        {}\n", side.condition(field)));
+    }
+    written
 }
 
 /// `system/fvSchemes` of an external-flow case with the Solve settings `solve`.
