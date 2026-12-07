@@ -155,7 +155,7 @@ impl Workspace {
                 None => "No face selected.".into(),
             };
             format!(
-                "External volume faces by boundary condition, striped, walls grey: {conditions}. {selected} Click a face to select it; right-click, Shift+F10 or the Menu key opens Boundary condition… for it. {FACE_ROWS} "
+                "External volume faces by boundary condition, striped, walls grey: {conditions}. {selected} Click a face to select it. Double-click a face, or press Enter with one selected, to open its Boundary condition dialog; right-click, Shift+F10 or the Menu key opens a menu with Boundary condition… for it. {FACE_ROWS} "
             )
         });
         // The box can't be drawn without the model's size (#184).

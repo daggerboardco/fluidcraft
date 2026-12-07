@@ -46,7 +46,7 @@ External volume on every branch, above a band left for the legend and the hint (
 draws the box: its faces on Boundary conditions, a light outline elsewhere (#169). While
 the model is read, after a failed preview, without a current preview or with its body
 hidden, the view paints the sentence that its description starts with. With no
-geometry it draws the External volume (the baseline box until it is set), otherwise a
+geometry it draws the External volume (a one-metre cube until it is set), otherwise a
 hint to import geometry. On the Results
 branch it is the section-plane field view ([saved results](saved-fields.md)).
 General domain extraction and boundary assignment are explicitly unsupported in this
@@ -66,7 +66,8 @@ and the momentum model (laminar; turbulence models are not available yet). Geome
 its boundary regions and, for External flow, holds the External volume, a row under it
 (#169): a click on the box in the view, or on its row, selects it and shows its settings
 (the clearances from the model, the box's extents, the retained fluid point and Fit to
-model, [domain setup](domain-setup.md)) in the task pane, and a handle on each face to
+model, [domain setup](domain-setup.md)) in the panel beside the 3D view, and a handle on
+each face to
 drag; the Ribbon's External volume and Enter on its row open the same settings as a
 dialog. Boundary conditions
 sets the condition on each region named on Geometry; for External flow the 3D view draws
@@ -76,7 +77,7 @@ click on a face selects it and its row (#184); its branch line shows each inflow
 value ("x-min 0.1 m/s → x-max", #169). On the other Setup branches the External volume
 is a light outline, so the model and the room around it can be seen. Mesh holds the cell
 size, with a warning when it is larger than half the model's smallest extent (#169), and
-wall layers. The old Domain and Materials stages are retired.
+wall layers. The old Domain and Materials panels are retired.
 
 The Design study tree shows each branch's state: a tick when done, or a line saying
 what it needs, including Review (a flow-type change affects Geometry and Boundary

@@ -5,7 +5,7 @@
 //! The box is always there: a document saved without its size opens with
 //! the box its case used ([`super::domain_editor::Editor::settle_legacy_box`]).
 //! Selecting the box (its row, or a click on it in the 3D view away from
-//! Boundary conditions) shows its settings in the task pane on Geometry, and
+//! Boundary conditions) shows its settings beside the 3D view on Geometry, and
 //! its face handles in the view ([`super::volume_view`]). The Ribbon's
 //! External volume… button, Enter or a double-click on the row, and the
 //! Geometry row's right-click menu open the same settings as a dialog.
@@ -24,7 +24,7 @@ impl Workspace {
     }
 
     /// Select the External volume, as its row under Geometry does: the
-    /// Geometry branch opens with its settings in the task pane.
+    /// Geometry branch opens with its settings beside the view.
     pub(super) fn select_volume(&mut self) {
         if self.domain.internal() {
             return;
@@ -46,26 +46,35 @@ impl Workspace {
         }
     }
 
-    /// A box saved without its size becomes the box its case used, once
-    /// the model's size is known (#169). Not a command: the box is the
-    /// one the case was already written with.
+    /// While a document is loading: a box saved without its size becomes
+    /// the box its case used once the model's size is known, or keeps the
+    /// generated one-metre cube's values with no model (#169). Not a command: the box
+    /// is the one the case was already written with, and Open clears the
+    /// history. It runs only while [`Workspace::legacy_box_pending`] holds,
+    /// which document replacement sets and which the first command, or the
+    /// settling itself, clears; a box still generated later (Undo back to
+    /// one) is settled only by a command (Import geometry, or an edit).
     pub(super) fn settle_legacy_box(&mut self) {
-        let geometry = !self.geometry.trim().is_empty();
-        let model = self.preview_bounds();
-        self.domain.settle_legacy_box(geometry, model);
+        if !self.legacy_box_pending {
+            return;
+        }
+        if !self.domain.generated() {
+            self.legacy_box_pending = false;
+        } else if self.geometry.trim().is_empty() {
+            self.domain.keep_baseline_box();
+            self.legacy_box_pending = false;
+        } else if let Some(model) = self.preview_bounds() {
+            self.domain.make_generated_box_explicit(model);
+            self.legacy_box_pending = false;
+        }
     }
 
-    /// The External volume's settings, in the task pane or its dialog; the
-    /// id of their first control. Each change is a named command: a typed
-    /// or dragged value is one Edit External volume once the edit ends (or
-    /// [`Workspace::commit_drafts`] runs first), and Fit to model is Fit
-    /// External volume to model.
-    pub(super) fn volume_settings(&mut self, ui: &mut egui::Ui) -> egui::Id {
-        let before = self.flow_box_fit();
-        let model = self.preview_bounds();
-        let (first, fit) = self.domain.flow_box(ui, model);
-        if self.flow_box_fit() != before {
-            // An edit makes the box explicit.
+    /// After the External volume's values were drawn for editing: a change
+    /// since `before` makes the box explicit and is (or continues) one
+    /// Edit External volume command, recorded once the value is no longer
+    /// being typed or dragged (docs/adr/0015, #169).
+    pub(super) fn track_volume_edit(&mut self, ui: &egui::Ui, before: commands::VolumeState) {
+        if self.volume_state() != before {
             self.domain.enabled = true;
             self.begin_volume_edit(EDIT_EXTERNAL_VOLUME, before);
         }
@@ -74,6 +83,18 @@ impl Workspace {
         if !editing {
             self.commit_drafts();
         }
+    }
+
+    /// The External volume's settings, beside the 3D view or in its dialog; the
+    /// id of their first control. Each change is a named command: a typed
+    /// or dragged value is one Edit External volume once the edit ends (or
+    /// [`Workspace::commit_drafts`] runs first), and Fit to model is Fit
+    /// External volume to model.
+    pub(super) fn volume_settings(&mut self, ui: &mut egui::Ui) -> egui::Id {
+        let before = self.volume_state();
+        let model = self.preview_bounds();
+        let (first, fit) = self.domain.flow_box(ui, model);
+        self.track_volume_edit(ui, before);
         if fit {
             self.fit_volume();
         }
@@ -91,13 +112,10 @@ impl Workspace {
         self.commit_drafts();
         let mut fitted = self.domain.setup.clone();
         fluidcraft::external_volume::fit(&mut fitted, &model);
-        let after = commands::FlowBoxFit {
+        let after = commands::VolumeState {
             fits_model: false,
             enabled: true,
-            envelope_min: fitted.envelope_min,
-            envelope_max: fitted.envelope_max,
-            fluid_point: fitted.fluid_point,
-            cell_size: fitted.cell_size,
+            size: commands::VolumeSize::of(&fitted),
         };
         let changed = self.execute(FIT_EXTERNAL_VOLUME, Change::Volume(after));
         let unit = self

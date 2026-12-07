@@ -105,7 +105,7 @@ pub(super) enum Change {
     Model(Box<ModelState>),
     /// The External volume: its size, fluid point and cell size, whether
     /// it is set, and whether it is still to be fitted (#169).
-    Volume(FlowBoxFit),
+    Volume(VolumeState),
     /// Every boundary condition, whole (#150).
     Boundaries(Box<super::boundary_conditions::BoundaryState>),
     /// Several values changed by one command, written in order and undone
@@ -179,9 +179,9 @@ pub(super) struct ModelState {
     pub(super) materials: fluidcraft::material_library::StudyMaterials,
     /// Where `source` was last put back as a private copy.
     pub(super) copy: PrivateCopy,
-    /// The flow box and whether it is still to be fitted around the model
-    /// (a template's, docs/adr/0023): the fit is part of the import.
-    pub(super) flow_box: FlowBoxFit,
+    /// The External volume and whether it is still to be fitted around the
+    /// model (a template's, docs/adr/0023): the fit is part of the import.
+    pub(super) volume: VolumeState,
     /// The conditions waiting for faces (docs/adr/0023): the model's regions
     /// take those of their names, so Undo of the import puts them back.
     pub(super) unplaced: std::collections::BTreeMap<String, fluidcraft::internal_flow::Boundary>,
@@ -192,20 +192,46 @@ pub(super) struct ModelState {
     pub(super) conditions: Option<Option<super::domain_editor::ConditionTable>>,
 }
 
-/// The flow box as a template fits it around the first model previewed
-/// (docs/adr/0023). Import geometry keeps it before and after, so Undo of
-/// the import puts back the box and the wish to fit it, and the next import
-/// fits again. An import that fitted nothing has the same box at both ends
-/// and leaves the box alone.
+/// The External volume as its commands change it (#169), and as a template
+/// fits it around the first model previewed (docs/adr/0023). Import
+/// geometry keeps it before and after, so Undo of the import puts back the
+/// box and the wish to fit it, and the next import fits again. An import
+/// that fitted nothing has the same box at both ends and leaves the box
+/// alone.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct FlowBoxFit {
+pub(super) struct VolumeState {
     pub(super) fits_model: bool,
     /// The box is explicit (a document saved before #169 may have none).
     pub(super) enabled: bool,
+    pub(super) size: VolumeSize,
+}
+
+/// The External volume's size, its retained fluid point and its cell size.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct VolumeSize {
     pub(super) envelope_min: [f64; 3],
     pub(super) envelope_max: [f64; 3],
     pub(super) fluid_point: [f64; 3],
     pub(super) cell_size: f64,
+}
+
+impl VolumeSize {
+    /// `setup`'s.
+    pub(super) fn of(setup: &fluidcraft::domain::Setup) -> Self {
+        Self {
+            envelope_min: setup.envelope_min,
+            envelope_max: setup.envelope_max,
+            fluid_point: setup.fluid_point,
+            cell_size: setup.cell_size,
+        }
+    }
+    /// Put these values in `setup`.
+    fn put(&self, setup: &mut fluidcraft::domain::Setup) {
+        setup.envelope_min = self.envelope_min;
+        setup.envelope_max = self.envelope_max;
+        setup.fluid_point = self.fluid_point;
+        setup.cell_size = self.cell_size;
+    }
 }
 
 impl std::fmt::Debug for ModelState {
@@ -222,7 +248,7 @@ impl std::fmt::Debug for ModelState {
             .field("names", &self.names)
             .field("hidden", &self.hidden)
             .field("materials", &self.materials)
-            .field("flow_box", &self.flow_box)
+            .field("volume", &self.volume)
             .field("unplaced", &self.unplaced)
             .field("conditions", &self.conditions)
             .finish()
@@ -340,7 +366,7 @@ pub(super) struct History {
     /// settings, a face handle dragged in the 3D view, #169): its command's
     /// name and the box before it. The box changes live; one command is
     /// recorded when the edit is committed.
-    pub(super) volume_edit: Option<(&'static str, FlowBoxFit)>,
+    pub(super) volume_edit: Option<(&'static str, VolumeState)>,
 }
 
 impl History {
@@ -421,7 +447,7 @@ impl Workspace {
             }),
             Change::Model(_) => Change::Model(Box::new(self.model_state())),
             Change::Boundaries(_) => Change::Boundaries(Box::new(self.boundary_state())),
-            Change::Volume(_) => Change::Volume(self.flow_box_fit()),
+            Change::Volume(_) => Change::Volume(self.volume_state()),
             Change::Several(changes) => {
                 Change::Several(changes.iter().map(|c| self.current(c)).collect())
             }
@@ -441,22 +467,19 @@ impl Workspace {
             hidden: self.geometry_tree.hidden.clone(),
             materials: self.materials.clone(),
             copy: PrivateCopy::default(),
-            flow_box: self.flow_box_fit(),
+            volume: self.volume_state(),
             unplaced: self.domain.unplaced.clone(),
             conditions: (self.geometry.is_empty()).then(|| self.domain.condition_table()),
         }
     }
 
-    /// The flow box and its fit flag, as Import geometry keeps them.
-    pub(super) fn flow_box_fit(&self) -> FlowBoxFit {
-        let setup = &self.domain.setup;
-        FlowBoxFit {
+    /// The External volume and its fit flag, as its commands and Import
+    /// geometry keep them.
+    pub(super) fn volume_state(&self) -> VolumeState {
+        VolumeState {
             fits_model: self.domain.fit_to_model,
             enabled: self.domain.enabled,
-            envelope_min: setup.envelope_min,
-            envelope_max: setup.envelope_max,
-            fluid_point: setup.fluid_point,
-            cell_size: setup.cell_size,
+            size: VolumeSize::of(&self.domain.setup),
         }
     }
 
@@ -492,14 +515,16 @@ impl Workspace {
         // A box saved without its size becomes the one its case used
         // (#169), as part of the import, so Undo puts back the model and
         // the box together.
-        self.settle_legacy_box();
-        let (fit, unplaced) = (self.flow_box_fit(), self.domain.unplaced.clone());
+        if let Some(bounds) = self.preview_bounds() {
+            self.domain.make_generated_box_explicit(bounds);
+        }
+        let (fit, unplaced) = (self.volume_state(), self.domain.unplaced.clone());
         let after = (self.history.undo.iter_mut().rev()).find_map(|c| match &mut c.after {
             Change::Model(after) => Some(after),
             _ => None,
         });
         if let Some(after) = after {
-            after.flow_box = fit;
+            after.volume = fit;
             after.unplaced = unplaced;
         }
     }
@@ -754,13 +779,13 @@ impl Workspace {
                 self.put_model(state);
                 // The flow box only where the import fitted it.
                 if let Change::Model(from) = from {
-                    if from.flow_box != state.flow_box {
-                        self.put_flow_box(&state.flow_box);
+                    if from.volume != state.volume {
+                        self.put_volume(&state.volume);
                     }
                 }
             }
             Change::Boundaries(state) => self.put_boundaries(state),
-            Change::Volume(fit) => self.put_flow_box(fit),
+            Change::Volume(fit) => self.put_volume(fit),
             Change::Several(changes) => {
                 let Change::Several(from) = from else {
                     unreachable!("both ends of a command are the same kind")
@@ -787,6 +812,9 @@ impl Workspace {
 
     /// Push a command that has been applied onto the undo stack.
     fn record(&mut self, name: &'static str, before: Change, after: Change) {
+        // The setup is now the user's: a box saved without its size is no
+        // longer settled on loading (see `settle_legacy_box`).
+        self.legacy_box_pending = false;
         self.history.undo.push_back(Command {
             name,
             before,
@@ -808,7 +836,7 @@ impl Workspace {
             self.execute(EDIT_SOLVE_SETTINGS, Change::Ranks(ranks));
         }
         if let Some((name, before)) = self.history.volume_edit.take() {
-            let after = self.flow_box_fit();
+            let after = self.volume_state();
             if after != before {
                 self.record(name, Change::Volume(before), Change::Volume(after));
             }
@@ -816,14 +844,10 @@ impl Workspace {
     }
 
     /// Put back the External volume `fit`.
-    fn put_flow_box(&mut self, fit: &FlowBoxFit) {
-        self.domain.fit_to_model = fit.fits_model;
-        self.domain.enabled = fit.enabled;
-        let setup = &mut self.domain.setup;
-        setup.envelope_min = fit.envelope_min;
-        setup.envelope_max = fit.envelope_max;
-        setup.fluid_point = fit.fluid_point;
-        setup.cell_size = fit.cell_size;
+    fn put_volume(&mut self, state: &VolumeState) {
+        self.domain.fit_to_model = state.fits_model;
+        self.domain.enabled = state.enabled;
+        state.size.put(&mut self.domain.setup);
     }
 
     /// Start or continue an External volume edit named `name` (#169): the
@@ -831,7 +855,7 @@ impl Workspace {
     /// [`Self::commit_drafts`]. An edit of another kind in progress is
     /// recorded first, ending at `before`. Call it with the box as it was
     /// before this change.
-    pub(super) fn begin_volume_edit(&mut self, name: &'static str, before: FlowBoxFit) {
+    pub(super) fn begin_volume_edit(&mut self, name: &'static str, before: VolumeState) {
         if let Some((other, start)) = self.history.volume_edit.take_if(|(n, _)| *n != name) {
             if start != before {
                 let end = before.clone();
@@ -925,11 +949,14 @@ impl Workspace {
     }
 
     /// External volume: its size, in the study's length unit.
-    fn describe_volume(&self, fit: &FlowBoxFit) -> String {
-        let unit = (self.domain.units).unit("envelope_min", fluidcraft::units::Quantity::Length);
+    fn describe_volume(&self, fit: &VolumeState) -> String {
+        let unit = self.domain.clearance_unit();
         let size: Vec<String> = (0..3)
             .map(|i| {
-                super::domain_editor::length_text(unit, fit.envelope_max[i] - fit.envelope_min[i])
+                super::domain_editor::length_text(
+                    unit,
+                    fit.size.envelope_max[i] - fit.size.envelope_min[i],
+                )
             })
             .collect();
         format!("External volume: {}.", size.join(" × "))

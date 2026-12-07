@@ -688,13 +688,22 @@ fn an_import_with_nothing_to_fit_leaves_the_flow_box_alone() {
     app.import_model_command(cube_stl(root.path()), Some(0.001));
     drain(&mut app);
     assert_eq!(app.domain.setup, before);
-    // An edit to the box after the import, typed into the Mesh stage's
-    // Background cell size field, is not undone with it.
+    // An edit to the box after the import, typed into the Mesh settings'
+    // Background cell size field, is its own command (Edit External
+    // volume, #169): Undo reverses it alone, then the import, which leaves
+    // the box alone.
     set_field(&mut app, MESH, "Background cell size [mm]", 3.);
     assert_eq!(app.domain.setup.cell_size, 0.003);
+    assert_eq!(
+        app.history.undo_names().last().copied(),
+        Some(commands::EDIT_EXTERNAL_VOLUME)
+    );
     app.undo();
     drain(&mut app);
-    assert_eq!(app.domain.setup.cell_size, 0.003);
+    assert_eq!(app.domain.setup, before);
+    app.undo();
+    drain(&mut app);
+    assert_eq!(app.domain.setup, before);
     assert!(!app.domain.fit_to_model);
 }
 

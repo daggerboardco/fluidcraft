@@ -558,6 +558,10 @@ struct Workspace {
     volume_hover: Option<fluidcraft::domain::Face>,
     /// A face handle of the External volume being dragged (#169).
     volume_drag: Option<volume_view::VolumeDrag>,
+    /// A document was loaded and its External volume may still be the box
+    /// its case generated: settled once the model's size is known, until
+    /// the first command (`settle_legacy_box`, #169).
+    legacy_box_pending: bool,
     /// The 3D view takes focus again next frame: a click on it selected the
     /// External volume, whose settings pane changes the view's layout.
     refocus_view: bool,
@@ -759,6 +763,7 @@ impl Default for Workspace {
             volume_hover: None,
             volume_drag: None,
             refocus_view: false,
+            legacy_box_pending: false,
             volume_overlays: (Rect::NOTHING, Rect::NOTHING),
             volume_faces: None,
             face_menu_at: None,
@@ -1527,8 +1532,11 @@ impl Workspace {
             BOUNDARY_CONDITIONS => {}
             MESH => {
                 let model = self.preview_bounds();
+                let before = self.volume_state();
                 self.domain
                     .mesh_settings(ui, &mut self.layers, !self.geometry.is_empty(), model);
+                // External flow's cell size is the External volume's (#169).
+                self.track_volume_edit(ui, before);
                 ui.separator();
                 let refused = self.bodies_blocker();
                 let ready = self.mesh_ready() && refused.is_none();
@@ -1735,7 +1743,7 @@ impl Workspace {
         }
         self.viewport_accessibility(ui, &response);
         let hint = face_picking::viewport_hint(ui, rect, hint);
-        let hint_width = hint.size().x;
+        let (hint_width, hint_height) = (hint.size().x, hint.size().y);
         let hint_at = rect.left_bottom() + vec2(12.0, -12.0 - hint.size().y);
         self.volume_overlays.1 = Rect::from_min_size(hint_at, hint.size());
         ui.painter()
@@ -1746,19 +1754,17 @@ impl Workspace {
         if self.selected_branch() == study_tree::Branch::Geometry {
             if let Some(text) = self.model_dimensions() {
                 let room = rect.width() - hint_width - 48.0;
-                // Beside the hint; at the top left when the hint takes the
-                // width (a narrow view beside the External volume's
-                // settings, #169), clear of the legend above the hint.
+                // Beside the hint; when the hint takes the width (a narrow
+                // view beside the External volume's settings, #169), wrapped
+                // above it at the right, in the band the External volume's
+                // framing leaves for the legend, so it never crosses the box.
                 let beside = room >= 120.0;
-                let width = if beside { room } else { rect.width() - 24.0 };
+                let width = if beside { room } else { 150.0 };
                 let galley =
                     ui.painter()
                         .layout(text, egui::FontId::proportional(13.0), t.text_dim, width);
-                let at = if beside {
-                    rect.right_bottom() - vec2(12.0, 12.0) - galley.size()
-                } else {
-                    rect.left_top() + vec2(12.0, 12.0)
-                };
+                let above = if beside { 0.0 } else { hint_height + 6.0 };
+                let at = rect.right_bottom() - vec2(12.0, 12.0 + above) - galley.size();
                 ui.painter()
                     .with_clip_rect(rect)
                     .galley(at, galley, t.text_dim);

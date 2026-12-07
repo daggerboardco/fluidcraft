@@ -59,6 +59,9 @@ fn length<'a>(
     }
 }
 
+/// The colour of a warning in the External volume's settings and the Mesh
+/// settings (#169): an amber that reads on the panel in both themes.
+pub(super) const WARNING_COLOUR: egui::Color32 = egui::Color32::from_rgb(230, 180, 60);
 /// The External volume's Fit button (#169).
 pub(super) const FIT_TO_MODEL: &str = "Fit to model";
 /// What the External volume's settings say before the model's size is
@@ -226,40 +229,40 @@ impl Editor {
         self.setup.cell_size = s.max_extent() / 10.;
         self.enabled = true;
     }
-    /// External flow always has an explicit External volume (#169). A
-    /// document saved without one opens with the box its case used: around
-    /// a model, once the model's size (`model`) is known, the generated box
-    /// made explicit; with no model, the baseline box's values, kept as the
-    /// baseline (its case files differ from an explicit box's) until the
-    /// box is edited. A new study still to be fitted (`fit_to_model`) gets
-    /// #17's box instead. True when the setup changed.
-    pub fn settle_legacy_box(&mut self, geometry: bool, model: Option<BoundingBox>) -> bool {
-        if self.enabled || self.setup.internal.is_some() {
+    /// Whether the External volume is still the box its case generates
+    /// (a document saved before #169 without its size): External flow, not
+    /// set.
+    pub fn generated(&self) -> bool {
+        !self.enabled && self.setup.internal.is_none()
+    }
+    /// A document saved without the External volume's size, around a model
+    /// of these bounds: the box its case generated becomes the explicit box
+    /// ([`Self::fit_generated`]), so the case files stay as they were
+    /// (#169). True when it was the generated box.
+    pub fn make_generated_box_explicit(&mut self, model: BoundingBox) -> bool {
+        if !self.generated() {
             return false;
         }
-        match model {
-            // A new study's box, fitted as its first import would (#17).
-            Some(model) if geometry && self.fit_to_model => {
-                self.fit_around(model);
-                self.fit_to_model = false;
-                true
-            }
-            Some(model) if geometry => {
-                self.fit_generated(model);
-                true
-            }
-            _ if !geometry => {
-                let baseline = fluidcraft::meshing::BASELINE_BOX;
-                let before = self.setup.clone();
-                let defaults = Setup::default();
-                self.setup.envelope_min = baseline.min;
-                self.setup.envelope_max = baseline.max;
-                self.setup.fluid_point = defaults.fluid_point;
-                self.setup.cell_size = defaults.cell_size;
-                before != self.setup
-            }
-            _ => false,
+        self.fit_generated(model);
+        true
+    }
+    /// A document saved without the External volume's size and without a
+    /// model: the values the case was generated with (the one-metre cube with 0.1 m
+    /// cells), still generated, since an explicit box of the same size
+    /// writes other case files; it is explicit once edited (#169). True
+    /// when a value changed.
+    pub fn keep_baseline_box(&mut self) -> bool {
+        if !self.generated() {
+            return false;
         }
+        let baseline = fluidcraft::meshing::BASELINE_BOX;
+        let before = self.setup.clone();
+        let defaults = Setup::default();
+        self.setup.envelope_min = baseline.min;
+        self.setup.envelope_max = baseline.max;
+        self.setup.fluid_point = defaults.fluid_point;
+        self.setup.cell_size = defaults.cell_size;
+        before != self.setup
     }
     /// The setup as document metadata. `internal` is always present (null for
     /// External flow), so switching back to External flow is saved too.
@@ -425,7 +428,7 @@ impl Editor {
         match solid {
             Some(model) => {
                 let down = volume::downstream(&self.setup.faces);
-                let unit = self.units.unit("clearance", Quantity::Length);
+                let unit = self.clearance_unit();
                 ui.label(format!(
                     "H, the model's height: {}. Fit leaves {} H downstream and {} H on every other side.",
                     length_text(unit, volume::height(&model)),
@@ -488,13 +491,16 @@ impl Editor {
         self.problem(ui, solid);
         if let Some(model) = solid {
             for short in volume::short_clearances(&self.setup, &model) {
-                ui.colored_label(
-                    egui::Color32::from_rgb(230, 180, 60),
-                    self.clearance_warning(&short),
-                );
+                ui.colored_label(WARNING_COLOUR, self.clearance_warning(&short));
             }
         }
         (first.unwrap_or_else(|| ui.next_auto_id()), fit)
+    }
+
+    /// The unit the External volume's clearances and sizes are shown in:
+    /// the clearance fields' own, else the study's length unit.
+    pub(super) fn clearance_unit(&self) -> fluidcraft::units::Unit {
+        self.units.unit("clearance", Quantity::Length)
     }
 
     /// What Solve and the settings say of a side closer than #17 asks.
@@ -502,7 +508,7 @@ impl Editor {
         &self,
         short: &fluidcraft::external_volume::ShortClearance,
     ) -> String {
-        let unit = self.units.unit("clearance", Quantity::Length);
+        let unit = self.clearance_unit();
         format!(
             "External volume: the {} clearance ({}) is {}, less than the {} recommended ({} H downstream, {} H elsewhere); the box may affect the flow.",
             short.role.name().to_lowercase(),
@@ -555,18 +561,15 @@ impl Editor {
             number(ui, "Wall layers", &mut flow.wall_layers, Some(0..=10), 1.0);
             return;
         }
-        let before = self.setup.cell_size;
+        // An edit is an Edit External volume command, which makes the box
+        // explicit ([`super::Workspace::track_volume_edit`], #169).
         self.units.value(
             ui,
             &length("Background cell size", "cell_size", None, 0.001, 1e-6),
             &mut self.setup.cell_size,
         );
-        // An edit makes the box explicit (#169).
-        if self.setup.cell_size != before {
-            self.enabled = true;
-        }
         if let Some(warning) = self.cell_warning(model) {
-            ui.colored_label(egui::Color32::from_rgb(230, 180, 60), warning);
+            ui.colored_label(WARNING_COLOUR, warning);
         }
         if part {
             ui.checkbox(layers, "Generate boundary layers");
@@ -1158,10 +1161,10 @@ mod tests {
             assert!(Editor::from_metadata(&bad).is_err(), "{bad}");
         }
     }
-    /// A document saved without the External volume's size opens with the
-    /// box its case generated, explicit once the model's size is known, and
-    /// the baseline box's values with no model (#169). An explicit box, or
-    /// Internal flow, is left alone.
+    /// A document saved without the External volume's size: around a
+    /// model, the box its case generated becomes explicit; with no model,
+    /// the generated one-metre cube's values, still generated (#169). An explicit box,
+    /// or Internal flow, is left alone.
     #[test]
     fn a_box_saved_without_its_size_becomes_the_box_its_case_used() {
         let model = BoundingBox {
@@ -1169,27 +1172,27 @@ mod tests {
             max: [0.004, 0.08, 0.12],
         };
         let mut editor = Editor::default();
-        assert!(!editor.settle_legacy_box(true, None), "size not known yet");
-        assert!(!editor.enabled);
-        assert!(editor.settle_legacy_box(true, Some(model)));
-        assert!(editor.enabled);
+        assert!(editor.generated());
+        assert!(editor.make_generated_box_explicit(model));
+        assert!(editor.enabled && !editor.generated());
         assert_eq!(
             editor.setup.envelope(),
             fluidcraft::meshing::generated_box(&model)
         );
         assert_eq!(editor.setup.cell_size, 0.012);
-        assert!(!editor.settle_legacy_box(true, Some(model)), "once");
-        // No model: the baseline box, still generated.
+        assert!(!editor.make_generated_box_explicit(model), "once");
+        // No model: the generated one-metre cube, still generated.
         let mut editor = Editor::default();
         editor.setup.envelope_max = [2.; 3];
-        assert!(editor.settle_legacy_box(false, None));
-        assert!(!editor.enabled);
+        assert!(editor.keep_baseline_box());
+        assert!(editor.generated());
         assert_eq!(editor.setup.envelope(), fluidcraft::meshing::BASELINE_BOX);
-        assert!(!editor.settle_legacy_box(false, None));
+        assert!(!editor.keep_baseline_box());
         // Internal flow has no External volume.
         let mut internal = Editor::default();
         internal.setup.internal = Some(InternalFlow::default());
-        assert!(!internal.settle_legacy_box(true, Some(model)));
+        assert!(!internal.make_generated_box_explicit(model));
+        assert!(!internal.keep_baseline_box());
     }
     /// Fit uses #17's clearances (#169) and makes the box explicit.
     #[test]

@@ -6,18 +6,16 @@
 //! #17 (owner): the box starts 5 H upstream, above, below and to each side
 //! and 15 H beyond the face holding the Pressure outlet (downstream), and
 //! Solve warns, without blocking, when a clearance is smaller.
-use crate::domain::{ExternalFaces, Face, Setup};
+use crate::domain::{cell_count as cells, ExternalFaces, Face, Setup, CELL_CAP};
 use crate::meshing::BoundingBox;
 
 /// Clearance beyond the downstream face, in model heights (#17, owner).
 pub const DOWNSTREAM_H: f64 = 15.0;
 /// Clearance on every other side, in model heights (#17, owner).
 pub const OTHER_H: f64 = 5.0;
-/// The background cell size is checked against this fraction of the
+/// The cell size is checked against this fraction of the
 /// model's smallest extent (#169, owner): a larger cell can't resolve it.
 pub const CELL_OF_SMALLEST: f64 = 0.5;
-/// Most cells in the background mesh ([`Setup::validate_box`]'s cap).
-const CELL_CAP: f64 = 500_000.;
 
 /// Each face's role around the model, named after where the flow goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,14 +40,9 @@ impl Role {
     }
 }
 
-/// Whether `face` is a box's minimum face on its axis (x-min, y-min, z-min).
-pub fn is_min(face: Face) -> bool {
-    (face as usize).is_multiple_of(2)
-}
-
 /// The face opposite `face`.
 pub fn opposite(face: Face) -> Face {
-    Face::ALL[face as usize ^ 1]
+    Face::ALL[face.axis() * 2 + usize::from(face.is_min())]
 }
 
 /// The face beyond which the flow leaves: the first face holding a
@@ -115,40 +108,28 @@ pub fn clearances(envelope: &BoundingBox, model: &BoundingBox) -> [f64; 6] {
 
 /// The clearance between the model and face `face` of `envelope`.
 pub fn clearance(envelope: &BoundingBox, model: &BoundingBox, face: Face) -> f64 {
-    let axis = face as usize / 2;
-    if is_min(face) {
-        model.min[axis] - envelope.min[axis]
-    } else {
-        envelope.max[axis] - model.max[axis]
-    }
+    (face.coordinate(envelope) - face.coordinate(model)) * face.sign()
 }
 
 /// Where face `face` of the box lies for `clearance` from the model: its
 /// coordinate on its axis.
 pub fn face_at(model: &BoundingBox, face: Face, clearance: f64) -> f64 {
-    let axis = face as usize / 2;
-    if is_min(face) {
-        model.min[axis] - clearance
-    } else {
-        model.max[axis] + clearance
-    }
+    face.coordinate(model) + clearance * face.sign()
 }
 
 /// Put face `face` of `setup`'s box at `coordinate` on its axis.
 pub fn set_face(setup: &mut Setup, face: Face, coordinate: f64) {
-    let axis = face as usize / 2;
-    if is_min(face) {
-        setup.envelope_min[axis] = coordinate;
-    } else {
-        setup.envelope_max[axis] = coordinate;
-    }
+    let mut envelope = setup.envelope();
+    face.set_coordinate(&mut envelope, coordinate);
+    setup.envelope_min = envelope.min;
+    setup.envelope_max = envelope.max;
 }
 
 /// Fit `setup`'s box around `model` with #17's clearances, the faces'
 /// downstream face 15 H clear and every other 5 H; the retained fluid
 /// point upstream of the model's corner, halfway to the box; and a cell
 /// size of half the model's smallest extent, but no finer than the
-/// background mesh's cell cap allows nor coarser than a tenth of its
+/// mesh's cell cap ([`CELL_CAP`]) allows nor coarser than a tenth of its
 /// largest extent ([`fit_cell_size`]).
 pub fn fit(setup: &mut Setup, model: &BoundingBox) {
     let clear = recommended(model, downstream(&setup.faces));
@@ -159,10 +140,10 @@ pub fn fit(setup: &mut Setup, model: &BoundingBox) {
     setup.cell_size = fit_cell_size(&setup.envelope(), model);
 }
 
-/// The background cell size Fit chooses for `envelope` around `model`:
+/// The cell size Fit chooses for `envelope` around `model`:
 /// half the model's smallest extent ([`CELL_OF_SMALLEST`]) and no more
 /// than a tenth of its largest (the size Fit chose before #169), made
-/// coarser where the background mesh would pass its cell cap, then rounded
+/// coarser where the mesh would pass its cell cap, then rounded
 /// up to two significant figures. When the cap makes it coarser than half
 /// the smallest extent, [`cell_too_coarse`] says so.
 pub fn fit_cell_size(envelope: &BoundingBox, model: &BoundingBox) -> f64 {
@@ -176,14 +157,6 @@ pub fn fit_cell_size(envelope: &BoundingBox, model: &BoundingBox) -> f64 {
         cell = round_up(cell * 1.05);
     }
     cell
-}
-
-/// How many background cells `envelope` has at `cell` (as
-/// [`Setup::validate_box`] counts them).
-fn cells(envelope: &BoundingBox, cell: f64) -> f64 {
-    (0..3)
-        .map(|i| ((envelope.max[i] - envelope.min[i]) / cell).round().max(3.))
-        .product()
 }
 
 /// `value` rounded up to two significant figures.
@@ -226,7 +199,7 @@ pub fn short_clearances(setup: &Setup, model: &BoundingBox) -> Vec<ShortClearanc
         .collect()
 }
 
-/// The background cell size and half the model's smallest extent, when
+/// The cell size and half the model's smallest extent, when
 /// the cell is the larger (#169: the mesh can't resolve the model's
 /// thinnest part; a warning, not a refusal).
 pub fn cell_too_coarse(cell_size: f64, model: &BoundingBox) -> Option<(f64, f64)> {

@@ -159,7 +159,7 @@ fn assigning_a_fluid_or_a_solid_shows_the_body_under_it_in_the_tree() {
             ],
             "{size:?}"
         );
-        // Water on the flow box, from the Unassigned row's Shift+F10 (the
+        // Water on the External volume, from the Unassigned row's Shift+F10 (the
         // tree's first "External volume" is the Geometry piece, #169).
         assert!(tree_row_to(&mut app, &ctx, size, "Unassigned"), "{size:?}");
         assert!(

@@ -169,16 +169,45 @@ impl Face {
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|f| f.key() == key)
     }
-    /// The unit normal out of the fluid.
-    pub fn outward(self) -> [f64; 3] {
-        let axis = self as usize / 2;
-        let mut normal = [0.; 3];
-        normal[axis] = if (self as usize).is_multiple_of(2) {
+    /// The axis the face is across: 0 for x, 1 for y, 2 for z.
+    pub fn axis(self) -> usize {
+        self as usize / 2
+    }
+    /// Whether the face is its axis's minimum (x-min, y-min, z-min).
+    pub fn is_min(self) -> bool {
+        (self as usize).is_multiple_of(2)
+    }
+    /// The sign of the face's outward normal along its axis: −1 for a
+    /// minimum face, 1 for a maximum face.
+    pub fn sign(self) -> f64 {
+        if self.is_min() {
             -1.
         } else {
             1.
-        };
+        }
+    }
+    /// The unit normal out of the fluid.
+    pub fn outward(self) -> [f64; 3] {
+        let mut normal = [0.; 3];
+        normal[self.axis()] = self.sign();
         normal
+    }
+    /// Where this face of `bounds` lies on its axis.
+    pub fn coordinate(self, bounds: &BoundingBox) -> f64 {
+        if self.is_min() {
+            bounds.min[self.axis()]
+        } else {
+            bounds.max[self.axis()]
+        }
+    }
+    /// Move this face of `bounds` to `value` on its axis.
+    pub fn set_coordinate(self, bounds: &mut BoundingBox, value: f64) {
+        let axis = self.axis();
+        if self.is_min() {
+            bounds.min[axis] = value;
+        } else {
+            bounds.max[axis] = value;
+        }
     }
 }
 
@@ -189,13 +218,9 @@ pub fn external_volume_faces(bounds: &BoundingBox) -> Vec<crate::step_faces::Fac
     Face::ALL
         .into_iter()
         .map(|face| {
-            let axis = face as usize / 2;
+            let axis = face.axis();
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-            let plane = if face.outward()[axis] < 0. {
-                bounds.min[axis]
-            } else {
-                bounds.max[axis]
-            };
+            let plane = face.coordinate(bounds);
             let corner = |a: f64, b: f64| {
                 let mut p = [0.; 3];
                 p[axis] = plane;
@@ -694,6 +719,22 @@ impl RefinementRegion {
         format!("region_{}", self.name())
     }
 }
+/// Most cells the External volume's mesh before refinement may have
+/// ([`Setup::validate_box`]).
+pub const CELL_CAP: f64 = 500_000.;
+
+/// How many cells `envelope` is divided into at `cell_size`: each edge's
+/// rounded number of cells, at least three, multiplied together.
+pub fn cell_count(envelope: &BoundingBox, cell_size: f64) -> f64 {
+    (0..3)
+        .map(|i| {
+            ((envelope.max[i] - envelope.min[i]) / cell_size)
+                .round()
+                .max(3.)
+        })
+        .product()
+}
+
 impl Default for Setup {
     fn default() -> Self {
         Self {
@@ -781,7 +822,6 @@ impl Setup {
             "All domain values must be finite"
         );
         ensure!(self.cell_size > 0., "Background cell size must be positive");
-        let mut cells = 1.0;
         for i in 0..3 {
             let extent = self.envelope_max[i] - self.envelope_min[i];
             ensure!(
@@ -793,10 +833,10 @@ impl Setup {
                     && self.fluid_point[i] < self.envelope_max[i],
                 "Fluid point must be strictly inside the envelope"
             );
-            cells *= (extent / self.cell_size).round().max(3.);
         }
+        let cells = cell_count(&self.envelope(), self.cell_size);
         ensure!(
-            cells.is_finite() && cells <= 500_000.,
+            cells.is_finite() && cells <= CELL_CAP,
             "Background mesh exceeds the supported 500000-cell cap"
         );
         let mut names = std::collections::BTreeSet::new();

@@ -599,7 +599,10 @@ fn act(
 fn pipe_on_geometry(name: &str) -> (Workspace, std::path::PathBuf) {
     let (mut app, root) = pipe_outside(name);
     app.navigate(Route::Setup(GEOMETRY));
+    // Opened as a document is: its box settled as it loads.
+    app.legacy_box_pending = true;
     app.settle_legacy_box();
+    assert!(app.domain.enabled);
     app.history.clear();
     (app, root)
 }
@@ -635,7 +638,7 @@ fn the_box_is_outlined_on_every_other_setup_branch() {
 }
 
 /// #169: a click on the box on Geometry, or on its row, selects it in step;
-/// its settings show in the task pane; a click away clears it.
+/// its settings show beside the view; a click away clears it.
 #[test]
 fn a_click_on_the_box_or_its_row_selects_it_and_shows_its_settings() {
     let (mut app, root) = pipe_on_geometry("volume-select");
@@ -647,6 +650,22 @@ fn a_click_on_the_box_or_its_row_selects_it_and_shows_its_settings() {
         let at = volume_point(&app, Face::ZMax);
         click_at(&mut app, &ctx, size, at, PRIMARY, NONE);
         assert!(app.volume_selected(), "{size:?}: {}", app.status);
+        // Enter in the focused view (a keyboard click, not a pointer one)
+        // leaves the box selected.
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(
+            crate::stage_layout_tests::focus_label(out).as_deref(),
+            Some("Surface camera"),
+            "{size:?}: the click focused the view"
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![crate::stage_layout_tests::key(egui::Key::Enter, NONE)],
+        );
+        assert!(app.volume_selected(), "{size:?}: Enter keeps it");
         assert!(
             app.status.starts_with("External volume selected"),
             "{}",
@@ -761,6 +780,16 @@ fn dragging_a_face_handle_is_one_command_and_gives_the_typed_box() {
         );
         assert_eq!(app.domain.setup, dragged, "{size:?}");
         assert_eq!(app.history.undo_names(), [EDIT_EXTERNAL_VOLUME]);
+        app.undo();
+        assert_eq!(
+            app.domain.setup, before,
+            "{size:?}: Undo of the typed value"
+        );
+        app.redo();
+        assert_eq!(
+            app.domain.setup, dragged,
+            "{size:?}: Redo of the typed value"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }
@@ -853,8 +882,12 @@ fn fit_to_model_is_one_command_with_seventeens_clearances() {
         "{}",
         app.status
     );
+    let fitted = app.domain.setup.clone();
     app.undo();
     assert_eq!(app.domain.setup, before);
+    app.redo();
+    assert_eq!(app.domain.setup, fitted);
+    assert!(app.domain.enabled);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -972,5 +1005,246 @@ fn solve_warns_of_short_clearances_and_a_coarse_cell() {
             .any(|n| n.text.contains("clearance") || n.text.contains("cell size")),
         "warnings only, never a block"
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// #169 review: a face's condition is edited from the view without a
+/// right-click: a double-click on a face, or Enter in the focused view with
+/// a face selected, opens that face's Boundary condition dialog; a single
+/// click only selects. The hint and the description say so.
+#[test]
+fn a_double_click_or_enter_on_a_face_opens_its_boundary_condition() {
+    use crate::boundary_conditions::Subject;
+    use crate::stage_layout_tests::key;
+    for size in SIZES {
+        let ctx = context();
+        let (mut app, root) = pipe_outside("volume-face-open");
+        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        // A single click selects, and opens nothing.
+        let at = volume_point(&app, Face::YMin);
+        click_at(&mut app, &ctx, size, at, PRIMARY, NONE);
+        assert_eq!(app.selected_face, Some(Face::YMin), "{size:?}");
+        assert!(
+            app.boundary_dialog.is_none(),
+            "{size:?}: a click only selects"
+        );
+        // Enter in the view, focused by the click, opens it.
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter, NONE)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let dialog = app.boundary_dialog.take().expect("Enter opens it");
+        assert_eq!(dialog.subject, Subject::Face(Face::YMin), "{size:?}");
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        // A double-click on another face selects and opens it (in a new
+        // context: the test clock stands still, so egui would count the
+        // clicks so far and these two as a triple click).
+        let ctx = context();
+        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let at = volume_point(&app, Face::ZMax);
+        click_at(&mut app, &ctx, size, at, PRIMARY, NONE);
+        click_at(&mut app, &ctx, size, at, PRIMARY, NONE);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let dialog = app
+            .boundary_dialog
+            .as_ref()
+            .expect("a double-click opens it");
+        assert_eq!(dialog.subject, Subject::Face(Face::ZMax), "{size:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+    let (app, root) = pipe_outside("volume-face-open-words");
+    let description = app.surface_description();
+    assert!(
+        description.contains(
+            "Double-click a face, or press Enter with one selected, to open its Boundary condition"
+        ),
+        "{description}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The selected box's settings beside the view: the box is framed clear of
+/// the view compass and of the model's dimensions text, at both sizes and
+/// whichever way the view is orbited (#169 review).
+#[test]
+fn with_its_settings_open_the_box_keeps_clear_of_the_compass_and_the_dimensions() {
+    use crate::stage_layout_tests::painted_texts;
+    let views = [
+        (0.65, 0.45),
+        (0., 0.),
+        (1.2, -0.6),
+        (2.4, 1.2),
+        (0.785, 0.62),
+        (3.93, -0.62),
+    ];
+    for size in SIZES {
+        let (mut app, root) = pipe_on_geometry("volume-clear-compass");
+        let ctx = context();
+        app.select_volume();
+        for (yaw, pitch) in views {
+            app.fit();
+            (app.yaw, app.pitch) = (yaw, pitch);
+            frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+            let out = frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+            let texts = painted_texts(&out);
+            let cache = app.volume_cache.as_ref().expect("the box is drawn");
+            let view = cache.rect;
+            let dimensions = (texts.iter())
+                .find(|(t, _)| t.starts_with("Dimensions:"))
+                .map(|(_, r)| *r)
+                .unwrap_or_else(|| panic!("{size:?}: no dimensions text"));
+            for (what, area) in [
+                ("the compass", crate::compass_rect(view)),
+                ("the dimensions", dimensions),
+            ] {
+                let mut y = area.top();
+                while y <= area.bottom() {
+                    let mut x = area.left();
+                    while x <= area.right() {
+                        let at = egui::pos2(x, y);
+                        assert_eq!(
+                            cache.face_at(at),
+                            None,
+                            "{size:?} yaw {yaw} pitch {pitch}: the box under {what} at {at:?}"
+                        );
+                        x += 2.;
+                    }
+                    y += 2.;
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// #169 review: the selected box shows its clearances as dimensions, not
+/// only while a handle is dragged: at least upstream, downstream and one
+/// side, labels clear of each other and of the compass, at both sizes.
+#[test]
+fn the_selected_box_shows_its_clearances_as_dimensions() {
+    use crate::stage_layout_tests::painted_texts;
+    for size in SIZES {
+        let (mut app, root) = pipe_on_geometry("volume-dimensions");
+        let ctx = context();
+        frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+        let out = frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+        let unselected = painted_texts(&out);
+        assert!(
+            !unselected.iter().any(|(t, _)| t.starts_with("Upstream ")),
+            "{size:?}: only once selected"
+        );
+        app.select_volume();
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+        }
+        let out = frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+        let texts = painted_texts(&out);
+        let labels: Vec<&(String, Rect)> = (texts.iter())
+            .filter(|(t, _)| {
+                ["Upstream ", "Downstream ", "Side ", "Above ", "Below "]
+                    .iter()
+                    .any(|p| t.starts_with(p))
+                    && t.ends_with(" mm")
+            })
+            .collect();
+        for role in ["Upstream ", "Downstream ", "Side "] {
+            assert!(
+                labels.iter().any(|(t, _)| t.starts_with(role)),
+                "{size:?}: no {role}: {labels:?}"
+            );
+        }
+        let view = app.volume_cache.as_ref().unwrap().rect;
+        let compass = crate::compass_rect(view);
+        for (i, (text, rect)) in labels.iter().enumerate() {
+            assert!(
+                view.contains_rect(*rect),
+                "{size:?}: {text} outside the view"
+            );
+            assert!(
+                !rect.intersects(compass),
+                "{size:?}: {text} under the compass"
+            );
+            for (other, its) in &labels[i + 1..] {
+                assert!(!rect.intersects(*its), "{size:?}: {text} over {other}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// #169 review: the Mesh settings' cell size, for External flow, is one
+/// Edit External volume command that makes the box explicit; Undo puts
+/// back the generated box, Redo the edit.
+#[test]
+fn the_mesh_cell_size_is_an_edit_external_volume_command() {
+    let (mut app, root) = pipe_outside("volume-mesh-cell");
+    app.legacy_box_pending = false;
+    app.navigate(Route::Setup(MESH));
+    let ctx = context();
+    let size = SIZES[1];
+    assert!(app.domain.generated());
+    let before = app.domain.setup.clone();
+    act(
+        &mut app,
+        &ctx,
+        size,
+        "Background cell size [mm]",
+        egui::accesskit::Action::SetValue,
+        Some(egui::accesskit::ActionData::NumericValue(2.)),
+    );
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert_eq!(
+        app.history.undo_names(),
+        [super::commands::EDIT_EXTERNAL_VOLUME]
+    );
+    assert!(app.domain.enabled);
+    assert!((app.domain.setup.cell_size - 0.002).abs() < 1e-12);
+    let after = app.domain.setup.clone();
+    app.undo();
+    assert!(app.domain.generated());
+    assert_eq!(app.domain.setup, before);
+    app.redo();
+    assert!(app.domain.enabled);
+    assert_eq!(app.domain.setup, after);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// #169 review: a box saved without its size is settled only while the
+/// document loads: once the model's size is known it becomes explicit, but
+/// not after a command has been made since, nor after Undo puts back a
+/// generated box.
+#[test]
+fn a_saved_generated_box_is_settled_only_while_the_document_loads() {
+    let (mut app, root) = pipe_outside("volume-legacy-window");
+    let model = app.preview_bounds().unwrap();
+    // Loading: settled once the size is known.
+    app.legacy_box_pending = true;
+    app.settle_legacy_box();
+    assert!(app.domain.enabled && !app.legacy_box_pending);
+    assert_eq!(
+        app.domain.setup.envelope(),
+        fluidcraft::meshing::generated_box(&model)
+    );
+    // A command made before the size was known ends the loading.
+    app.domain.enabled = false;
+    app.legacy_box_pending = true;
+    assert!(app.execute(
+        super::commands::EDIT_SOLVE_SETTINGS,
+        super::commands::Change::Ranks(5)
+    ));
+    let before = app.domain.setup.clone();
+    app.settle_legacy_box();
+    assert!(app.domain.generated(), "not settled after a command");
+    assert_eq!(app.domain.setup, before);
+    // Undo back to a generated box does not settle it again.
+    assert!(app.fit_volume());
+    assert!(app.domain.enabled);
+    app.undo();
+    assert!(app.domain.generated());
+    app.settle_legacy_box();
+    assert!(app.domain.generated(), "Undo's box stays as it was");
+    assert_eq!(app.domain.setup, before);
     let _ = std::fs::remove_dir_all(root);
 }

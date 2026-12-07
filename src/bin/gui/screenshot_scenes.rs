@@ -1851,6 +1851,7 @@ fn external_volume_169_scenes() {
             app.domain.enabled = false;
             app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
             app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+            app.legacy_box_pending = true;
             app.settle_legacy_box();
             app.history.clear();
             app

@@ -139,7 +139,7 @@ const COLLIDING_READS: [(&str, &str); 2] = [
 /// COMMAND entry names one. Field `*` is any setting, for the command
 /// layer itself and document replacement. Every entry must still match a
 /// write (a stale entry fails the test).
-pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 26] = [
+pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 27] = [
     // The command layer: these functions are what a command runs.
     ("commands.rs", "write", "*", "", "the command layer: a command's value written"),
     ("commands.rs", "put_model", "*", "", "the command layer: Undo and Redo of Import geometry"),
@@ -153,13 +153,20 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 26] = [
         "the command layer: Import geometry's flow box fit, kept in the import's result so Undo puts it back (docs/adr/0023)",
     ),
     ("boundary_conditions.rs", "put_boundaries", "domain", "", "the command layer: a boundary-conditions command"),
-    ("commands.rs", "put_flow_box", "domain", "", "the command layer: an External volume command's box (#169)"),
+    ("commands.rs", "put_volume", "domain", "", "the command layer: an External volume command's box (#169)"),
     (
         "volume_panel.rs",
         "volume_settings",
         "domain",
+        "self.domain.flow_box(",
+        "the command layer: the External volume's settings drawn for editing; track_volume_edit records the change as Edit External volume (#169)",
+    ),
+    (
+        "volume_panel.rs",
+        "track_volume_edit",
+        "domain",
         "",
-        "the command layer: an External volume edit, changed live and recorded as one Edit External volume when it ends (commit_drafts, #169)",
+        "the command layer: an External volume edit (its settings, the Mesh cell size), changed live and recorded as one Edit External volume when it ends (commit_drafts, #169)",
     ),
     (
         "volume_view.rs",

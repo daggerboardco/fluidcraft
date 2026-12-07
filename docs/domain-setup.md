@@ -6,7 +6,8 @@ faces (Boundary conditions) and the cell size (Mesh) share one explicit setup.
 **In the app.** External flow always has an External volume (#169). It is a row under
 Geometry in the Design study tree, drawn in the 3D view on every Setup branch: its faces,
 coloured by condition, on Boundary conditions, and a light outline elsewhere. Selecting it
-(its row, or a click on the box on Geometry) shows its settings in the task pane, and its
+(its row, or a click on the box on Geometry) shows its settings in the panel beside the 3D
+view, and its
 handles in the view; the Ribbon's **External volume**, Enter or a double-click on its row,
 and the Geometry row's right-click menu open the same settings as a dialog. They hold:
 
@@ -20,16 +21,18 @@ and the Geometry row's right-click menu open the same settings as a dialog. They
   **Retained exterior fluid point**.
 - **Fit to model**: #17's clearances, 15 H beyond the downstream face and 5 H on every
   other side (upstream, the sides, above and below). A 4 × 80 × 120 mm plate gets 600 mm
-  upstream, to the sides, above and below and 1800 mm downstream. Fit sets the background
-  cell size to half the model's smallest extent, no coarser than a tenth of its largest,
-  made coarser where the background mesh would pass its 500000-cell cap; it says so when
+  upstream, to the sides, above and below and 1800 mm downstream. Fit sets the cell size
+  to half the model's smallest extent, no coarser than a tenth of its largest, made
+  coarser where the mesh would pass its 500000-cell cap; it says so when
   that leaves the cell larger than half the smallest extent (below). A new External flow
   study is fitted this way around its first model.
 
 On Geometry the selected box has a handle on each face. Dragging one moves that face along
 its normal; the clearance snaps to round values in the study's length unit (a power of ten
-about a fiftieth of the view's size) and is shown beside the handle while dragging, with
-its multiple of H. Typing the same clearance gives the same box. Each change is a named
+about a fiftieth of the view's size). While the box is selected its clearances are shown
+as dimensions, a line from the model to each face with its role and length ("Upstream
+600 mm"): upstream, downstream and a side always, the others where they fit; the face being
+dragged also gives its multiple of H. Typing the same clearance gives the same box. Each change is a named
 command that Undo and Redo reverse (docs/adr/0015): **Edit External volume** for a typed
 or stepped value (one per edit, when it ends), **Move External volume face** for each
 drag and **Fit External volume to model**. Edits apply to the open case: once the case
@@ -37,18 +40,18 @@ exists, its files are written again at once (see [GUI](gui.md#stages-in-study-or
 
 Solve warns in Messages, without blocking, when a clearance is smaller than #17's ("External
 volume: the downstream clearance (x-max) is 60 mm, less than the 1800 mm recommended …"),
-linked to Geometry, and when the background cell size is larger than half the model's
+linked to Geometry, and when the cell size is larger than half the model's
 smallest extent, naming both lengths in the study's unit ("Mesh: the cell size (12 mm) is larger than half the model's smallest extent (2 mm); …"), linked to Mesh. The
-Mesh task pane and Generate mesh's Messages say the second too. The settings list the short
+Mesh settings and Generate mesh's Messages say the second too. The settings list the short
 clearances as well.
 
 A document saved before #169 without the box's size ("Set the External volume" off) opens
 with the box its case was generated with: once the model's size is known (its preview), the
-box half the model's largest size clear on every side, with a tenth of it per background
-cell, becomes the explicit box, and the case's mesh dictionaries and fields are written as
+box half the model's largest size clear on every side, with cells a tenth of it,
+becomes the explicit box, and the case's mesh dictionaries and fields are written as
 before. Until the model's size is known the box can't be drawn, and the view says "Preview
-geometry to draw the External volume". With no model the box is the baseline box (the
-one-metre cube with 0.1 m cells) until it is edited.
+geometry to draw the External volume". With no model the box keeps the values the case
+was generated with (the one-metre cube with 0.1 m cells) until it is edited.
 
 The Boundary conditions branch shows each face that lets flow in with its value in its
 field's unit, then the faces holding the pressure ("x-min 0.1 m/s → x-max"), so a new
@@ -157,7 +160,9 @@ names the faces that let flow in, each with its value, and those that hold the p
 ("x-min 0.1 m/s → x-max"). A tree too long for the window scrolls.
 Select a face's row and press Enter, double-click it, or choose Boundary condition… on
 the branch (or Edit boundary condition… on the row's right-click menu, Shift+F10) to open
-the Boundary condition dialog for that face, then choose its Type and value and Apply.
+the Boundary condition dialog for that face, then choose its Type and value and Apply. In
+the 3D view (#169), a double-click on a face, or Enter with a face selected and the view
+focused, opens the same dialog; a single click selects the face.
 Each change is one named command, Boundary condition, that Undo and Redo reverse. A
 ground plane is a no-slip wall on z-min alone; a tunnel is walls on the four sides.
 
