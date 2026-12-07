@@ -103,9 +103,7 @@ fn an_unread_setting_stays_through_edit_solve_settings() {
     assert_eq!(app.setup_value(), saved);
 }
 
-use crate::stage_layout_tests::{
-    click_named, context, focus_label, frame_at, key, tree_row_to, SIZES,
-};
+use crate::stage_layout_tests::{context, focus_label, frame_at, key, tree_row_to, SIZES};
 use egui::accesskit::Role;
 
 const NONE: egui::Modifiers = egui::Modifiers::NONE;
