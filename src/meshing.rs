@@ -33,6 +33,24 @@ impl BoundingBox {
     }
 }
 
+/// The clearance of the generated box around a model with these bounds:
+/// half its largest size.
+pub fn generated_margin(model: &BoundingBox) -> f64 {
+    0.5 * model.max_extent()
+}
+
+/// The External volume an external-flow case generates around a model with
+/// these bounds when its size is not set: half the model's largest size
+/// clear on every side, so snapping and boundary layers have room to
+/// develop. The 3D view draws this box too (#184).
+pub fn generated_box(model: &BoundingBox) -> BoundingBox {
+    let margin = generated_margin(model);
+    BoundingBox {
+        min: model.min.map(|v| v - margin),
+        max: model.max.map(|v| v + margin),
+    }
+}
+
 /// Parameters controlling mesh generation.
 #[derive(Debug, Clone)]
 pub struct MeshingConfig {
@@ -340,6 +358,22 @@ fn foam_file_header(object: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The generated box (#184: the 3D view draws the box the case gets)
+    /// clears the model by half its largest size on every side.
+    #[test]
+    fn the_generated_box_clears_the_model_by_half_its_largest_size() {
+        let model = super::BoundingBox {
+            min: [0., -1., 2.],
+            max: [4., 1., 3.],
+        };
+        assert_eq!(
+            super::generated_box(&model),
+            super::BoundingBox {
+                min: [-2., -3., 0.],
+                max: [6., 3., 5.],
+            }
+        );
+    }
     use super::*;
 
     fn washer_bbox() -> BoundingBox {

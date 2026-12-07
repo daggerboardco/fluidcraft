@@ -182,6 +182,38 @@ impl Face {
     }
 }
 
+/// The External volume's six faces as surfaces (#184: the 3D view draws and
+/// picks them), in [`Face::ALL`]'s order: two triangles each, spanning
+/// its side of `bounds`.
+pub fn external_volume_faces(bounds: &BoundingBox) -> Vec<crate::step_faces::FaceGroup> {
+    Face::ALL
+        .into_iter()
+        .map(|face| {
+            let axis = face as usize / 2;
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let plane = if face.outward()[axis] < 0. {
+                bounds.min[axis]
+            } else {
+                bounds.max[axis]
+            };
+            let corner = |a: f64, b: f64| {
+                let mut p = [0.; 3];
+                p[axis] = plane;
+                p[u] = a;
+                p[v] = b;
+                p
+            };
+            let (u0, u1, v0, v1) = (bounds.min[u], bounds.max[u], bounds.min[v], bounds.max[v]);
+            crate::step_faces::FaceGroup {
+                triangles: vec![
+                    [corner(u0, v0), corner(u1, v0), corner(u1, v1)],
+                    [corner(u0, v0), corner(u1, v1), corner(u0, v1)],
+                ],
+            }
+        })
+        .collect()
+}
+
 /// The generated box's patches, one per face, in [`Face::ALL`]'s order.
 pub const BOX_PATCHES: [&str; 6] = ["xMin", "xMax", "yMin", "yMax", "zMin", "zMax"];
 /// Why Internal flow refuses the older outer faces (#157 story 25).

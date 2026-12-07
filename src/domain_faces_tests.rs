@@ -565,3 +565,48 @@ fn older_outer_faces_are_read_by_group_once_each() {
         assert!(error.contains(says), "{text}: {error}");
     }
 }
+
+/// The External volume's faces as the 3D view draws and picks them (#184):
+/// one face per [`Face`], in [`Face::ALL`]'s order, each covering its whole
+/// side of the box and nothing else.
+#[test]
+fn the_external_volume_faces_cover_each_side_of_the_box() {
+    let bounds = BoundingBox {
+        min: [-1., -2., -3.],
+        max: [4., 1., 2.],
+    };
+    let faces = external_volume_faces(&bounds);
+    assert_eq!(faces.len(), 6);
+    for (face, group) in Face::ALL.into_iter().zip(&faces) {
+        let axis = face as usize / 2;
+        let plane = if face.outward()[axis] < 0. {
+            bounds.min[axis]
+        } else {
+            bounds.max[axis]
+        };
+        let mut area = 0.;
+        for t in &group.triangles {
+            for v in t {
+                assert_eq!(v[axis], plane, "{face:?} lies on its side");
+                for i in 0..3 {
+                    assert!((bounds.min[i]..=bounds.max[i]).contains(&v[i]), "{face:?}");
+                }
+            }
+            let (a, b): ([f64; 3], [f64; 3]) = (
+                std::array::from_fn(|i| t[1][i] - t[0][i]),
+                std::array::from_fn(|i| t[2][i] - t[0][i]),
+            );
+            let n = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            area += (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() / 2.;
+        }
+        let side: f64 = (0..3)
+            .filter(|i| *i != axis)
+            .map(|i| bounds.max[i] - bounds.min[i])
+            .product();
+        assert!((area - side).abs() < 1e-9, "{face:?}: {area} of {side}");
+    }
+}

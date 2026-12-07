@@ -1355,7 +1355,9 @@ pub(crate) fn external_dicts(
         }
     }
     let surface_file = format!("{stem}.stl");
-    let margin = 0.5 * bbox.max_extent();
+    // The generated box's margin ([`meshing::generated_box`], which the
+    // 3D view draws, #184).
+    let margin = meshing::generated_margin(bbox);
     let config = meshing::MeshingConfig {
         geometry: *bbox,
         box_margin: margin,
