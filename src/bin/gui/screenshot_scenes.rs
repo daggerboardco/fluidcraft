@@ -661,6 +661,41 @@ fn screenshot_scenes() {
     touching.navigate(Route::Setup(GEOMETRY));
     Shot::new().save(&mut touching, &dir, "step-touching-bodies");
 
+    // An STL of two separate shells (#40): two pieces, the second hidden.
+    let stl = fixtures.join("two-shells.stl");
+    let mut surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32);
+    let mut second = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32);
+    for region in &mut second.regions {
+        region.name = format!("{}_2", region.name);
+        for t in &mut region.triangles {
+            for v in t.iter_mut() {
+                v[0] += 20.;
+            }
+        }
+    }
+    surface.regions.extend(second.regions);
+    std::fs::write(&stl, surface.to_ascii()).unwrap();
+    let mut app = Workspace {
+        home_page: false,
+        case: fixtures
+            .join("two-shells-case")
+            .to_string_lossy()
+            .into_owned(),
+        ..Default::default()
+    };
+    app.finish_geometry_pick(Ok(Some(stl)));
+    app.accept_import();
+    crate::home::tests::drain(&mut app);
+    app.domain.enabled = true;
+    // Framed with the External volume when it is drawn (#184): fit the
+    // volume around the model so the wireframe is at its size.
+    if let Some(model) = app.preview_bounds() {
+        app.domain.fit_around(model);
+    }
+    app.navigate(Route::Setup(GEOMETRY));
+    app.set_piece_visible(&fluidcraft::geometry_tree::Key::Part(2), false);
+    Shot::new().save(&mut app, &dir, "stl-two-shells-one-hidden");
+
     let mut shot = Shot::new();
     let mut app = results(&mut shot, fixtures);
     shot.save(&mut app, &dir, "results-slice");

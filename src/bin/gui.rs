@@ -612,6 +612,9 @@ struct Workspace {
     bodies_from_file: bool,
     /// Said after the preview's own text (#39).
     body_note: Option<String>,
+    /// An STL model's shell of each preview triangle (#40): each shell is
+    /// a Geometry piece. Empty for a STEP model or no preview.
+    stl_shells: Vec<usize>,
     // The preview is small enough to draw in the viewport.
     preview_drawn: bool,
     recent: Vec<String>,
@@ -789,6 +792,7 @@ impl Default for Workspace {
             preview_mesh: None,
             bodies_from_file: false,
             body_note: None,
+            stl_shells: Vec::new(),
             preview_drawn: true,
             preview_reader: None,
             recent: Vec::new(),
@@ -1805,18 +1809,38 @@ impl Workspace {
                 self.say_if_body_hidden(ui, rect);
                 face_picking::Hint::Faces
             }
-            home::ViewSurface::Wireframe { mesh, generated } => {
+            home::ViewSurface::Wireframe {
+                mesh,
+                generated,
+                shells,
+            } => {
                 // The imported model in its material's colour (#149); the
-                // generated surface in the accent colour.
+                // generated surface in the accent colour. An STL of several
+                // shells (#40): each shell in its piece's colour, hidden
+                // ones left out.
                 let by_material = !generated && self.colours_by_material();
-                let colour = if by_material {
-                    self.body_colour(&fluidcraft::geometry_tree::Key::Body)
-                } else {
-                    Tokens::get().accent
+                let colour = |shell: Option<usize>| {
+                    if !by_material {
+                        return Tokens::get().accent;
+                    }
+                    let key = match shell {
+                        Some(s) => fluidcraft::geometry_tree::Key::Part(s as u32 + 1),
+                        None => fluidcraft::geometry_tree::Key::Body,
+                    };
+                    self.body_colour(&key)
                 };
                 // Framed with the External volume when it is drawn (#184).
                 let frame = self.view_frame();
-                draw_wireframe(ui, rect, axes, mesh, (self.zoom, self.pan), frame, colour);
+                draw_wireframe(
+                    ui,
+                    rect,
+                    axes,
+                    mesh,
+                    (self.zoom, self.pan),
+                    frame,
+                    shells,
+                    colour,
+                );
                 self.face_cache = None;
                 if by_material {
                     self.paint_material_legend(ui, rect, face_picking::Hint::Wireframe);
@@ -1849,7 +1873,10 @@ fn say_in_view(ui: &egui::Ui, rect: Rect, text: String) {
     );
 }
 /// A surface's wireframe, framed by its bounds, as the 3D view draws an STL
-/// model or the generated surface (at most 100 000 triangles).
+/// model or the generated surface (at most 100 000 triangles). With
+/// `shells` (each triangle's shell and whether each shell is shown, #40)
+/// only shown shells are drawn, each in its `colour`.
+#[allow(clippy::too_many_arguments)]
 fn draw_wireframe(
     ui: &egui::Ui,
     rect: Rect,
@@ -1857,7 +1884,8 @@ fn draw_wireframe(
     mesh: &fluidcraft::geometry::StlMesh,
     (zoom, pan): (f32, egui::Vec2),
     frame: Option<fluidcraft::meshing::BoundingBox>,
-    colour: Color32,
+    shells: Option<(&[usize], Vec<bool>)>,
+    colour: impl Fn(Option<usize>) -> Color32,
 ) {
     // Framed on `frame` (metres, the surface's units) or the surface's
     // own bounds.
@@ -1873,9 +1901,21 @@ fn draw_wireframe(
     let room = frame.map(|_| face_picking::legend_room(ui, rect));
     let (at, points) = face_picking::fit(rect, extent, diagonal, room);
     let factor = points as f32 * zoom;
-    let stroke = egui::Stroke::new(0.6, colour);
+    let strokes: Vec<egui::Stroke> = match &shells {
+        Some((_, shown)) => (0..shown.len())
+            .map(|s| egui::Stroke::new(0.6, colour(Some(s))))
+            .collect(),
+        None => vec![egui::Stroke::new(0.6, colour(None))],
+    };
     let painter = ui.painter();
-    for triangle in mesh.triangles.iter().take(100_000) {
+    for (index, triangle) in mesh.triangles.iter().enumerate().take(100_000) {
+        let stroke = match &shells {
+            Some((of, shown)) => match of.get(index) {
+                Some(s) if shown.get(*s) == Some(&true) => strokes[*s],
+                _ => continue,
+            },
+            None => strokes[0],
+        };
         let points = [triangle.v0, triangle.v1, triangle.v2].map(|v| {
             let d = std::array::from_fn(|i| f64::from(v[i]) - (lo[i] + hi[i]) * 0.5);
             let (p, _) = axes.pose(d);

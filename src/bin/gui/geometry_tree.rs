@@ -72,11 +72,27 @@ impl Workspace {
     }
 
     /// How many bodies the model has (#147): a STEP model's, from its
-    /// faces; an STL, or a model not read yet, is one.
+    /// faces; an STL's connected shells (#40); a model not read yet is one.
     pub(super) fn body_count(&self) -> usize {
-        self.step_faces
-            .as_ref()
-            .map_or(1, |f| fluidcraft::step_faces::body_count(&f.bodies).max(1))
+        match &self.step_faces {
+            Some(f) => fluidcraft::step_faces::body_count(&f.bodies).max(1),
+            None => fluidcraft::step_faces::body_count(&self.stl_shells).max(1),
+        }
+    }
+
+    /// A document saved before the model's bodies were pieces (#147; an
+    /// STL's shells, #40) kept the whole model's hidden key, material and
+    /// starting values under `body`. Once the model reads as several
+    /// bodies, each body gets them (document loading, not a setup change).
+    pub(super) fn migrate_body_keys(&mut self) {
+        let bodies = self.body_count();
+        self.geometry_tree.hidden.migrate_model_key(bodies);
+        if bodies > 1 {
+            let parts: Vec<String> = (1..=bodies as u32).map(|n| Key::Part(n).text()).collect();
+            self.materials.migrate_key(&Key::Body.text(), &parts);
+            self.initial_conditions
+                .migrate_key(&Key::Body.text(), &parts);
+        }
     }
 
     pub(super) fn piece_visible(&self, key: &Key) -> bool {
