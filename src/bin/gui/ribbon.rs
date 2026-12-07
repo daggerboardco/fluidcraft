@@ -70,6 +70,8 @@ const fn later(label: &'static str, later: &'static str) -> Tool {
 }
 
 /// The Setup tab, in study order; Import geometry beside Geometry.
+/// Autosize is not here: it lives under Mesh (its menu and the Mesh sizes
+/// dialog).
 pub(super) const SETUP: [Tool; 8] = [
     tool("Geometry", Branch::Geometry),
     action(
@@ -126,7 +128,7 @@ impl Workspace {
         let enabled = self.navigation_enabled();
         let selected = self.selected_branch();
         let mut chosen = None;
-        let mut run = None;
+        let mut run: Option<(Branch, &str)> = None;
         ui.horizontal(|ui| {
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -197,7 +199,7 @@ impl Workspace {
                 });
                 if response.clicked() {
                     match tool.action {
-                        Some(action) => run = Some(action),
+                        Some(action) => run = tool.opens.map(|branch| (branch, action)),
                         None => chosen = tool.opens.map(|branch| (branch, response.id)),
                     }
                 }
@@ -222,12 +224,24 @@ impl Workspace {
             if branch == Branch::Solve && self.selected_branch() == Branch::Solve {
                 self.open_solve_dialog(Some(button));
             }
+            // Mesh opens Mesh sizes…, as the branch's right-click does (#29).
+            if branch == Branch::Mesh && self.selected_branch() == Branch::Mesh {
+                self.open_mesh_dialog(Some(button));
+            }
         }
-        if let Some(action) = run {
-            // As the menu runs it; focus returns to the Geometry row.
-            self.select_branch(Branch::Geometry);
-            let back = self.geometry_menu_return();
-            self.geometry_action(ui.ctx(), action, back);
+        match run {
+            Some((Branch::Mesh, action)) => {
+                // As the Mesh branch's menu runs it.
+                self.select_branch(Branch::Mesh);
+                self.mesh_action(action, None);
+            }
+            Some((_, action)) => {
+                // As the menu runs it; focus returns to the Geometry row.
+                self.select_branch(Branch::Geometry);
+                let back = self.geometry_menu_return();
+                self.geometry_action(ui.ctx(), action, back);
+            }
+            None => {}
         }
     }
 }

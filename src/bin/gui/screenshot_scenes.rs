@@ -972,6 +972,22 @@ fn screenshot_scenes() {
         };
     }
     Shot::new().save(&mut app, &dir, "boundary-condition-dialog");
+
+    // Mesh sizes (#29): the Mesh branch after Autosize, then the dialog
+    // with the wall ticked for a Size adjustment of 0.5.
+    let mut app = pipe_on(fixtures, MESH, "mesh-autosized");
+    app.apply_material(&["body".into()], "default/fluid/water");
+    app.autosize();
+    Shot::new().save(&mut app, &dir, "mesh-autosized");
+    let mut app = pipe_on(fixtures, MESH, "mesh-sizes-dialog");
+    app.apply_material(&["body".into()], "default/fluid/water");
+    app.autosize();
+    app.open_mesh_dialog(None);
+    if let Some(dialog) = app.mesh_dialog.as_mut() {
+        dialog.chosen = vec!["wall".into()];
+        dialog.adjustment = 0.5;
+    }
+    Shot::new().save(&mut app, &dir, "mesh-sizes-dialog");
 }
 
 /// Scenes are numbered when written, in order, from their slugs; a slug

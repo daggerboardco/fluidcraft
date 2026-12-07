@@ -79,9 +79,11 @@ the External volume's six faces over the model, coloured by condition type with 
 (Internal flow's conditions are coloured by their names, from the same colours), and a
 click on a face selects it and its row (#184); its branch line shows each inflow with its
 value ("x-min 0.1 m/s → x-max", #169). On the other Setup branches the External volume
-is a light outline, so the model and the room around it can be seen. Mesh holds the cell
-size, with a warning when it is larger than half the model's smallest extent (#169), and
-wall layers. The old Domain and Materials panels are retired.
+is a light outline, so the model and the room around it can be seen. Mesh has no task
+pane: its menu holds Mesh sizes…, Autosize, Generate mesh and Remove all (the Ribbon's Mesh
+opens Mesh sizes…)
+(#29), and the dialog warns when a cell size is larger than half the model's smallest
+extent (#169). The old Domain and Materials panels are retired.
 
 The Design study tree shows each branch's state: a tick when done, or a line saying
 what it needs, including Review (a flow-type change affects Geometry and Boundary
@@ -168,8 +170,7 @@ study's length unit, and a replacement keeps the model's unit. Either is preview
 at once (Model unit… changes it later). An STL has no unit: the Import geometry dialog asks it first, starting
 at the study's length unit, and shows the size it gives before Import. Every length the app shows or takes (dimensions, External volume
 envelope and fluid point, cell sizes, inlet mixing length, plane offsets and
-summaries) is in those model units, labelled with the unit ("Background cell size
-[mm]"), never with a metre duplicate; with no geometry lengths are in millimetres.
+summaries) is in those model units, labelled with the unit ("Cell size [mm]"), never with a metre duplicate; with no geometry lengths are in millimetres.
 Values are stored in metres (docs/adr/0007) (see [internal flow](internal-flow.md#native-app) and
 [accessibility](accessibility.md#geometry-import)). A document saved with geometry
 keeps it.
