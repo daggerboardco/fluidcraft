@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def box_patches():
     """Face::patch's names, in Face::ALL's order (x-min, x-max, y-min, ...)."""
     source = (ROOT/'src/domain.rs').read_text()
-    body = re.search(r'pub fn patch\(self\)[^{]*\{(.*?)\n    \}', source, re.S)[1]
+    body = re.search(r'pub (?:const )?fn patch\(self\)[^{]*\{(.*?)\n    \}', source, re.S)[1]
     names = re.findall(r'Self::\w+\s*=>\s*"(\w+)"', body)
     assert len(names) == 6, names
     return names
