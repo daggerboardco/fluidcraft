@@ -696,6 +696,7 @@ impl Workspace {
         let stored_solve =
             super::solve_settings::SavedSolveSettings::load(&setup["solve_settings"]);
         self.solve_settings = stored_solve;
+        self.solve_dialog = None;
         let default_ranks = if new_case {
             self.prefs.solver_cores() as u64
         } else {

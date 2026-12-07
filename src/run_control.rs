@@ -209,6 +209,12 @@ impl RunControl {
     /// number of time steps and saved times and roughly the disk they take,
     /// from the case's background mesh and the fields its model saves.
     pub fn report(&self, case: &std::path::Path) -> Vec<String> {
+        self.report_in(Some(case))
+    }
+
+    /// [`Self::report`] for the case at `case`, or without the disk
+    /// estimate when there is no case yet.
+    pub fn report_in(&self, case: Option<&std::path::Path>) -> Vec<String> {
         let saved = self.saved_times();
         let mut lines = Vec::new();
         if let SaveInterval::Seconds(w) = self.save_interval {
@@ -234,8 +240,8 @@ impl RunControl {
             Some(last) => format!("{} saved times, the last at {last} s", saved.count),
             None => "no saved times (the run ends before the first save)".to_owned(),
         };
-        let disk = match background_cells(case) {
-            Some(cells) => {
+        let disk = match case.and_then(|case| background_cells(case).map(|c| (case, c))) {
+            Some((case, cells)) => {
                 let each = cells as f64 * saved_values(case) as f64 * BYTES_PER_VALUE;
                 format!(
                     ", roughly {} on disk ({} each for the {cells}-cell background mesh; \

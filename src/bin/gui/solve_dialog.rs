@@ -1,7 +1,7 @@
 //! The Solve dialog (#183, ADR 0013), first part: the Control tab's run
 //! control (Time step size, Stop time, Time steps to run, Save interval)
 //! and Solution control → Advection.
-use super::{commands, Workspace};
+use super::{commands, egui, kit, Workspace};
 use fluidcraft::run_control::{RunControl, SaveInterval};
 use fluidcraft::solve_settings::{Advection, SolveSettings};
 
@@ -59,6 +59,316 @@ impl Workspace {
         }
         changed
     }
+
+    /// Open the Solve dialog on its Control tab with the Scenario's
+    /// settings; focus returns to `back` when it closes.
+    pub(super) fn open_solve_dialog(&mut self, back: Option<egui::Id>) {
+        if !self.case_editable() {
+            return self.announce_unavailable("Solve dialog");
+        }
+        self.commit_drafts();
+        let settings = self.solve_settings.settings;
+        self.solve_dialog = Some(SolveDialog {
+            tab: Tab::Control,
+            fields: ControlFields::of(settings.run_control),
+            advection: settings.advection,
+            report: None,
+            first: true,
+            back,
+        });
+    }
+
+    /// The Solve branch's right-click menu: Solve….
+    pub(super) fn solve_menu_items(&self) -> Vec<kit::menu::Item> {
+        vec![kit::menu::Item::action(SOLVE_DIALOG_ACTION, SOLVE_ITEM, "")]
+    }
+
+    /// What the Control tab says under its fields for `run`: the
+    /// save-interval warning and the estimate `fluidcraft new` prints, from
+    /// the case's background mesh when the case is written.
+    fn control_report(&self, dialog: &mut SolveDialog, run: RunControl) -> Vec<String> {
+        match &dialog.report {
+            Some((of, lines)) if *of == (run, self.case.clone()) => lines.clone(),
+            _ => {
+                let case = std::path::Path::new(&self.case);
+                let case = (!self.case.trim().is_empty()).then_some(case);
+                let lines = run.report_in(case);
+                dialog.report = Some(((run, self.case.clone()), lines.clone()));
+                lines
+            }
+        }
+    }
+
+    /// The Solve dialog, while it is open.
+    pub(super) fn solve_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.solve_dialog.clone() else {
+            return;
+        };
+        let (reverse, tab) = super::material_dialogs::modal_tab(ctx);
+        let parsed = dialog.fields.parse();
+        let typed = parsed.clone().ok().map(|run_control| SolveSettings {
+            advection: dialog.advection,
+            run_control,
+        });
+        let changed = typed.is_some_and(|t| t != self.solve_settings.settings);
+        let report = match &parsed {
+            Ok(Some(run)) => self.control_report(&mut dialog, *run),
+            _ => Vec::new(),
+        };
+        let (mut apply, mut solve, mut close) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::unique("solve-dialog")).show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            ui.heading(TITLE);
+            ui.ctx().accesskit_node_builder(ui.scope_id(), |node| {
+                node.set_role(egui::accesskit::Role::Dialog);
+                node.set_label(TITLE);
+            });
+            let mut stops = Vec::new();
+            // The tabs: Control now; Physics comes with #30.
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt("solve_tabs")
+                    .accessibility_role(egui::accesskit::Role::TabList),
+                |ui| {
+                    ui.ctx()
+                        .accesskit_node_builder(ui.unique_id(), |n| n.set_label("Solve tabs"));
+                    ui.horizontal(|ui| {
+                        for each in Tab::ALL {
+                            let on = dialog.tab == each;
+                            let response = ui.add(egui::Button::selectable(on, each.name()));
+                            ui.ctx().accesskit_node_builder(response.id, |n| {
+                                n.set_role(egui::accesskit::Role::Tab);
+                                n.set_label(each.name());
+                                n.set_selected(on);
+                            });
+                            if response.clicked() {
+                                dialog.tab = each;
+                            }
+                            stops.push(response.id);
+                        }
+                    });
+                },
+            );
+            ui.separator();
+            match dialog.tab {
+                Tab::Control => {
+                    control_tab(ui, &mut dialog, &parsed, &report, &mut stops);
+                }
+            }
+            ui.separator();
+            let (reset, apply_button, solve_button, close_button) = ui
+                .horizontal(|ui| {
+                    let defaults = ControlFields::of(None);
+                    let r = ui.add_enabled(
+                        dialog.fields != defaults || dialog.advection != Advection::default(),
+                        egui::Button::new("Reset to defaults"),
+                    );
+                    let a = ui.add_enabled(changed, egui::Button::new("Apply"));
+                    let s = ui.add_enabled(typed.is_some(), egui::Button::new("Solve"));
+                    ui.ctx()
+                        .accesskit_node_builder(s.id, |n| n.set_label(SOLVE_BUTTON_NAME));
+                    let c = ui.button("Close");
+                    (r, a, s, c)
+                })
+                .inner;
+            if reset.clicked() {
+                dialog.fields = ControlFields::of(None);
+                dialog.advection = Advection::default();
+            }
+            apply = apply_button.clicked();
+            solve = solve_button.clicked();
+            close = close_button.clicked();
+            for button in [&reset, &apply_button, &solve_button] {
+                if button.enabled() {
+                    stops.push(button.id);
+                }
+            }
+            stops.push(close_button.id);
+            // Focus starts on Fixed time step, the first setting.
+            let first = std::mem::take(&mut dialog.first);
+            if first && stops.len() > 1 {
+                stops.rotate_left(1);
+            }
+            super::material_dialogs::cycle_focus(ui, &stops, first, tab, reverse);
+        });
+        let refocus = |app: &mut Self, dialog: &SolveDialog| {
+            if dialog.back.is_some() {
+                let inside = ctx.memory(|m| m.focused());
+                app.commands_return = Some((3, inside, dialog.back));
+            }
+        };
+        if (apply || solve) && changed {
+            if let Some(settings) = typed {
+                self.apply_solve_settings(settings);
+            }
+        }
+        if solve && typed.is_some() {
+            self.solve_dialog = None;
+            refocus(self, &dialog);
+            self.toolbar_solve();
+        } else if close || modal.should_close() {
+            refocus(self, &dialog);
+            self.solve_dialog = None;
+        } else {
+            self.solve_dialog = Some(dialog);
+        }
+    }
+}
+
+/// The Control tab: Fixed time step and its four fields, the refusal or
+/// the warning and estimate, then Solution control → Advection.
+fn control_tab(
+    ui: &mut egui::Ui,
+    dialog: &mut SolveDialog,
+    parsed: &Result<Option<RunControl>, String>,
+    report: &[String],
+    stops: &mut Vec<egui::Id>,
+) {
+    let fixed = ui.checkbox(&mut dialog.fields.fixed, FIXED_TIME_STEP);
+    stops.push(fixed.id);
+    if !dialog.fields.fixed {
+        ui.label(GENERATED_TEXT);
+    }
+    let enabled = dialog.fields.fixed;
+    let fields = &mut dialog.fields;
+    egui::Grid::new("solve_control_fields")
+        .num_columns(3)
+        .spacing([8.0, 6.0])
+        .show(ui, |ui| {
+            let mut field =
+                |ui: &mut egui::Ui, name: &str, unit: &str, text: &mut String, hint: &str| {
+                    let label = ui.add_enabled(enabled, egui::Label::new(name));
+                    let edit = ui
+                        .add_enabled(
+                            enabled,
+                            egui::TextEdit::singleline(text)
+                                .desired_width(110.0)
+                                .hint_text(hint),
+                        )
+                        .labelled_by(label.id);
+                    let accessible = if unit.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{name} [{unit}]")
+                    };
+                    ui.ctx()
+                        .accesskit_node_builder(edit.id, |n| n.set_label(accessible));
+                    if enabled {
+                        stops.push(edit.id);
+                    }
+                    edit
+                };
+            field(ui, TIME_STEP_SIZE, "s", &mut fields.time_step, "");
+            ui.add_enabled(enabled, egui::Label::new("s"));
+            ui.end_row();
+            field(ui, STOP_TIME, "s", &mut fields.stop_time, "");
+            ui.add_enabled(enabled, egui::Label::new("s"));
+            ui.end_row();
+            field(ui, TIME_STEPS_TO_RUN, "", &mut fields.time_steps, NO_LIMIT);
+            ui.add_enabled(enabled, egui::Label::new("time steps"));
+            ui.end_row();
+            let unit = if fields.save_in_steps {
+                "time steps"
+            } else {
+                "s"
+            };
+            field(ui, SAVE_INTERVAL, unit, &mut fields.save_interval, "");
+            ui.horizontal(|ui| {
+                for (in_steps, text) in [(false, "s"), (true, "time steps")] {
+                    let radio = ui.add_enabled(
+                        enabled,
+                        egui::RadioButton::new(fields.save_in_steps == in_steps, text),
+                    );
+                    let name = format!(
+                        "{SAVE_INTERVAL} in {}",
+                        if in_steps { "time steps" } else { "seconds" }
+                    );
+                    ui.ctx()
+                        .accesskit_node_builder(radio.id, |n| n.set_label(name));
+                    if radio.clicked() {
+                        fields.save_in_steps = in_steps;
+                    }
+                    if enabled {
+                        stops.push(radio.id);
+                    }
+                }
+            });
+            ui.end_row();
+        });
+    match parsed {
+        Err(why) => super::accessibility::status(ui, why),
+        Ok(Some(_)) => {
+            for line in report {
+                super::accessibility::status(ui, line);
+            }
+        }
+        Ok(None) => {}
+    }
+    ui.add_space(6.0);
+    ui.strong(SOLUTION_CONTROL);
+    ui.label(ADVECTION);
+    ui.horizontal(|ui| {
+        for choice in [Advection::FirstOrder, Advection::SecondOrder] {
+            let radio = ui.radio_value(&mut dialog.advection, choice, advection_name(choice));
+            ui.ctx().accesskit_node_builder(radio.id, |n| {
+                n.set_label(format!("{ADVECTION}: {}", advection_name(choice)))
+            });
+            stops.push(radio.id);
+        }
+    });
+    ui.label(ADVECTION_TEXT);
+}
+
+/// The dialog's title and accessible name.
+pub(super) const TITLE: &str = "Solve";
+/// The Solve branch's menu item that opens the dialog (CONTEXT.md).
+pub(super) const SOLVE_ITEM: &str = "Solve…";
+/// The menu item's action id.
+pub(super) const SOLVE_DIALOG_ACTION: &str = "solve_dialog";
+/// The dialog's Solve button's accessible name: it is not the toolbar's.
+pub(super) const SOLVE_BUTTON_NAME: &str = "Solve with these settings";
+/// The check box that sets run control.
+pub(super) const FIXED_TIME_STEP: &str = "Fixed time step";
+pub(super) const TIME_STEP_SIZE: &str = "Time step size";
+pub(super) const STOP_TIME: &str = "Stop time";
+pub(super) const TIME_STEPS_TO_RUN: &str = "Time steps to run";
+pub(super) const SAVE_INTERVAL: &str = "Save interval";
+pub(super) const SOLUTION_CONTROL: &str = "Solution control";
+pub(super) const ADVECTION: &str = "Advection";
+/// Time steps to run left empty.
+const NO_LIMIT: &str = "No limit";
+/// What the Control tab says while Fixed time step is off.
+pub(super) const GENERATED_TEXT: &str = "Off: the time step follows the flow, and the run length is generated (External flow runs to 1 s, Internal flow for three flow-through times).";
+const ADVECTION_TEXT: &str = "Second order keeps vortices and shear layers sharp. First order smears them but rarely diverges: use it for a run that will not converge.";
+
+/// The Solve dialog's tabs. Physics, steady runs, Continue from and
+/// convergence come with #30 and #48.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tab {
+    Control,
+}
+
+impl Tab {
+    const ALL: [Tab; 1] = [Tab::Control];
+
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Control => "Control",
+        }
+    }
+}
+
+/// The Solve dialog's state: the values being typed and chosen, which
+/// become the Scenario's only with Apply or Solve.
+#[derive(Clone, Debug)]
+pub(super) struct SolveDialog {
+    pub(super) tab: Tab,
+    pub(super) fields: ControlFields,
+    pub(super) advection: Advection,
+    /// The last report, for the run control and case it was made for.
+    report: Option<((RunControl, String), Vec<String>)>,
+    first: bool,
+    back: Option<egui::Id>,
 }
 
 /// What the fields start at while run control is not set: a 1 s run of
@@ -116,13 +426,16 @@ impl ControlFields {
         };
         let count = |text: &str, what: &str| {
             (text.trim().parse::<u64>()).map_err(|_| {
-                format!("Run control: the {what} must be a whole number{}, at least 1", {
-                    if what == "save interval" {
-                        " of time steps"
-                    } else {
-                        ""
+                format!(
+                    "Run control: the {what} must be a whole number{}, at least 1",
+                    {
+                        if what == "save interval" {
+                            " of time steps"
+                        } else {
+                            ""
+                        }
                     }
-                })
+                )
             })
         };
         let time_step = seconds(&self.time_step, "time step size")?;
@@ -251,11 +564,7 @@ mod tests {
             ),
         ];
         for (typed, expected) in cases {
-            assert_eq!(
-                typed.parse(),
-                expected.map_err(str::to_owned),
-                "{typed:?}"
-            );
+            assert_eq!(typed.parse(), expected.map_err(str::to_owned), "{typed:?}");
         }
         // Not set: nothing to refuse, whatever the fields hold.
         let generated = ControlFields {

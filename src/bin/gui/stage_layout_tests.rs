@@ -1031,6 +1031,19 @@ fn the_tree_is_walked_with_the_arrow_keys_and_enter_opens_a_branch() {
         );
         frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(app.route(), Route::Setup(SOLVE), "{size:?}");
+        // Enter on Solve also opens the Solve dialog (#183); Escape
+        // closes it and focus comes back to the row.
+        assert!(app.solve_dialog.is_some(), "{size:?}");
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(Escape, egui::Modifiers::NONE)],
+        );
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        assert!(app.solve_dialog.is_none(), "{size:?}");
         assert!(labels(frame_at(&mut app, &ctx, size, vec![]))
             .iter()
             .any(|l| l == "Start simulation"));
@@ -2183,6 +2196,14 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                     );
                 }
                 app.initial_dialog = None;
+                // Solve opens the Solve dialog (#183).
+                assert_eq!(
+                    app.solve_dialog.is_some(),
+                    branch == Branch::Solve,
+                    "{size:?}: {}",
+                    tool.label
+                );
+                app.solve_dialog = None;
             }
         }
         assert_eq!(app.ribbon.tab, ribbon::Tab::Results, "no results: stays");
