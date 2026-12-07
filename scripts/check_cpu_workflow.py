@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from case_patches import flow_patches
 from measure_layers import clean
 from validate_fields import validate_saved_field
 
@@ -44,6 +45,16 @@ def scalar_boundary(text, patch, count):
         data = list(map(float, found[2].split()))
     require(len(data) == count and all(map(math.isfinite, data)), 'invalid flux')
     return data
+
+
+def flow_through(case, flux):
+    """Total flux in through the faces that set the flow and out through those that fix
+    the pressure, read from the case's 0/U and 0/p (the box's patches are xMin ... zMax)."""
+    inflow, pressure = flow_patches(case)
+    require(inflow and pressure, 'no face sets the flow or fixes the pressure')
+    total = {'in': sum(flux[p] for p in inflow), 'out': sum(flux[p] for p in pressure)}
+    require(total['in'] < 0 and total['out'] > 0, 'no flow in through the inflow faces and out at the pressure faces')
+    return total
 
 
 def run(argv, log, *, env=None, timeout=900, residual_diagnostic=False):
@@ -135,9 +146,9 @@ def main():
                 validate_saved_field(case, '1', field)
                 fields[field]=sha(path)
             flux={p:sum(scalar_boundary((case/'1/phi').read_text(),p,n)) for p,n in patches.items()}
-            require(flux['inlet']<0 and flux['outlet']>0,'missing inlet/outlet flow')
+            through = flow_through(case, flux)
             entry.update({'state':'completed','final_time':1,'field_hashes':fields,'boundary_flux_m3_s':flux,
-                          'relative_flux_imbalance':abs(sum(flux.values()))/abs(flux['inlet'])})
+                          'relative_flux_imbalance':abs(sum(flux.values()))/abs(through['in'])})
             saved=json.loads((case/'fluidcraft-run.json').read_text())
             require(saved['state']=='completed' and saved['ranks']==ranks,'saved report mismatch')
             before=snapshot(case)

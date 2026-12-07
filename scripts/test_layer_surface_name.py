@@ -27,30 +27,17 @@ class SurfaceIdentity(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 imported_surface_name(case)
 
-    def test_main_uses_generated_identity(self):
-        import ast
-        import types
-        import check_layers14
+    def test_coverage_is_checked_on_the_generated_identity(self):
+        from check_layers14 import check_coverage
+        from test_case_patches import box_patches, write_case
+        inflow, pressure, *sides = box_patches()
         for source in ['washer.step', 'pump housing.step', 'inlet.step']:
             with self.subTest(source=source), tempfile.TemporaryDirectory() as d:
-                root = Path(d)
-                folder = root/'enabled/constant/geometry'
-                folder.mkdir(parents=True)
+                case = Path(d)/'enabled'
                 name = 'washer' if source == 'washer.step' else 'importedSurface'
-                (folder/(name+'.stl')).write_text('solid surface')
-                measurement = {n: {'covered_face_fraction': 1} for n in
-                               ['yMin', 'yMax', 'zMin', 'zMax', name]}
-                # Execute the actual main consumer loop, not a second implementation.
-                tree = ast.parse(Path(check_layers14.__file__).read_text())
-                main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
-                loop = next(n for n in main.body if isinstance(n, ast.For)
-                            and 'yMin' in ast.unparse(n.iter))
-                code = compile(ast.Module(body=[loop], type_ignores=[]), '<consumer>', 'exec')
-                env = dict(measurement=measurement, root=root,
-                           args=types.SimpleNamespace(geometry=Path(source)),
-                           imported_surface_name=imported_surface_name)
-                exec(code, env)
-                old = ast.parse("for patch in ['yMin', 'yMax', 'zMin', 'zMax', args.geometry.stem]: assert measurement[patch]['covered_face_fraction'] > 0")
+                write_case(case, inflow, pressure, sides, surface=name)
+                measurement = {n: {'covered_face_fraction': 1} for n in sides + [name]}
+                check_coverage(case, measurement)
                 if name != Path(source).stem:
                     with self.assertRaises(KeyError):
-                        exec(compile(old, '<old-consumer>', 'exec'), env)
+                        measurement[Path(source).stem]
