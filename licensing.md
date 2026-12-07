@@ -40,6 +40,13 @@ the look's colour roles, which keep their own terms
 ([SolidCraft interface components](#solidcraft-interface-components)). Each new master
 is listed here with its issue.
 
+The application icon, `packaging/linux/fluidcraft.svg` and the `icons/` PNGs drawn
+from it, is the Fluidcraft logo: the letters FC in the swirl of air flowing past them,
+a picture of a flow solved with Fluidcraft. It is Fluidcraft's own work, licensed under
+Apache-2.0 with the rest of Fluidcraft. The letters' outlines come from the Exo 2
+Italic typeface (SIL Open Font License 1.1, Copyright 2013 The Exo 2 Project Authors);
+no font file is distributed.
+
 ## SolidCraft interface components
 
 The pinned SolidCraft UI kit, look and theme retain their
