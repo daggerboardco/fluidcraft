@@ -5,13 +5,15 @@
 //! - Import geometry… (also on the Ribbon's Setup tab): a STEP
 //!   model is previewed at once; an STL asks its unit, starting at the
 //!   study's length unit, with the size it gives before it is accepted.
-//! - Model unit…: the unit of the model's numbers, with the size it gives.
+//! - Model unit…: the unit of the model's numbers, with the size it gives,
+//!   and whether the setup's lengths are resized with the model (#172).
 //! - Preview geometry: read the model again (a STEP model runs the STEP
 //!   converter, behind its consent).
 //! - External volume… (External flow): the box around the part.
 //! - Create independent case, with what it still needs when it cannot.
 //! - Review geometry assignments…, while a review is pending.
-//! - Change length units to …, for each Unit system.
+//!
+//! The study's Unit system is changed in Preferences → Units (#172).
 //!
 //! Each dialog is modal: it opens with focus on its first control, Tab and
 //! Shift+Tab stay inside it, Escape or Cancel closes it, and focus returns
@@ -49,6 +51,10 @@ pub(super) struct UnitDialog {
     /// The length unit a STEP model's file states (#173), with the scale
     /// that reads its model at that size, which the dialog says.
     pub(super) stated: Option<(fluidcraft::units::LengthUnit, f32)>,
+    /// Model unit…: resize every length of the setup with the model by the
+    /// same factor (the flow box, mesh sizes, refinement regions, slice
+    /// offsets).
+    pub(super) resize_setup: bool,
     /// The model's extent in its own numbers once read, or why it was not.
     pub(super) extent: Option<Result<[f32; 3], String>>,
     read: Option<std::sync::mpsc::Receiver<Result<[f32; 3], String>>>,
@@ -146,7 +152,6 @@ pub(super) mod action {
     pub(in super::super) const EXTERNAL_VOLUME: &str = "external_volume";
     pub(in super::super) const CREATE_CASE: &str = "create_case";
     pub(in super::super) const REVIEW: &str = "review";
-    pub(in super::super) const LENGTH_UNITS: &str = "length_units";
 }
 /// The Geometry menu's labels.
 pub(super) const IMPORT_ITEM: &str = "Import geometry…";
@@ -157,6 +162,9 @@ pub(super) const EXTERNAL_VOLUME_TITLE: &str = "External volume";
 pub(super) const CREATE_CASE_ITEM: &str = "Create independent case";
 pub(super) const REVIEW_ITEM: &str = "Review geometry assignments…";
 pub(super) const REVIEW_TITLE: &str = "Review geometry assignments";
+/// Model unit…'s choice to resize the setup's lengths with the model.
+pub(super) const RESIZE_SETUP: &str =
+    "Resize the setup with the model: the flow box, mesh sizes, refinement regions and slice offsets grow or shrink by the same factor";
 
 /// A Geometry dialog other than the unit dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,8 +228,6 @@ impl Workspace {
         if self.geometry_review_pending() {
             items.push(Item::action(action::REVIEW, REVIEW_ITEM, ""));
         }
-        items.push(Item::sep());
-        items.extend(self.length_units_items());
         items
     }
 
@@ -231,7 +237,6 @@ impl Workspace {
         &mut self,
         ctx: &egui::Context,
         id: &str,
-        params: Option<&serde_json::Value>,
         back: Option<egui::Id>,
     ) {
         match id {
@@ -256,14 +261,6 @@ impl Workspace {
                 Some(blocker) => self.announce(&blocker),
                 None => self.start(self.create_command()),
             },
-            action::LENGTH_UNITS => {
-                let system = params
-                    .map(|p| serde_json::from_value(p["system"].clone()))
-                    .unwrap_or(Ok(self.unit_system));
-                if let Ok(system) = system {
-                    self.open_length_units(system, back);
-                }
-            }
             _ => {}
         }
     }
@@ -357,6 +354,7 @@ impl Workspace {
             path,
             scale: snap_scale(self.length_unit().metres()),
             stated: None,
+            resize_setup: false,
             extent: None,
             first: true,
             back,
@@ -407,6 +405,7 @@ impl Workspace {
             path: self.geometry.clone(),
             scale: self.scale,
             stated,
+            resize_setup: false,
             extent,
             read,
             first: true,
@@ -422,6 +421,9 @@ impl Workspace {
         };
         match dialog.purpose {
             UnitPurpose::Import => self.import_model_command(dialog.path, Some(dialog.scale)),
+            UnitPurpose::ModelUnit if dialog.resize_setup => {
+                self.resize_model_with_setup(dialog.scale);
+            }
             UnitPurpose::ModelUnit => self.set_model_scale(dialog.scale),
         }
     }
@@ -523,6 +525,8 @@ impl Workspace {
                 }
             }
             accessibility::status(ui, &dialog.size_text(unit));
+            let resize = (dialog.purpose == UnitPurpose::ModelUnit)
+                .then(|| ui.checkbox(&mut dialog.resize_setup, RESIZE_SETUP));
             let ready = matches!(dialog.extent, Some(Ok(_)));
             let (cancel_button, accept_button) = ui
                 .horizontal(|ui| {
@@ -540,6 +544,9 @@ impl Workspace {
             let combo_focused = ui.memory(|m| m.has_focus(combo));
             let order: Vec<(egui::Id, bool)> = [
                 (combo, combo_focused, true),
+                resize.as_ref().map_or((combo, false, false), |r| {
+                    (r.id, r.has_focus(), true)
+                }),
                 (cancel_button.id, cancel_button.has_focus(), true),
                 (accept_button.id, accept_button.has_focus(), ready),
             ]
@@ -658,6 +665,75 @@ mod tests {
             assert_eq!(app.geometry, geometry);
             assert_eq!(app.scale, 0.01);
             assert!(app.status.contains("cancelled"), "{}", app.status);
+        }
+    }
+
+    /// #172: Model unit… keeps what Change length units' "Resize the model"
+    /// did: with Resize the setup with the model checked, the model and
+    /// every length of the setup grow or shrink by the same factor, as one
+    /// Change model unit that Undo puts back. Reached by keyboard: Tab
+    /// goes from the unit to the choice, Space checks it.
+    #[test]
+    fn model_unit_can_resize_the_setup_by_keyboard() {
+        for size in SIZES {
+            let ctx = context();
+            let (_dir, path, mut app) = stl();
+            app.finish_geometry_pick(Ok(Some(path)));
+            settle(&mut app, &ctx, size);
+            assert!(click_named(&mut app, &ctx, size, "Import"), "{size:?}");
+            drain(&mut app);
+            let setup = app.domain.setup.clone();
+            app.open_model_unit(None);
+            let shown = settle(&mut app, &ctx, size);
+            assert!(
+                shown.iter().any(|l| l == RESIZE_SETUP),
+                "{size:?}: {shown:?}"
+            );
+            app.unit_dialog.as_mut().unwrap().scale = 0.01;
+            let mut stops = Vec::new();
+            for _ in 0..4 {
+                press(&mut app, &ctx, size, egui::Key::Tab, egui::Modifiers::NONE);
+                stops.push(focus_label(frame_at(&mut app, &ctx, size, vec![])).unwrap_or_default());
+            }
+            assert_eq!(
+                stops,
+                [
+                    RESIZE_SETUP,
+                    "Cancel",
+                    "Apply",
+                    "Model unit: Centimetres (cm)"
+                ],
+                "{size:?}"
+            );
+            press(&mut app, &ctx, size, egui::Key::Tab, egui::Modifiers::NONE);
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Space,
+                egui::Modifiers::NONE,
+            );
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert!(app.unit_dialog.as_ref().unwrap().resize_setup, "{size:?}");
+            assert!(click_named(&mut app, &ctx, size, "Apply"), "{size:?}");
+            drain(&mut app);
+            assert_eq!(app.scale, 0.01);
+            assert_eq!(app.domain.setup, setup.scaled(10.0), "{size:?}");
+            assert_eq!(
+                crate::commands::undo_label(&app.history),
+                "Undo Change model unit"
+            );
+            app.undo();
+            drain(&mut app);
+            assert_eq!((app.scale, &app.domain.setup), (0.001, &setup), "{size:?}");
+            // Unchecked (the default), the setup keeps its lengths.
+            app.open_model_unit(None);
+            settle(&mut app, &ctx, size);
+            assert!(!app.unit_dialog.as_ref().unwrap().resize_setup);
+            app.unit_dialog.as_mut().unwrap().scale = 0.01;
+            assert!(click_named(&mut app, &ctx, size, "Apply"), "{size:?}");
+            drain(&mut app);
+            assert_eq!((app.scale, &app.domain.setup), (0.01, &setup), "{size:?}");
         }
     }
 
@@ -879,8 +955,9 @@ mod tests {
         let labels: Vec<&str> = items.iter().map(|(l, _, _)| l.as_str()).collect();
         // No Name faces…: faces get their names from Boundary condition…
         // (#150).
+        // The study's unit system is in Preferences → Units (#172).
         assert_eq!(
-            labels[..5],
+            labels,
             [
                 IMPORT_ITEM,
                 MODEL_UNIT_ITEM,
@@ -889,9 +966,6 @@ mod tests {
                 CREATE_CASE_ITEM
             ]
         );
-        assert!(labels[5..]
-            .iter()
-            .all(|l| l.starts_with("Change length units to ")));
         let item = |label: &str| items.iter().find(|(l, _, _)| l == label).cloned().unwrap();
         assert!(item(IMPORT_ITEM).1);
         assert_eq!(
@@ -1098,10 +1172,7 @@ mod tests {
                 egui::Modifiers::NONE,
             );
             let last = focused(frame_at(&mut app, &ctx, size, vec![])).unwrap().0;
-            assert!(
-                last.starts_with("Change length units to "),
-                "{size:?}: {last}"
-            );
+            assert_eq!(last, CREATE_CASE_ITEM, "{size:?}");
             press(
                 &mut app,
                 &ctx,

@@ -592,12 +592,11 @@ struct Workspace {
     /// settle what it changes in the setup (`settle_import_setup`).
     unsettled_import: Option<u64>,
     scale: f32,
-    /// The study's Unit system (#148): changed only by Change length units.
+    /// The study's Unit system (#148): changed only by Change length units,
+    /// from Preferences → Units (#172).
     unit_system: fluidcraft::units::UnitSystem,
     /// Each value field's own unit, by field key; changed only by Change unit.
     field_units: std::collections::BTreeMap<String, fluidcraft::units::Unit>,
-    /// The Change length units dialog, while it is open.
-    length_units: Option<unit_fields::LengthUnitsDialog>,
     layers: bool,
     /// The Scenario's materials: its Environment, each body's material and
     /// the study's Local copies (#149). Changed only by Edit material and
@@ -749,7 +748,6 @@ impl Default for Workspace {
             scale: 1.0,
             unit_system: Default::default(),
             field_units: Default::default(),
-            length_units: None,
             layers: false,
             materials: Default::default(),
             material_dialog: None,
@@ -1967,7 +1965,6 @@ impl Workspace {
         self.confirm_selection(ctx);
         self.example_dialog(ctx);
         self.update_check_dialog(ctx);
-        self.length_units_dialog(ctx);
         self.material_dialog(ctx);
         self.material_editor(ctx);
         self.environment_dialog(ctx);

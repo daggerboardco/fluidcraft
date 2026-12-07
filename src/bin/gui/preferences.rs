@@ -1,7 +1,10 @@
 //! App-wide Preferences (Edit → Preferences…): settings that persist across
 //! sessions and documents in a per-user file under the platform config
-//! directory. Per-case settings never live here, and nothing here is written
-//! into a case document.
+//! directory. Nothing in that file is written into a case document. One
+//! study setting is shown here too, labelled as saved with the study: the
+//! open study's **Unit system**, at the top of Units (#172). Changing it is
+//! the named command Change length units, which Edit → Undo puts back;
+//! the window's Cancel puts back only the settings kept on this computer.
 //!
 //! The window is the SolidCraft UI kit's Preferences window (sidebar of
 //! pages in groups, search with Ctrl+F, Restore page defaults, Cancel / Apply

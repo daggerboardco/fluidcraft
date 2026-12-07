@@ -284,8 +284,8 @@ impl Default for InternalFlow {
 }
 
 impl InternalFlow {
-    /// These settings with every length multiplied by `factor` (Change
-    /// length units → resize): the cell size and an explicit inlet mixing
+    /// These settings with every length multiplied by `factor` (Model
+    /// unit… with the setup resized): the cell size and an explicit inlet mixing
     /// length. Speeds and pressures are not lengths and are kept.
     pub fn scaled(&self, factor: f64) -> Self {
         let mut flow = self.clone();

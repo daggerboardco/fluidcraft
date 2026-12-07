@@ -1373,3 +1373,56 @@ fn animation_scenes() {
         }
     }
 }
+
+/// The study's unit system in Preferences → Units (#172), as `units-*.png`:
+/// the Units page with a study open and with none, the Geometry menu
+/// without unit items, and Model unit… with Resize the setup with the
+/// model; each at 1280×800 and 900×600.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn units_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let fixtures = tmp.path();
+    for (size, suffix) in [(SIZE, "large"), (SMALL, "small")] {
+        let mut app = pipe_on(fixtures, GEOMETRY, &format!("units-{suffix}"));
+        assert!(app.study_open());
+        app.open_preferences_at(preferences::PAGE_UNITS_FOR_TESTS);
+        Shot::at(size).save(&mut app, &dir, &format!("units-this-study-{suffix}"));
+
+        let mut app = workspace();
+        app.navigate(Route::Home);
+        assert!(!app.study_open());
+        app.open_preferences_at(preferences::PAGE_UNITS_FOR_TESTS);
+        Shot::at(size).save(&mut app, &dir, &format!("units-no-study-{suffix}"));
+
+        let mut shot = Shot::at(size);
+        let mut app = pipe_on(fixtures, GEOMETRY, &format!("units-menu-{suffix}"));
+        shot.frame(&mut app, vec![]);
+        shot.frame(&mut app, vec![]);
+        let row = app
+            .branch_rect(crate::study_tree::Branch::Geometry)
+            .left_center()
+            + vec2(40.0, 0.0);
+        shot.click_at(&mut app, row, egui::PointerButton::Secondary);
+        shot.snap(&mut app, &dir, &format!("units-geometry-menu-{suffix}"));
+        // Escape closes the menu; then Model unit… with the resize checked.
+        shot.frame(
+            &mut app,
+            vec![crate::stage_layout_tests::key(
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+            )],
+        );
+        app.open_model_unit(None);
+        if let Some(dialog) = app.unit_dialog.as_mut() {
+            dialog.scale = 0.0254;
+            dialog.resize_setup = true;
+        }
+        shot.save(&mut app, &dir, &format!("units-model-unit-resize-{suffix}"));
+    }
+}

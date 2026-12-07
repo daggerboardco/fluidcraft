@@ -25,10 +25,33 @@ fn named_choice(
     selected: &mut usize,
     options: &[&str],
 ) -> egui::Response {
+    choice_enabled(ui, label, name, id, selected, options, true)
+}
+
+/// [`named_choice`], off when `enabled` is false: it cannot be focused or
+/// changed, and a screen reader says it is unavailable.
+fn choice_enabled(
+    ui: &mut egui::Ui,
+    label: &str,
+    name: &str,
+    id: &str,
+    selected: &mut usize,
+    options: &[&str],
+    enabled: bool,
+) -> egui::Response {
     kit::row(ui, label, |ui| {
-        let response = kit::dropdown_with_keyboard_close(ui, id, selected, options);
+        let response = ui
+            .add_enabled_ui(enabled, |ui| {
+                kit::dropdown_with_keyboard_close(ui, id, selected, options)
+            })
+            .inner;
         let value = options.get(*selected).copied().unwrap_or_default();
         named(ui, &response, &format!("{name}: {value}"));
+        // The kit's dropdown does not say it is off; a screen reader must.
+        if !enabled {
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_disabled());
+        }
         response
     })
 }
@@ -46,17 +69,35 @@ pub(super) fn general(ui: &mut egui::Ui, app: &mut Workspace) {
     });
 }
 
-/// Preferences → Units: the Startup length units and the **Default units**
-/// each setup quantity and each result starts in. "Default" follows the
-/// study's **Unit system** (docs/units.md).
+/// The heading of the Units page's section for the open study.
+pub(in crate::preferences) const THIS_STUDY: &str = "This study";
+/// The heading over the Units page's settings kept on this computer.
+pub(in crate::preferences) const NEW_STUDIES: &str = "New studies and defaults";
+/// The Units page's study unit system row, and its accessible name.
+pub(in crate::preferences) const STUDY_UNIT_SYSTEM: &str = "Unit system";
+pub(in crate::preferences) const STUDY_UNIT_SYSTEM_NAME: &str = "This study's unit system";
+/// Said in This study when no study is open.
+pub(in crate::preferences) const NO_STUDY_OPEN: &str =
+    "No study is open. A new study starts in the Startup length units below.";
+/// What This study's unit system does.
+pub(in crate::preferences) const STUDY_UNITS_NOTE: &str = "Saved with the study, not on this computer. It sets the units lengths and other values are shown and typed in; the model keeps its size, and the case files and results do not change. It applies at once, and the window's Cancel does not undo it: Edit → Undo puts it back. To fix a model read at the wrong size, use Model unit… on Geometry in the Design study tree.";
+
+/// Preferences → Units: the open study's **Unit system** (saved with the
+/// study, #172), then the settings kept on this computer: the Startup
+/// length units and the **Default units** each setup quantity and each
+/// result starts in. "Default" follows the study's **Unit system**
+/// (docs/units.md).
 pub(super) fn units(ui: &mut egui::Ui, app: &mut Workspace) {
     kit::settings_page(ui, |ui| {
         kit::settings_heading(
             ui,
             "Units",
-            "The units new studies, value fields and results start in.",
+            "The units this study is shown in, and those new studies, value fields and results start in.",
         );
-        kit::settings_section(ui, "startup", "Startup length units", |ui| {
+        kit::settings_section(ui, "this_study", THIS_STUDY, |ui| {
+            this_study(ui, app);
+        });
+        kit::settings_section(ui, "startup", NEW_STUDIES, |ui| {
             let labels: Vec<&str> = UnitSystem::ALL.iter().map(|u| u.label()).collect();
             let mut selected = UnitSystem::ALL
                 .iter()
@@ -74,7 +115,7 @@ pub(super) fn units(ui: &mut egui::Ui, app: &mut Workspace) {
             }
             note(
                 ui,
-                "The unit system a new study starts in. A study's own unit system is changed from Geometry in the Design study tree: right-click → Change length units to.",
+                "The unit system a new study starts in, kept on this computer. The open study's own unit system is under This study above.",
             );
         });
         kit::settings_section(ui, "setup_units", "Default setup units", |ui| {
@@ -92,6 +133,42 @@ pub(super) fn units(ui: &mut egui::Ui, app: &mut Workspace) {
             "Default follows the study's unit system (in the foot and inch systems, pressure and volume flow follow the fluid). Fluidcraft keeps every value in SI units, so changing these never changes a case. Each value field has its own unit selector, and a result legend's unit is changed with right-click → Units.",
         );
     });
+}
+
+/// Units → This study: the open study's Unit system, one choice. A change
+/// is the named command Change length units (ADR 0015), made at once and
+/// undone with Edit → Undo, not with the window's Cancel, which puts back
+/// only this computer's settings.
+fn this_study(ui: &mut egui::Ui, app: &mut Workspace) {
+    if !app.study_open() {
+        note(ui, NO_STUDY_OPEN);
+        return;
+    }
+    let labels: Vec<&str> = UnitSystem::ALL.iter().map(|u| u.label()).collect();
+    let current = UnitSystem::ALL
+        .iter()
+        .position(|u| *u == app.unit_system)
+        .unwrap_or(0);
+    let mut selected = current;
+    let why = (!app.case_editable()).then_some("Unavailable while an operation runs.");
+    choice_enabled(
+        ui,
+        STUDY_UNIT_SYSTEM,
+        STUDY_UNIT_SYSTEM_NAME,
+        "prefs_study_unit_system",
+        &mut selected,
+        &labels,
+        why.is_none(),
+    );
+    if selected != current {
+        if let Some(system) = UnitSystem::ALL.get(selected) {
+            app.change_length_units(*system);
+        }
+    }
+    if let Some(why) = why {
+        note(ui, why);
+    }
+    note(ui, STUDY_UNITS_NOTE);
 }
 
 /// One quantity's default unit: "Default" (no entry) or a unit it offers.

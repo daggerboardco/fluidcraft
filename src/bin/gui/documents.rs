@@ -771,6 +771,12 @@ impl Workspace {
         self.opened_preview = None;
         self.source_digest = None;
     }
+    /// Whether a study is open: a document, a Case folder or a model. New
+    /// and Close leave none (the Start page), and so does a fresh start.
+    pub(super) fn study_open(&self) -> bool {
+        self.documents.document.is_some() || !self.case.is_empty() || !self.geometry.is_empty()
+    }
+
     pub(super) fn sync_document(&mut self, capture: bool) -> anyhow::Result<()> {
         anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
         if self.documents.document.is_none() {
@@ -1735,7 +1741,7 @@ impl Workspace {
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
         }
-        if self.documents.document.is_some() || !self.case.is_empty() || !self.geometry.is_empty() {
+        if self.study_open() {
             if let Err(e) = self.sync_document(false) {
                 self.documents.error = e.to_string();
             }

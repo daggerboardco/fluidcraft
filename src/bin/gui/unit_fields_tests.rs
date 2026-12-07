@@ -1,13 +1,12 @@
 //! Units (#148) by keyboard, screen reader and pointer, at both window
-//! sizes: Change length units from the Geometry branch, a value field's own
-//! unit selector, and Preferences → Units.
+//! sizes: the study's unit system in Preferences → Units (#172), a value
+//! field's own unit selector, and the other Preferences → Units settings.
 use super::*;
-use crate::geometry_import::gui_tests::{click_at, node_centre};
 use crate::stage_layout_tests::{
     context, focus_label, frame_at, labels, press, tab_to_at, tree_row_to, SIZES,
 };
 use crate::{Route, BOUNDARY_CONDITIONS, GEOMETRY};
-use fluidcraft::units::{Resize, Unit, UnitSystem};
+use fluidcraft::units::{Unit, UnitSystem};
 
 /// The focused control's name once focus has settled.
 fn settled(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> Option<String> {
@@ -32,26 +31,6 @@ fn choose(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, target: &s
     settled(app, ctx, size);
 }
 
-/// Open the focused Geometry row's menu with `key` (Shift+F10 or the Menu
-/// key), walk down to `item` and choose it (#147).
-fn menu_item(
-    app: &mut Workspace,
-    ctx: &egui::Context,
-    size: egui::Vec2,
-    key: (egui::Key, egui::Modifiers),
-    item: &str,
-) {
-    press(app, ctx, size, key.0, key.1);
-    let found = (0..20).any(|_| {
-        settled(app, ctx, size).as_deref() == Some(item) || {
-            press(app, ctx, size, egui::Key::ArrowDown, egui::Modifiers::NONE);
-            false
-        }
-    });
-    assert!(found, "{size:?}: {item} in the Geometry menu");
-    press(app, ctx, size, egui::Key::Enter, egui::Modifiers::NONE);
-}
-
 fn geometry_app() -> Workspace {
     Workspace {
         home_page: false,
@@ -61,11 +40,30 @@ fn geometry_app() -> Workspace {
     }
 }
 
+/// The labels of the focused Geometry row's menu, opened with Shift+F10.
+fn geometry_menu(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> Vec<String> {
+    press(app, ctx, size, egui::Key::F10, egui::Modifiers::SHIFT);
+    settled(app, ctx, size);
+    let names = labels(frame_at(app, ctx, size, vec![]));
+    press(app, ctx, size, egui::Key::Escape, egui::Modifiers::NONE);
+    settled(app, ctx, size);
+    names
+}
+
+/// #172: the study's unit system is no longer in the Geometry menu or its
+/// row's description; it is the first choice of Preferences → Units, named
+/// for the screen reader, and changing it keeps the model's size and is
+/// the named command Change length units, which Edit → Undo puts back
+/// after the window is cancelled (Cancel puts back only this computer's
+/// settings).
 #[test]
-fn change_length_units_by_keyboard_from_the_geometry_branch() {
+fn change_length_units_by_keyboard_from_preferences() {
     for size in SIZES {
         let ctx = context();
-        let mut app = geometry_app();
+        let mut app = Workspace {
+            case: "case".into(),
+            ..geometry_app()
+        };
         frame_at(&mut app, &ctx, size, vec![]);
         assert!(tree_row_to(&mut app, &ctx, size, "Geometry"), "{size:?}");
         let tree = frame_at(&mut app, &ctx, size, vec![])
@@ -82,102 +80,54 @@ fn change_length_units_by_keyboard_from_the_geometry_branch() {
             .unwrap();
         assert!(description.starts_with("mm"), "{size:?}: {description}");
         assert!(
-            description.contains("Shift+F10 for Import geometry, Change length units"),
+            description.contains("Shift+F10 for Import geometry, Model unit and its other actions"),
             "{size:?}: {description}"
         );
-        // Shift+F10 opens the Geometry menu (#147); its Change length
-        // units to cm opens the dialog with focus on its unit choice.
-        menu_item(
-            &mut app,
-            &ctx,
-            size,
-            (egui::Key::F10, egui::Modifiers::SHIFT),
-            "Change length units to cm",
-        );
-        assert!(app.length_units.is_some(), "{size:?}");
-        assert_eq!(
-            settled(&mut app, &ctx, size).as_deref(),
-            Some("Change length units to: cm"),
-            "{size:?}"
-        );
-        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        assert!(!description.contains("length units"), "{description}");
+        let menu = geometry_menu(&mut app, &ctx, size);
         assert!(
-            names.iter().any(|n| n == "Change length units"),
-            "{size:?}: titled"
+            menu.iter()
+                .any(|n| n == crate::geometry_dialogs::MODEL_UNIT_ITEM),
+            "{size:?}: the menu opened: {menu:?}"
+        );
+        assert!(
+            !menu.iter().any(|n| n.contains("length units")),
+            "{size:?}: {menu:?}"
+        );
+        // Preferences → Units: This study comes first.
+        app.open_preferences_at(crate::preferences::PAGE_UNITS_FOR_TESTS);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        for heading in ["This study", "New studies and defaults"] {
+            assert!(names.iter().any(|n| n == heading), "{size:?}: {heading}");
+        }
+        assert!(
+            names
+                .iter()
+                .any(|n| n.starts_with("Saved with the study, not on this computer.")),
+            "{size:?}: {names:?}"
+        );
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "This study's unit system: mm"),
+            "{size:?}"
         );
         choose(&mut app, &ctx, size, "metre");
-        assert_eq!(app.length_units.as_ref().unwrap().to, UnitSystem::Metre);
-        // Tab walks the choices and the buttons and stays in the dialog.
-        let mut stops = Vec::new();
-        for _ in 0..5 {
-            press(&mut app, &ctx, size, egui::Key::Tab, egui::Modifiers::NONE);
-            stops.push(settled(&mut app, &ctx, size).unwrap_or_default());
-        }
+        assert_eq!(app.unit_system, UnitSystem::Metre, "{size:?}");
+        assert_eq!(app.scale, 0.001, "{size:?}: the model kept its size");
         assert_eq!(
-            stops,
-            [
-                "Keep the size: the numbers are converted (1 mm becomes 0.001 m)",
-                "Resize the model: the numbers stay (1 mm becomes 1 m)",
-                "Cancel",
-                "Apply",
-                "Change length units to: metre",
-            ],
-            "{size:?}"
+            app.status,
+            "Length units: metre. The model keeps its size: 1 m is shown as 1 m."
         );
-        // Shift+Tab back to Resize, Space chooses it, then Apply.
-        for _ in 0..3 {
-            press(&mut app, &ctx, size, egui::Key::Tab, egui::Modifiers::SHIFT);
-        }
         assert_eq!(
             settled(&mut app, &ctx, size).as_deref(),
-            Some("Resize the model: the numbers stay (1 mm becomes 1 m)")
-        );
-        press(
-            &mut app,
-            &ctx,
-            size,
-            egui::Key::Space,
-            egui::Modifiers::NONE,
-        );
-        assert_eq!(
-            app.length_units.as_ref().unwrap().resize,
-            Resize::KeepNumbers
-        );
-        press(&mut app, &ctx, size, egui::Key::Tab, egui::Modifiers::NONE);
-        press(&mut app, &ctx, size, egui::Key::Tab, egui::Modifiers::NONE);
-        assert_eq!(settled(&mut app, &ctx, size).as_deref(), Some("Apply"));
-        press(
-            &mut app,
-            &ctx,
-            size,
-            egui::Key::Enter,
-            egui::Modifiers::NONE,
-        );
-        assert!(app.length_units.is_none(), "{size:?}: closed");
-        assert_eq!(app.unit_system, UnitSystem::Metre);
-        assert_eq!(app.scale, 1.0, "{size:?}: resized, 1 mm became 1 m");
-        assert_eq!(
-            settled(&mut app, &ctx, size).as_deref(),
-            Some("Geometry"),
-            "{size:?}: focus back on the branch"
+            Some("This study's unit system: metre"),
+            "{size:?}: focus stays on the choice"
         );
         assert_eq!(
             crate::commands::undo_label(&app.history),
             "Undo Change length units"
         );
-        // Escape closes it without a change, focus back on the branch.
-        menu_item(
-            &mut app,
-            &ctx,
-            size,
-            (egui::Key::Menu, egui::Modifiers::NONE),
-            "Change length units to cm",
-        );
-        assert!(
-            app.length_units.is_some(),
-            "{size:?}: the Menu key's menu opens it"
-        );
-        settled(&mut app, &ctx, size);
+        // Cancel closes the window and keeps the study's change.
         press(
             &mut app,
             &ctx,
@@ -185,105 +135,87 @@ fn change_length_units_by_keyboard_from_the_geometry_branch() {
             egui::Key::Escape,
             egui::Modifiers::NONE,
         );
-        assert!(app.length_units.is_none());
-        assert_eq!(app.unit_system, UnitSystem::Metre);
-        assert_eq!(settled(&mut app, &ctx, size).as_deref(), Some("Geometry"));
+        settled(&mut app, &ctx, size);
+        assert!(!app.prefs_dialog.is_open(), "{size:?}");
+        assert_eq!(app.unit_system, UnitSystem::Metre, "{size:?}");
+        // Edit → Undo (Ctrl+Z) names it and puts mm back.
+        press(&mut app, &ctx, size, egui::Key::Z, egui::Modifiers::COMMAND);
+        settled(&mut app, &ctx, size);
+        assert_eq!(app.unit_system, UnitSystem::Millimetre, "{size:?}");
+        assert_eq!(app.status, "Undo Change length units. Length units: mm.");
     }
 }
 
+/// #172: with no study open, This study says so and offers no choice;
+/// with results the choice still works; while an operation runs it is off
+/// and the page says why.
 #[test]
-fn right_click_on_geometry_changes_length_units_and_results_lock_them() {
+fn preferences_this_study_with_no_study_and_with_results() {
     for size in SIZES {
         let ctx = context();
-        let mut app = geometry_app();
+        let mut app = Workspace::default();
+        assert!(!app.study_open());
+        app.open_preferences_at(crate::preferences::PAGE_UNITS_FOR_TESTS);
         frame_at(&mut app, &ctx, size, vec![]);
-        frame_at(&mut app, &ctx, size, vec![]);
-        let at = app
-            .branch_rect(crate::study_tree::Branch::Geometry)
-            .left_center()
-            + egui::vec2(40., 0.);
-        click_at(
-            &mut app,
-            &ctx,
-            size,
-            at,
-            egui::PointerButton::Secondary,
-            egui::Modifiers::NONE,
-        );
-        // The menu lists every system, the current one marked; each item's
-        // accessible name says what it does, not only the unit.
         let names = labels(frame_at(&mut app, &ctx, size, vec![]));
-        for system in [
-            "mm (current)",
-            "cm",
-            "metre",
-            "foot",
-            "inch, °F",
-            "inch, °C",
-        ] {
-            let name = format!("Change length units to {system}");
-            assert!(names.contains(&name), "{size:?}: {name} in {names:?}");
-            assert!(
-                !names.iter().any(|n| n == system),
-                "{size:?}: bare {system}"
-            );
-        }
-        let item = node_centre(
-            frame_at(&mut app, &ctx, size, vec![]),
-            "Change length units to inch, °C",
+        assert!(
+            names
+                .iter()
+                .any(|n| n
+                    == "No study is open. A new study starts in the Startup length units below."),
+            "{size:?}: {names:?}"
         );
-        click_at(
-            &mut app,
-            &ctx,
-            size,
-            item,
-            egui::PointerButton::Primary,
-            egui::Modifiers::NONE,
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.starts_with("This study's unit system")),
+            "{size:?}: {names:?}"
         );
+        // The first control is then the Startup length units.
+        assert!(tab_to_at(&mut app, &ctx, size, "Startup length units: mm"));
+        // A study with results: the choice still works (#172, display
+        // only); while an operation runs it is off and says why.
+        let dir = crate::test_dirs::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("100")).unwrap();
+        let mut app = Workspace {
+            case: dir.path().to_string_lossy().into_owned(),
+            ..geometry_app()
+        };
+        app.open_preferences_at(crate::preferences::PAGE_UNITS_FOR_TESTS);
         frame_at(&mut app, &ctx, size, vec![]);
-        let dialog = app.length_units.as_ref().expect("the dialog opens");
-        assert_eq!(dialog.to, UnitSystem::InchCelsius, "{size:?}");
-        assert_eq!(
-            dialog.resize,
-            Resize::KeepSize,
-            "keeping the size is the default"
+        assert!(app.disk.results, "{size:?}: the case has results");
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "This study's unit system: mm"),
+            "{size:?}"
         );
-        let apply = node_centre(frame_at(&mut app, &ctx, size, vec![]), "Apply");
-        click_at(
-            &mut app,
-            &ctx,
-            size,
-            apply,
-            egui::PointerButton::Primary,
-            egui::Modifiers::NONE,
-        );
-        assert_eq!(app.unit_system, UnitSystem::InchCelsius);
-        assert_eq!(app.scale, 0.001, "{size:?}: the model kept its size");
-        // Once a Scenario has results the dialog says so and Apply is off.
-        app.disk.study_results = true;
-        app.open_length_units(UnitSystem::Foot, None);
+        choose(&mut app, &ctx, size, "foot");
+        assert_eq!(app.unit_system, UnitSystem::Foot, "{size:?}");
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        app.geometry_pick = Some(receiver);
+        assert!(!app.case_editable());
         frame_at(&mut app, &ctx, size, vec![]);
         let tree = frame_at(&mut app, &ctx, size, vec![])
             .platform_output
             .accesskit_update
             .unwrap();
-        assert!(tree.nodes.iter().any(|(_, n)| n.label()
-            == Some(crate::commands::LENGTH_UNITS_LOCKED)
-            || n.value() == Some(crate::commands::LENGTH_UNITS_LOCKED)));
-        let apply = tree
+        let choice = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.label() == Some("Apply"))
+            .find(|(_, n)| n.label() == Some("This study's unit system: foot"))
             .map(|(_, n)| n.is_disabled());
-        assert_eq!(apply, Some(true), "{size:?}: Apply is off");
-        press(
+        assert_eq!(choice, Some(true), "{size:?}: the choice is off");
+        let busy = "Unavailable while an operation runs.";
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some(busy) || n.value() == Some(busy)));
+        // Tab passes over it.
+        assert!(!tab_to_at(
             &mut app,
             &ctx,
             size,
-            egui::Key::Escape,
-            egui::Modifiers::NONE,
-        );
-        assert_eq!(app.unit_system, UnitSystem::InchCelsius);
+            "This study's unit system: foot"
+        ));
     }
 }
 

@@ -206,7 +206,7 @@ impl Workspace {
             // As the menu runs it; focus returns to the Geometry row.
             self.select_branch(Branch::Geometry);
             let back = self.geometry_menu_return();
-            self.geometry_action(ui.ctx(), action, None, back);
+            self.geometry_action(ui.ctx(), action, back);
         }
     }
 }
