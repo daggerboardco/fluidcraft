@@ -1533,3 +1533,46 @@ fn units_scenes() {
         shot.save(&mut app, &dir, &format!("units-model-unit-resize-{suffix}"));
     }
 }
+
+/// The External volume's faces take Boundary conditions (#182), as
+/// `external-volume-*.png` at 1280×800: the Boundary conditions branch with
+/// its six faces opened (a ground plane on z-min), the Boundary condition
+/// dialog on a face, and Solve held back by faces with no flow coming in.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn external_volume_faces_scenes() {
+    use fluidcraft::domain::Face;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let fixtures = tmp.path();
+    // The generated box: its size not set, its faces listed all the same.
+    let open = |name: &str, stage: usize| {
+        let mut app = external_on(fixtures, stage, name);
+        app.domain.enabled = false;
+        app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
+        app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+        app.study_tree.faces_open = true;
+        app.domain.setup.faces.set(Face::ZMin, Boundary::Wall {});
+        app
+    };
+    let mut app = open("external-volume-faces", BOUNDARY_CONDITIONS);
+    app.condition_row_event(4, None, None);
+    Shot::new().save(&mut app, &dir, "external-volume-faces");
+
+    let mut app = open("external-volume-face-dialog", BOUNDARY_CONDITIONS);
+    app.condition_row_event(3, None, None);
+    app.open_boundary_dialog(None, None);
+    if let Some(dialog) = app.boundary_dialog.as_mut() {
+        dialog.boundary = Boundary::velocity(2.0);
+    }
+    Shot::new().save(&mut app, &dir, "external-volume-face-dialog");
+
+    let mut app = open("external-volume-no-inflow", SOLVE);
+    app.domain.setup.faces.set(Face::XMin, Boundary::Slip {});
+    app.toolbar_solve();
+    Shot::new().save(&mut app, &dir, "external-volume-no-inflow");
+}

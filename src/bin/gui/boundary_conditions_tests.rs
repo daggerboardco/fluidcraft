@@ -373,7 +373,7 @@ fn the_six_faces_are_listed_with_or_without_a_set_size() {
         }
         assert_eq!(
             app.branch_settings(Branch::BoundaryConditions),
-            "External volume · in x-min · pressure x-max"
+            "x-min → x-max"
         );
         assert!(
             app.condition_legend().is_empty(),
@@ -441,7 +441,7 @@ fn the_inlet_and_outlet_can_move_to_any_face() {
     );
     assert_eq!(
         app.branch_settings(Branch::BoundaryConditions),
-        "External volume · in y-max · pressure y-min"
+        "y-max → y-min"
     );
     assert_eq!(app.condition_rows()[4].label, "z-min · No-slip wall");
 }

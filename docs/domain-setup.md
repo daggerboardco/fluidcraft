@@ -104,7 +104,8 @@ on the other four (docs/adr/0026).
 
 **In the app.** The six faces are listed under Boundary conditions in the Design study
 tree, whether or not the External volume's size is set ("x-min · Velocity", "z-min ·
-Slip/Symmetry"); the branch says which faces let flow in and which hold the pressure.
+Slip/Symmetry"); they start folded under the branch, whose line names the faces that let
+flow in and those that hold the pressure ("x-min → x-max").
 Select a face's row and press Enter, double-click it, or choose Boundary condition… on
 the branch (or Edit boundary condition… on the row's right-click menu, Shift+F10) to open
 the Boundary condition dialog for that face, then choose its Type and value and Apply.

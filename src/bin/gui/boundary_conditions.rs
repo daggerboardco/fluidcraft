@@ -351,7 +351,8 @@ impl Workspace {
     }
 
     /// The branch's inline text: how many conditions, or the External
-    /// volume's inlet and outlet faces.
+    /// volume's faces that let flow in and those that hold the pressure
+    /// ("x-min → x-max"), short enough for the tree.
     pub(super) fn boundary_settings(&self) -> String {
         if !self.domain.internal() {
             let faces = &self.domain.setup.faces;
@@ -363,9 +364,9 @@ impl Workspace {
                 keys.join(", ")
             };
             return match faces.missing() {
-                Some(_) => "External volume · incomplete".into(),
+                Some(_) => "Incomplete".into(),
                 None => format!(
-                    "External volume · in {} · pressure {}",
+                    "{} → {}",
                     keys(Boundary::is_inflow),
                     keys(Boundary::is_pressure)
                 ),
