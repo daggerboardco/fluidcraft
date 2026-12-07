@@ -54,6 +54,44 @@ pub(super) enum Slice {
     Full,
 }
 
+/// The re-solve confirmation while results from an earlier setup are kept
+/// (#202): what deleting them would remove, named before anything is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StalePrompt {
+    /// How many saved times above `0/` would be deleted.
+    pub(super) times: usize,
+    /// The latest saved time, as its directory name.
+    pub(super) latest: String,
+}
+
+/// The confirmation's message: the count and the latest time, named.
+pub(super) fn stale_prompt_message(prompt: &StalePrompt) -> String {
+    format!(
+        "{} saved results, latest t = {} s, will be deleted.",
+        prompt.times, prompt.latest
+    )
+}
+
+impl Workspace {
+    /// The kept results come from an earlier setup (#202): the same test
+    /// the Solve stage's Rerun state uses.
+    pub(super) fn results_stale(&self) -> bool {
+        let mesh_stale = self.marks.mesh_stale && self.disk.mesh;
+        (self.marks.results_stale || mesh_stale) && self.disk.results
+    }
+
+    /// The confirmation's data from the case directory: the saved times
+    /// above `0/` and their latest. None when there is nothing to delete.
+    pub(super) fn stale_solve_prompt(&self) -> Option<StalePrompt> {
+        let times = fluidcraft::reports::stale_times(std::path::Path::new(&self.case)).ok()?;
+        let latest = times.last()?.clone();
+        Some(StalePrompt {
+            times: times.len(),
+            latest,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     /// The readiness list is open (Solve was pressed while not ready).
@@ -64,6 +102,8 @@ pub(super) struct State {
     focus_solve: bool,
     /// The needs the open list shows, as they were when it opened.
     needs: Vec<Need>,
+    /// The delete-results confirmation, while a Solve waits on it (#202).
+    pub(super) stale_prompt: Option<StalePrompt>,
 }
 
 impl Workspace {
@@ -231,6 +271,72 @@ impl Workspace {
         self.toolbar.focus_readiness = true;
         self.announce(&readiness_announcement(&needs));
         self.toolbar.needs = needs;
+    }
+
+    /// The confirmation's Delete (#202): delete the kept results and the
+    /// run report, then start the solve, which now begins at 0. A failed
+    /// deletion starts nothing and says why.
+    pub(super) fn confirm_stale_solve(&mut self) {
+        self.toolbar.stale_prompt = None;
+        let case = std::path::Path::new(&self.case);
+        match fluidcraft::reports::delete_saved_times(case) {
+            Ok(times) => {
+                self.marks.results_stale = false;
+                self.recheck_disk();
+                self.announce(&format!(
+                    "Deleted {times} stale results; the solve starts at 0."
+                ));
+                self.start(self.solve_command());
+            }
+            Err(error) => {
+                self.status = format!("Cannot delete the stale results: {error}");
+            }
+        }
+    }
+
+    /// The delete-results confirmation while a Solve waits on it (#202):
+    /// what deleting would remove, named before anything is. Cancel deletes
+    /// nothing and starts nothing.
+    pub(super) fn stale_solve_modal(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = self.toolbar.stale_prompt.clone() else {
+            return;
+        };
+        let mut action = None;
+        let modal =
+            egui::Modal::new(egui::Id::unique("stale-solve-confirmation")).show(ctx, |ui| {
+                ui.heading("Delete results?");
+                ctx.accesskit_node_builder(ui.scope_id(), |node| {
+                    node.set_role(egui::accesskit::Role::Dialog);
+                    node.set_label("Delete results?");
+                });
+                ui.label(stale_prompt_message(&prompt));
+                ui.label(
+                    "The mesh, the initial fields in 0/ and every setup file are kept; \
+                 the solve starts at 0.",
+                );
+                let delete = ui.button("Delete results and solve");
+                if delete.clicked() {
+                    action = Some(true);
+                }
+                let cancel = ui.button("Cancel");
+                if cancel.clicked() {
+                    action = Some(false);
+                }
+                // The safe control takes focus first, as in the other
+                // confirmations: Enter must not delete by accident.
+                if ctx.memory(|m| m.focused().is_none()) {
+                    cancel.request_focus();
+                }
+            });
+        match action {
+            Some(true) => self.confirm_stale_solve(),
+            Some(false) => self.toolbar.stale_prompt = None,
+            None => {
+                if modal.should_close() {
+                    self.toolbar.stale_prompt = None;
+                }
+            }
+        }
     }
 
     /// [`Self::solve_needs`] and, when those are met, the start checks.
@@ -679,6 +785,11 @@ mod tests {
             vec![key(egui::Key::F8, egui::Modifiers::NONE)],
         );
         assert!(!app.toolbar.readiness_open, "{}", app.status);
+        // The edit made the kept results stale: #202 asks before deleting
+        // them, and starts nothing until then.
+        assert!(app.toolbar.stale_prompt.is_some(), "{}", app.status);
+        assert!(app.capture_dispatch().is_none(), "{}", app.status);
+        app.confirm_stale_solve();
         assert!(
             matches!(
                 app.capture_dispatch(),
@@ -1124,7 +1235,10 @@ mod tests {
         assert!(app.toolbar.readiness_open);
         assert!(app.status.starts_with("Solve needs: "), "{}", app.status);
         let dir = crate::test_dirs::tempdir().unwrap();
-        let (mut app, _case, ctx) = ready_case(dir.path());
+        let (mut app, case, ctx) = ready_case(dir.path());
+        // No saved results: the guarded solve starts directly (#202 only
+        // guards a re-solve over kept results).
+        std::fs::remove_dir_all(case.join("0.5")).unwrap();
         app.navigate(Route::Setup(SOLVE));
         f7(&mut app, &ctx);
         assert!(
@@ -1290,5 +1404,127 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let again = status_region(&tree(frame_at(&mut app, &ctx, SIZES[0], vec![])));
         assert!(again.iter().any(|t| t == NOTHING_TO_BUILD), "{again:?}");
+    }
+
+    /// A case with saved results from an earlier setup: the marks say the
+    /// results are stale, and the case directory holds the saved times and
+    /// the run report (#202).
+    fn stale_results_case(dir: &std::path::Path) -> (Workspace, std::path::PathBuf, egui::Context) {
+        let (mut app, case) = super::super::stages::tests::open_case(dir);
+        let ctx = context();
+        frame_at(&mut app, &ctx, SIZES[0], vec![]);
+        std::fs::create_dir(case.join("0.004")).unwrap();
+        std::fs::write(case.join("fluidcraft-run.json"), "{}").unwrap();
+        app.marks.results_stale = true;
+        app.refresh_disk();
+        (app, case, ctx)
+    }
+
+    #[test]
+    fn solving_with_stale_results_asks_before_deleting_anything() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case, _ctx) = stale_results_case(dir.path());
+        app.toolbar_solve();
+        assert!(app.capture_dispatch().is_none(), "{}", app.status);
+        let prompt = app.toolbar.stale_prompt.as_ref().expect("the confirmation");
+        // open_case saved 0.5; the test adds 0.004.
+        assert_eq!(prompt.times, 2);
+        assert_eq!(prompt.latest, "0.5");
+        assert!(
+            app.status
+                .contains("2 saved results, latest t = 0.5 s, will be deleted."),
+            "{}",
+            app.status
+        );
+        // Nothing was deleted: the saved times and the report are all there.
+        assert!(case.join("0.004").is_dir() && case.join("0.5").is_dir());
+        assert!(case.join("fluidcraft-run.json").is_file());
+        assert!(case.join("0").is_dir());
+    }
+
+    #[test]
+    fn confirming_deletes_the_stale_results_and_starts_the_solve() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case, _ctx) = stale_results_case(dir.path());
+        app.toolbar_solve();
+        assert!(app.toolbar.stale_prompt.is_some());
+        app.confirm_stale_solve();
+        assert!(!case.join("0.004").exists(), "the stale time is deleted");
+        assert!(!case.join("0.5").exists(), "the stale time is deleted");
+        assert!(case.join("0").is_dir(), "0/ is kept");
+        assert!(
+            !case.join("fluidcraft-run.json").exists(),
+            "the report is deleted"
+        );
+        assert!(
+            matches!(app.capture_dispatch(), Some(Command::Solve { .. })),
+            "{}",
+            app.status
+        );
+        assert!(!app.marks.results_stale);
+    }
+
+    #[test]
+    fn the_confirmation_names_what_will_be_deleted_and_cancels_safely() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case, ctx) = stale_results_case(dir.path());
+        app.toolbar_solve();
+        // The modal takes a frame to appear and focus its safe control.
+        let mut modal_tree = tree(frame_at(&mut app, &ctx, SIZES[0], vec![]));
+        for _ in 0..3 {
+            modal_tree = tree(frame_at(&mut app, &ctx, SIZES[0], vec![]));
+        }
+        let labels = texts(&modal_tree);
+        assert!(labels.iter().any(|t| t == "Delete results?"), "{labels:?}");
+        assert!(
+            labels
+                .iter()
+                .any(|t| t.contains("2 saved results, latest t = 0.5 s, will be deleted.")),
+            "{labels:?}"
+        );
+        assert!(
+            has_button(&modal_tree, "Delete results and solve"),
+            "{labels:?}"
+        );
+        assert!(has_button(&modal_tree, "Cancel"), "{labels:?}");
+        // The safe control takes focus first: Enter must not delete.
+        assert_eq!(
+            focused(&modal_tree).as_deref(),
+            Some("Cancel"),
+            "{labels:?}"
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            SIZES[0],
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        frame_at(&mut app, &ctx, SIZES[0], vec![]);
+        assert!(app.toolbar.stale_prompt.is_none());
+        assert!(app.capture_dispatch().is_none(), "{}", app.status);
+        // Cancel deleted nothing and started nothing.
+        assert!(case.join("0.004").is_dir() && case.join("0.5").is_dir());
+        assert!(case.join("fluidcraft-run.json").is_file());
+    }
+
+    #[test]
+    fn solving_with_current_results_starts_without_asking() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case, _ctx) = stale_results_case(dir.path());
+        // The same saved results, but the setup has not changed since: the
+        // marks are current, so Solve starts as before (#202). Write the
+        // case files once so the solve's own flush changes nothing and the
+        // marks stay current.
+        app.flush_case_files().unwrap();
+        app.marks = Default::default();
+        app.refresh_disk();
+        app.toolbar_solve();
+        assert!(app.toolbar.stale_prompt.is_none(), "{}", app.status);
+        assert!(
+            matches!(app.capture_dispatch(), Some(Command::Solve { .. })),
+            "{}",
+            app.status
+        );
+        assert!(case.join("0.004").is_dir(), "nothing was deleted");
     }
 }

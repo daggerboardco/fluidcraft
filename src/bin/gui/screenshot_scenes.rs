@@ -2112,3 +2112,30 @@ fn plane_handle_195_scenes() {
         shot.snap(&mut app, &dir, &format!("plane-handle-moved-{suffix}"));
     }
 }
+
+/// The delete-results confirmation while a Solve waits on stale results
+/// (#202), as `stale-solve-confirmation-<size>.png`: the modal over the
+/// Solve stage, naming how many saved results and up to what time would be
+/// deleted, with the safe control focused.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn stale_solve_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let name = format!("stale-solve-confirmation-{suffix}");
+        let folder = SceneFolder::new(&name);
+        let (mut app, _case) = super::stages::tests::open_case(folder.path());
+        app.select_branch(super::study_tree::Branch::Solve);
+        // The case was solved before its setup changed: the results are
+        // kept and stale, so Solve asks before deleting them.
+        app.marks.results_stale = true;
+        app.refresh_disk();
+        app.toolbar_solve();
+        let mut shot = Shot::at(size);
+        shot.snap(&mut app, &dir, &name);
+    }
+}

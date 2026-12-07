@@ -403,6 +403,9 @@ fn solve_in_the_dialog_runs_with_its_settings() {
     let size = SIZES[0];
     let dir = crate::test_dirs::tempdir().unwrap();
     let (mut app, case, ctx) = ready(dir.path());
+    // No saved results: this test is about the dialog's settings, not the
+    // #202 stale-results confirmation.
+    std::fs::remove_dir_all(case.join("0.5")).unwrap();
     app.open_solve_dialog(None);
     {
         let dialog = app.solve_dialog.as_mut().unwrap();
