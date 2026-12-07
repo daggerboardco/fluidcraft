@@ -204,9 +204,7 @@ fn describe(settings: &str, about: &[String], marks: &Marks, branch: Branch) -> 
         parts.push("Next step".into());
     }
     if branch == Branch::Geometry {
-        parts.push(
-            "Shift+F10 for Import geometry, Change length units and its other actions".into(),
-        );
+        parts.push("Shift+F10 for Import geometry, Model unit and its other actions".into());
     }
     // A needs line ends in its own full stop: one between parts, not two.
     parts
@@ -751,9 +749,7 @@ impl Workspace {
                 _ => {}
             },
             Event::Action {
-                id: row,
-                action,
-                params,
+                id: row, action, ..
             } => match target(row) {
                 Some(Target::Child {
                     stage: GEOMETRY,
@@ -784,7 +780,7 @@ impl Workspace {
                 }
                 Some(Target::Branch(Branch::Geometry)) => {
                     let back = self.geometry_menu_return();
-                    self.geometry_action(ctx, &action, params.as_ref(), back);
+                    self.geometry_action(ctx, &action, back);
                 }
                 _ => {}
             },
@@ -1191,7 +1187,7 @@ impl Workspace {
             .iter()
             .map(|c| format!("condition-{}", c.name))
             .collect();
-        // The Geometry branch's right-click menu: Change length units to.
+        // The Geometry branch's right-click menu (geometry_dialogs.rs).
         let geometry_menu = self.geometry_menu_items();
         let geometry_menu_fn = move || geometry_menu.clone();
         let piece_descriptions: Vec<String> =

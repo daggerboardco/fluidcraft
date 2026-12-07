@@ -162,28 +162,6 @@ pub(super) fn face_short_text(
     format!("Face {}, {kind}, {area} {}²", index + 1, unit.symbol())
 }
 
-/// The chooser Import geometry asks for its file, run on a worker: the
-/// native one in the app. Tests put their own in its place, so the real
-/// path through [`Workspace::import_geometry`] runs with no native window.
-pub(super) type FileChooser = std::sync::Arc<
-    dyn Fn(rfd::AsyncFileDialog) -> Result<Option<std::path::PathBuf>, String> + Send + Sync,
->;
-
-/// The native file chooser.
-pub(super) fn native_chooser() -> FileChooser {
-    std::sync::Arc::new(|dialog: rfd::AsyncFileDialog| {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map(|runtime| {
-                runtime
-                    .block_on(dialog.pick_file())
-                    .map(|file| file.path().to_owned())
-            })
-            .map_err(|error| error.to_string())
-    })
-}
-
 impl Workspace {
     /// The boundary regions of a STEP model's named faces: each name once,
     /// in the order of its first face.
@@ -217,34 +195,17 @@ impl Workspace {
         if !self.case_editable() {
             return;
         }
-        let mut dialog = self
-            .folder_dialog
-            .clone()
-            .set_title("Import geometry (STEP or STL)")
-            .add_filter("STEP or STL", &["step", "stp", "stl", "STEP", "STP", "STL"]);
-        if let Some(start) = std::path::Path::new(&self.geometry)
+        let start = std::path::Path::new(&self.geometry)
             .parent()
             .and_then(|p| p.to_str())
             .filter(|p| !p.is_empty())
-            .or_else(|| self.browse_start())
-        {
-            dialog = dialog.set_directory(start);
-        }
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        let chooser = self.geometry_chooser.clone();
-        match std::thread::Builder::new()
-            .name("geometry-picker".into())
-            .spawn(move || {
-                let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| chooser(dialog)))
-                        .unwrap_or_else(|_| Err("native chooser failed".into()));
-                let _ = sender.send(result);
-                ctx.request_repaint();
-            }) {
-            Ok(_) => self.geometry_pick = Some(receiver),
-            Err(error) => self.finish_geometry_pick(Err(error.to_string())),
-        }
+            .or_else(|| self.browse_start());
+        let ask = crate::file_chooser::Ask::new(crate::file_chooser::Kind::Open)
+            .title("Import geometry (STEP or STL)")
+            .filter("STEP or STL", &["step", "stp", "stl", "STEP", "STP", "STL"])
+            .directory(start);
+        let pick = self.files.ask(ask, "geometry-picker", ctx, |answer| answer);
+        self.geometry_pick = Some(pick);
     }
 
     pub(super) fn poll_geometry_pick(&mut self) {
@@ -930,17 +891,21 @@ pub(super) mod gui_tests {
 
     #[test]
     fn undo_puts_back_a_model_imported_after_a_resize_then_undoes_the_resize() {
-        use fluidcraft::units::{Resize, UnitSystem};
+        use fluidcraft::units::UnitSystem;
         let (_dir, stl, mut app) = pipe();
         app.finish_geometry_pick(Ok(Some(stl.clone())));
         app.accept_import();
         drain(&mut app);
         assert_eq!(app.scale, 0.001);
-        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        assert!(app.resize_model_with_setup(0.0254));
         drain(&mut app);
         assert_eq!(app.scale, 0.0254);
-        // The same file imported again keeps the file's unit, inch.
+        // The same file imported again, in inches: the import dialog
+        // starts at the study's length unit, still mm (#172), so inches
+        // are chosen.
         app.finish_geometry_pick(Ok(Some(stl)));
+        assert_eq!(app.unit_dialog.as_ref().unwrap().scale, 0.001);
+        app.unit_dialog.as_mut().unwrap().scale = 0.0254;
         app.accept_import();
         drain(&mut app);
         assert_eq!(app.scale, 0.0254);
@@ -949,26 +914,25 @@ pub(super) mod gui_tests {
         // model it replaced, at its size, then undoes the resize.
         app.undo();
         drain(&mut app);
-        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
         assert_eq!((app.scale, size(&app)), (0.0254, size_now));
         app.undo();
         drain(&mut app);
-        assert_eq!(app.unit_system, UnitSystem::Millimetre);
         assert_eq!(app.scale, 0.001);
         app.redo();
         drain(&mut app);
-        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
         assert_eq!(app.scale, 0.0254);
+        // A resize with the model leaves the study's unit system.
+        assert_eq!(app.unit_system, UnitSystem::Millimetre);
     }
 
     #[test]
     fn a_resize_is_not_redone_over_a_model_imported_since() {
-        use fluidcraft::units::{Resize, UnitSystem};
+        use fluidcraft::units::UnitSystem;
         let (_dir, stl, mut app) = pipe();
         app.finish_geometry_pick(Ok(Some(stl.clone())));
         app.accept_import();
         drain(&mut app);
-        assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+        assert!(app.resize_model_with_setup(0.0254));
         drain(&mut app);
         app.undo();
         drain(&mut app);
@@ -2211,7 +2175,7 @@ cp "$(dirname "$0")/faces.3mf" "$out"
             panic!("the chooser never answered");
         };
         let answer = stl.clone();
-        app.geometry_chooser = std::sync::Arc::new(move |_| Ok(Some(answer.clone())));
+        app.files = crate::file_chooser::Chooser::choosing(answer);
         app.import_geometry(&ctx);
         assert!(app.geometry_pick.is_some(), "the chooser runs on a worker");
         assert!(!app.case_editable(), "the chooser is a worker lock");
@@ -2219,18 +2183,18 @@ cp "$(dirname "$0")/faces.3mf" "$out"
         let dialog = app.unit_dialog.as_ref().expect("an STL asks its unit");
         assert_eq!(dialog.path, stl.to_string_lossy());
         app.unit_dialog = None;
-        app.geometry_chooser = std::sync::Arc::new(|_| Ok(None));
+        app.files = crate::file_chooser::Chooser::default();
         app.import_geometry(&ctx);
         wait(&mut app);
         assert!(app.unit_dialog.is_none() && app.geometry.is_empty());
-        app.geometry_chooser = std::sync::Arc::new(|_| Err("no portal".into()));
+        app.files = crate::file_chooser::Chooser::answering(|_| Err("no portal".into()));
         app.import_geometry(&ctx);
         wait(&mut app);
         assert_eq!(
             app.status,
             "File chooser unavailable: no portal. Retry Import geometry…."
         );
-        app.geometry_chooser = std::sync::Arc::new(|_| panic!("chooser crashed"));
+        app.files = crate::file_chooser::Chooser::answering(|_| panic!("chooser crashed"));
         app.import_geometry(&ctx);
         wait(&mut app);
         assert!(

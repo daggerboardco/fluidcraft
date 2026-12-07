@@ -755,6 +755,70 @@ pub(super) mod tests {
         assert!(app.marks.mesh_stale);
     }
 
+    /// Every file under `dir`, by path, with its bytes.
+    fn files(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(folder) = todo.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else {
+                    out.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        out
+    }
+
+    /// #172 (ADR 0007, 0027): the study's unit system is display only.
+    /// Changed to every system in a case with results and the case brought
+    /// in line as Mesh and Solve do first, no case file is written and
+    /// nothing is marked stale: the results stay valid, so they need not
+    /// lock it.
+    #[test]
+    fn a_unit_system_change_writes_no_case_file_and_keeps_the_results() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case) = open_case(dir.path());
+        std::fs::create_dir_all(case.join("0.5")).unwrap();
+        std::fs::write(case.join("0.5/U"), "result").unwrap();
+        let ctx = context();
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.disk.results);
+        // The files as the setup writes them: the test's case was made
+        // with another material snapshot (`open_case`).
+        app.flush_case_files().unwrap();
+        assert!(app.marks.results_stale, "the snapshot was rewritten");
+        app.operation_succeeded(Some(Operation::Mesh));
+        app.operation_succeeded(Some(Operation::Solve));
+        frame(&mut app, &ctx, vec![]);
+        assert!(!app.marks.mesh_stale && !app.marks.results_stale);
+        let before = files(&case);
+        for system in fluidcraft::units::UnitSystem::ALL.into_iter().rev() {
+            app.change_length_units(system);
+            assert_eq!(app.unit_system, system);
+            settle(&mut app, &ctx);
+            app.flush_case_files().unwrap();
+            let after = files(&case);
+            let changed: Vec<_> = (before.keys().chain(after.keys()))
+                .filter(|p| before.get(*p) != after.get(*p))
+                .collect();
+            assert!(changed.is_empty(), "{system:?}: {changed:?}");
+            assert!(
+                !app.marks.mesh_stale && !app.marks.results_stale,
+                "{system:?}"
+            );
+            assert_eq!(app.stage_state(RESULTS), State::Complete, "{system:?}");
+        }
+        // Control: a change the case files are written from is seen.
+        app.domain.setup.internal.as_mut().unwrap().cell_size = 0.0008;
+        settle(&mut app, &ctx);
+        app.flush_case_files().unwrap();
+        assert!(files(&case) != before, "the check sees a written file");
+        assert!(app.marks.mesh_stale);
+    }
+
     #[test]
     fn a_loaded_setup_that_disagrees_with_the_case_files_is_written_before_mesh() {
         // An older document opens with 40 °C while its case files were written

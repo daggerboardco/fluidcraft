@@ -86,7 +86,7 @@ finite, an empty or repeated name or one with anything but letters, digits and
 underscores, an unknown key, a `cell_size` more than 30 halving steps below the base
 cell size (the most the mesher's refinement levels hold), and regions with Internal
 flow (not available there yet). When a setup is resized to new length units
-(`Setup::scaled`, the engine behind Change length units → resize), the regions are
+(`Setup::scaled`, the engine behind Model unit… → Resize the setup with the model), the regions are
 scaled with the other lengths; the app's controls for regions arrive with #132.
 
 Without an imported solid, the case's mesher settings already refine the whole Flow

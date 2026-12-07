@@ -658,13 +658,13 @@ fn import_geometry_is_a_named_command_that_undo_puts_back_exactly() {
     assert_eq!(super::undo_label(&app.history), "Undo Boundary condition");
 }
 
-/// Review of #147, finding 8: Undo and Redo of a resizing Change length
-/// units read a STEP model again from its kept preview: no tool runs.
+/// Review of #147, finding 8: Undo and Redo of a Change model unit that
+/// resizes the setup (formerly a resizing Change length units) read a STEP
+/// model again from its kept preview: no tool runs.
 #[test]
 fn undoing_a_resize_of_a_step_model_runs_no_tool() {
-    use fluidcraft::units::{Resize, UnitSystem};
     let (mut app, root) = step_model("resize-step");
-    assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+    assert!(app.resize_model_with_setup(0.0254));
     assert!(app.job.is_none(), "{}", app.status);
     crate::home::tests::drain(&mut app);
     assert!(app.preview_ready(), "{} {}", app.status, app.detail);
@@ -743,17 +743,16 @@ fn saved_preview(path: &std::path::Path) -> (bool, bool) {
 }
 
 /// Review of #147 (round 2), finding 1: the STEP file is overwritten in
-/// place after its preview. Model unit… → Apply, and Undo of a resizing
-/// Change length units, must not show the kept preview of the old file as
+/// place after its preview. Model unit… → Apply, and Undo of a Change
+/// model unit that resized the setup, must not show the kept preview of the old file as
 /// the new one's: the model is previewed again (the converter starts),
 /// and a Save keeps no preview or record for the new file.
 #[test]
 fn a_kept_preview_is_not_used_for_a_model_file_changed_in_place() {
-    use fluidcraft::units::{Resize, UnitSystem};
     for how in ["Model unit", "Undo resize"] {
         let (mut app, dir) = step_model("changed-in-place");
         if how == "Undo resize" {
-            assert!(app.change_length_units(UnitSystem::InchFahrenheit, Resize::KeepNumbers));
+            assert!(app.resize_model_with_setup(0.0254));
             crate::home::tests::drain(&mut app);
             assert!(app.preview_ready(), "{how}: {}", app.status);
         }

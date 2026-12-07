@@ -193,6 +193,24 @@ impl RefinementRegion {
             },
         }
     }
+    /// Every length of this region, by name: its corners and cell size.
+    pub fn lengths_mut(&mut self) -> Vec<(&'static str, &mut f64)> {
+        const NAMES: [[&str; 3]; 2] = [["min.x", "min.y", "min.z"], ["max.x", "max.y", "max.z"]];
+        match self {
+            Self::Box {
+                min,
+                max,
+                cell_size,
+                ..
+            } => {
+                let mut lengths: Vec<_> = (NAMES.iter().zip([min, max]))
+                    .flat_map(|(names, point)| names.iter().copied().zip(point.iter_mut()))
+                    .collect();
+                lengths.push(("cell_size", cell_size));
+                lengths
+            }
+        }
+    }
     /// This region with every length multiplied by `factor`.
     fn scaled(&self, factor: f64) -> Self {
         match self {
@@ -267,9 +285,9 @@ impl Default for Setup {
     }
 }
 impl Setup {
-    /// This setup with every length multiplied by `factor`: Change length
-    /// units → resize keeps the numbers in the new unit, so the model and
-    /// every length set for it grow or shrink together. Velocities and
+    /// This setup with every length multiplied by `factor`: Model unit…
+    /// with the setup resized makes the model and every length set for it
+    /// grow or shrink together. Velocities and
     /// pressures are not lengths and are kept.
     pub fn scaled(&self, factor: f64) -> Self {
         let mut setup = self.clone();
@@ -548,6 +566,28 @@ mod tests {
             max,
             cell_size,
         } = &wake_setup().scaled(1000.).refinement_regions[0];
+        // Its named lengths are the ones `scaled` multiplies.
+        let mut by_name = wake_setup().refinement_regions[0].clone();
+        for (_, value) in by_name.lengths_mut() {
+            *value *= 1000.;
+        }
+        assert_eq!(by_name, wake_setup().scaled(1000.).refinement_regions[0]);
+        let names: Vec<_> = (wake_setup().refinement_regions[0].clone().lengths_mut())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "min.x",
+                "min.y",
+                "min.z",
+                "max.x",
+                "max.y",
+                "max.z",
+                "cell_size"
+            ]
+        );
         let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
         assert_eq!(name, "wake");
         assert!(near(min, &[20., 10., 0.]), "{min:?}");
