@@ -319,6 +319,7 @@ impl Workspace {
         self.scale = scale;
         self.preview_source = None;
         self.preview_mesh = None;
+        self.stl_shells.clear();
         self.mesh = None;
         self.simulations.geometry_review = [false; 3];
         if let Some(id) = self.simulations.scenario {
@@ -644,6 +645,7 @@ impl Workspace {
                 self.settle_legacy_units();
                 self.preview_source = None;
                 self.preview_mesh = None;
+                self.stl_shells.clear();
                 self.fields.discard();
                 self.case = case;
                 self.mesh = None;

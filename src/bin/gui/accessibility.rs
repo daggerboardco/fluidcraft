@@ -220,18 +220,33 @@ impl Workspace {
                     unit.symbol()
                 )
             }
-            home::ViewSurface::Wireframe { mesh, generated } => format!(
-                "{}{}: {} triangles; dimensions in {}: {}. {tail}",
-                volume.unwrap_or_default(),
-                if generated {
-                    "Generated surface wireframe"
-                } else {
-                    "Surface wireframe"
-                },
-                mesh.triangles.len(),
-                unit.symbol(),
-                size(mesh)
-            ),
+            home::ViewSurface::Wireframe {
+                mesh,
+                generated,
+                shells,
+            } => {
+                // Hidden shells are counted, as the faces' hidden are (#40).
+                let hidden = shells.map_or(0, |(of, shown)| {
+                    of.iter().filter(|s| shown.get(**s) != Some(&true)).count()
+                });
+                format!(
+                    "{}{}: {} triangles{}; dimensions in {}: {}. {tail}",
+                    volume.unwrap_or_default(),
+                    if generated {
+                        "Generated surface wireframe"
+                    } else {
+                        "Surface wireframe"
+                    },
+                    mesh.triangles.len(),
+                    if hidden > 0 {
+                        format!(" ({hidden} hidden)")
+                    } else {
+                        String::new()
+                    },
+                    unit.symbol(),
+                    size(mesh)
+                )
+            }
         }
     }
 

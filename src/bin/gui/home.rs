@@ -49,6 +49,9 @@ pub(super) enum ViewSurface<'a> {
     Wireframe {
         mesh: &'a fluidcraft::geometry::StlMesh,
         generated: bool,
+        /// An STL model of several shells (#40): each triangle's shell
+        /// and whether each shell is shown. None draws every triangle.
+        shells: Option<(&'a [usize], Vec<bool>)>,
     },
     /// Nothing is drawn: the sentence the view shows and its description
     /// starts with.
@@ -267,6 +270,7 @@ impl Workspace {
                 source.fresh = false;
             }
             self.preview_mesh = None;
+            self.stl_shells.clear();
         }
         fresh
     }
@@ -334,6 +338,7 @@ impl Workspace {
         }
         if self.preview_mesh.is_some() && !self.preview_ready() {
             self.preview_mesh = None;
+            self.stl_shells.clear();
             self.status = "Source or scale changed — preview again before creation".into();
         }
     }
@@ -362,6 +367,7 @@ impl Workspace {
                 Some(mesh) => ViewSurface::Wireframe {
                     mesh,
                     generated: true,
+                    shells: None,
                 },
                 None => ViewSurface::Said(super::NO_GEOMETRY_HINT.into()),
             };
@@ -371,6 +377,7 @@ impl Workspace {
                 return ViewSurface::Wireframe {
                     mesh,
                     generated: true,
+                    shells: None,
                 };
             }
         }
@@ -392,8 +399,20 @@ impl Workspace {
             _ => ViewSurface::Wireframe {
                 mesh,
                 generated: false,
+                shells: self.shells_shown(),
             },
         }
+    }
+    /// Each STL shell's visibility, when the model has several (#40).
+    fn shells_shown(&self) -> Option<(&[usize], Vec<bool>)> {
+        use fluidcraft::geometry_tree::Key;
+        let count = fluidcraft::step_faces::body_count(&self.stl_shells);
+        (count > 1 && self.step_faces.is_none()).then(|| {
+            let shown = (1..=count as u32)
+                .map(|n| self.piece_visible(&Key::Part(n)))
+                .collect();
+            (self.stl_shells.as_slice(), shown)
+        })
     }
     /// Whether the imported model's body is hidden in the tree (#107).
     pub(super) fn body_hidden(&self) -> bool {
@@ -543,6 +562,7 @@ impl Workspace {
             }
         };
         self.preview_mesh = None;
+        self.stl_shells.clear();
         self.regions = None;
         self.step_faces = None;
         self.preview_store = None;
@@ -704,7 +724,18 @@ impl Workspace {
                 let step =
                     fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
                         .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Step);
+                // An STL's shells are its pieces (#40).
+                self.stl_shells = if step {
+                    Vec::new()
+                } else {
+                    fluidcraft::geometry::pieces(&surface.mesh)
+                };
                 self.preview_mesh = Some(surface.mesh);
+                if !step {
+                    // An STL of several shells: an older document's whole
+                    // model keys become each shell's, as a STEP model's do.
+                    self.migrate_body_keys();
+                }
                 self.preview_drawn = drawn;
                 if let Some(source) = &mut self.preview_source {
                     source.successful = true;
@@ -768,15 +799,8 @@ impl Workspace {
                         }
                         self.step_faces = Some(faces);
                         // An older document's hidden model is every body,
-                        // and so is its material (#149).
-                        let bodies = self.body_count();
-                        self.geometry_tree.hidden.migrate_model_key(bodies);
-                        if bodies > 1 {
-                            use fluidcraft::geometry_tree::Key;
-                            let parts: Vec<String> =
-                                (1..=bodies as u32).map(|n| Key::Part(n).text()).collect();
-                            self.materials.migrate_key(&Key::Body.text(), &parts);
-                        }
+                        // and so are its material (#149) and starting values.
+                        self.migrate_body_keys();
                         // Kept in the document with the source it shows:
                         // the snapshot read from the model file.
                         // The record was worked out by the reader.
