@@ -423,7 +423,7 @@ pub(super) struct Documents {
     pub(super) after_recovery: std::collections::VecDeque<Queued>,
     prompt_focused: bool,
     pub(super) selection_prompt_focused: bool,
-    pub(super) picker: Option<std::sync::mpsc::Receiver<(bool, Option<PathBuf>)>>,
+    pub(super) picker: Option<std::sync::mpsc::Receiver<(bool, crate::file_chooser::Answer)>>,
     pub(super) last_recovery: Option<Instant>,
     recovery_keyboard_activity: Option<Instant>,
     recovery_keyboard_deferred: Option<Instant>,
@@ -776,6 +776,12 @@ impl Workspace {
         self.opened_preview = None;
         self.source_digest = None;
     }
+    /// Whether a study is open: a document, a Case folder or a model. New
+    /// and Close leave none (the Start page), and so does a fresh start.
+    pub(super) fn study_open(&self) -> bool {
+        self.documents.document.is_some() || !self.case.is_empty() || !self.geometry.is_empty()
+    }
+
     pub(super) fn sync_document(&mut self, capture: bool) -> anyhow::Result<()> {
         anyhow::ensure!(!self.documents.persisting(), "Document persistence is busy");
         if self.documents.document.is_none() {
@@ -927,44 +933,20 @@ impl Workspace {
         if self.documents.picker.is_some() || self.documents.persisting() {
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        let dialog = self
-            .folder_dialog
-            .clone()
-            .add_filter("Fluidcraft document", &["flc"]);
+        use crate::file_chooser::{Ask, Kind};
         // A study never asks where to save: it has one document (save_target).
         self.documents.picker_start = self.browse_start().map(str::to_owned);
-        let file_name = "Untitled.flc".to_owned();
-        let dialog = match &self.documents.picker_start {
-            Some(start) => dialog.set_directory(start),
-            None => dialog,
-        };
-        self.documents.picker = Some(rx);
-        // Tests never open a native picker; the dropped sender reads as cancel.
-        #[cfg(test)]
-        {
-            let _ = (tx, dialog, ctx, save, file_name);
+        let ask = if save {
+            Ask::new(Kind::Save).file_name("Untitled.flc")
+        } else {
+            Ask::new(Kind::Open)
         }
-        #[cfg(not(test))]
-        std::thread::spawn(move || {
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()
-                .and_then(|rt| {
-                    rt.block_on(async {
-                        if save {
-                            dialog.set_file_name(&file_name).save_file().await
-                        } else {
-                            dialog.pick_file().await
-                        }
-                    })
-                })
-                .map(|f| f.path().to_owned());
-            let _ = tx.send((save, result));
-            ctx.request_repaint();
-        });
+        .filter("Fluidcraft document", &["flc"])
+        .directory(self.documents.picker_start.clone());
+        let picker = self
+            .files
+            .ask(ask, "document-picker", ctx, move |answer| (save, answer));
+        self.documents.picker = Some(picker);
     }
     pub(super) fn save_document(&mut self, path: PathBuf) -> anyhow::Result<()> {
         self.start_persistence(path, false)
@@ -1740,7 +1722,7 @@ impl Workspace {
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
         }
-        if self.documents.document.is_some() || !self.case.is_empty() || !self.geometry.is_empty() {
+        if self.study_open() {
             if let Err(e) = self.sync_document(false) {
                 self.documents.error = e.to_string();
             }
@@ -1771,22 +1753,25 @@ impl Workspace {
             }
             _ => None,
         };
-        if let Some((save, path)) = picked {
+        if let Some((save, answer)) = picked {
             self.documents.picker = None;
             self.documents.prompt_focused = false;
             if self.documents.pending.is_none() {
                 self.restore_commands_focus = 2;
             }
-            if let Some(path) = path {
-                let result = if save {
-                    self.save_document(path)
-                } else {
-                    self.start_open(path, false)
-                };
-                match result {
-                    Ok(()) => {}
-                    Err(e) => self.documents.error = format!("{e:#}"),
+            match answer {
+                Ok(Some(path)) => {
+                    let result = if save {
+                        self.save_document(path)
+                    } else {
+                        self.start_open(path, false)
+                    };
+                    if let Err(e) = result {
+                        self.documents.error = format!("{e:#}");
+                    }
                 }
+                Ok(None) => {}
+                Err(e) => self.documents.error = format!("File chooser unavailable: {e}."),
             }
         }
         if self.documents.pending.is_some()
@@ -3320,7 +3305,7 @@ mod tests {
             app.documents.picker = Some(rx);
             app.documents.prompt_focused = true;
             if !disconnected {
-                tx.send((true, None))?;
+                tx.send((true, Ok(None)))?;
             }
             drop(tx);
             gui_frame(&mut app, &ctx, vec![]);

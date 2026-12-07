@@ -221,56 +221,27 @@ impl Workspace {
         if self.prefs_dialog.profile_pick.is_some() {
             return;
         }
-        let mut dialog = self
-            .folder_dialog
-            .clone()
-            .add_filter("Fluidcraft profile", &["json"]);
-        if let Some(home) = std::env::var_os("HOME") {
-            dialog = dialog.set_directory(home);
+        use crate::file_chooser::{Ask, Kind};
+        let ask = match &op {
+            FileOp::Export(index) => {
+                let name = self
+                    .prefs
+                    .profiles
+                    .get(*index)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                Ask::new(Kind::Save)
+                    .title("Export profile")
+                    .file_name(format!("{name}.json"))
+            }
+            FileOp::Import => Ask::new(Kind::Open).title("Import profile"),
         }
-        if let FileOp::Export(index) = &op {
-            let name = self
-                .prefs
-                .profiles
-                .get(*index)
-                .map(|p| p.name.clone())
-                .unwrap_or_default();
-            dialog = dialog
-                .set_title("Export profile")
-                .set_file_name(format!("{name}.json"));
-        } else {
-            dialog = dialog.set_title("Import profile");
-        }
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        let task_op = op.clone();
-        let spawned = std::thread::Builder::new()
-            .name("profile-file-picker".into())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map(|runtime| {
-                            runtime
-                                .block_on(async {
-                                    match task_op {
-                                        FileOp::Import => dialog.pick_file().await,
-                                        FileOp::Export(_) => dialog.save_file().await,
-                                    }
-                                })
-                                .map(|file| file.path().to_owned())
-                        })
-                        .map_err(|error| error.to_string())
-                }))
-                .unwrap_or_else(|_| Err("native chooser failed".into()));
-                let _ = sender.send((task_op, result));
-                ctx.request_repaint();
-            });
-        match spawned {
-            Ok(_) => self.prefs_dialog.profile_pick = Some(receiver),
-            Err(error) => self.finish_profile_file(op, Err(error.to_string())),
-        }
+        .filter("Fluidcraft profile", &["json"])
+        .directory(std::env::var_os("HOME"));
+        let pick = self
+            .files
+            .ask(ask, "profile-file-picker", ctx, move |answer| (op, answer));
+        self.prefs_dialog.profile_pick = Some(pick);
     }
 
     pub(in crate::preferences) fn poll_profile_pick(&mut self) {

@@ -219,16 +219,6 @@ pub enum UnitSystem {
     InchCelsius,
 }
 
-/// How Change length units treats the model (CONTEXT.md, **Unit system**).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Resize {
-    /// Keep the model's size and convert the numbers: 1 m becomes 1000 mm.
-    #[default]
-    KeepSize,
-    /// Keep the numbers and resize the model: 1 m becomes 1 mm.
-    KeepNumbers,
-}
-
 impl UnitSystem {
     /// Every system, in the order menus and Preferences list them.
     pub const ALL: [UnitSystem; 6] = [
@@ -291,15 +281,17 @@ impl UnitSystem {
     pub fn customary(self) -> bool {
         matches!(self, Self::Foot | Self::InchFahrenheit | Self::InchCelsius)
     }
+}
 
-    /// What every stored length is multiplied by when the study changes
-    /// from this system to `to`: 1 when the size is kept, the ratio of the
-    /// length units when the numbers are kept.
-    pub fn resize_factor(self, to: UnitSystem, resize: Resize) -> f64 {
-        match resize {
-            Resize::KeepSize => 1.0,
-            Resize::KeepNumbers => to.length().metres() / self.length().metres(),
-        }
+/// What every length of the study is multiplied by when its model's numbers
+/// are read in units of `to` metres instead of `from` and the setup is
+/// resized with the model (Model unit…; CONTEXT.md, **Unit system**): the
+/// ratio of the two length units when both are units Fluidcraft offers, so
+/// mm → in is exactly 25.4, else the ratio of the scales.
+pub fn resize_factor(from: f64, to: f64) -> f64 {
+    match (LengthUnit::from_scale(from), LengthUnit::from_scale(to)) {
+        (Some(from), Some(to)) => to.metres() / from.metres(),
+        _ => to / from,
     }
 }
 
@@ -1412,22 +1404,35 @@ mod system_tests {
     }
 
     #[test]
-    fn changing_length_units_keeps_the_size_or_resizes() {
-        // Keep the size: 1 m is shown as 1000 mm, nothing stored changes.
-        assert_eq!(
-            UnitSystem::Metre.resize_factor(UnitSystem::Millimetre, Resize::KeepSize),
-            1.0
-        );
+    fn changing_length_units_keeps_the_size() {
+        // The unit system is display only: 1 m is shown as 1000 mm, and
+        // nothing stored changes.
         assert_eq!(UnitSystem::Metre.length().format(1.0, 0), "1 m");
         assert_eq!(UnitSystem::Millimetre.length().format(1.0, 0), "1000 mm");
-        // Resize: the numbers stay, so 1 m becomes 1 mm.
-        assert!(close(
-            UnitSystem::Metre.resize_factor(UnitSystem::Millimetre, Resize::KeepNumbers),
-            0.001
-        ));
-        assert!(close(
-            UnitSystem::Millimetre.resize_factor(UnitSystem::InchFahrenheit, Resize::KeepNumbers),
-            25.4
-        ));
+    }
+
+    #[test]
+    fn resizing_with_the_model_multiplies_by_the_ratio_of_its_units() {
+        // Model scales are held as f32: the factor is that of the units
+        // they name, exact, not of the rounded scales.
+        let scale = |s: f32| f64::from(s);
+        for (from, to, factor) in [
+            (scale(0.001), scale(0.0254), 25.4),
+            (scale(0.001), scale(1.0), 1000.0),
+            (scale(1.0), scale(0.001), 0.001),
+            (scale(0.0254), scale(0.3048), 12.0),
+            (scale(0.001), scale(0.001), 1.0),
+        ] {
+            assert_eq!(
+                resize_factor(from, to),
+                LengthUnit::from_scale(to).unwrap().metres()
+                    / LengthUnit::from_scale(from).unwrap().metres(),
+                "{from} → {to}"
+            );
+            assert!(close(resize_factor(from, to), factor), "{from} → {to}");
+        }
+        // A scale that is no offered unit: the ratio of the scales.
+        assert!(close(resize_factor(0.001, 0.002), 2.0));
+        assert!(close(resize_factor(0.002, 0.0254), 12.7));
     }
 }

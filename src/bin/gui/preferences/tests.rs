@@ -1645,6 +1645,9 @@ mod gui_tests {
     fn enter_on_browse_opens_the_folder_chooser() {
         let ctx = context();
         let mut app = Workspace::default();
+        // #171: the chooser is asked, and no window opens.
+        let (chooser, asked) = crate::file_chooser::Chooser::recording();
+        app.files = chooser;
         open(&mut app, &ctx);
         app.prefs_dialog.state.section = PAGE_OPENFOAM;
         frame(&mut app, &ctx, vec![]);
@@ -1659,10 +1662,36 @@ mod gui_tests {
             vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
         );
         assert!(
-            app.prefs_dialog.pick.is_some() || app.prefs_dialog.pick_note.is_some(),
+            app.prefs_dialog.pick.is_some(),
             "Browse… started the chooser"
         );
         assert!(app.prefs_dialog.is_open());
+        for _ in 0..2000 {
+            app.poll_openfoam_pick();
+            if app.prefs_dialog.pick.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(app.prefs_dialog.pick.is_none(), "the chooser answered");
+        assert_eq!(
+            app.prefs_dialog.pick_note, None,
+            "cancelled changes nothing"
+        );
+        let asked = asked.lock().unwrap();
+        let [ask] = asked.as_slice() else {
+            panic!("one question: {asked:?}")
+        };
+        assert_eq!(ask.kind, crate::file_chooser::Kind::Folder);
+        assert_eq!(
+            ask.title.as_deref(),
+            Some("Choose the OpenFOAM installation folder")
+        );
+        let start = app
+            .selected_install()
+            .map(|info| info.root)
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+        assert_eq!(ask.directory, start);
     }
 
     /// The Security page claims only what this build does.

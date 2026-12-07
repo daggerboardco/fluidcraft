@@ -86,7 +86,7 @@ finite, an empty or repeated name or one with anything but letters, digits and
 underscores, an unknown key, a `cell_size` more than 30 halving steps below the base
 cell size (the most the mesher's refinement levels hold), and regions with Internal
 flow (not available there yet). When a setup is resized to new length units
-(`Setup::scaled`, the engine behind Change length units → resize), the regions are
+(`Setup::scaled`, the engine behind Model unit… → Resize the setup with the model), the regions are
 scaled with the other lengths; the app's controls for regions arrive with #132.
 
 Without an imported solid, the case's mesher settings already refine the whole Flow
@@ -127,8 +127,8 @@ group or value, a group given twice, and outer faces with Internal flow, which h
 External volume (its surfaces take Boundary conditions instead). The choices are saved
 in `fluidcraft-domain.json` and in the study's document (in its setup's `domain_setup`,
 only when a group is a wall), and are kept when the case is written again; a document
-saved before them opens with Slip/Symmetry sides. Change length units → resize leaves
-them alone. The face groups are interim: once the External volume is a part (#17), its
+saved before them opens with Slip/Symmetry sides. Model unit… with Resize the setup
+with the model leaves them alone. The face groups are interim: once the External volume is a part (#17), its
 faces take Boundary conditions like any other.
 
 ## Verification boundaries
