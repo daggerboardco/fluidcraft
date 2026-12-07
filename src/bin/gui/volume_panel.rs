@@ -134,7 +134,7 @@ impl Workspace {
         // the region's line and the warning change on the frame after it,
         // and the settings' scroll range a frame after that.
         const REVEAL_FRAMES: u8 = 4;
-        let reveal = ui.id().with("refine near the model shown");
+        let reveal = egui::Id::new("refine near the model shown");
         let left = ui.data(|d| d.get_temp::<u8>(reveal).unwrap_or(0));
         let show = fitted || left > 0;
         let group = ui.scope(|ui| {
