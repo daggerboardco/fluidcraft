@@ -1532,6 +1532,44 @@ fn units_scenes() {
         }
         shot.save(&mut app, &dir, &format!("units-model-unit-resize-{suffix}"));
     }
+
+    // The Output bar (#32): Messages after a solve that converged by the
+    // case's residualControl, and the convergence plot of that run.
+    use output_bar::{Kind, Tab};
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, SOLVE, "output-messages");
+    for (kind, text, link) in [
+        (Kind::Info, "Solving: Water, laminar, steady, on 4 ranks.", None),
+        (Kind::Info, "Splitting the case for a parallel solve…", None),
+        (Kind::Info, "Solving on 4 ranks…", None),
+        (Kind::Info, "Joining the parallel results…", None),
+        (Kind::Info, "Solve finished: converged by the case's own criterion (residualControl in system/fvSolution).", None),
+    ] {
+        app.output.push(kind, text, link);
+    }
+    shot.save(&mut app, &dir, "output-messages");
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, SOLVE, "convergence-plot");
+    app.output.history = (1..=300)
+        .flat_map(|i: usize| {
+            let x = i as f64;
+            [
+                (
+                    i,
+                    "Ux".to_owned(),
+                    (-x / 45.0).exp() * (1.0 + 0.2 * (x / 7.0).sin()),
+                ),
+                (i, "Uy".to_owned(), 0.6 * (-x / 50.0).exp()),
+                (
+                    i,
+                    "p".to_owned(),
+                    0.9 * (-x / 60.0).exp() * (1.0 + 0.1 * (x / 5.0).cos()),
+                ),
+            ]
+        })
+        .collect();
+    app.output.tab = Tab::Plot;
+    shot.save(&mut app, &dir, "convergence-plot");
 }
 
 /// The External volume's faces take Boundary conditions (#182), as
