@@ -936,16 +936,19 @@ async fn new(
 /// model, as the app's status says it.
 fn fitted_text(setup: &crate::domain::Setup) -> String {
     use crate::external_volume as volume;
+    // To the micrometre: an STL's single-precision bounds carry noise below it.
+    let metres = |v: f64| (v * 1e6).round() / 1e6;
     let mut text = format!(
         "External volume fitted to the model: {} H downstream and {} H on every other side; cells of {} m",
         volume::DOWNSTREAM_H,
         volume::OTHER_H,
-        setup.cell_size
+        metres(setup.cell_size)
     );
     if let Some((region, cell)) = volume::fit_region(setup) {
         text += &format!(
-            " and a refinement region `{}` near the model with cells of {cell} m",
-            region.name()
+            " and a refinement region `{}` near the model with cells of {} m",
+            region.name(),
+            metres(cell)
         );
     }
     text + "."

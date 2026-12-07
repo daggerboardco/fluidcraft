@@ -98,6 +98,11 @@ async fn fit_writes_the_box_fit_to_model_makes() {
         snappy.contains("region_near_model { mode inside; level 4; }"),
         "{snappy}"
     );
+    // What the command line says it did, to the micrometre.
+    assert_eq!(
+        fitted_text(&setup),
+        "External volume fitted to the model: 15 H downstream and 5 H on every other side; cells of 0.032 m and a refinement region `near_model` near the model with cells of 0.002 m."
+    );
 }
 
 /// Fit takes the rest of `--domain` as the app's Fit takes the rest of the
