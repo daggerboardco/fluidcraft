@@ -1579,6 +1579,12 @@ fn fit_leaves_the_region_alone_while_refine_near_model_is_off() {
     app.fit_volume();
     assert_eq!(app.domain.setup.refinement_regions, on.refinement_regions);
     assert!((app.domain.setup.cell_size - 0.021).abs() < 1e-12);
+    // The region kept unused is not named in Fit's status; the warning is.
+    assert!(
+        !app.status.contains("refinement region near the model"),
+        "{}",
+        app.status
+    );
     assert!(app.status.contains("Mesh: the cell size"), "{}", app.status);
     assert!(app.set_refine_near_model(true));
     assert_eq!(app.domain.setup, on);

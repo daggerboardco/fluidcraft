@@ -274,26 +274,73 @@ async fn the_case_keeps_every_faces_condition() {
     assert_eq!(kept.get("inlet_velocity"), None, "{kept}");
 }
 
-/// #192: `near_model` is the name of the refinement region Fit to model
-/// makes, which each Fit replaces; `--domain` refuses it for a region, so a
-/// region given on the command line is never taken for Fit's.
-#[test]
-fn domain_refuses_fits_region_name() {
-    let region = |name: &str| {
-        format!(
-            r#"{{"envelope_min":[0,0,0],"envelope_max":[1,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"refinement_regions":[{{"name":"{name}","shape":"box","min":[0.2,0.2,0.2],"max":[0.4,0.4,0.4],"cell_size":0.05}}]}}"#
-        )
-    };
-    let error = refused(&region("near_model"));
-    assert!(
-        error.contains(r#"Refinement region "near_model": the name is kept for the region Fit to model makes near the model; rename the region"#),
-        "{error}"
-    );
+/// #192: the `fluidcraft-domain.json` the app writes for a fitted model,
+/// with Refine near the model on and off, goes back through `new --domain`
+/// as it is: Fit's region `near_model` is then a region like any other,
+/// meshed as Refine near the model says, and the case gets the same
+/// snappyHexMeshDict.
+#[tokio::test]
+async fn the_apps_domain_file_goes_back_through_domain() {
+    use crate::meshing::BoundingBox;
     let dir = crate::test_dirs::tempdir().unwrap();
-    let case = dir.path().join("case");
-    let case_arg = case.display().to_string();
-    let given = region("near_model_2");
-    Args::try_parse_from(["fluidcraft", "new", case_arg.as_str(), "--domain", &given]).unwrap();
+    // The 4 × 80 × 120 mm plate, in metres.
+    let stl = dir.path().join("plate.stl");
+    let (x, y, z) = (0.004, 0.08, 0.12);
+    let p = |i: u8, j: u8, k: u8| [f64::from(i) * x, f64::from(j) * y, f64::from(k) * z];
+    let quads = [
+        [p(0, 0, 0), p(0, 1, 0), p(1, 1, 0), p(1, 0, 0)],
+        [p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1)],
+        [p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1)],
+        [p(0, 1, 0), p(0, 1, 1), p(1, 1, 1), p(1, 1, 0)],
+        [p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0)],
+        [p(1, 0, 0), p(1, 1, 0), p(1, 1, 1), p(1, 0, 1)],
+    ];
+    let mut text = String::from("solid plate\n");
+    for [a, b, c, d] in quads {
+        for t in [[a, b, c], [a, c, d]] {
+            text.push_str("facet normal 0 0 0\nouter loop\n");
+            for v in t {
+                text.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+            }
+            text.push_str("endloop\nendfacet\n");
+        }
+    }
+    text.push_str("endsolid plate\n");
+    std::fs::write(&stl, text).unwrap();
+    let plate = BoundingBox {
+        min: [0.; 3],
+        max: [x, y, z],
+    };
+    for on in [true, false] {
+        let mut setup = crate::domain::Setup::default();
+        crate::external_volume::fit(&mut setup, &plate);
+        crate::external_volume::set_refine_near_model(&mut setup, &plate, on);
+        // As the app writes it into the case.
+        let written = String::from_utf8(serde_json::to_vec_pretty(&setup).unwrap()).unwrap();
+        let new = |name: &str, domain: String| {
+            let case = dir.path().join(format!("{name}-{on}"));
+            let args = [
+                "fluidcraft".to_owned(),
+                "new".into(),
+                case.display().to_string(),
+                "--geometry".into(),
+                stl.display().to_string(),
+                "--domain".into(),
+                domain,
+            ];
+            (case, Args::try_parse_from(args).unwrap())
+        };
+        let (first, args) = new("first", written);
+        run(args).await.unwrap();
+        let again = std::fs::read_to_string(first.join("fluidcraft-domain.json")).unwrap();
+        let (second, args) = new("second", again);
+        run(args).await.unwrap();
+        let snappy = |case: &std::path::Path| {
+            std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap()
+        };
+        assert_eq!(snappy(&first), snappy(&second), "on: {on}");
+        assert_eq!(snappy(&first).contains("region_near_model"), on, "on: {on}");
+    }
 }
 
 /// #192: `--domain` takes Refine near the model off, saves it in the

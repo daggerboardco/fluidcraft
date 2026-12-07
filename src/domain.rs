@@ -1036,20 +1036,6 @@ impl Setup {
         }
         Ok(())
     }
-    /// Refuse a refinement region given by hand (the command line's
-    /// `--domain`) named as the one Fit to model makes near the model
-    /// ([`crate::external_volume::FIT_REGION`], #192): each Fit replaces
-    /// that region, so a region of the user's must have another name.
-    pub fn refuse_fit_region_name(&self) -> Result<()> {
-        let fit = crate::external_volume::FIT_REGION;
-        for region in &self.refinement_regions {
-            ensure!(
-                region.name() != fit,
-                "Refinement region {fit:?}: the name is kept for the region Fit to model makes near the model; rename the region"
-            );
-        }
-        Ok(())
-    }
     pub fn box_snappy(&self, template: &str) -> String {
         let vector = |v: [f64; 3]| format!("({} {} {})", v[0], v[1], v[2]);
         template

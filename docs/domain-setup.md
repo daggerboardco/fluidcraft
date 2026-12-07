@@ -158,15 +158,17 @@ at its cells, without the transition around it. Unchecked (**Don't refine near t
 model**, a named command, as is checking it again), the region stays in the setup but is
 left out of the case (no `region_near_model` in `system/snappyHexMeshDict`), listed dimmed
 as not used; Fit neither adds nor changes it and makes the cells as fine as the cap allows,
-and the cell size warning is back when the cells near the model are too coarse. Checked
+its status names no region, and the cell size warning is back when the cells near the
+model are too coarse. Checked
 again, the same region is used, while the External volume's cells are those it was made
 with (one cell clear of the model); once they are not (Fit has run since, or the cell size
 was changed), the region and the cells are those Fit gives the current box. The document
 and the case's `fluidcraft-domain.json` save `"refine_near_model": false` only when it is
 off. Each Fit replaces the region named `near_model` and keeps every other. The command
-line's `refinement_regions` are unchanged, except that `--domain` refuses a region named
-`near_model`, the name Fit keeps for its own; it takes `"refine_near_model": false`, which
-leaves that region out of a case written from a setup that holds it.
+line's `refinement_regions` are unchanged: `--domain` takes the `fluidcraft-domain.json`
+the app writes as it is, where `near_model` is a region like any other, kept as given and
+meshed as `refine_near_model` says (left out of the case when it is `false`), so the case
+gets the same `snappyHexMeshDict`.
 
 ## Refinement regions
 

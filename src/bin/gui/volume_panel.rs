@@ -167,7 +167,7 @@ impl Workspace {
         let show = fitted || left > 0;
         let group = ui.scope(|ui| {
             let check = ui.checkbox(&mut on, REFINE_NEAR_MODEL);
-            if let Some((region, cell)) = fluidcraft::external_volume::fit_region(setup) {
+            if let Some((region, cell)) = fluidcraft::external_volume::kept_fit_region(setup) {
                 let base = setup.cell_size;
                 let size_unit = self.domain.clearance_unit();
                 let cell_unit = self

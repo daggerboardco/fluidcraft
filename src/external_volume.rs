@@ -166,7 +166,7 @@ pub fn set_refine_near_model(setup: &mut Setup, model: &BoundingBox, on: bool) {
         return;
     }
     let base = setup.cell_size;
-    let made_for_these_cells = fit_region(setup).is_some_and(|(region, _)| {
+    let made_for_these_cells = kept_fit_region(setup).is_some_and(|(region, _)| {
         let margin = model.min[0] - region.bounds().min[0];
         (margin - base).abs() <= 1e-9 * base
     });
@@ -269,12 +269,26 @@ pub fn resolvable(envelope: &BoundingBox, model: &BoundingBox) -> bool {
         || near_model(envelope, capped, model).is_some_and(|near| !near.limited)
 }
 
-/// The refinement region Fit made near the model in `setup`, and the size
-/// of its cells.
+/// The refinement region Fit made near the model in `setup` that the case
+/// is meshed with ([`Setup::meshed_regions`]: none while Refine near the
+/// model is off), and the size of its cells. What Fit and the settings say
+/// of "the region" comes from here.
 pub fn fit_region(setup: &Setup) -> Option<(&RefinementRegion, f64)> {
+    let region = (setup.meshed_regions()).find(|r| r.name() == FIT_REGION)?;
+    Some((region, region_cell(setup, region)))
+}
+
+/// Fit's region near the model in `setup`, used or not (#192: Refine near
+/// the model off keeps it, unused), and the size of its cells.
+pub fn kept_fit_region(setup: &Setup) -> Option<(&RefinementRegion, f64)> {
     let region = (setup.refinement_regions.iter()).find(|r| r.name() == FIT_REGION)?;
+    Some((region, region_cell(setup, region)))
+}
+
+/// The size of `region`'s cells in `setup`'s mesh.
+fn region_cell(setup: &Setup, region: &RefinementRegion) -> f64 {
     let base = setup.cell_size;
-    Some((region, base / 2f64.powi(region.level(base) as i32)))
+    base / 2f64.powi(region.level(base) as i32)
 }
 
 /// The size of the cells around `model` in `setup`'s mesh: the finest
