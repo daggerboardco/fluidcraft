@@ -1986,3 +1986,77 @@ fn external_volume_169_scenes() {
         shot.snap(&mut app, &dir, &format!("volume-cell-warning-{suffix}"));
     }
 }
+
+/// A Plane's handle in the Results view (#195), as `plane-handle-*.png` at
+/// 1280×800 and 900×600: Plane 1 selected by a click on it in the view,
+/// with its handle; a drag of the handle in progress, its offset shown as a
+/// dimension; and the Plane at its new offset, its summary said.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn plane_handle_195_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    // The Results status line changes at most every 0.3 s.
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(350));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let tmp = SceneFolder::new(&format!("plane-handle-{suffix}"));
+        let mut shot = Shot::at(size);
+        let mut app = results(&mut shot, tmp.path());
+        let one = app.fields.slices.selected().unwrap();
+        // A second Plane, then a click on Plane 1 (y = 0.75 m) in the view.
+        app.toolbar_slice();
+        // The view turned to face Plane 2; the user turns it back.
+        (app.fields.yaw, app.fields.pitch) = (0.25, 0.2);
+        for _ in 0..4 {
+            shot.frame(&mut app, vec![]);
+        }
+        let at = app.fields.screen_point([0.9, 0.75, 0.5]).unwrap();
+        settle();
+        shot.click_and_leave(&mut app, at);
+        settle();
+        assert_eq!(
+            app.fields.slices.selected(),
+            Some(one),
+            "{}",
+            app.fields.status
+        );
+        shot.snap(&mut app, &dir, &format!("plane-handle-selected-{suffix}"));
+
+        // A drag of its handle in progress, 0.4 m along its normal.
+        let handle = app.fields.handle_drawn().expect("its handle");
+        let by = app.fields.handle_points(0.4).unwrap();
+        let along = handle.along.normalized();
+        shot.frame(&mut app, vec![egui::Event::PointerMoved(handle.at)]);
+        shot.frame(&mut app, vec![button(handle.at, true)]);
+        let mut last = handle.at;
+        for i in 1..=6 {
+            last = handle.at + along * by * i as f32 / 6.;
+            shot.frame(&mut app, vec![egui::Event::PointerMoved(last)]);
+        }
+        assert!(
+            app.fields.plane_dragging().is_some(),
+            "{}",
+            app.fields.status
+        );
+        // Held: the frames of the snapshot keep the button down.
+        shot.snap(&mut app, &dir, &format!("plane-handle-drag-{suffix}"));
+
+        // Released: the Plane at its new offset, its summary said.
+        shot.frame(&mut app, vec![button(last, false)]);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        settle();
+        shot.frame(&mut app, vec![]);
+        settle();
+        assert!(app.fields.plane_dragging().is_none());
+        shot.snap(&mut app, &dir, &format!("plane-handle-moved-{suffix}"));
+    }
+}

@@ -75,8 +75,7 @@ fn drag_with(
 /// `metres`.
 fn points(app: &mut crate::Workspace, ctx: &egui::Context, size: egui::Vec2, metres: f64) -> f32 {
     frame_at(app, ctx, size, vec![]);
-    let handle = app.fields.handle_drawn().unwrap();
-    handle.along.length() * (metres / handle.reach) as f32
+    app.fields.handle_points(metres).unwrap()
 }
 
 fn drag(app: &mut crate::Workspace, ctx: &egui::Context, size: egui::Vec2, by: f32, release: bool) {

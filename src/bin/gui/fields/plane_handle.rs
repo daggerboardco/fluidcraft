@@ -24,10 +24,10 @@ pub(super) struct PlaneDrag {
 /// The selected Plane's handle as drawn: where, and how `reach` metres
 /// along its normal draw on screen.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Handle {
-    pub(super) id: u32,
-    pub(super) at: egui::Pos2,
-    pub(super) along: egui::Vec2,
+pub(crate) struct Handle {
+    pub(crate) id: u32,
+    pub(crate) at: egui::Pos2,
+    pub(crate) along: egui::Vec2,
     reach: f64,
 }
 
@@ -204,15 +204,27 @@ fn inside(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> bool {
     !(negative && positive)
 }
 
-/// Tests: the handle as last drawn, and the drag in progress.
+/// Tests and screenshot scenes: the handle as last drawn, the drag in
+/// progress, and where a point of the fluid is drawn.
 #[cfg(test)]
 impl View {
-    pub(super) fn handle_drawn(&self) -> Option<Handle> {
+    pub(crate) fn handle_drawn(&self) -> Option<Handle> {
         let (rect, _) = self.layout?;
         self.plane_handle(self.mesh.as_ref()?, rect)
     }
-    pub(super) fn plane_dragging(&self) -> Option<u32> {
+    pub(crate) fn plane_dragging(&self) -> Option<u32> {
         self.plane_drag.map(|d| d.id)
+    }
+    /// Where the point `p` (metres) is drawn in the view as last laid out.
+    pub(crate) fn screen_point(&self, p: [f64; 3]) -> Option<egui::Pos2> {
+        let (rect, _) = self.layout?;
+        let camera = Projection::new(rect, self.yaw, self.pitch, self.zoom, self.pan);
+        Some(camera.screen(&local(&self.mesh.as_ref()?.bounds, &p)))
+    }
+    /// How many points along the handle's normal move its Plane `metres`.
+    pub(crate) fn handle_points(&self, metres: f64) -> Option<f32> {
+        let handle = self.handle_drawn()?;
+        Some(handle.along.length() * (metres / handle.reach) as f32)
     }
 }
 
