@@ -37,8 +37,9 @@ occupied candidate names causes an explicit reservation failure rather than reus
 ## Generated-case surface names
 
 Case generation preserves input stems containing an ASCII letter followed only by
-ASCII letters, digits or underscores, except the baseline boundary names inlet,
-outlet, lowerWall, upperWall and sideWalls. All other stems map to importedSurface.
+ASCII letters, digits or underscores, except the External volume's face patches
+xMin, xMax, yMin, yMax, zMin and zMax and the box's patch names before #182 (inlet,
+outlet, lowerWall, upperWall and sideWalls). All other stems map to importedSurface.
 This includes spaces, punctuation, non-ASCII names and names beginning with digits.
 The source path itself is unchanged and passed directly to the exporter.
 

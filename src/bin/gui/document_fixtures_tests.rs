@@ -425,34 +425,74 @@ fn a_study_saved_before_run_control_160_opens_and_saves() {
     });
 }
 
+/// Run control (#160): 0.5 ms time steps to 2.5 s, at most 4000, saved
+/// every 5 ms, in `before-182-external-volume-faces` and `current`.
+fn assert_run_control(app: &Workspace) {
+    assert_eq!(
+        app.solve_settings.settings.run_control,
+        Some(fluidcraft::run_control::RunControl {
+            time_step: 0.0005,
+            stop_time: 2.5,
+            time_steps: Some(4000),
+            save_interval: fluidcraft::run_control::SaveInterval::Seconds(0.005),
+        })
+    );
+    assert_eq!(
+        app.setup_value()["solve_settings"],
+        serde_json::json!({"advection": "first_order", "run_control": {
+            "time_step": 0.0005, "stop_time": 2.5, "time_steps": 4000,
+            "save_interval": {"seconds": 0.005}
+        }})
+    );
+}
+
 #[test]
-fn a_study_saved_by_this_release_opens_and_saves() {
-    round_trip("current", |app| {
+fn a_study_saved_before_external_volume_faces_182_opens_and_saves() {
+    round_trip("before-182-external-volume-faces", |app| {
         assert_flow_rates_total_and_slip(app);
         assert_unplaced_and_fit(app);
         assert_bodies_from_the_file(app);
         // First order, chosen (#158).
         assert_advection(app, true);
-        // A wall below, kept for External flow (#159).
+        // A wall below (#159), on y-min now (#182).
         assert_outer_faces(app, true);
-        // Run control (#160): 0.5 ms time steps to 2.5 s, at most 4000,
-        // saved every 5 ms.
-        assert_eq!(
-            app.solve_settings.settings.run_control,
-            Some(fluidcraft::run_control::RunControl {
-                time_step: 0.0005,
-                stop_time: 2.5,
-                time_steps: Some(4000),
-                save_interval: fluidcraft::run_control::SaveInterval::Seconds(0.005),
-            })
-        );
-        assert_eq!(
-            app.setup_value()["solve_settings"],
-            serde_json::json!({"advection": "first_order", "run_control": {
-                "time_step": 0.0005, "stop_time": 2.5, "time_steps": 4000,
-                "save_interval": {"seconds": 0.005}
-            }})
-        );
+        assert_run_control(app);
+        // Opened and saved unchanged: no `faces` added.
+        assert!(app.setup_value()["domain_setup"].get("faces").is_none());
+    });
+}
+
+#[test]
+fn a_study_saved_by_this_release_opens_and_saves() {
+    round_trip("current", |app| {
+        use fluidcraft::domain::Face;
+        assert_flow_rates_total_and_slip(app);
+        assert_unplaced_and_fit(app);
+        assert_bodies_from_the_file(app);
+        // First order, chosen (#158).
+        assert_advection(app, true);
+        // The External volume's faces (#182), kept while Internal flow is
+        // selected: a wall on y-min and on z-max alone (one z end, which
+        // #159's side groups could not give), Slip/Symmetry on y-max and
+        // z-min, the inlet and outlet as before; no older keys saved.
+        let faces = &app.domain.setup.faces;
+        let table = [
+            (Face::XMin, Boundary::velocity(0.25)),
+            (Face::XMax, Boundary::pressure(120.0)),
+            (Face::YMin, Boundary::Wall {}),
+            (Face::YMax, Boundary::Slip {}),
+            (Face::ZMin, Boundary::Slip {}),
+            (Face::ZMax, Boundary::Wall {}),
+        ];
+        for (face, boundary) in table {
+            assert_eq!(faces.get(face), &boundary, "{face:?}");
+        }
+        let saved = &app.setup_value()["domain_setup"];
+        assert_eq!(saved["faces"]["z-max"], serde_json::json!({"type": "wall"}));
+        for older in ["inlet_velocity", "outlet_pressure_pa", "outer_faces"] {
+            assert!(saved.get(older).is_none(), "{older}: {saved}");
+        }
+        assert_run_control(app);
     });
 }
 
@@ -476,6 +516,7 @@ fn every_fixture_folder_is_tested() {
             "before-158-advection",
             "before-160-run-control",
             "before-181-pressure-pa",
+            "before-182-external-volume-faces",
             "before-182-initial-conditions",
             "before-189-material-sources",
             "before-58-step-bodies",
@@ -583,6 +624,7 @@ fn preferences_version_3_open_and_save() {
         "before-58-step-bodies",
         "before-158-advection",
         "before-160-run-control",
+        "before-182-external-volume-faces",
         "current",
     ] {
         let saved = preferences(era, |value| {

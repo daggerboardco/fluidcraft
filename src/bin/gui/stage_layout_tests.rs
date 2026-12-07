@@ -1778,12 +1778,18 @@ fn every_branch_row_is_a_tree_item_with_its_state_as_description() {
                 Some(branch == Branch::Materials),
                 "{name}"
             );
-            // Materials lists the flow box under Unassigned, so it folds.
+            // Materials lists the flow box under Unassigned, so it folds;
+            // Boundary conditions lists the External volume's faces,
+            // folded until opened (#182).
             let folds = matches!(
                 branch,
                 Branch::Design | Branch::Scenario | Branch::Materials
             );
-            assert_eq!(row.is_expanded(), folds.then_some(true), "{name}");
+            let expanded = match branch {
+                Branch::BoundaryConditions => Some(false),
+                _ => folds.then_some(true),
+            };
+            assert_eq!(row.is_expanded(), expanded, "{name}");
         }
     }
 }

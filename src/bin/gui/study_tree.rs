@@ -275,6 +275,10 @@ pub(super) struct TreeRow {
 pub(super) struct State {
     /// Branches the user closed (all start open).
     pub(super) closed: BTreeSet<Branch>,
+    /// External flow's six face rows under Boundary conditions are shown
+    /// (#182): they start folded, so a new study's tree stays short; the
+    /// branch's own line names the inflow and pressure faces.
+    pub(super) faces_open: bool,
     /// A selected branch with no panel of its own (the Note, Design,
     /// Scenario or Initial conditions); None: the current panel's branch.
     pub(super) selected: Option<Branch>,
@@ -678,6 +682,9 @@ impl Workspace {
 
     fn fold_row(&mut self, id: u64, open: bool) {
         match target(id) {
+            Some(Target::Branch(Branch::BoundaryConditions)) if !self.domain.internal() => {
+                self.study_tree.faces_open = open;
+            }
             Some(Target::Branch(branch)) => {
                 if open {
                     self.study_tree.closed.remove(&branch);
@@ -1097,6 +1104,9 @@ impl Workspace {
                         }
                         Branch::Materials if !material_rows.is_empty() => {
                             Some(open(&self.study_tree, branch))
+                        }
+                        Branch::BoundaryConditions if !self.domain.internal() => {
+                            Some(self.study_tree.faces_open)
                         }
                         Branch::BoundaryConditions if !conditions.is_empty() => {
                             Some(open(&self.study_tree, branch))

@@ -64,7 +64,7 @@ def main():
     for patch in ['inlet', 'outlet']:
         assert measurement[patch]['covered_face_fraction'] == 0
     # Detect missing extrusion, but do not set an engineering coverage threshold.
-    for patch in ['lowerWall', 'upperWall', 'sideWalls', imported_surface_name(root/'enabled')]:
+    for patch in ['yMin', 'yMax', 'zMin', 'zMax', imported_surface_name(root/'enabled')]:
         assert measurement[patch]['covered_face_fraction'] > 0
     (root/'measurement.json').write_text(json.dumps({'hashes': hashes, 'patches': measurement}, indent=2, allow_nan=False))
     print('PASS: enabled/disabled mesh quality; missing-key failure propagation; layer diagnostics saved.')

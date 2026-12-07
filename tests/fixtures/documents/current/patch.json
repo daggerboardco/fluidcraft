@@ -43,15 +43,32 @@
         0.0,
         0.0
       ],
+      "faces": {
+        "x-max": {
+          "pressure_pa": 120.0,
+          "type": "pressure_outlet"
+        },
+        "x-min": {
+          "speed": 0.25,
+          "type": "velocity_inlet"
+        },
+        "y-max": {
+          "type": "slip"
+        },
+        "y-min": {
+          "type": "wall"
+        },
+        "z-max": {
+          "type": "wall"
+        },
+        "z-min": {
+          "type": "slip"
+        }
+      },
       "fluid_point": [
         0.05,
         0.05,
         0.05
-      ],
-      "inlet_velocity": [
-        0.25,
-        0.0,
-        0.0
       ],
       "internal": {
         "boundaries": {
@@ -70,11 +87,7 @@
         },
         "cell_size": 0.002,
         "wall_layers": 2
-      },
-      "outer_faces": {
-        "lower": "wall"
-      },
-      "outlet_pressure_pa": 120.0
+      }
     },
     "face_fingerprints": [],
     "face_name_choices": [

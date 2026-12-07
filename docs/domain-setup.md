@@ -1,33 +1,33 @@
 # Supported domain and boundary setup
 
-The External volume (Geometry stage, External flow), the inlet velocity and outlet pressure
-(Boundary conditions) and the cell size (Mesh) share one explicit setup, enabled with
-Set the External volume. Edits apply to the open case: once the case exists, its files are
-written again at once (see [GUI](gui.md#stages-in-study-order)). Fit envelope uses
-current preview bounds without changing the inlet or pressure. Without Set the External volume
-the historical generation defaults are kept.
+The External volume (Geometry stage, External flow), the Boundary conditions of its six
+faces (Boundary conditions) and the cell size (Mesh) share one explicit setup. Set the
+External volume gives the box its size; without it the box is generated around the model,
+and its faces take Boundary conditions all the same ([Faces](#faces)). Edits apply to the
+open case: once the case exists, its files are written again at once (see
+[GUI](gui.md#stages-in-study-order)). Fit envelope uses current preview bounds without
+changing any face's condition.
 
 The companion CLI accepts the same engine settings as JSON:
 
 ~~~sh
-fluidcraft new case --domain '{"envelope_min":[0,0,0],"envelope_max":[2,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"inlet_velocity":[0.25,0,0],"outlet_pressure_pa":0}'
+fluidcraft new case --domain '{"envelope_min":[0,0,0],"envelope_max":[2,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"faces":{"x-min":{"type":"velocity_inlet","speed":0.25}}}'
 ~~~
 
-Coordinates and cell size are metres, velocity m/s, and `outlet_pressure_pa` the
-outlet's static gage pressure in Pa, relative to the Environment pressure. The case's
-`0/p` gets it divided by the fluid's density (kinematic pressure, m²/s², as the
-incompressible solver takes it): the `--fluid` density, or without one the default
-transport properties' 1.225 kg/m³. The older `outlet_pressure` (kinematic m²/s²) is
-still accepted on the command line and written as given (not together with
-`outlet_pressure_pa`, and only as a number); a document or a `fluidcraft-domain.json`
-saved with it is read in Pa, multiplied by the density of the fluid it was written for
-(the default transport properties' 1.225 kg/m³ when it has materials but no Scenario
-fluid). In the app the field is **Outlet gage pressure**, with its
-own unit selector (Pa by default; psi or in H₂O in the foot and inch systems, by the
-fluid's phase, docs/units.md). All numbers must be finite. Envelope edges must be positive; the seed must
-be strictly inside. Background cells use the existing rounded divisions (minimum
-three per axis) with a 500000-cell cap. Positive inlet x velocity preserves existing
-inlet/outlet roles. This does not qualify any flow regime or accuracy.
+Coordinates and cell size are metres, speeds m/s and pressures Pa. A Pressure is a
+static (or total) gage pressure relative to the Environment pressure, or an absolute
+one. The case's `0/p` gets it divided by the fluid's density (kinematic pressure,
+m²/s², as the incompressible solver takes it): the `--fluid` density, or without one the
+default transport properties' 1.225 kg/m³. The keys before #182 are still read for a
+face `faces` leaves out: `inlet_velocity` (x-min, a Velocity of its x component),
+`outlet_pressure_pa` (x-max) and the older kinematic `outlet_pressure` (m²/s², written
+as given, not together with `outlet_pressure_pa`, and only as a number); a document or
+a `fluidcraft-domain.json` saved with it is read in Pa, multiplied by the density of the
+fluid it was written for (the default transport properties' 1.225 kg/m³ when it has
+materials but no Scenario fluid). All numbers must be finite. Envelope edges must be
+positive; the seed must be strictly inside. Background cells use the existing rounded
+divisions (minimum three per axis) with a 500000-cell cap. This does not qualify any
+flow regime or accuracy.
 
 Without geometry the entire envelope is fluid. With one imported solid, its bounds
 must lie strictly inside the envelope and the retained-fluid seed must lie outside
@@ -37,15 +37,13 @@ arbitrary topology, multiple regions and individual face assignment are unsuppor
 Internal flow, which meshes a named-region fluid region, is described in
 [internal-flow.md](internal-flow.md).
 
-Patch roles remain fixed: x-min inlet has prescribed U and zeroGradient p; x-max
-outlet has zeroGradient U and prescribed p. The imported solid has noSlip U and
-zeroGradient p. The other faces of the box (y-min lowerWall, y-max upperWall, both
-z sideWalls) are Slip/Symmetry unless a wall is chosen ([Outer faces](#outer-faces)). No new physics
-or wall models are added. Initial fields use the selected inlet velocity and outlet
-pressure. Changing the fluid keeps the outlet pressure in Pa as entered (a static
-pressure); the kinematic value in `0/p` follows the new density. With no fluid
-assigned, a case is not created while the outlet holds a pressure other than 0 Pa
-("Materials: assign a fluid…"), as 0/p needs its density. Existing turbulence settings remain unchanged.
+The box's patches are its six faces, `xMin`, `xMax`, `yMin`, `yMax`, `zMin` and `zMax`,
+each written with its face's condition ([Faces](#faces)); the imported solid has noSlip U
+and zeroGradient p. No new physics or wall models are added. The fluid starts at rest
+unless Initial conditions say otherwise. Changing the fluid keeps a Pressure in Pa as
+entered (a static pressure); the kinematic value in `0/p` follows the new density. With
+no fluid assigned, a case is not created while a face holds a pressure other than 0 Pa
+or a Mass flow rate ("Materials: assign a fluid…"), as 0/p needs its density.
 
 Velocity is carried with second-order advection unless the Scenario's Solve
 settings choose first order ([Solve settings](solve-settings.md), docs/adr/0026);
@@ -93,57 +91,85 @@ Without an imported solid, the case's mesher settings already refine the whole F
 box by one step, so there a region adds cells only from two steps on (a
 `cell_size` of 0.35 × the base cell size or smaller); #136 follows this up.
 
-## Outer faces
+## Faces
 
-The study's **External volume** (CONTEXT.md) is a box. Its faces other than the
-inlet and the outlet are in three side groups, each Slip/Symmetry or a no-slip wall
-(#159). The command line takes them in `--domain` as `outer_faces`, or, for the
-External volume generated without `--domain`, as `--outer-faces`; a group left out is Slip/Symmetry:
+The study's **External volume** (CONTEXT.md) is a box with six faces: x-min, x-max,
+y-min, y-max, z-min and z-max. z is up (gravity is −Z, CONTEXT.md), so the face below a
+body is z-min. Each face has a Boundary condition (docs/adr/0010, #182): Velocity, Volume
+flow rate, Mass flow rate, Pressure, Slip/Symmetry or a no-slip wall, with the same options
+as Internal flow's surfaces (Constant or Fully developed, Reverse, Gage or Absolute, Static
+or Total). Any face can be the inlet or the outlet. A new External flow study starts with a
+Velocity inlet of 0.1 m/s on x-min, a Pressure outlet of 0 Pa on x-max and Slip/Symmetry
+on the other four (docs/adr/0026).
+
+**In the app.** The six faces are listed under Boundary conditions in the Design study
+tree, whether or not the External volume's size is set ("x-min · Velocity", "z-min ·
+Slip/Symmetry"); the branch says which faces let flow in and which hold the pressure.
+Select a face's row and press Enter, double-click it, or choose Boundary condition… on
+the branch (or Edit boundary condition… on the row's right-click menu, Shift+F10) to open
+the Boundary condition dialog for that face, then choose its Type and value and Apply.
+Each change is one named command, Boundary condition, that Undo and Redo reverse. A
+ground plane is a no-slip wall on z-min alone; a tunnel is walls on the four sides.
+
+**On the command line.** `fluidcraft new --domain` takes the same conditions as `faces`,
+each face by its name with Internal flow's condition types (`velocity_inlet`,
+`volume_flow_rate`, `mass_flow_rate`, `pressure_outlet`, `slip`, `wall`, see
+[internal-flow.md](internal-flow.md)); faces left out keep the new study's conditions:
 
 ~~~json
-"outer_faces": {"lower": "wall"}
+"faces": {
+  "y-max": {"type": "velocity_inlet", "speed": 2},
+  "y-min": {"type": "pressure_outlet", "pressure_pa": 0},
+  "z-min": {"type": "wall"},
+  "x-min": {"type": "slip"},
+  "x-max": {"type": "slip"}
+}
 ~~~
 
-~~~sh
-fluidcraft new case --outer-faces '{"sides":"wall"}'
-~~~
+Without `--domain` the case gets the new study's faces. `--outer-faces`, added in #159 and
+never released, is gone: its side groups are faces now.
 
-The box's inlet is at x minimum and its outlet at x maximum. z is up (gravity is −Z,
-CONTEXT.md), so the face below a body is the z-minimum face, one of the two in `sides`;
-`lower` and `upper` are the y-minimum and y-maximum faces, beside the flow, not under or
-above it.
+What each condition writes in the face's patch is what Internal flow writes on a surface
+with the same condition: a Velocity is fixed along the face's inward normal (x-min blows
+towards +x, y-max towards −y); flow rates are `flowRateInletVelocity`; a Static pressure
+is a fixed `p` with `pressureInletOutletVelocity`, a Total one `totalPressure`;
+Slip/Symmetry is `slip` with zero-gradient `p`; a wall is `noSlip`. External flow is
+laminar: its `0/nut` and `0/nuTilda`, read by no laminar solver, are zero gradient except a
+fixed 1e-05 `nuTilda` on walls and where flow comes in, as the box's inlet and walls had
+before.
 
-| Group | Faces (patch) | `slip` (default) | `wall` |
-|---|---|---|---|
-| `lower` | y minimum (`lowerWall`) | `0/U` `slip`; `0/p`, `0/nut`, `0/nuTilda` `zeroGradient` | `0/U` `noSlip`; `0/p`, `0/nut` `zeroGradient`; `0/nuTilda` `fixedValue` 1e-05 |
-| `upper` | y maximum (`upperWall`) | as above | as above |
-| `sides` | both z ends (`sideWalls`) | as above | as above |
+Solve is blocked until the faces have flow coming in (a Velocity, Volume flow rate or Mass
+flow rate into the fluid) and a pressure condition (docs/adr/0010), and the Boundary
+conditions branch, Solve's list and case creation say what is missing:
 
-Slip/Symmetry is a face with no friction and no flow through it, as for Internal flow's
-surfaces (docs/adr/0010): the flow passes along it freely, so the box does not hold a
-wake like a wind tunnel's walls. A wall is for a side that is a real wall, such as a
-tunnel's. `sides` makes both z ends walls together, so the groups can't make only the
-ground (z minimum) a wall. The inlet and the outlet keep their conditions whatever is
-chosen.
+| Faces | Solve says |
+|---|---|
+| neither | Boundary conditions: the External volume needs flow coming in and a pressure condition. … |
+| no inflow | Boundary conditions: no face of the External volume has flow coming in. … |
+| no pressure | Boundary conditions: the External volume has flow coming in but no pressure condition. … |
 
-Every External flow study uses Slip/Symmetry sides unless a wall is chosen, including
-cases written without `--domain` and studies saved before #159 (docs/adr/0026). Before
-#159 the three side groups were always written as no-slip walls, so solving an existing
-External flow study again gives different results (no drag from the sides).
+The command line refuses the same setups before any file is written, and refuses by name:
+an unknown face (`Faces: unknown face \`front\``), a type or key a condition does not
+take, a face given twice, x-min or x-max given both in `faces` and by the older key, `faces`
+together with #159's `outer_faces`, and `faces` or `outer_faces` with Internal flow, which
+has no External volume.
 
-Refused before any file is written, with a message that names it: the inlet or the
-outlet (`Outer faces: the inlet keeps its condition and can't be chosen`), an unknown
-group or value, a group given twice, `--outer-faces` with `--domain` or
-`--internal-flow`, and any side group given with Internal flow, even as `slip`, which has
-no External volume (its surfaces take Boundary conditions instead). The choices are saved
-in `fluidcraft-domain.json` (with `--domain`) and in the study's document (in its setup's
-`domain_setup`, only when a group is a wall, with or without "Set the External volume"), and are
-kept when the case is written again; a group set back to Slip/Symmetry removes the saved
-entry. Without "Set the External volume", the External volume dialog names the generated
-box's walls. A document
-saved before them opens with Slip/Symmetry sides. Model unit… with Resize the setup
-with the model leaves them alone. The face groups are interim: once the External volume is a part (#17), its
-faces take Boundary conditions like any other.
+The faces are saved in `fluidcraft-domain.json` (with `--domain`) and in the study's
+document (its setup's `domain_setup.faces`, always written, also while Internal flow is
+selected, so a switch back finds them). A document saved before #182 opens with its inlet
+velocity's x component as a Velocity on x-min, its outlet pressure as a Pressure on x-max,
+and #159's side groups where it has them (`lower` on y-min, `upper` on y-max, `sides` on
+z-min and z-max), Slip/Symmetry elsewhere; opening alone changes nothing in it. A saved
+inlet velocity's y and z components, along the x-min face, are not kept: the face's
+Velocity is normal to it. Opened again by an older build, a document keeps `faces` when
+that build saves it, and its older keys are what that build reads. Model unit… with
+Resize the setup with the model leaves the faces' conditions alone.
+
+The generated box's patches were `inlet`, `outlet`, `lowerWall`, `upperWall` and
+`sideWalls` before #182: a case written before it is meshed again once its
+`blockMeshDict` is rewritten. The layers of Generate boundary layers are still added on
+the four faces along the flow (y-min, y-max, z-min, z-max) and the model, whatever their
+conditions, so a Boundary condition never changes the mesh.
 
 ## Verification boundaries
 

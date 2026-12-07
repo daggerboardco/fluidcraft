@@ -116,7 +116,7 @@ def main():
             for patch,body in re.findall(r'(\w+)\s*\{([^{}]*)\}',clean((case/'constant/polyMesh/boundary').read_text())):
                 n = re.search(r'\bnFaces\s+(\d+);',body)
                 if n: patches[patch]=int(n[1])
-            require(set(patches)=={'inlet','outlet','lowerWall','upperWall','sideWalls',stl.stem} and all(patches.values()), 'wrong fluid region: missing or empty boundary')
+            require(set(patches)=={'xMin','xMax','yMin','yMax','zMin','zMax',stl.stem} and all(patches.values()), 'wrong fluid region: missing or empty boundary')
             mesh_hashes = {p.name:sha(p) for p in (case/'constant/polyMesh').iterdir() if p.is_file()}
             volume = float(re.search(r'Total volume\s*=\s*(\S+)',check)[1].rstrip('.'))
             require(volume>0 and math.isfinite(volume), 'invalid volume')

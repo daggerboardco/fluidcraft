@@ -502,6 +502,15 @@ fn enter_double_click_and_boundary_condition_edit_the_selected_face() {
         app.home_page = false;
         app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         frame_at(&mut app, &ctx, size, vec![]);
+        // The faces start folded under the branch; Right opens them.
+        assert!(!app.study_tree.faces_open);
+        assert!(
+            tree_row_to(&mut app, &ctx, size, "Boundary conditions"),
+            "{size:?}"
+        );
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::ArrowRight, NONE)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(app.study_tree.faces_open, "{size:?}: Right opens the faces");
         assert!(
             tree_row_to(&mut app, &ctx, size, "z-min · Slip/Symmetry"),
             "{size:?}"
@@ -527,6 +536,7 @@ fn enter_double_click_and_boundary_condition_edit_the_selected_face() {
         // A double-click on the row.
         let mut app = external(true);
         app.home_page = false;
+        app.study_tree.faces_open = true;
         app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         frame_at(&mut app, &ctx, size, vec![]);
         let row = crate::geometry_import::gui_tests::node_centre(
