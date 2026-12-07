@@ -1408,3 +1408,114 @@ fn a_dragged_face_label_keeps_clear_of_the_compass() {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+/// The plate of #169 and #192 (4 × 80 × 120 mm) in a new External flow
+/// study on `stage`, its External volume fitted as its import left it.
+fn plate_on(stage: usize, name: &str) -> (Workspace, tempfile::TempDir) {
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let app = crate::screenshot_scenes::plate_study(tmp.path(), stage, name);
+    (app, tmp)
+}
+
+/// #192: Fit on the plate coarsens the background within the cell cap and
+/// adds a refinement region around the plate with cells of half its 4 mm
+/// thickness, in the same command: Undo removes both, Redo puts both back,
+/// and the cell size warning stops.
+#[test]
+fn fit_adds_a_refinement_region_near_the_plate_in_the_same_command() {
+    use fluidcraft::external_volume::{cell_near_model, FIT_REGION};
+    let (mut app, _tmp) = plate_on(GEOMETRY, "fit-192");
+    let model = app.preview_bounds().unwrap();
+    // As #169's Fit left it: the background as fine as the cap allows,
+    // and no region.
+    app.domain.setup.refinement_regions.clear();
+    app.domain.setup.cell_size = 0.021;
+    assert!(app.volume_warnings().iter().any(|(_, s)| *s == MESH));
+    let before = app.domain.setup.clone();
+    let ctx = context();
+    app.select_volume();
+    act(
+        &mut app,
+        &ctx,
+        SIZES[0],
+        "Fit to model",
+        egui::accesskit::Action::Click,
+        None,
+    );
+    assert_eq!(
+        app.history.undo_names(),
+        [super::commands::FIT_EXTERNAL_VOLUME]
+    );
+    let names: Vec<_> = (app.domain.setup.refinement_regions.iter())
+        .map(|r| r.name().to_owned())
+        .collect();
+    assert_eq!(names, [FIT_REGION]);
+    let near = cell_near_model(&app.domain.setup, &model);
+    assert!((near - 0.002).abs() < 1e-9, "{near}");
+    assert_eq!(
+        fluidcraft::external_volume::cell_too_coarse(near, &model),
+        None
+    );
+    assert!(
+        fluidcraft::domain::cell_count(&app.domain.setup.envelope(), app.domain.setup.cell_size)
+            <= fluidcraft::domain::CELL_CAP
+    );
+    assert!(
+        !app.volume_warnings().iter().any(|(_, s)| *s == MESH),
+        "{:?}",
+        app.volume_warnings()
+    );
+    assert!(
+        app.status
+            .contains("a refinement region near the model with cells of 2 mm"),
+        "{}",
+        app.status
+    );
+    let fitted = app.domain.setup.clone();
+    app.undo();
+    assert_eq!(app.domain.setup, before);
+    app.redo();
+    assert_eq!(app.domain.setup, fitted);
+}
+
+/// #192: the region Fit made is listed in the External volume's settings
+/// with its size, level and estimated cells, and Remove refinement region
+/// takes it away as a named command, which Undo reverses.
+#[test]
+fn the_fit_region_is_listed_and_removed_in_the_volume_settings() {
+    for size in SIZES {
+        let (mut app, _tmp) = plate_on(GEOMETRY, "fit-region-listed");
+        let ctx = context();
+        app.select_volume();
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        // In the accessibility tree: the settings scroll at 900 × 600.
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let texts: Vec<String> = (tree.nodes.iter())
+            .filter_map(|(_, n)| n.value().or(n.label()).map(str::to_owned))
+            .collect();
+        let listed = "Refinement region near the model: 68 mm × 144 mm × 184 mm, level 4 (cells of 2 mm), about 225,000 cells";
+        assert!(
+            texts.iter().any(|t| t.starts_with(listed)),
+            "{size:?}: {texts:?}"
+        );
+        let with = app.domain.setup.clone();
+        act(
+            &mut app,
+            &ctx,
+            size,
+            super::commands::REMOVE_REFINEMENT_REGION,
+            egui::accesskit::Action::Click,
+            None,
+        );
+        assert_eq!(
+            app.history.undo_names(),
+            [super::commands::REMOVE_REFINEMENT_REGION],
+            "{size:?}"
+        );
+        assert!(app.domain.setup.refinement_regions.is_empty());
+        assert!(app.volume_warnings().iter().any(|(_, s)| *s == MESH));
+        app.undo();
+        assert_eq!(app.domain.setup, with);
+    }
+}

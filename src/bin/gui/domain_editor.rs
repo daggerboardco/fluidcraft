@@ -520,15 +520,18 @@ impl Editor {
         )
     }
 
-    /// What the mesh setup and Messages say when the background cell is
-    /// larger than half the model's smallest extent (#169), in the study's
-    /// length unit.
+    /// What the mesh setup and Messages say when the cells around the model
+    /// are larger than half its smallest extent (#169): the background
+    /// cells, unless a refinement region around the model makes them finer
+    /// (#192, [`fluidcraft::external_volume::cell_near_model`]); in the
+    /// study's length unit.
     pub(super) fn cell_warning(&self, model: Option<BoundingBox>) -> Option<String> {
         if self.internal() {
             return None;
         }
-        let (cell, limit) =
-            fluidcraft::external_volume::cell_too_coarse(self.setup.cell_size, &model?)?;
+        let model = model?;
+        let near = fluidcraft::external_volume::cell_near_model(&self.setup, &model);
+        let (cell, limit) = fluidcraft::external_volume::cell_too_coarse(near, &model)?;
         let unit = self.units.unit("cell_size", Quantity::Length);
         Some(format!(
             "Mesh: the cell size ({}) is larger than half the model's smallest extent ({}); the mesh may not resolve the model's thinnest part. Use a smaller cell size or a refinement region.",
@@ -1209,8 +1212,11 @@ mod tests {
         for (g, w) in got.iter().zip(want) {
             assert!((g - w).abs() < 1e-9, "{got:?}");
         }
-        // The cell can't be half the plate's 4 mm within the cell cap: the
-        // check says so.
+        // The background cell can't be half the plate's 4 mm within the
+        // cell cap, so Fit refines near the plate (#192) and the check is
+        // quiet; without that region it says so.
+        assert_eq!(editor.cell_warning(Some(model)), None);
+        editor.setup.refinement_regions.clear();
         assert!(editor
             .cell_warning(Some(model))
             .is_some_and(|w| w.contains("(2 mm)")));

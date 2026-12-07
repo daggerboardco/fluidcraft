@@ -11,9 +11,17 @@
 //! Geometry row's right-click menu open the same settings as a dialog.
 //! Every change is a named command (docs/adr/0015): Edit External volume
 //! (a value typed or stepped), Move External volume face (a handle
-//! dragged) and Fit External volume to model.
-use super::commands::{Change, EDIT_EXTERNAL_VOLUME, FIT_EXTERNAL_VOLUME};
+//! dragged), Fit External volume to model and Remove refinement region.
+//!
+//! Fit adds a refinement region near the model when the cell cap makes the
+//! background cells coarser than half the model's smallest extent (#192).
+//! It is listed here, with its size, level and cells, and removed here,
+//! until the Mesh branch lists refinement regions (#132).
+use super::commands::{
+    Change, EDIT_EXTERNAL_VOLUME, FIT_EXTERNAL_VOLUME, REMOVE_REFINEMENT_REGION,
+};
 use super::*;
+use fluidcraft::external_volume::FIT_REGION;
 use fluidcraft::geometry_tree::Key;
 
 impl Workspace {
@@ -98,7 +106,52 @@ impl Workspace {
         if fit {
             self.fit_volume();
         }
+        if self.fit_region(ui) {
+            self.remove_fit_region();
+        }
         first
+    }
+
+    /// The refinement region Fit made near the model (#192), listed with
+    /// its size, its level and its cells, and its Remove refinement region
+    /// button; whether that was clicked. Nothing without one.
+    fn fit_region(&self, ui: &mut egui::Ui) -> bool {
+        let setup = &self.domain.setup;
+        let Some(region) = (setup.refinement_regions.iter()).find(|r| r.name() == FIT_REGION)
+        else {
+            return false;
+        };
+        let base = setup.cell_size;
+        let level = region.level(base);
+        let size_unit = self.domain.clearance_unit();
+        let cell_unit = self
+            .domain
+            .units
+            .unit("cell_size", fluidcraft::units::Quantity::Length);
+        let bounds = region.bounds();
+        let size: Vec<String> = (0..3)
+            .map(|i| super::domain_editor::length_text(size_unit, bounds.max[i] - bounds.min[i]))
+            .collect();
+        ui.label(format!(
+            "Refinement region near the model: {}, level {level} (cells of {}), about {} cells. Fit to model added it.",
+            size.join(" × "),
+            super::domain_editor::length_text(cell_unit, base / 2f64.powi(level as i32)),
+            about(region.cell_estimate(base))
+        ));
+        ui.button(REMOVE_REFINEMENT_REGION).clicked()
+    }
+
+    /// Remove refinement region: the region Fit made goes, as one command
+    /// (#192); the user's regions stay.
+    pub(super) fn remove_fit_region(&mut self) -> bool {
+        self.commit_drafts();
+        let mut after = self.volume_state();
+        (after.size.refinement_regions).retain(|r| r.name() != FIT_REGION);
+        let removed = self.execute(REMOVE_REFINEMENT_REGION, Change::Volume(after));
+        if removed {
+            self.status = "Refinement region near the model removed.".into();
+        }
+        removed
     }
 
     /// Fit to model: #17's clearances around the previewed model, as one
@@ -128,6 +181,15 @@ impl Workspace {
             fluidcraft::external_volume::OTHER_H,
             super::domain_editor::length_text(unit, self.domain.setup.cell_size)
         );
+        let setup = &self.domain.setup;
+        if let Some(region) = (setup.refinement_regions.iter()).find(|r| r.name() == FIT_REGION) {
+            let cell = setup.cell_size / 2f64.powi(region.level(setup.cell_size) as i32);
+            self.status = format!(
+                "{} and a refinement region near the model with cells of {}.",
+                self.status.trim_end_matches('.'),
+                super::domain_editor::length_text(unit, cell)
+            );
+        }
         if let Some(warning) = self.domain.cell_warning(Some(model)) {
             self.status = format!("{} {warning}", self.status);
         }
@@ -167,5 +229,39 @@ impl Workspace {
         }
         self.select_volume();
         self.open_geometry_dialog(geometry_dialogs::GeometryDialog::ExternalVolume, back);
+    }
+}
+
+/// An estimated cell count as said: to the nearest thousand from ten
+/// thousand on, with thousands separated by commas ("about 225,000").
+fn about(cells: f64) -> String {
+    let rounded = if cells >= 10_000. {
+        (cells / 1000.).round() * 1000.
+    } else {
+        cells.round()
+    };
+    let digits = format!("{rounded:.0}");
+    let mut text = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(c);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn about_rounds_large_counts_to_thousands_with_commas() {
+        for (cells, want) in [
+            (225_216., "225,000"),
+            (9_876.4, "9,876"),
+            (512., "512"),
+            (1_234_567., "1,235,000"),
+        ] {
+            assert_eq!(super::about(cells), want);
+        }
     }
 }

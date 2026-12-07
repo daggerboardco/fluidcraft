@@ -1845,7 +1845,7 @@ fn box_stl(path: &std::path::Path, size: [f64; 3]) -> String {
 /// A new External flow study whose first model is a 4 × 80 × 120 mm plate
 /// (x × y × z), imported as a new study's model is: its External volume is
 /// fitted with #17's clearances (#169).
-fn plate_study(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
+pub(crate) fn plate_study(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
     let mut app = external_on(fixtures, GEOMETRY, name);
     app.apply_setup_value(&serde_json::Value::Null, true);
     app.domain.set_internal(false);

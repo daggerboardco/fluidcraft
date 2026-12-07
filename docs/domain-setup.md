@@ -23,9 +23,10 @@ and the Geometry row's right-click menu open the same settings as a dialog. They
   other side (upstream, the sides, above and below). A 4 × 80 × 120 mm plate gets 600 mm
   upstream, to the sides, above and below and 1800 mm downstream. Fit sets the cell size
   to half the model's smallest extent, no coarser than a tenth of its largest, made
-  coarser where the mesh would pass its 500000-cell cap; it says so when
-  that leaves the cell larger than half the smallest extent (below). A new External flow
-  study is fitted this way around its first model.
+  coarser where the mesh would pass its 500000-cell cap. When the cap leaves the cell
+  larger than half the smallest extent, Fit refines near the model instead (#192, below),
+  so the cell size warning stays quiet. A new External flow study is fitted this way
+  around its first model.
 
 On Geometry the selected box has a handle on each face (none on a face seen face-on, where
 it would sit on another handle; its clearance is typed). Dragging one moves that face along
@@ -106,6 +107,33 @@ A successful explicit creation retains fluidcraft-domain.json beside generated
 OpenFOAM dictionaries. Explicit setup refuses overwrite; any case with this snapshot
 also refuses historical regeneration, preventing a stale snapshot from describing
 changed dictionaries. Opening never applies settings or starts tools.
+
+### Fit's refinement region near the model
+
+When the cell cap makes Fit's cells coarser than half the model's smallest extent, Fit
+adds a box refinement region named `near_model` around the model, in the same command
+(Undo removes both, #192). Its cells are half the smallest extent, and the background
+cell size is that doubled the fewest times that keeps the background within the cap,
+so the region is a whole number of halving steps (its level) below the background, and
+the background is never more than twice as coarse as the cap alone allows. The 4 × 80 ×
+120 mm plate gets 32 mm background cells (123,000 in the box) and a level-4 region with
+2 mm cells.
+
+The region is the model's bounds and one background cell on every side. The mesher
+refines a cell inside a region by its centre, level by level from the background, and a
+cell touching the model's bounds has its centre within half a background cell of them:
+one background cell refines every such cell down to the region's level, and leaves the
+transition to coarser cells (three cells per level, `nCellsBetweenLevels 3`) outside the
+region, away from the model. A region around the model and half a background cell
+beyond it is what the cell size warning counts as refining near the model, whichever
+made it.
+
+The External volume's settings list the region ("Refinement region near the model: 68 mm
+× 144 mm × 184 mm, level 4 (cells of 2 mm), about 225,000 cells") with a **Remove
+refinement region** button, a named command, until the Mesh branch lists regions (#132).
+The estimate is the region's box at its cells, without the transition around it. Each
+Fit replaces the region named `near_model` and keeps every other; the command line's
+`refinement_regions` are unchanged.
 
 ## Refinement regions
 
