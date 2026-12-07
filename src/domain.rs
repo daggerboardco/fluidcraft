@@ -87,14 +87,14 @@ impl TryFrom<SetupRepr> for Setup {
             if repr.outer_faces.is_some() {
                 return Err("Faces: give the External volume's faces in `faces` only; `outer_faces` is the older form of the same setting".into());
             }
-            for (face, key) in [
-                (Face::XMin, "inlet_velocity"),
-                (Face::XMax, "outlet_pressure_pa"),
+            for (face, key, older) in [
+                (Face::XMin, "inlet_velocity", repr.inlet_velocity.is_some()),
+                (
+                    Face::XMax,
+                    "outlet_pressure_pa",
+                    repr.outlet_pressure_pa.is_some(),
+                ),
             ] {
-                let older = match face {
-                    Face::XMin => repr.inlet_velocity.is_some(),
-                    _ => repr.outlet_pressure_pa.is_some(),
-                };
                 if older && given.0.contains_key(&face) {
                     return Err(format!(
                         "Faces: {} is given in `faces` and by the older `{key}`; give it once, in `faces`",
@@ -155,7 +155,7 @@ impl Face {
         }
     }
     /// The face's patch in the generated box: "xMin".
-    pub fn patch(self) -> &'static str {
+    pub const fn patch(self) -> &'static str {
         match self {
             Self::XMin => "xMin",
             Self::XMax => "xMax",
@@ -215,7 +215,15 @@ pub fn external_volume_faces(bounds: &BoundingBox) -> Vec<crate::step_faces::Fac
 }
 
 /// The generated box's patches, one per face, in [`Face::ALL`]'s order.
-pub const BOX_PATCHES: [&str; 6] = ["xMin", "xMax", "yMin", "yMax", "zMin", "zMax"];
+pub const BOX_PATCHES: [&str; 6] = {
+    let mut patches = [""; 6];
+    let mut i = 0;
+    while i < patches.len() {
+        patches[i] = Face::ALL[i].patch();
+        i += 1;
+    }
+    patches
+};
 /// Why Internal flow refuses the older outer faces (#157 story 25).
 pub const INTERNAL_FLOW_OUTER_FACES: &str = "Outer faces belong to External flow's External volume; Internal flow has none, so remove `outer_faces` from the setup and set its surfaces' Boundary conditions instead";
 /// Why Internal flow refuses `faces` (#182).

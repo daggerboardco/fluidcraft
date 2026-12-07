@@ -13,7 +13,7 @@
 //! Fit takes in the whole box. The box is the size set under Geometry, or
 //! the box the case generates around the model
 //! ([`fluidcraft::meshing::generated_box`]).
-use super::face_picking::{self, Bounds, Hint};
+use super::face_picking::{self, Hint};
 use super::*;
 use fluidcraft::domain::Face;
 use fluidcraft::meshing::BoundingBox;
@@ -68,16 +68,15 @@ impl Workspace {
     /// The bounds the view is framed on with External flow: the External
     /// volume with the model, in metres, on every Setup branch (#184: Fit
     /// takes in the box, and the model keeps its size and place).
-    pub(super) fn view_frame(&self) -> Option<Bounds> {
-        let volume = self.volume_bounds()?;
-        let (mut lo, mut hi) = (volume.min, volume.max);
+    pub(super) fn view_frame(&self) -> Option<BoundingBox> {
+        let mut frame = self.volume_bounds()?;
         if let Some(model) = self.preview_bounds() {
             for i in 0..3 {
-                lo[i] = lo[i].min(model.min[i]);
-                hi[i] = hi[i].max(model.max[i]);
+                frame.min[i] = frame.min[i].min(model.min[i]);
+                frame.max[i] = frame.max[i].max(model.max[i]);
             }
         }
-        Some((lo, hi))
+        Some(frame)
     }
 
     /// The box's faces for `bounds`, kept while the box is unchanged so the
@@ -149,52 +148,31 @@ impl Workspace {
             return false;
         };
         cache.opacity = face_picking::VOLUME_OPACITY;
-        // Pick again only when the pointer moved or the drawing changed.
-        let pointer = response.hover_pos().filter(|p| !compass.contains(*p));
-        if pointer != cache.hover_at || redrawn {
-            cache.hover_at = pointer;
-            self.volume_hover = (pointer.and_then(|p| cache.face_at(p))).map(|i| Face::ALL[i]);
-        }
-        let click_at = (response.interact_pointer_pos()).filter(|p| !compass.contains(*p));
-        let pick = (click_at.and_then(|p| cache.face_at(p))).map(|i| Face::ALL[i]);
-        if response.clicked_by(egui::PointerButton::Primary) && click_at.is_some() {
+        let hover = self.volume_hover.map(|face| face as usize);
+        let pointer = cache.pointer(response, compass, redrawn, hover);
+        self.volume_hover = pointer.hover.map(|i| Face::ALL[i]);
+        let pick = pointer.pick.map(|i| Face::ALL[i]);
+        if response.clicked_by(egui::PointerButton::Primary) && pointer.at.is_some() {
             self.select_volume_face(pick);
         }
-        // Right-click on a face selects it first; over the compass it does
-        // nothing.
-        let mut open = None;
-        if response.secondary_clicked() && click_at.is_some() {
-            if pick.is_some() {
-                self.select_volume_face(pick);
-            }
-            self.face_menu_at = click_at;
-            open = Some(true);
+        // Right-click on a face selects it first.
+        if response.secondary_clicked() && pick.is_some() {
+            self.select_volume_face(pick);
         }
-        let keyboard = response.has_focus()
-            && ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
-                    || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
-            });
-        if keyboard {
-            self.face_menu_at = Some(rect.center());
-            self.face_menu_focus_first = true;
-            open = Some(true);
-        }
-        if response.clicked_by(egui::PointerButton::Primary) {
-            open = Some(false);
-        }
+        let open = self.view_menu_open(ui, response, rect, pointer.at);
         let (colours, stripes): (Vec<Color32>, Vec<bool>) = Face::ALL
             .into_iter()
             .map(|face| {
-                let (mut colour, striped) =
+                let (colour, striped) =
                     boundary_conditions::face_colour(self.domain.setup.faces.get(face));
-                if self.selected_face == Some(face) {
-                    colour = face_picking::mix(colour, face_picking::SELECTED, 0.55);
-                }
-                if self.volume_hover == Some(face) {
-                    colour = face_picking::mix(colour, Color32::WHITE, 0.4);
-                }
-                (colour, striped)
+                let (selected, hovered) = (
+                    self.selected_face == Some(face),
+                    self.volume_hover == Some(face),
+                );
+                (
+                    face_picking::highlighted(colour, selected, hovered),
+                    striped,
+                )
             })
             .unzip();
         if let Some(cache) = self.volume_cache.as_mut() {

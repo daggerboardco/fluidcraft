@@ -21,8 +21,7 @@ use fluidcraft::face_raster::{self, Camera, FaceRaster};
 use fluidcraft::step_faces::{self, FaceGroup};
 use std::sync::Arc;
 
-/// Bounds to frame the view on: least and greatest corner.
-pub(super) type Bounds = ([f64; 3], [f64; 3]);
+use fluidcraft::meshing::BoundingBox;
 
 /// The height of a legend row, in points.
 pub(super) const LEGEND_ROW: f32 = 18.0;
@@ -103,7 +102,7 @@ pub(super) struct FaceCache {
     faces: Arc<Vec<FaceGroup>>,
     /// The bounds the view is framed on (#184: the External volume's too),
     /// when not the faces' own.
-    frame: Option<Bounds>,
+    frame: Option<BoundingBox>,
     centre: [f64; 3],
     /// The frame's largest size, and its diagonal.
     extent: f64,
@@ -136,8 +135,8 @@ impl FaceCache {
 
     /// The cache of `faces`, framed on `frame` (in the faces' units) or,
     /// without one, on the faces' own bounds.
-    fn new(faces: Arc<Vec<FaceGroup>>, frame: Option<Bounds>) -> Option<Self> {
-        let (lo, hi) = frame.unwrap_or_else(|| {
+    fn new(faces: Arc<Vec<FaceGroup>>, frame: Option<BoundingBox>) -> Option<Self> {
+        let BoundingBox { min: lo, max: hi } = frame.unwrap_or_else(|| {
             let mut lo = [f64::INFINITY; 3];
             let mut hi = [f64::NEG_INFINITY; 3];
             for v in faces.iter().flat_map(|f| f.triangles.iter().flatten()) {
@@ -146,7 +145,7 @@ impl FaceCache {
                     hi[i] = hi[i].max(v[i]);
                 }
             }
-            (lo, hi)
+            BoundingBox { min: lo, max: hi }
         });
         let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max);
         let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
@@ -400,7 +399,7 @@ pub(super) fn refresh_cache(
     rect: Rect,
     axes: kit::view_compass::ViewAxes,
     faces: &Arc<Vec<FaceGroup>>,
-    frame: Option<Bounds>,
+    frame: Option<BoundingBox>,
     shown: Vec<bool>,
     (yaw, pitch, zoom, pan): (f64, f64, f32, egui::Vec2),
 ) -> bool {
@@ -433,6 +432,55 @@ pub(super) fn refresh_cache(
 pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// A face's colour with the selection and hover highlights mixed in, as
+/// the model's faces (#150) and the External volume's (#184) are drawn.
+pub(super) fn highlighted(colour: Color32, selected: bool, hovered: bool) -> Color32 {
+    let colour = if selected {
+        mix(colour, SELECTED, 0.55)
+    } else {
+        colour
+    };
+    if hovered {
+        mix(colour, Color32::WHITE, 0.4)
+    } else {
+        colour
+    }
+}
+
+/// What the pointer did over a view of picked faces this frame: the face
+/// under it, and the point clicked with the face there; never over the
+/// view compass.
+pub(super) struct Pointer {
+    pub(super) hover: Option<usize>,
+    pub(super) at: Option<egui::Pos2>,
+    pub(super) pick: Option<usize>,
+}
+
+impl FaceCache {
+    /// The pointer over `response`, picking the hovered face again only
+    /// when the pointer moved or the drawing changed (`redrawn`); else the
+    /// face last hovered, `hover`, stays.
+    pub(super) fn pointer(
+        &mut self,
+        response: &egui::Response,
+        compass: Rect,
+        redrawn: bool,
+        hover: Option<usize>,
+    ) -> Pointer {
+        let outside = |p: &egui::Pos2| !compass.contains(*p);
+        let over = response.hover_pos().filter(outside);
+        let hover = if over != self.hover_at || redrawn {
+            self.hover_at = over;
+            over.and_then(|p| self.face_at(p))
+        } else {
+            hover
+        };
+        let at = response.interact_pointer_pos().filter(outside);
+        let pick = at.and_then(|p| self.face_at(p));
+        Pointer { hover, at, pick }
+    }
 }
 
 /// "1 face" or "3 faces".
@@ -512,60 +560,34 @@ impl Workspace {
         let Some(cache) = self.face_cache.as_mut() else {
             return;
         };
-        // Pick again only when the pointer moved or the drawing changed.
-        let pointer = response.hover_pos().filter(|p| !compass.contains(*p));
-        if pointer != cache.hover_at || redrawn {
-            cache.hover_at = pointer;
-            self.face_hover = pointer.and_then(|p| cache.face_at(p));
-        }
-        let click_at = response
-            .interact_pointer_pos()
-            .filter(|p| !compass.contains(*p));
-        let pick = click_at.and_then(|p| cache.face_at(p));
-        if response.clicked_by(egui::PointerButton::Primary) && click_at.is_some() {
+        let pointer = cache.pointer(response, compass, redrawn, self.face_hover);
+        self.face_hover = pointer.hover;
+        if response.clicked_by(egui::PointerButton::Primary) && pointer.at.is_some() {
             let extend = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command);
             let before = self.face_selection.clone();
-            self.face_selection.click(pick, extend);
+            self.face_selection.click(pointer.pick, extend);
             if before != self.face_selection {
                 self.announce_selection();
             }
         }
-        // Right-click on a face outside the selection selects it first;
-        // over the compass it does nothing.
-        let mut open = None;
-        if response.secondary_clicked() && click_at.is_some() {
-            if let Some(face) = pick.filter(|f| !self.face_selection.contains(*f)) {
+        // Right-click on a face outside the selection selects it first.
+        if response.secondary_clicked() && pointer.at.is_some() {
+            if let Some(face) = pointer.pick.filter(|f| !self.face_selection.contains(*f)) {
                 self.face_selection.click(Some(face), false);
                 self.announce_selection();
             }
-            self.face_menu_at = click_at;
-            open = Some(true);
         }
-        let keyboard = response.has_focus()
-            && ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
-                    || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
-            });
-        if keyboard {
-            self.face_menu_at = Some(rect.center());
-            self.face_menu_focus_first = true;
-            open = Some(true);
-        }
-        if response.clicked_by(egui::PointerButton::Primary) {
-            open = Some(false);
-        }
+        let open = self.view_menu_open(ui, response, rect, pointer.at);
         let (colours, stripes): (Vec<Color32>, Vec<bool>) = self
             .condition_colours()
             .into_iter()
             .enumerate()
-            .map(|(index, (mut colour, striped))| {
-                if self.face_selection.contains(index) {
-                    colour = mix(colour, SELECTED, 0.55);
-                }
-                if self.face_hover == Some(index) {
-                    colour = mix(colour, Color32::WHITE, 0.4);
-                }
-                (colour, striped)
+            .map(|(index, (colour, striped))| {
+                let selected = self.face_selection.contains(index);
+                (
+                    highlighted(colour, selected, self.face_hover == Some(index)),
+                    striped,
+                )
             })
             .unzip();
         if let Some(cache) = self.face_cache.as_mut() {
@@ -590,7 +612,10 @@ impl Workspace {
         let scale = f64::from(self.scale);
         let frame = (self.view_frame())
             .filter(|_| scale > 0.)
-            .map(|(lo, hi)| (lo.map(|v| v / scale), hi.map(|v| v / scale)));
+            .map(|frame| BoundingBox {
+                min: frame.min.map(|v| v / scale),
+                max: frame.max.map(|v| v / scale),
+            });
         let shown = self.shown_faces();
         let view = (self.yaw, self.pitch, self.zoom, self.pan);
         refresh_cache(
@@ -646,6 +671,39 @@ impl Workspace {
             // The External volume draws its own legend (#184).
             let _ = self.face_legend(ui, rect, Hint::Faces);
         }
+    }
+
+    /// Whether the view's menu opens (Some(true)), closes (Some(false)) or
+    /// stays as it is: a right-click at `at` opens it there (the caller
+    /// selects the face first), the Menu key or Shift+F10 with the view
+    /// focused opens it at the centre with its first item focused, and a
+    /// click closes it.
+    pub(super) fn view_menu_open(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        rect: Rect,
+        at: Option<egui::Pos2>,
+    ) -> Option<bool> {
+        let mut open = None;
+        if response.secondary_clicked() && at.is_some() {
+            self.face_menu_at = at;
+            open = Some(true);
+        }
+        let keyboard = response.has_focus()
+            && ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+                    || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+            });
+        if keyboard {
+            self.face_menu_at = Some(rect.center());
+            self.face_menu_focus_first = true;
+            open = Some(true);
+        }
+        if response.clicked_by(egui::PointerButton::Primary) {
+            open = Some(false);
+        }
+        open
     }
 
     /// The view's menu on Boundary conditions: Boundary condition… for the

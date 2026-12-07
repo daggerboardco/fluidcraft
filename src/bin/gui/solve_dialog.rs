@@ -89,12 +89,16 @@ impl Workspace {
     /// the case's background mesh when the case is written.
     fn control_report(&self, dialog: &mut SolveDialog, run: RunControl) -> Vec<String> {
         match &dialog.report {
-            Some((of, lines)) if *of == (run, self.case.clone()) => lines.clone(),
+            Some(report) if report.run == run && report.case == self.case => report.lines.clone(),
             _ => {
                 let case = std::path::Path::new(&self.case);
                 let case = (!self.case.trim().is_empty()).then_some(case);
                 let lines = run.report_in(case);
-                dialog.report = Some(((run, self.case.clone()), lines.clone()));
+                dialog.report = Some(ControlReport {
+                    run,
+                    case: self.case.clone(),
+                    lines: lines.clone(),
+                });
                 lines
             }
         }
@@ -369,10 +373,20 @@ pub(super) struct SolveDialog {
     pub(super) tab: Tab,
     pub(super) fields: ControlFields,
     pub(super) advection: Advection,
-    /// The last report, for the run control and case it was made for.
-    report: Option<((RunControl, String), Vec<String>)>,
+    /// The last report, kept while the run control and case are the same.
+    report: Option<ControlReport>,
     first: bool,
     back: Option<egui::Id>,
+}
+
+/// What the Control tab last said under its fields, and what it was made
+/// for: the run control typed and the case folder (as the Workspace names
+/// it, empty before a case is written).
+#[derive(Clone, Debug)]
+struct ControlReport {
+    run: RunControl,
+    case: String,
+    lines: Vec<String>,
 }
 
 /// What the fields start at while run control is not set: a 1 s run of
@@ -428,28 +442,24 @@ impl ControlFields {
             (text.trim().parse::<f64>())
                 .map_err(|_| format!("Run control: the {what} must be a number of seconds"))
         };
-        let count = |text: &str, what: &str| {
+        // A whole number of `unit` (" of time steps", or nothing), at least 1.
+        let count = |text: &str, what: &str, unit: &str| {
             (text.trim().parse::<u64>()).map_err(|_| {
-                format!(
-                    "Run control: the {what} must be a whole number{}, at least 1",
-                    {
-                        if what == "save interval" {
-                            " of time steps"
-                        } else {
-                            ""
-                        }
-                    }
-                )
+                format!("Run control: the {what} must be a whole number{unit}, at least 1")
             })
         };
         let time_step = seconds(&self.time_step, "time step size")?;
         let stop_time = seconds(&self.stop_time, "stop time")?;
         let time_steps = match self.time_steps.trim() {
             "" => None,
-            text => Some(count(text, "time steps to run")?),
+            text => Some(count(text, "time steps to run", "")?),
         };
         let save_interval = if self.save_in_steps {
-            SaveInterval::TimeSteps(count(&self.save_interval, "save interval")?)
+            SaveInterval::TimeSteps(count(
+                &self.save_interval,
+                "save interval",
+                " of time steps",
+            )?)
         } else {
             SaveInterval::Seconds(seconds(&self.save_interval, "save interval")?)
         };

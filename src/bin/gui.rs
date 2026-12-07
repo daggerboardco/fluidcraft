@@ -1813,15 +1813,18 @@ fn draw_wireframe(
     axes: kit::view_compass::ViewAxes,
     mesh: &fluidcraft::geometry::StlMesh,
     (zoom, pan): (f32, egui::Vec2),
-    frame: Option<face_picking::Bounds>,
+    frame: Option<fluidcraft::meshing::BoundingBox>,
     colour: Color32,
 ) {
     // Framed on `frame` (metres, the surface's units) or the surface's
     // own bounds.
-    let (lo, hi) = frame.unwrap_or_else(|| {
-        let (lo, hi) = mesh.bounding_box();
-        (lo.map(f64::from), hi.map(f64::from))
-    });
+    let (lo, hi) = frame.map_or_else(
+        || {
+            let (lo, hi) = mesh.bounding_box();
+            (lo.map(f64::from), hi.map(f64::from))
+        },
+        |frame| (frame.min, frame.max),
+    );
     let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0_f64, f64::max);
     let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
     let room = frame.map(|_| face_picking::legend_room(ui, rect));
