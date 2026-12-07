@@ -1,7 +1,65 @@
 //! The Solve dialog (#183, ADR 0013), first part: the Control tab's run
 //! control (Time step size, Stop time, Time steps to run, Save interval)
 //! and Solution control → Advection.
+use super::{commands, Workspace};
 use fluidcraft::run_control::{RunControl, SaveInterval};
+use fluidcraft::solve_settings::{Advection, SolveSettings};
+
+/// An Advection choice's name in the dialog.
+pub(super) fn advection_name(advection: Advection) -> &'static str {
+    match advection {
+        Advection::FirstOrder => "First order",
+        Advection::SecondOrder => "Second order",
+    }
+}
+
+/// What a status, Undo and Redo say the Solve settings are: "Solve
+/// settings: Second order advection; time step 0.0005 s, stop time 2.5 s,
+/// saved every 10 time steps."
+pub(super) fn describe(settings: &SolveSettings) -> String {
+    let run = match &settings.run_control {
+        None => "run control generated".to_owned(),
+        Some(run) => {
+            let mut parts = vec![
+                format!("time step {} s", run.time_step),
+                format!("stop time {} s", run.stop_time),
+            ];
+            if let Some(steps) = run.time_steps {
+                parts.push(format!("at most {steps} time steps"));
+            }
+            parts.push(match run.save_interval {
+                SaveInterval::Seconds(s) => format!("saved every {s} s"),
+                SaveInterval::TimeSteps(1) => "saved every time step".to_owned(),
+                SaveInterval::TimeSteps(n) => format!("saved every {n} time steps"),
+            });
+            parts.join(", ")
+        }
+    };
+    format!(
+        "Solve settings: {} advection; {run}.",
+        advection_name(settings.advection)
+    )
+}
+
+impl Workspace {
+    /// Edit solve settings: the Solve dialog's run control and advection as
+    /// one named command (ADR 0015). Returns false, recording nothing, when
+    /// nothing changes or the run control is refused (the status says why).
+    pub(super) fn apply_solve_settings(&mut self, settings: SolveSettings) -> bool {
+        if let Err(why) = settings.validate() {
+            self.status = why.to_string();
+            return false;
+        }
+        let changed = self.execute(
+            commands::EDIT_SOLVE_SETTINGS,
+            commands::Change::Solve(settings),
+        );
+        if changed {
+            self.status = describe(&settings);
+        }
+        changed
+    }
+}
 
 /// What the fields start at while run control is not set: a 1 s run of
 /// 1 ms time steps saved every 10 ms, the generated External flow run's
@@ -88,6 +146,10 @@ impl ControlFields {
         Ok(Some(run))
     }
 }
+
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "solve_dialog_tests.rs"]
+mod gui_tests;
 
 #[cfg(test)]
 mod tests {
