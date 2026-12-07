@@ -1536,8 +1536,9 @@ fn units_scenes() {
 
 /// The External volume's faces take Boundary conditions (#182), as
 /// `external-volume-*.png` at 1280×800: the Boundary conditions branch with
-/// its six faces opened (a ground plane on z-min), the Boundary condition
-/// dialog on a face, and Solve held back by faces with no flow coming in.
+/// its six faces (a ground plane on z-min), the Boundary condition dialog on
+/// a face, and Solve held back by faces with no flow coming in; then a new
+/// study's six faces, listed open, at 900×600.
 #[test]
 #[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
 fn external_volume_faces_scenes() {
@@ -1574,6 +1575,20 @@ fn external_volume_faces_scenes() {
     app.domain.setup.faces.set(Face::XMin, Boundary::Slip {});
     app.toolbar_solve();
     Shot::new().save(&mut app, &dir, "external-volume-no-inflow");
+
+    // A new study at 900×600: the six faces listed open, as they start.
+    let mut app = external_on(
+        fixtures,
+        BOUNDARY_CONDITIONS,
+        "external-volume-faces-new-study",
+    );
+    app.domain.enabled = false;
+    app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
+    app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
+    // The tree scrolls: Initial conditions, under the faces, in view.
+    app.browser
+        .reveal(super::study_tree::Branch::InitialConditions.id());
+    Shot::at(SMALL).save(&mut app, &dir, "external-volume-faces-new-study-900x600");
 }
 
 /// The Solve dialog (#183) at 1280×800 and 900×600, over a meshed
