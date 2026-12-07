@@ -31,9 +31,10 @@ still save and read `fluid_point`.
   other side (upstream, the sides, above and below). A 4 × 80 × 120 mm plate gets 600 mm
   upstream, to the sides, above and below and 1800 mm downstream. Fit sets the cell size
   to half the model's smallest extent, no coarser than a tenth of its largest, made
-  coarser where the mesh would pass its 500000-cell cap; it says so when
-  that leaves the cell larger than half the smallest extent (below). A new External flow
-  study is fitted this way around its first model.
+  coarser where the mesh would pass its 500000-cell cap. When the cap leaves the cell
+  larger than half the smallest extent, Fit refines near the model instead (#192, below),
+  so the cell size warning stays quiet. A new External flow study is fitted this way
+  around its first model.
 
 On Geometry the selected box has a handle on each face (none on a face seen face-on, where
 it would sit on another handle; its clearance is typed). Dragging one moves that face along
@@ -117,6 +118,57 @@ A successful explicit creation retains fluidcraft-domain.json beside generated
 OpenFOAM dictionaries. Explicit setup refuses overwrite; any case with this snapshot
 also refuses historical regeneration, preventing a stale snapshot from describing
 changed dictionaries. Opening never applies settings or starts tools.
+
+### Fit's refinement region near the model
+
+When the cell cap makes Fit's cells coarser than half the model's smallest extent, Fit
+adds (with **Refine near the model** checked, below) a box refinement region named
+`near_model` around the model, in the same command
+(Undo removes both, #192). Its cells are half the smallest extent, and the External
+volume's cell size is that doubled the fewest times that keeps the box within the cap,
+so the region is a whole number of halving steps (its level) below the External
+volume's cells, which are never more than twice as coarse as the cap alone allows. The
+4 × 80 × 120 mm plate gets 32 mm cells (123,000 in the box) and a level-4 region with
+2 mm cells.
+
+The box's cells and the region's estimate together stay within the mesher's limit,
+the `maxGlobalCells` of 500,000 the case's `system/snappyHexMeshDict` holds: snappyHexMesh
+stops refining once the mesh would pass it, so a larger region would be cut short. When
+cells of half the smallest extent would pass it, the region takes the finest level that
+fits, and Fit's status, the Mesh settings and Solve's warning say the model can't be
+resolved within the limit, naming the cells near it and half its smallest extent. A 2 ×
+200 × 300 mm sheet gets 64 mm cells and a level-3 region with 8 mm cells, against the
+1 mm it needs.
+
+The region is the model's bounds and one External volume cell on every side. The mesher
+refines a cell for a region by its centre (OpenFOAM 14's
+`meshRefinement::markInternalRefinement` tests each cell's centre with
+`refinementRegions::findHigherLevel`), level by level, and a cell touching the model's
+bounds has its centre within half a cell of them: one cell of margin refines every such
+cell down to the region's level, and leaves the transition to coarser cells (three
+cells per level, `nCellsBetweenLevels 3`) outside the region, away from the model. A
+region around the model and half a cell beyond it is what the cell size warning counts
+as refining near the model, whichever made it.
+
+The External volume's settings have a check box, **Refine near the model**, checked by
+default and in every document saved without it, with the region listed under it
+("Refinement region near the model: 68 mm × 144 mm × 184 mm, level 4 (cells of 2 mm), about
+225,000 cells") until the Mesh branch lists regions (#132). The estimate is the region's box
+at its cells, without the transition around it. Unchecked (**Don't refine near the
+model**, a named command, as is checking it again), the region stays in the setup but is
+left out of the case (no `region_near_model` in `system/snappyHexMeshDict`), listed dimmed
+as not used; Fit neither adds nor changes it and makes the cells as fine as the cap allows,
+its status names no region, and the cell size warning is back when the cells near the
+model are too coarse. Checked
+again, the same region is used, while the External volume's cells are those it was made
+with (one cell clear of the model); once they are not (Fit has run since, or the cell size
+was changed), the region and the cells are those Fit gives the current box. The document
+and the case's `fluidcraft-domain.json` save `"refine_near_model": false` only when it is
+off. Each Fit replaces the region named `near_model` and keeps every other. The command
+line's `refinement_regions` are unchanged: `--domain` takes the `fluidcraft-domain.json`
+the app writes as it is, where `near_model` is a region like any other, kept as given and
+meshed as `refine_near_model` says (left out of the case when it is `false`), so the case
+gets the same `snappyHexMeshDict`.
 
 ## Refinement regions
 

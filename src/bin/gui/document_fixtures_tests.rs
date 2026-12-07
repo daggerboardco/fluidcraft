@@ -462,9 +462,9 @@ fn a_study_saved_before_external_volume_faces_182_opens_and_saves() {
     });
 }
 
-#[test]
-fn a_study_saved_by_this_release_opens_and_saves() {
-    round_trip("current", |app| {
+/// #182's faces and what `before-192-refine-near-model` and `current` share.
+fn assert_saved_by_182(app: &Workspace) {
+    {
         use fluidcraft::domain::Face;
         assert_flow_rates_total_and_slip(app);
         assert_unplaced_and_fit(app);
@@ -493,6 +493,32 @@ fn a_study_saved_by_this_release_opens_and_saves() {
             assert!(saved.get(older).is_none(), "{older}: {saved}");
         }
         assert_run_control(app);
+    }
+}
+
+#[test]
+fn a_study_saved_before_refine_near_model_192_opens_and_saves() {
+    round_trip("before-192-refine-near-model", |app| {
+        assert_saved_by_182(app);
+        // Refine near the model on, as a study saved without it (#192);
+        // saved unchanged, the key is not written.
+        assert!(app.domain.setup.refine_near_model);
+        assert!(app.setup_value()["domain_setup"]
+            .get("refine_near_model")
+            .is_none());
+    });
+}
+
+#[test]
+fn a_study_saved_by_this_release_opens_and_saves() {
+    round_trip("current", |app| {
+        assert_saved_by_182(app);
+        // Refine near the model off (#192), saved as off.
+        assert!(!app.domain.setup.refine_near_model);
+        assert_eq!(
+            app.setup_value()["domain_setup"]["refine_near_model"],
+            serde_json::json!(false)
+        );
     });
 }
 
@@ -520,6 +546,7 @@ fn every_fixture_folder_is_tested() {
             "before-182-external-volume-faces",
             "before-182-initial-conditions",
             "before-189-material-sources",
+            "before-192-refine-near-model",
             "before-58-step-bodies",
             "current",
         ]
@@ -626,6 +653,7 @@ fn preferences_version_3_open_and_save() {
         "before-158-advection",
         "before-160-run-control",
         "before-182-external-volume-faces",
+        "before-192-refine-near-model",
         "current",
     ] {
         let saved = preferences(era, |value| {

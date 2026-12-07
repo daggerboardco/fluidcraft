@@ -1276,7 +1276,7 @@ fn a_saved_generated_box_is_settled_only_while_the_document_loads() {
     assert!(app.domain.generated(), "not settled after a command");
     assert_eq!(app.domain.setup, before);
     // Undo back to a generated box does not settle it again.
-    assert!(app.fit_volume());
+    app.fit_volume();
     assert!(app.domain.enabled);
     app.undo();
     assert!(app.domain.generated());
@@ -1399,6 +1399,303 @@ fn a_dragged_face_label_keeps_clear_of_the_compass() {
         );
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+/// The plate of #169 and #192 (4 × 80 × 120 mm) in a new External flow
+/// study on `stage`, its External volume fitted as its import left it.
+fn plate_on(stage: usize, name: &str) -> (Workspace, tempfile::TempDir) {
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let app = crate::screenshot_scenes::plate_study(tmp.path(), stage, name);
+    (app, tmp)
+}
+
+/// #192: Fit on the plate coarsens the background within the cell cap and
+/// adds a refinement region around the plate with cells of half its 4 mm
+/// thickness, in the same command: Undo removes both, Redo puts both back,
+/// and the cell size warning stops.
+#[test]
+fn fit_adds_a_refinement_region_near_the_plate_in_the_same_command() {
+    use fluidcraft::external_volume::{cell_near_model, FIT_REGION};
+    let (mut app, _tmp) = plate_on(GEOMETRY, "fit-192");
+    let model = app.preview_bounds().unwrap();
+    // As #169's Fit left it: the background as fine as the cap allows,
+    // and no region.
+    app.domain.setup.refinement_regions.clear();
+    app.domain.setup.cell_size = 0.021;
+    assert!(app.volume_warnings().iter().any(|(_, s)| *s == MESH));
+    let before = app.domain.setup.clone();
+    let ctx = context();
+    app.select_volume();
+    act(
+        &mut app,
+        &ctx,
+        SIZES[0],
+        "Fit to model",
+        egui::accesskit::Action::Click,
+        None,
+    );
+    assert_eq!(
+        app.history.undo_names(),
+        [super::commands::FIT_EXTERNAL_VOLUME]
+    );
+    let names: Vec<_> = (app.domain.setup.refinement_regions.iter())
+        .map(|r| r.name().to_owned())
+        .collect();
+    assert_eq!(names, [FIT_REGION]);
+    let near = cell_near_model(&app.domain.setup, &model);
+    assert!((near - 0.002).abs() < 1e-9, "{near}");
+    assert_eq!(
+        fluidcraft::external_volume::cell_too_coarse(near, &model),
+        None
+    );
+    assert!(
+        fluidcraft::domain::cell_count(&app.domain.setup.envelope(), app.domain.setup.cell_size)
+            <= fluidcraft::domain::CELL_CAP
+    );
+    assert!(
+        !app.volume_warnings().iter().any(|(_, s)| *s == MESH),
+        "{:?}",
+        app.volume_warnings()
+    );
+    assert!(
+        app.status
+            .contains("a refinement region near the model with cells of 2 mm"),
+        "{}",
+        app.status
+    );
+    let fitted = app.domain.setup.clone();
+    app.undo();
+    assert_eq!(app.domain.setup, before);
+    app.redo();
+    assert_eq!(app.domain.setup, fitted);
+}
+
+/// The texts of the accessibility tree: labels and values, so text
+/// scrolled out of the settings is found too.
+fn tree_texts(out: egui::FullOutput) -> Vec<String> {
+    let tree = out.platform_output.accesskit_update.unwrap();
+    (tree.nodes.iter())
+        .filter_map(|(_, n)| n.value().or(n.label()).map(str::to_owned))
+        .collect()
+}
+
+/// The check box `label`'s state in `out`, if there is one.
+fn check_box(out: egui::FullOutput, label: &str) -> Option<bool> {
+    let tree = out.platform_output.accesskit_update.unwrap();
+    (tree.nodes.iter())
+        .find(|(_, n)| n.role() == Role::CheckBox && n.label() == Some(label))
+        .map(|(_, n)| n.toggled() == Some(egui::accesskit::Toggled::True))
+}
+
+/// #192 (owner): the External volume's settings have Refine near the model,
+/// checked, with Fit's region listed under it (size, level, cells and
+/// estimate). Unchecking it is one command, Don't refine near the model:
+/// the region stays in the setup, listed as not used, the case is written
+/// without it, and the cell size warning is back, in the settings too;
+/// checking it again is Refine near the model and puts the same setup
+/// back. Undo and Redo reverse and repeat each.
+#[test]
+fn refine_near_model_is_a_check_box_and_each_toggle_a_command() {
+    use super::commands::{DONT_REFINE_NEAR_MODEL, REFINE_NEAR_MODEL};
+    for size in SIZES {
+        let (mut app, _tmp) = plate_on(GEOMETRY, "refine-near-model");
+        let ctx = context();
+        app.select_volume();
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let texts = tree_texts(out.clone());
+        assert_eq!(check_box(out, REFINE_NEAR_MODEL), Some(true), "{size:?}");
+        let listed = "Refinement region near the model: 68 mm × 144 mm × 184 mm, level 4 (cells of 2 mm), about 225,000 cells";
+        assert!(
+            texts.iter().any(|t| t.starts_with(listed)),
+            "{size:?}: {texts:?}"
+        );
+        let on = app.domain.setup.clone();
+        act(
+            &mut app,
+            &ctx,
+            size,
+            REFINE_NEAR_MODEL,
+            egui::accesskit::Action::Click,
+            None,
+        );
+        assert_eq!(
+            app.history.undo_names(),
+            [DONT_REFINE_NEAR_MODEL],
+            "{size:?}"
+        );
+        assert!(!app.domain.setup.refine_near_model);
+        assert_eq!(app.domain.setup.refinement_regions, on.refinement_regions);
+        let warning = (app.volume_warnings().into_iter())
+            .find(|(_, s)| *s == MESH)
+            .expect("the cell warning is back")
+            .0;
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let texts = tree_texts(out.clone());
+        assert_eq!(check_box(out, REFINE_NEAR_MODEL), Some(false), "{size:?}");
+        let unused = "Refinement region near the model, not used: 68 mm × 144 mm × 184 mm";
+        assert!(
+            texts.iter().any(|t| t.starts_with(unused)),
+            "{size:?}: {texts:?}"
+        );
+        assert!(texts.contains(&warning), "{size:?}: {texts:?}");
+        let off = app.domain.setup.clone();
+        app.undo();
+        assert_eq!(app.domain.setup, on);
+        app.redo();
+        assert_eq!(app.domain.setup, off);
+        act(
+            &mut app,
+            &ctx,
+            size,
+            REFINE_NEAR_MODEL,
+            egui::accesskit::Action::Click,
+            None,
+        );
+        assert_eq!(
+            app.history.undo_names(),
+            [DONT_REFINE_NEAR_MODEL, REFINE_NEAR_MODEL],
+            "{size:?}"
+        );
+        assert_eq!(app.domain.setup, on);
+        assert!(!app.volume_warnings().iter().any(|(_, s)| *s == MESH));
+        app.undo();
+        assert_eq!(app.domain.setup, off);
+        app.redo();
+        assert_eq!(app.domain.setup, on);
+    }
+}
+
+/// #192 (owner): with Refine near the model off, Fit to model neither
+/// adds nor changes the region; checked again after that Fit, the region
+/// is the one Fit gives the box.
+#[test]
+fn fit_leaves_the_region_alone_while_refine_near_model_is_off() {
+    let (mut app, _tmp) = plate_on(GEOMETRY, "fit-while-off");
+    let on = app.domain.setup.clone();
+    app.select_volume();
+    assert!(app.set_refine_near_model(false));
+    app.history.clear();
+    app.fit_volume();
+    assert_eq!(app.domain.setup.refinement_regions, on.refinement_regions);
+    assert!((app.domain.setup.cell_size - 0.021).abs() < 1e-12);
+    // The region kept unused is not named in Fit's status; the warning is.
+    assert!(
+        !app.status.contains("refinement region near the model"),
+        "{}",
+        app.status
+    );
+    assert!(app.status.contains("Mesh: the cell size"), "{}", app.status);
+    assert!(app.set_refine_near_model(true));
+    assert_eq!(app.domain.setup, on);
+}
+
+/// #192: Refine near the model is reached with Tab and read with its name
+/// and state.
+#[test]
+fn refine_near_model_is_a_tab_stop_with_its_state() {
+    use super::commands::REFINE_NEAR_MODEL;
+    let (mut app, _tmp) = plate_on(GEOMETRY, "refine-near-model-tab");
+    let ctx = context();
+    let size = SIZES[0];
+    app.select_volume();
+    // The next Tab stop after Fit to model.
+    act(
+        &mut app,
+        &ctx,
+        size,
+        "Fit to model",
+        egui::accesskit::Action::Focus,
+        None,
+    );
+    let tab = crate::stage_layout_tests::key(egui::Key::Tab, NONE);
+    frame_at(&mut app, &ctx, size, vec![tab]);
+    let out = frame_at(&mut app, &ctx, size, vec![]);
+    assert_eq!(
+        crate::stage_layout_tests::focus_label(out.clone()).as_deref(),
+        Some(REFINE_NEAR_MODEL)
+    );
+    assert_eq!(check_box(out, REFINE_NEAR_MODEL), Some(true));
+    app.history.clear();
+    // Space toggles it, as one command.
+    frame_at(
+        &mut app,
+        &ctx,
+        size,
+        vec![crate::stage_layout_tests::key(egui::Key::Space, NONE)],
+    );
+    frame_at(&mut app, &ctx, size, vec![]);
+    assert!(!app.domain.setup.refine_near_model);
+    assert_eq!(
+        app.history.undo_names(),
+        [super::commands::DONT_REFINE_NEAR_MODEL]
+    );
+}
+
+/// #192: when Fit to model adds the region, its row is scrolled into view,
+/// also at 900 × 600 where the settings scroll.
+#[test]
+fn fit_shows_the_region_it_added() {
+    let (mut app, _tmp) = plate_on(GEOMETRY, "fit-region-shown");
+    app.domain.setup.refinement_regions.clear();
+    app.domain.setup.cell_size = 0.021;
+    let ctx = context();
+    let size = egui::vec2(900., 600.);
+    app.select_volume();
+    act(
+        &mut app,
+        &ctx,
+        size,
+        "Fit to model",
+        egui::accesskit::Action::Click,
+        None,
+    );
+    let mut shown = false;
+    for _ in 0..30 {
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let ppp = f64::from(out.pixels_per_point);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let bounds = (tree.nodes.iter())
+            .find(|(_, n)| n.label() == Some(super::commands::REFINE_NEAR_MODEL))
+            .and_then(|(_, n)| n.bounds())
+            .expect("its check box");
+        shown = bounds.y1 / ppp <= 600. && bounds.y0 >= 0.;
+        if shown {
+            break;
+        }
+    }
+    assert!(shown, "{}", app.status);
+}
+
+/// #192: a 2 × 200 × 300 mm sheet can't be resolved within the mesher's
+/// cell limit: Fit refines near it as far as the limit allows, and its
+/// status, the Mesh settings and Solve's warning say the sheet can't be
+/// resolved, naming the cells near it and half its smallest extent.
+#[test]
+fn fit_says_when_the_meshers_limit_keeps_the_cells_coarse() {
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let mut app =
+        crate::screenshot_scenes::box_study(tmp.path(), GEOMETRY, "fit-sheet", [2., 200., 300.]);
+    app.select_volume();
+    app.fit_volume();
+    let said = "the model can't be resolved within the mesher's limit of 500,000 cells: the cells near it are 8 mm, larger than half its smallest extent (1 mm)";
+    assert!(app.status.contains(said), "{}", app.status);
+    let warnings = app.volume_warnings();
+    let (warning, stage) = (warnings.iter())
+        .find(|(_, s)| *s == MESH)
+        .expect("the cell warning");
+    assert_eq!(*stage, MESH);
+    assert!(warning.contains(said), "{warning}");
+    // The plate is resolved: no warning.
+    let (mut plate, _tmp) = plate_on(GEOMETRY, "fit-plate-limit");
+    plate.select_volume();
+    plate.fit_volume();
+    assert!(
+        !plate.status.contains("can't be resolved"),
+        "{}",
+        plate.status
+    );
+    assert!(plate.volume_warnings().is_empty());
 }
 
 /// #198: after Fit to model, each clearance typed in turn below half of

@@ -112,6 +112,24 @@ impl FieldUnits {
         }
     }
 }
+/// A cell count as said: to the nearest thousand from ten thousand on,
+/// with thousands separated by commas ("225,000", "9,876").
+pub(super) fn count_text(cells: f64) -> String {
+    let rounded = if cells >= 10_000. {
+        (cells / 1000.).round() * 1000.
+    } else {
+        cells.round()
+    };
+    let digits = format!("{rounded:.0}");
+    let mut text = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(c);
+    }
+    text
+}
 /// A length in `unit` with four significant figures, trailing zeros
 /// dropped ("600 mm", "2.5 mm"), as the External volume's texts say it.
 pub(super) fn length_text(unit: fluidcraft::units::Unit, metres: f64) -> String {
@@ -154,6 +172,7 @@ impl Editor {
         let mut internal = None;
         // Saved only when there are any, so not among the default's keys.
         let mut regions = Vec::new();
+        let mut refine_near_model = true;
         let mut faces = Default::default();
         if let Some(value) = metadata.get("domain_setup") {
             let object = value
@@ -170,6 +189,12 @@ impl Editor {
             if let Some(value) = object.get("refinement_regions") {
                 regions = serde_json::from_value(value.clone())?;
             }
+            // Saved only when off (#192).
+            if let Some(value) = object.get("refine_near_model") {
+                refine_near_model = value
+                    .as_bool()
+                    .ok_or_else(|| anyhow::anyhow!("invalid Refine near the model flag"))?;
+            }
             // The External volume's faces (#182): `faces` over the keys
             // saved before it (the inlet velocity, the outlet pressure and
             // #159's side groups), docs/adr/0026.
@@ -180,6 +205,7 @@ impl Editor {
         let mut setup: Setup = serde_json::from_value(known)?;
         setup.internal = internal;
         setup.refinement_regions = regions;
+        setup.refine_near_model = refine_near_model;
         setup.faces = faces;
         let unplaced = match metadata.get(fluidcraft::template::UNPLACED_CONDITIONS) {
             None | Some(serde_json::Value::Null) => Default::default(),
@@ -523,16 +549,28 @@ impl Editor {
         )
     }
 
-    /// What the mesh setup and Messages say when the background cell is
-    /// larger than half the model's smallest extent (#169), in the study's
-    /// length unit.
+    /// What the mesh setup and Messages say when the cells around the model
+    /// are larger than half its smallest extent (#169): the background
+    /// cells, unless a refinement region around the model makes them finer
+    /// (#192, [`fluidcraft::external_volume::cell_near_model`]); in the
+    /// study's length unit.
     pub(super) fn cell_warning(&self, model: Option<BoundingBox>) -> Option<String> {
         if self.internal() {
             return None;
         }
-        let (cell, limit) =
-            fluidcraft::external_volume::cell_too_coarse(self.setup.cell_size, &model?)?;
+        use fluidcraft::external_volume as volume;
+        let model = model?;
+        let near = volume::cell_near_model(&self.setup, &model);
+        let (cell, limit) = volume::cell_too_coarse(near, &model)?;
         let unit = self.units.unit("cell_size", Quantity::Length);
+        if !volume::resolvable(&self.setup.envelope(), &model) {
+            return Some(format!(
+                "Mesh: the model can't be resolved within the mesher's limit of {} cells: the cells near it are {}, larger than half its smallest extent ({}). Make the External volume smaller to give it finer cells.",
+                count_text(volume::mesher_cell_limit()),
+                length_text(unit, cell),
+                length_text(unit, limit)
+            ));
+        }
         Some(format!(
             "Mesh: the cell size ({}) is larger than half the model's smallest extent ({}); the mesh may not resolve the model's thinnest part. Use a smaller cell size or a refinement region.",
             length_text(unit, cell),
@@ -1004,6 +1042,38 @@ mod tests {
         assert!(!internal.make_generated_box_explicit(model));
         assert!(!internal.keep_baseline_box());
     }
+    /// Refine near the model (#192) is saved only when off and opens as
+    /// saved; a document saved without it opens with it on. A flag that is
+    /// not true or false is refused.
+    #[test]
+    fn refine_near_model_is_saved_only_when_off() {
+        let mut editor = Editor {
+            enabled: true,
+            ..Default::default()
+        };
+        let saved = editor.metadata_value();
+        assert!(saved.get("refine_near_model").is_none(), "{saved}");
+        editor.setup.refine_near_model = false;
+        let saved = editor.metadata_value();
+        assert_eq!(saved["refine_near_model"], serde_json::json!(false));
+        let document = serde_json::json!({"domain_enabled": true, "domain_setup": saved});
+        assert!(
+            !Editor::from_metadata(&document)
+                .unwrap()
+                .setup
+                .refine_near_model
+        );
+        let older =
+            serde_json::json!({"domain_enabled": true, "domain_setup": {"cell_size": 0.05}});
+        assert!(
+            Editor::from_metadata(&older)
+                .unwrap()
+                .setup
+                .refine_near_model
+        );
+        let bad = serde_json::json!({"domain_enabled": true, "domain_setup": {"refine_near_model": "no"}});
+        assert!(Editor::from_metadata(&bad).is_err());
+    }
     /// Fit uses #17's clearances (#169) and makes the box explicit.
     #[test]
     fn fit_to_model_uses_seventeens_clearances() {
@@ -1019,8 +1089,11 @@ mod tests {
         for (g, w) in got.iter().zip(want) {
             assert!((g - w).abs() < 1e-9, "{got:?}");
         }
-        // The cell can't be half the plate's 4 mm within the cell cap: the
-        // check says so.
+        // The background cell can't be half the plate's 4 mm within the
+        // cell cap, so Fit refines near the plate (#192) and the check is
+        // quiet; without that region it says so.
+        assert_eq!(editor.cell_warning(Some(model)), None);
+        editor.setup.refinement_regions.clear();
         assert!(editor
             .cell_warning(Some(model))
             .is_some_and(|w| w.contains("(2 mm)")));

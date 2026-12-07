@@ -1884,7 +1884,18 @@ fn box_stl(path: &std::path::Path, size: [f64; 3]) -> String {
 /// A new External flow study whose first model is a 4 × 80 × 120 mm plate
 /// (x × y × z), imported as a new study's model is: its External volume is
 /// fitted with #17's clearances (#169).
-fn plate_study(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
+pub(crate) fn plate_study(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
+    box_study(fixtures, stage, name, [4., 80., 120.])
+}
+
+/// A new External flow study, as [`plate_study`], whose first model is a
+/// box `size` mm (x × y × z).
+pub(crate) fn box_study(
+    fixtures: &std::path::Path,
+    stage: usize,
+    name: &str,
+    size: [f64; 3],
+) -> Workspace {
     let mut app = external_on(fixtures, GEOMETRY, name);
     app.apply_setup_value(&serde_json::Value::Null, true);
     app.domain.set_internal(false);
@@ -1893,7 +1904,7 @@ fn plate_study(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspac
     app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
     let folder = fixtures.join(format!("plate-{name}"));
     std::fs::create_dir_all(&folder).unwrap();
-    let plate = box_stl(&folder.join("plate.stl"), [4., 80., 120.]);
+    let plate = box_stl(&folder.join("plate.stl"), size);
     app.import_model_command(plate, Some(0.001));
     crate::home::tests::drain(&mut app);
     assert!(!app.domain.fit_to_model, "{}", app.status);
@@ -2036,6 +2047,91 @@ fn external_volume_169_scenes() {
         let mut shot = Shot::at(size);
         shot.frame(&mut app, vec![egui::Event::PointerGone]);
         shot.snap(&mut app, &dir, &format!("volume-cell-warning-{suffix}"));
+    }
+}
+
+/// Fit's refinement region near the model (#192), as `fit-region-*.png` at
+/// 1280×800 and 900×600: the 4 × 80 × 120 mm plate after Fit to model, the
+/// External volume selected with the region listed in its settings under
+/// Refine near the model; the same with Refine near the model unchecked,
+/// the region not used and the cell size warning back (in Messages after
+/// Solve's checks too); and the Mesh branch with Messages after Solve's
+/// checks, with no cell size warning.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn fit_region_192_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let fixtures = tmp.path();
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        // As #169's Fit left the plate (cells of 21 mm, no region), then
+        // Fit to model pressed.
+        let mut app = plate_study(fixtures, GEOMETRY, &format!("fit-region-{suffix}"));
+        app.domain.setup.refinement_regions.clear();
+        app.domain.setup.cell_size = 0.021;
+        app.select_volume();
+        let mut shot = Shot::at(size);
+        let output = shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        let tree = output.platform_output.accesskit_update.expect("accesskit");
+        let (fit, _) = (tree.nodes.iter())
+            .find(|(_, n)| n.label() == Some("Fit to model"))
+            .expect("Fit to model");
+        shot.frame(
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: *fit,
+                    data: None,
+                },
+            )],
+        );
+        assert_eq!(
+            app.domain.setup.refinement_regions.len(),
+            1,
+            "{}",
+            app.status
+        );
+        shot.snap(&mut app, &dir, &format!("fit-region-listed-{suffix}"));
+
+        // Refine near the model unchecked: the region listed as not used,
+        // and the cell size warning back, in the settings and in Messages.
+        let output = shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        let tree = output.platform_output.accesskit_update.expect("accesskit");
+        let (check, _) = (tree.nodes.iter())
+            .find(|(_, n)| n.label() == Some(super::commands::REFINE_NEAR_MODEL))
+            .expect("Refine near the model");
+        let check = *check;
+        shot.frame(
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: check,
+                    data: None,
+                },
+            )],
+        );
+        assert!(!app.domain.setup.refine_near_model, "{}", app.status);
+        app.output_started(Some(Operation::Solve));
+        shot.snap(&mut app, &dir, &format!("fit-region-off-{suffix}"));
+
+        let mut app = plate_study(fixtures, MESH, &format!("fit-region-mesh-{suffix}"));
+        assert!(
+            app.volume_warnings().is_empty(),
+            "{:?}",
+            app.volume_warnings()
+        );
+        app.output_started(Some(Operation::Solve));
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("fit-region-mesh-{suffix}"));
     }
 }
 

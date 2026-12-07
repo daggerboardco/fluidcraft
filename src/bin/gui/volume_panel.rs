@@ -11,8 +11,18 @@
 //! Geometry row's right-click menu open the same settings as a dialog.
 //! Every change is a named command (docs/adr/0015): Edit External volume
 //! (a value typed or stepped), Move External volume face (a handle
-//! dragged) and Fit External volume to model.
-use super::commands::{Change, EDIT_EXTERNAL_VOLUME, FIT_EXTERNAL_VOLUME};
+//! dragged), Fit External volume to model, and Refine near the model and
+//! Don't refine near the model (its check box).
+//!
+//! Fit adds a refinement region near the model when the cell cap makes the
+//! External volume's cells coarser than half the model's smallest extent
+//! (#192). Refine near the model, checked by default, decides whether it
+//! does and whether the case uses the region; the region is listed under it,
+//! with its size, level and cells, until the Mesh branch lists refinement
+//! regions (#132).
+use super::commands::{
+    Change, DONT_REFINE_NEAR_MODEL, EDIT_EXTERNAL_VOLUME, FIT_EXTERNAL_VOLUME, REFINE_NEAR_MODEL,
+};
 use super::*;
 use fluidcraft::geometry_tree::Key;
 
@@ -126,7 +136,114 @@ impl Workspace {
         if fit {
             self.fit_volume();
         }
+        if let Some(on) = self.refine_near_model_box(ui, model, fit) {
+            self.set_refine_near_model(on);
+        }
         first
+    }
+
+    /// Refine near the model (#192): its check box, the region Fit made
+    /// near the model listed under it (size, level, cells and estimate;
+    /// dimmed as not used while unchecked), and the cell size warning when
+    /// the cells near the model are too coarse. Returns the state chosen
+    /// when it was toggled. Right after Fit (`fitted`) and after a toggle,
+    /// they are scrolled into view, so the region and the warning are seen
+    /// where the settings scroll. Nothing before the model's size is known.
+    fn refine_near_model_box(
+        &self,
+        ui: &mut egui::Ui,
+        model: Option<fluidcraft::meshing::BoundingBox>,
+        fitted: bool,
+    ) -> Option<bool> {
+        model?;
+        let setup = &self.domain.setup;
+        let mut on = setup.refine_near_model;
+        // Shown whole right after Fit and after a toggle, for a few frames:
+        // the region's line and the warning change on the frame after it,
+        // and the settings' scroll range a frame after that.
+        const REVEAL_FRAMES: u8 = 4;
+        let reveal = ui.make_persistent_id("refine near the model shown");
+        let left = ui.data(|d| d.get_temp::<u8>(reveal).unwrap_or(0));
+        let show = fitted || left > 0;
+        let group = ui.scope(|ui| {
+            let check = ui.checkbox(&mut on, REFINE_NEAR_MODEL);
+            if let Some((region, cell)) = fluidcraft::external_volume::kept_fit_region(setup) {
+                let base = setup.cell_size;
+                let size_unit = self.domain.clearance_unit();
+                let cell_unit = self
+                    .domain
+                    .units
+                    .unit("cell_size", fluidcraft::units::Quantity::Length);
+                let bounds = region.bounds();
+                let size: Vec<String> = (0..3)
+                    .map(|i| {
+                        super::domain_editor::length_text(size_unit, bounds.max[i] - bounds.min[i])
+                    })
+                    .collect();
+                let details = format!(
+                    "{}, level {} (cells of {}), about {} cells.",
+                    size.join(" × "),
+                    region.level(base),
+                    super::domain_editor::length_text(cell_unit, cell),
+                    super::domain_editor::count_text(region.cell_estimate(base))
+                );
+                if setup.refine_near_model {
+                    ui.label(format!(
+                        "Refinement region near the model: {details} Fit to model added it."
+                    ));
+                } else {
+                    ui.weak(format!(
+                        "Refinement region near the model, not used: {details}"
+                    ));
+                }
+            }
+            if let Some(warning) = self.domain.cell_warning(model) {
+                ui.colored_label(domain_editor::WARNING_COLOUR, warning);
+            }
+            check.changed()
+        });
+        if show {
+            group.response.scroll_to_me(None);
+        }
+        let left = if group.inner || fitted {
+            REVEAL_FRAMES
+        } else {
+            left.saturating_sub(1)
+        };
+        ui.data_mut(|d| d.insert_temp(reveal, left));
+        (on != setup.refine_near_model).then_some(on)
+    }
+
+    /// Refine near the model (`on`) or Don't refine near the model: one
+    /// command each (#192, [`fluidcraft::external_volume::set_refine_near_model`]).
+    /// Off keeps Fit's region, unused; on again puts it back, or makes the
+    /// one Fit gives the current box once Fit has run since. Returns false,
+    /// recording nothing, when it is already so.
+    pub(super) fn set_refine_near_model(&mut self, on: bool) -> bool {
+        self.commit_drafts();
+        let mut setup = self.domain.setup.clone();
+        match self.preview_bounds() {
+            Some(model) => {
+                fluidcraft::external_volume::set_refine_near_model(&mut setup, &model, on)
+            }
+            None => setup.refine_near_model = on,
+        }
+        let mut after = self.volume_state();
+        after.size = commands::VolumeSize::of(&setup);
+        let name = if on {
+            REFINE_NEAR_MODEL
+        } else {
+            DONT_REFINE_NEAR_MODEL
+        };
+        let changed = self.execute(name, Change::Volume(after));
+        if changed {
+            self.status = if on {
+                "Refine near the model: Fit's refinement region near the model is used.".into()
+            } else {
+                "Don't refine near the model: Fit's refinement region near the model is kept but not used.".into()
+            };
+        }
+        changed
     }
 
     /// Fit to model: #17's clearances around the previewed model, as one
@@ -156,6 +273,13 @@ impl Workspace {
             fluidcraft::external_volume::OTHER_H,
             super::domain_editor::length_text(unit, self.domain.setup.cell_size)
         );
+        if let Some((_, cell)) = fluidcraft::external_volume::fit_region(&self.domain.setup) {
+            self.status = format!(
+                "{} and a refinement region near the model with cells of {}.",
+                self.status.trim_end_matches('.'),
+                super::domain_editor::length_text(unit, cell)
+            );
+        }
         if let Some(warning) = self.domain.cell_warning(Some(model)) {
             self.status = format!("{} {warning}", self.status);
         }
@@ -195,5 +319,20 @@ impl Workspace {
         }
         self.select_volume();
         self.open_geometry_dialog(geometry_dialogs::GeometryDialog::ExternalVolume, back);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn counts_round_large_numbers_to_thousands_with_commas() {
+        for (cells, want) in [
+            (225_216., "225,000"),
+            (9_876.4, "9,876"),
+            (512., "512"),
+            (1_234_567., "1,235,000"),
+        ] {
+            assert_eq!(super::super::domain_editor::count_text(cells), want);
+        }
     }
 }
