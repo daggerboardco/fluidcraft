@@ -10,7 +10,7 @@
 flow. Not yet validated for engineering decisions ([details](docs/validation.md)).
 
 <p align="center">
-  <img src="docs/images/readme/hero.gif" alt="Fluidcraft's Results view: air speed on a slice through the letters FC, with swirls shedding into the wake behind them" width="100%">
+  <img src="docs/images/readme/hero.gif" alt="Fluidcraft's Results view: air speed on a Plane through the letters FC, with swirls shedding into the wake behind them" width="100%">
 </p>
 
 *Vortex shedding behind the letters, solved with OpenFOAM in Fluidcraft.*
@@ -18,12 +18,12 @@ flow. Not yet validated for engineering decisions ([details](docs/validation.md)
 ## What it does
 
 - **Bring your geometry.** Import STEP parts for internal flow (through pipes and
-  channels) or external flow (around a body in a flow box).
+  channels) or external flow (around a body in an External volume).
 - **Guided setup.** A design-study tree takes you through materials, boundary conditions
   and the mesh, and ticks off each step when it's done.
 - **Mesh and solve with OpenFOAM.** Refinement regions where the flow matters, with
   serial or parallel runs from one Solve button.
-- **See the results.** Colour-mapped slices through saved fields, animation over time,
+- **See the results.** Colour-mapped Planes through saved fields, animation over time,
   and export to GIF or MP4.
 
 ## Install
@@ -97,8 +97,8 @@ and limits: [docs/gui.md](docs/gui.md). Contributing workflow and tests:
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/images/readme/logo-domain.png" alt="Geometry in External flow: the External volume settings beside the letters FC, which set the flow box around them">
-      <br><em>External flow: the flow box is built around your part.</em>
+      <img src="docs/images/readme/logo-domain.png" alt="Geometry in External flow: the External volume dialog beside the letters FC, which sets the External volume around them">
+      <br><em>External flow: the External volume is built around your part.</em>
     </td>
     <td width="50%">
       <img src="docs/images/readme/logo-mesh.png" alt="Results zoomed in on the letters FC: each cell drawn in one colour, small cells at the letters and in their wake, larger cells farther away">
@@ -110,14 +110,14 @@ and limits: [docs/gui.md](docs/gui.md). Contributing workflow and tests:
 ## Example: pipe flow
 
 <p align="center">
-  <img src="docs/images/readme/pipe-results.png" alt="Results: velocity magnitude on a slice through the pipe's bends" width="100%">
+  <img src="docs/images/readme/pipe-results.png" alt="Results: velocity magnitude on a Plane through the pipe's bends" width="100%">
 </p>
 
 *Water at 20 °C through a bent 10 mm pipe, Re ≈ 1000, laminar. Velocity magnitude on a
-slice through the bends.*
+Plane through the bends.*
 
-Open it in Fluidcraft from **Home → Examples → Pipe flow**. The base run comes solved,
-and a transitional scenario (Re ≈ 2500) is set up for you to mesh, solve and compare. Details in
+Open it in Fluidcraft from **Home → Examples → Pipe flow**. The base Scenario comes solved,
+and a transitional Scenario (Re ≈ 2500) is set up for you to mesh, solve and compare. Details in
 [examples/pipe](examples/pipe/README.md).
 
 ## Command line
