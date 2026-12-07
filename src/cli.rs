@@ -55,6 +55,9 @@ pub enum Command {
         /// The External volume's size and its faces' Boundary conditions as
         /// JSON; otherwise the generated box with a Velocity inlet on x-min,
         /// a Pressure outlet on x-max and Slip/Symmetry on the other faces.
+        /// `"fit": true`, without the box's corners, fluid point and cell
+        /// size, fits the box around the --geometry model with the app's Fit
+        /// to model (#17's clearances, its cell size and refinement region).
         /// `faces` gives any of the six faces (x-min, x-max, y-min, y-max,
         /// z-min, z-max) a condition of Internal flow's types, e.g.
         /// {"z-min":{"type":"wall"},"y-min":{"type":"velocity_inlet","speed":2}};
