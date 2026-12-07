@@ -335,14 +335,43 @@ fn a_study_saved_before_advection_158_opens_and_saves() {
 }
 
 #[test]
+fn a_study_saved_before_run_control_160_opens_and_saves() {
+    round_trip("before-160-run-control", |app| {
+        assert_waiting_vent_and_fit(app);
+        // First order, chosen (#158); no run control: the generated run
+        // settings (#160).
+        assert_advection(app, true);
+        assert_eq!(app.solve_settings.settings.run_control, None);
+        assert_eq!(
+            app.setup_value()["solve_settings"],
+            serde_json::json!({"advection": "first_order"})
+        );
+    });
+}
+
+#[test]
 fn a_study_saved_by_this_release_opens_and_saves() {
     round_trip("current", |app| {
         assert_waiting_vent_and_fit(app);
         // First order, chosen (#158).
         assert_advection(app, true);
+        // Run control (#160): 0.5 ms time steps to 2.5 s, at most 4000,
+        // saved every 5 ms.
+        assert_eq!(
+            app.solve_settings.settings.run_control,
+            Some(fluidcraft::run_control::RunControl {
+                time_step: 0.0005,
+                stop_time: 2.5,
+                time_steps: Some(4000),
+                save_interval: fluidcraft::run_control::SaveInterval::Seconds(0.005),
+            })
+        );
         assert_eq!(
             app.setup_value()["solve_settings"],
-            serde_json::json!({"advection": "first_order"})
+            serde_json::json!({"advection": "first_order", "run_control": {
+                "time_step": 0.0005, "stop_time": 2.5, "time_steps": 4000,
+                "save_interval": {"seconds": 0.005}
+            }})
         );
     });
 }
@@ -365,6 +394,7 @@ fn every_fixture_folder_is_tested() {
             "before-149-materials",
             "before-150-boundary-conditions",
             "before-158-advection",
+            "before-160-run-control",
             "before-181-pressure-pa",
             "before-182-initial-conditions",
             "before-189-material-sources",
@@ -458,6 +488,7 @@ fn preferences_version_3_open_and_save() {
         "before-149-materials",
         "before-123-templates",
         "before-158-advection",
+        "before-160-run-control",
         "current",
     ] {
         let saved = preferences(era, |value| {

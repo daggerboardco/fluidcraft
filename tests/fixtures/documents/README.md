@@ -20,18 +20,21 @@ version 2's `unit_system`; My Materials reads, saves and reads again.
 | `before-150-boundary-conditions` | 63612f8^ (`b463bb3`) | the three boundary types (velocity inlet, pressure outlet, wall) |
 | `before-123-templates` | `63612f8` | flow rates, Total pressure, Slip; preferences version 3 before the solver setup answers (#108), which `current` has |
 | `before-158-advection` | `b9c3a75` | conditions waiting for a face (`unplaced_conditions`) and the flow box fit (`flow_box_fits_model`); My Materials version 1; preferences version 3 with the solver setup answers (`solver_setup_declined`, `solver_upgrade_declined`, #108); no Solve settings |
-| `current` | `3fb2249` (#158) | the Scenario's Solve settings (`solve_settings`) with first-order advection |
+| `before-160-run-control` | `3fb2249` (#158) | the Scenario's Solve settings (`solve_settings`) with first-order advection; no run control |
+| `current` | `901bd83` (#160) | run control in the Solve settings (`solve_settings.run_control`) |
 
 The numbers in the folder names before `before-123-templates` are pull requests and
 issues of the previous repository ([previous numbers](../../../docs/previous-numbers.md));
-`before-123-templates` and `before-158-advection` are this repository's #123 and #158.
+`before-123-templates`, `before-158-advection` and `before-160-run-control` are this repository's #123, #158 and #160.
 
 Every study is the same: internal flow with inlet, outlet and wall regions, 3 ranks, a
 model in mm (`scale` 0.001), wall layers on, water at 300 K on the body, a 0.004 m cell
 size, a 0.25 m/s inlet velocity; from #148 the Unit system cm and the inlet velocity in
 mm/s; from #182 the outlet pressure in kPa; from #151 an initial condition on the body; from
 `before-158-advection`, a pressure outlet waiting for a face named `vent` (20 Pa) and the flow
-box fit on; in `current`, first-order advection (`"solve_settings": {"advection": "first_order"}`).
+box fit on; from `before-160-run-control`, first-order advection (`"solve_settings": {"advection": "first_order"}`);
+in `current`, run control too: 0.5 ms time steps to 2.5 s, at most 4000, saved every 5 ms
+(`"run_control": {"time_step": 0.0005, "stop_time": 2.5, "time_steps": 4000, "save_interval": {"seconds": 0.005}}`).
 A file is the study's document (`study.flc`) and its Study folder's marker
 (`study/.fluidcraft-study`); the tests copy both to a temporary folder before opening.
 Each folder's `patch.json` holds what regenerates it: `setup`, the study's whole saved
