@@ -44,7 +44,7 @@ fn edit_solve_settings_is_a_named_command_saved_only_off_the_default() {
     assert_eq!(app.solve_settings.settings, SolveSettings::default());
     assert_eq!(
         app.status,
-        "Undo Edit solve settings. Solve settings: Second order advection; run control generated."
+        "Undo Edit solve settings. Solve settings: Second order advection; the time step follows the flow, for the default run length."
     );
     assert_eq!(app.setup_value(), older, "the defaults save nothing");
     app.redo();

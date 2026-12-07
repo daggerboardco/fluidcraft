@@ -8,7 +8,7 @@ write the same `solve_settings` in the study's document and the same case files.
 
 Open it from the Solve row in the Design study tree (right-click → **Solve…**, Enter or
 a double-click), the Ribbon's **Solve**, or the Solve branch's **Solve…** button. The
-toolbar's Solve (F8) solves again with the last settings. The dialog has one tab for
+View toolbar's Solve (F8) solves again with the last settings. The dialog has one tab for
 now, **Control**; Physics, steady runs, Continue from and convergence come with #30 and
 #48.
 
@@ -30,8 +30,8 @@ default (see [Advection](#advection)).
 
 **Apply** records the named command **Edit solve settings** (docs/adr/0015): Undo and
 Redo put the previous settings back and say what they are. **Solve** applies them,
-closes the dialog and starts the run as the toolbar's Solve does. **Reset to defaults**
-fills in the defaults (second order, run control generated) for Apply. Each setting is
+closes the dialog and starts the run as the View toolbar's Solve does. **Reset to defaults**
+fills in the defaults (second order, Fixed time step off) for Apply. Each setting is
 saved in the document only when it differs from its default
 ([In the study's document](#in-the-studys-document)). The keyboard and screen-reader
 route is in docs/accessibility.md.

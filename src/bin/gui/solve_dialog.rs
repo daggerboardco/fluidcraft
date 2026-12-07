@@ -18,7 +18,8 @@ pub(super) fn advection_name(advection: Advection) -> &'static str {
 /// saved every 10 time steps."
 pub(super) fn describe(settings: &SolveSettings) -> String {
     let run = match &settings.run_control {
-        None => "run control generated".to_owned(),
+        // No run control set: Fixed time step off (GENERATED_TEXT).
+        None => "the time step follows the flow, for the default run length".to_owned(),
         Some(run) => {
             let mut parts = vec![
                 format!("time step {} s", run.time_step),
