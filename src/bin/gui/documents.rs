@@ -564,6 +564,14 @@ impl Workspace {
                     self.domain.metadata_value())}),
         )
     }
+    /// The hidden set as saved, with how its bodies are numbered (#39).
+    pub(super) fn hidden_value(&self) -> serde_json::Value {
+        let mut value = self.geometry_tree.hidden.value();
+        if self.bodies_from_file {
+            value["bodies"] = serde_json::json!("file");
+        }
+        value
+    }
     fn view_value(&self) -> serde_json::Value {
         let mut view = merge_metadata(
             &self.documents.view_metadata,
@@ -572,7 +580,7 @@ impl Workspace {
                 "stage": legacy_stage(self.stage), "study_stage": self.stage, "stage_marks": self.marks.value(),
                 "slices": self.fields.slices.value(),
                 "result_units": self.fields.legend_units,
-                "geometry": self.geometry_tree.hidden.value()}),
+                "geometry": self.hidden_value()}),
         );
         // The record goes with the preview it describes, and only with it:
         // an opened record that is not used is dropped with its asset.
@@ -1451,6 +1459,9 @@ impl Workspace {
             hidden: fluidcraft::geometry_tree::Hidden::from_value(&view["geometry"]),
             ..Default::default()
         };
+        // How the saved hidden bodies are numbered (#39).
+        self.bodies_from_file = view["geometry"]["bodies"].as_str() == Some("file");
+        self.body_note = None;
         self.documents.view_baseline = serde_json::Value::Null;
         self.documents.view_baseline = self.view_value();
         self.case = case;

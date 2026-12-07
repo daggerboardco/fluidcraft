@@ -598,5 +598,12 @@
         "type": "pressure_outlet"
       }
     }
+  },
+  "view_geometry": {
+    "bodies": "file",
+    "hidden": [
+      "body:2"
+    ],
+    "version": 1
   }
 }

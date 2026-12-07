@@ -552,3 +552,23 @@ fn a_local_copy_is_the_same_record_as_its_library_material() {
     };
     assert!(taken.sources.is_empty(), "taken as a Local copy");
 }
+
+/// #39: the assignments whose key matches are removed, the others kept; the
+/// result says whether any was removed.
+#[test]
+fn unassign_where_removes_only_the_matching_assignments() {
+    let water = lookup("default/fluid/water").unwrap();
+    let mut materials = StudyMaterials::default();
+    materials.assign(
+        &["body:1".to_owned(), "body:2".to_owned(), "lid".to_owned()],
+        &water,
+    );
+    assert!(materials.unassign_where(|key| key == "body:2"));
+    let left: Vec<&str> = materials.assignments().map(|(key, _)| key).collect();
+    assert_eq!(left, ["body:1", "lid"]);
+    assert!(
+        !materials.unassign_where(|key| key == "body:2"),
+        "already gone"
+    );
+    assert_eq!(materials.assignments().count(), 2);
+}
