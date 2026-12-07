@@ -201,7 +201,10 @@ fn new_study(place: &std::path::Path, template: usize, model: String, name: &str
     app
 }
 
-/// File → Save, as the user would: the document status then says Saved.
+/// File → Save, as the user would: the study then has its own folder and
+/// no recovery snapshot runs while pictures are drawn. Changing the view
+/// afterwards marks the document changed again, so a picture can say
+/// Unsaved at the top.
 fn file_save(shot: &mut Shot, app: &mut Workspace) {
     let ctx = shot.ctx.clone();
     app.file_save(&ctx);

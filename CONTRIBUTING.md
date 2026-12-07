@@ -46,7 +46,7 @@ fluidcraft/
 │   └── bin/gui/        # Its modules, GUI tests and screenshot scenes
 ├── data/               # Fluid library, signing keys and other built-in data
 ├── templates/          # Built-in study templates
-├── examples/           # Example cases (the pipe flow example)
+├── examples/           # Example cases (the pipe flow), their catalogue, cargo examples
 ├── docs/               # User and design documentation, ADRs, README pictures
 ├── packaging/          # AppImage, install script and AUR packages
 ├── scripts/            # Release, privacy and changelog tooling
@@ -212,12 +212,13 @@ Each release:
 **README pictures.** The pictures in `docs/images/readme/` are drawn by the app
 (`src/bin/gui/readme_scenes.rs`) and regenerated for each release, in its release pull
 request. The logo at the top is the app's icon (`packaging/linux/icons/256x256.png`).
-Home, the pipe's Geometry and Boundary conditions and the logo's flow box need
-only the STEP converter, and run with every GUI test run. The pipe's results, the logo's
-cells (its saved results on the slice through the letters, zoomed in) and the animation at the top of the README need solved cases: the pipe example as
-Home → Examples downloads it, and the solved logo study (the letters
-`tests/fixtures/readme/FC-exo2-italic.step` in a flow box, with saved times over one
-shedding period). Without them those pictures are skipped. The module's comment gives
+Home, the pipe's Geometry and Boundary conditions and the logo's External volume need
+only the STEP converter, and run with every GUI test run. The pipe's results, the
+logo's cells (its saved results on a Plane through the letters, zoomed in) and the
+animation at the top of the README need solved cases: the pipe example as Home →
+Examples downloads it, and the solved logo study (the letters
+`tests/fixtures/readme/FC-exo2-italic.step` in an External volume, with saved times
+over one shedding period). Without them those pictures are skipped. The module's comment gives
 the command. Check every picture for private content before committing it.
 
 **Build runner.** The release files are built on the oldest Ubuntu LTS runner GitHub
