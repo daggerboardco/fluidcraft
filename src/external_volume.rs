@@ -220,7 +220,7 @@ pub fn near_model(envelope: &BoundingBox, capped: f64, model: &BoundingBox) -> O
             max: model.max.map(|v| v + background),
             cell_size: background / 2f64.powi(level as i32),
         };
-        (box_cells + region.cell_estimate(background) <= mesher_cell_limit()).then(|| NearModel {
+        (box_cells + region.cell_estimate(background) <= mesher_cell_limit()).then_some(NearModel {
             background,
             region,
             limited: level < wanted,
