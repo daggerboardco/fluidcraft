@@ -22,4 +22,7 @@ exclude_re = [
     # 1e-10. Exact line and column, so a moved line brings the mutant back for
     # a new look.
     "^src/grid_convergence.rs:58:29: replace < with <= in three_meshes$",
+    # Equivalent: with the interval equal to the time step, both arms save
+    # every time step (count = steps, the m-th save at step m) (#160).
+    "^src/run_control.rs:190:43: replace > with >= in RunControl::counted$",
 ]

@@ -31,6 +31,7 @@ pub mod of;
 pub mod pressure;
 pub mod progress;
 pub mod reports;
+pub mod run_control;
 pub mod section;
 pub mod slices;
 pub mod solve_settings;
