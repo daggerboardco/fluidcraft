@@ -608,12 +608,13 @@ fn export_video_is_on_the_view_toolbar_only_while_animation_is_active() {
 }
 
 /// The view on screen now, rasterised as the export rasterises, at its
-/// size in pixels; and the compass's rect in those pixels.
+/// size in pixels; and the rects of its controls in those pixels: the
+/// compass, and the selected Plane's handle with its arrow (#195).
 fn screen_view(
     app: &mut Workspace,
     ctx: &egui::Context,
     size: egui::Vec2,
-) -> (Vec<u8>, [u32; 2], egui::Rect) {
+) -> (Vec<u8>, [u32; 2], Vec<egui::Rect>) {
     let output = frame_at(app, ctx, size, vec![]);
     let (rect, _) = app.fields.layout.unwrap();
     let ppp = output.pixels_per_point;
@@ -635,13 +636,20 @@ fn screen_view(
         size: px,
         ppp,
     };
-    let compass = crate::compass_rect(rect).translate(offset);
-    let compass = egui::Rect::from_min_max(
-        (compass.min.to_vec2() * ppp).to_pos2(),
-        (compass.max.to_vec2() * ppp).to_pos2(),
-    )
-    .expand(2.0);
-    (raster(&picture), px, compass)
+    let handle = (app.fields.handle_drawn())
+        .map(|h| egui::Rect::from_center_size(h.at, egui::vec2(80., 80.)));
+    let controls = std::iter::once(crate::compass_rect(rect))
+        .chain(handle)
+        .map(|control| {
+            let control = control.translate(offset);
+            egui::Rect::from_min_max(
+                (control.min.to_vec2() * ppp).to_pos2(),
+                (control.max.to_vec2() * ppp).to_pos2(),
+            )
+            .expand(2.0)
+        })
+        .collect();
+    (raster(&picture), px, controls)
 }
 
 #[test]
@@ -656,7 +664,8 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
         app.fields.step_animation(1);
         app.fields.step_animation(1);
         settle(&mut app, &ctx, size);
-        let (screen, px, compass) = screen_view(&mut app, &ctx, size);
+        let (screen, px, controls) = screen_view(&mut app, &ctx, size);
+        assert_eq!(controls.len(), 2, "{size:?}: the compass and the handle");
         let painted = crate::animation::tests::painted(&mut app, &ctx, size);
         assert!(
             painted.iter().any(|t| t == "t = 1 s, frame 3 of 5"),
@@ -681,13 +690,14 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
         assert_eq!(pictures.len(), 5);
         let gif = decode(&out.path().join("view.gif"));
         assert_eq!(gif.size, px, "{size:?}: the view's size");
-        // Picture 3 is the screen, pixel for pixel, but the compass (a
-        // control, not part of the picture).
+        // Picture 3 is the screen, pixel for pixel, but the compass and the
+        // selected Plane's handle (controls, not part of the picture).
         let [w, h] = px;
         let (mut differ, mut compared) = (0usize, 0usize);
         for y in 0..h {
             for x in 0..w {
-                if compass.contains(egui::pos2(x as f32 + 0.5, y as f32 + 0.5)) {
+                let at = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+                if controls.iter().any(|c| c.contains(at)) {
                     continue;
                 }
                 let i = ((y * w + x) * 4) as usize;

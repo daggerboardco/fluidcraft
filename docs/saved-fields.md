@@ -55,6 +55,7 @@ field and cancel a running load; a document write alone keeps them.
    document's view, not its setup ([ADR 0015](adr/0015-every-setup-change-is-a-named-undoable-command.md)
    covers setup changes). A plane whose normal points at the view can't be dragged
    along it, and the view says so. The slider and its arrow keys stay the keyboard route.
+   The handle is a control, like the compass: Export video… never draws it.
 5. Every visible plane is drawn with the loaded field. Planes share that field and
    its one colour bar: Fluidcraft holds one loaded field at a time, so a per-plane
    field would mean a load per plane. **Colour range** is **All visible planes** (one
