@@ -8,8 +8,8 @@
 //!   only Home is drawn.
 //! - [`readme_pictures_from_solved_cases`] needs solved cases, named by
 //!   [`PIPE_ENV`] and [`LOGO_ENV`]: the pipe example's results, the logo's
-//!   mesh (meshed here with OpenFOAM) and the animation at the top of the
-//!   README. Skipped without them.
+//!   cells (the slice through the letters, zoomed in) and the animation at
+//!   the top of the README. Skipped without them.
 //!
 //! The pictures are written only when [`IMAGES_ENV`] names a folder. With
 //! the OpenFOAM environment loaded and the STEP converter on `PATH`:
@@ -42,6 +42,14 @@ const HERO_TIMES: [f64; 2] = [2.3, 2.5];
 const HERO_SLICE_Z: f64 = 0.015;
 /// How long the animation's loop lasts, in hundredths of a second.
 const HERO_LOOP_CS: u32 = 500;
+/// The logo's letters beside the External volume dialog: the preview's
+/// zoom and pan (points).
+const LOGO_DOMAIN_ZOOM: f32 = 0.7;
+const LOGO_DOMAIN_PAN: egui::Vec2 = egui::vec2(300.0, 20.0);
+/// The logo's cells: the Results view's zoom, and its pan in Shift+arrow
+/// steps (right, down), that frame the letters and the start of their wake.
+const LOGO_CELLS_ZOOM: f32 = 5.0;
+const LOGO_CELLS_PAN: [usize; 2] = [62, 0];
 /// The pipe example's slice through its bends, at Y = 0.
 const PIPE_SLICE_Y: f64 = 0.0;
 
@@ -279,9 +287,13 @@ fn readme_pictures_from_step_files() {
     file_save(&mut shot, &mut app);
     app.navigate(Route::Setup(GEOMETRY));
     // From above, so the letters read; the flow box, which is drawn only
-    // once meshed, set in External volume around them.
+    // once meshed, set in External volume around them. The dialog is a
+    // modal in the middle of the window, so the letters are moved to the
+    // clear space beside it.
     app.yaw = 0.0;
     app.pitch = 1.1;
+    app.zoom = LOGO_DOMAIN_ZOOM;
+    app.pan = LOGO_DOMAIN_PAN;
     app.open_geometry_dialog(
         crate::geometry_dialogs::GeometryDialog::ExternalVolume,
         None,
@@ -293,7 +305,7 @@ fn readme_pictures_from_step_files() {
     save(&mut shot, &mut app, &dir, "logo-domain.png");
 }
 
-/// The pipe example's results, the logo's mesh and the README's animation,
+/// The pipe example's results, the logo's cells and the README's animation,
 /// from solved cases; each skipped unless its variable names one.
 #[test]
 fn readme_pictures_from_solved_cases() {
@@ -309,53 +321,8 @@ fn readme_pictures_from_solved_cases() {
         pipe_results(&pipe, place.path(), &dir);
     }
     if let Some(logo) = logo {
-        logo_mesh(place.path(), &dir);
         logo_pictures(&logo, place.path(), &dir);
     }
-}
-
-/// The logo's letters in the flow box the solved logo study has, meshed
-/// with OpenFOAM, on the Mesh branch. Runs with [`LOGO_ENV`] (the
-/// maintainer's run, which has OpenFOAM and the converter); takes the
-/// OpenFOAM lock.
-fn logo_mesh(place: &std::path::Path, dir: &std::path::Path) {
-    let _lock = crate::openfoam_lock::openfoam_lock();
-    let converter = fluidcraft::geometry::locate_solidcraft(None)
-        .expect("the logo's mesh needs the STEP converter (solidcraft-cli)");
-    let stl = logo_stl(place, &converter);
-    let mut app = new_study(place, fluidcraft::template::EXTERNAL_FLOW, stl, "FC logo");
-    assert!(app.preview_ready(), "{}", app.status);
-    app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
-    // The solved study's flow box (m): 160 × 60 × 30 mm, 1.6 mm cells.
-    app.domain.enabled = true;
-    let setup = &mut app.domain.setup;
-    setup.envelope_min = [0.0, -0.01, 0.0];
-    setup.envelope_max = [0.16, 0.05, 0.03];
-    setup.fluid_point = [0.002, -0.008, 0.002];
-    setup.cell_size = 0.0016;
-    setup.inlet_velocity = [0.6, 0.0, 0.0];
-    let mut shot = Shot::new();
-    app.navigate(Route::Setup(GEOMETRY));
-    app.start(app.create_command());
-    settle(&mut shot, &mut app);
-    assert!(
-        app.status.contains("completed"),
-        "{} {}",
-        app.status,
-        app.detail
-    );
-    app.navigate(Route::Setup(MESH));
-    shot.click(&mut app, "Generate mesh");
-    settle(&mut shot, &mut app);
-    assert!(
-        app.status.contains("completed"),
-        "{} {}",
-        app.status,
-        app.detail
-    );
-    file_save(&mut shot, &mut app);
-    app.navigate(Route::Setup(MESH));
-    save(&mut shot, &mut app, dir, "logo-mesh.png");
 }
 
 /// Waits for the saved field and its slice.
@@ -464,7 +431,27 @@ fn logo_pictures(logo: &std::path::Path, place: &std::path::Path, dir: &std::pat
     loaded(&mut shot, &mut app);
     // One step closer: the flow box fills the view.
     key(&mut shot, &mut app, egui::Key::Plus, false, 1);
+    logo_cells(&mut shot, &mut app, dir);
     hero(&mut shot, &mut app, dir);
+}
+
+/// The logo's mesh, seen in Results: the slice through the letters from
+/// above, zoomed to them. Each cell is drawn in one flat colour, so the
+/// smaller cells at the letters and in their wake show.
+/// Drawn before the animation, and the view is then put back as it was.
+fn logo_cells(shot: &mut Shot, app: &mut Workspace, dir: &std::path::Path) {
+    let view = (app.fields.yaw, app.fields.pitch, app.fields.zoom);
+    app.fields.look_from([0.0, -1e-6, 1.0]);
+    app.fields.zoom = LOGO_CELLS_ZOOM;
+    // Panned as Shift+arrow keys do, 10 points a step.
+    let [right, down] = LOGO_CELLS_PAN;
+    key(shot, app, egui::Key::ArrowRight, true, right);
+    key(shot, app, egui::Key::ArrowDown, true, down);
+    save(shot, app, dir, "logo-mesh.png");
+    key(shot, app, egui::Key::ArrowLeft, true, right);
+    key(shot, app, egui::Key::ArrowUp, true, down);
+    (app.fields.yaw, app.fields.pitch, app.fields.zoom) = view;
+    shot.frame(app, vec![]);
 }
 
 /// The README's animation: the full window at Results, one frame per saved

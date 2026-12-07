@@ -97,11 +97,11 @@ and limits: [docs/gui.md](docs/gui.md). Contributing workflow and tests:
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/images/readme/logo-domain.png" alt="Geometry in External flow: the letters FC with the External volume settings that set the flow box around them">
+      <img src="docs/images/readme/logo-domain.png" alt="Geometry in External flow: the External volume settings beside the letters FC, which set the flow box around them">
       <br><em>External flow: the flow box is built around your part.</em>
     </td>
     <td width="50%">
-      <img src="docs/images/readme/logo-mesh.png" alt="Mesh: the letters FC in their flow box, meshed with OpenFOAM">
+      <img src="docs/images/readme/logo-mesh.png" alt="Results zoomed in on the letters FC: each cell drawn in one colour, small cells at the letters and in their wake, larger cells farther away">
       <br><em>Mesh with OpenFOAM, refined where it matters.</em>
     </td>
   </tr>
