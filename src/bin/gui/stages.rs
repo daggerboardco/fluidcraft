@@ -686,6 +686,122 @@ pub(super) mod tests {
         panic!("the case files were not updated: {:?}", app.sync.error);
     }
 
+    /// An External flow case with the External volume's size set (#182):
+    /// the new study's faces, water, written and settled.
+    fn open_external_case(dir: &std::path::Path) -> (Workspace, std::path::PathBuf) {
+        let case = dir.join("case");
+        let setup = fluidcraft::domain::Setup::default();
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(fluidcraft::of::create_case_with_setup(
+                &case,
+                false,
+                None,
+                Some(&setup),
+                &Default::default(),
+            ))
+            .unwrap();
+        let water = fluidcraft::materials::builtin("water").unwrap();
+        fluidcraft::materials::write_case(&case, &water.evaluate(293.15, None).unwrap()).unwrap();
+        let mut app = Workspace {
+            case: case.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.domain.enabled = true;
+        app.give_water();
+        app.documents.last_recovery = Some(std::time::Instant::now());
+        app.settle_case_files();
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        (app, case)
+    }
+
+    /// Moving the inlet from x-min to y-max (#182), one face at a time: in
+    /// between, the faces have no inflow, and the case files are still
+    /// written (x-min Slip/Symmetry) with no error; only Solve is held
+    /// back, naming what is missing. Once y-max takes the Velocity, Solve
+    /// is no longer held back by Boundary conditions.
+    #[test]
+    fn moving_the_inlet_between_faces_keeps_the_case_files_written() {
+        use super::super::boundary_conditions::Subject;
+        use fluidcraft::domain::Face;
+        use fluidcraft::internal_flow::Boundary;
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case) = open_external_case(dir.path());
+        let ctx = context();
+        frame(&mut app, &ctx, vec![]);
+        let u = || std::fs::read_to_string(case.join("0/U")).unwrap();
+        let bc_need = |app: &Workspace| {
+            (app.solve_needs().into_iter())
+                .find(|n| n.stage == Some(BOUNDARY_CONDITIONS))
+                .map(|n| n.text)
+        };
+        let set = |app: &mut Workspace, face: Face, boundary: Boundary| {
+            app.open_boundary_dialog(Some(Subject::Face(face)), None);
+            let mut dialog = app.boundary_dialog.take().unwrap();
+            dialog.boundary = boundary;
+            assert!(app.apply_boundary(&dialog), "{face:?}: {}", app.status);
+        };
+        set(&mut app, Face::XMin, Boundary::Slip {});
+        settle(&mut app, &ctx);
+        assert_eq!(app.sync.error, None);
+        assert!(u().contains("xMin { type slip; }"), "{}", u());
+        assert_eq!(
+            bc_need(&app).as_deref(),
+            Some(fluidcraft::domain::NO_INFLOW)
+        );
+        assert_eq!(app.creation_blocker(), None);
+        set(&mut app, Face::YMax, Boundary::velocity(2.0));
+        settle(&mut app, &ctx);
+        assert_eq!(app.sync.error, None);
+        assert!(
+            u().contains("yMax { type fixedValue; value uniform (0 -2 0); }"),
+            "{}",
+            u()
+        );
+        assert_eq!(bc_need(&app), None);
+    }
+
+    /// A new External flow study whose faces have no pressure condition is
+    /// created and can be meshed (#182): the case's mesh dictionaries are
+    /// written and Mesh needs only the mesh generated; Solve is what the
+    /// faces hold back.
+    #[test]
+    fn a_case_with_incomplete_faces_is_created_and_can_be_meshed() {
+        use fluidcraft::domain::Face;
+        use fluidcraft::internal_flow::Boundary;
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let mut app = Workspace {
+            case: dir.path().join("case").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        app.give_water();
+        app.domain.setup.faces.set(Face::XMax, Boundary::Wall {});
+        assert_eq!(app.creation_blocker(), None);
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(fluidcraft::cli::run(fluidcraft::cli::Args {
+                command: app.create_command(),
+            }))
+            .unwrap();
+        let case = dir.path().join("case");
+        assert!(case.join("system/blockMeshDict").is_file());
+        let u = std::fs::read_to_string(case.join("0/U")).unwrap();
+        assert!(u.contains("xMax { type noSlip; }"), "{u}");
+        app.recheck_disk();
+        app.refresh_disk();
+        assert!(app.mesh_ready() && app.bodies_blocker().is_none());
+        assert_eq!(
+            app.stage_state(MESH),
+            State::Missing("Generate the mesh.".into())
+        );
+        let needs = app.solve_needs();
+        assert!(
+            (needs.iter()).any(|n| n.stage == Some(BOUNDARY_CONDITIONS)
+                && n.text == fluidcraft::domain::NO_PRESSURE),
+            "{needs:?}"
+        );
+    }
+
     /// A case update that wrote run control shows its report in the status
     /// (#157 story 13): the saved-times warning and the disk estimate.
     #[test]

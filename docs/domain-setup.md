@@ -104,8 +104,8 @@ on the other four (docs/adr/0026).
 
 **In the app.** The six faces are listed under Boundary conditions in the Design study
 tree, whether or not the External volume's size is set ("x-min · Velocity", "z-min ·
-Slip/Symmetry"); they start folded under the branch, whose line names the faces that let
-flow in and those that hold the pressure ("x-min → x-max").
+Slip/Symmetry"), open under the branch, whose line names the faces that let flow in and
+those that hold the pressure ("x-min → x-max"). A tree too long for the window scrolls.
 Select a face's row and press Enter, double-click it, or choose Boundary condition… on
 the branch (or Edit boundary condition… on the row's right-click menu, Shift+F10) to open
 the Boundary condition dialog for that face, then choose its Type and value and Apply.
@@ -141,7 +141,10 @@ before.
 
 Solve is blocked until the faces have flow coming in (a Velocity, Volume flow rate or Mass
 flow rate into the fluid) and a pressure condition (docs/adr/0010), and the Boundary
-conditions branch, Solve's list and case creation say what is missing:
+conditions branch and Solve's list say what is missing. Only Solve: the case is created,
+its files are written again after each change and it can be meshed with faces that miss
+either, so moving the inlet from one face to another, one face at a time, never leaves the
+case files behind:
 
 | Faces | Solve says |
 |---|---|
@@ -149,9 +152,10 @@ conditions branch, Solve's list and case creation say what is missing:
 | no inflow | Boundary conditions: no face of the External volume has flow coming in. … |
 | no pressure | Boundary conditions: the External volume has flow coming in but no pressure condition. … |
 
-The command line refuses the same setups before any file is written, and refuses by name:
-an unknown face (`Faces: unknown face \`front\``), a type or key a condition does not
-take, a face given twice, x-min or x-max given both in `faces` and by the older key, `faces`
+The command line writes such a case too, and says what Solve still needs. It refuses by
+name, before any file is written: an unknown face (``Faces: unknown face `front` ``), a
+type or key a condition does not take, a face value that can't be written (a speed of
+0), a face given twice, x-min or x-max given both in `faces` and by the older key, `faces`
 together with #159's `outer_faces`, and `faces` or `outer_faces` with Internal flow, which
 has no External volume.
 

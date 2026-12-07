@@ -1005,7 +1005,7 @@ pub async fn create_case_with_setup(
     } = options;
     solve.validate()?;
     if setup.is_none() {
-        faces.validate()?;
+        faces.validate_values()?;
     }
     if let Some(setup) = setup {
         setup.validate(None)?;

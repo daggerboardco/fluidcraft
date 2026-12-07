@@ -131,9 +131,9 @@ async fn domain_faces_reach_each_field() {
     }
 }
 
-/// An unknown face, type or key, a face given twice or both ways, and
-/// faces without an inflow or a pressure condition are refused by name
-/// when the command line is read, before anything is written.
+/// An unknown face, type or key, a face given twice or both ways, and a
+/// face value that can't be written are refused by name when the command
+/// line is read, before anything is written.
 #[test]
 fn faces_are_refused_by_name_before_anything_is_written() {
     let table = [
@@ -162,14 +162,6 @@ fn faces_are_refused_by_name_before_anything_is_written() {
             "`outer_faces` is the older form",
         ),
         (
-            r#""faces":{"x-min":{"type":"slip"}}"#,
-            crate::domain::NO_INFLOW,
-        ),
-        (
-            r#""faces":{"x-max":{"type":"wall"}}"#,
-            crate::domain::NO_PRESSURE,
-        ),
-        (
             r#""faces":{"y-min":{"type":"velocity_inlet","speed":0}}"#,
             "Velocity `y-min` needs a speed above 0",
         ),
@@ -177,6 +169,23 @@ fn faces_are_refused_by_name_before_anything_is_written() {
     for (extra, says) in table {
         let error = refused(&domain(extra));
         assert!(error.contains(says), "{extra}: {error}");
+    }
+}
+
+/// Faces without an inflow or a pressure condition are written as given,
+/// so the case can be meshed: only Solve needs them (docs/adr/0010).
+#[tokio::test]
+async fn faces_without_an_inflow_or_a_pressure_are_written() {
+    for (extra, patch, expected) in [
+        (r#""faces":{"x-min":{"type":"slip"}}"#, "xMin", "type slip;"),
+        (
+            r#""faces":{"x-max":{"type":"wall"}}"#,
+            "xMax",
+            "type noSlip;",
+        ),
+    ] {
+        let [u, ..] = fields(&["--domain", &domain(extra)]).await;
+        assert_eq!(condition(&u, patch), expected, "{extra}");
     }
 }
 

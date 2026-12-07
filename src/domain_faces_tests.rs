@@ -335,7 +335,25 @@ fn solve_needs_an_inflow_and_a_pressure_condition() {
     for why in [NO_INFLOW_OR_PRESSURE, NO_INFLOW, NO_PRESSURE] {
         assert!(why.starts_with("Boundary conditions: "), "{why}");
     }
-    // A face's own value is checked by its name too.
+    // A case is written with faces that miss either: only Solve needs them.
+    for (set, _) in table {
+        let setup = Setup {
+            faces: faces(set),
+            ..Default::default()
+        };
+        setup.validate(None).unwrap();
+        setup.faces.validate_values().unwrap();
+    }
+    // A face's own value is checked by its name too, also for writing.
+    let bad = Setup {
+        faces: faces(&[(Face::YMin, Boundary::velocity(0.))]),
+        ..Default::default()
+    };
+    assert!(bad
+        .validate(None)
+        .unwrap_err()
+        .to_string()
+        .contains("`y-min`"));
     let error = faces(&[(Face::YMin, Boundary::velocity(0.))])
         .validate()
         .unwrap_err()

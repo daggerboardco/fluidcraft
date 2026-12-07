@@ -298,11 +298,20 @@ impl ExternalFaces {
             (true, false) => Some(NO_PRESSURE),
         }
     }
-    /// Each face's own values, then what Solve needs ([`Self::missing`]).
-    pub fn validate(&self) -> Result<()> {
+    /// Each face's own values (a speed above 0, a finite pressure): what a
+    /// case is written with. Faces without an inflow or a pressure are
+    /// written too; only Solve needs them ([`Self::validate`]).
+    pub fn validate_values(&self) -> Result<()> {
         for (face, boundary) in self.iter() {
             boundary.validate(face.key())?;
         }
+        Ok(())
+    }
+    /// What Solve needs (docs/adr/0010): each face's own values, then flow
+    /// coming in and a pressure condition ([`Self::missing`]). Creating,
+    /// updating and meshing the case need only [`Self::validate_values`].
+    pub fn validate(&self) -> Result<()> {
+        self.validate_values()?;
         match self.missing() {
             Some(why) => anyhow::bail!("{why}"),
             None => Ok(()),
@@ -699,12 +708,15 @@ impl Setup {
             max: self.envelope_max,
         }
     }
-    /// The whole setup: Internal flow's, or the External volume's size and
-    /// its faces' conditions ([`ExternalFaces::validate`]).
+    /// The setup a case is written with: Internal flow's, or the External
+    /// volume's size and its faces' own values
+    /// ([`ExternalFaces::validate_values`]). Faces without an inflow or a
+    /// pressure condition are written; only Solve is blocked by them
+    /// ([`ExternalFaces::validate`], docs/adr/0010).
     pub fn validate(&self, solid: Option<BoundingBox>) -> Result<()> {
         self.validate_box(solid)?;
         if self.internal.is_none() {
-            self.faces.validate()?;
+            self.faces.validate_values()?;
         }
         Ok(())
     }

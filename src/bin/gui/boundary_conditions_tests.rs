@@ -382,6 +382,43 @@ fn the_six_faces_are_listed_with_or_without_a_set_size() {
     }
 }
 
+/// A new study's tree lists the six faces open under Boundary conditions
+/// at both sizes, as tree items one level below it (#182): selectable and
+/// editable without opening anything first.
+#[test]
+fn a_new_study_lists_the_six_faces_open_in_the_tree() {
+    use crate::stage_layout_tests::reveal_row;
+    let ctx = context();
+    for size in SIZES {
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        frame_at(&mut app, &ctx, size, vec![]);
+        let out = reveal_row(&mut app, &ctx, size, Branch::BoundaryConditions.id());
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let item = |label: &str| {
+            (tree.nodes.iter())
+                .find(|(_, n)| n.role() == Role::TreeItem && n.label() == Some(label))
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| panic!("{size:?}: no tree item {label}"))
+        };
+        let branch = item("Boundary conditions");
+        assert_eq!(branch.is_expanded(), Some(true), "{size:?}");
+        for row in app.condition_rows() {
+            let node = item(&row.label);
+            assert_eq!(
+                node.level(),
+                Some(branch.level().unwrap() + 1),
+                "{}",
+                row.label
+            );
+        }
+        assert_eq!(app.condition_rows().len(), 6);
+    }
+}
+
 /// Every face takes each type the dialog offers, a no-slip wall too, as
 /// one named command that Undo and Redo reverse (ADR 0015).
 #[test]
@@ -448,7 +485,8 @@ fn the_inlet_and_outlet_can_move_to_any_face() {
 
 /// Solve is blocked until the faces have flow coming in and a pressure
 /// condition, each time with what is missing named, said once as a link to
-/// Boundary conditions; creating the case says it too.
+/// Boundary conditions. Only Solve: creating the case is not held back
+/// (docs/adr/0010).
 #[test]
 fn solve_is_blocked_without_an_inflow_and_a_pressure() {
     use fluidcraft::domain::{NO_INFLOW, NO_INFLOW_OR_PRESSURE, NO_PRESSURE};
@@ -482,10 +520,7 @@ fn solve_is_blocked_without_an_inflow_and_a_pressure() {
             .find(|n| n.stage == Some(BOUNDARY_CONDITIONS))
             .expect("Boundary conditions holds Solve back");
         assert_eq!(need.text, why, "{needs:?}");
-        assert_eq!(
-            app.creation_blocker().as_deref(),
-            Some(format!("{why} (in Boundary conditions)").as_str())
-        );
+        assert_eq!(app.creation_blocker(), None, "{why}");
     }
 }
 
@@ -502,15 +537,7 @@ fn enter_double_click_and_boundary_condition_edit_the_selected_face() {
         app.home_page = false;
         app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         frame_at(&mut app, &ctx, size, vec![]);
-        // The faces start folded under the branch; Right opens them.
-        assert!(!app.study_tree.faces_open);
-        assert!(
-            tree_row_to(&mut app, &ctx, size, "Boundary conditions"),
-            "{size:?}"
-        );
-        frame_at(&mut app, &ctx, size, vec![key(egui::Key::ArrowRight, NONE)]);
-        frame_at(&mut app, &ctx, size, vec![]);
-        assert!(app.study_tree.faces_open, "{size:?}: Right opens the faces");
+        // The faces are listed, open, under the branch.
         assert!(
             tree_row_to(&mut app, &ctx, size, "z-min · Slip/Symmetry"),
             "{size:?}"
@@ -536,7 +563,6 @@ fn enter_double_click_and_boundary_condition_edit_the_selected_face() {
         // A double-click on the row.
         let mut app = external(true);
         app.home_page = false;
-        app.study_tree.faces_open = true;
         app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
         frame_at(&mut app, &ctx, size, vec![]);
         let row = crate::geometry_import::gui_tests::node_centre(

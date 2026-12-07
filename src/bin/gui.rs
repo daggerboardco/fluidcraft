@@ -1434,10 +1434,11 @@ impl Workspace {
         } else if !self.domain.valid(self.preview_bounds()) {
             Some("Fix the External volume in Geometry.".into())
         } else if let Some(why) = (!self.domain.internal())
-            .then(|| self.domain.setup.faces.validate().err())
+            .then(|| self.domain.setup.faces.validate_values().err())
             .flatten()
         {
-            // The External volume's faces (#182), said where they are set.
+            // A face's own value (#182); a missing inflow or pressure blocks
+            // only Solve (docs/adr/0010).
             Some(format!("{why} (in Boundary conditions)").into())
         } else if !(self.scale.is_finite() && self.scale > 0.0) {
             Some("This document's geometry scale is invalid.".into())

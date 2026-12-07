@@ -14,4 +14,5 @@ Every study, new or saved before this change, uses **second-order advection** of
 
 - Solving a study saved before this change again gives different results (sharper vortices, no drag from the sides). Nothing in the study records the old choice, because it was never a choice.
 - The generated `fvSchemes` and the sides' conditions change for every case, so tests that compare them with the old text change with them, and the old document fixture, which sets neither key, now opens with the new defaults; a new `current` fixture records them.
+- With the faces taking Boundary conditions (#182), the outlet face is written as Internal flow's Pressure condition is: `pressureInletOutletVelocity` for velocity instead of zero gradient, so flow can come back in through it (docs/adr/0010). Solving an External flow study saved before #182 again gives different results for this reason too.
 - Second order is verified on the examples before release: the pipe example and an external case solve to the same docs/verification.md thresholds as before (#161), or the default is reconsidered.

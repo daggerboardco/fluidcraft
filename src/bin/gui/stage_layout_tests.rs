@@ -34,6 +34,21 @@ pub(super) fn frame_at(
     output
 }
 
+/// Scroll the Design study tree to row `id` (a long tree scrolls, #182)
+/// and draw until it settles; the last frame's output.
+pub(super) fn reveal_row(
+    app: &mut Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    id: u64,
+) -> egui::FullOutput {
+    app.browser.reveal(id);
+    for _ in 0..12 {
+        frame_at(app, ctx, size, vec![]);
+    }
+    frame_at(app, ctx, size, vec![])
+}
+
 pub(super) fn frame(
     app: &mut Workspace,
     ctx: &egui::Context,
@@ -811,6 +826,13 @@ fn key_focus(
 ) -> Option<String> {
     frame_at(app, ctx, size, vec![key(pressed, egui::Modifiers::NONE)]);
     frame_at(app, ctx, size, vec![]);
+    // A row scrolled out of view is revealed first, then focused (#182).
+    for _ in 0..30 {
+        if !app.study_tree.focus_pending() {
+            break;
+        }
+        frame_at(app, ctx, size, vec![]);
+    }
     focused_node(frame_at(app, ctx, size, vec![])).0
 }
 
@@ -969,6 +991,13 @@ fn the_tree_is_walked_with_the_arrow_keys_and_enter_opens_a_branch() {
             "Unassigned",
             "External volume",
             "Boundary conditions",
+            // Its rows: the External volume's six faces (#182).
+            "x-min · Velocity",
+            "x-max · Pressure",
+            "y-min · Slip/Symmetry",
+            "y-max · Slip/Symmetry",
+            "z-min · Slip/Symmetry",
+            "z-max · Slip/Symmetry",
             "Initial conditions",
             "Mesh",
         ];
@@ -1699,9 +1728,10 @@ fn branch_names_never_run_into_their_inline_settings() {
         let mut app = Workspace::default();
         app.navigate(Route::Setup(PHYSICS));
         frame_at(&mut app, &ctx, size, vec![]);
-        let texts = painted_texts(&frame_at(&mut app, &ctx, size, vec![]));
         let mut rows = 0;
         for branch in Branch::ALL {
+            // A long tree scrolls (#182): each row as it is shown.
+            let texts = painted_texts(&reveal_row(&mut app, &ctx, size, branch.id()));
             let rect = app.branch_rect(branch);
             let name = app.branch_name(branch);
             let settings = app.branch_settings(branch);
@@ -1733,7 +1763,7 @@ fn branch_names_never_run_into_their_inline_settings() {
                 );
             }
         }
-        assert!(rows >= 5, "{size:?}: settings shown inline: {texts:?}");
+        assert!(rows >= 5, "{size:?}: settings shown inline in {rows} rows");
     }
 }
 
@@ -1758,6 +1788,8 @@ fn every_branch_row_is_a_tree_item_with_its_state_as_description() {
         assert_eq!(container.1.label(), Some(study_tree::TREE_NAME));
         for branch in Branch::ALL {
             let name = app.branch_name(branch);
+            // A long tree scrolls (#182): each row as it is shown.
+            let tree = tree_of(reveal_row(&mut app, &ctx, size, branch.id()));
             let row = tree
                 .nodes
                 .iter()
@@ -1778,18 +1810,13 @@ fn every_branch_row_is_a_tree_item_with_its_state_as_description() {
                 Some(branch == Branch::Materials),
                 "{name}"
             );
-            // Materials lists the flow box under Unassigned, so it folds;
-            // Boundary conditions lists the External volume's faces,
-            // folded until opened (#182).
+            // Materials lists the flow box under Unassigned, and Boundary
+            // conditions the External volume's six faces (#182), open.
             let folds = matches!(
                 branch,
-                Branch::Design | Branch::Scenario | Branch::Materials
+                Branch::Design | Branch::Scenario | Branch::Materials | Branch::BoundaryConditions
             );
-            let expanded = match branch {
-                Branch::BoundaryConditions => Some(false),
-                _ => folds.then_some(true),
-            };
-            assert_eq!(row.is_expanded(), expanded, "{name}");
+            assert_eq!(row.is_expanded(), folds.then_some(true), "{name}");
         }
     }
 }

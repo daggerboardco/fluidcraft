@@ -5,7 +5,9 @@
 
 ### Changed
 
-- A new External flow study starts with a Velocity inlet on x-min, a Pressure outlet on x-max and Slip/Symmetry on the other four faces. Studies saved before open with their inlet and outlet as saved and Slip/Symmetry on the other faces, or the walls they chose; an inlet velocity's components along the x-min face are no longer kept. A Pressure outlet's velocity is now written as Internal flow's is (`pressureInletOutletVelocity`), and the generated box's patches are named after its faces, so an existing External flow case is meshed again (#182).
+- A new External flow study starts with a Velocity inlet on x-min, a Pressure outlet on x-max and Slip/Symmetry on the other four faces. Studies saved before open with their inlet and outlet as saved and Slip/Symmetry on the other faces, or the walls they chose; an inlet velocity's components along the x-min face are no longer kept. A Pressure outlet's velocity is now written as Internal flow's is (`pressureInletOutletVelocity`, which lets flow back in), so solving an existing External flow study again gives different results; and the generated box's patches are named after its faces, so an existing External flow case is meshed again (#182).
+- Faces without flow coming in or a pressure condition block only Solve: the case is still created, written after each change and meshed, so the inlet can be moved from one face to another one step at a time (#182).
+- Enter or a double-click on a Boundary condition row in the Design study tree opens its Boundary condition dialog, for Internal flow's conditions too; a Design study tree too long for the window scrolls, and the arrow keys reach every row (#182).
 
 ### Removed
 

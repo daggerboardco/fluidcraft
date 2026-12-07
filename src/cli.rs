@@ -547,6 +547,14 @@ pub async fn run(args: Args) -> Result<()> {
                 anyhow::ensure!(!path.join("constant").join(filename).exists(),
                     "existing higher-priority property dictionary conflicts with generated transport properties; use a fresh case");
             }
+            let faces = faces.map(|f| *f).unwrap_or_default();
+            // External flow's faces without an inflow or a pressure are
+            // written; Solve is what they block (docs/adr/0010, #182).
+            let incomplete = match &domain {
+                Some(setup) if setup.internal.is_some() => None,
+                Some(setup) => setup.faces.missing(),
+                None => faces.missing(),
+            };
             let result = new(
                 path.clone(),
                 overwrite,
@@ -565,12 +573,15 @@ pub async fn run(args: Args) -> Result<()> {
                             .unwrap_or(crate::material_library::DEFAULT_PRESSURE_PA),
                     },
                     solve: solve_settings.map(|s| *s).unwrap_or_default(),
-                    faces: faces.map(|f| *f).unwrap_or_default(),
+                    faces,
                 },
             )
             .await;
             lock.retain_on_uncertain_cleanup(&result);
             result?;
+            if let Some(why) = incomplete {
+                println!("{why} The case is written and can be meshed; Solve needs it.");
+            }
             crate::cancellation::check()?;
             if let Some(snapshot) = material {
                 crate::materials::write_case(&path, &snapshot)?;

@@ -1555,7 +1555,6 @@ fn external_volume_faces_scenes() {
         app.domain.enabled = false;
         app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
         app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
-        app.study_tree.faces_open = true;
         app.domain.setup.faces.set(Face::ZMin, Boundary::Wall {});
         app
     };
