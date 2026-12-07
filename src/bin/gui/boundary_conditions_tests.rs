@@ -375,10 +375,9 @@ fn the_six_faces_are_listed_with_or_without_a_set_size() {
             app.branch_settings(Branch::BoundaryConditions),
             "x-min → x-max"
         );
-        assert!(
-            app.condition_legend().is_empty(),
-            "the faces are rows, not model faces"
-        );
+        // The faces' legend in the 3D view (#184).
+        let legend: Vec<String> = app.condition_legend().into_iter().map(|(_, t)| t).collect();
+        assert_eq!(legend[0], "Velocity · x-min", "size set: {size_set}");
     }
 }
 

@@ -817,11 +817,25 @@ impl Workspace {
     }
 
     /// The legend on Boundary conditions: each condition with its type and
-    /// faces, then the walls.
+    /// faces, then the walls. On External flow, each type the External
+    /// volume's faces have with those faces, in their order (#184).
     pub(super) fn condition_legend(&self) -> Vec<(Color32, String)> {
         if !self.domain.internal() {
-            // The External volume's faces are rows, not the model's faces.
-            return Vec::new();
+            let mut legend: Vec<(Color32, &str, Vec<&str>)> = Vec::new();
+            for (face, boundary) in self.domain.setup.faces.iter() {
+                match legend
+                    .iter_mut()
+                    .find(|(_, kind, _)| *kind == boundary.label())
+                {
+                    Some((_, _, faces)) => faces.push(face.key()),
+                    None => {
+                        legend.push((face_colour(boundary).0, boundary.label(), vec![face.key()]))
+                    }
+                }
+            }
+            return (legend.into_iter())
+                .map(|(colour, kind, faces)| (colour, format!("{kind} · {}", faces.join(", "))))
+                .collect();
         }
         let order = self.custom_region_order();
         let mut legend: Vec<(Color32, String)> = (self.condition_rows().into_iter())
