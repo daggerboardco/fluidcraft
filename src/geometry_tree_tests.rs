@@ -339,3 +339,17 @@ fn an_older_hidden_model_is_migrated_whole_or_not_at_all() {
         [false, true, false]
     );
 }
+
+/// #39: every hidden body is shown again, the whole model's key kept; the
+/// result says whether any body was hidden.
+#[test]
+fn show_all_parts_shows_every_body_and_says_whether_any_was_hidden() {
+    let mut hidden = Hidden::from_value(&serde_json::json!({
+        "version": 1,
+        "hidden": ["body", "body:1", "body:3"],
+    }));
+    assert!(hidden.show_all_parts());
+    assert_eq!(hidden.value()["hidden"], serde_json::json!(["body"]));
+    assert!(!hidden.show_all_parts(), "nothing left to show");
+    assert_eq!(hidden.value()["hidden"], serde_json::json!(["body"]));
+}

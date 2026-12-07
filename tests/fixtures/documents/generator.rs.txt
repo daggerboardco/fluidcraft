@@ -35,6 +35,13 @@
             app.documents.setup_metadata = serde_json::json!({});
             app.documents.setup_baseline = serde_json::Value::Null;
             app.documents.domain_baseline = serde_json::Value::Null;
+            // The view's geometry (hidden pieces and, from #58, how bodies
+            // are numbered), set as a model's preview would leave it.
+            if let Ok(view) = std::env::var("FIXTURE_VIEW_GEOMETRY") {
+                let view: serde_json::Value = serde_json::from_str(&view).unwrap();
+                app.geometry_tree.hidden = fluidcraft::geometry_tree::Hidden::from_value(&view);
+                app.bodies_from_file = view["bodies"].as_str() == Some("file");
+            }
             let path = out.join(std::env::var("FIXTURE_NAME").unwrap());
             let _ = std::fs::remove_file(&path);
             app.save_document(path.clone()).unwrap();
@@ -44,6 +51,11 @@
             std::fs::write(
                 out.join("saved_setup.json"),
                 serde_json::to_string_pretty(&saved.manifest().setup).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(
+                out.join("saved_view_geometry.json"),
+                serde_json::to_string_pretty(&saved.manifest().view["geometry"]).unwrap(),
             )
             .unwrap();
         }

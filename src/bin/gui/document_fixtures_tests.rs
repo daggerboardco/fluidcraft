@@ -333,10 +333,9 @@ fn a_study_saved_before_templates_123_opens_and_saves() {
     });
 }
 
-/// What `current` held before #158: a condition waiting for a face named
-/// `vent`, and the wish to fit the flow box around the next model (#123).
-fn assert_waiting_vent_and_fit(app: &Workspace) {
-    assert_flow_rates_total_and_slip(app);
+/// The conditions waiting for a face and the flow box fit (#123), as
+/// `before-58-step-bodies`, `before-158-advection` and `current` hold them.
+fn assert_unplaced_and_fit(app: &Workspace) {
     assert_eq!(
         app.domain.unplaced.get("vent"),
         Some(&Boundary::PressureOutlet {
@@ -350,9 +349,31 @@ fn assert_waiting_vent_and_fit(app: &Workspace) {
 }
 
 #[test]
+fn a_study_saved_before_bodies_from_the_file_58_opens_and_saves() {
+    round_trip("before-58-step-bodies", |app| {
+        assert_flow_rates_total_and_slip(app);
+        assert_unplaced_and_fit(app);
+        assert_advection(app, false);
+        assert_outer_faces(app, false);
+        // Its hidden bodies, if any, were numbered by shared vertices.
+        assert!(!app.bodies_from_file);
+    });
+}
+
+/// #58's view: bodies numbered by the model file, body 2 hidden (checked
+/// again after the unchanged save, so the key is written back).
+fn assert_bodies_from_the_file(app: &Workspace) {
+    assert!(app.bodies_from_file);
+    assert!(!app.piece_visible(&fluidcraft::geometry_tree::Key::Part(2)));
+    assert_eq!(app.hidden_value()["bodies"], "file");
+}
+
+#[test]
 fn a_study_saved_before_advection_158_opens_and_saves() {
     round_trip("before-158-advection", |app| {
-        assert_waiting_vent_and_fit(app);
+        assert_flow_rates_total_and_slip(app);
+        assert_unplaced_and_fit(app);
+        assert_bodies_from_the_file(app);
         assert_advection(app, false);
         assert_outer_faces(app, false);
         // Nothing is added for the default.
@@ -363,7 +384,9 @@ fn a_study_saved_before_advection_158_opens_and_saves() {
 #[test]
 fn a_study_saved_by_this_release_opens_and_saves() {
     round_trip("current", |app| {
-        assert_waiting_vent_and_fit(app);
+        assert_flow_rates_total_and_slip(app);
+        assert_unplaced_and_fit(app);
+        assert_bodies_from_the_file(app);
         // First order, chosen (#158).
         assert_advection(app, true);
         // A wall below, kept for External flow (#159).
@@ -396,6 +419,7 @@ fn every_fixture_folder_is_tested() {
             "before-181-pressure-pa",
             "before-182-initial-conditions",
             "before-189-material-sources",
+            "before-58-step-bodies",
             "current",
         ]
     );
@@ -437,6 +461,18 @@ fn every_fixture_has_the_patch_that_regenerates_it() {
             "{}",
             folder.display()
         );
+        // From #58, the view's geometry where the fixture sets it.
+        if let Some(view) = patch.get("view_geometry") {
+            assert_eq!(
+                *view,
+                Document::open(&folder.join("study.flc"), Default::default())
+                    .unwrap()
+                    .manifest()
+                    .view["geometry"],
+                "{}",
+                folder.display()
+            );
+        }
     }
 }
 
@@ -485,6 +521,7 @@ fn preferences_version_3_open_and_save() {
     for era in [
         "before-149-materials",
         "before-123-templates",
+        "before-58-step-bodies",
         "before-158-advection",
         "current",
     ] {
