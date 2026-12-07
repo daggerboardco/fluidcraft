@@ -21,7 +21,7 @@ version 2's `unit_system`; My Materials reads, saves and reads again.
 | `before-123-templates` | `63612f8` | flow rates, Total pressure, Slip; preferences version 3 before the solver setup answers (#108), which `current` has |
 | `before-58-step-bodies` | `b9c3a75` | conditions waiting for a face (`unplaced_conditions`) and the flow box fit (`flow_box_fits_model`); My Materials version 1; preferences version 3 with the solver setup answers (`solver_setup_declined`, `solver_upgrade_declined`, #108) |
 | `before-158-advection` | #58 (`5fb48b8`) | as `before-58-step-bodies`, and the view says how its hidden bodies are numbered: `"bodies": "file"` with `body:2` hidden (`view_geometry` in `patch.json`); no Solve settings |
-| `current` | #157 (merge of #58 into #158, `SHAMERGE`) | as `before-158-advection`, and the Scenario's Solve settings (`solve_settings`) with first-order advection |
+| `current` | #157 (merge of #58 into #158, `ae90225`) | as `before-158-advection`, and the Scenario's Solve settings (`solve_settings`) with first-order advection |
 
 The numbers in the folder names before `before-123-templates` are pull requests and
 issues of the previous repository ([previous numbers](../../../docs/previous-numbers.md));
