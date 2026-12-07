@@ -112,6 +112,24 @@ impl FieldUnits {
         }
     }
 }
+/// A cell count as said: to the nearest thousand from ten thousand on,
+/// with thousands separated by commas ("225,000", "9,876").
+pub(super) fn count_text(cells: f64) -> String {
+    let rounded = if cells >= 10_000. {
+        (cells / 1000.).round() * 1000.
+    } else {
+        cells.round()
+    };
+    let digits = format!("{rounded:.0}");
+    let mut text = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(c);
+    }
+    text
+}
 /// A length in `unit` with four significant figures, trailing zeros
 /// dropped ("600 mm", "2.5 mm"), as the External volume's texts say it.
 pub(super) fn length_text(unit: fluidcraft::units::Unit, metres: f64) -> String {
@@ -529,10 +547,19 @@ impl Editor {
         if self.internal() {
             return None;
         }
+        use fluidcraft::external_volume as volume;
         let model = model?;
-        let near = fluidcraft::external_volume::cell_near_model(&self.setup, &model);
-        let (cell, limit) = fluidcraft::external_volume::cell_too_coarse(near, &model)?;
+        let near = volume::cell_near_model(&self.setup, &model);
+        let (cell, limit) = volume::cell_too_coarse(near, &model)?;
         let unit = self.units.unit("cell_size", Quantity::Length);
+        if !volume::resolvable(&self.setup.envelope(), &model) {
+            return Some(format!(
+                "Mesh: the model can't be resolved within the mesher's limit of {} cells: the cells near it are {}, larger than half its smallest extent ({}). Make the External volume smaller to give it finer cells.",
+                count_text(volume::mesher_cell_limit()),
+                length_text(unit, cell),
+                length_text(unit, limit)
+            ));
+        }
         Some(format!(
             "Mesh: the cell size ({}) is larger than half the model's smallest extent ({}); the mesh may not resolve the model's thinnest part. Use a smaller cell size or a refinement region.",
             length_text(unit, cell),

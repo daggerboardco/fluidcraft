@@ -1846,6 +1846,17 @@ fn box_stl(path: &std::path::Path, size: [f64; 3]) -> String {
 /// (x × y × z), imported as a new study's model is: its External volume is
 /// fitted with #17's clearances (#169).
 pub(crate) fn plate_study(fixtures: &std::path::Path, stage: usize, name: &str) -> Workspace {
+    box_study(fixtures, stage, name, [4., 80., 120.])
+}
+
+/// A new External flow study, as [`plate_study`], whose first model is a
+/// box `size` mm (x × y × z).
+pub(crate) fn box_study(
+    fixtures: &std::path::Path,
+    stage: usize,
+    name: &str,
+    size: [f64; 3],
+) -> Workspace {
     let mut app = external_on(fixtures, GEOMETRY, name);
     app.apply_setup_value(&serde_json::Value::Null, true);
     app.domain.set_internal(false);
@@ -1854,7 +1865,7 @@ pub(crate) fn plate_study(fixtures: &std::path::Path, stage: usize, name: &str) 
     app.apply_material(&["body".into()], "default/solid/aluminium-6061-t6");
     let folder = fixtures.join(format!("plate-{name}"));
     std::fs::create_dir_all(&folder).unwrap();
-    let plate = box_stl(&folder.join("plate.stl"), [4., 80., 120.]);
+    let plate = box_stl(&folder.join("plate.stl"), size);
     app.import_model_command(plate, Some(0.001));
     crate::home::tests::drain(&mut app);
     assert!(!app.domain.fit_to_model, "{}", app.status);

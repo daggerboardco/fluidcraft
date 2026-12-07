@@ -112,28 +112,39 @@ changed dictionaries. Opening never applies settings or starts tools.
 
 When the cell cap makes Fit's cells coarser than half the model's smallest extent, Fit
 adds a box refinement region named `near_model` around the model, in the same command
-(Undo removes both, #192). Its cells are half the smallest extent, and the background
-cell size is that doubled the fewest times that keeps the background within the cap,
-so the region is a whole number of halving steps (its level) below the background, and
-the background is never more than twice as coarse as the cap alone allows. The 4 × 80 ×
-120 mm plate gets 32 mm background cells (123,000 in the box) and a level-4 region with
+(Undo removes both, #192). Its cells are half the smallest extent, and the External
+volume's cell size is that doubled the fewest times that keeps the box within the cap,
+so the region is a whole number of halving steps (its level) below the External
+volume's cells, which are never more than twice as coarse as the cap alone allows. The
+4 × 80 × 120 mm plate gets 32 mm cells (123,000 in the box) and a level-4 region with
 2 mm cells.
 
-The region is the model's bounds and one background cell on every side. The mesher
-refines a cell inside a region by its centre, level by level from the background, and a
-cell touching the model's bounds has its centre within half a background cell of them:
-one background cell refines every such cell down to the region's level, and leaves the
-transition to coarser cells (three cells per level, `nCellsBetweenLevels 3`) outside the
-region, away from the model. A region around the model and half a background cell
-beyond it is what the cell size warning counts as refining near the model, whichever
-made it.
+The box's cells and the region's estimate together stay within the mesher's limit,
+the `maxGlobalCells` of 500,000 the case's `system/snappyHexMeshDict` holds: snappyHexMesh
+stops refining once the mesh would pass it, so a larger region would be cut short. When
+cells of half the smallest extent would pass it, the region takes the finest level that
+fits, and Fit's status, the Mesh settings and Solve's warning say the model can't be
+resolved within the limit, naming the cells near it and half its smallest extent. A 2 ×
+200 × 300 mm sheet gets 64 mm cells and a level-3 region with 8 mm cells, against the
+1 mm it needs.
+
+The region is the model's bounds and one External volume cell on every side. The mesher
+refines a cell for a region by its centre (OpenFOAM 14's
+`meshRefinement::markInternalRefinement` tests each cell's centre with
+`refinementRegions::findHigherLevel`), level by level, and a cell touching the model's
+bounds has its centre within half a cell of them: one cell of margin refines every such
+cell down to the region's level, and leaves the transition to coarser cells (three
+cells per level, `nCellsBetweenLevels 3`) outside the region, away from the model. A
+region around the model and half a cell beyond it is what the cell size warning counts
+as refining near the model, whichever made it.
 
 The External volume's settings list the region ("Refinement region near the model: 68 mm
 × 144 mm × 184 mm, level 4 (cells of 2 mm), about 225,000 cells") with a **Remove
 refinement region** button, a named command, until the Mesh branch lists regions (#132).
 The estimate is the region's box at its cells, without the transition around it. Each
-Fit replaces the region named `near_model` and keeps every other; the command line's
-`refinement_regions` are unchanged.
+Fit replaces the region named `near_model` and keeps every other. The command line's
+`refinement_regions` are unchanged, except that `--domain` refuses a region named
+`near_model`, the name Fit keeps for its own.
 
 ## Refinement regions
 

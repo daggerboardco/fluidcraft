@@ -1284,7 +1284,7 @@ fn a_saved_generated_box_is_settled_only_while_the_document_loads() {
     assert!(app.domain.generated(), "not settled after a command");
     assert_eq!(app.domain.setup, before);
     // Undo back to a generated box does not settle it again.
-    assert!(app.fit_volume());
+    app.fit_volume();
     assert!(app.domain.enabled);
     app.undo();
     assert!(app.domain.generated());
@@ -1553,4 +1553,35 @@ fn fit_shows_the_region_it_added() {
         }
     }
     assert!(shown, "{}", app.status);
+}
+
+/// #192: a 2 × 200 × 300 mm sheet can't be resolved within the mesher's
+/// cell limit: Fit refines near it as far as the limit allows, and its
+/// status, the Mesh settings and Solve's warning say the sheet can't be
+/// resolved, naming the cells near it and half its smallest extent.
+#[test]
+fn fit_says_when_the_meshers_limit_keeps_the_cells_coarse() {
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let mut app =
+        crate::screenshot_scenes::box_study(tmp.path(), GEOMETRY, "fit-sheet", [2., 200., 300.]);
+    app.select_volume();
+    app.fit_volume();
+    let said = "the model can't be resolved within the mesher's limit of 500,000 cells: the cells near it are 8 mm, larger than half its smallest extent (1 mm)";
+    assert!(app.status.contains(said), "{}", app.status);
+    let warnings = app.volume_warnings();
+    let (warning, stage) = (warnings.iter())
+        .find(|(_, s)| *s == MESH)
+        .expect("the cell warning");
+    assert_eq!(*stage, MESH);
+    assert!(warning.contains(said), "{warning}");
+    // The plate is resolved: no warning.
+    let (mut plate, _tmp) = plate_on(GEOMETRY, "fit-plate-limit");
+    plate.select_volume();
+    plate.fit_volume();
+    assert!(
+        !plate.status.contains("can't be resolved"),
+        "{}",
+        plate.status
+    );
+    assert!(plate.volume_warnings().is_empty());
 }

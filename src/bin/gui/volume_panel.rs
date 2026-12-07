@@ -119,8 +119,7 @@ impl Workspace {
     /// added is seen where the settings scroll.
     fn fit_region(&self, ui: &mut egui::Ui, fitted: bool) -> bool {
         let setup = &self.domain.setup;
-        let Some(region) = (setup.refinement_regions.iter()).find(|r| r.name() == FIT_REGION)
-        else {
+        let Some((region, cell)) = fluidcraft::external_volume::fit_region(setup) else {
             return false;
         };
         let base = setup.cell_size;
@@ -137,8 +136,8 @@ impl Workspace {
         ui.label(format!(
             "Refinement region near the model: {}, level {level} (cells of {}), about {} cells. Fit to model added it.",
             size.join(" × "),
-            super::domain_editor::length_text(cell_unit, base / 2f64.powi(level as i32)),
-            about(region.cell_estimate(base))
+            super::domain_editor::length_text(cell_unit, cell),
+            super::domain_editor::count_text(region.cell_estimate(base))
         ));
         let remove = ui.button(REMOVE_REFINEMENT_REGION);
         if fitted {
@@ -187,9 +186,7 @@ impl Workspace {
             fluidcraft::external_volume::OTHER_H,
             super::domain_editor::length_text(unit, self.domain.setup.cell_size)
         );
-        let setup = &self.domain.setup;
-        if let Some(region) = (setup.refinement_regions.iter()).find(|r| r.name() == FIT_REGION) {
-            let cell = setup.cell_size / 2f64.powi(region.level(setup.cell_size) as i32);
+        if let Some((_, cell)) = fluidcraft::external_volume::fit_region(&self.domain.setup) {
             self.status = format!(
                 "{} and a refinement region near the model with cells of {}.",
                 self.status.trim_end_matches('.'),
@@ -238,36 +235,17 @@ impl Workspace {
     }
 }
 
-/// An estimated cell count as said: to the nearest thousand from ten
-/// thousand on, with thousands separated by commas ("about 225,000").
-fn about(cells: f64) -> String {
-    let rounded = if cells >= 10_000. {
-        (cells / 1000.).round() * 1000.
-    } else {
-        cells.round()
-    };
-    let digits = format!("{rounded:.0}");
-    let mut text = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            text.push(',');
-        }
-        text.push(c);
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
-    fn about_rounds_large_counts_to_thousands_with_commas() {
+    fn counts_round_large_numbers_to_thousands_with_commas() {
         for (cells, want) in [
             (225_216., "225,000"),
             (9_876.4, "9,876"),
             (512., "512"),
             (1_234_567., "1,235,000"),
         ] {
-            assert_eq!(super::about(cells), want);
+            assert_eq!(super::super::domain_editor::count_text(cells), want);
         }
     }
 }
