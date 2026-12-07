@@ -106,7 +106,7 @@ impl Workspace {
         if fit {
             self.fit_volume();
         }
-        if self.fit_region(ui) {
+        if self.fit_region(ui, fit) {
             self.remove_fit_region();
         }
         first
@@ -114,8 +114,10 @@ impl Workspace {
 
     /// The refinement region Fit made near the model (#192), listed with
     /// its size, its level and its cells, and its Remove refinement region
-    /// button; whether that was clicked. Nothing without one.
-    fn fit_region(&self, ui: &mut egui::Ui) -> bool {
+    /// button; whether that was clicked. Nothing without one. Right after
+    /// Fit (`fitted`), the row is scrolled into view, so the region Fit
+    /// added is seen where the settings scroll.
+    fn fit_region(&self, ui: &mut egui::Ui, fitted: bool) -> bool {
         let setup = &self.domain.setup;
         let Some(region) = (setup.refinement_regions.iter()).find(|r| r.name() == FIT_REGION)
         else {
@@ -138,7 +140,11 @@ impl Workspace {
             super::domain_editor::length_text(cell_unit, base / 2f64.powi(level as i32)),
             about(region.cell_estimate(base))
         ));
-        ui.button(REMOVE_REFINEMENT_REGION).clicked()
+        let remove = ui.button(REMOVE_REFINEMENT_REGION);
+        if fitted {
+            remove.scroll_to_me(None);
+        }
+        remove.clicked()
     }
 
     /// Remove refinement region: the region Fit made goes, as one command

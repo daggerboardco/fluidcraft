@@ -1519,3 +1519,38 @@ fn the_fit_region_is_listed_and_removed_in_the_volume_settings() {
         assert_eq!(app.domain.setup, with);
     }
 }
+
+/// #192: when Fit to model adds the region, its row is scrolled into view,
+/// also at 900 × 600 where the settings scroll.
+#[test]
+fn fit_shows_the_region_it_added() {
+    let (mut app, _tmp) = plate_on(GEOMETRY, "fit-region-shown");
+    app.domain.setup.refinement_regions.clear();
+    app.domain.setup.cell_size = 0.021;
+    let ctx = context();
+    let size = egui::vec2(900., 600.);
+    app.select_volume();
+    act(
+        &mut app,
+        &ctx,
+        size,
+        "Fit to model",
+        egui::accesskit::Action::Click,
+        None,
+    );
+    let mut shown = false;
+    for _ in 0..30 {
+        let out = frame_at(&mut app, &ctx, size, vec![]);
+        let ppp = f64::from(out.pixels_per_point);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let bounds = (tree.nodes.iter())
+            .find(|(_, n)| n.label() == Some(super::commands::REMOVE_REFINEMENT_REGION))
+            .and_then(|(_, n)| n.bounds())
+            .expect("its Remove button");
+        shown = bounds.y1 / ppp <= 600. && bounds.y0 >= 0.;
+        if shown {
+            break;
+        }
+    }
+    assert!(shown, "{}", app.status);
+}

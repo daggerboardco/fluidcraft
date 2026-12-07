@@ -1986,3 +1986,63 @@ fn external_volume_169_scenes() {
         shot.snap(&mut app, &dir, &format!("volume-cell-warning-{suffix}"));
     }
 }
+
+/// Fit's refinement region near the model (#192), as `fit-region-*.png` at
+/// 1280×800 and 900×600: the 4 × 80 × 120 mm plate after Fit to model, the
+/// External volume selected with the region listed in its settings; and
+/// the Mesh branch with Messages after Solve's checks, with no cell size
+/// warning.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn fit_region_192_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let fixtures = tmp.path();
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        // As #169's Fit left the plate (cells of 21 mm, no region), then
+        // Fit to model pressed.
+        let mut app = plate_study(fixtures, GEOMETRY, &format!("fit-region-{suffix}"));
+        app.domain.setup.refinement_regions.clear();
+        app.domain.setup.cell_size = 0.021;
+        app.select_volume();
+        let mut shot = Shot::at(size);
+        let output = shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        let tree = output.platform_output.accesskit_update.expect("accesskit");
+        let (fit, _) = (tree.nodes.iter())
+            .find(|(_, n)| n.label() == Some("Fit to model"))
+            .expect("Fit to model");
+        shot.frame(
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: *fit,
+                    data: None,
+                },
+            )],
+        );
+        assert_eq!(
+            app.domain.setup.refinement_regions.len(),
+            1,
+            "{}",
+            app.status
+        );
+        shot.snap(&mut app, &dir, &format!("fit-region-listed-{suffix}"));
+
+        let mut app = plate_study(fixtures, MESH, &format!("fit-region-mesh-{suffix}"));
+        assert!(
+            app.volume_warnings().is_empty(),
+            "{:?}",
+            app.volume_warnings()
+        );
+        app.output_started(Some(Operation::Solve));
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![egui::Event::PointerGone]);
+        shot.snap(&mut app, &dir, &format!("fit-region-mesh-{suffix}"));
+    }
+}
