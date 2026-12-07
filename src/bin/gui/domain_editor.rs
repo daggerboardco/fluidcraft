@@ -317,7 +317,7 @@ impl Editor {
         let first = ui.checkbox(&mut self.enabled, "Set the flow box").id;
         if !self.enabled {
             ui.label(
-                "The baseline box: inlet at x-min, outlet at x-max, walls on the other faces.",
+                "The baseline box: inlet at x-min, outlet at x-max, Slip/Symmetry on the other faces.",
             );
             return first;
         }
@@ -971,6 +971,31 @@ mod tests {
         ] {
             assert!(Editor::from_metadata(&bad).is_err(), "{bad}");
         }
+    }
+    /// Without Set the flow box, the External volume dialog says the
+    /// baseline box's other faces are Slip/Symmetry (#159), not walls.
+    #[test]
+    fn the_baseline_box_is_described_with_slip_sides() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut editor = Editor::default();
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                editor.flow_box(ui, None);
+            });
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.unwrap();
+            texts = (tree.nodes.iter())
+                .filter_map(|(_, n)| n.label().or(n.value()).map(str::to_owned))
+                .collect::<Vec<_>>();
+        }
+        assert!(
+            texts.iter().any(|t| t
+                == "The baseline box: inlet at x-min, outlet at x-max, Slip/Symmetry on the other faces."),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("walls")), "{texts:?}");
     }
     /// A document saved with outer faces (#159) opens with them and saves
     /// them again, only off the default; one saved before them opens with
