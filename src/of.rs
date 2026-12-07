@@ -998,6 +998,47 @@ pub async fn create_case_with_setup(
     setup: Option<&crate::domain::Setup>,
     options: &CaseOptions,
 ) -> Result<()> {
+    create_case_from(case, overwrite, geometry, setup, false, options)
+        .await
+        .map(|_| ())
+}
+
+/// Generate an External flow case as [`create_case_with_setup`] does, with
+/// `setup`'s External volume fitted around the model once its size is
+/// known (#190): after the STEP model is converted, or the STL read, and
+/// before any file of the case is written, by the app's Fit to model
+/// ([`crate::external_volume::fit`]). Returns the fitted setup, which the
+/// case records. Refused without a model, and for Internal flow, which has
+/// no External volume.
+pub async fn create_case_fitted_to_model(
+    case: &Path,
+    geometry: GeometryProfile,
+    setup: &crate::domain::Setup,
+    options: &CaseOptions,
+) -> Result<crate::domain::Setup> {
+    anyhow::ensure!(
+        setup.internal.is_none(),
+        crate::external_volume::FIT_INTERNAL_FLOW
+    );
+    let fitted = create_case_from(case, false, Some(geometry), Some(setup), true, options).await?;
+    Ok(fitted.expect("a fit with a model gives its setup"))
+}
+
+/// [`create_case_with_setup`], fitting the External volume around the
+/// model first when `fit` ([`create_case_fitted_to_model`]); returns the
+/// fitted setup.
+async fn create_case_from(
+    case: &Path,
+    overwrite: bool,
+    geometry: Option<GeometryProfile>,
+    setup: Option<&crate::domain::Setup>,
+    fit: bool,
+    options: &CaseOptions,
+) -> Result<Option<crate::domain::Setup>> {
+    anyhow::ensure!(
+        !fit || geometry.is_some(),
+        crate::external_volume::FIT_NEEDS_MODEL
+    );
     let CaseOptions {
         inputs,
         solve,
@@ -1028,7 +1069,10 @@ pub async fn create_case_with_setup(
     }
 
     if let Some(setup) = setup.filter(|s| s.internal.is_some()) {
-        return create_internal_case(&resolved, geometry.as_ref(), setup, inputs, solve).await;
+        anyhow::ensure!(!fit, crate::external_volume::FIT_INTERNAL_FLOW);
+        return create_internal_case(&resolved, geometry.as_ref(), setup, inputs, solve)
+            .await
+            .map(|()| None);
     }
 
     // Explicit imports are converted and validated before touching case contents.
@@ -1037,9 +1081,26 @@ pub async fn create_case_with_setup(
     } else {
         None
     };
-    let prepared = if let Some(staging) = &staging {
-        let result =
-            generate_geometry_dicts(&staging.path, geometry.as_ref().unwrap(), setup).await;
+    let (prepared, fitted) = if let Some(staging) = &staging {
+        let profile = geometry.as_ref().unwrap();
+        let setup = setup.unwrap();
+        let result = async {
+            let (stem, bbox) = import_surface(&staging.path, profile).await?;
+            // Fit to model, once the model's size is known (#190).
+            let fitted = fit.then(|| {
+                let mut fitted = setup.clone();
+                crate::external_volume::fit(&mut fitted, &bbox);
+                fitted
+            });
+            let dicts = external_dicts(
+                &bbox,
+                &stem,
+                profile.add_layers,
+                Some(fitted.as_ref().unwrap_or(setup)),
+            )?;
+            anyhow::Ok((dicts, fitted))
+        }
+        .await;
         if result.as_ref().err().is_some_and(|e| {
             e.downcast_ref::<crate::cancellation::CleanupIncomplete>()
                 .is_some()
@@ -1047,10 +1108,12 @@ pub async fn create_case_with_setup(
             // Preserve files potentially still owned by an unconfirmed child process.
             staging.preserve();
         }
-        Some(result?)
+        let (dicts, fitted) = result?;
+        (Some(dicts), fitted)
     } else {
-        None
+        (None, None)
     };
+    let setup = fitted.as_ref().or(setup);
     for sub in ["0", "system", "constant"] {
         crate::cancellation::check()?;
         tokio::fs::create_dir_all(resolved.join(sub))
@@ -1079,7 +1142,7 @@ pub async fn create_case_with_setup(
         solve,
     )
     .await?;
-    Ok(())
+    Ok(fitted)
 }
 
 /// Generate an internal-flow case (docs/adr/0002) from a named-region Fluid
@@ -1287,6 +1350,18 @@ async fn generate_geometry_dicts(
     profile: &GeometryProfile,
     setup: Option<&crate::domain::Setup>,
 ) -> Result<(String, String)> {
+    let (stem, bbox) = import_surface(case, profile).await?;
+    external_dicts(&bbox, &stem, profile.add_layers, setup)
+}
+
+/// Convert the STEP model (or normalize the STL) of `profile` to
+/// `constant/geometry/<stem>.stl` in `case`, and read its bounding box
+/// back: the surface's name in the mesher's settings, and the model's
+/// bounds in metres.
+async fn import_surface(
+    case: &Path,
+    profile: &GeometryProfile,
+) -> Result<(String, meshing::BoundingBox)> {
     let geometry_dir = case.join("constant").join("geometry");
     tokio::fs::create_dir_all(&geometry_dir)
         .await
@@ -1316,8 +1391,7 @@ async fn generate_geometry_dicts(
             max: [max[0] as f64, max[1] as f64, max[2] as f64],
         }
     };
-    let _ = case;
-    external_dicts(&bbox, &stem, profile.add_layers, setup)
+    Ok((stem, bbox))
 }
 
 /// The mesh dictionaries of an external-flow case without a part: the

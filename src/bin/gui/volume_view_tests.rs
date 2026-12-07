@@ -1698,6 +1698,57 @@ fn fit_says_when_the_meshers_limit_keeps_the_cells_coarse() {
     assert!(plate.volume_warnings().is_empty());
 }
 
+/// #190: `fluidcraft new --domain '{"fit":true}'` is the app's Fit to
+/// model. The plate through Fit to model and the window's case creation,
+/// and the same STL through the command line, give the same mesh
+/// dictionaries, byte for byte, and the same recorded setup.
+#[test]
+fn the_command_lines_fit_writes_the_apps_case() {
+    use clap::Parser;
+    let (mut app, tmp) = plate_on(GEOMETRY, "cli-fit-190");
+    // The import fitted it already; Fit to model again changes nothing.
+    app.select_volume();
+    app.fit_volume();
+    assert!(
+        app.status.starts_with("External volume fitted"),
+        "{}",
+        app.status
+    );
+    let window = tmp.path().join("window");
+    app.case = window.to_string_lossy().into_owned();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime
+        .block_on(fluidcraft::cli::run(fluidcraft::cli::Args {
+            command: app.create_command(),
+        }))
+        .unwrap();
+    let cli = tmp.path().join("cli");
+    let args = fluidcraft::cli::Args::try_parse_from([
+        "fluidcraft",
+        "new",
+        &cli.display().to_string(),
+        "--geometry",
+        &app.geometry,
+        "--scale",
+        "0.001",
+        "--domain",
+        r#"{"fit":true}"#,
+    ])
+    .unwrap();
+    runtime.block_on(fluidcraft::cli::run(args)).unwrap();
+    for file in [
+        "system/blockMeshDict",
+        "system/snappyHexMeshDict",
+        "fluidcraft-domain.json",
+    ] {
+        let read = |case: &std::path::Path| std::fs::read_to_string(case.join(file)).unwrap();
+        assert_eq!(read(&cli), read(&window), "{file}");
+    }
+    // The plate's #192 region is there: Fit's, not a copy of it.
+    let snappy = std::fs::read_to_string(cli.join("system/snappyHexMeshDict")).unwrap();
+    assert!(snappy.contains("region_near_model"), "{snappy}");
+}
+
 /// #198: after Fit to model, each clearance typed in turn below half of
 /// Fit's (Fit puts the mesher's seed point halfway into the clearance)
 /// leaves the setup valid, as do Undo and Redo of it; the settings show no

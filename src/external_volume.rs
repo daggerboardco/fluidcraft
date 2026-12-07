@@ -27,6 +27,14 @@ pub const CELL_OF_SMALLEST: f64 = 0.5;
 /// replaces the region of this name, and no other: a region the user gave
 /// keeps its own name.
 pub const FIT_REGION: &str = "near_model";
+/// Why Fit is refused without a model (#190): it sizes the box from the
+/// model.
+pub const FIT_NEEDS_MODEL: &str = "Fit to model (`fit` in --domain) needs a model: give it with --geometry, or give the External volume's `envelope_min`, `envelope_max`, `fluid_point` and `cell_size` instead of `fit`";
+/// Why Fit is refused for Internal flow (#190).
+pub const FIT_INTERNAL_FLOW: &str = "Fit to model (`fit`) sizes External flow's External volume; Internal flow has none, so remove `fit` and give Internal flow its `cell_size`";
+/// What Fit sets from the model (#190): the keys of `--domain` that are
+/// refused together with `fit`.
+pub const FIT_SETS: [&str; 4] = ["envelope_min", "envelope_max", "fluid_point", "cell_size"];
 
 /// Each face's role around the model, named after where the flow goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

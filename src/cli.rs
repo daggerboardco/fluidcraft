@@ -294,10 +294,24 @@ impl From<&crate::domain::Setup> for SetupJson {
 }
 
 impl SetupJson {
+    /// `"fit": true`: the External volume is fitted around the model once
+    /// its size is known during case creation (#190).
+    pub fn fit(&self) -> bool {
+        self.0.get("fit") == Some(&serde_json::Value::Bool(true))
+    }
     /// The domain setup, older kinematic pressures converted with
-    /// `density_kg_m3`.
+    /// `density_kg_m3`. With `fit`, the box, its fluid point and its cell
+    /// size are the default setup's until Fit replaces them.
     pub fn setup(&self, density_kg_m3: f64) -> Result<crate::domain::Setup> {
         let mut value = self.0.clone();
+        if let Some(map) = value.as_object_mut() {
+            if map.remove("fit") == Some(serde_json::Value::Bool(true)) {
+                let placeholder = serde_json::to_value(crate::domain::Setup::default())?;
+                for key in crate::external_volume::FIT_SETS {
+                    map.insert(key.into(), placeholder[key].clone());
+                }
+            }
+        }
         crate::pressure::migrate_setup(&mut value, density_kg_m3)?;
         Ok(serde_json::from_value(value)?)
     }
@@ -368,12 +382,44 @@ fn unique_keys(text: &str) -> std::result::Result<(), String> {
 fn parse_domain(text: &str) -> std::result::Result<Box<SetupJson>, String> {
     unique_keys(text)?;
     let json = SetupJson(serde_json::from_str(text).map_err(|e| e.to_string())?);
+    refuse_fit_with_what_it_sets(&json)?;
     // Checked now with the default density; read again once the fluid is known.
     let setup = json
         .setup(crate::pressure::DEFAULT_PROPERTIES_DENSITY)
         .map_err(|e| e.to_string())?;
-    setup.validate(None).map_err(|e| e.to_string())?;
+    if json.fit() {
+        // The box and its regions are checked once Fit has sized it, with
+        // the model, before the case's files are written.
+        setup.faces.validate_values().map_err(|e| e.to_string())?;
+    } else {
+        setup.validate(None).map_err(|e| e.to_string())?;
+    }
     Ok(Box::new(json))
+}
+
+/// Refuse `fit` (#190) that is not true or false, or given with a key Fit
+/// sets from the model ([`crate::external_volume::FIT_SETS`]), naming both.
+fn refuse_fit_with_what_it_sets(json: &SetupJson) -> std::result::Result<(), String> {
+    match json.0.get("fit") {
+        None | Some(serde_json::Value::Bool(false)) => return Ok(()),
+        Some(serde_json::Value::Bool(true)) => {}
+        Some(_) => return Err("`fit` must be true or false".into()),
+    }
+    let given: Vec<String> = (crate::external_volume::FIT_SETS.iter())
+        .filter(|key| json.0.get(**key).is_some())
+        .map(|key| format!("`{key}`"))
+        .collect();
+    let Some((last, rest)) = given.split_last() else {
+        return Ok(());
+    };
+    let named = if rest.is_empty() {
+        last.clone()
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
+    Err(format!(
+        "`fit` and {named} are given together: Fit to model sets the External volume's extents, its retained fluid point and its cell size from the model. Leave out {named} to fit the box, or `fit` to give the box yourself"
+    ))
 }
 
 fn parse_environment_pressure(text: &str) -> std::result::Result<f64, String> {
@@ -414,6 +460,9 @@ fn parse_internal_flow(text: &str) -> std::result::Result<Box<SetupJson>, String
     }
     if json.0.get("faces").is_some() {
         return Err(crate::domain::INTERNAL_FLOW_FACES.to_owned());
+    }
+    if json.0.get("fit").is_some() {
+        return Err(crate::external_volume::FIT_INTERNAL_FLOW.to_owned());
     }
     let flow = json
         .internal_flow(crate::pressure::DEFAULT_PROPERTIES_DENSITY)
@@ -477,6 +526,13 @@ pub async fn run(args: Args) -> Result<()> {
             anyhow::ensure!(
                 (domain.is_none() && internal_flow.is_none()) || !overwrite,
                 "Explicit domain setup requires a fresh case"
+            );
+            // Fit to model (#190) sizes the box from the model: refused
+            // without one before anything is written.
+            let fit = domain.as_ref().is_some_and(|d| d.fit());
+            anyhow::ensure!(
+                !fit || geometry.is_some(),
+                crate::external_volume::FIT_NEEDS_MODEL
             );
             // Evaluate before case creation, so invalid material input cannot overwrite a case.
             anyhow::ensure!(
@@ -565,6 +621,7 @@ pub async fn run(args: Args) -> Result<()> {
                     solidcraft,
                 }),
                 domain.as_ref(),
+                fit,
                 &of::CaseOptions {
                     inputs: crate::initial::FieldInputs {
                         density_kg_m3: Some(density),
@@ -826,12 +883,24 @@ async fn new(
     geometry: Option<of::GeometryProfile>,
     // The explicit setup, if any.
     domain: Option<&crate::domain::Setup>,
+    // Fit the setup's External volume to the model (#190).
+    fit: bool,
     // The density pressures are written with, the initial conditions, the
     // Scenario's Solve settings and the baseline box's side groups.
     options: &of::CaseOptions,
 ) -> Result<()> {
-    match geometry {
-        Some(profile) => {
+    match (geometry, domain.filter(|_| fit)) {
+        (Some(profile), Some(setup)) => {
+            let geometry_path = profile.input.display().to_string();
+            let fitted = of::create_case_fitted_to_model(&path, profile, setup, options).await?;
+            println!(
+                "Created OpenFOAM case with geometry {} at {}",
+                geometry_path,
+                path.display()
+            );
+            println!("{}", fitted_text(&fitted));
+        }
+        (Some(profile), _) => {
             let geometry_path = profile.input.display().to_string();
             of::create_case_with_setup(&path, overwrite, Some(profile), domain, options).await?;
             println!(
@@ -840,7 +909,8 @@ async fn new(
                 path.display()
             );
         }
-        None => {
+        (None, _) => {
+            anyhow::ensure!(!fit, crate::external_volume::FIT_NEEDS_MODEL);
             of::create_case_with_setup(&path, overwrite, None, domain, options).await?;
             println!("Created OpenFOAM case at {}", path.display());
         }
@@ -852,6 +922,26 @@ async fn new(
         }
     }
     Ok(())
+}
+
+/// What Fit to model did on the command line (#190), in metres like
+/// `--domain`: the clearances, the cell size and the region near the
+/// model, as the app's status says it.
+fn fitted_text(setup: &crate::domain::Setup) -> String {
+    use crate::external_volume as volume;
+    let mut text = format!(
+        "External volume fitted to the model: {} H downstream and {} H on every other side; cells of {} m",
+        volume::DOWNSTREAM_H,
+        volume::OTHER_H,
+        setup.cell_size
+    );
+    if let Some((region, cell)) = volume::fit_region(setup) {
+        text += &format!(
+            " and a refinement region `{}` near the model with cells of {cell} m",
+            region.name()
+        );
+    }
+    text + "."
 }
 
 async fn mesh(path: std::path::PathBuf) -> Result<()> {
