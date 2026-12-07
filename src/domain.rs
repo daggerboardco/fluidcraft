@@ -614,7 +614,7 @@ pub enum RefinementRegion {
 /// (`snappyLayerDriver.C`), which holds levels up to 30. Beyond it the
 /// written level would be wrong or, from a saturated conversion, not a
 /// number the mesher reads at all.
-const MAX_LEVEL: u32 = 30;
+pub const MAX_LEVEL: u32 = 30;
 impl RefinementRegion {
     pub fn name(&self) -> &str {
         match self {
@@ -635,7 +635,15 @@ impl RefinementRegion {
     pub fn level(&self, base: f64) -> u32 {
         ((base / self.cell_size()).log2().round() as u32).max(1)
     }
-    fn bounds(&self) -> BoundingBox {
+    /// About how many cells the region holds with the base cell size
+    /// `base`: its box divided at its level's cell size, as
+    /// [`cell_count`] divides the External volume. The cells of the
+    /// transition around it and of the model inside it are not counted.
+    pub fn cell_estimate(&self, base: f64) -> f64 {
+        cell_count(&self.bounds(), base / 2f64.powi(self.level(base) as i32))
+    }
+    /// The box the region covers.
+    pub fn bounds(&self) -> BoundingBox {
         match self {
             Self::Box { min, max, .. } => BoundingBox {
                 min: *min,
