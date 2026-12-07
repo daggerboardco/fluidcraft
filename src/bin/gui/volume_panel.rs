@@ -105,7 +105,7 @@ impl Workspace {
             .units
             .unit("cell_size", fluidcraft::units::Quantity::Length);
         self.status = format!(
-            "External volume fitted to the model: {} H downstream and {} H on every other side; background cell size {}.",
+            "External volume fitted to the model: {} H downstream and {} H on every other side; cells of {}.",
             fluidcraft::external_volume::DOWNSTREAM_H,
             fluidcraft::external_volume::OTHER_H,
             super::domain_editor::length_text(unit, self.domain.setup.cell_size)

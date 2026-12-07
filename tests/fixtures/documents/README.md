@@ -23,11 +23,12 @@ version 2's `unit_system`; My Materials reads, saves and reads again.
 | `before-158-advection` | #58 (`5fb48b8`) | as `before-58-step-bodies`, and the view says how its hidden bodies are numbered: `"bodies": "file"` with `body:2` hidden (`view_geometry` in `patch.json`); no Solve settings |
 | `before-160-run-control` | #159 (merge of #157's `730cb88` into #159, `28def72`) | as `before-158-advection`, and the Scenario's Solve settings (`solve_settings`) with first-order advection; the External volume's outer faces (`domain_setup.outer_faces`) with a wall below; no run control |
 | `before-182-external-volume-faces` | #160 (merge of #157's `2418009` into #160, `de00cff`) | as `before-160-run-control`, and run control in the Solve settings (`solve_settings.run_control`) |
+| `before-169-generated-box` | `82e5122` (main before #169) | the `current` format, but External flow without the External volume's size: `domain_enabled` false |
 | `current` | #182 (`feat/external-faces-182`, from #157's `fecc90b`) | as `before-182-external-volume-faces`, with the External volume's faces in `domain_setup.faces` instead of `inlet_velocity`, `outlet_pressure_pa` and `outer_faces` |
 
 The numbers in the folder names before `before-123-templates` are pull requests and
 issues of the previous repository ([previous numbers](../../../docs/previous-numbers.md));
-`before-123-templates`, `before-58-step-bodies`, `before-158-advection`, `before-160-run-control` and `before-182-external-volume-faces` are this repository's #123, #58, #158, #160 and #182 (not the previous repository's #182 of `before-182-initial-conditions`).
+`before-123-templates`, `before-58-step-bodies`, `before-158-advection`, `before-160-run-control`, `before-169-generated-box` and `before-182-external-volume-faces` are this repository's #123, #58, #158, #160, #169 and #182 (not the previous repository's #182 of `before-182-initial-conditions`).
 
 Every study is the same: internal flow with inlet, outlet and wall regions, 3 ranks, a
 model in mm (`scale` 0.001), wall layers on, water at 300 K on the body, a 0.004 m cell
@@ -43,6 +44,11 @@ from `before-182-external-volume-faces`, run control too: 0.5 ms time steps to 2
 in `current`, the External volume's six faces in `domain_setup.faces` (#182): the inlet and outlet as before
 (a Velocity of 0.25 m/s on x-min, a Pressure of 120 Pa on x-max), a wall on y-min and on z-max alone, Slip/Symmetry
 on y-max and z-min, and none of the older keys.
+`before-169-generated-box` is the exception to "every study is the same": External flow (`internal` null),
+3 ranks, a model in mm, wall layers on, `domain_enabled` and `flow_box_fits_model` false and an envelope
+(0 to 2 m, 0.05 m cells) that its case never used, with a Velocity of 0.25 m/s on x-min, a Pressure of 0 Pa
+on x-max and a wall on y-min. Its test gives it a 20 mm cube as its model and checks that the case is
+written with the same mesh dictionaries and fields before and after the box is made explicit (#169).
 A file is the study's document (`study.flc`) and its Study folder's marker
 (`study/.fluidcraft-study`); the tests copy both to a temporary folder before opening.
 Each folder's `patch.json` holds what regenerates it: `setup`, the study's whole saved

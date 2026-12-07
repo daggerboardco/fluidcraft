@@ -953,7 +953,7 @@ fn solve_warns_of_short_clearances_and_a_coarse_cell() {
         .find(|(_, stage)| *stage == MESH)
         .expect("cell warning");
     assert!(
-        cell.0.starts_with("Mesh: the background cell size (")
+        cell.0.starts_with("Mesh: the cell size (")
             && cell
                 .0
                 .contains(" mm) is larger than half the model's smallest extent ("),

@@ -600,7 +600,7 @@ impl Workspace {
         }
         if self.volume_selected() {
             format!(
-                "{size} Selected, with a handle on each face: drag a handle to move that face along its normal, snapping to round values in {}, with its clearance shown while dragging; each drag is one Move External volume face. By keyboard, type the clearances or extents in the External volume settings in the task pane (Enter on its row under Geometry opens them as a dialog).",
+                "{size} Selected, with a handle on each face: drag a handle to move that face along its normal, snapping to round values in {}, with its clearance shown while dragging; each drag is one Move External volume face. By keyboard, type the clearances or extents in the External volume settings beside the view (Enter on its row under Geometry opens them as a dialog).",
                 unit.symbol()
             )
         } else {

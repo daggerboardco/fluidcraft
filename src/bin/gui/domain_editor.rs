@@ -525,7 +525,7 @@ impl Editor {
             fluidcraft::external_volume::cell_too_coarse(self.setup.cell_size, &model?)?;
         let unit = self.units.unit("cell_size", Quantity::Length);
         Some(format!(
-            "Mesh: the background cell size ({}) is larger than half the model's smallest extent ({}); the mesh may not resolve the model's thinnest part. Use a smaller cell size or a refinement region.",
+            "Mesh: the cell size ({}) is larger than half the model's smallest extent ({}); the mesh may not resolve the model's thinnest part. Use a smaller cell size or a refinement region.",
             length_text(unit, cell),
             length_text(unit, limit)
         ))
