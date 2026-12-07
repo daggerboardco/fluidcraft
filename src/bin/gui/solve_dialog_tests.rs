@@ -150,6 +150,29 @@ fn type_over(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, text: &
     frame_at(app, ctx, size, vec![]);
 }
 
+/// The centre, in points, of the first node `is` picks.
+fn centre_of(
+    output: &egui::FullOutput,
+    is: impl Fn(&egui::accesskit::Node) -> bool,
+) -> Option<egui::Pos2> {
+    let p = output.pixels_per_point as f64;
+    let t = output.platform_output.accesskit_update.clone().unwrap();
+    let bounds = t
+        .nodes
+        .iter()
+        .find(|(_, n)| is(n))
+        .and_then(|(_, n)| n.bounds())?;
+    Some(egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.0 / p) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0 / p) as f32,
+    ))
+}
+
+/// The centre of the node named `name`.
+fn named_centre(output: &egui::FullOutput, name: &str) -> egui::Pos2 {
+    centre_of(output, |n| n.label() == Some(name)).unwrap_or_else(|| panic!("{name} drawn"))
+}
+
 /// The live status nodes the dialog shows.
 fn statuses(output: &egui::FullOutput) -> Vec<String> {
     let t = output.platform_output.accesskit_update.clone().unwrap();
@@ -340,23 +363,13 @@ fn the_solve_row_its_menu_and_the_ribbon_open_the_dialog() {
     app.ribbon.tab = crate::ribbon::Tab::Setup;
     // The Ribbon's Solve: the button described as the tree's Solve.
     let out = frame_at(&mut app, &ctx, size, vec![]);
-    let p = out.pixels_per_point as f64;
-    let t = out.platform_output.accesskit_update.clone().unwrap();
-    let bounds = t
-        .nodes
-        .iter()
-        .find(|(_, n)| {
-            n.role() == Role::Button
-                && n.label() == Some("Solve")
-                && n.description()
-                    .is_some_and(|d| d.contains("Design study tree"))
-        })
-        .and_then(|(_, n)| n.bounds())
-        .expect("the Ribbon's Solve");
-    let at = egui::pos2(
-        ((bounds.x0 + bounds.x1) / 2.0 / p) as f32,
-        ((bounds.y0 + bounds.y1) / 2.0 / p) as f32,
-    );
+    let at = centre_of(&out, |n| {
+        n.role() == Role::Button
+            && n.label() == Some("Solve")
+            && n.description()
+                .is_some_and(|d| d.contains("Design study tree"))
+    })
+    .expect("the Ribbon's Solve");
     frame_at(&mut app, &ctx, size, vec![egui::Event::PointerMoved(at)]);
     for pressed in [true, false] {
         frame_at(
@@ -400,7 +413,23 @@ fn solve_in_the_dialog_runs_with_its_settings() {
     }
     // A modal's first frame lays it out unseen.
     frame_at(&mut app, &ctx, size, vec![]);
-    assert!(click_named(&mut app, &ctx, size, SOLVE_BUTTON_NAME));
+    // Clicked, and checked on the frame of the click: the document capture
+    // that the run waits for finishes on a later frame.
+    let at = named_centre(&frame_at(&mut app, &ctx, size, vec![]), SOLVE_BUTTON_NAME);
+    frame_at(&mut app, &ctx, size, vec![egui::Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: NONE,
+            }],
+        );
+    }
     assert!(app.solve_dialog.is_none(), "{}", app.status);
     assert_eq!(
         app.solve_settings.settings,

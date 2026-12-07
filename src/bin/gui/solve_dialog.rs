@@ -238,13 +238,16 @@ fn control_tab(
             let mut field =
                 |ui: &mut egui::Ui, name: &str, unit: &str, text: &mut String, hint: &str| {
                     let label = ui.add_enabled(enabled, egui::Label::new(name));
+                    // A grid cell sizes a text field to its column: give
+                    // it room for a value like 0.0005.
                     let edit = ui
-                        .add_enabled(
-                            enabled,
-                            egui::TextEdit::singleline(text)
-                                .desired_width(110.0)
-                                .hint_text(hint),
-                        )
+                        .add_enabled_ui(enabled, |ui| {
+                            ui.add_sized(
+                                [110.0, ui.spacing().interact_size.y],
+                                egui::TextEdit::singleline(text).hint_text(hint),
+                            )
+                        })
+                        .inner
                         .labelled_by(label.id);
                     let accessible = if unit.is_empty() {
                         name.to_owned()
