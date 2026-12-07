@@ -273,3 +273,25 @@ async fn the_case_keeps_every_faces_condition() {
     );
     assert_eq!(kept.get("inlet_velocity"), None, "{kept}");
 }
+
+/// #192: `near_model` is the name of the refinement region Fit to model
+/// makes, which each Fit replaces; `--domain` refuses it for a region, so a
+/// region given on the command line is never taken for Fit's.
+#[test]
+fn domain_refuses_fits_region_name() {
+    let region = |name: &str| {
+        format!(
+            r#"{{"envelope_min":[0,0,0],"envelope_max":[1,1,1],"fluid_point":[0.05,0.05,0.05],"cell_size":0.1,"refinement_regions":[{{"name":"{name}","shape":"box","min":[0.2,0.2,0.2],"max":[0.4,0.4,0.4],"cell_size":0.05}}]}}"#
+        )
+    };
+    let error = refused(&region("near_model"));
+    assert!(
+        error.contains(r#"Refinement region "near_model": the name is kept for the region Fit to model makes near the model; rename the region"#),
+        "{error}"
+    );
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = dir.path().join("case");
+    let case_arg = case.display().to_string();
+    let given = region("near_model_2");
+    Args::try_parse_from(["fluidcraft", "new", case_arg.as_str(), "--domain", &given]).unwrap();
+}

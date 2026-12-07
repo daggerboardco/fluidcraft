@@ -148,55 +148,108 @@ pub fn fit(setup: &mut Setup, model: &BoundingBox) {
     setup.fluid_point = std::array::from_fn(|i| model.min[i] - 0.5 * clear[2 * i]);
     setup.cell_size = fit_cell_size(&setup.envelope(), model);
     setup.refinement_regions.retain(|r| r.name() != FIT_REGION);
-    if let Some((background, region)) = near_model(setup.cell_size, model) {
-        setup.cell_size = background;
-        setup.refinement_regions.push(region);
+    if let Some(near) = near_model(&setup.envelope(), setup.cell_size, model) {
+        setup.cell_size = near.background;
+        setup.refinement_regions.push(near.region);
     }
 }
 
-/// The background cell size and the refinement region around `model` that
-/// Fit uses when the background cell `capped` (the finest the cell cap
-/// allows) is coarser than half the model's smallest extent (#192); `None`
-/// when it isn't, or when no level the mesher takes reaches it.
+/// The most cells the mesher makes in all, refinement included: the
+/// `maxGlobalCells` written in an External flow case's snappyHexMeshDict
+/// ([`crate::meshing::MeshingConfig`]). snappyHexMesh stops marking cells
+/// for refinement once the mesh would pass it
+/// (`meshRefinement::markInternalRefinement`, OpenFOAM 14), so a region
+/// that needs more is cut short.
+pub fn mesher_cell_limit() -> f64 {
+    crate::meshing::MeshingConfig::default().max_global_cells as f64
+}
+
+/// The refinement region Fit adds near the model and the cell size it
+/// goes with ([`near_model`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NearModel {
+    /// The External volume's cell size.
+    pub background: f64,
+    pub region: RefinementRegion,
+    /// The mesher's cell limit kept the region's cells coarser than half
+    /// the model's smallest extent ([`mesher_cell_limit`]).
+    pub limited: bool,
+}
+
+/// The External volume's cell size and the refinement region around
+/// `model` that Fit uses in `envelope` when the cell `capped` (the finest
+/// the cell cap allows) is coarser than half the model's smallest extent
+/// (#192); `None` when it isn't, or when no level the mesher takes fits.
 ///
 /// The region's cells are half the smallest extent, `limit`, and the
-/// background cell is `limit` doubled `L` times, the least `L` that is no
-/// finer than `capped`: the mesher refines in halving steps
+/// External volume's cell is `limit` doubled `L` times, the least `L`
+/// that is no finer than `capped`: the mesher refines in halving steps
 /// (docs/adr/0012), so the region's level is exactly `L` and its cells
-/// exactly `limit`, never up to a step finer (8 times the cells). The
-/// background is at most twice `capped`, so it stays within the cap.
+/// exactly `limit`, never up to a step finer (8 times the cells). The cell
+/// is at most twice `capped`, so the box stays within the cap. When the
+/// box's cells and the region's estimate ([`RefinementRegion::cell_estimate`])
+/// would pass the mesher's limit ([`mesher_cell_limit`]), the region takes
+/// the finest level that keeps them within it, and says so (`limited`).
 ///
-/// The region is the model's bounds and one background cell on every
-/// side. snappyHexMesh refines a cell inside a region by its centre, level
-/// by level from the background; a cell touching the model's bounds has its
-/// centre within half a background cell of them, so a margin of one cell
-/// refines every such cell, at every level, down to the region's level,
-/// and the transition to coarser cells (`nCellsBetweenLevels`) lies
-/// outside, away from the model.
-pub fn near_model(capped: f64, model: &BoundingBox) -> Option<(f64, RefinementRegion)> {
+/// The region is the model's bounds and one External volume cell on every
+/// side. snappyHexMesh refines a cell for a region by its centre: OpenFOAM
+/// 14's `meshRefinement::markInternalRefinement`
+/// (`meshRefinementRefine.C`) tests each cell's centre with
+/// `refinementRegions::findHigherLevel`, level by level from the
+/// background. A cell touching the model's bounds has its centre within
+/// half a cell of them, so a margin of one cell refines every such cell,
+/// at every level, down to the region's level, and the transition to
+/// coarser cells (`nCellsBetweenLevels`) lies outside, away from the model.
+pub fn near_model(envelope: &BoundingBox, capped: f64, model: &BoundingBox) -> Option<NearModel> {
     let limit = CELL_OF_SMALLEST * smallest(model);
     if !(limit.is_finite() && limit > 0.) {
         return None;
     }
     cell_too_coarse(capped, model)?;
-    let level = (capped / limit).log2().ceil();
-    if !(1. ..=f64::from(MAX_LEVEL)).contains(&level) {
+    let wanted = (capped / limit).log2().ceil();
+    if !(1. ..=f64::from(MAX_LEVEL)).contains(&wanted) {
         return None;
     }
-    let background = limit * 2f64.powi(level as i32);
-    let region = RefinementRegion::Box {
-        name: FIT_REGION.into(),
-        min: model.min.map(|v| v - background),
-        max: model.max.map(|v| v + background),
-        cell_size: limit,
-    };
-    Some((background, region))
+    let wanted = wanted as u32;
+    let background = limit * 2f64.powi(wanted as i32);
+    let box_cells = cells(envelope, background);
+    (1..=wanted).rev().find_map(|level| {
+        let region = RefinementRegion::Box {
+            name: FIT_REGION.into(),
+            min: model.min.map(|v| v - background),
+            max: model.max.map(|v| v + background),
+            cell_size: background / 2f64.powi(level as i32),
+        };
+        (box_cells + region.cell_estimate(background) <= mesher_cell_limit()).then(|| NearModel {
+            background,
+            region,
+            limited: level < wanted,
+        })
+    })
+}
+
+/// Whether Fit can resolve `model` in `envelope`: the cells it chooses,
+/// with its region near the model if it needs one, are no larger than
+/// half the model's smallest extent within the mesher's cell limit.
+pub fn resolvable(envelope: &BoundingBox, model: &BoundingBox) -> bool {
+    let capped = fit_cell_size(envelope, model);
+    cell_too_coarse(capped, model).is_none()
+        || near_model(envelope, capped, model).is_some_and(|near| !near.limited)
+}
+
+/// The refinement region Fit made near the model in `setup`, and the size
+/// of its cells.
+pub fn fit_region(setup: &Setup) -> Option<(&RefinementRegion, f64)> {
+    let region = (setup.refinement_regions.iter()).find(|r| r.name() == FIT_REGION)?;
+    let base = setup.cell_size;
+    Some((region, base / 2f64.powi(region.level(base) as i32)))
 }
 
 /// The size of the cells around `model` in `setup`'s mesh: the finest
-/// level of a refinement region that holds the model and half a
-/// background cell around it (so the mesher refines every cell touching
-/// the model, [`near_model`]), else the background cell size.
+/// level of a refinement region that holds the model and half an External
+/// volume cell around it (so the mesher refines every cell touching the
+/// model by its centre, [`near_model`]), else the External volume's cell
+/// size.
 pub fn cell_near_model(setup: &Setup, model: &BoundingBox) -> f64 {
     let base = setup.cell_size;
     let half = 0.5 * base;
@@ -423,6 +476,50 @@ mod tests {
         setup.validate(Some(plate())).unwrap();
     }
 
+    /// #192, AC3: the background and the region's estimate stay within the
+    /// mesher's cell limit. The plate's do at level 4; a 2 × 200 × 300 mm
+    /// sheet would need 1 mm cells over a 130 × 328 × 428 mm region (about
+    /// 18 million), so Fit takes the finest level within the limit, says
+    /// the sheet can't be resolved, and the cells near it stay too coarse.
+    #[test]
+    fn fit_keeps_the_background_and_the_region_within_the_meshers_limit() {
+        let total = |setup: &Setup| {
+            cells(&setup.envelope(), setup.cell_size)
+                + (setup.refinement_regions.iter())
+                    .map(|r| r.cell_estimate(setup.cell_size))
+                    .sum::<f64>()
+        };
+        let mut setup = Setup::default();
+        fit(&mut setup, &plate());
+        assert!(total(&setup) <= mesher_cell_limit(), "{}", total(&setup));
+        assert!(resolvable(&setup.envelope(), &plate()));
+        let sheet = BoundingBox {
+            min: [0.; 3],
+            max: [0.002, 0.2, 0.3],
+        };
+        let mut setup = Setup::default();
+        fit(&mut setup, &sheet);
+        assert!(close(setup.cell_size, 0.064), "{}", setup.cell_size);
+        assert!(total(&setup) <= mesher_cell_limit(), "{}", total(&setup));
+        let (region, cell) = fit_region(&setup).expect("a region within the limit");
+        let level = region.level(setup.cell_size);
+        assert_eq!(level, 3);
+        assert!(close(cell, 0.008), "{cell}");
+        // One level finer would pass the limit.
+        let finer = RefinementRegion::Box {
+            name: FIT_REGION.into(),
+            min: region.bounds().min,
+            max: region.bounds().max,
+            cell_size: cell / 2.,
+        };
+        assert!(
+            cells(&setup.envelope(), setup.cell_size) + finer.cell_estimate(setup.cell_size)
+                > mesher_cell_limit()
+        );
+        assert!(cell_too_coarse(cell_near_model(&setup, &sheet), &sheet).is_some());
+        assert!(!resolvable(&setup.envelope(), &sheet));
+    }
+
     /// #192 at the case writer: the plate's snappyHexMeshDict refines the
     /// region around it to level 4 (32 mm halved 4 times: 2 mm, half the
     /// plate's thickness), and blockMesh keeps the coarse background.
@@ -498,16 +595,25 @@ mod tests {
             min: [0.; 3],
             max: [0.3, 0.2, 0.],
         };
-        assert!(near_model(0.02, &sheet).is_none());
+        let envelope = BoundingBox {
+            min: [-1.; 3],
+            max: [1.; 3],
+        };
+        assert!(near_model(&envelope, 0.02, &sheet).is_none());
         let foil = BoundingBox {
             min: [0.; 3],
             max: [1e-12, 0.2, 0.3],
         };
-        assert!(near_model(0.02, &foil).is_none());
-        assert!(near_model(0.002, &plate()).is_none());
-        let (background, region) = near_model(0.0021, &plate()).unwrap();
-        assert!(close(background, 0.004));
-        assert_eq!(region.level(background), 1);
+        assert!(near_model(&envelope, 0.02, &foil).is_none());
+        assert!(near_model(&envelope, 0.002, &plate()).is_none());
+        let around = BoundingBox {
+            min: [-0.05; 3],
+            max: [0.15; 3],
+        };
+        let near = near_model(&around, 0.0021, &plate()).unwrap();
+        assert!(close(near.background, 0.004));
+        assert_eq!(near.region.level(near.background), 1);
+        assert!(!near.limited);
     }
 
     #[test]

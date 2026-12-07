@@ -373,6 +373,7 @@ fn parse_domain(text: &str) -> std::result::Result<Box<SetupJson>, String> {
         .setup(crate::pressure::DEFAULT_PROPERTIES_DENSITY)
         .map_err(|e| e.to_string())?;
     setup.validate(None).map_err(|e| e.to_string())?;
+    setup.refuse_fit_region_name().map_err(|e| e.to_string())?;
     Ok(Box::new(json))
 }
 

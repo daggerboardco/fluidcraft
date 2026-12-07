@@ -614,7 +614,7 @@ pub enum RefinementRegion {
 /// (`snappyLayerDriver.C`), which holds levels up to 30. Beyond it the
 /// written level would be wrong or, from a saturated conversion, not a
 /// number the mesher reads at all.
-pub const MAX_LEVEL: u32 = 30;
+pub(crate) const MAX_LEVEL: u32 = 30;
 impl RefinementRegion {
     pub fn name(&self) -> &str {
         match self {
@@ -866,6 +866,20 @@ impl Setup {
                 "Imported solid bounds must fit strictly inside the envelope"
             );
             ensure!((0..3).any(|i| self.fluid_point[i] < s.min[i] || self.fluid_point[i] > s.max[i]), "External fluid point must be outside the solid bounding box; internal-volume extraction is unsupported");
+        }
+        Ok(())
+    }
+    /// Refuse a refinement region given by hand (the command line's
+    /// `--domain`) named as the one Fit to model makes near the model
+    /// ([`crate::external_volume::FIT_REGION`], #192): each Fit replaces
+    /// that region, so a region of the user's must have another name.
+    pub fn refuse_fit_region_name(&self) -> Result<()> {
+        let fit = crate::external_volume::FIT_REGION;
+        for region in &self.refinement_regions {
+            ensure!(
+                region.name() != fit,
+                "Refinement region {fit:?}: the name is kept for the region Fit to model makes near the model; rename the region"
+            );
         }
         Ok(())
     }
