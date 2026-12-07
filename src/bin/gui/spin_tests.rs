@@ -323,7 +323,7 @@ fn arrow_keys_in_the_environment_dialog_step_its_value_and_apply_is_one_command(
 
 #[test]
 fn arrow_keys_step_wall_layers_within_its_range() {
-    // Number of layers in Mesh sizes… (#152), 1 to 20.
+    // Number of layers in Mesh sizes… (#29), 1 to 20.
     let layers = |app: &Workspace| {
         (app.mesh_dialog.as_ref().unwrap().draft.internal.as_ref())
             .unwrap()
@@ -403,7 +403,7 @@ fn no_accessibility_id_changes_kind_between_setup_branches() {
             }
             // Ranks on Solve (the boundary values are in the Boundary
             // condition dialog since #150, the mesh's in Mesh sizes… since
-            // #152).
+            // #29).
             assert!(!spins.is_empty(), "{size:?}: {spins:?}");
             // No node, of any kind, changes kind from one branch to another.
             for (id, kinds) in &seen {

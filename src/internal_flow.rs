@@ -623,7 +623,7 @@ impl InternalFlow {
                 .unwrap_or_else(|| guess_boundary(name));
             self.boundaries.insert(name.to_string(), boundary);
         }
-        // A surface the model no longer has keeps no mesh size (#152).
+        // A surface the model no longer has keeps no mesh size (#29).
         let names: Vec<&str> = regions.iter().map(AsRef::as_ref).collect();
         self.sizes.retain(|name, _| names.contains(&name.as_str()));
     }
@@ -2213,7 +2213,7 @@ mod tests {
                 ("wall".into(), Boundary::Wall {}),
             ])
         );
-        // A region the model no longer has loses its mesh size (#152).
+        // A region the model no longer has loses its mesh size (#29).
         assert_eq!(flow.sizes, BTreeMap::from([("inlet".into(), 0.5)]));
         flow.validate_regions(&surface).unwrap();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();

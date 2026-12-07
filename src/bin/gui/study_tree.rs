@@ -1297,7 +1297,7 @@ impl Workspace {
         // selected faces), and each condition's (Edit, Remove).
         let boundary_menu = self.boundary_menu_items();
         let boundary_menu_fn = move || boundary_menu.clone();
-        // The Mesh branch's menu (#152).
+        // The Mesh branch's menu (#29).
         let mesh_menu = self.mesh_menu_items();
         let mesh_menu_fn = move || mesh_menu.clone();
         let condition_menu_fns: Vec<Box<dyn Fn() -> Vec<kit::menu::Item>>> = conditions

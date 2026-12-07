@@ -139,7 +139,7 @@ const COLLIDING_READS: [(&str, &str); 2] = [
 /// COMMAND entry names one. Field `*` is any setting, for the command
 /// layer itself and document replacement. Every entry must still match a
 /// write (a stale entry fails the test).
-pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 24] = [
+pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 23] = [
     // The command layer: these functions are what a command runs.
     ("commands.rs", "write", "*", "", "the command layer: a command's value written"),
     ("commands.rs", "put_model", "*", "", "the command layer: Undo and Redo of Import geometry"),
@@ -153,6 +153,7 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 24] = [
         "the command layer: Import geometry's flow box fit, kept in the import's result so Undo puts it back (docs/adr/0023)",
     ),
     ("boundary_conditions.rs", "put_boundaries", "domain", "", "the command layer: a boundary-conditions command"),
+    ("mesh_sizes.rs", "put_mesh", "*", "", "the command layer: a mesh-sizes command, the dialog's Apply (#29)"),
     ("geometry_import.rs", "import_model", "face_names", "", "run by the Import geometry command, which records the names"),
     ("geometry_import.rs", "import_model", "face_fingerprints", "", "run by the Import geometry command, which records them"),
     // Document replacement (Open, New, Close, recovery, a scenario switch).
@@ -179,8 +180,6 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 24] = [
     // the dialog its issue specifies, which must make them commands.
     ("physics.rs", "set_flow_type", "domain", "self.domain.set_internal(", "NOT YET A COMMAND: Flow type (Physics); #125"),
     ("physics.rs", "physics_stage", "domain", "self.domain.momentum_settings(", "NOT YET A COMMAND: Momentum settings; Solve dialog #30"),
-    ("gui.rs", "editor", "domain", "self.domain.mesh_settings(", "NOT YET A COMMAND: the Mesh panel's settings; Mesh Sizes dialog #29"),
-    ("gui.rs", "editor", "layers", "&mut self.layers", "NOT YET A COMMAND: the Mesh panel's wall layers; Mesh Sizes dialog #29"),
     (
         "geometry_dialogs.rs",
         "geometry_dialog_ui",

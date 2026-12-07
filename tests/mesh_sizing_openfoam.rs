@@ -1,4 +1,4 @@
-//! Opt-in check of Autosize on the pipe example (#152): the app's STEP-face
+//! Opt-in check of Autosize on the pipe example (#29): the app's STEP-face
 //! import, Autosize, the case writer and the OpenFOAM mesher. Needs the
 //! OpenFOAM Foundation 14 environment and the STEP converter:
 //!
@@ -112,7 +112,7 @@ async fn mesh(case: &Path, stl: &Path, flow: InternalFlow) -> Meshed {
             add_layers: false,
         }),
         Some(&setup),
-        &fluidcraft::initial::FieldInputs::default(),
+        &fluidcraft::of::CaseOptions::default(),
     )
     .await
     .unwrap();

@@ -65,11 +65,11 @@ pub(super) const IMPORT_GEOMETRY: &str = "Import geometry";
 pub(super) const BOUNDARY_CONDITION: &str = "Boundary condition";
 /// The name of removing a boundary condition: its faces become walls.
 pub(super) const REMOVE_BOUNDARY_CONDITION: &str = "Remove boundary condition";
-/// The name of Mesh sizes…'s Apply (#152).
+/// The name of Mesh sizes…'s Apply (#29).
 pub(super) const EDIT_MESH_SIZES: &str = "Edit mesh sizes";
-/// The name of Autosize (#152).
+/// The name of Autosize (#29).
 pub(super) const AUTOSIZE: &str = "Autosize";
-/// The name of the Mesh branch's Remove all (#152).
+/// The name of the Mesh branch's Remove all (#29).
 pub(super) const REMOVE_ALL_SIZES: &str = "Remove all mesh sizes";
 /// Import geometry commands, newest first, that keep the bytes of the
 /// model they replaced and of its preview (see the module documentation).
@@ -106,7 +106,7 @@ pub(super) enum Change {
     Model(Box<ModelState>),
     /// Every boundary condition, whole (#150).
     Boundaries(Box<super::boundary_conditions::BoundaryState>),
-    /// Every mesh setting of the Mesh branch, whole (#152).
+    /// Every mesh setting of the Mesh branch, whole (#29).
     Mesh(Box<super::mesh_sizes::MeshState>),
     /// Several values changed by one command, written in order and undone
     /// together: Edit material with the units it keeps (#174).

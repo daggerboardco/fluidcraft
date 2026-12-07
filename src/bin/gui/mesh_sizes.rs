@@ -1,4 +1,4 @@
-//! Mesh sizing (#152, #135, docs/adr/0012, CONTEXT.md **Mesh sizing**):
+//! Mesh sizing (#29, #28, docs/adr/0012, CONTEXT.md **Mesh sizing**):
 //! the Mesh branch has no task pane. Its right-click menu (and the Ribbon's
 //! Mesh and Autosize) holds **Mesh sizes…**, **Autosize**, **Generate
 //! mesh** and **Remove all**. The **Mesh sizes** dialog shows each surface

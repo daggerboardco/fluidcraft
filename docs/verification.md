@@ -67,7 +67,7 @@ take no layers and are not checked. `scripts/layer_criteria.py` applies them.
 
 | # | Quantity | Minimum | Why | Status |
 |---|---|---|---|---|
-| M1 | Covered area: share of the wall's area with at least one layer | 95 % | gaps leave cells with no wall resolution | approved; not enforced until one measured run with ADR 0012's layer settings is recorded (#152) |
+| M1 | Covered area: share of the wall's area with at least one layer | 95 % | gaps leave cells with no wall resolution | approved; not enforced until one measured run with ADR 0012's layer settings is recorded (#29) |
 | M2 | Full-layer area: share with every requested layer | 80 % | layers collapse first near concave corners and feature edges | same |
 | M3 | Thickness: median over covered faces of the actual / requested stack height | 0.75 | a thinner stack moves the first cell and the y+ the wall treatment sees | same |
 

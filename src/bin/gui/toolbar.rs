@@ -209,7 +209,7 @@ impl Workspace {
             return;
         }
         // Solve before there is a mesh runs Autosize first when no size is
-        // set (CONTEXT.md **Solve**, #152): the mesh it then needs is sized.
+        // set (CONTEXT.md **Solve**, #29): the mesh it then needs is sized.
         // When it can't (no model yet), the readiness list says why.
         if !self.disk.mesh && self.needs_autosize() && self.fluid_surface().is_ok() {
             self.autosize();

@@ -81,7 +81,7 @@ pub(super) const SETUP: [Tool; 8] = [
     tool("Boundary Conditions", Branch::BoundaryConditions),
     tool("Initial Conditions", Branch::InitialConditions),
     tool("Mesh", Branch::Mesh),
-    // Setup › Mesh › Autosize (CONTEXT.md **Autosize**, #152).
+    // Setup › Mesh › Autosize (CONTEXT.md **Autosize**, #29).
     action(
         "Autosize",
         Branch::Mesh,

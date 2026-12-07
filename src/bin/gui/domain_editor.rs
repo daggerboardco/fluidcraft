@@ -574,7 +574,7 @@ mod tests {
         use egui::accesskit::{Action, ActionData, ActionRequest, TreeId, TreeUpdate};
         type Field = fn(&Editor) -> f64;
         // Stage (0 Flow box, 2 Physics), name, internal flow, stored value.
-        // (The Mesh lengths are in Mesh sizes…, #152: mesh_sizes_tests.)
+        // (The Mesh lengths are in Mesh sizes…, #29: mesh_sizes_tests.)
         let fields: [(u8, &str, bool, Field); 4] = [
             (0, "Envelope minimum", false, |e| e.setup.envelope_min[0]),
             (0, "Envelope maximum", false, |e| e.setup.envelope_max[1]),

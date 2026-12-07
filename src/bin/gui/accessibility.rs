@@ -814,7 +814,7 @@ mod tests {
             ..Default::default()
         };
         app.domain.enabled = true;
-        // (Mesh's fields are in Mesh sizes…, #152: mesh_sizes_tests.)
+        // (Mesh's fields are in Mesh sizes…, #29: mesh_sizes_tests.)
         for (stage, label) in [
             (PHYSICS, "Flow type"),
             (PHYSICS, "Edit material…"),

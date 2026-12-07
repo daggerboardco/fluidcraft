@@ -1,4 +1,4 @@
-//! Mesh sizing on the Mesh branch (#152, #135): Autosize, Remove all and
+//! Mesh sizing on the Mesh branch (#29, #28): Autosize, Remove all and
 //! the dialog as named commands, the Size adjustment and the cell count,
 //! Manual sizes, wall layers, External flow, sizes carried through a
 //! condition's renaming (#150), Generate mesh and Solve running Autosize
@@ -529,7 +529,7 @@ fn strip_sizes(value: &mut serde_json::Value) -> usize {
     stripped
 }
 
-/// Review of #193: a study saved before mesh sizing has one cell size the
+/// Review of #43: a study saved before mesh sizing has one cell size the
 /// user chose. Reopened, it reads as Manual sizes at that size, so Solve
 /// (and Generate mesh) don't Autosize over it; a study whose sizes were
 /// removed with Remove all still autosizes.

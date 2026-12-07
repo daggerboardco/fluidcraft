@@ -15,7 +15,7 @@
 //! The bodies are the geometry pieces that take a material and, for
 //! External flow until the External volume is a piece (#101), the flow box
 //! around the model, which holds the fluid. A suppressed body, when
-//! Suppress exists (Mesh Sizes dialog, #152), will need no material.
+//! Suppress exists (Mesh Sizes dialog, #29), will need no material.
 //!
 //! Keyboard and screen reader: Shift+F10 or the Menu key on the Materials
 //! branch, a material row, an Unassigned row or a body row under them opens
@@ -543,7 +543,7 @@ impl Workspace {
 
     /// What Materials needs before Solve, each with the body it is for:
     /// a material for every Unassigned body, then a fluid for at least one.
-    /// A suppressed body (Mesh Sizes, #152) will be left out of this.
+    /// A suppressed body (Mesh Sizes, #29) will be left out of this.
     pub(super) fn material_needs(&self) -> Vec<(Option<String>, String)> {
         let keys = self.material_keys();
         if keys.is_empty() {
