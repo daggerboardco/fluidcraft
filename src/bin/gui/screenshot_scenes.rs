@@ -1972,7 +1972,11 @@ fn external_volume_169_scenes() {
         shot.click_at(&mut app, at, egui::PointerButton::Primary);
         shot.frame(&mut app, vec![egui::Event::PointerGone]);
         assert!(app.boundary_dialog.is_some(), "{}", app.status);
-        shot.snap(&mut app, &dir, &format!("volume-face-double-click-{suffix}"));
+        shot.snap(
+            &mut app,
+            &dir,
+            &format!("volume-face-double-click-{suffix}"),
+        );
 
         // The plate's cell size: on Mesh and in Messages.
         let mut app = plate_study(fixtures, MESH, &format!("volume-cell-{suffix}"));
