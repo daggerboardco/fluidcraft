@@ -61,18 +61,12 @@ pub(super) fn fit(rect: Rect, extent: f64, diagonal: f64, room: Option<f32>) -> 
         Some(room) => {
             let above = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - room));
             let centre = above.center();
-            // Clear of the view compass at the top right too (#169), in the
-            // narrowest view a branch has (beside the External volume's
-            // settings or a branch's panel): reserved as if the view were
-            // only as wide as its smaller side, which depends on its height
-            // alone, the same on every Setup branch, so the model keeps its
-            // size and place on each (#132).
-            let narrowest = Rect::from_min_max(
-                pos2(centre.x - side as f32 / 2.0, rect.top()),
-                pos2(centre.x + side as f32 / 2.0, rect.bottom()),
-            );
-            let (compass, radius) = super::compass_area(narrowest);
-            let compass = f64::from((compass.distance(centre) - radius).max(0.));
+            // Clear of the view compass's own corner at the top right too
+            // (#169): its circle and Home chip, from the view's size alone.
+            // The side panel is narrower in a small window, so no Setup
+            // branch's view is narrow enough for the compass to bind and the
+            // model keeps its size and place on each (#132).
+            let compass = f64::from(super::compass_distance(rect, centre).max(0.));
             let across = (side * 0.7)
                 .min(f64::from(above.height().max(1.)))
                 .min(2. * compass);

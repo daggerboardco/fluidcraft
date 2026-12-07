@@ -31,7 +31,7 @@ use fluidcraft::step_faces::FaceGroup;
 use std::sync::Arc;
 
 /// How near a handle the pointer must be to grab it, in points.
-const HANDLE_REACH: f32 = 10.0;
+pub(super) const HANDLE_REACH: f32 = 10.0;
 /// A handle's radius, in points.
 const HANDLE_RADIUS: f32 = 6.0;
 
@@ -421,17 +421,37 @@ impl Workspace {
 
     /// Each face handle of the box `faces` and where it is on screen: the
     /// face's centre.
+    /// A face seen face-on has its handle at the box's centre on screen,
+    /// where it can't be dragged along its normal, and two handles may fall
+    /// on one point: such a handle is left out, so the hit areas of those
+    /// drawn never overlap (#169). Its face is moved by typing.
     fn volume_handles(&self, faces: &[FaceGroup]) -> Option<Vec<(Face, egui::Pos2)>> {
         let cache = self.volume_cache.as_ref()?;
-        Some(
-            (Face::ALL.into_iter().zip(faces))
-                .map(|(face, group)| {
-                    let [a, _, c] = group.triangles[0];
-                    let centre = std::array::from_fn(|i| (a[i] + c[i]) * 0.5);
-                    (face, cache.to_screen(centre))
-                })
-                .collect(),
-        )
+        let mut box_centre = [0.; 3];
+        let mut kept: Vec<(Face, egui::Pos2)> = Vec::new();
+        let centres: Vec<(Face, [f64; 3])> = (Face::ALL.into_iter().zip(faces))
+            .map(|(face, group)| {
+                let [a, _, c] = group.triangles[0];
+                (face, std::array::from_fn(|i| (a[i] + c[i]) * 0.5))
+            })
+            .collect();
+        for (_, c) in &centres {
+            for i in 0..3 {
+                box_centre[i] += c[i] / 6.;
+            }
+        }
+        let middle = cache.to_screen(box_centre);
+        for (face, centre) in centres {
+            let at = cache.to_screen(centre);
+            let clear = at.distance(middle) > 2.0 * HANDLE_REACH
+                && kept
+                    .iter()
+                    .all(|(_, other)| other.distance(at) > 2.0 * HANDLE_REACH);
+            if clear {
+                kept.push((face, at));
+            }
+        }
+        Some(kept)
     }
 
     /// Start dragging face `face`'s handle, grabbed at `at`.
@@ -540,26 +560,34 @@ impl Workspace {
         let length = |metres| super::domain_editor::length_text(unit, metres);
         let envelope = self.domain.setup.envelope();
         let view = painter.clip_rect();
-        let (compass, compass_radius) = compass_area(view);
-        // The handles stay free to grab.
-        let mut taken: Vec<Rect> = (self
+        // The handles' hit areas stay free to grab.
+        let handles: Vec<Rect> = (self
             .volume_handles(&fluidcraft::domain::external_volume_faces(&envelope)))
         .unwrap_or_default()
         .into_iter()
-        .map(|(_, at)| Rect::from_center_size(at, vec2(2.0, 2.0) * (HANDLE_RADIUS + 2.0)))
+        .map(|(_, at)| Rect::from_center_size(at, vec2(2.0, 2.0) * HANDLE_REACH))
         .collect();
-        let mut label = |line: [egui::Pos2; 2], text: String, required: bool| {
-            let galley =
-                painter.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::WHITE);
-            let size = galley.size();
-            // At the box's end of the line, beyond the face: the labels
-            // spread out round the box rather than crowd the model.
-            let out = (line[1] - line[0]).normalized();
-            let anchor = line[1] + out * 10.0;
-            let centred = anchor - size / 2.0
-                + out * (size.x.abs() * out.x.abs() + size.y * out.y.abs()) / 2.0;
-            let candidates: Vec<egui::Pos2> = (0..10)
-                .flat_map(|step| {
+        let font = egui::FontId::proportional(12.0);
+        let size_of = |text: &str| {
+            painter
+                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+                .size()
+        };
+        // Where each label of `items` goes: each beyond its face, clear of
+        // the view's edges, the compass, the handles and the others. With
+        // `forced`, a label with no clear place near its face goes to the
+        // nearest clear place, else inside the view; without, the layout
+        // fails (None).
+        let place = |items: &[([egui::Pos2; 2], String)], forced: bool| -> Option<Vec<Rect>> {
+            let mut taken = handles.clone();
+            let mut placed = Vec::new();
+            for (line, text) in items {
+                let size = size_of(text);
+                let out = (line[1] - line[0]).normalized();
+                let anchor = line[1] + out * 10.0;
+                let centred =
+                    anchor - size / 2.0 + out * (size.x * out.x.abs() + size.y * out.y.abs()) / 2.0;
+                let candidates = (0..10).flat_map(|step| {
                     let shift = step as f32 * (size.y + 4.0);
                     [
                         centred + vec2(0.0, -shift),
@@ -567,85 +595,75 @@ impl Workspace {
                         centred + vec2(-shift, 0.0),
                         centred + vec2(shift, 0.0),
                     ]
-                })
-                .collect();
-            let clear = |rect: Rect| {
-                let nearest = rect.clamp(compass);
-                nearest.distance(compass) > compass_radius
-            };
-            let fits = |at: &egui::Pos2| {
-                let rect = Rect::from_min_size(*at, size).expand(3.0);
-                view.shrink(2.0).contains_rect(rect)
-                    && clear(rect)
-                    && !taken.iter().any(|t| t.intersects(rect))
-            };
-            // An optional label only near its face; a required one anywhere.
-            let near = |at: &&egui::Pos2| required || at.distance(centred) <= 2.0 * size.y + 8.0;
-            let at = match candidates.iter().filter(near).find(|at| fits(at)) {
-                Some(at) => *at,
-                // Upstream, downstream, a side and the face dragged are
-                // always shown: inside the view at least.
-                None if required => {
-                    let inside = view.shrink(5.0);
-                    egui::pos2(
-                        centred
-                            .x
-                            .clamp(inside.left(), (inside.right() - size.x).max(inside.left())),
-                        centred
-                            .y
-                            .clamp(inside.top(), (inside.bottom() - size.y).max(inside.top())),
-                    )
+                });
+                let fits = |at: &egui::Pos2| {
+                    let rect = Rect::from_min_size(*at, size).expand(3.0);
+                    view.shrink(2.0).contains_rect(rect)
+                        && clear_of_compass(view, rect)
+                        && !taken.iter().any(|t: &Rect| t.intersects(rect))
+                };
+                let near = |at: &egui::Pos2| forced || at.distance(centred) <= 2.0 * size.y + 8.0;
+                let at = match candidates.filter(near).find(fits) {
+                    Some(at) => at,
+                    None if forced => {
+                        let inside = view.shrink(5.0);
+                        egui::pos2(
+                            centred
+                                .x
+                                .clamp(inside.left(), (inside.right() - size.x).max(inside.left())),
+                            centred
+                                .y
+                                .clamp(inside.top(), (inside.bottom() - size.y).max(inside.top())),
+                        )
+                    }
+                    None => return None,
+                };
+                let rect = Rect::from_min_size(at, size).expand(3.0);
+                taken.push(rect);
+                placed.push(rect);
+            }
+            Some(placed)
+        };
+        let paint = |items: &[([egui::Pos2; 2], String)], rects: Vec<Rect>| {
+            for ((line, text), back) in items.iter().zip(rects) {
+                let stroke = egui::Stroke::new(1.3, Color32::WHITE);
+                painter.line_segment(*line, stroke);
+                for end in line {
+                    painter.circle_filled(*end, 2.5, Color32::WHITE);
                 }
-                None => return,
-            };
-            let back = Rect::from_min_size(at, size).expand(3.0);
-            taken.push(back);
-            let stroke = egui::Stroke::new(1.3, Color32::WHITE);
-            painter.line_segment(line, stroke);
-            for end in line {
-                painter.circle_filled(end, 2.5, Color32::WHITE);
+                // A leader from the face to a label placed away from it.
+                let nearest = back.clamp(line[1]);
+                if nearest.distance(line[1]) > 4.0 {
+                    painter.line_segment(
+                        [line[1], nearest],
+                        egui::Stroke::new(1.0, Color32::from_white_alpha(150)),
+                    );
+                }
+                painter.rect_filled(back, 3, Color32::from_black_alpha(190));
+                let galley = painter.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE);
+                painter.galley(back.shrink(3.0).min, galley, Color32::WHITE);
             }
-            // A leader from the face to a label placed away from it.
-            let nearest = back.clamp(line[1]);
-            if nearest.distance(line[1]) > 4.0 {
-                painter.line_segment(
-                    [line[1], nearest],
-                    egui::Stroke::new(1.0, Color32::from_white_alpha(150)),
-                );
-            }
-            painter.rect_filled(back, 3, Color32::from_black_alpha(190));
-            painter.galley(at, galley, Color32::WHITE);
         };
         let Some(model) = self.preview_bounds() else {
             if let Some(face) = dragging {
                 let mut at_box = envelope.center();
                 at_box[face.axis()] = face.coordinate(&envelope);
                 let point = cache.to_screen(at_box);
-                let text = format!("{}: {}", face.key(), length(at_box[face.axis()]));
-                label([point, point], text, true);
+                let items = [(
+                    [point, point],
+                    format!("{}: {}", face.key(), length(at_box[face.axis()])),
+                )];
+                if let Some(rects) = place(&items, true) {
+                    paint(&items, rects);
+                }
             }
             return;
         };
         let down = volume::downstream(&self.domain.setup.faces);
-        let ends = |face: Face| {
+        let item = |face: Face| {
             let (mut from, mut to) = (model.center(), model.center());
             from[face.axis()] = face.coordinate(&model);
             to[face.axis()] = face.coordinate(&envelope);
-            [cache.to_screen(from), cache.to_screen(to)]
-        };
-        // The face being dragged, then by role; one side is required.
-        let mut order: Vec<Face> = Face::ALL.to_vec();
-        let rank = |face: &Face| match (Some(*face) == dragging, volume::role(*face, down)) {
-            (true, _) => 0,
-            (_, volume::Role::Upstream) => 1,
-            (_, volume::Role::Downstream) => 2,
-            (_, volume::Role::Side) => 3,
-            (_, volume::Role::Above) => 4,
-            (_, volume::Role::Below) => 5,
-        };
-        order.sort_by_key(rank);
-        let mut side_shown = false;
-        for face in order {
             let role = volume::role(face, down);
             let clearance = volume::clearance(&envelope, &model, face);
             let text = if Some(face) == dragging {
@@ -659,12 +677,47 @@ impl Workspace {
             } else {
                 format!("{} {}", role.name(), length(clearance))
             };
-            let required = match role {
-                volume::Role::Upstream | volume::Role::Downstream => true,
-                volume::Role::Side => !std::mem::replace(&mut side_shown, true),
-                _ => false,
-            } || Some(face) == dragging;
-            label(ends(face), text, required);
+            ([cache.to_screen(from), cache.to_screen(to)], text)
+        };
+        // The face being dragged first, then by role.
+        let rank = |face: &Face| match (Some(*face) == dragging, volume::role(*face, down)) {
+            (true, _) => 0,
+            (_, volume::Role::Upstream) => 1,
+            (_, volume::Role::Downstream) => 2,
+            (_, volume::Role::Side) => 3,
+            (_, volume::Role::Above) => 4,
+            (_, volume::Role::Below) => 5,
+        };
+        let mut all: Vec<Face> = Face::ALL.to_vec();
+        all.sort_by_key(rank);
+        let items: Vec<_> = all.iter().map(|f| item(*f)).collect();
+        // All six when they fit near their faces; else upstream, downstream
+        // and the side facing the viewer (and the face being dragged).
+        if let Some(rects) = place(&items, false) {
+            return paint(&items, rects);
+        }
+        let toward = |face: &Face| -> f64 {
+            (0..3)
+                .map(|i| face.outward()[i] * cache.camera.back[i])
+                .sum()
+        };
+        let facing = (Face::ALL.into_iter())
+            .filter(|f| volume::role(*f, down) == volume::Role::Side)
+            .max_by(|a, b| toward(a).total_cmp(&toward(b)));
+        let few: Vec<Face> = all
+            .into_iter()
+            .filter(|f| {
+                Some(*f) == dragging
+                    || Some(*f) == facing
+                    || matches!(
+                        volume::role(*f, down),
+                        volume::Role::Upstream | volume::Role::Downstream
+                    )
+            })
+            .collect();
+        let items: Vec<_> = few.iter().map(|f| item(*f)).collect();
+        if let Some(rects) = place(&items, true) {
+            paint(&items, rects);
         }
     }
 
@@ -696,6 +749,16 @@ impl Workspace {
             .into_iter()
             .find(|(f, _)| *f == face)
             .map(|(_, p)| p)
+    }
+
+    /// Tests: every handle drawn, with where.
+    #[cfg(all(test, feature = "gui-tests"))]
+    pub(super) fn volume_handles_drawn(&self) -> Vec<(Face, egui::Pos2)> {
+        let Some(bounds) = self.volume_outline_box() else {
+            return Vec::new();
+        };
+        let faces = fluidcraft::domain::external_volume_faces(&bounds);
+        self.volume_handles(&faces).unwrap_or_default()
     }
 
     /// Tests: the drag in progress.

@@ -1095,6 +1095,7 @@ fn with_its_settings_open_the_box_keeps_clear_of_the_compass_and_the_dimensions(
                 .find(|(t, _)| t.starts_with("Dimensions:"))
                 .map(|(_, r)| *r)
                 .unwrap_or_else(|| panic!("{size:?}: no dimensions text"));
+            // The compass's own corner: its circle and its Home chip.
             for (what, area) in [
                 ("the compass", crate::compass_rect(view)),
                 ("the dimensions", dimensions),
@@ -1104,9 +1105,10 @@ fn with_its_settings_open_the_box_keeps_clear_of_the_compass_and_the_dimensions(
                     let mut x = area.left();
                     while x <= area.right() {
                         let at = egui::pos2(x, y);
-                        assert_eq!(
-                            cache.face_at(at),
-                            None,
+                        let covered =
+                            what == "the dimensions" || crate::compass_distance(view, at) <= 0.;
+                        assert!(
+                            !covered || cache.face_at(at).is_none(),
                             "{size:?} yaw {yaw} pitch {pitch}: the box under {what} at {at:?}"
                         );
                         x += 2.;
@@ -1155,15 +1157,58 @@ fn the_selected_box_shows_its_clearances_as_dimensions() {
                 "{size:?}: no {role}: {labels:?}"
             );
         }
+        // All six, or the three: upstream, downstream and the side facing
+        // the viewer (#169 review).
+        assert!(
+            labels.len() == 6 || labels.len() == 3,
+            "{size:?}: {labels:?}"
+        );
+        if labels.len() == 3 {
+            let cache = app.volume_cache.as_ref().unwrap();
+            let facing = [Face::YMin, Face::YMax]
+                .into_iter()
+                .max_by(|a, b| {
+                    let dot = |f: &Face| -> f64 {
+                        (0..3).map(|i| f.outward()[i] * cache.camera.back[i]).sum()
+                    };
+                    dot(a).total_cmp(&dot(b))
+                })
+                .unwrap();
+            let model = app.preview_bounds().unwrap();
+            let want = format!(
+                "Side {}",
+                crate::domain_editor::length_text(
+                    app.domain.clearance_unit(),
+                    fluidcraft::external_volume::clearance(
+                        &app.domain.setup.envelope(),
+                        &model,
+                        facing
+                    )
+                )
+            );
+            assert!(
+                labels.iter().any(|(t, _)| *t == want),
+                "{size:?}: {labels:?} not {want}"
+            );
+        }
+        // Clear of the handles' hit areas.
+        for (face, at) in app.volume_handles_drawn() {
+            for (text, rect) in &labels {
+                assert!(
+                    rect.clamp(at).distance(at) > crate::volume_view::HANDLE_REACH,
+                    "{size:?}: {text} over {face:?}'s handle"
+                );
+            }
+        }
         let view = app.volume_cache.as_ref().unwrap().rect;
-        let (compass, radius) = crate::compass_area(view);
+
         for (i, (text, rect)) in labels.iter().enumerate() {
             assert!(
                 view.contains_rect(*rect),
                 "{size:?}: {text} outside the view"
             );
             assert!(
-                rect.clamp(compass).distance(compass) > radius,
+                crate::clear_of_compass(view, *rect),
                 "{size:?}: {text} under the compass"
             );
             for (other, its) in &labels[i + 1..] {
@@ -1247,4 +1292,66 @@ fn a_saved_generated_box_is_settled_only_while_the_document_loads() {
     assert!(app.domain.generated(), "Undo's box stays as it was");
     assert_eq!(app.domain.setup, before);
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// #169 review: with its settings open beside the view, the selected box
+/// has room at 900×600 as at 1280×800: at least 150 px across on its widest
+/// screen axis in the default orbit, and its handles' hit areas never
+/// overlap, whichever way the view is orbited.
+#[test]
+fn the_selected_box_has_room_and_its_handles_never_overlap() {
+    let orbits = [
+        (0.65, 0.45),
+        (0., 0.),
+        (1.2, -0.6),
+        (2.4, 1.2),
+        (3.93, -0.62),
+        (0.785, 0.62),
+        (1.57, 0.3),
+    ];
+    for size in SIZES {
+        let (mut app, root) = pipe_on_geometry("volume-room");
+        let ctx = context();
+        app.select_volume();
+        for (yaw, pitch) in orbits {
+            app.fit();
+            (app.yaw, app.pitch) = (yaw, pitch);
+            frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+            let out = frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+            assert!(
+                node_id(out, "Downstream (x-max) [mm]").is_some(),
+                "{size:?}: its settings are open beside the view"
+            );
+            let cache = app.volume_cache.as_ref().expect("the box is drawn");
+            if (yaw, pitch) == (0.65, 0.45) {
+                let envelope = app.domain.setup.envelope();
+                let corners: Vec<egui::Pos2> = (0..8)
+                    .map(|i| {
+                        let p = std::array::from_fn(|axis| {
+                            if i >> axis & 1 == 0 {
+                                envelope.min[axis]
+                            } else {
+                                envelope.max[axis]
+                            }
+                        });
+                        cache.to_screen(p)
+                    })
+                    .collect();
+                let span = egui::Rect::from_points(&corners);
+                let widest = span.width().max(span.height());
+                assert!(widest >= 150., "{size:?}: the box is {widest} px across");
+            }
+            let handles = app.volume_handles_drawn();
+            assert!(handles.len() >= 4, "{size:?} {yaw} {pitch}: {handles:?}");
+            for (i, (face, at)) in handles.iter().enumerate() {
+                for (other, its) in &handles[i + 1..] {
+                    assert!(
+                        at.distance(*its) > 2. * crate::volume_view::HANDLE_REACH,
+                        "{size:?} yaw {yaw} pitch {pitch}: {face:?} and {other:?} overlap"
+                    );
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

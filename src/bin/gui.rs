@@ -164,11 +164,42 @@ fn compass_centre(view: Rect) -> egui::Pos2 {
     compass_rect(view).center_top() + vec2(0.0, 55.0)
 }
 
-/// The round area the compass and its Home chip take in a 3D view: its
-/// centre and radius (the circle, with the Home chip at its top left).
-/// The External volume is framed clear of it (#169).
-fn compass_area(view: Rect) -> (egui::Pos2, f32) {
-    (compass_centre(view), COMPASS_RADIUS + 16.0)
+/// The compass's own corner of a 3D view: the circles the kit draws, the
+/// compass and its Home chip at its top left (centre and radius, with a
+/// 3-point margin). The External volume is framed clear of them, and its
+/// labels placed clear of them (#169).
+fn compass_circles(view: Rect) -> [(egui::Pos2, f32); 2] {
+    let centre = compass_centre(view);
+    [
+        (centre, COMPASS_RADIUS + 3.0),
+        (centre - vec2(37.0, 37.0), 12.0 + 3.0),
+    ]
+}
+
+/// How far `at` is from the compass's corner of `view` (negative inside).
+fn compass_distance(view: Rect, at: egui::Pos2) -> f32 {
+    (compass_circles(view).into_iter())
+        .map(|(centre, radius)| centre.distance(at) - radius)
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Whether `rect` is clear of the compass's corner of `view`.
+fn clear_of_compass(view: Rect, rect: Rect) -> bool {
+    (compass_circles(view).into_iter())
+        .all(|(centre, radius)| rect.clamp(centre).distance(centre) > radius)
+}
+
+/// The Setup branches' side panel's widest in a window `width` points wide
+/// (it starts at 290, or this when narrower): 225 below 1000,
+/// which its fields fit and which leaves the 3D view room for the External
+/// volume clear of the compass at 900×600, also after the window shrinks
+/// (#169); unlimited above.
+fn task_pane_max(width: f32) -> f32 {
+    if width < 1000.0 {
+        225.0
+    } else {
+        f32::INFINITY
+    }
 }
 
 /// The compass's axes for a camera's yaw and pitch.
@@ -2190,8 +2221,19 @@ impl Workspace {
             _ => false,
         };
         if self.menu_bar.task_pane && !no_pane {
-            egui::Panel::right("task")
-                .default_size(290.0)
+            // On the Setup branches at most 225 wide in a small window, so
+            // the 3D view keeps room for the External volume beside the
+            // compass (#169); Results keeps its own width for the field
+            // view (an id of its own, so neither remembers the other's).
+            let width = root.ctx().content_rect().width();
+            let (id, max) = if self.stage == RESULTS {
+                ("task-results", f32::INFINITY)
+            } else {
+                ("task", task_pane_max(width))
+            };
+            egui::Panel::right(id)
+                .default_size(max.min(290.0))
+                .max_size(max)
                 .show(root, |ui| {
                     // Reveal keyboard focus at once rather than animating towards it.
                     egui::ScrollArea::vertical().animated(false).show(ui, |ui| {

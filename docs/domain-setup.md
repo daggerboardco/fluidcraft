@@ -27,11 +27,13 @@ and the Geometry row's right-click menu open the same settings as a dialog. They
   that leaves the cell larger than half the smallest extent (below). A new External flow
   study is fitted this way around its first model.
 
-On Geometry the selected box has a handle on each face. Dragging one moves that face along
+On Geometry the selected box has a handle on each face (none on a face seen face-on, where
+it would sit on another handle; its clearance is typed). Dragging one moves that face along
 its normal; the clearance snaps to round values in the study's length unit (a power of ten
 about a fiftieth of the view's size). While the box is selected its clearances are shown
 as dimensions, a line from the model to each face with its role and length ("Upstream
-600 mm"): upstream, downstream and a side always, the others where they fit; the face being
+600 mm"): all six when they fit clear of each other, the handles and the view compass,
+else upstream, downstream and the side facing the viewer; the face being
 dragged also gives its multiple of H. Typing the same clearance gives the same box. Each change is a named
 command that Undo and Redo reverse (docs/adr/0015): **Edit External volume** for a typed
 or stepped value (one per edit, when it ends), **Move External volume face** for each
