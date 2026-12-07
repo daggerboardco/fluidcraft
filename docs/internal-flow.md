@@ -28,9 +28,23 @@ fluidcraft new case --geometry fluid.stl --scale 0.001 --fluid water --temperatu
 transport properties come from that fluid, never the historical air defaults.
 
 - `cell_size`: background cell edge in metres. Default 0.5 mm, the pipe example's.
-  It must be at most a quarter of every velocity inlet's hydraulic diameter 4A/P;
-  a coarser cell cannot resolve the passage and is refused.
-- `wall_layers`: prism layers on every wall region, 0–10. Default 3.
+  Every velocity inlet must be meshed at most a quarter of its hydraulic diameter
+  4A/P (at its surface size, see `sizes`); a coarser cell cannot resolve the passage
+  and is refused.
+- `sizes`: the mesh size of each surface (region) in metres, from **Autosize** and
+  Size adjustments (ADR 0012); `cell_size` is then the largest. Always written; empty
+  means not sized (Generate mesh and Solve run Autosize first). Absent: settings saved
+  before mesh sizing, read as Manual sizes with `cell_size` on every surface, so the
+  size the user chose is kept (the pipe example and its variants read this way). A size for a region the STL does not have is refused. Sizes follow
+  their faces when a boundary condition renames them, and a region the model no longer
+  has loses its size.
+- `manual_sizes`: `true` when the sizes were typed (Mesh sizes… → Manual); saved only
+  when true. The mesh depends on the sizes alone.
+- `wall_layers`: prism layers on every wall region, 0–20. Default 3.
+- `layer_factor`: Wall layers' Layer factor, the height of the whole stack as a
+  fraction of the local cell size, 0.01–1.2. Default 0.45 (saved only when changed).
+- `layer_gradation`: the growth from one layer to the next, 1.0–2.0. Absent is Auto,
+  1.2.
 - `momentum`: the momentum transport model ([Turbulence](#turbulence)). Absent means
   `{"model": "laminar"}`, and laminar settings are saved without it.
 - `boundaries`: one boundary type per region. Every region needs one, and every
@@ -114,15 +128,28 @@ sublayer. For the pipe example's turbulent variant (water, U = 1.0 m/s, D = 10 m
 Re = 10,000), Blasius gives f = 0.316 Re^-¼ = 0.0316, so the friction velocity is
 u_τ = U √(f/8) ≈ 0.063 m/s and one wall unit is ν / u_τ ≈ 16 μm.
 
+- Wall layers are a stack whose total height is the Layer factor times the local
+  cell size, each layer the Layer gradation (Auto: 1.2) times the one below (ADR
+  0012). The first layer is h₁ = factor × cell × (g − 1) / (gⁿ − 1)
+  (`InternalFlow::first_layer_height`).
 - Resolving to y+ ≈ 1 at the first cell centre needs a first layer about 32 μm
-  thick. With 0.5 mm cells, the final layer at half a cell (250 μm) and expansion
-  1.2, that is about 13 layers, above the 10-layer limit, and such thin layers on
-  the bends are where snappyHexMesh most often fails to add layers.
+  thick. The default stack (3 layers, factor 0.45, growth 1.2) on 0.5 mm cells gives
+  h₁ ≈ 62 μm, its centre at y+ ≈ 1.9; five layers at that factor give 30 μm, y+ ≈ 0.95,
+  below the range the yPlus function object reports reliably with wall functions
+  (it uses k, which the finest cells under-resolve, ADR 0013).
 - Standard log-law wall functions need y+ ≥ 30 at the first cell centre, a first
   cell about 1 mm thick: thicker than the 0.5 mm cells and a fifth of the radius.
-- With the turbulent variant's 5 layers the first layer is nominally 0.5 × 0.5 mm /
-  1.2⁴ ≈ 121 μm, its centre at y+ ≈ 4, in the viscous and buffer region. The
-  straight-pipe check below measures the actual y+ with the yPlus function object.
+- The turbulent variant therefore uses 5 layers with a Layer factor of 1.2 (the top
+  of its range): a stack 0.6 mm high, h₁ = 0.6 mm × 0.2 / (1.2⁵ − 1) ≈ 80.6 μm, its
+  centre at y+ ≈ 2.5, in the viscous and buffer region and below the y+ 3–12 band
+  where ADR 0013 found the wall treatment least accurate. A unit test keeps the
+  variant's nominal first-cell y+ between 1 and 3; the straight-pipe check below
+  measures the actual y+ with the yPlus function object.
+- Measured with those settings (5 layers, Layer factor 1.2, growth 1.2; 715,200
+  cells): wall y+ min 2.32, mean 2.41, max 6.19, and a friction factor 8.1 % below
+  Blasius (5.98 % below Haaland). The check's tolerances are unchanged (friction
+  within 10 % of Blasius, y+ mean 1–10 and max below 30). With the earlier layers the
+  mean y+ was 3.9, inside the 3–12 band, and the friction factor 8.7 % above Blasius.
 
 Spalding's law covers the whole profile from the wall through the log layer, so
 `nutUSpaldingWallFunction` with the blended `omegaWallFunction` is valid at that y+
@@ -151,13 +178,35 @@ blockMesh fills the STL's bounding box plus three cells on every side with cubic
 cells of `cell_size`; its one patch, `background`, lies wholly outside the fluid and
 snappyHexMesh removes it. snappyHexMesh castellates at that size (surface level 0),
 snaps with implicit and multi-region feature snapping, so cap rims stay sharp, and adds
-`wall_layers` layers (expansion 1.2, final layer 0.5 of the cell) on wall regions. Mesh
+`wall_layers` layers on wall regions: a stack `layer_factor` of the local cell high
+(`thickness`, relative), grown by `layer_gradation` (`expansionRatio`). Mesh
 quality controls are Foundation 14's `caseDicts/mesh/generation/meshQualityDict`.
 The background mesh is capped at 10 million cells, the same number written as
-`maxGlobalCells`: castellation runs at level 0, so the background mesh is the largest
-mesh snappyHexMesh holds. Each
+`maxGlobalCells`. Each
 region becomes one patch with its own name: velocity inlet and pressure outlet are
 `patch`, walls are `wall`.
+
+### Mesh sizing
+
+**Autosize** (`InternalFlow::autosized`, `src/mesh_sizing.rs`) gives every body and
+surface a size from its own geometry (ADR 0012): each opening (a region that lets fluid
+in or out or fixes its pressure) its hydraulic diameter over 20; every other surface the
+body's size, its thickness 4 × volume / area over 20 (a pipe's bore, two thirds of a
+tank's width), but never finer than 2.5 million background cells (a quarter of the
+cell guard) in its bounding box. `cell_size` becomes the largest size, so a large body with small openings keeps a
+coarse background and is refined at its openings, in halving steps (at most 6). Each
+surface is written as a refinement level of `cell_size` (`refinementSurfaces`, `level (L L)`):
+the number of halvings nearest its size, from 0 to 6, so a Size adjustment of 0.7
+refines one step and 0.8 none. An approximate cell count (`mesh_sizing::estimate_cells`)
+adds the volume in background cells, a band of three cells along each refined surface
+and one cell per wall face per layer.
+
+On the pipe example (10 mm bore), Autosize gives 0.498 mm on the openings and about
+0.488 mm on the wall (the same halving step, so every surface is meshed at 0.498 mm): about
+265,000 cells estimated, 252,507 meshed, checkMesh OK, three layers on 99.7 % of the
+wall's 28,839 faces (46 with two, 24 with one, 3 with none), median stack 0.224 mm
+(0.45 of the cell). Opt-in check:
+`cargo test --release --test mesh_sizing_openfoam -- --ignored --nocapture`.
 
 ### Point inside the fluid
 
@@ -236,13 +285,13 @@ FLUIDCRAFT_VERIFY_RANKS=4 cargo test --release --test pipe_verification_openfoam
   the 130 mm section against 2 U. U is the outlet's Q / A and D the section's
   area-equivalent diameter. Tolerances: V1 and V2 in the
   [verification contract](verification.md).
-- Turbulent, Re = 10,000, k-omega SST with 5 wall layers and the automatic mixing
-  length, 600 mm (60 D). The profile counts as developed when the section maximum
-  of |U| changes by less than 1 % between 35 and 50 D. The friction factor
-  f = 2 D (dp/dx) / U² between 35 and 50 D is compared with Blasius (0.316 Re^-¼),
-  with the smooth-pipe Haaland value printed alongside, and the wall y+ is read from
-  the yPlus function object. Tolerances: V4 and V5 in the
-  [verification contract](verification.md).
+- Turbulent, Re = 10,000, k-omega SST with the turbulent variant's 5 wall layers
+  (Layer factor 1.2) and the automatic mixing length, 600 mm (60 D). The profile
+  counts as developed when the section maximum of |U| changes by less than 1 %
+  between 35 and 50 D. The friction factor f = 2 D (dp/dx) / U² between 35 and 50 D
+  is compared with Blasius (0.316 Re^-¼), with the smooth-pipe Haaland value printed
+  alongside, and the wall y+ is read from the yPlus function object. Tolerances: V4
+  and V5 in the [verification contract](verification.md).
 - Grid sensitivity: the laminar case on three of the app's meshes (cell sizes 1.0, 0.707
   and 0.5 mm), `laminar_pipe_grid_convergence`; V3 in the
   [verification contract](verification.md), which records the measured result.
@@ -269,7 +318,8 @@ The whole workflow runs in the app:
 4. Geometry → **Create independent case**. Creation is blocked, with the reason,
    while the geometry is missing, unpreviewed, has no named regions (an unnamed STL
    is one surface) or does not match the table.
-5. Mesh → **Generate mesh**, then Solve → **Start simulation** on the case's rank
+5. Right-click Mesh → **Generate mesh** (it runs **Autosize** first when no size is
+   set; Mesh sizes… adjusts the sizes and wall layers), then Solve → **Start simulation** on the case's rank
    count (Preferences → Hardware seeds it; more than one rank runs under MPI). Each
    tool is announced as it starts; the status area shows the solver time, the latest
    initial residuals and the last output lines, and Cancel operation stops it.
@@ -308,12 +358,12 @@ The guess is only a starting point. With Internal flow, Create independent case
 merges the faces by name into a named-region STL and creates the case exactly as from
 a named-region STL; External flow still converts the model to one wall surface.
 
-Physics → Flow type selects External or Internal flow; Mesh holds the cell size and
-wall layers. Boundary conditions shows the region → boundary type list for the regions
+Physics → Flow type selects External or Internal flow; Mesh sizes… (right-click Mesh)
+holds the surface sizes and wall layers. Boundary conditions shows the region → boundary type list for the regions
 named on the Geometry stage: for each region its type and its speed or pressure,
 stacked so the list fits a narrow task pane. Regions are named, added and renamed on
 the Geometry stage only. Visible field
-labels are the accessible names; cell size (1e-5 to 0.1 m), wall layers (0 to 10) and
+labels are the accessible names; cell size (1e-5 to 0.1 m), wall layers (0 to 20) and
 inlet speed (1e-4 to 100 m/s) publish their ranges. Settings are saved with the
 document: documents written by this version carry `internal` in their domain setup
 (`null` for External flow). Switching back to External flow keeps the internal

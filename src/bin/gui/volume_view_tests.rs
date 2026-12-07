@@ -1219,31 +1219,23 @@ fn the_selected_box_shows_its_clearances_as_dimensions() {
     }
 }
 
-/// #169 review: the Mesh settings' cell size, for External flow, is one
-/// Edit External volume command that makes the box explicit; Undo puts
-/// back the generated box, Redo the edit.
+/// #169 review, adapted to #29: the Mesh sizes dialog's Cell size, for
+/// External flow, is applied as its own Edit mesh sizes command that makes
+/// the box explicit; Undo puts back the generated box, Redo the edit.
+/// (The Mesh settings panel that typed it in place is gone; #28.)
 #[test]
-fn the_mesh_cell_size_is_an_edit_external_volume_command() {
+fn the_mesh_dialog_cell_size_makes_the_box_explicit() {
     let (mut app, root) = pipe_outside("volume-mesh-cell");
     app.legacy_box_pending = false;
-    app.navigate(Route::Setup(MESH));
-    let ctx = context();
-    let size = SIZES[1];
     assert!(app.domain.generated());
     let before = app.domain.setup.clone();
-    act(
-        &mut app,
-        &ctx,
-        size,
-        "Background cell size [mm]",
-        egui::accesskit::Action::SetValue,
-        Some(egui::accesskit::ActionData::NumericValue(2.)),
-    );
-    frame_at(&mut app, &ctx, size, vec![]);
-    assert_eq!(
-        app.history.undo_names(),
-        [super::commands::EDIT_EXTERNAL_VOLUME]
-    );
+    app.open_mesh_dialog(None);
+    if let Some(dialog) = app.mesh_dialog.as_mut() {
+        dialog.draft.cell_size = 0.002;
+    }
+    let dialog = app.mesh_dialog.clone().unwrap();
+    assert!(app.apply_mesh_dialog(&dialog), "{}", app.status);
+    assert_eq!(app.history.undo_names(), [super::commands::EDIT_MESH_SIZES]);
     assert!(app.domain.enabled);
     assert!((app.domain.setup.cell_size - 0.002).abs() < 1e-12);
     let after = app.domain.setup.clone();

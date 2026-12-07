@@ -323,6 +323,12 @@ fn arrow_keys_in_the_environment_dialog_step_its_value_and_apply_is_one_command(
 
 #[test]
 fn arrow_keys_step_wall_layers_within_its_range() {
+    // Number of layers in Mesh sizes… (#29), 1 to 20.
+    let layers = |app: &Workspace| {
+        (app.mesh_dialog.as_ref().unwrap().draft.internal.as_ref())
+            .unwrap()
+            .wall_layers
+    };
     for size in SIZES {
         let ctx = context();
         let mut app = Workspace {
@@ -330,20 +336,26 @@ fn arrow_keys_step_wall_layers_within_its_range() {
             ..Default::default()
         };
         app.domain.enabled = true;
+        app.domain.set_internal(true);
         app.domain.setup.internal = Some(Default::default());
         app.navigate(Route::Setup(MESH));
+        app.open_mesh_dialog(None);
         frame_at(&mut app, &ctx, size, vec![]);
-        assert!(tab_to_at(&mut app, &ctx, size, "Wall layers"), "{size:?}");
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Number of layers"),
+            "{size:?}"
+        );
         let before = view_and_tree(&app);
-        let layers = |app: &Workspace| app.domain.setup.internal.as_ref().unwrap().wall_layers;
         assert_eq!(layers(&app), 3);
         for (k, want) in [
             (ArrowUp, 4),
             (ArrowDown, 3),
-            (PageUp, 10),
-            (ArrowUp, 10),
-            (PageDown, 0),
-            (ArrowDown, 0),
+            (PageUp, 13),
+            (PageUp, 20),
+            (ArrowUp, 20),
+            (PageDown, 10),
+            (PageDown, 1),
+            (ArrowDown, 1),
         ] {
             press(&mut app, &ctx, size, k);
             assert_eq!(layers(&app), want, "{size:?}: {k:?}");
@@ -389,9 +401,10 @@ fn no_accessibility_id_changes_kind_between_setup_branches() {
                     ));
                 }
             }
-            // Ranks on Solve and Wall layers on Mesh (the boundary values
-            // are in the Boundary condition dialog since #150).
-            assert!(spins.len() >= 2, "{size:?}: {spins:?}");
+            // Ranks on Solve (the boundary values are in the Boundary
+            // condition dialog since #150, the mesh's in Mesh sizes… since
+            // #29).
+            assert!(!spins.is_empty(), "{size:?}: {spins:?}");
             // No node, of any kind, changes kind from one branch to another.
             for (id, kinds) in &seen {
                 assert!(

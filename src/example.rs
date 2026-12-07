@@ -835,6 +835,26 @@ mod tests {
         assert!(!catalogue.contains(&case.id));
     }
 
+    /// The turbulent variant's first cell sits where its y+-insensitive wall
+    /// functions are accurate (docs/internal-flow.md#wall-treatment): at
+    /// Re = 10,000 one wall unit is ν / u_τ with u_τ = U √(f/8) and Blasius f,
+    /// and the first cell centre should be between y+ 1 and 3, inside the
+    /// straight-pipe check's mean y+ gate (1–10) and below the 3–12 band where
+    /// ADR 0013 found wall treatment least accurate.
+    #[test]
+    fn the_turbulent_variant_puts_the_first_cell_centre_at_y_plus_1_to_3() {
+        let d = pipe();
+        let flow = &d.variants[1].internal;
+        let (speed, diameter, nu): (f64, f64, f64) = (1.0, 0.01, 1.0e-6);
+        let f = 0.316 * (speed * diameter / nu).powf(-0.25);
+        let wall_unit = nu / (speed * (f / 8.).sqrt());
+        let y_plus = 0.5 * flow.first_layer_height(flow.cell_size) / wall_unit;
+        assert!(
+            (1.0..3.0).contains(&y_plus),
+            "first cell centre at y+ {y_plus:.2}"
+        );
+    }
+
     #[test]
     fn definition_errors_are_named() {
         let good = pipe();

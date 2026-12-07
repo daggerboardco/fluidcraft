@@ -37,7 +37,10 @@ const MAX_CELL_PER_DIAMETER: f64 = 0.25;
 /// Flow-through times the generated run covers (endTime).
 pub const FLOW_THROUGHS: f64 = 3.;
 /// Background cells of padding around the region on every side.
-const MARGIN_CELLS: f64 = 3.;
+pub(crate) const MARGIN_CELLS: f64 = 3.;
+/// The largest model the cell guard takes at face value: beyond 100 m
+/// across, a model was most likely read at the wrong unit scale.
+const PLAUSIBLE_EXTENT: f64 = 100.;
 
 /// How a velocity or volume flow rate is spread over its surface
 /// (CONTEXT.md **Boundary condition**, docs/adr/0010).
@@ -255,13 +258,37 @@ pub const MIXING_LENGTH_FRACTION: f64 = 0.07;
 const C_MU: f64 = 0.09;
 
 /// Internal-flow settings: the mesh size and a boundary type per region.
+/// Read through [`StoredInternalFlow`], which reads settings saved before
+/// mesh sizing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "StoredInternalFlow")]
 pub struct InternalFlow {
     /// Background cell edge length in metres (after the unit scale).
     pub cell_size: f64,
     /// Prism layers on every wall region; 0 skips layer addition.
     pub wall_layers: u32,
+    /// The mesh size of each surface (region) in metres, from **Autosize**
+    /// and Size adjustments (`crate::mesh_sizing`); `cell_size` is then the
+    /// largest. Empty: not sized (new, or Remove all), so Generate mesh and
+    /// Solve run Autosize first. Always written, even empty: settings
+    /// without it were saved before mesh sizing (see [`StoredInternalFlow`]).
+    pub sizes: BTreeMap<String, f64>,
+    /// **Mesh sizing**'s type: Manual (sizes typed per surface) rather than
+    /// Automatic (Autosize and Size adjustments). How the sizes were set;
+    /// the mesh depends on the sizes alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_sizes: bool,
+    /// Wall layers' Layer factor: the height of the whole stack of layers
+    /// as a fraction of the local cell size (ADR 0012: 0.45).
+    #[serde(
+        default = "default_layer_factor",
+        skip_serializing_if = "is_default_layer_factor"
+    )]
+    pub layer_factor: f64,
+    /// Layer gradation, the growth from one layer to the next; `None` is
+    /// Auto ([`AUTO_LAYER_GRADATION`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_gradation: Option<f64>,
     /// Momentum transport model. Absent means laminar, so laminar settings
     /// keep the shape they were saved with before turbulence existed.
     #[serde(default, skip_serializing_if = "Momentum::is_laminar")]
@@ -270,6 +297,73 @@ pub struct InternalFlow {
     /// named twice is rejected rather than silently keeping the last one.
     #[serde(deserialize_with = "unique_regions")]
     pub boundaries: BTreeMap<String, Boundary>,
+}
+
+/// [`InternalFlow`] as stored. Settings saved before mesh sizing have no
+/// `sizes`: their user chose one `cell_size` for the whole model, so they
+/// read as Manual sizes, that size on every surface, and Generate mesh and
+/// Solve don't Autosize over it. Settings with `sizes` (even empty, after
+/// Remove all) read as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredInternalFlow {
+    cell_size: f64,
+    wall_layers: u32,
+    #[serde(default)]
+    sizes: Option<BTreeMap<String, f64>>,
+    #[serde(default)]
+    manual_sizes: bool,
+    #[serde(default = "default_layer_factor")]
+    layer_factor: f64,
+    #[serde(default)]
+    layer_gradation: Option<f64>,
+    #[serde(default)]
+    momentum: Momentum,
+    #[serde(deserialize_with = "unique_regions")]
+    boundaries: BTreeMap<String, Boundary>,
+}
+
+impl From<StoredInternalFlow> for InternalFlow {
+    fn from(stored: StoredInternalFlow) -> Self {
+        let (sizes, manual_sizes) = match stored.sizes {
+            Some(sizes) => (sizes, stored.manual_sizes),
+            None => (
+                (stored.boundaries.keys())
+                    .map(|name| (name.clone(), stored.cell_size))
+                    .collect(),
+                true,
+            ),
+        };
+        Self {
+            cell_size: stored.cell_size,
+            wall_layers: stored.wall_layers,
+            sizes,
+            manual_sizes,
+            layer_factor: stored.layer_factor,
+            layer_gradation: stored.layer_gradation,
+            momentum: stored.momentum,
+            boundaries: stored.boundaries,
+        }
+    }
+}
+
+/// Wall layers' default Layer factor (ADR 0012).
+pub const DEFAULT_LAYER_FACTOR: f64 = 0.45;
+/// The Layer gradation Auto uses (ADR 0012).
+pub const AUTO_LAYER_GRADATION: f64 = 1.2;
+/// The most wall layers (CONTEXT.md **Wall layers**: 1 to 20).
+pub const MAX_WALL_LAYERS: u32 = 20;
+/// Layer factor's range (CONTEXT.md).
+pub const LAYER_FACTOR_RANGE: (f64, f64) = (0.01, 1.2);
+/// Layer gradation's range (CONTEXT.md).
+pub const LAYER_GRADATION_RANGE: (f64, f64) = (1.0, 2.0);
+
+fn default_layer_factor() -> f64 {
+    DEFAULT_LAYER_FACTOR
+}
+
+fn is_default_layer_factor(f: &f64) -> bool {
+    *f == DEFAULT_LAYER_FACTOR
 }
 
 fn unique_regions<'de, D>(
@@ -309,6 +403,10 @@ impl Default for InternalFlow {
         Self {
             cell_size: 0.0005,
             wall_layers: 3,
+            sizes: BTreeMap::new(),
+            manual_sizes: false,
+            layer_factor: DEFAULT_LAYER_FACTOR,
+            layer_gradation: None,
             momentum: Momentum::Laminar {},
             boundaries: BTreeMap::from([
                 ("inlet".into(), Boundary::velocity(0.1)),
@@ -334,6 +432,9 @@ impl InternalFlow {
     /// multiplies.
     pub fn lengths_mut(&mut self) -> Vec<(&'static str, &mut f64)> {
         let mut lengths = vec![("cell_size", &mut self.cell_size)];
+        for size in self.sizes.values_mut() {
+            lengths.push(("surface_size", size));
+        }
         if let Momentum::KOmegaSst {
             mixing_length: Some(length),
             ..
@@ -350,8 +451,20 @@ impl InternalFlow {
             "Internal-flow cell size must be positive"
         );
         ensure!(
-            self.wall_layers <= 10,
-            "Internal flow supports at most 10 wall layers"
+            self.wall_layers <= MAX_WALL_LAYERS,
+            "Internal flow supports at most {MAX_WALL_LAYERS} wall layers"
+        );
+        crate::mesh_sizing::validate(&self.sizes)?;
+        let (low, high) = LAYER_FACTOR_RANGE;
+        ensure!(
+            self.layer_factor.is_finite() && (low..=high).contains(&self.layer_factor),
+            "The Layer factor must be from {low} to {high}"
+        );
+        let (low, high) = LAYER_GRADATION_RANGE;
+        ensure!(
+            self.layer_gradation
+                .is_none_or(|g| g.is_finite() && (low..=high).contains(&g)),
+            "The Layer gradation must be from {low} to {high}"
         );
         if let Momentum::KOmegaSst {
             turbulence_intensity,
@@ -401,6 +514,59 @@ impl InternalFlow {
         !self.boundaries.values().any(Boundary::is_pressure)
     }
 
+    /// The size surface `name` is meshed at, in metres: its size rounded to
+    /// a halving step of `cell_size`, or `cell_size` when it has none.
+    pub fn surface_size(&self, name: &str) -> f64 {
+        self.sizes.get(name).map_or(self.cell_size, |s| {
+            crate::mesh_sizing::effective_size(self.cell_size, *s)
+        })
+    }
+
+    /// The refinement level of surface `name`: the halvings of `cell_size`
+    /// its size asks for (0 when it has none).
+    pub fn surface_level(&self, name: &str) -> u32 {
+        self.sizes
+            .get(name)
+            .map_or(0, |s| crate::mesh_sizing::level(self.cell_size, *s))
+    }
+
+    /// The Layer gradation in use: the one set, else Auto's.
+    pub fn layer_gradation(&self) -> f64 {
+        self.layer_gradation.unwrap_or(AUTO_LAYER_GRADATION)
+    }
+
+    /// The nominal height of the first wall layer where the local cell size
+    /// is `cell`: the stack (Layer factor × `cell`) split over the layers,
+    /// each the Layer gradation times the one below. 0 without layers.
+    pub fn first_layer_height(&self, cell: f64) -> f64 {
+        if self.wall_layers == 0 {
+            return 0.;
+        }
+        let stack = self.layer_factor * cell;
+        let growth = self.layer_gradation();
+        let n = self.wall_layers as i32;
+        if (growth - 1.).abs() < 1e-12 {
+            stack / f64::from(self.wall_layers)
+        } else {
+            stack * (growth - 1.) / (growth.powi(n) - 1.)
+        }
+    }
+
+    /// **Autosize**: these settings with a size for every surface of
+    /// `surface` (in its own units, read at `unit_scale` metres per unit)
+    /// and `cell_size` the largest of them.
+    pub fn autosized(&self, surface: &FluidRegion, unit_scale: f64) -> Result<Self> {
+        let surface = surface.scaled(unit_scale)?;
+        let sizes = crate::mesh_sizing::autosize(&surface, &self.boundaries);
+        let background = crate::mesh_sizing::background(&sizes)
+            .ok_or_else(|| anyhow::anyhow!("Autosize found no surface to size"))?;
+        Ok(Self {
+            sizes,
+            cell_size: background,
+            ..self.clone()
+        })
+    }
+
     /// Check that the assignments and the surface's regions match one to one.
     pub fn validate_regions(&self, surface: &FluidRegion) -> Result<()> {
         let names: Vec<&str> = surface.regions.iter().map(|r| r.name.as_str()).collect();
@@ -413,7 +579,7 @@ impl InternalFlow {
         for name in names {
             ensure!(
                 self.boundaries.contains_key(*name),
-                "Region `{name}` of the fluid region has no boundary type; assign velocity inlet, pressure outlet or no-slip wall"
+                "Region `{name}` of the fluid region has no boundary condition; give it one on Boundary conditions"
             );
         }
         for name in self.boundaries.keys() {
@@ -423,13 +589,20 @@ impl InternalFlow {
                 names.join(", ")
             );
         }
+        for name in self.sizes.keys() {
+            ensure!(
+                names.contains(&name.as_str()),
+                "A mesh size is set for `{name}`, which the fluid region does not have; run Autosize again"
+            );
+        }
         Ok(())
     }
 
     /// Fill the region → boundary-type table from the fluid region's region
     /// names. A region already in the table keeps its
     /// type and value; a new one gets the type its name suggests
-    /// ([`guess_boundary`]); a name the STL does not have is dropped.
+    /// ([`guess_boundary`]); a name the STL does not have is dropped, with
+    /// its mesh size.
     pub fn assign_regions<S: AsRef<str>>(&mut self, regions: &[S]) {
         self.assign_regions_with(regions, &BTreeMap::new());
     }
@@ -450,6 +623,9 @@ impl InternalFlow {
                 .unwrap_or_else(|| guess_boundary(name));
             self.boundaries.insert(name.to_string(), boundary);
         }
+        // A surface the model no longer has keeps no mesh size (#29).
+        let names: Vec<&str> = regions.iter().map(AsRef::as_ref).collect();
+        self.sizes.retain(|name, _| names.contains(&name.as_str()));
     }
 }
 
@@ -504,6 +680,16 @@ type Triangle = [Vec3; 3];
 pub struct Region {
     pub name: String,
     pub triangles: Vec<Triangle>,
+}
+
+impl Region {
+    /// Its area, in the square of its length unit.
+    pub fn area(&self) -> f64 {
+        self.triangles
+            .iter()
+            .map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))))
+            .sum()
+    }
 }
 
 /// A Fluid region surface: closed, made of named regions.
@@ -849,14 +1035,25 @@ impl Grid {
         let origin = bounds.min.map(|v| v - margin);
         let mut cells = [0u64; 3];
         let mut total = 1.;
+        let extent = (0..3)
+            .map(|i| bounds.max[i] - bounds.min[i])
+            .fold(0., f64::max);
         for (i, count) in cells.iter_mut().enumerate() {
             // Tolerate rounding so an exact multiple of the cell size stays exact.
             let n = ((bounds.max[i] - bounds.min[i] + 2. * margin) / cell - 1e-9).ceil();
             total *= n;
-            ensure!(
-                n.is_finite() && total <= MAX_CELLS as f64,
-                "Cell size {cell} m gives more than {MAX_CELLS} background cells; check the unit scale or use larger cells"
-            );
+            if !(n.is_finite() && total <= MAX_CELLS as f64) {
+                // Only a model far larger than a CFD part suggests a wrong
+                // unit scale; otherwise the cells are simply too small.
+                let scale = if extent > PLAUSIBLE_EXTENT {
+                    format!("; the model is {extent} m across: check the unit scale")
+                } else {
+                    String::new()
+                };
+                bail!(
+                    "Cell size {cell} m gives more than {MAX_CELLS} background cells in a model {extent} m across: use larger cells or a coarser Size adjustment{scale}"
+                );
+            }
             *count = n as u64;
         }
         Ok(Self {
@@ -939,7 +1136,7 @@ fn best_candidate(candidates: &[(Vec3, f64)], cell: f64) -> Result<Vec3> {
 }
 
 /// Hydraulic diameter 4A/P of a planar region, P from the region's boundary edges.
-fn hydraulic_diameter(region: &Region) -> f64 {
+pub(crate) fn hydraulic_diameter(region: &Region) -> f64 {
     let mut edges: HashMap<([u64; 3], [u64; 3]), (usize, f64)> = HashMap::new();
     let key = |v: Vec3| v.map(|c| (c + 0.).to_bits());
     let mut area = 0.;
@@ -963,10 +1160,11 @@ fn check_resolution(surface: &FluidRegion, flow: &InternalFlow) -> Result<()> {
     for region in &surface.regions {
         if let Some(Boundary::VelocityInlet { .. }) = flow.boundaries.get(&region.name) {
             let diameter = hydraulic_diameter(region);
+            let size = flow.surface_size(&region.name);
             ensure!(
-                flow.cell_size <= MAX_CELL_PER_DIAMETER * diameter * (1. + 1e-9),
+                size <= MAX_CELL_PER_DIAMETER * diameter * (1. + 1e-9),
                 "Cell size {} m is too coarse for inlet `{}` (hydraulic diameter {diameter:.4e} m); use at most {:.4e} m",
-                flow.cell_size,
+                size,
                 region.name,
                 MAX_CELL_PER_DIAMETER * diameter
             );
@@ -1145,8 +1343,9 @@ pub fn snappy_hex_mesh_dict(flow: &InternalFlow, inside: Vec3) -> String {
         "    refinementSurfaces\n    {{\n        {SURFACE_NAME}\n        {{\n            level (0 0);\n            regions\n            {{\n"
     ));
     for (name, boundary) in &flow.boundaries {
+        let level = flow.surface_level(name);
         s.push_str(&format!(
-            "                {name}\n                {{\n                    level (0 0);\n                    patchInfo\n                    {{\n                        type {};\n                    }}\n                }}\n",
+            "                {name}\n                {{\n                    level ({level} {level});\n                    patchInfo\n                    {{\n                        type {};\n                    }}\n                }}\n",
             boundary.patch_type()
         ));
     }
@@ -1170,7 +1369,15 @@ pub fn snappy_hex_mesh_dict(flow: &InternalFlow, inside: Vec3) -> String {
         }
     }
     s.push_str("    }\n\n");
-    s.push_str("    expansionRatio 1.2;\n    finalLayerThickness 0.5;\n    minThickness 0.1;\n    nGrow 0;\n    featureAngle 120;\n    slipFeatureAngle 30;\n    nRelaxIter 5;\n    nSmoothSurfaceNormals 1;\n    nSmoothNormals 3;\n    nSmoothThickness 10;\n    maxFaceThicknessRatio 0.5;\n    maxThicknessToMedialRatio 0.3;\n    minMedianAxisAngle 90;\n    nBufferCellsNoExtrude 0;\n    nLayerIter 50;\n}\n\n");
+    // Layer factor = the whole stack relative to the local cell size
+    // (ADR 0012), grown by the Layer gradation.
+    let thickness = flow.layer_factor;
+    s.push_str(&format!(
+        "    thickness {thickness};\n    expansionRatio {};\n    minThickness {};\n",
+        flow.layer_gradation(),
+        (0.25 * thickness).min(0.1)
+    ));
+    s.push_str("    nGrow 0;\n    featureAngle 120;\n    slipFeatureAngle 30;\n    nRelaxIter 5;\n    nSmoothSurfaceNormals 1;\n    nSmoothNormals 3;\n    nSmoothThickness 10;\n    maxFaceThicknessRatio 0.5;\n    maxThicknessToMedialRatio 0.3;\n    minMedianAxisAngle 90;\n    nBufferCellsNoExtrude 0;\n    nLayerIter 50;\n}\n\n");
     s.push_str("meshQualityControls\n{\n    #includeEtc \"caseDicts/mesh/generation/meshQualityDict\"\n}\n\n");
     s.push_str("mergeTolerance 1e-6;\n");
     s
@@ -1990,6 +2197,7 @@ mod tests {
                 ("inlet".into(), Boundary::velocity(0.4)),
                 ("stale".into(), Boundary::Wall {}),
             ]),
+            sizes: BTreeMap::from([("inlet".into(), 0.5), ("stale".into(), 0.25)]),
             ..Default::default()
         };
         let surface = cylinder(5., 20., 12);
@@ -2005,6 +2213,8 @@ mod tests {
                 ("wall".into(), Boundary::Wall {}),
             ])
         );
+        // A region the model no longer has loses its mesh size (#29).
+        assert_eq!(flow.sizes, BTreeMap::from([("inlet".into(), 0.5)]));
         flow.validate_regions(&surface).unwrap();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         flow.validate_region_names(&refs).unwrap();
@@ -2079,7 +2289,7 @@ mod tests {
         missing.boundaries.remove("wall");
         let error = missing.validate_regions(&surface).unwrap_err().to_string();
         assert!(
-            error.contains("Region `wall`") && error.contains("no boundary type"),
+            error.contains("Region `wall`") && error.contains("no boundary condition"),
             "{error}"
         );
 
@@ -2097,7 +2307,7 @@ mod tests {
                 "cell size",
             ),
             (|f| f.cell_size = f64::NAN, "cell size"),
-            (|f| f.wall_layers = 11, "10 wall layers"),
+            (|f| f.wall_layers = 21, "20 wall layers"),
             (
                 |f| {
                     f.boundaries.insert("inlet".into(), Boundary::velocity(-1.));
@@ -2390,6 +2600,269 @@ mod tests {
             }
         ));
         assert!(serde_json::from_str::<Boundary>(r#"{"type":"slip","speed":1}"#).is_err());
+    }
+
+    /// The level of `region` in a snappyHexMeshDict's refinementSurfaces.
+    fn written_level(snappy: &str, region: &str) -> String {
+        let refinement = snappy.split("refinementSurfaces").nth(1).unwrap();
+        let block = refinement
+            .split(&format!("                {region}\n"))
+            .nth(1)
+            .unwrap();
+        block.lines().nth(1).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn autosize_sizes_every_surface_and_the_writer_refines_to_its_level() {
+        // A cylinder 10 across: openings 10 / 20 = 0.5 (a 32-gon's
+        // hydraulic diameter is a little under 10).
+        let surface = cylinder(5., 20., 32);
+        let flow = InternalFlow::default().autosized(&surface, 1.).unwrap();
+        assert_eq!(
+            flow.sizes.keys().collect::<Vec<_>>(),
+            ["inlet", "outlet", "wall"]
+        );
+        assert!((flow.cell_size - 0.5).abs() < 0.005, "{}", flow.cell_size);
+        assert_eq!(
+            flow.cell_size,
+            flow.sizes.values().copied().fold(0., f64::max)
+        );
+        let snappy = prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default())
+            .unwrap()
+            .snappy_hex_mesh_dict;
+        for region in ["inlet", "outlet", "wall"] {
+            assert_eq!(written_level(&snappy, region), "level (0 0);", "{region}");
+        }
+        // A Size adjustment of 0.5 on the wall: one halving there.
+        let mut finer = flow.clone();
+        crate::mesh_sizing::adjust(&mut finer.sizes, &["wall".into()], 0.5).unwrap();
+        assert_eq!(finer.surface_level("wall"), 1);
+        assert_eq!(finer.surface_size("wall"), flow.cell_size / 2.);
+        let snappy = prepare(
+            &surface,
+            1.,
+            &finer,
+            &crate::initial::FieldInputs::default(),
+        )
+        .unwrap()
+        .snappy_hex_mesh_dict;
+        assert_eq!(written_level(&snappy, "wall"), "level (1 1);");
+        assert_eq!(written_level(&snappy, "inlet"), "level (0 0);");
+        // Autosize reads the surface at its unit: millimetres give metres.
+        let mm = InternalFlow::default().autosized(&surface, 0.001).unwrap();
+        assert!((mm.cell_size - 0.0005).abs() < 0.000005);
+        // A size for a surface the model does not have is refused.
+        let mut stray = flow.clone();
+        stray.sizes.insert("nowhere".into(), 0.5);
+        assert!(prepare(
+            &surface,
+            1.,
+            &stray,
+            &crate::initial::FieldInputs::default()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn an_inlet_refined_below_a_coarse_background_passes_the_resolution_check() {
+        let surface = cylinder(5., 20., 16);
+        let mut flow = InternalFlow {
+            cell_size: 4.,
+            ..Default::default()
+        };
+        // 4 is too coarse for a 10-wide inlet (at most a quarter: 2.5).
+        assert!(prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default()).is_err());
+        flow.sizes = BTreeMap::from([
+            ("inlet".into(), 1.),
+            ("outlet".into(), 4.),
+            ("wall".into(), 4.),
+        ]);
+        prepare(&surface, 1., &flow, &crate::initial::FieldInputs::default()).unwrap();
+    }
+
+    #[test]
+    fn wall_layers_are_the_layer_factor_of_the_cell_size_grown_by_the_gradation() {
+        let surface = cylinder(5., 20., 16);
+        let flow = InternalFlow {
+            cell_size: 1.,
+            ..Default::default()
+        };
+        let layers_block = |flow: &InternalFlow| {
+            let snappy = prepare(&surface, 1., flow, &crate::initial::FieldInputs::default())
+                .unwrap()
+                .snappy_hex_mesh_dict;
+            snappy.split("addLayersControls").nth(1).unwrap().to_owned()
+        };
+        // ADR 0012: the whole stack is 0.45 of the cell, Auto gradation 1.2.
+        let block = layers_block(&flow);
+        assert!(block.contains("relativeSizes true;"));
+        assert!(block.contains("    thickness 0.45;\n"), "{block}");
+        assert!(block.contains("    expansionRatio 1.2;\n"));
+        assert!(block.contains("    minThickness 0.1;\n"));
+        assert!(!block.contains("finalLayerThickness"));
+        let set = InternalFlow {
+            layer_factor: 0.2,
+            layer_gradation: Some(1.1),
+            wall_layers: 5,
+            ..flow.clone()
+        };
+        let block = layers_block(&set);
+        assert!(block.contains("    thickness 0.2;\n"));
+        assert!(block.contains("    expansionRatio 1.1;\n"));
+        assert!(block.contains("    minThickness 0.05;\n"));
+        assert!(block.contains("nSurfaceLayers 5;"));
+        for bad in [
+            InternalFlow {
+                layer_factor: 0.0,
+                ..flow.clone()
+            },
+            InternalFlow {
+                layer_factor: 1.3,
+                ..flow.clone()
+            },
+            InternalFlow {
+                layer_factor: f64::NAN,
+                ..flow.clone()
+            },
+            InternalFlow {
+                layer_gradation: Some(0.9),
+                ..flow.clone()
+            },
+            InternalFlow {
+                layer_gradation: Some(2.5),
+                ..flow.clone()
+            },
+            InternalFlow {
+                wall_layers: 21,
+                ..flow.clone()
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        assert!(InternalFlow {
+            wall_layers: 20,
+            ..flow
+        }
+        .validate()
+        .is_ok());
+    }
+
+    #[test]
+    fn the_first_layer_is_the_bottom_of_the_graded_stack() {
+        let flow = InternalFlow::default();
+        // 3 layers, 0.45 of a 1 mm cell, growth 1.2: h (1 + 1.2 + 1.44) = 0.45.
+        let h = flow.first_layer_height(0.001);
+        assert!((h * (1. + 1.2 + 1.44) - 0.00045).abs() < 1e-12, "{h}");
+        let even = InternalFlow {
+            layer_gradation: Some(1.),
+            wall_layers: 5,
+            ..flow.clone()
+        };
+        assert!((even.first_layer_height(0.001) - 0.00009).abs() < 1e-12);
+        let none = InternalFlow {
+            wall_layers: 0,
+            ..flow
+        };
+        assert_eq!(none.first_layer_height(0.001), 0.);
+    }
+
+    /// Settings saved before mesh sizing (no `sizes`, as the shipped pipe
+    /// example and its variants are) chose one cell size: they read as
+    /// Manual sizes, that size on every surface, so Generate mesh and Solve
+    /// don't Autosize over it. Sizes removed with Remove all stay removed.
+    #[test]
+    fn settings_saved_before_mesh_sizing_read_as_manual_uniform_sizes() {
+        let old = r#"{"cell_size":0.001,"wall_layers":3,"boundaries":{"inlet":{"type":"velocity_inlet","speed":1.0},"outlet":{"type":"pressure_outlet","pressure_pa":0.0},"wall":{"type":"wall"}}}"#;
+        let flow: InternalFlow = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            flow.sizes,
+            BTreeMap::from([
+                ("inlet".into(), 0.001),
+                ("outlet".into(), 0.001),
+                ("wall".into(), 0.001)
+            ])
+        );
+        assert!(flow.manual_sizes);
+        assert_eq!(flow.cell_size, 0.001);
+        assert_eq!(flow.layer_factor, DEFAULT_LAYER_FACTOR);
+        assert_eq!(flow.layer_gradation, None);
+        assert_eq!(flow.surface_size("wall"), 0.001);
+        assert_eq!(flow.surface_level("inlet"), 0);
+        // Sized settings round-trip.
+        let sized = InternalFlow {
+            sizes: BTreeMap::from([("wall".into(), 0.0005)]),
+            manual_sizes: false,
+            layer_factor: 0.3,
+            layer_gradation: Some(1.15),
+            ..flow.clone()
+        };
+        let json = serde_json::to_string(&sized).unwrap();
+        assert_eq!(serde_json::from_str::<InternalFlow>(&json).unwrap(), sized);
+        // Not sized (Remove all) is written as such and read back not_sized,
+        // so Autosize still runs first.
+        let not_sized = InternalFlow {
+            sizes: BTreeMap::new(),
+            manual_sizes: false,
+            ..flow
+        };
+        let json = serde_json::to_string(&not_sized).unwrap();
+        assert!(json.contains(r#""sizes":{}"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<InternalFlow>(&json).unwrap(),
+            not_sized
+        );
+        // Unknown fields are still refused.
+        assert!(serde_json::from_str::<InternalFlow>(
+            &json.replace("{\"cell_size\"", "{\"x\":1,\"cell_size\"")
+        )
+        .is_err());
+        // Change length units → resize scales the sizes with the cell size.
+        let resized = sized.scaled(25.4);
+        assert_eq!(resized.sizes["wall"], 0.0005 * 25.4);
+    }
+
+    /// The pipe example as shipped (no sizes) reads as Manual 0.5 mm on
+    /// every surface, in the base run and each variant.
+    #[test]
+    fn the_shipped_pipe_example_reads_its_cell_size_as_manual_sizes() {
+        let text = include_str!("../examples/pipe/example.json");
+        let example: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut runs = vec![example["base"]["internal"].clone()];
+        runs.extend(
+            (example["variants"].as_array().unwrap().iter()).map(|v| v["internal"].clone()),
+        );
+        assert_eq!(runs.len(), 3);
+        for run in runs {
+            let flow: InternalFlow = serde_json::from_value(run).unwrap();
+            assert!(flow.manual_sizes);
+            assert_eq!(flow.sizes.len(), 3);
+            assert!(
+                flow.sizes.values().all(|s| *s == 0.0005),
+                "{:?}",
+                flow.sizes
+            );
+        }
+    }
+
+    /// The background-cell guard says what to change: larger cells; the
+    /// unit scale only when the model is implausibly large for one.
+    #[test]
+    fn the_cell_guard_names_the_unit_scale_only_for_an_implausible_model() {
+        let metre = BoundingBox {
+            min: [0.; 3],
+            max: [1.; 3],
+        };
+        let error = Grid::around(&metre, 0.0005).unwrap_err().to_string();
+        assert!(!error.contains("unit scale"), "{error}");
+        assert!(error.contains("use larger cells"), "{error}");
+        // A 1 m part read in millimetres as metres: 1 km across.
+        let kilometre = BoundingBox {
+            min: [0.; 3],
+            max: [1000.; 3],
+        };
+        let error = Grid::around(&kilometre, 0.5).unwrap_err().to_string();
+        assert!(error.contains("check the unit scale"), "{error}");
+        assert!(Grid::around(&metre, 0.05).is_ok());
     }
 
     #[test]
