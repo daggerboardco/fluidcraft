@@ -218,6 +218,28 @@ impl Workspace {
 
     /// A condition's settings in its fields' units: "Velocity 0.1 m/s",
     /// "Pressure 0 Pa (gage, static)".
+    /// The value of an inflow condition on `name` in its field's unit
+    /// ("0.1 m/s", "0.1 L/s"), as its row shows it; None for any other.
+    pub(super) fn inflow_value(&self, name: &str, boundary: &Boundary) -> Option<String> {
+        let (key, quantity, value) = match boundary {
+            Boundary::VelocityInlet { speed, .. } => {
+                (velocity_key(name), Quantity::Velocity, *speed)
+            }
+            Boundary::VolumeFlowRate {
+                volume_flow_m3_s, ..
+            } => (
+                volume_flow_key(name),
+                Quantity::VolumeFlow,
+                *volume_flow_m3_s,
+            ),
+            Boundary::MassFlowRate { mass_flow_kg_s, .. } => {
+                (mass_flow_key(name), Quantity::MassFlow, *mass_flow_kg_s)
+            }
+            _ => return None,
+        };
+        Some(short(self.field_unit(&key, quantity).format(value, 4)))
+    }
+
     pub(super) fn condition_text(&self, name: &str, boundary: &Boundary) -> String {
         let reverse = |r: &bool| if *r { ", leaving" } else { "" };
         let profile = |p: &Profile| match p {
@@ -379,24 +401,26 @@ impl Workspace {
 
     /// The branch's inline text: how many conditions, or the External
     /// volume's faces that let flow in and those that hold the pressure
-    /// ("x-min → x-max"), short enough for the tree.
+    /// ("x-min → x-max"), short enough for the tree. Each face that lets
+    /// flow in has its value in the study's units ("x-min 0.1 m/s → x-max",
+    /// #169), so a new study's inflow is always on screen.
     pub(super) fn boundary_settings(&self) -> String {
         if !self.domain.internal() {
             let faces = &self.domain.setup.faces;
-            let keys = |pick: fn(&Boundary) -> bool| {
-                let keys: Vec<&str> = (faces.iter())
-                    .filter(|(_, b)| pick(b))
-                    .map(|(f, _)| f.key())
-                    .collect();
-                keys.join(", ")
-            };
+            let inflow: Vec<String> = (faces.iter())
+                .filter(|(_, b)| b.is_inflow())
+                .map(|(f, b)| match self.inflow_value(f.key(), b) {
+                    Some(value) => format!("{} {value}", f.key()),
+                    None => f.key().into(),
+                })
+                .collect();
+            let pressure: Vec<&str> = (faces.iter())
+                .filter(|(_, b)| b.is_pressure())
+                .map(|(f, _)| f.key())
+                .collect();
             return match faces.missing() {
                 Some(_) => "Incomplete".into(),
-                None => format!(
-                    "{} → {}",
-                    keys(Boundary::is_inflow),
-                    keys(Boundary::is_pressure)
-                ),
+                None => format!("{} → {}", inflow.join(", "), pressure.join(", ")),
             };
         }
         let count = match self.condition_rows().len() {

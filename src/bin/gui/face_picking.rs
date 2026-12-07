@@ -50,8 +50,9 @@ pub(super) fn legend_room(ui: &egui::Ui, rect: Rect) -> f32 {
 /// every branch. A model is fitted on its largest size, 0.65 of that side,
 /// about the view's centre. With the External volume (`room`, the band
 /// [`legend_room`] leaves, #184) the box and model are fitted on their
-/// diagonal, 0.7 of that side but no more than the height above the band,
-/// about the centre of the view above it: whichever way the view is
+/// diagonal, 0.7 of that side but no more than the height above the band
+/// nor than reaches the view compass (#169), about the centre of the view
+/// above it: whichever way the view is
 /// orbited the box stays inside a circle of that diameter, clear of the
 /// legend and the hint line at the bottom.
 pub(super) fn fit(rect: Rect, extent: f64, diagonal: f64, room: Option<f32>) -> (egui::Pos2, f64) {
@@ -59,8 +60,17 @@ pub(super) fn fit(rect: Rect, extent: f64, diagonal: f64, room: Option<f32>) -> 
     match room {
         Some(room) => {
             let above = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - room));
-            let across = (side * 0.7).min(f64::from(above.height().max(1.)));
-            (above.center(), across / diagonal.max(f64::EPSILON))
+            let centre = above.center();
+            // Clear of the view compass's own corner at the top right too
+            // (#169): its circle and Home chip, from the view's size alone.
+            // The side panel is narrower in a small window, so no Setup
+            // branch's view is narrow enough for the compass to bind and the
+            // model keeps its size and place on each (#132).
+            let compass = f64::from(super::compass_distance(rect, centre).max(0.));
+            let across = (side * 0.7)
+                .min(f64::from(above.height().max(1.)))
+                .min(2. * compass);
+            (centre, across.max(1.) / diagonal.max(f64::EPSILON))
         }
         None => (rect.center(), side * 0.65 / extent.max(f64::EPSILON)),
     }
@@ -351,6 +361,10 @@ pub(super) enum Hint {
     Volume,
     /// The External volume not drawn: the model has no current preview.
     PreviewForVolume,
+    /// The External volume's outline on Geometry (#169).
+    VolumeOutline,
+    /// The selected External volume's face handles on Geometry (#169).
+    VolumeHandles,
     /// The model's shaded faces, without picking.
     Faces,
     /// A wireframe.
@@ -366,13 +380,19 @@ pub(super) fn viewport_hint(ui: &egui::Ui, rect: Rect, hint: Hint) -> Arc<egui::
             "Click a face to select · Shift or Ctrl+click adds · right-click or Shift+F10 for Boundary condition… · right-drag orbit · middle-drag pan · wheel zoom"
         }
         Hint::Volume => {
-            "Click a face of the External volume to select · right-click or Shift+F10 for Boundary condition… · right-drag orbit · middle-drag pan · wheel zoom"
+            "Click a face of the External volume to select · double-click or Enter for its Boundary condition… · right-drag orbit · middle-drag pan · wheel zoom"
         }
         Hint::PreviewForVolume => {
             return layout_hint(ui, rect, format!(
                 "{} · right-drag orbit · middle-drag pan · wheel zoom",
                 super::volume_view::PREVIEW_FOR_VOLUME
             ));
+        }
+        Hint::VolumeOutline => {
+            "Click the External volume to select it · right-drag orbit · middle-drag pan · wheel zoom"
+        }
+        Hint::VolumeHandles => {
+            "Drag a handle to move a face · right-drag orbit · middle-drag pan · wheel zoom"
         }
         Hint::Faces => "Model faces · right-drag orbit · middle-drag pan · wheel zoom",
         Hint::Wireframe => "Surface wireframe · right-drag orbit · middle-drag pan · wheel zoom",

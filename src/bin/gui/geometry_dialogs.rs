@@ -249,9 +249,7 @@ impl Workspace {
                     self.announce_unavailable(PREVIEW_ITEM);
                 }
             }
-            action::EXTERNAL_VOLUME => {
-                self.open_geometry_dialog(GeometryDialog::ExternalVolume, back)
-            }
+            action::EXTERNAL_VOLUME => self.open_volume_settings(back),
             action::REVIEW => self.open_geometry_dialog(GeometryDialog::Review, back),
             action::CREATE_CASE => match self.creation_blocker() {
                 _ if !self.case_editable() => self.announce_unavailable(CREATE_CASE_ITEM),
@@ -302,10 +300,7 @@ impl Workspace {
                     .show(ui, |ui| {
                         ui.add_enabled_ui(self.case_editable(), |ui| {
                             first_control = match open.dialog {
-                                GeometryDialog::ExternalVolume => {
-                                    let bounds = self.preview_bounds();
-                                    Some(self.domain.flow_box(ui, bounds))
-                                }
+                                GeometryDialog::ExternalVolume => Some(self.volume_settings(ui)),
                                 GeometryDialog::Review => {
                                     self.geometry_review_ui(ui);
                                     None
@@ -1021,7 +1016,7 @@ mod tests {
             // checked here).
             app.domain.enabled = true;
             app.domain.set_internal(false);
-            for (item, first) in [(EXTERNAL_VOLUME_ITEM, None::<&str>)] {
+            for (item, first) in [(EXTERNAL_VOLUME_ITEM, Some("Upstream (x-min) [mm]"))] {
                 assert!(tree_row_to(&mut app, &ctx, size, "Geometry"), "{size:?}");
                 press(&mut app, &ctx, size, egui::Key::F10, egui::Modifiers::SHIFT);
                 let found = (0..12).any(|_| {

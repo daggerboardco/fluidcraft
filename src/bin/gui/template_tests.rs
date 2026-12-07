@@ -638,11 +638,12 @@ fn undo_of_the_import_puts_back_the_flow_box_and_its_fit() {
     assert!(!app.domain.fit_to_model);
     let fitted = app.domain.setup.clone();
     assert_ne!(fitted, unfitted);
-    // 20 mm cube (read in single precision): 10 mm clear on every side,
-    // 2 mm cells.
-    assert!((fitted.envelope_min[0] + 0.01).abs() < 1e-6, "{fitted:?}");
-    assert!((fitted.envelope_max[0] - 0.03).abs() < 1e-6, "{fitted:?}");
-    assert!((fitted.cell_size - 0.002).abs() < 1e-6, "{fitted:?}");
+    // 20 mm cube (read in single precision): #17's clearances (#169),
+    // 5 H = 100 mm upstream and 15 H = 300 mm downstream, and cells as fine
+    // as the background mesh's cap allows.
+    assert!((fitted.envelope_min[0] + 0.1).abs() < 1e-6, "{fitted:?}");
+    assert!((fitted.envelope_max[0] - 0.32).abs() < 1e-6, "{fitted:?}");
+    assert!((fitted.cell_size - 0.0035).abs() < 1e-6, "{fitted:?}");
     assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
     app.undo();
     drain(&mut app);
@@ -688,8 +689,9 @@ fn an_import_with_nothing_to_fit_leaves_the_flow_box_alone() {
     drain(&mut app);
     assert_eq!(app.domain.setup, before);
     // An edit to the box after the import is the Mesh sizes dialog's
-    // Background cell size, applied as its own command: Undo takes the
-    // edit back and leaves the import's untouched flow box alone.
+    // Cell size, applied as its own command (#29; #169's box becomes
+    // explicit with it): Undo takes the edit back and leaves the import's
+    // untouched flow box alone.
     app.open_mesh_dialog(None);
     if let Some(dialog) = app.mesh_dialog.as_mut() {
         dialog.draft.cell_size = 0.003;
@@ -697,6 +699,10 @@ fn an_import_with_nothing_to_fit_leaves_the_flow_box_alone() {
     let dialog = app.mesh_dialog.clone().unwrap();
     assert!(app.apply_mesh_dialog(&dialog), "{}", app.status);
     assert_eq!(app.domain.setup.cell_size, 0.003);
+    assert_eq!(
+        app.history.undo_names().last().copied(),
+        Some(commands::EDIT_MESH_SIZES)
+    );
     app.undo();
     drain(&mut app);
     assert_ne!(app.domain.setup.cell_size, 0.003);

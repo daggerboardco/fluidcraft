@@ -676,6 +676,9 @@ impl Workspace {
         let t = Tokens::get();
         let legend = self.material_legend();
         let row = 18.0;
+        // Above the hint line as it is drawn: the External volume's outline
+        // on Geometry has its own (#169).
+        let hint = self.volume_outline_hint().unwrap_or(hint);
         let hint = face_picking::viewport_hint(ui, rect, hint).size().y;
         let top = rect.bottom() - 20.0 - hint - row * legend.len() as f32;
         let painter = ui.painter().with_clip_rect(rect);

@@ -70,12 +70,18 @@ const fn later(label: &'static str, later: &'static str) -> Tool {
 }
 
 /// The Setup tab, in study order; Import geometry beside Geometry.
-pub(super) const SETUP: [Tool; 8] = [
+pub(super) const SETUP: [Tool; 9] = [
     tool("Geometry", Branch::Geometry),
     action(
         "Import geometry",
         Branch::Geometry,
         super::geometry_dialogs::action::IMPORT,
+    ),
+    // External flow's External volume, not behind a right-click (#169).
+    action(
+        "External volume",
+        Branch::Geometry,
+        super::geometry_dialogs::action::EXTERNAL_VOLUME,
     ),
     tool("Materials", Branch::Materials),
     tool("Boundary Conditions", Branch::BoundaryConditions),
@@ -128,6 +134,10 @@ impl Workspace {
         let mut chosen = None;
         let mut run: Option<(Branch, &str)> = None;
         ui.horizontal(|ui| {
+            // Nine Setup tools plus the two tabs must stay on the one row
+            // down to a 900 px window (stage_layout_tests), so the gaps
+            // are tighter than the default.
+            ui.spacing_mut().item_spacing.x = 2.0;
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .id_salt("ribbon_tabs")
@@ -156,10 +166,20 @@ impl Workspace {
             ui.separator();
             for tool in tools(self.ribbon.tab) {
                 let on = tool.action.is_none() && tool.opens.is_some_and(|b| b == selected);
+                // Internal flow has no External volume.
+                let applies = tool.action != Some(super::geometry_dialogs::action::EXTERNAL_VOLUME)
+                    || !self.domain.internal();
                 let response = ui.add_enabled(
-                    enabled && tool.opens.is_some(),
+                    enabled && applies && tool.opens.is_some(),
                     egui::Button::selectable(on, tool.label),
                 );
+                let response = if applies {
+                    response
+                } else {
+                    response.on_disabled_hover_text(
+                        "External flow only: Internal flow has no External volume.",
+                    )
+                };
                 let response = match (tool.opens, tool.action) {
                     (Some(branch), Some(_)) => response.on_hover_text(format!(
                         "{}… (also right-click {})",
@@ -246,6 +266,7 @@ mod tests {
             [
                 "Geometry",
                 "Import geometry",
+                "External volume",
                 "Materials",
                 "Boundary Conditions",
                 "Initial Conditions",

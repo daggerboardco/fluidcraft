@@ -100,6 +100,9 @@ pub(super) struct MeshState {
     pub(super) cell_size: f64,
     /// External flow's boundary layers.
     pub(super) layers: bool,
+    /// Whether the External volume is explicit (#169): an External flow
+    /// cell size edit makes it so, and Undo and Redo keep it.
+    pub(super) enabled: bool,
 }
 
 /// The Mesh sizes dialog's state.
@@ -144,6 +147,7 @@ impl Workspace {
             internal: (self.domain.setup.internal.as_ref()).map(InternalSizing::of),
             cell_size: self.domain.setup.cell_size,
             layers: self.layers,
+            enabled: self.domain.enabled,
         }
     }
 
@@ -154,6 +158,7 @@ impl Workspace {
         }
         self.domain.setup.cell_size = state.cell_size;
         self.layers = state.layers;
+        self.domain.enabled = state.enabled;
     }
 
     /// A length in the mesh sizes' unit: "0.5 mm".
@@ -425,9 +430,16 @@ impl Workspace {
             self.status = problem;
             return false;
         }
+        let mut draft = dialog.draft.clone();
+        // #169: an External flow cell size edit makes the box explicit,
+        // as the External volume's own settings do; Undo puts the
+        // generated box back.
+        if !self.domain.internal() && draft.cell_size != self.domain.setup.cell_size {
+            draft.enabled = true;
+        }
         let changed = self.execute(
             commands::EDIT_MESH_SIZES,
-            commands::Change::Mesh(Box::new(dialog.draft.clone())),
+            commands::Change::Mesh(Box::new(draft)),
         );
         if changed {
             self.status = format!("Mesh sizes: {}", self.describe_mesh(&dialog.draft));

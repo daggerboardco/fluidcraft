@@ -645,6 +645,19 @@ impl Workspace {
         self.after_preview = None;
         self.domain = super::domain_editor::Editor::from_metadata(setup)
             .expect("setup admitted before workspace replacement");
+        // A box saved without its size is settled as the document loads
+        // (#169, `settle_legacy_box`).
+        self.legacy_box_pending = true;
+        // A new External flow study's box is fitted around its first model
+        // with #17's clearances, by its Import geometry (#169).
+        if new_case
+            && !self.domain.internal()
+            && setup
+                .get(fluidcraft::template::FLOW_BOX_FITS_MODEL)
+                .is_none()
+        {
+            self.domain.fit_to_model = true;
+        }
         self.scale = setup["scale"].as_f64().unwrap_or(1.0) as f32;
         // The study's Unit system (#148): a new study's is the Startup
         // length units; one saved before #148 is in its model's unit, once

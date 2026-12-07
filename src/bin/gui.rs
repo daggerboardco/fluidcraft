@@ -105,6 +105,8 @@ mod video_mp4;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/view_focus_tests.rs"]
 mod view_focus_tests;
+#[path = "gui/volume_panel.rs"]
+mod volume_panel;
 #[path = "gui/volume_view.rs"]
 mod volume_view;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Sense};
@@ -162,6 +164,44 @@ fn compass_rect(view: Rect) -> Rect {
 /// The compass's centre in a 3D view.
 fn compass_centre(view: Rect) -> egui::Pos2 {
     compass_rect(view).center_top() + vec2(0.0, 55.0)
+}
+
+/// The compass's own corner of a 3D view: the circles the kit draws, the
+/// compass and its Home chip at its top left (centre and radius, with a
+/// 3-point margin). The External volume is framed clear of them, and its
+/// labels placed clear of them (#169).
+fn compass_circles(view: Rect) -> [(egui::Pos2, f32); 2] {
+    let centre = compass_centre(view);
+    [
+        (centre, COMPASS_RADIUS + 3.0),
+        (centre - vec2(37.0, 37.0), 12.0 + 3.0),
+    ]
+}
+
+/// How far `at` is from the compass's corner of `view` (negative inside).
+fn compass_distance(view: Rect, at: egui::Pos2) -> f32 {
+    (compass_circles(view).into_iter())
+        .map(|(centre, radius)| centre.distance(at) - radius)
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Whether `rect` is clear of the compass's corner of `view`.
+fn clear_of_compass(view: Rect, rect: Rect) -> bool {
+    (compass_circles(view).into_iter())
+        .all(|(centre, radius)| rect.clamp(centre).distance(centre) > radius)
+}
+
+/// The Setup branches' side panel's widest in a window `width` points wide
+/// (it starts at 290, or this when narrower): 225 below 1000,
+/// which its fields fit and which leaves the 3D view room for the External
+/// volume clear of the compass at 900×600, also after the window shrinks
+/// (#169); unlimited above.
+fn task_pane_max(width: f32) -> f32 {
+    if width < 1000.0 {
+        225.0
+    } else {
+        f32::INFINITY
+    }
 }
 
 /// The compass's axes for a camera's yaw and pitch.
@@ -556,6 +596,15 @@ struct Workspace {
     /// the face under the pointer, and the faces kept for the box drawn.
     volume_cache: Option<face_picking::FaceCache>,
     volume_hover: Option<fluidcraft::domain::Face>,
+    /// A face handle of the External volume being dragged (#169).
+    volume_drag: Option<volume_view::VolumeDrag>,
+    /// A document was loaded and its External volume may still be the box
+    /// its case generated: settled once the model's size is known, until
+    /// the first command (`settle_legacy_box`, #169).
+    legacy_box_pending: bool,
+    /// The 3D view takes focus again next frame: a click on it selected the
+    /// External volume, whose settings pane changes the view's layout.
+    refocus_view: bool,
     /// Where the legend and the hint line were last drawn over the
     /// External volume: the box is framed clear of them.
     volume_overlays: (Rect, Rect),
@@ -757,6 +806,9 @@ impl Default for Workspace {
             face_cache: None,
             volume_cache: None,
             volume_hover: None,
+            volume_drag: None,
+            refocus_view: false,
+            legacy_box_pending: false,
             volume_overlays: (Rect::NOTHING, Rect::NOTHING),
             volume_faces: None,
             face_menu_at: None,
@@ -1502,6 +1554,12 @@ impl Workspace {
     // the Design study tree or on the Ribbon; the study is set by File → New.
     fn editor(&mut self, ui: &mut egui::Ui) {
         let branch = self.selected_branch();
+        if branch == study_tree::Branch::Geometry && self.volume_selected() {
+            ui.heading(geometry_dialogs::EXTERNAL_VOLUME_TITLE);
+            ui.separator();
+            self.volume_settings(ui);
+            return;
+        }
         ui.heading(self.branch_name(branch));
         ui.separator();
         if branch.panel().is_none() {
@@ -1639,6 +1697,9 @@ impl Workspace {
         // the same size and place on each (#132); Geometry's face toolbar
         // is drawn over its top left afterwards.
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if std::mem::take(&mut self.refocus_view) {
+            response.request_focus();
+        }
         let t = Tokens::get();
         ui.painter().rect_filled(rect, 0, t.viewport_bottom);
         let compass_rect = compass_rect(rect);
@@ -1671,10 +1732,16 @@ impl Workspace {
             self.face_hover = None;
             self.draw_view_surface(ui, rect, axes)
         };
-        // External flow's External volume over the model (#184).
+        // External flow's External volume over the model (#184): its
+        // faces on Boundary conditions, its outline elsewhere (#169).
         let hint = if self.visible && self.volume_viewport(ui, rect, &response, axes, compass_rect)
         {
             face_picking::Hint::Volume
+        } else if let Some(outline) = (self.visible)
+            .then(|| self.volume_outline_view(ui, rect, &response, axes, compass_rect))
+            .flatten()
+        {
+            outline.unwrap_or(hint)
         } else {
             self.volume_cache = None;
             self.volume_hover = None;
@@ -1695,7 +1762,7 @@ impl Workspace {
         }
         self.viewport_accessibility(ui, &response);
         let hint = face_picking::viewport_hint(ui, rect, hint);
-        let hint_width = hint.size().x;
+        let (hint_width, hint_height) = (hint.size().x, hint.size().y);
         let hint_at = rect.left_bottom() + vec2(12.0, -12.0 - hint.size().y);
         self.volume_overlays.1 = Rect::from_min_size(hint_at, hint.size());
         ui.painter()
@@ -1706,17 +1773,20 @@ impl Workspace {
         if self.selected_branch() == study_tree::Branch::Geometry {
             if let Some(text) = self.model_dimensions() {
                 let room = rect.width() - hint_width - 48.0;
-                let galley = ui.painter().layout(
-                    text,
-                    egui::FontId::proportional(13.0),
-                    t.text_dim,
-                    room.max(120.0),
-                );
-                ui.painter().with_clip_rect(rect).galley(
-                    rect.right_bottom() - vec2(12.0, 12.0) - galley.size(),
-                    galley,
-                    t.text_dim,
-                );
+                // Beside the hint; when the hint takes the width (a narrow
+                // view beside the External volume's settings, #169), wrapped
+                // above it at the right, in the band the External volume's
+                // framing leaves for the legend, so it never crosses the box.
+                let beside = room >= 120.0;
+                let width = if beside { room } else { 150.0 };
+                let galley =
+                    ui.painter()
+                        .layout(text, egui::FontId::proportional(13.0), t.text_dim, width);
+                let above = if beside { 0.0 } else { hint_height + 6.0 };
+                let at = rect.right_bottom() - vec2(12.0, 12.0 + above) - galley.size();
+                ui.painter()
+                    .with_clip_rect(rect)
+                    .galley(at, galley, t.text_dim);
             }
         }
     }
@@ -2024,6 +2094,8 @@ impl Workspace {
         self.document_frame(ctx);
         self.history_worker_focus(ctx);
         self.poll_preview();
+        // External flow always has an explicit External volume (#169).
+        self.settle_legacy_box();
         self.operation_focus(ctx);
         self.refresh_preview();
         if self.preview_mesh.is_some() {
@@ -2121,15 +2193,27 @@ impl Workspace {
         // Geometry (#147), Boundary conditions (#150) and Mesh (#29) have
         // no task pane:
         // their actions are in their menus, on the Ribbon and in the 3D view.
-        let no_pane = matches!(
-            self.selected_branch(),
-            study_tree::Branch::Geometry
-                | study_tree::Branch::BoundaryConditions
-                | study_tree::Branch::Mesh
-        );
+        // The selected External volume shows its settings there (#169).
+        let no_pane = match self.selected_branch() {
+            study_tree::Branch::Geometry => !self.volume_selected(),
+            study_tree::Branch::BoundaryConditions => true,
+            study_tree::Branch::Mesh => true, // no Mesh task pane (#29)
+            _ => false,
+        };
         if self.menu_bar.task_pane && !no_pane {
-            egui::Panel::right("task")
-                .default_size(290.0)
+            // On the Setup branches at most 225 wide in a small window, so
+            // the 3D view keeps room for the External volume beside the
+            // compass (#169); Results keeps its own width for the field
+            // view (an id of its own, so neither remembers the other's).
+            let width = root.ctx().content_rect().width();
+            let (id, max) = if self.stage == RESULTS {
+                ("task-results", f32::INFINITY)
+            } else {
+                ("task", task_pane_max(width))
+            };
+            egui::Panel::right(id)
+                .default_size(max.min(290.0))
+                .max_size(max)
                 .show(root, |ui| {
                     // Reveal keyboard focus at once rather than animating towards it.
                     egui::ScrollArea::vertical().animated(false).show(ui, |ui| {

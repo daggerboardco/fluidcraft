@@ -42,11 +42,12 @@ walls grey, picked there only, #150), an STL model as a bounded wireframe. Mesh 
 generated surface instead once one is loaded for the current model and scale (loaded
 while they were set; the case does not record what it was generated from). The model
 has the same size and place on every branch; with External flow it is framed with its
-External volume on every branch, above a band left for the legend and the hint (#184). While
+External volume on every branch, above a band left for the legend and the hint (#184), and
+draws the box: its faces on Boundary conditions, a light outline elsewhere (#169). While
 the model is read, after a failed preview, without a current preview or with its body
 hidden, the view paints the sentence that its description starts with. With no
-geometry it draws the generated External volume if there is one, otherwise a hint to import
-geometry. On the Results
+geometry it draws the External volume (a one-metre cube until it is set), otherwise a
+hint to import geometry. On the Results
 branch it is the section-plane field view ([saved results](saved-fields.md)).
 General domain extraction and boundary assignment are explicitly unsupported in this
 initial workspace. Native document save/restore is available; an immutable
@@ -62,12 +63,22 @@ Materials (the Physics stage before #146) holds the flow type (Internal or Exter
 New case dialog, which defaults to the last one used; a template sets its own), a read-only summary of the materials in use, the Environment and the
 fluid's properties with buttons for Edit material… and Edit scenario environment… (#149),
 and the momentum model (laminar; turbulence models are not available yet). Geometry imports the model, names
-its boundary regions and, for External flow, holds the External volume. Boundary conditions
+its boundary regions and, for External flow, holds the External volume, a row under it
+(#169): a click on the box in the view, or on its row, selects it and shows its settings
+(the clearances from the model, the box's extents, the retained fluid point and Fit to
+model, [domain setup](domain-setup.md)) in the panel beside the 3D view, and a handle on
+each face to
+drag; the Ribbon's External volume and Enter on its row open the same settings as a
+dialog. Boundary conditions
 sets the condition on each region named on Geometry; for External flow the 3D view draws
 the External volume's six faces over the model, coloured by condition type with a legend
 (Internal flow's conditions are coloured by their names, from the same colours), and a
-click on a face selects it and its row (#184). Mesh has no task pane: its menu
-and the Ribbon hold Mesh sizes…, Autosize, Generate mesh and Remove all (#29). The old Domain and Materials stages are retired.
+click on a face selects it and its row (#184); its branch line shows each inflow with its
+value ("x-min 0.1 m/s → x-max", #169). On the other Setup branches the External volume
+is a light outline, so the model and the room around it can be seen. Mesh has no task
+pane: its menu and the Ribbon hold Mesh sizes…, Autosize, Generate mesh and Remove all
+(#29), and the dialog warns when a cell size is larger than half the model's smallest
+extent (#169). The old Domain and Materials panels are retired.
 
 The Design study tree shows each branch's state: a tick when done, or a line saying
 what it needs, including Review (a flow-type change affects Geometry and Boundary
@@ -154,8 +165,7 @@ study's length unit, and a replacement keeps the model's unit. Either is preview
 at once (Model unit… changes it later). An STL has no unit: the Import geometry dialog asks it first, starting
 at the study's length unit, and shows the size it gives before Import. Every length the app shows or takes (dimensions, External volume
 envelope and fluid point, cell sizes, inlet mixing length, plane offsets and
-summaries) is in those model units, labelled with the unit ("Background cell size
-[mm]"), never with a metre duplicate; with no geometry lengths are in millimetres.
+summaries) is in those model units, labelled with the unit ("Cell size [mm]"), never with a metre duplicate; with no geometry lengths are in millimetres.
 Values are stored in metres (docs/adr/0007) (see [internal flow](internal-flow.md#native-app) and
 [accessibility](accessibility.md#geometry-import)). A document saved with geometry
 keeps it.
@@ -176,8 +186,8 @@ temperature beside Materials, or how many bodies have no material, …) and a ti
 Next. Selecting a branch opens its panel; the Note, Design and Scenario have no panel
 yet and say what they hold, and Initial conditions lists what is set with an
 **Initial condition…** button (#151). The tree takes focus and is walked
-with the arrow keys; Enter opens a row. The Ribbon has a Setup tab (Geometry, Materials,
-Boundary Conditions, Initial Conditions, Mesh, Solve) and a Results tab (Global, Planes,
+with the arrow keys; Enter opens a row. The Ribbon has a Setup tab (Geometry, Import
+geometry, External volume, Materials, Boundary Conditions, Initial Conditions, Mesh, Solve) and a Results tab (Global, Planes,
 Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its tree row,
 tools not built yet are greyed out, and the tab switches to Results once results exist.
 There is no Stage list, Case → stage, stage tab row, app bar or Previous/Next button.
