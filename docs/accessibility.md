@@ -35,6 +35,7 @@ Omitted because no backend exists yet: a user guide entry in Help. Shortcuts are
 | Cancel operation | Named button in workspace and commands |
 | New case dialog (replaces the setup) | Modal, initial Cancel focus, contained Tab, Escape cancels, focus returns to the persistent File menu trigger |
 | Preferences | Edit → Preferences…; modal dialog, initial focus on Theme, contained Tab and Shift+Tab, named controls with published values, OK/Apply/Cancel, Escape cancels, focus returns to Edit |
+| A field in a setup dialog (Edit material, Edit scenario environment, Material Editor, Boundary condition, Initial condition, Mesh sizes, Solve, Export video, Animate) | Tab and Shift+Tab move focus inside the dialog, and opening it focuses its first control. A text or number field that takes focus this way has its whole text selected, so a typed value replaces the old one instead of being appended to it (#47); Up, Down, Page Up and Page Down still step a focused spin button (#77) |
 | Menus | Each trigger is a named button; choosing an item or Escape returns focus to that menu's trigger; items publish their shortcut separately from their name |
 | Status, Study folder, errors, dimensions, diagnostics | Text nodes ("Study folder: …" once, in the status area), polite live status and camera description; no accuracy inference |
 | Close and picker | Platform keyboard controls; existing cleanup lifecycle |
