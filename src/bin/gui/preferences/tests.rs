@@ -20,6 +20,8 @@ mod unit {
             recent_limit: 3,
             recent: vec!["a".into(), "b".into()],
             graphics_adapter: "Card".into(),
+            mouse3d_modifier: Mouse3dModifier::FitOnPress,
+            mouse3d_modifier_button: 3,
             startup_length_units: fluidcraft::units::UnitSystem::Foot,
             setup_units: [(
                 fluidcraft::units::Quantity::Velocity,
@@ -210,6 +212,20 @@ mod unit {
         assert_eq!(p(None, Some("rel")), None);
         assert_eq!(p(Some("rel"), Some("")), None);
         assert_eq!(p(None, None), None);
+    }
+
+    #[test]
+    fn a_hand_edited_modifier_button_is_clamped() {
+        let prefs = Preferences {
+            mouse3d_modifier_button: u32::MAX,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(
+            prefs.mouse3d_modifier_button,
+            *MOUSE3D_MODIFIER_BUTTON.end(),
+            "a hand-edited file can never set a button the window could not"
+        );
     }
 
     #[test]
@@ -436,6 +452,8 @@ mod table {
             )]
             .into(),
             confirm_openfoam_environment: false,
+            mouse3d_modifier: Mouse3dModifier::FitOnPress,
+            mouse3d_modifier_button: 5,
             trusted_environments: vec![TrustedFile {
                 path: "/x/etc/bashrc".into(),
                 sha256: "00".into(),
@@ -468,6 +486,12 @@ mod table {
         assert!(prefs.result_units.is_empty());
         settings::reset_page(&mut prefs, PAGE_SECURITY);
         assert!(prefs.confirm_openfoam_environment);
+        settings::reset_page(&mut prefs, PAGE_MOUSE3D);
+        assert_eq!(
+            (prefs.mouse3d_modifier, prefs.mouse3d_modifier_button),
+            (Mouse3dModifier::default(), 0),
+            "the 3D mouse page resets the modifier binding"
+        );
         assert_eq!(
             prefs.trusted_environments, changed.trusted_environments,
             "grants survive"

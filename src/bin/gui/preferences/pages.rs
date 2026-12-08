@@ -421,6 +421,29 @@ pub(super) fn mouse3d(ui: &mut egui::Ui, app: &mut Workspace) {
             named(ui, &response, "Use a 3D mouse to move the view");
             setting::mouse3d_sensitivity(app, ui);
         });
+        kit::settings_section(ui, "modifier", "Modifier button", |ui| {
+            note(
+                ui,
+                "One 3D mouse button acts as a modifier. The number is the \
+                 button as spacenavd numbers them, counting from 0.",
+            );
+            let labels: Vec<&str> = Mouse3dModifier::ALL.iter().map(|m| m.label()).collect();
+            let mut selected = Mouse3dModifier::ALL
+                .iter()
+                .position(|m| *m == app.prefs.mouse3d_modifier)
+                .unwrap_or(0);
+            choice(
+                ui,
+                "While held",
+                "prefs_mouse3d_modifier",
+                &mut selected,
+                &labels,
+            );
+            if let Some(modifier) = Mouse3dModifier::ALL.get(selected) {
+                app.prefs.mouse3d_modifier = *modifier;
+            }
+            setting::mouse3d_modifier_button(app, ui);
+        });
         note(
             ui,
             "Fluidcraft reads the device through spacenavd. While spacenavd \
