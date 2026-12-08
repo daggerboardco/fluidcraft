@@ -14,7 +14,7 @@
 //! model itself (Import geometry); on Boundary conditions (#150) each condition with the STEP
 //! faces it names (Boundary condition, Remove boundary condition); on Mesh
 //! (#29) the mesh sizes and wall layers (Edit mesh sizes, Autosize,
-//! Remove all mesh sizes).
+//! Remove all mesh sizes); and the flow type (Change flow type, #125).
 //!
 //! Import geometry keeps what it replaced so that Undo puts it back
 //! exactly: the file, its unit, the face names, the hidden pieces, each
@@ -83,6 +83,8 @@ pub(super) const FIT_EXTERNAL_VOLUME: &str = "Fit External volume to model";
 pub(super) const REFINE_NEAR_MODEL: &str = "Refine near the model";
 /// The name of unchecking Refine near the model (#192).
 pub(super) const DONT_REFINE_NEAR_MODEL: &str = "Don't refine near the model";
+/// The name of switching between Internal flow and External flow (#125).
+pub(super) const CHANGE_FLOW_TYPE: &str = "Change flow type";
 /// Import geometry commands, newest first, that keep the bytes of the
 /// model they replaced and of its preview (see the module documentation).
 const KEPT_MODELS: usize = 4;
@@ -123,6 +125,8 @@ pub(super) enum Change {
     Boundaries(Box<super::boundary_conditions::BoundaryState>),
     /// Every mesh setting of the Mesh branch, whole (#29).
     Mesh(Box<super::mesh_sizes::MeshState>),
+    /// The flow type with what switching it moves (Change flow type, #125).
+    Flow(Box<FlowState>),
     /// Several values changed by one command, written in order and undone
     /// together: Edit material with the units it keeps (#174).
     Several(Vec<Change>),
@@ -207,6 +211,19 @@ pub(super) struct ModelState {
     /// result; with no model, each condition is then in one place (waiting,
     /// not also a row).
     pub(super) conditions: Option<super::domain_editor::ConditionTable>,
+}
+
+/// The flow type as Change flow type switches it (#125): Internal flow's
+/// settings (`None` for External flow), the ones kept while External flow
+/// is selected, the conditions waiting for faces (a table built from the
+/// model's regions takes those of their names), and the External volume,
+/// whose fluid point a switch to External flow can move off the model.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FlowState {
+    internal: Option<fluidcraft::internal_flow::InternalFlow>,
+    draft: Option<fluidcraft::internal_flow::InternalFlow>,
+    unplaced: std::collections::BTreeMap<String, fluidcraft::internal_flow::Boundary>,
+    volume: VolumeState,
 }
 
 /// The External volume as its commands change it (#169), and as a template
@@ -475,10 +492,47 @@ impl Workspace {
             Change::Boundaries(_) => Change::Boundaries(Box::new(self.boundary_state())),
             Change::Mesh(_) => Change::Mesh(Box::new(self.mesh_state())),
             Change::Volume(_) => Change::Volume(self.volume_state()),
+            Change::Flow(_) => Change::Flow(Box::new(self.flow_state())),
             Change::Several(changes) => {
                 Change::Several(changes.iter().map(|c| self.current(c)).collect())
             }
         }
+    }
+
+    /// The flow type and what switching it moves.
+    fn flow_state(&self) -> FlowState {
+        FlowState {
+            internal: self.domain.setup.internal.clone(),
+            draft: self.domain.internal_draft().cloned(),
+            unplaced: self.domain.unplaced.clone(),
+            volume: self.volume_state(),
+        }
+    }
+
+    /// Change flow type (#125, docs/adr/0015): Internal or External flow,
+    /// with what the switch moves itself (the condition table kept aside or
+    /// built from the model's regions, the waiting conditions it takes, the
+    /// External volume's fluid point kept off the model), as one command.
+    /// The Geometry and Boundary conditions branches are marked for review.
+    pub(super) fn change_flow_type(&mut self, internal: bool) {
+        let was = self.domain.internal();
+        if was == internal {
+            return;
+        }
+        let before = self.flow_state();
+        self.domain.set_internal(internal);
+        if !internal {
+            // A model imported while Internal flow was selected may cover
+            // the External volume's mesher seed point (#198).
+            self.keep_fluid_point_with_model();
+        }
+        self.mark_flow_review(was);
+        let after = self.flow_state();
+        self.record(
+            CHANGE_FLOW_TYPE,
+            Change::Flow(Box::new(before)),
+            Change::Flow(Box::new(after)),
+        );
     }
 
     /// The model as Import geometry keeps it.
@@ -819,6 +873,14 @@ impl Workspace {
             Change::Boundaries(state) => self.put_boundaries(state),
             Change::Mesh(state) => self.put_mesh(state),
             Change::Volume(fit) => self.put_volume(fit),
+            Change::Flow(state) => {
+                let was = self.domain.internal();
+                self.domain.setup.internal = state.internal.clone();
+                self.domain.set_internal_draft(state.draft.clone());
+                self.domain.unplaced = state.unplaced.clone();
+                self.put_volume(&state.volume);
+                self.mark_flow_review(was);
+            }
             Change::Several(changes) => {
                 let Change::Several(from) = from else {
                     unreachable!("both ends of a command are the same kind")
@@ -973,6 +1035,15 @@ impl Workspace {
             Change::Boundaries(state) => self.describe_boundaries(state),
             Change::Mesh(state) => self.describe_mesh(state),
             Change::Volume(fit) => self.describe_volume(fit),
+            Change::Flow(state) => {
+                let internal = state.volume.enabled && state.internal.is_some();
+                let flow = if internal {
+                    "Internal flow"
+                } else {
+                    "External flow"
+                };
+                format!("Flow type: {flow}.")
+            }
             // The first change is what the command is named after; the
             // units it keeps go with it unannounced.
             Change::Several(changes) => changes

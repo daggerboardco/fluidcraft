@@ -2331,3 +2331,25 @@ fn stale_solve_scenes() {
         shot.snap(&mut app, &dir, &name);
     }
 }
+
+/// Change flow type is a setup command (#125): the Edit menu after a switch
+/// to External flow on the Materials branch offers "Undo Change flow type",
+/// as `edit-menu-undo-change-flow-type.png` at 1280×800.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn flow_type_command_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let name = "edit-menu-undo-change-flow-type";
+    let mut app = pipe_on(tmp.path(), PHYSICS, name);
+    assert!(app.domain.internal());
+    app.set_flow_type(false);
+    let mut shot = Shot::new();
+    shot.frame(&mut app, vec![]);
+    shot.click(&mut app, "Edit");
+    shot.save(&mut app, &dir, name);
+}

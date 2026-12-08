@@ -155,6 +155,7 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 28] = [
     ("boundary_conditions.rs", "put_boundaries", "domain", "", "the command layer: a boundary-conditions command"),
     ("mesh_sizes.rs", "put_mesh", "*", "", "the command layer: a mesh-sizes command, the dialog's Apply (#29)"),
     ("commands.rs", "put_volume", "domain", "", "the command layer: an External volume command's box (#169)"),
+    ("commands.rs", "change_flow_type", "domain", "", "the command layer: Change flow type, recorded with what the switch moved (#125)"),
     (
         "volume_panel.rs",
         "volume_settings",
@@ -214,7 +215,6 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 28] = [
     ("simulations.rs", "edit_geometry", "scale", "", "#[cfg(test)] stand-in for geometry replacement"),
     // Not yet commands: direct, so Undo misses them. Each is replaced by
     // the dialog its issue specifies, which must make them commands.
-    ("physics.rs", "set_flow_type", "domain", "self.domain.set_internal(", "NOT YET A COMMAND: Flow type (Physics); #125"),
     ("physics.rs", "physics_stage", "domain", "self.domain.momentum_settings(", "NOT YET A COMMAND: Momentum settings; Solve dialog #30"),
 ];
 
