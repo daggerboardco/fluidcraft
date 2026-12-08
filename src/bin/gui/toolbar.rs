@@ -172,15 +172,16 @@ impl Workspace {
 
     /// F7: build the selected branch through its panel's own button path:
     /// Geometry previews the geometry or creates the case, Mesh generates the
-    /// mesh, Solve is the guarded solve. Other branches, and a branch with no
-    /// panel selected over one, build nothing.
-    pub(super) fn build_stage(&mut self) {
+    /// mesh, Solve opens the Solve dialog as every request for a solve does
+    /// (#221); focus returns to `back` when it closes. Other branches, and a
+    /// branch with no panel selected over one, build nothing.
+    pub(super) fn build_stage(&mut self, back: Option<egui::Id>) {
         let Some(panel) = self.selected_branch().panel() else {
             self.announce(NOTHING_TO_BUILD);
             return;
         };
         match panel {
-            SOLVE => self.toolbar_solve(),
+            SOLVE => self.open_solve_dialog(back),
             _ if !matches!(panel, GEOMETRY | MESH) => self.announce(NOTHING_TO_BUILD),
             _ if !self.case_editable() => self.announce(BUILD_BUSY),
             GEOMETRY => {
@@ -243,9 +244,12 @@ impl Workspace {
         }
     }
 
-    /// Toolbar Solve (and F8): start the Solve stage's solve when ready,
-    /// otherwise list and announce what it needs and start nothing.
-    pub(super) fn toolbar_solve(&mut self) {
+    /// The Solve dialog's Solve (#221): start the Solve stage's solve when
+    /// ready, otherwise list (under the toolbar's Solve) and announce what it
+    /// needs and start nothing. Every request for a solve (the toolbar's
+    /// Solve, F8, F7 on Solve, the Solve row's Solve…) opens the dialog
+    /// instead, through [`Self::open_solve_dialog`].
+    pub(super) fn start_solve(&mut self) {
         if self.job.is_some() {
             return;
         }
@@ -442,7 +446,7 @@ impl Workspace {
         let ready = needs.is_empty();
         let solve = kit::icon_label_action(ui, "Solve", Some(SOLVE_ICON), true, ready);
         let description = if ready {
-            "Runs the simulation, as Solve → Start simulation.".to_owned()
+            "Opens the Solve dialog; its Solve runs the simulation.".to_owned()
         } else {
             readiness_announcement(&needs)
         };
@@ -467,8 +471,10 @@ impl Workspace {
                 }
             })
         };
+        // The same dialog as the Solve row's Solve… and F8 (#221): only its
+        // own Solve starts the run.
         if solve.clicked() {
-            self.toolbar_solve();
+            self.open_solve_dialog(Some(solve.id));
         }
         if !self.toolbar.readiness_open {
             return;
@@ -528,7 +534,7 @@ pub(super) const MESH_FIRST: &str = "Create the case in Geometry first.";
 /// What F7 says on a stage that builds nothing.
 pub(super) const NOTHING_TO_BUILD: &str = "Nothing to build for this branch";
 
-/// What toolbar Solve says while another operation holds the case.
+/// What the Solve dialog's Solve says while another operation holds the case.
 pub(super) const BUSY: &str = "Solve is unavailable: wait for the current operation to finish.";
 
 /// The readiness list, spoken through the status area.
@@ -611,6 +617,40 @@ mod tests {
         })
     }
 
+    /// Ask for a solve with F8 or a click on the toolbar's Solve: the
+    /// Solve dialog opens and nothing starts (#221). Then press the
+    /// dialog's own Solve, the one control that starts the run.
+    fn solve_through_dialog(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        press: &str,
+    ) {
+        use super::super::geometry_import::gui_tests::{click_at, node_centre};
+        let none = egui::Modifiers::NONE;
+        if press == "F8" {
+            frame_at(app, ctx, size, vec![key(egui::Key::F8, none)]);
+        } else {
+            let at = node_centre(frame_at(app, ctx, size, vec![]), SOLVE_NAME);
+            click_at(app, ctx, size, at, egui::PointerButton::Primary, none);
+        }
+        assert!(
+            app.solve_dialog.is_some(),
+            "{size:?} {press}: the Solve dialog opens: {}",
+            app.status
+        );
+        assert!(app.job.is_none() && app.capture_dispatch().is_none());
+        assert!(!app.toolbar.readiness_open, "{size:?} {press}");
+        // A modal's first frame lays it out unseen.
+        frame_at(app, ctx, size, vec![]);
+        let at = node_centre(
+            frame_at(app, ctx, size, vec![]),
+            super::super::solve_dialog::SOLVE_BUTTON_NAME,
+        );
+        click_at(app, ctx, size, at, egui::PointerButton::Primary, none);
+        assert!(app.solve_dialog.is_none(), "{size:?} {press}: closed");
+    }
+
     #[test]
     fn solve_needs_name_each_stage_and_clear_when_ready() {
         let mut app = blocked();
@@ -662,16 +702,7 @@ mod tests {
                 frame_at(&mut app, &ctx, size, vec![]);
                 let solve = tree(frame_at(&mut app, &ctx, size, vec![]));
                 assert!(solve_node(&solve).is_some(), "{size:?}");
-                if press == "F8" {
-                    frame_at(
-                        &mut app,
-                        &ctx,
-                        size,
-                        vec![key(egui::Key::F8, egui::Modifiers::NONE)],
-                    );
-                } else {
-                    app.toolbar_solve();
-                }
+                solve_through_dialog(&mut app, &ctx, size, press);
                 assert!(app.job.is_none() && app.capture_dispatch().is_none());
                 assert!(app.toolbar.readiness_open, "{size:?} {press}");
                 assert!(
@@ -716,7 +747,7 @@ mod tests {
         let ctx = context();
         let mut app = blocked();
         frame_at(&mut app, &ctx, SIZES[0], vec![]);
-        app.toolbar_solve();
+        app.start_solve();
         for _ in 0..3 {
             frame_at(&mut app, &ctx, SIZES[0], vec![]);
         }
@@ -798,12 +829,7 @@ mod tests {
         // An edit not yet written that keeps the mesh: Solve writes it first.
         let before = std::fs::read_to_string(case.join("constant/transportProperties")).unwrap();
         app.materials.environment.temperature_k = 313.15;
-        frame_at(
-            &mut app,
-            &ctx,
-            SIZES[0],
-            vec![key(egui::Key::F8, egui::Modifiers::NONE)],
-        );
+        solve_through_dialog(&mut app, &ctx, SIZES[0], "F8");
         assert!(!app.toolbar.readiness_open, "{}", app.status);
         // The edit made the kept results stale: #202 asks before deleting
         // them, and starts nothing until then.
@@ -846,7 +872,7 @@ mod tests {
         let (mut app, _case, ctx) = ready_case(dir.path());
         // Not yet written to the case: Solve writes it, then sees the mesh is stale.
         app.domain.setup.internal.as_mut().unwrap().wall_layers = 2;
-        f8(&mut app, &ctx);
+        solve_through_dialog(&mut app, &ctx, SIZES[0], "F8");
         assert!(app.capture_dispatch().is_none(), "{}", app.status);
         assert!(app.toolbar.readiness_open);
         let again = "Mesh: The mesh settings or geometry changed: generate the mesh again.";
@@ -904,6 +930,7 @@ mod tests {
         frame_at(&mut app, &ctx, SIZES[0], vec![]);
         assert!(ctx.text_edit_focused(), "the value is being edited");
         f8(&mut app, &ctx);
+        assert!(app.solve_dialog.is_none());
         assert!(!app.toolbar.readiness_open);
         assert!(!app.status.starts_with("Solve needs"), "{}", app.status);
     }
@@ -914,13 +941,21 @@ mod tests {
         let (mut app, _case, ctx) = ready_case(dir.path());
         let (_keep, pick) = std::sync::mpsc::channel();
         app.folder_pick = Some(pick);
+        // F8 opens no dialog while the case is held, and says so.
         f8(&mut app, &ctx);
+        assert!(app.solve_dialog.is_none());
         assert!(!app.toolbar.readiness_open);
         assert!(app.capture_dispatch().is_none());
         assert_eq!(
             app.status,
-            "Solve is unavailable: wait for the current operation to finish."
+            "Solve dialog unavailable while an operation runs"
         );
+        // The dialog's Solve, should the case become held while it is
+        // open, starts nothing either.
+        app.start_solve();
+        assert!(!app.toolbar.readiness_open);
+        assert!(app.capture_dispatch().is_none());
+        assert_eq!(app.status, BUSY);
     }
 
     #[test]
@@ -928,7 +963,7 @@ mod tests {
         let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case, ctx) = ready_case(dir.path());
         std::fs::remove_file(case.join("system/fvSolution")).unwrap();
-        f8(&mut app, &ctx);
+        solve_through_dialog(&mut app, &ctx, SIZES[0], "F8");
         assert!(app.capture_dispatch().is_none());
         assert!(
             app.status
@@ -939,7 +974,7 @@ mod tests {
         // Without controlDict the case is no longer created: Mesh says so.
         std::fs::remove_file(case.join("system/controlDict")).unwrap();
         app.recheck_disk();
-        app.toolbar_solve();
+        app.start_solve();
         assert!(app.capture_dispatch().is_none());
         assert!(
             app.status.contains("Mesh: Create the case in Geometry."),
@@ -956,6 +991,7 @@ mod tests {
         assert!(app.home_page);
         f8(&mut app, &ctx);
         assert!(app.capture_dispatch().is_none() && app.job.is_none());
+        assert!(app.solve_dialog.is_none());
         assert!(!app.toolbar.readiness_open);
     }
 
@@ -964,7 +1000,7 @@ mod tests {
         let ctx = context();
         let mut app = blocked();
         frame_at(&mut app, &ctx, SIZES[0], vec![]);
-        app.toolbar_solve();
+        app.start_solve();
         for _ in 0..3 {
             frame_at(&mut app, &ctx, SIZES[0], vec![]);
         }
@@ -999,7 +1035,7 @@ mod tests {
             .label()
             .or(n.value())
             .is_some_and(|l| l.starts_with("Solving…"))));
-        app.toolbar_solve();
+        app.start_solve();
         assert!(
             !app.toolbar.readiness_open,
             "Solve does nothing during a run"
@@ -1045,7 +1081,7 @@ mod tests {
             let mut app = blocked();
             frame_at(&mut app, &ctx, size, vec![]);
             assert_bolt_not_play(&icons_drawn(&mut app, &ctx, size), "not ready");
-            app.toolbar_solve();
+            app.start_solve();
             assert!(app.toolbar.readiness_open);
             frame_at(&mut app, &ctx, size, vec![]);
             assert_bolt_not_play(&icons_drawn(&mut app, &ctx, size), "list open");
@@ -1247,24 +1283,24 @@ mod tests {
     }
 
     #[test]
-    fn f7_on_solve_is_the_guarded_solve() {
+    fn f7_on_solve_opens_the_solve_dialog() {
         let ctx = context();
         let mut app = blocked();
         app.navigate(Route::Setup(SOLVE));
         f7(&mut app, &ctx);
-        assert!(app.toolbar.readiness_open);
-        assert!(app.status.starts_with("Solve needs: "), "{}", app.status);
+        assert!(app.solve_dialog.is_some(), "{}", app.status);
+        assert!(!app.toolbar.readiness_open);
         let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case, ctx) = ready_case(dir.path());
-        // No saved results: the guarded solve starts directly (#202 only
-        // guards a re-solve over kept results).
+        // No saved results: a run would start at once without asking
+        // (#202 only guards a re-solve over kept results).
         std::fs::remove_dir_all(case.join("0.5")).unwrap();
         app.navigate(Route::Setup(SOLVE));
         f7(&mut app, &ctx);
+        assert!(app.solve_dialog.is_some(), "{}", app.status);
         assert!(
-            matches!(app.capture_dispatch(), Some(Command::Solve { .. })),
-            "{}",
-            app.status
+            app.capture_dispatch().is_none(),
+            "only the dialog's Solve runs"
         );
     }
 
@@ -1444,7 +1480,7 @@ mod tests {
     fn solving_with_stale_results_asks_before_deleting_anything() {
         let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case, _ctx) = stale_results_case(dir.path());
-        app.toolbar_solve();
+        app.start_solve();
         assert!(app.capture_dispatch().is_none(), "{}", app.status);
         let prompt = app.toolbar.stale_prompt.as_ref().expect("the confirmation");
         // open_case saved 0.5; the test adds 0.004.
@@ -1466,7 +1502,7 @@ mod tests {
     fn confirming_deletes_the_stale_results_and_starts_the_solve() {
         let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case, _ctx) = stale_results_case(dir.path());
-        app.toolbar_solve();
+        app.start_solve();
         assert!(app.toolbar.stale_prompt.is_some());
         app.confirm_stale_solve();
         assert!(!case.join("0.004").exists(), "the stale time is deleted");
@@ -1488,7 +1524,7 @@ mod tests {
     fn the_confirmation_names_what_will_be_deleted_and_cancels_safely() {
         let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case, ctx) = stale_results_case(dir.path());
-        app.toolbar_solve();
+        app.start_solve();
         // The modal takes a frame to appear and focus its safe control.
         let mut modal_tree = tree(frame_at(&mut app, &ctx, SIZES[0], vec![]));
         for _ in 0..3 {
@@ -1538,7 +1574,7 @@ mod tests {
         app.flush_case_files().unwrap();
         app.marks = Default::default();
         app.refresh_disk();
-        app.toolbar_solve();
+        app.start_solve();
         assert!(app.toolbar.stale_prompt.is_none(), "{}", app.status);
         assert!(
             matches!(app.capture_dispatch(), Some(Command::Solve { .. })),

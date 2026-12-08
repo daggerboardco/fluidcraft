@@ -2119,7 +2119,7 @@ fn no_visible_text_says_stage() {
         // Solve's readiness list, when Solve has needs (a ready Solve
         // would start the solver).
         if !app.solve_needs().is_empty() {
-            app.toolbar_solve();
+            app.start_solve();
             assert!(app.toolbar.readiness_open, "{state}");
             for _ in 0..2 {
                 frame_at(&mut app, &ctx, size, vec![]);

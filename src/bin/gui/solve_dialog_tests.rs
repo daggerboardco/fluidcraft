@@ -396,8 +396,9 @@ fn the_solve_row_its_menu_and_the_ribbon_open_the_dialog() {
     );
 }
 
-/// The dialog's Solve applies what it holds and starts the run with it,
-/// as toolbar Solve does: the case is written with the run control first.
+/// The dialog's Solve applies what it holds and starts the run with it
+/// (#221: the only control that does): the case is written with the run
+/// control first.
 #[test]
 fn solve_in_the_dialog_runs_with_its_settings() {
     let size = SIZES[0];
@@ -514,5 +515,113 @@ fn second_order_is_selected_for_a_new_and_an_older_study() {
         let dialog = app.solve_dialog.as_ref().unwrap();
         assert_eq!(dialog.advection, Advection::SecondOrder);
         assert_eq!(dialog.fields.parse(), Ok(None), "run control generated");
+    }
+}
+
+/// The three ways to ask for a solve (#221): right-click on the Solve row →
+/// Solve…, the toolbar's Solve and F8.
+#[derive(Clone, Copy, Debug)]
+enum AskForSolve {
+    TreeMenu,
+    Toolbar,
+    F8,
+}
+
+/// Ask for a solve the way `ask` does, from a frame where focus is on the
+/// Solve row (F8) or where the pointer is used (the menu, the toolbar).
+fn ask_for_solve(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, ask: AskForSolve) {
+    use crate::geometry_import::gui_tests::{click_at, node_centre};
+    match ask {
+        AskForSolve::TreeMenu => {
+            let row = app
+                .study_tree
+                .rows
+                .iter()
+                .find(|r| r.id == crate::study_tree::Branch::Solve.id())
+                .expect("the Solve row")
+                .rect
+                .center();
+            click_at(app, ctx, size, row, egui::PointerButton::Secondary, NONE);
+            let item = node_centre(frame_at(app, ctx, size, vec![]), SOLVE_ITEM);
+            click_at(app, ctx, size, item, egui::PointerButton::Primary, NONE);
+        }
+        AskForSolve::Toolbar => {
+            let solve = node_centre(frame_at(app, ctx, size, vec![]), crate::toolbar::SOLVE_NAME);
+            click_at(app, ctx, size, solve, egui::PointerButton::Primary, NONE);
+        }
+        AskForSolve::F8 => {
+            frame_at(app, ctx, size, vec![key(egui::Key::F8, NONE)]);
+        }
+    }
+}
+
+/// Right-click → Solve…, the toolbar's Solve and F8 all open the Solve
+/// dialog with the Scenario's settings, on the Control tab with focus on
+/// Fixed time step; none of them starts a run or lists what Solve needs,
+/// and Escape returns focus to where the request came from. At 1280×800
+/// and 900×600.
+#[test]
+fn every_way_to_ask_for_a_solve_opens_the_solve_dialog() {
+    for size in SIZES {
+        for ask in [AskForSolve::TreeMenu, AskForSolve::Toolbar, AskForSolve::F8] {
+            let dir = crate::test_dirs::tempdir().unwrap();
+            let (mut app, _case, ctx) = ready(dir.path());
+            // Ready but with kept results: a run would start or ask first.
+            assert!(app.apply_solve_settings(SolveSettings {
+                advection: Advection::FirstOrder,
+                run_control: Some(SHEDDING),
+            }));
+            for _ in 0..2 {
+                frame_at(&mut app, &ctx, size, vec![]);
+            }
+            // F8 from the Solve row: focus goes back there.
+            if matches!(ask, AskForSolve::F8) {
+                assert!(tree_row_to(&mut app, &ctx, size, "Solve"), "{size:?}");
+            }
+            ask_for_solve(&mut app, &ctx, size, ask);
+            assert!(
+                app.capture_dispatch().is_none() && app.job.is_none(),
+                "{size:?} {ask:?}: no run starts"
+            );
+            assert!(app.toolbar.stale_prompt.is_none(), "{size:?} {ask:?}");
+            assert!(!app.toolbar.readiness_open, "{size:?} {ask:?}");
+            let dialog = app
+                .solve_dialog
+                .as_ref()
+                .unwrap_or_else(|| panic!("{size:?} {ask:?}: the dialog opens: {}", app.status));
+            assert_eq!(dialog.tab, Tab::Control, "{size:?} {ask:?}");
+            assert_eq!(dialog.advection, Advection::FirstOrder, "{size:?} {ask:?}");
+            assert_eq!(
+                dialog.fields.parse(),
+                Ok(Some(SHEDDING)),
+                "{size:?} {ask:?}"
+            );
+            let out = frame_at(&mut app, &ctx, size, vec![]);
+            let t = out.platform_output.accesskit_update.clone().unwrap();
+            assert!(
+                t.nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == Role::Dialog && n.label() == Some(TITLE)),
+                "{size:?} {ask:?}: the dialog is named"
+            );
+            assert_eq!(
+                focus_after(&mut app, &ctx, size).as_deref(),
+                Some(FIXED_TIME_STEP),
+                "{size:?} {ask:?}: focus starts on Fixed time step"
+            );
+            frame_at(&mut app, &ctx, size, vec![key(egui::Key::Escape, NONE)]);
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert!(app.solve_dialog.is_none(), "{size:?} {ask:?}");
+            let back = match ask {
+                AskForSolve::TreeMenu | AskForSolve::F8 => "Solve",
+                AskForSolve::Toolbar => crate::toolbar::SOLVE_NAME,
+            };
+            assert_eq!(
+                focus_after(&mut app, &ctx, size).as_deref(),
+                Some(back),
+                "{size:?} {ask:?}: focus returns"
+            );
+            assert!(app.capture_dispatch().is_none(), "{size:?} {ask:?}");
+        }
     }
 }

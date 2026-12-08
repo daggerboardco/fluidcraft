@@ -210,7 +210,7 @@ impl Workspace {
         if solve && typed.is_some() {
             self.solve_dialog = None;
             refocus(self, &dialog);
-            self.toolbar_solve();
+            self.start_solve();
         } else if close || modal.should_close() {
             refocus(self, &dialog);
             self.solve_dialog = None;
