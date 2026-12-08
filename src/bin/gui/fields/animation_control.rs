@@ -160,50 +160,112 @@ impl View {
 
     /// The Animation controls at the right end of the View toolbar, led by
     /// Animate (owner's request, #137): Animate, then while it is active
-    /// Export video…, Loop, Step back, Play or Pause and Step forward, and
+    /// Export video…, Loop, Step back, Play or Pause, Step forward and the
+    /// frames-per-second slider (owner's request), and
     /// while frames are read or a video written their progress and Cancel
-    /// after them, or on their own row below when the toolbar is too
-    /// narrow for both. Each group is laid out left to right, so Tab
-    /// follows what is seen, as wide as last frame's at the right of `ui`;
-    /// a change of width lays the frame out again.
+    /// after them. Each part is as wide as last frame's and at the right
+    /// of `ui`; a change of width lays the frame out again. The parts take
+    /// rows of their own below Solve and the Slice tool when they do not
+    /// fit beside them: the controls and the slider first — the slider
+    /// makes the pair too wide for the row at 900 × 600 — then the
+    /// progress. Each group is laid out left to right, so Tab follows
+    /// what is seen.
     pub(crate) fn animate_tool(&mut self, ui: &mut egui::Ui, locked: bool, size: f32) {
         let id = ui.make_persistent_id("animation-controls");
-        let [controls, progress] = ui.data(|d| d.get_temp::<[f32; 2]>(id)).unwrap_or_default();
+        let [buttons, slider, progress] =
+            ui.data(|d| d.get_temp::<[f32; 3]>(id)).unwrap_or_default();
         let height = size.max(solidcraft_theme::Tokens::get().control_height);
         let busy = self.animation.progress().is_some() || self.export.progress().is_some();
         let gap = ui.spacing().item_spacing.x;
-        let mut used = [0.0; 2];
-        if !busy || controls + gap + progress <= ui.available_width() {
-            let width = if busy {
-                controls + gap + progress
-            } else {
-                controls
-            };
-            right_aligned(ui, width, height, |ui| {
+        let mut used = [0.0; 3];
+        let available = ui.available_width();
+        // The gap belongs between the controls and the slider; with the
+        // slider hidden there is nothing to space from.
+        let group = buttons + if slider > 0.0 { gap + slider } else { 0.0 };
+        if !busy && group <= available {
+            // One row at the right end: the controls, then the slider.
+            right_aligned(ui, group, height, |ui| {
                 used[0] = ui
                     .scope(|ui| self.animation_controls(ui, locked, size))
                     .response
                     .rect
                     .width();
-                if busy {
-                    used[1] = ui
-                        .scope(|ui| self.animation_progress(ui, size))
+                used[1] = ui.scope(|ui| self.fps_slider(ui)).inner;
+            });
+        } else if !busy {
+            // The slider makes the group too wide for the row beside
+            // Solve and the Slice tool: the controls take a row (of their
+            // own if need be), the slider the row below, each at the
+            // right end.
+            if buttons > available {
+                ui.end_row();
+            }
+            right_aligned(ui, buttons, height, |ui| {
+                used[0] = ui
+                    .scope(|ui| self.animation_controls(ui, locked, size))
+                    .response
+                    .rect
+                    .width();
+            });
+            ui.end_row();
+            right_aligned(ui, slider, height, |ui| {
+                used[1] = ui.scope(|ui| self.fps_slider(ui)).inner;
+            });
+        } else if group + gap + progress <= available {
+            right_aligned(ui, group + gap + progress, height, |ui| {
+                used[0] = ui
+                    .scope(|ui| self.animation_controls(ui, locked, size))
+                    .response
+                    .rect
+                    .width();
+                used[1] = ui.scope(|ui| self.fps_slider(ui)).inner;
+                used[2] = ui
+                    .scope(|ui| self.animation_progress(ui, size))
+                    .response
+                    .rect
+                    .width();
+            });
+        } else {
+            if group > available {
+                ui.end_row();
+            }
+            let full = ui.available_width();
+            if group <= full {
+                right_aligned(ui, group, height, |ui| {
+                    used[0] = ui
+                        .scope(|ui| self.animation_controls(ui, locked, size))
                         .response
                         .rect
                         .width();
-                }
-            });
-        } else {
-            if controls > ui.available_width() {
+                    used[1] = ui.scope(|ui| self.fps_slider(ui)).inner;
+                });
+            } else {
+                right_aligned(ui, buttons, height, |ui| {
+                    used[0] = ui
+                        .scope(|ui| self.animation_controls(ui, locked, size))
+                        .response
+                        .rect
+                        .width();
+                });
                 ui.end_row();
+                right_aligned(ui, slider, height, |ui| {
+                    used[1] = ui.scope(|ui| self.fps_slider(ui)).inner;
+                });
             }
-            used[0] = right_aligned(ui, controls, height, |ui| {
-                self.animation_controls(ui, locked, size)
-            });
             ui.end_row();
-            used[1] = right_aligned(ui, progress, height, |ui| self.animation_progress(ui, size));
+            right_aligned(ui, progress, height, |ui| {
+                used[2] = ui
+                    .scope(|ui| self.animation_progress(ui, size))
+                    .response
+                    .rect
+                    .width();
+            });
         }
-        if (used[0] - controls).abs() > 0.5 || (used[1] - progress).abs() > 0.5 {
+        if used
+            .iter()
+            .zip([buttons, slider, progress])
+            .any(|(a, b)| (a - b).abs() > 0.5)
+        {
             ui.data_mut(|d| d.insert_temp(id, used));
             ui.ctx().request_discard("Animation controls changed width");
         }
@@ -242,6 +304,32 @@ impl View {
                 self.step_animation(1);
             }
         }
+    }
+
+    /// The frames-per-second slider, right of Step forward (owner's
+    /// request): it re-times playback and Export video, and stays for the
+    /// next Animation of this run. The width it used, or 0 when it is not
+    /// shown (the Animation is not Ready or Playing).
+    fn fps_slider(&mut self, ui: &mut egui::Ui) -> f32 {
+        use crate::animation as a;
+        if !matches!(self.animation.state(), a::State::Ready | a::State::Playing) {
+            return 0.0;
+        }
+        let mut fps = self.animation.fps();
+        let slider = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = 120.0;
+                ui.add(egui::Slider::new(&mut fps, a::FPS_RANGE).suffix(" FPS"))
+            })
+            .inner;
+        ui.ctx().accesskit_node_builder(slider.id, |node| {
+            node.set_label("Frames per second");
+            node.set_value(format!("{fps} FPS"));
+        });
+        if slider.changed() {
+            self.animation.set_fps(fps);
+        }
+        slider.rect.width()
     }
 
     /// Reading progress or the export's, each with its Cancel.

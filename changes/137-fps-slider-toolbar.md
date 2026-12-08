@@ -1,0 +1,3 @@
+### Changed
+
+- The frames per second slider moved from the Animate dialog's Advanced grid to the View toolbar, right of Step forward, with its value ("12 FPS") at its right and no label at its left; it is named for screen readers, shown only while an Animation is Ready or playing, re-times the Animation from the next frame on and sets the rate Export video writes at, and keeps its value for the next Animation of the run (#137).
