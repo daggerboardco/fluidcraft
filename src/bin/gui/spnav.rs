@@ -8,7 +8,12 @@
 //! its own configuration sets (axis swaps, inversions, sensitivity, dead
 //! zones) before it hands motion to clients, so the reader decodes records
 //! into the existing sample stream unchanged and the mapping, the gains and
-//! the Preferences → 3D mouse controls stay as they are. The mapping is
+//! the Preferences → 3D mouse controls stay as they are. On top of that, a
+//! device's own calibration (#227) — per-axis dead zone, rest offset and the
+//! settle filter from SolidCraft's space-mouse stack — is applied to the
+//! sample stream before the mapping, and is saved per device with the
+//! preferences; without one, samples pass through as they report. The
+//! mapping is
 //! plain code over plain numbers, so tests drive it without a device or a
 //! daemon, through the same path the device uses.
 //!
@@ -20,6 +25,120 @@
 use std::sync::mpsc;
 
 use eframe::egui;
+use solidcraft_space_mouse::{Calibration, Kind, Settle};
+
+/// The key a device's calibration is stored under (#227). The socket
+/// reader's records carry no device identity, so the one device spacenavd
+/// serves has this one key; the preferences hold one entry per device, so
+/// a recalibrated device keeps its profile and a later wizard (#228) can
+/// store more.
+pub(crate) const DEVICE_KEY: &str = "spacenavd";
+
+/// Tests (#227): a calibration of a device whose six raw axes are its own,
+/// at rest at `rest`, with a dead zone of `dead_zone` and full deflection
+/// of `travel` each way.
+#[cfg(test)]
+pub(crate) fn test_calibration(rest: i16, dead_zone: u16, travel: u16) -> Calibration {
+    Calibration {
+        dead_zone_share: 0.0,
+        kind: Kind::ReturnToCenter,
+        axes: std::array::from_fn(|axis| solidcraft_space_mouse::AxisCalibration {
+            source: axis,
+            reversed: false,
+            rest,
+            dead_zone,
+            full: [travel; 2],
+        }),
+    }
+}
+
+/// The per-device calibration applied to the sample stream before the view
+/// mapping (#227): each axis's dead zone, rest offset and axis mapping
+/// from the device's [`Calibration`], then the settle filter for a device
+/// that returns to center. Without a usable calibration the sample passes
+/// through unchanged, so an uncalibrated device feels as it did before.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Calibrator {
+    calibration: Option<Calibration>,
+    settle: Settle,
+    last: Option<std::time::Instant>,
+}
+
+impl Calibrator {
+    /// A filter for `calibration`, if the device has one (#227).
+    pub(crate) fn new(calibration: Option<Calibration>) -> Self {
+        Self {
+            calibration,
+            settle: Settle::default(),
+            last: None,
+        }
+    }
+
+    /// Sets the device's calibration, starting the settle state over when
+    /// it changes so a new profile never inherits an old device's settled
+    /// readings (#227).
+    pub(crate) fn set(&mut self, calibration: Option<Calibration>) {
+        if self.calibration != calibration {
+            self.calibration = calibration;
+            self.settle = Settle::default();
+            self.last = None;
+        }
+    }
+
+    /// One sample from the device: dead zone, rest offset and settle
+    /// filtering on the calibrated reading, `seconds` after the previous
+    /// one. Without a usable calibration the sample is returned unchanged
+    /// (#227).
+    pub(crate) fn filter(&mut self, sample: Sample, seconds: f64) -> Sample {
+        let Some(calibration) = self
+            .calibration
+            .filter(|calibration| calibration.is_usable())
+        else {
+            return sample;
+        };
+        let raw = [
+            to_i16(sample.x),
+            to_i16(sample.y),
+            to_i16(sample.z),
+            to_i16(sample.rx),
+            to_i16(sample.ry),
+            to_i16(sample.rz),
+        ];
+        let calibrated = calibration.apply(raw);
+        // The settle filter is for a cap that returns to center: a
+        // trackball's steady reading is its speed and is meant.
+        let filtered = if calibration.kind == Kind::ReturnToCenter {
+            self.settle.filter(calibrated, seconds)
+        } else {
+            calibrated
+        };
+        Sample {
+            x: i32::from(filtered[0]),
+            y: i32::from(filtered[1]),
+            z: i32::from(filtered[2]),
+            rx: i32::from(filtered[3]),
+            ry: i32::from(filtered[4]),
+            rz: i32::from(filtered[5]),
+        }
+    }
+
+    /// [`filter`](Calibrator::filter) with the wall clock: `seconds` is the
+    /// time since the previous sample (#227).
+    pub(crate) fn feed(&mut self, sample: Sample) -> Sample {
+        let now = std::time::Instant::now();
+        let seconds = self
+            .last
+            .map_or(0.0, |last| now.duration_since(last).as_secs_f64());
+        self.last = Some(now);
+        self.filter(sample, seconds)
+    }
+}
+
+/// A device value as the calibration reads it: the raw axes are `i16`, and
+/// a value past that range clamps at its end rather than wrapping (#227).
+fn to_i16(value: i32) -> i16 {
+    value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
 
 /// Radians of orbit per unit of device rotation. Calibrated on real
 /// hardware (#210): a held knob streams deltas of a few tens of units
@@ -615,6 +734,105 @@ mod reader_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use solidcraft_space_mouse::FULL_SCALE;
+
+    /// A sample with every axis at `value` (#227): the calibration reads
+    /// all six raw axes, so a test sets them all.
+    fn sample(value: i32) -> Sample {
+        Sample {
+            x: value,
+            y: value,
+            z: value,
+            rx: value,
+            ry: value,
+            rz: value,
+        }
+    }
+
+    /// #227: without a calibration the sample passes through unchanged —
+    /// an uncalibrated device feels exactly as it did before.
+    #[test]
+    fn an_uncalibrated_device_passes_its_samples_through() {
+        let mut calibrator = Calibrator::default();
+        let sample = Sample {
+            x: 7,
+            y: -9,
+            z: 3,
+            rx: 40,
+            ry: -50,
+            rz: 60,
+        };
+        for seconds in [0.0, 0.3, 1.0] {
+            assert_eq!(calibrator.filter(sample, seconds), sample);
+        }
+    }
+
+    /// #227: the dead zone and the rest offset — a reading within the dead
+    /// zone of rest reads as no motion, and past it the reading scales to
+    /// full deflection.
+    #[test]
+    fn the_dead_zone_and_rest_offset_apply() {
+        // Rest at 10, dead zone of 5: raw 5..=15 reads as nothing.
+        let mut calibrator = Calibrator::new(Some(test_calibration(10, 5, 100)));
+        assert_eq!(calibrator.filter(sample(10), 0.0), Sample::default());
+        assert_eq!(calibrator.filter(sample(14), 0.0), Sample::default());
+        // Past the dead zone, full deflection reads as full scale.
+        assert_eq!(
+            calibrator.filter(sample(110), 0.0),
+            sample(i32::from(FULL_SCALE))
+        );
+        assert_eq!(
+            calibrator.filter(sample(-90), 0.0),
+            sample(-i32::from(FULL_SCALE))
+        );
+    }
+
+    /// #227: the settle filter drops a reading that has stopped changing
+    /// close to rest — a hand leaning on the cap — while a reading that
+    /// keeps changing is motion meant, and stays.
+    #[test]
+    fn settle_drops_a_steady_reading_near_rest() {
+        let mut calibrator = Calibrator::new(Some(test_calibration(0, 0, 350)));
+        // A steady reading within the settle band, held past the settle
+        // time, settles to nothing.
+        let steady = sample(5);
+        let mut last = steady;
+        for _ in 0..6 {
+            last = calibrator.filter(steady, 0.1);
+        }
+        assert_eq!(last, Sample::default(), "a held reading settles away");
+        // A reading that keeps changing is not settled away.
+        let mut calibrator = Calibrator::new(Some(test_calibration(0, 0, 350)));
+        let mut last = Sample::default();
+        for value in [100, -100, 100, -100, 100] {
+            last = calibrator.filter(sample(value), 0.1);
+        }
+        assert_ne!(last, Sample::default(), "a moving reading stays");
+    }
+
+    /// #227: a trackball's steady reading is its speed and is meant, so the
+    /// settle filter is not applied to it.
+    #[test]
+    fn a_trackballs_steady_reading_stays() {
+        let mut calibration = test_calibration(0, 0, 350);
+        calibration.kind = Kind::Trackball;
+        let mut calibrator = Calibrator::new(Some(calibration));
+        let mut last = Sample::default();
+        for _ in 0..6 {
+            last = calibrator.filter(sample(5), 0.1);
+        }
+        assert_ne!(last, Sample::default(), "a trackball roll is meant");
+    }
+
+    /// #227: a calibration a hand-edited file made unusable is ignored, and
+    /// the device reads as it reports.
+    #[test]
+    fn an_unusable_calibration_is_ignored() {
+        let mut calibration = test_calibration(0, 0, 350);
+        calibration.axes[0].full = [0; 2];
+        let mut calibrator = Calibrator::new(Some(calibration));
+        assert_eq!(calibrator.filter(sample(100), 0.0), sample(100));
+    }
 
     /// Rotation orbits the view: yaw follows ry and pitch follows rx, and
     /// twist (rz) is ignored — the view has no roll (#210).

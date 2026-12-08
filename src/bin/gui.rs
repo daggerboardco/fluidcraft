@@ -735,6 +735,9 @@ struct Workspace {
     /// The 3D mouse (#210): its listener while Preferences → 3D mouse is
     /// on; None turns it off.
     spnav: Option<spnav::Listener>,
+    /// The 3D mouse's calibration filter (#227): dead zones, rest offsets
+    /// and settle filtering on the device's saved profile, if it has one.
+    spnav_calibrator: spnav::Calibrator,
     closing: bool,
     recovery: Option<String>,
     /// The platform's file and folder choosers, parented to the app's
@@ -883,6 +886,7 @@ impl Default for Workspace {
             compass_free: None,
             view_focus: Default::default(),
             spnav: None,
+            spnav_calibrator: spnav::Calibrator::new(None),
             closing: false,
             recovery: None,
             // Tests never open a native window: their chooser is cancelled
@@ -1725,8 +1729,17 @@ impl Workspace {
             return;
         };
         let sensitivity = f64::from(self.prefs.mouse3d_sensitivity) / 100.0;
+        // The device's saved calibration, if it has one (#227): samples
+        // pass its dead zones, rest offsets and settle filter before the
+        // mapping below; without one they pass through as they report.
+        self.spnav_calibrator.set(
+            self.prefs
+                .spnav_calibrations
+                .get(spnav::DEVICE_KEY)
+                .copied(),
+        );
         for sample in listener.drain() {
-            let motion = sample.motion(sensitivity);
+            let motion = self.spnav_calibrator.feed(sample).motion(sensitivity);
             if self.stage == RESULTS {
                 self.fields.spnav_motion(&motion);
             } else {
@@ -2883,6 +2896,57 @@ mod tests {
         app.prefs.mouse3d_enabled = false;
         app.drain_spnav(&ctx);
         assert!(app.spnav.is_none(), "the setting turns the listener off");
+    }
+    /// #227: a calibrated device's samples pass the dead zone, rest offset
+    /// and settle filter before the mapping: a touch inside the dead zone
+    /// moves nothing, a push past it orbits, and with the calibration gone
+    /// the same small touch orbits as it always did.
+    #[test]
+    fn the_3d_mouse_calibration_filters_before_the_mapping() {
+        let ctx = kit::test_support::context();
+        let mut app = Workspace::default();
+        let (tx, rx) = spnav::channel();
+        app.spnav = Some(spnav::Listener::from_events(rx));
+        app.prefs.mouse3d_enabled = true;
+        app.prefs.spnav_calibrations.insert(
+            spnav::DEVICE_KEY.into(),
+            spnav::test_calibration(0, 20, 100),
+        );
+
+        // Inside the dead zone: the sample reads as no motion.
+        tx.send(spnav::Sample {
+            ry: 10,
+            ..spnav::Sample::default()
+        })
+        .unwrap();
+        let yaw_before = app.yaw;
+        app.drain_spnav(&ctx);
+        assert_eq!(app.yaw, yaw_before, "the dead zone drops a small touch");
+
+        // Past it: full deflection reads as full scale, and the mapping
+        // turns that into an orbit.
+        tx.send(spnav::Sample {
+            ry: 100,
+            ..spnav::Sample::default()
+        })
+        .unwrap();
+        app.drain_spnav(&ctx);
+        assert!(app.yaw > yaw_before, "a push past the dead zone orbits");
+
+        // An uncalibrated device is untouched (#227): with the calibration
+        // gone, the same small touch orbits as it always did.
+        app.prefs.spnav_calibrations.clear();
+        tx.send(spnav::Sample {
+            ry: 10,
+            ..spnav::Sample::default()
+        })
+        .unwrap();
+        let yaw_after_clear = app.yaw;
+        app.drain_spnav(&ctx);
+        assert!(
+            app.yaw > yaw_after_clear,
+            "without a calibration the sample passes through"
+        );
     }
     /// On Results the 3D mouse moves the field view (#210).
     #[test]

@@ -60,7 +60,7 @@ rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8"
 [features]
 default = []
 gui-tests = ["gui", "solidcraft-ui-kit/test-support"]
-gui = ["dep:rfd", "dep:eframe", "dep:solidcraft-ui-kit", "dep:solidcraft-look", "dep:solidcraft-theme", "dep:solidcraft-ui-text", "dep:solidcraft-ui-registry", "dep:gif", "dep:rav1e", "dep:muxide"]
+gui = ["dep:rfd", "dep:eframe", "dep:solidcraft-ui-kit", "dep:solidcraft-look", "dep:solidcraft-theme", "dep:solidcraft-ui-text", "dep:solidcraft-ui-registry", "dep:solidcraft-space-mouse", "dep:gif", "dep:rav1e", "dep:muxide"]
 
 [[bin]]
 name = "fluidcraft-gui"
@@ -120,6 +120,17 @@ optional = true
 [dependencies.solidcraft-ui-registry]
 git = "https://github.com/tangency-labs/solidcraft.git"
 rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
+optional = true
+
+# The 3D mouse calibration model (SolidCraft's crates/space-mouse, MIT OR
+# Apache-2.0; LICENSES/DEPENDENCIES.md): per-axis dead zones, rest offsets
+# and the settle filter applied to the sample stream before the view
+# mapping (#227). The `serde` feature saves each device's calibration with
+# the app's preferences.
+[dependencies.solidcraft-space-mouse]
+git = "https://github.com/tangency-labs/solidcraft.git"
+rev = "eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
+features = ["serde"]
 optional = true
 
 [patch.crates-io]
