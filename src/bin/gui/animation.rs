@@ -87,7 +87,8 @@ pub(super) const BUSY: &str = "Animate is unavailable: wait for the current oper
 pub(super) const CANCEL_READING: &str = "Cancel reading frames";
 /// The reading progress bar's name.
 pub(super) const READING_PROGRESS: &str = "Reading frames progress";
-/// The Frames per second slider: 1 to 60, 12 by default (#137).
+/// The frames-per-second slider on the View toolbar: 1 to 60, 12 by
+/// default (#137; moved out of the Animate dialog by owner's request).
 pub(super) const FPS_RANGE: std::ops::RangeInclusive<u32> = 1..=60;
 pub(super) const DEFAULT_FPS: u32 = 12;
 
@@ -102,9 +103,12 @@ pub(super) enum State {
     Playing,
 }
 
-#[derive(Default)]
 pub(super) struct Animation {
     phase: Phase,
+    /// The frames per second for playback and Export video, set by the
+    /// View toolbar's slider right of Step forward. It stays for the next
+    /// Animation of this run; a restart brings back [`DEFAULT_FPS`].
+    fps: u32,
     /// Tests: the memory the system reports as available, instead of
     /// /proc/meminfo's.
     #[cfg(test)]
@@ -115,6 +119,21 @@ pub(super) struct Animation {
     /// Tests: a reading worker waits for this before it reads.
     #[cfg(test)]
     pub(super) gate: Option<mpsc::Receiver<()>>,
+}
+
+impl Default for Animation {
+    fn default() -> Self {
+        Self {
+            phase: Phase::default(),
+            fps: DEFAULT_FPS,
+            #[cfg(test)]
+            available: None,
+            #[cfg(test)]
+            ranges_computed: 0,
+            #[cfg(test)]
+            gate: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -147,7 +166,6 @@ pub(super) struct Dialog {
     start: f64,
     end: f64,
     step: f64,
-    fps: u32,
     /// OK found the frames over the memory limit: (needed, limit), shown
     /// with Cancel and Continue.
     warning: Option<(u64, u64)>,
@@ -167,7 +185,6 @@ impl Dialog {
             start: 0.0,
             end: 0.0,
             step: 0.0,
-            fps: DEFAULT_FPS,
             warning: None,
             focus: true,
         };
@@ -291,6 +308,20 @@ impl Animation {
     }
     pub(super) fn active(&self) -> bool {
         self.state() != State::Inactive
+    }
+    /// The frames per second for playback and Export video.
+    pub(super) fn fps(&self) -> u32 {
+        self.fps
+    }
+    /// Sets the frames per second from the View toolbar's slider, clamped
+    /// to [`FPS_RANGE`]. While Ready or Playing it re-times playback from
+    /// the next frame on; the value stays for the next Animation of this
+    /// run.
+    pub(super) fn set_fps(&mut self, fps: u32) {
+        self.fps = fps.clamp(*FPS_RANGE.start(), *FPS_RANGE.end());
+        if let Phase::Ready(f) = &mut self.phase {
+            f.fps = self.fps;
+        }
     }
     /// Frames are being read on a worker.
     pub(super) fn reading(&self) -> bool {
@@ -687,7 +718,7 @@ impl Animation {
             progress,
             read,
             total,
-            fps: dialog.fps,
+            fps: self.fps,
             receiver,
         });
     }
@@ -857,15 +888,6 @@ fn settings_ui(
                     stops.push(value.id);
                     ui.end_row();
                 }
-                let label = ui.label("Frames per second");
-                let fps = ui
-                    .add(egui::Slider::new(&mut dialog.fps, FPS_RANGE))
-                    .labelled_by(label.id);
-                ui.ctx().accesskit_node_builder(fps.id, |node| {
-                    node.set_label("Frames per second");
-                });
-                stops.push(fps.id);
-                ui.end_row();
             });
         ui.label(dialog.steps_text());
     }
@@ -1258,12 +1280,6 @@ impl Dialog {
     }
     pub(super) fn resolution(&self) -> Resolution {
         self.resolution
-    }
-    pub(super) fn fps(&self) -> u32 {
-        self.fps
-    }
-    pub(super) fn set_fps(&mut self, fps: u32) {
-        self.fps = fps;
     }
 }
 

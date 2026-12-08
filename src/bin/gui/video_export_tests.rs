@@ -1044,10 +1044,12 @@ fn export_progress_stays_on_the_toolbar_after_the_animation_controls_at_every_si
         let (slice, view) = (bounds("Plane"), bounds("Field section view"));
         let controls = [ANIMATE, EXPORT_VIDEO, LOOP, STEP_BACK, PLAY, STEP_FORWARD].map(&bounds);
         let (bar, cancel) = (bounds(EXPORT_PROGRESS), bounds(CANCEL_EXPORT));
-        // Nothing runs off the toolbar or over Solve and Slice.
+        // Nothing runs off the toolbar or over Solve and Slice: the group
+        // sits right of them, or on a row below when the slider makes it
+        // too wide for the row (900 × 600).
         for b in controls.iter().chain([&bar, &cancel]) {
             assert!(
-                b.x0 > slice.x1 && b.x1 <= view.x1 + 1.0,
+                b.x1 <= view.x1 + 1.0 && (b.x0 > slice.x1 || b.y0 >= slice.y1 - 1.0),
                 "{size:?}: {b:?} outside {slice:?}..{view:?}"
             );
         }

@@ -89,8 +89,8 @@ before a field is loaded and while an operation holds the case. It opens a short
 dialog: a **Resolution** slider (Low, Medium, High: every 4th, every 2nd or every saved
 time; Medium by default) and **Advanced**, which shows the **Start time [s]**, **End
 time [s]** and **Time step [s]** the preset gives (its first and last saved times and
-their mean step) and **Frames per second** (1 to 60, 12 by default). A time step picks,
-for each multiple of the step from the start, the nearest saved time between the start
+their mean step). A time step picks, for each multiple of the step from the start, the
+nearest saved time between the start
 and end (a tie goes to the earlier), each saved time once, and the dialog says which
 steps that gives ("Gives time steps of 0.5 s to 1 s: the nearest saved times."). A
 preset always gives two frames from two saved times or more. The dialog shows the
@@ -111,10 +111,14 @@ pressed.
 
 **Play** runs the frames in time order at the chosen frames per second and **Pause**
 holds the frame shown: one button between Step back and Step forward on the View
-toolbar, named for what it does next (#141), or Space with the view focused. Frames go
-on by the clock, one at a time, never skipped: a frame that falls due while a moved
+toolbar, named for what it does next (#141), or Space with the view focused. The
+**frames-per-second slider** sits right of Step forward on the View toolbar (1 to 60,
+12 by default): dragging it re-times playback from the next frame on and sets the rate
+Export video writes at; it stays for the next Animation of this run. Frames go on by
+the clock, one at a time, never skipped: a frame that falls due while a moved
 plane is still being cut waits for that cut, so the next frame is first shown on the
-planes' current planes, and every drawn value is the labelled frame's. Playing frames are not announced one by one; Play and Pause
+planes' current planes, and every drawn value is the labelled frame's. Playing frames
+are not announced one by one; Play and Pause
 say where they are ("Paused at t = 1.5 s, frame 4 of 9."). With looping off, the Animation
 stops on the last frame, saying so, and Play then starts again from the first.
 

@@ -257,11 +257,30 @@ fn animate_leads_the_animation_controls_while_active() {
                 "{size:?}: {order:?}"
             );
         }
-        // The group stays at the right end, right of the Slice tool.
+        // The group stays at the right end: the controls sit right of the
+        // Slice tool, or on a row below it when the slider makes them too
+        // wide for the row (900 × 600); the slider, right of Step forward
+        // or on the row below, ends the toolbar with its value at the
+        // right end of the view.
         let (slice, view) = (bounds("Plane"), bounds("Field section view"));
-        assert!(order[0].x0 > slice.x1, "{size:?}");
+        let slider = node(&t, "Frames per second")
+            .and_then(|n| n.bounds())
+            .unwrap_or_else(|| panic!("{size:?}: no slider"));
         assert!(
-            (order[5].x1 - view.x1).abs() < 16.0,
+            order[0].x0 > slice.x1 || order[0].y0 >= slice.y1 - 1.0,
+            "{size:?}"
+        );
+        assert!(
+            order[5].x1 <= slider.x0 || slider.y0 >= order[5].y1 - 1.0,
+            "{size:?}"
+        );
+        let right_end = painted_at(&mut app, &ctx, size)
+            .into_iter()
+            .find(|(text, _)| text.contains("FPS"))
+            .map(|(_, rect)| rect.max.x)
+            .unwrap_or(slider.x1 as f32);
+        assert!(
+            (right_end as f64 - view.x1).abs() < 16.0,
             "{size:?}: {order:?} not at the right end of {view:?}"
         );
         // Tab goes the same way: Animate, then Export video….
@@ -383,16 +402,14 @@ fn the_dialog_shows_the_frames_and_memory_and_is_walked_by_keyboard() {
             node(&t, "Advanced").and_then(|n| n.toggled()),
             Some(Toggled::True)
         );
-        for name in [
-            "Start time [s]",
-            "End time [s]",
-            "Time step [s]",
-            "Frames per second",
-        ] {
+        for name in ["Start time [s]", "End time [s]", "Time step [s]"] {
             assert!(node(&t, name).is_some(), "{size:?}: no {name}");
         }
+        // The frames-per-second setting moved to the View toolbar's
+        // slider: the dialog no longer carries it.
+        assert!(node(&t, "Frames per second").is_none(), "{size:?}");
+        assert_eq!(app.fields.animation.fps(), DEFAULT_FPS);
         let dialog = app.fields.animation.dialog_mut().unwrap();
-        assert_eq!(dialog.fps(), DEFAULT_FPS);
         assert_eq!(dialog.chosen_times(), ["0", "2"]);
         // A step between saved times: the nearest ones, and which steps
         // that gives.
@@ -426,7 +443,6 @@ fn the_dialog_shows_the_frames_and_memory_and_is_walked_by_keyboard() {
             "Start time [s]",
             "End time [s]",
             "Time step [s]",
-            "Frames per second",
             "Cancel",
             "OK",
         ] {
@@ -693,7 +709,7 @@ pub(crate) fn animate_every_time(
     let dialog = app.fields.animation.dialog_mut().unwrap();
     dialog.set_advanced(0.0, 2.0, 0.5);
     if let Some(fps) = fps {
-        dialog.set_fps(fps);
+        app.fields.animation.set_fps(fps);
     }
     ok(app, ctx, size);
     settle(app, ctx, size);
@@ -776,6 +792,43 @@ fn step_buttons_and_comma_period_move_one_frame_and_stop_at_the_ends() {
         );
         assert!(app.fields.yaw > yaw, "the arrows orbit");
         assert_eq!(shown_time(&app), "1.5");
+    }
+}
+
+#[test]
+fn toolbar_fps_slider_sits_right_of_step_forward_and_retimes_playback() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in SIZES {
+        let ctx = context();
+        let mut app = animated(&ctx, size, &case);
+        // The slider, named and valued, right of Step forward.
+        let t = tree(&mut app, &ctx, size);
+        let slider = node(&t, "Frames per second").expect("{size:?}: no slider");
+        assert_eq!(slider.value(), Some("12 FPS"), "{size:?}");
+        let bounds = |name: &str| node(&t, name).and_then(|n| n.bounds()).unwrap();
+        let (forward, at) = (bounds(STEP_FORWARD), slider.bounds().unwrap());
+        assert!(
+            forward.x1 <= at.x0 || at.y0 >= forward.y1 - 1.0,
+            "{size:?}: the slider right of Step forward, or on the row below"
+        );
+        // Dragging it re-times playback from the next frame on.
+        app.fields.animation.set_fps(20);
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(
+            node(&t, "Frames per second").unwrap().value(),
+            Some("20 FPS"),
+            "{size:?}"
+        );
+        click(&mut app, &ctx, size, PLAY);
+        assert_eq!(
+            app.fields.status,
+            "Playing from t = 0 s at 20 frames per second."
+        );
+        // It stays for the next Animation of this run.
+        click(&mut app, &ctx, size, ANIMATE);
+        assert_eq!(app.fields.animation.fps(), 20, "{size:?}");
+        assert_eq!(app.fields.animation.state(), State::Inactive);
     }
 }
 
