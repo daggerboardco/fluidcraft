@@ -200,11 +200,13 @@ pub(super) struct ModelState {
     /// The conditions waiting for faces (docs/adr/0023): the model's regions
     /// take those of their names, so Undo of the import puts them back.
     pub(super) unplaced: std::collections::BTreeMap<String, fluidcraft::internal_flow::Boundary>,
-    /// With no model only: the condition table in use (Internal flow's or
-    /// the kept draft's), which the first import fills from its regions, so
-    /// Undo of it leaves each condition in one place (waiting, not also a
-    /// row). The outer `None` is a model; the inner one, no table.
-    pub(super) conditions: Option<Option<super::domain_editor::ConditionTable>>,
+    /// The condition table in use (Internal flow's or the kept draft's;
+    /// `None`, no table), values and options included. The import fills it
+    /// from the new model's regions and drops the rows of the replaced
+    /// model's, so Undo puts it back exactly (#124) and Redo the import's
+    /// result; with no model, each condition is then in one place (waiting,
+    /// not also a row).
+    pub(super) conditions: Option<super::domain_editor::ConditionTable>,
 }
 
 /// The External volume as its commands change it (#169), and as a template
@@ -494,7 +496,7 @@ impl Workspace {
             copy: PrivateCopy::default(),
             volume: self.volume_state(),
             unplaced: self.domain.unplaced.clone(),
-            conditions: (self.geometry.is_empty()).then(|| self.domain.condition_table()),
+            conditions: self.domain.condition_table(),
         }
     }
 
@@ -548,6 +550,7 @@ impl Workspace {
             }
         }
         let (fit, unplaced) = (self.volume_state(), self.domain.unplaced.clone());
+        let conditions = self.domain.condition_table();
         let after = (self.history.undo.iter_mut().rev()).find_map(|c| match &mut c.after {
             Change::Model(after) => Some(after),
             _ => None,
@@ -555,6 +558,7 @@ impl Workspace {
         if let Some(after) = after {
             after.volume = fit;
             after.unplaced = unplaced;
+            after.conditions = conditions;
         }
     }
 
@@ -594,10 +598,9 @@ impl Workspace {
         self.geometry_tree.selected = None;
         self.materials = state.materials.clone();
         self.domain.unplaced = state.unplaced.clone();
+        // Before the model is read again: its regions keep these rows.
+        self.domain.put_condition_table(state.conditions.as_ref());
         if self.geometry.is_empty() {
-            if let Some(table) = &state.conditions {
-                self.domain.put_condition_table(table.as_ref());
-            }
             return;
         }
         let stl = fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))

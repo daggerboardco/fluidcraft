@@ -346,13 +346,15 @@ impl Editor {
             .or(self.internal_draft.as_ref())
             .map(|flow| flow.boundaries.clone())
     }
-    /// Put back a condition table kept with no model (Undo of the first
-    /// Import geometry, docs/adr/0023) into the table in use now, wherever
-    /// a flow switch since has moved it: the rows that import filled go, so
-    /// a condition it took waits again in one place only. A table a flow
+    /// Put back the condition table an Import geometry kept (its Undo or
+    /// Redo, #124) into the table in use now, wherever a flow switch since
+    /// has moved it: the rows the other model's regions filled go, so a
+    /// condition the import took waits again in one place only
+    /// (docs/adr/0023), and an edited row keeps its value. A table a flow
     /// switch built since from the model's regions loses the rows of the
     /// conditions waiting again: a waiting condition is on no faces. The
-    /// model's regions go with the model.
+    /// model's regions go with the model; a model put back sets its own
+    /// when it is read again.
     pub(super) fn put_condition_table(&mut self, table: Option<&ConditionTable>) {
         self.regions.clear();
         let waiting = self.unplaced.clone();
