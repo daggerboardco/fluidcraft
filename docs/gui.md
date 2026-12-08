@@ -207,7 +207,10 @@ the nearest axis view, click an axis tip to look along it or its fit chip to fit
 orbits, middle-drag pans and the wheel zooms; with the view focused, arrows orbit,
 Shift+arrows pan, plus/minus zoom and Home fits (the Results field view too; its colour
 legend sits top left, clear of the compass; there, Space plays and pauses an Animation
-and comma and period step it one frame, pausing first). View →
+and comma and period step it one frame, pausing first). A **3D mouse** drives
+the same views through spacenavd (#210): rotation orbits, translation pans and
+push/pull zooms; Preferences → 3D mouse turns it off and sets its sensitivity.
+View →
 Camera and surface names every camera action (Show surface, Fit view, the six axis
 views, orbit, zoom, pan) and acts on the view shown.
 Home preserves the active setup and camera; Fit only resets the camera. There is no

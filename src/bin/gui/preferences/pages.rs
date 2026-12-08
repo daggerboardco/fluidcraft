@@ -409,7 +409,7 @@ pub(super) fn navigation(ui: &mut egui::Ui, _app: &mut Workspace) {
     });
 }
 
-pub(super) fn mouse3d(ui: &mut egui::Ui, _app: &mut Workspace) {
+pub(super) fn mouse3d(ui: &mut egui::Ui, app: &mut Workspace) {
     kit::settings_page(ui, |ui| {
         kit::settings_heading(
             ui,
@@ -417,8 +417,15 @@ pub(super) fn mouse3d(ui: &mut egui::Ui, _app: &mut Workspace) {
             "Moving the view with a 3D mouse such as a SpaceMouse.",
         );
         kit::settings_section(ui, "device", "Device", |ui| {
-            note(ui, "3D mice are not supported yet. Support is planned.");
+            let response = setting::mouse3d_enabled(app, ui);
+            named(ui, &response, "Use a 3D mouse to move the view");
+            setting::mouse3d_sensitivity(app, ui);
         });
+        note(
+            ui,
+            "Fluidcraft reads the device through spacenavd. While spacenavd \
+             is not running, the 3D mouse does nothing.",
+        );
     });
 }
 

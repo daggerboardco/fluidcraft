@@ -137,6 +137,14 @@ preference_settings! {
     trusted_environments: Vec<TrustedFile> = Vec::new();
     /// Saved profiles (General → Profiles). Survives Restore page defaults.
     profiles: Vec<super::profiles::Profile> = Vec::new();
+    // 3D mouse (#210)
+    /// Move the view with a 3D mouse through spacenavd's libspnav.
+    mouse3d_enabled: bool = true, PAGE_MOUSE3D
+        => check("Use a 3D mouse to move the view");
+    /// How strongly the 3D mouse moves the view, in percent of the base
+    /// mapping.
+    mouse3d_sensitivity: u32 = 100, PAGE_MOUSE3D
+        => number("Sensitivity (percent)", "How strongly the 3D mouse moves the view.", MOUSE3D_SENSITIVITY);
 }
 
 impl Preferences {
@@ -156,6 +164,9 @@ impl Preferences {
             .recovery_interval_secs
             .clamp(*INTERVAL.start(), *INTERVAL.end());
         self.recent_limit = self.recent_limit.clamp(*RECENT.start(), *RECENT.end());
+        self.mouse3d_sensitivity = self
+            .mouse3d_sensitivity
+            .clamp(*MOUSE3D_SENSITIVITY.start(), *MOUSE3D_SENSITIVITY.end());
         let mut seen = std::collections::HashSet::new();
         self.recent.retain(|entry| seen.insert(entry.clone()));
         self.recent.truncate(self.recent_limit);

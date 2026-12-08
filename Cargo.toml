@@ -59,6 +59,12 @@ rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8"
 
 [features]
 default = []
+# The 3D mouse (#210): the listener thread that reads spacenavd through
+# libspnav, which the GUI loads at run time when present. Without the
+# feature, on other platforms, or without the library, the 3D mouse does
+# nothing. The mapping itself compiles either way; the feature only arms
+# the live listener. The AppImage build turns it on.
+spnav = []
 gui-tests = ["gui", "solidcraft-ui-kit/test-support"]
 gui = ["dep:rfd", "dep:eframe", "dep:solidcraft-ui-kit", "dep:solidcraft-look", "dep:solidcraft-theme", "dep:solidcraft-ui-text", "dep:solidcraft-ui-registry", "dep:gif", "dep:rav1e", "dep:muxide"]
 

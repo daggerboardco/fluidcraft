@@ -20,6 +20,7 @@ pkgbase = fluidcraft-bin
 	depends = hicolor-icon-theme
 	optdepends = openfoam14-bin: the solver (Set up solver installs it)
 	optdepends = xdg-desktop-portal-impl: file and folder dialogs
+	optdepends = libspnav: 3D mouse support (Preferences → 3D mouse)
 	provides = fluidcraft
 	conflicts = fluidcraft
 	options = !strip

@@ -26,7 +26,7 @@ fetch() { # fetch <url> <sha256> <file>: download and check, or stop
   chmod 755 "$3"
 }
 
-cargo build --release --locked --features gui --bins
+cargo build --release --locked --features gui,spnav --bins
 
 # cargo-packager 0.11.8 downloads its AppImage tools into its cache folder only
 # when they are missing. A fresh cache per build, seeded with the pinned AppRun:
