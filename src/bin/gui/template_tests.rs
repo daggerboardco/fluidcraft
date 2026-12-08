@@ -85,6 +85,65 @@ fn with_step_faces(app: &mut Workspace, root: &std::path::Path, faces: &str) {
     assert!(app.preview_ready(), "{} {}", app.status, app.detail);
 }
 
+/// Undo of a model replacement puts back the condition table exactly as it
+/// was before the import, edited values and options included, and Redo the
+/// import's result (#124): the replaced model's regions are not guessed
+/// again.
+#[test]
+fn undo_of_a_model_replacement_puts_back_the_edited_conditions() {
+    let root = crate::test_dirs::tempdir().unwrap();
+    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
+    let edits = [
+        ("inlet", Boundary::velocity(0.3)),
+        (
+            "outlet",
+            Boundary::PressureOutlet {
+                pressure_pa: 12.5,
+                absolute: false,
+                total: true,
+            },
+        ),
+    ];
+    for (name, boundary) in edits.clone() {
+        app.open_boundary_dialog(
+            Some(Subject::Region {
+                original: Some(name.into()),
+            }),
+            None,
+        );
+        let mut dialog = app.boundary_dialog.take().expect("opened");
+        dialog.boundary = boundary;
+        assert!(app.apply_boundary(&dialog), "{}", app.status);
+    }
+    let before = app.domain.condition_table().expect("Internal flow");
+    for (name, boundary) in &edits {
+        assert_eq!(before.get(*name), Some(boundary), "{before:?}");
+    }
+    app.import_model_command(cube_stl(root.path()), None);
+    drain(&mut app);
+    if app.unit_dialog.is_some() {
+        app.accept_import();
+        drain(&mut app);
+    }
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    let after = app.domain.condition_table().expect("Internal flow");
+    assert!(!after.contains_key("inlet"), "{after:?}");
+    assert_eq!(commands::undo_label(&app.history), "Undo Import geometry");
+    app.undo();
+    drain(&mut app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    assert_eq!(app.domain.condition_table().as_ref(), Some(&before));
+    each_condition_in_one_place(&app, "replacement undone");
+    app.redo();
+    drain(&mut app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    assert_eq!(app.domain.condition_table().as_ref(), Some(&after));
+    // And back again: Undo after Redo is exact too.
+    app.undo();
+    drain(&mut app);
+    assert_eq!(app.domain.condition_table().as_ref(), Some(&before));
+}
+
 /// Start a New case from built-in template `template` through the start
 /// page's Templates section and the New case dialog, in `root`.
 fn start(template: usize, root: &std::path::Path) -> Workspace {
@@ -454,65 +513,6 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
             "edited: {edited}"
         );
     }
-}
-
-/// Undo of a model replacement puts back the condition table exactly as it
-/// was before the import, edited values and options included, and Redo the
-/// import's result (#124): the replaced model's regions are not guessed
-/// again.
-#[test]
-fn undo_of_a_model_replacement_puts_back_the_edited_conditions() {
-    let root = crate::test_dirs::tempdir().unwrap();
-    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
-    let edits = [
-        ("inlet", Boundary::velocity(0.3)),
-        (
-            "outlet",
-            Boundary::PressureOutlet {
-                pressure_pa: 12.5,
-                absolute: false,
-                total: true,
-            },
-        ),
-    ];
-    for (name, boundary) in edits.clone() {
-        app.open_boundary_dialog(
-            Some(Subject::Region {
-                original: Some(name.into()),
-            }),
-            None,
-        );
-        let mut dialog = app.boundary_dialog.take().expect("opened");
-        dialog.boundary = boundary;
-        assert!(app.apply_boundary(&dialog), "{}", app.status);
-    }
-    let before = app.domain.condition_table().expect("Internal flow");
-    for (name, boundary) in &edits {
-        assert_eq!(before.get(*name), Some(boundary), "{before:?}");
-    }
-    app.import_model_command(cube_stl(root.path()), None);
-    drain(&mut app);
-    if app.unit_dialog.is_some() {
-        app.accept_import();
-        drain(&mut app);
-    }
-    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
-    let after = app.domain.condition_table().expect("Internal flow");
-    assert!(!after.contains_key("inlet"), "{after:?}");
-    assert_eq!(commands::undo_label(&app.history), "Undo Import geometry");
-    app.undo();
-    drain(&mut app);
-    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
-    assert_eq!(app.domain.condition_table().as_ref(), Some(&before));
-    each_condition_in_one_place(&app, "replacement undone");
-    app.redo();
-    drain(&mut app);
-    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
-    assert_eq!(app.domain.condition_table().as_ref(), Some(&after));
-    // And back again: Undo after Redo is exact too.
-    app.undo();
-    drain(&mut app);
-    assert_eq!(app.domain.condition_table().as_ref(), Some(&before));
 }
 
 /// Undo of the first import after a switch to External flow: the kept
