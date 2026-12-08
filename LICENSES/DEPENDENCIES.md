@@ -54,6 +54,18 @@ The pinned NOTICE, LICENSE-BRAND and ATTRIBUTION.md are linked in
 complete transitive licenses, notices and compliance with applicable permission
 conditions; Cargo.lock records versions, not license clearance.
 
+## 3D mouse (`spnav` feature, #210)
+
+libspnav, the spacenav project's client library for 3Dconnexion-style devices,
+version 1.2, BSD-3-Clause (the copyright and its three conditions in the shipped
+`spnav.h`; upstream https://github.com/jtsiomb/libspnav). Fluidcraft does not
+link against it: the GUI loads `libspnav.so.0` at run time with `dlopen` when
+the file is present and resolves `spnav_open`, `spnav_close`, `spnav_fd` and
+`spnav_poll_event`. Without the library, or without spacenavd running, the 3D
+mouse does nothing; neither the AppImage nor the tarball needs to bundle it, and
+the Arch package lists it as optional. The Cargo `spnav` feature gates the code;
+the GUI tests build with it so the mapping stays compiled.
+
 ## Native application folder picker (`gui` feature)
 
 `rfd` 0.17.2 is MIT licensed (verified exact-version registry manifest and LICENSE).

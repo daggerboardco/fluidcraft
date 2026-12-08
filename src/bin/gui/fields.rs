@@ -1201,6 +1201,18 @@ impl View {
         }
     }
 
+    /// One motion from the 3D mouse (#210), added to this view's camera
+    /// through the same fields the keys and pointer write.
+    pub(super) fn spnav_motion(&mut self, motion: &super::spnav::Motion) {
+        motion.apply(
+            &mut self.yaw,
+            &mut self.pitch,
+            &mut self.zoom,
+            &mut self.pan,
+            0.1..=50.0,
+        );
+    }
+
     /// Look from a world direction (View → Camera and surface's axis views).
     pub(super) fn look_from(&mut self, direction: [f64; 3]) {
         self.yaw = (-direction[0]).atan2(-direction[1]);

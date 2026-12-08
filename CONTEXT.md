@@ -118,6 +118,10 @@ _Avoid_: Stage tabs (navigation), toolbar
 The row of tools directly above the 3D view: **Solve** on the left (and on Results the Plane tool), and on Results the Animation controls at the right end, led by Animate (a labelled button like Solve). It is not the **Ribbon**, which is the tab strip under the **Menu bar**.
 _Avoid_: ribbon (for this row)
 
+**3D mouse**:
+A six-axis input device (a 3Dconnexion SpaceMouse and other spacenavd-compatible devices) that drives the 3D view as a third input path beside the pointer and the keyboard: rotation orbits, translation pans and push/pull zooms (#210). Fluidcraft reads it through spacenavd's libspnav while spacenavd is running; Preferences → 3D mouse turns it off and sets its sensitivity. Linux only; Windows and macOS get their own support later.
+_Avoid_: gamepad, joystick (for this)
+
 **Output bar**:
 The panel along the bottom with a **Messages** tab and a **Convergence plot** tab. **Messages** shows plain-English progress in order ("Making the surface mesh…", "Mesh ready: 64,176 nodes, 280,328 cells"), a summary before solving (fluid and solid cells, inlets and outlets, models in use), and why the solve stopped (converged, reached the limit, stopped by the user, or failed), counting any warnings ("Finished with 1 warning"). Warnings and errors have an icon and link to the tree item that fixes them. Show details opens the full OpenFOAM log, which is also saved in the **Case folder**. It has Copy and Clear. **Convergence plot** updates live during a solve and has Plot and Table tabs, a quantity list (All by default; only quantities being solved, in plain words), a value type (average by default, minimum, maximum, residual), Start and End iteration, Log scale (for a single quantity only) and Save (CSV). A run is called converged only when the residuals and flows agree as well as the plotted values; when nothing is moving, Fluidcraft warns instead. After a turbulent solve, Messages warns when the first cell off a wall falls between y+ 3 and 12, where wall treatment is least accurate, and suggests a finer or coarser wall mesh.
 _Avoid_: Status line (for logs)

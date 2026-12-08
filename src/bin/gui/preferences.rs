@@ -37,6 +37,7 @@ pub(super) const RANKS: std::ops::RangeInclusive<usize> = 0..=256;
 pub(super) const SCALE: std::ops::RangeInclusive<f32> = 0.75..=2.0;
 pub(super) const INTERVAL: std::ops::RangeInclusive<u64> = 10..=3600;
 pub(super) const RECENT: std::ops::RangeInclusive<usize> = 1..=50;
+pub(super) const MOUSE3D_SENSITIVITY: std::ops::RangeInclusive<u32> = 10..=400;
 
 // The pages, in the order the sidebar lists them.
 const PAGE_GENERAL: usize = 0;
