@@ -2,9 +2,10 @@
 //! the pointer and the keyboard.
 //!
 //! A background thread reads spacenavd's Unix socket — plain file I/O over
-//! fixed 32-byte records, no library — and forwards motion to the window
-//! through a channel; [`Sample`] says what the device reported and [`Motion`]
-//! what the view does about it. The daemon owns the device and applies what
+//! fixed 32-byte records, no library — and forwards events to the window
+//! through one channel; [`Event`] says what the device reported (a motion
+//! record or a button press/release, #229), [`Sample`] what a motion record
+//! carried and [`Motion`] what the view does about it. The daemon owns the device and applies what
 //! its own configuration sets (axis swaps, inversions, sensitivity, dead
 //! zones) before it hands motion to clients, so the reader decodes records
 //! into the existing sample stream unchanged and the mapping, the gains and
@@ -183,6 +184,37 @@ impl Sample {
             zoom: (f64::from(self.z) * ZOOM * sensitivity).exp() as f32,
         }
     }
+
+    /// The camera motion this event asks for while the modifier button is
+    /// held (#229): the two roles swap — translation X/Y orbits (yaw from
+    /// x, pitch from y) and rotation rx/ry pans (pan from ry, rx), while
+    /// push/pull Z still zooms. `sensitivity` scales every part, as
+    /// [`Sample::motion`] does.
+    pub(crate) fn swapped_motion(&self, sensitivity: f64) -> Motion {
+        Motion {
+            yaw: f64::from(self.x) * ORBIT * sensitivity,
+            pitch: f64::from(self.y) * ORBIT * sensitivity,
+            pan: egui::vec2(
+                (f64::from(self.ry) * PAN * sensitivity) as f32,
+                (f64::from(self.rx) * PAN * sensitivity) as f32,
+            ),
+            zoom: (f64::from(self.z) * ZOOM * sensitivity).exp() as f32,
+        }
+    }
+}
+
+/// What the device reported in one event: a motion record, or a button
+/// going down or up (#229). Both travel through the same channel, so a
+/// button and the motion around it arrive in order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Event {
+    Motion(Sample),
+    /// A button went down (`down: true`) or up, numbered from 0 as
+    /// spacenavd numbers them.
+    Button {
+        button: u32,
+        down: bool,
+    },
 }
 
 /// What the view does about a [`Sample`]: orbit in radians, pan in pixels
@@ -218,7 +250,7 @@ impl Motion {
 /// The listener: the thread reading the device, and the events it has
 /// sent. Dropping it stops the thread.
 pub(crate) struct Listener {
-    events: mpsc::Receiver<Sample>,
+    events: mpsc::Receiver<Event>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -259,18 +291,18 @@ impl Listener {
     }
 
     /// The events that arrived since the last call, in order.
-    pub(crate) fn drain(&mut self) -> Vec<Sample> {
-        let mut samples = Vec::new();
-        while let Ok(sample) = self.events.try_recv() {
-            samples.push(sample);
+    pub(crate) fn drain(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            events.push(event);
         }
-        samples
+        events
     }
 
     /// Tests: a listener fed by `events` instead of a device, so a test
     /// drives the view through the path the device uses (#210).
     #[cfg(test)]
-    pub(crate) fn from_events(events: mpsc::Receiver<Sample>) -> Listener {
+    pub(crate) fn from_events(events: mpsc::Receiver<Event>) -> Listener {
         Listener {
             events,
             stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -290,7 +322,7 @@ impl Drop for Listener {
 
 /// Tests: the channel a [`Listener`] is fed through (#210).
 #[cfg(test)]
-pub(crate) fn channel() -> (mpsc::Sender<Sample>, mpsc::Receiver<Sample>) {
+pub(crate) fn channel() -> (mpsc::Sender<Event>, mpsc::Receiver<Event>) {
     mpsc::channel()
 }
 
@@ -299,7 +331,7 @@ pub(crate) fn channel() -> (mpsc::Sender<Sample>, mpsc::Receiver<Sample>) {
 /// without a daemon or hardware (#226).
 #[cfg(target_os = "linux")]
 mod reader {
-    use super::Sample;
+    use super::{Event, Sample};
     use std::io::{ErrorKind, Read};
     use std::os::unix::net::UnixStream;
     use std::path::Path;
@@ -328,43 +360,55 @@ mod reader {
         UnixStream::connect(path).ok()
     }
 
-    /// The motion a record reports, or None for a record that is not
-    /// motion (a button or an unknown kind). The daemon has already
-    /// applied what its own configuration sets, so the values pass through
-    /// unchanged: the mapping and the gains (#210, calibrated on a real
-    /// device's daemon stream) see exactly what they saw through libspnav.
-    pub(super) fn decode(record: &[u8; RECORD_BYTES]) -> Option<Sample> {
+    /// The event a record reports (#229): kind 0 is motion, kind 1 a
+    /// button down and kind 2 a button up, each with the button number
+    /// (counting from 0) in the next field; anything else is an unknown
+    /// kind and gives None. The daemon has already applied what its own
+    /// configuration sets, so the values pass through unchanged: the
+    /// mapping and the gains (#210, calibrated on a real device's daemon
+    /// stream) see exactly what they saw through libspnav.
+    pub(super) fn decode(record: &[u8; RECORD_BYTES]) -> Option<Event> {
         let mut data = [0_i32; 8];
         for (slot, bytes) in data.iter_mut().zip(record.as_chunks::<4>().0) {
             *slot = i32::from_ne_bytes(*bytes);
         }
         let [kind, x, y, z, rx, ry, rz, _period] = data;
-        if kind != 0 {
-            return None;
+        match kind {
+            0 => Some(Event::Motion(Sample {
+                x,
+                y,
+                z,
+                rx,
+                ry,
+                rz,
+            })),
+            1 | 2 => {
+                // On a button record the button number (counting from 0)
+                // is the first field. A number outside u32 (a hostile or
+                // broken record) is dropped rather than wrapped.
+                let button = u32::try_from(x).ok()?;
+                Some(Event::Button {
+                    button,
+                    down: kind == 1,
+                })
+            }
+            _ => None,
         }
-        Some(Sample {
-            x,
-            y,
-            z,
-            rx,
-            ry,
-            rz,
-        })
     }
 
-    /// Hands every motion record to `emit` until the stream ends or fails,
-    /// or `stop` says so. A stream with a read timeout times out when the
-    /// daemon is quiet, which is no record and no disconnect: `stop` is
-    /// asked, and the read goes on, with what of a record had arrived
-    /// kept. `stop` is also asked at least every `check_every` while
-    /// records keep arriving, so a daemon that never pauses for that long
-    /// (a moving cap sends every few milliseconds) does not keep the
-    /// reader from noticing the stop. A partial record at the end is
-    /// dropped. Buttons and unknown kinds are ignored: the app has no 3D
-    /// mouse buttons.
+    /// Hands every record to `emit` — motion as [`Event::Motion`], button
+    /// press and release as [`Event::Button`] (#229) — until the stream
+    /// ends or fails, or `stop` says so. A stream with a read timeout
+    /// times out when the daemon is quiet, which is no record and no
+    /// disconnect: `stop` is asked, and the read goes on, with what of a
+    /// record had arrived kept. `stop` is also asked at least every
+    /// `check_every` while records keep arriving, so a daemon that never
+    /// pauses for that long (a moving cap sends every few milliseconds)
+    /// does not keep the reader from noticing the stop. A partial record
+    /// at the end is dropped. Unknown kinds are ignored.
     pub(super) fn read(
         mut stream: impl Read,
-        mut emit: impl FnMut(Sample),
+        mut emit: impl FnMut(Event),
         mut stop: impl FnMut() -> bool,
         check_every: Duration,
     ) {
@@ -385,8 +429,8 @@ mod reader {
                     filled += size;
                     if filled == RECORD_BYTES {
                         filled = 0;
-                        if let Some(sample) = decode(&record) {
-                            emit(sample);
+                        if let Some(event) = decode(&record) {
+                            emit(event);
                         }
                     }
                 }
@@ -414,7 +458,7 @@ mod reader {
 #[cfg(all(target_os = "linux", not(test)))]
 mod live {
     use super::reader;
-    use super::Sample;
+    use super::Event;
     use eframe::egui;
     use std::cell::Cell;
     use std::sync::{
@@ -426,7 +470,7 @@ mod live {
     /// The listener thread: connect to spacenavd's socket and forward its
     /// motion records until stopped, reconnecting when the daemon ends the
     /// connection or was not running yet.
-    pub(super) fn run(tx: mpsc::Sender<Sample>, ctx: egui::Context, stop: Arc<AtomicBool>) {
+    pub(super) fn run(tx: mpsc::Sender<Event>, ctx: egui::Context, stop: Arc<AtomicBool>) {
         loop {
             if stop.load(Ordering::Relaxed) {
                 return;
@@ -451,8 +495,8 @@ mod live {
             let gone = Cell::new(false);
             reader::read(
                 &stream,
-                |sample| {
-                    if tx.send(sample).is_err() {
+                |event| {
+                    if tx.send(event).is_err() {
                         gone.set(true);
                     } else {
                         ctx.request_repaint();
@@ -473,7 +517,7 @@ mod live {
 #[cfg(all(test, target_os = "linux"))]
 mod reader_tests {
     use super::reader::{connect_to, decode, read, RECORD_BYTES};
-    use super::Sample;
+    use super::{Event, Sample};
     use std::io::{Error, ErrorKind, Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
@@ -532,45 +576,63 @@ mod reader_tests {
         bytes
     }
 
-    /// A motion record passes through unchanged: the daemon has applied its
-    /// own configuration (axis swaps, inversions, sensitivity, dead zones)
-    /// before it sends the record, so the reader changes nothing (#226).
+    /// A motion record passes through unchanged as an [`Event::Motion`]:
+    /// the daemon has applied its own configuration (axis swaps,
+    /// inversions, sensitivity, dead zones) before it sends the record, so
+    /// the reader changes nothing (#226).
     #[test]
     fn a_motion_record_passes_through_unchanged() {
-        let sample = decode(&record([0, 100, -200, 300, 40, -50, 60, 8])).unwrap();
+        let sample =
+            decode(&record([0, 100, -200, 300, 40, -50, 60, 8])).expect("a motion record decodes");
         assert_eq!(
             sample,
-            Sample {
+            Event::Motion(Sample {
                 x: 100,
                 y: -200,
                 z: 300,
                 rx: 40,
                 ry: -50,
                 rz: 60
-            }
+            })
         );
         // Rest is a motion record of zeros.
         assert_eq!(
             decode(&record([0, 0, 0, 0, 0, 0, 0, 1200])),
-            Some(Sample::default())
+            Some(Event::Motion(Sample::default()))
         );
     }
 
-    /// Button records (1 pressed, 2 released) and unknown kinds are not
-    /// motion, and hostile values pass through as they came: nothing scales
-    /// them, so nothing overflows (#226).
+    /// Button records (1 pressed, 2 released) become [`Event::Button`]s
+    /// with the button number the daemon sent, counting from 0 (#229);
+    /// unknown kinds are still not events, and hostile values pass through
+    /// as they came: nothing scales them, so nothing overflows (#226).
     #[test]
-    fn button_and_unknown_records_are_not_motion() {
+    fn button_records_become_button_events_and_unknown_kinds_are_dropped() {
         assert_eq!(
             decode(&record([1, 0, 1, 0, 0, 0, 0, 0])),
-            None,
+            Some(Event::Button {
+                button: 0,
+                down: true
+            }),
             "button down"
         );
-        assert_eq!(decode(&record([2, 3, 0, 0, 0, 0, 0, 0])), None, "button up");
+        assert_eq!(
+            decode(&record([2, 3, 0, 0, 0, 0, 0, 0])),
+            Some(Event::Button {
+                button: 3,
+                down: false
+            }),
+            "button up"
+        );
         assert_eq!(
             decode(&record([7, 500, 500, 500, 500, 500, 500, 0])),
             None,
             "an unknown kind"
+        );
+        assert_eq!(
+            decode(&record([1, -1, 0, 0, 0, 0, 0, 0])),
+            None,
+            "a button number that is not a number is dropped, not wrapped"
         );
         let extreme = decode(&record([
             0,
@@ -582,52 +644,61 @@ mod reader_tests {
             i32::MAX,
             -1,
         ]))
-        .unwrap();
+        .expect("a motion record");
         assert_eq!(
             extreme,
-            Sample {
+            Event::Motion(Sample {
                 x: i32::MIN,
                 y: i32::MAX,
                 z: i32::MIN,
                 rx: i32::MAX,
                 ry: i32::MIN,
                 rz: i32::MAX
-            },
+            }),
             "the extremes of i32 pass through untouched"
         );
     }
 
-    /// A stream is read record by record until it ends: motion records
-    /// arrive in order, buttons are ignored, and a record cut short by the
-    /// daemon going away is dropped (#226).
+    /// A stream is read record by record until it ends: motion and button
+    /// records arrive in order through the one channel (#229), and a
+    /// record cut short by the daemon going away is dropped (#226).
     #[test]
     fn a_stream_is_read_record_by_record_until_it_ends() {
         let (mut daemon, client) = UnixStream::pair().expect("a socket pair");
         let mut bytes = Vec::new();
         bytes.extend(record([0, 100, 0, 0, 0, 0, 0, 8]));
-        bytes.extend(record([1, 4, 0, 0, 0, 0, 0, 0])); // a button, ignored
+        bytes.extend(record([1, 4, 0, 0, 0, 0, 0, 0])); // a button press
         bytes.extend(record([0, 0, 0, 0, 50, 0, 0, 8]));
+        bytes.extend(record([2, 4, 0, 0, 0, 0, 0, 0])); // its release
         bytes.extend([1, 2, 3]); // the daemon went away mid-record
         daemon.write_all(&bytes).expect("written");
         drop(daemon);
         let mut seen = Vec::new();
         read(
             client,
-            |sample| seen.push(sample),
+            |event| seen.push(event),
             || false,
             Duration::from_secs(3600),
         );
         assert_eq!(
             seen,
             [
-                Sample {
+                Event::Motion(Sample {
                     x: 100,
                     ..Sample::default()
+                }),
+                Event::Button {
+                    button: 4,
+                    down: true
                 },
-                Sample {
+                Event::Motion(Sample {
                     rx: 50,
                     ..Sample::default()
-                }
+                }),
+                Event::Button {
+                    button: 4,
+                    down: false
+                },
             ],
             "the partial record at the end was dropped"
         );
@@ -650,7 +721,7 @@ mod reader_tests {
         let (mut seen, mut asked) = (Vec::new(), 0);
         read(
             script,
-            |sample| seen.push(sample),
+            |event| seen.push(event),
             || {
                 asked += 1;
                 false
@@ -659,10 +730,10 @@ mod reader_tests {
         );
         assert_eq!(
             seen,
-            [Sample {
+            [Event::Motion(Sample {
                 x: 100,
                 ..Sample::default()
-            }],
+            })],
             "the record survived its timeouts"
         );
         assert_eq!(asked, 2, "each timeout asks whether to stop");
@@ -892,6 +963,44 @@ mod tests {
         assert!((two.pan.y - 2.0 * one.pan.y).abs() < 1e-4);
         // Zoom is a factor: doubling the exponent squares it.
         assert!((two.zoom - one.zoom * one.zoom).abs() < 1e-4);
+    }
+
+    /// While the modifier button is held the two roles swap (#229):
+    /// translation X/Y orbits and rotation rx/ry pans, while push/pull Z
+    /// still zooms; the sensitivity scales every part, as the default
+    /// mapping does.
+    #[test]
+    fn the_swapped_mapping_trades_pan_and_orbit() {
+        let sample = Sample {
+            x: 20,
+            y: -10,
+            z: 50,
+            rx: 40,
+            ry: 60,
+            ..Sample::default()
+        };
+        let motion = sample.swapped_motion(1.0);
+        assert!(
+            (motion.yaw - (20.0 * ORBIT)).abs() < f64::EPSILON,
+            "translation x orbits"
+        );
+        assert!(
+            (motion.pitch - (-10.0 * ORBIT)).abs() < f64::EPSILON,
+            "translation y pitches"
+        );
+        assert!(
+            (motion.pan.x - (60.0 * PAN) as f32).abs() < 1e-4,
+            "rotation ry pans"
+        );
+        assert!(
+            (motion.pan.y - (40.0 * PAN) as f32).abs() < 1e-4,
+            "rotation rx pans"
+        );
+        assert!(motion.zoom > 1.0, "push/pull still zooms");
+        let one = sample.swapped_motion(1.0);
+        let two = sample.swapped_motion(2.0);
+        assert!((two.yaw - 2.0 * one.yaw).abs() < 1e-12);
+        assert!((two.pan.x - 2.0 * one.pan.x).abs() < 1e-4);
     }
 
     /// [`Motion::apply`] writes a view's camera the way the pointer path

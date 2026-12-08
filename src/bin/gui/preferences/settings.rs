@@ -151,6 +151,12 @@ preference_settings! {
     /// (#228) writes them; until a device has one, its samples pass through
     /// as they report. Not a setting: no page resets it.
     spnav_calibrations: BTreeMap<String, solidcraft_space_mouse::Calibration> = BTreeMap::new();
+    /// The 3D mouse button that acts as the modifier (#229), numbered
+    /// from 0 as spacenavd numbers them.
+    mouse3d_modifier_button: u32 = 0, PAGE_MOUSE3D
+        => number("Modifier button (number)", "The 3D mouse button that acts as the modifier, numbered from 0 as spacenavd numbers them.", MOUSE3D_MODIFIER_BUTTON);
+    /// What the modifier button does while held (#229).
+    mouse3d_modifier: Mouse3dModifier = Mouse3dModifier::default(), PAGE_MOUSE3D;
 }
 
 impl Preferences {
@@ -173,6 +179,10 @@ impl Preferences {
         self.mouse3d_sensitivity = self
             .mouse3d_sensitivity
             .clamp(*MOUSE3D_SENSITIVITY.start(), *MOUSE3D_SENSITIVITY.end());
+        self.mouse3d_modifier_button = self.mouse3d_modifier_button.clamp(
+            *MOUSE3D_MODIFIER_BUTTON.start(),
+            *MOUSE3D_MODIFIER_BUTTON.end(),
+        );
         let mut seen = std::collections::HashSet::new();
         self.recent.retain(|entry| seen.insert(entry.clone()));
         self.recent.truncate(self.recent_limit);
