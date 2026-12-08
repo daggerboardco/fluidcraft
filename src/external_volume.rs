@@ -311,10 +311,21 @@ pub fn resolvable(envelope: &BoundingBox, model: &BoundingBox) -> bool {
 /// What Fit to model says it did (#169, #190), lengths in `unit`: the
 /// app's status (the study's unit) and `fluidcraft new` (metres).
 pub fn fitted_text(setup: &Setup, unit: Unit) -> String {
-    let mut text = format!(
-        "External volume fitted to the model: {DOWNSTREAM_H} H downstream and {OTHER_H} H on every other side; cells of {}",
-        length_text(unit, setup.cell_size)
-    );
+    format!(
+        "External volume fitted to the model: {DOWNSTREAM_H} H downstream and {OTHER_H} H on every other side; {}",
+        cells_text(setup, unit)
+    )
+}
+
+/// What Autosize says it did in External flow (#220), lengths in `unit`.
+pub fn autosized_text(setup: &Setup, unit: Unit) -> String {
+    format!("Autosize: {}", cells_text(setup, unit))
+}
+
+/// "cells of 32 mm and a refinement region near the model with cells of
+/// 2 mm.": the External volume's cells and Fit's region's.
+fn cells_text(setup: &Setup, unit: Unit) -> String {
+    let mut text = format!("cells of {}", length_text(unit, setup.cell_size));
     if let Some((_, cell)) = fit_region(setup) {
         text += &format!(
             " and a refinement region near the model with cells of {}",
@@ -973,12 +984,19 @@ mod tests {
         let mut fitted = user.clone();
         fitted.cell_size = fit_cell_size(&user.envelope(), &plate());
         refine_near(&mut fitted, &plate());
-        assert!(close(setup.cell_size, fitted.cell_size), "{}", setup.cell_size);
+        assert!(
+            close(setup.cell_size, fitted.cell_size),
+            "{}",
+            setup.cell_size
+        );
         assert!(setup.cell_size < 0.5);
         assert_eq!(setup.refinement_regions, fitted.refinement_regions);
         assert_eq!(setup.refinement_regions[0], wake);
         assert!(fit_region(&setup).is_some());
-        assert_eq!(cell_too_coarse(cell_near_model(&setup, &plate()), &plate()), None);
+        assert_eq!(
+            cell_too_coarse(cell_near_model(&setup, &plate()), &plate()),
+            None
+        );
         setup.validate(Some(plate())).unwrap();
         // Refine near the model off: the cells as fine as the cap allows,
         // and no region of Fit's added.

@@ -1011,6 +1011,36 @@ fn screenshot_scenes() {
         dialog.adjustment = 0.5;
     }
     Shot::new().save(&mut app, &dir, "mesh-sizes-dialog");
+
+    // The Mesh branch's right-click menu in each flow type (#220): Internal
+    // flow offers Remove all; External flow offers Autosize, which can be
+    // chosen, and no Remove all. Then External flow after Autosize.
+    for (internal, slug) in [
+        (true, "mesh-menu-internal-flow"),
+        (false, "mesh-menu-external-flow"),
+    ] {
+        let mut shot = Shot::new();
+        let mut app = pipe_on(fixtures, MESH, slug);
+        app.domain.set_internal(internal);
+        if !internal {
+            assert!(app.fit_volume(), "{}", app.status);
+        }
+        shot.frame(&mut app, vec![]);
+        shot.frame(&mut app, vec![]);
+        let row = app
+            .branch_rect(crate::study_tree::Branch::Mesh)
+            .left_center()
+            + vec2(40.0, 0.0);
+        shot.click_at(&mut app, row, egui::PointerButton::Secondary);
+        shot.save(&mut app, &dir, slug);
+    }
+    let mut app = pipe_on(fixtures, MESH, "mesh-external-autosized");
+    app.domain.set_internal(false);
+    assert!(app.fit_volume(), "{}", app.status);
+    // A coarse cell typed in Mesh sizes, which Autosize replaces.
+    app.domain.setup.cell_size = 0.05;
+    assert!(app.autosize(), "{}", app.status);
+    Shot::new().save(&mut app, &dir, "mesh-external-autosized");
 }
 
 /// Scenes are numbered when written, in order, from their slugs; a slug

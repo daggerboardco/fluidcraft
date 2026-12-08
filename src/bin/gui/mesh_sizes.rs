@@ -7,7 +7,10 @@
 //! Cancel and Use uniform) or Manual sizing (a size typed per surface);
 //! the approximate cell count; and the **Wall layers** (number, Layer
 //! factor, Layer gradation). External flow's background cell size and
-//! boundary layers are set in the same dialog.
+//! boundary layers are set in the same dialog; there, Autosize sizes the
+//! External volume's cells from the model as Fit to model does, without
+//! moving the box (#220), and Remove all is not offered: External flow
+//! has no surface sizes.
 //!
 //! Autosize, Remove all and the dialog's Apply are the named commands
 //! "Autosize", "Remove all mesh sizes" and "Edit mesh sizes" (ADR 0015).
@@ -246,7 +249,7 @@ impl Workspace {
     fn autosized(&self) -> Result<InternalSizing, String> {
         let flow = (self.domain.setup.internal.as_ref())
             .filter(|_| self.domain.internal())
-            .ok_or("Autosize sizes Internal flow's surfaces; External flow takes a cell size in Mesh sizes….")?;
+            .ok_or("Autosize can't read Internal flow's settings.")?;
         let surface = self.fluid_surface().map_err(|e| e.to_string())?;
         let sized = flow.autosized(&surface, 1.0).map_err(|e| e.to_string())?;
         let mut sizing = InternalSizing::of(&sized);
@@ -260,6 +263,9 @@ impl Workspace {
         if !self.case_editable() {
             self.announce_unavailable("Autosize");
             return false;
+        }
+        if !self.domain.internal() {
+            return self.autosize_external();
         }
         let sizing = match self.autosized() {
             Ok(sizing) => sizing,
@@ -275,6 +281,31 @@ impl Workspace {
         changed
     }
 
+    /// Autosize in External flow (#220): the External volume's cell size
+    /// and Fit's refinement region near the model from the model's size
+    /// ([`fluidcraft::external_volume::autosize`]), the box left where it
+    /// is. Like a cell size typed in Mesh sizes, it makes the box explicit
+    /// (#169).
+    fn autosize_external(&mut self) -> bool {
+        let Some(model) = self.preview_bounds() else {
+            self.status = "Import and preview a model in Geometry first.".into();
+            return false;
+        };
+        self.commit_drafts();
+        let mut sized = self.domain.setup.clone();
+        fluidcraft::external_volume::autosize(&mut sized, &model);
+        let mut after = self.volume_state();
+        after.enabled = true;
+        after.size = commands::VolumeSize::of(&sized);
+        let changed = self.execute(commands::AUTOSIZE, commands::Change::Volume(after));
+        let unit = self.field_unit(CELL_SIZE_KEY, Quantity::Length);
+        self.status = fluidcraft::external_volume::autosized_text(&self.domain.setup, unit);
+        if let Some(warning) = self.domain.cell_warning(Some(model)) {
+            self.status = format!("{} {warning}", self.status);
+        }
+        changed
+    }
+
     /// Internal flow with no size set: the mesh is generated after Autosize.
     pub(super) fn needs_autosize(&self) -> bool {
         self.domain.internal()
@@ -283,6 +314,10 @@ impl Workspace {
 
     /// The named command Remove all mesh sizes.
     pub(super) fn remove_all_sizes(&mut self) -> bool {
+        if !self.domain.internal() {
+            self.status = "External flow has no surface sizes to remove.".into();
+            return false;
+        }
         let mut state = self.mesh_state();
         let Some(sizing) = state.internal.as_mut().filter(|s| !s.sizes.is_empty()) else {
             self.status = "No mesh size is set.".into();
@@ -302,16 +337,10 @@ impl Workspace {
 
     /// The Mesh branch's right-click menu.
     pub(super) fn mesh_menu_items(&self) -> Vec<kit::menu::Item> {
-        let internal = self.domain.internal();
-        let mut autosize = kit::menu::Item::action(action::AUTOSIZE, AUTOSIZE_ITEM, "");
+        let autosize = kit::menu::Item::action(action::AUTOSIZE, AUTOSIZE_ITEM, "");
         let mut remove = kit::menu::Item::action(action::REMOVE_ALL, REMOVE_ALL_ITEM, "");
         let mut generate = kit::menu::Item::action(action::GENERATE, GENERATE_ITEM, "");
-        if !internal {
-            autosize.enabled = false;
-            autosize.tip = Some("External flow: set the cell size in Mesh sizes….".into());
-            remove.enabled = false;
-            remove.tip = autosize.tip.clone();
-        } else if self.needs_autosize() {
+        if self.needs_autosize() {
             remove.enabled = false;
             remove.tip = Some("No mesh size is set.".into());
         }
@@ -319,12 +348,16 @@ impl Workspace {
             generate.enabled = false;
             generate.tip = Some(toolbar::MESH_FIRST.into());
         }
-        vec![
+        let mut items = vec![
             kit::menu::Item::action(action::MESH_SIZES, MESH_SIZES_ITEM, ""),
             autosize,
             generate,
-            remove,
-        ]
+        ];
+        // #220: External flow has no surface sizes to remove.
+        if self.domain.internal() {
+            items.push(remove);
+        }
+        items
     }
 
     /// An item of the Mesh branch's menu.
