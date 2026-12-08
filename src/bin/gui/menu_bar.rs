@@ -700,6 +700,9 @@ impl Workspace {
         self.preferences_dialog(&ctx);
         // After Preferences: opened from it, the dialog is above it.
         self.solver_setup_dialog(&ctx);
+        // The 3D mouse calibration wizard (#228), opened from the 3D mouse
+        // page: above Preferences while it records the device.
+        self.spnav_wizard_dialog(&ctx);
         if let Some((frames, item, target)) = self.commands_return.take() {
             let focused = ctx.memory(|m| m.focused());
             // Drop the return if a menu reopened or another control took focus.

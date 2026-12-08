@@ -52,6 +52,9 @@ const PAGE_UNITS: usize = 5;
 /// The Units page, for the units tests outside this module.
 #[cfg(test)]
 pub(super) const PAGE_UNITS_FOR_TESTS: usize = PAGE_UNITS;
+/// The 3D mouse page, for the calibration wizard tests (#228).
+#[cfg(test)]
+pub(super) const PAGE_MOUSE3D_FOR_TESTS: usize = PAGE_MOUSE3D;
 pub(super) const PAGE_OPENFOAM: usize = 6;
 const PAGE_HARDWARE: usize = 7;
 const PAGE_SECURITY: usize = 8;
@@ -861,6 +864,20 @@ impl Workspace {
             (self.save_preferences(), &self.prefs_store)
         {
             self.status = note;
+        }
+    }
+
+    /// Writes the preferences to the file now (#228): through the window's
+    /// Apply while it is open, so the change is kept in its snapshot and the
+    /// window's Cancel does not put it back; directly when the window is
+    /// closed. Used by the 3D mouse calibration wizard, which saves outside
+    /// the window's own OK.
+    pub(super) fn persist_now(&mut self) {
+        if self.prefs_dialog.state.open {
+            // Apply saves and takes a fresh snapshot, keeping the window open.
+            let _ = kit::prefs_window::press(self, PAGES, kit::prefs_window::Button::Apply);
+        } else {
+            let _ = self.save_preferences();
         }
     }
 
