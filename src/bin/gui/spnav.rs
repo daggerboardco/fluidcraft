@@ -16,14 +16,16 @@ use std::sync::mpsc;
 
 use eframe::egui;
 
-/// Radians of orbit per unit of device rotation. A starting point for
-/// verification on real hardware (#210); the sensitivity setting scales
-/// it, and flipping a sign is a one-line change in [`Sample::motion`].
-const ORBIT: f64 = 0.002;
+/// Radians of orbit per unit of device rotation. Calibrated on real
+/// hardware (#210): a held knob streams deltas of a few tens of units
+/// many times a second, so these start an order of magnitude below the
+/// first guess; the sensitivity setting scales them further, and
+/// flipping a sign is a one-line change in [`Sample::motion`].
+const ORBIT: f64 = 0.0004;
 /// Pixels of pan per unit of device translation, as above.
-const PAN: f64 = 0.25;
+const PAN: f64 = 0.06;
 /// e-foldings of zoom per unit of push/pull, as above.
-const ZOOM: f64 = 0.002;
+const ZOOM: f64 = 0.0002;
 /// The pitch limit both views clamp at, as their pointer paths do.
 const PITCH_LIMIT: f64 = 1.55;
 
