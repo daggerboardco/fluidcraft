@@ -997,6 +997,33 @@ fn changing_the_flow_type_is_undone_and_redone_in_one_step() {
     }
 }
 
+/// An External volume edit still being typed when the flow type changes is
+/// its own command, recorded before the switch, so Undo takes back the
+/// switch first and then the edit (#125, review of #235).
+#[test]
+fn an_edit_in_progress_is_recorded_before_the_flow_switch() {
+    let root = crate::test_dirs::tempdir().unwrap();
+    let mut app = start_with(EXTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
+    let before = app.volume_state();
+    app.begin_volume_edit(commands::EDIT_EXTERNAL_VOLUME, before);
+    let cell = app.domain.setup.cell_size;
+    app.domain.setup.cell_size = cell * 2.0;
+    app.set_flow_type(true);
+    assert_eq!(
+        app.history.undo_names(),
+        [
+            commands::IMPORT_GEOMETRY,
+            commands::EDIT_EXTERNAL_VOLUME,
+            commands::CHANGE_FLOW_TYPE
+        ]
+    );
+    step(&mut app, true);
+    assert!(!app.domain.internal(), "the switch is undone first");
+    assert_eq!(app.domain.setup.cell_size, cell * 2.0);
+    step(&mut app, true);
+    assert_eq!(app.domain.setup.cell_size, cell, "then the edit");
+}
+
 /// The other order: the flow type switched with no model, then a model
 /// imported. Undo takes back the import, then the switch, each to its own
 /// state, and Redo applies them again in order (#125).
