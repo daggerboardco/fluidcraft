@@ -1099,3 +1099,110 @@ fn tabbing_through_a_long_source_list_scrolls_each_link_into_view() {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+/// Type `text` into the focused field, then Tab on so it is committed.
+fn type_then_tab(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, text: &str) {
+    frame_at(app, ctx, size, vec![egui::Event::Text(text.into())]);
+    frame_at(app, ctx, size, vec![]);
+    frame_at(app, ctx, size, vec![key(egui::Key::Tab, NONE)]);
+    frame_at(app, ctx, size, vec![]);
+}
+
+/// A field reached by Tab in a setup dialog holds what is typed, not the
+/// old value with it appended (#47), as in desktop dialogs: Tab selects the
+/// field's whole text. A number field (spin button) in the Edit scenario
+/// environment dialog and in Mesh sizes…, and a text field in the Solve
+/// dialog, at 1280×800 and 900×600; Up and Down still step the number
+/// field reached again by Shift+Tab (#77).
+#[test]
+fn a_field_reached_by_tab_takes_the_typed_value_in_place_of_the_old_one() {
+    for size in SIZES {
+        // A spin button: Temperature, 20 °C.
+        let ctx = context();
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        app.navigate(Route::Setup(PHYSICS));
+        app.open_environment_dialog(None);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Temperature [°C]"),
+            "{size:?}"
+        );
+        type_then_tab(&mut app, &ctx, size, "25");
+        let draft = |app: &Workspace| {
+            app.environment_dialog
+                .as_ref()
+                .unwrap()
+                .environment
+                .temperature_k
+        };
+        assert!(
+            (draft(&app) - 298.15).abs() < 1e-9,
+            "{size:?}: typed 25 over 20 °C, got {} K",
+            draft(&app)
+        );
+        // Back by Shift+Tab: Up still steps it by 0.1 °C.
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)],
+        );
+        assert_eq!(
+            focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
+            Some("Temperature [°C]"),
+            "{size:?}"
+        );
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::ArrowUp, NONE)]);
+        assert!(
+            (draft(&app) - 298.25).abs() < 1e-9,
+            "{size:?}: Up after typing, got {} K",
+            draft(&app)
+        );
+
+        // A spin button in Mesh sizes…: Number of layers, 3.
+        let ctx = context();
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        app.domain.enabled = true;
+        app.domain.set_internal(true);
+        app.domain.setup.internal = Some(Default::default());
+        app.navigate(Route::Setup(MESH));
+        app.open_mesh_dialog(None);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Number of layers"),
+            "{size:?}"
+        );
+        type_then_tab(&mut app, &ctx, size, "8");
+        let layers = (app.mesh_dialog.as_ref().unwrap().draft.internal.as_ref())
+            .unwrap()
+            .wall_layers;
+        assert_eq!(layers, 8, "{size:?}: typed 8 over 3");
+
+        // A text field in the Solve dialog: Stop time, 1 s.
+        let ctx = context();
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        app.navigate(Route::Setup(SOLVE));
+        app.open_solve_dialog(None);
+        frame_at(&mut app, &ctx, size, vec![]);
+        // Focus starts on Fixed time step: check it so the fields edit.
+        frame_at(&mut app, &ctx, size, vec![]);
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Space, NONE)]);
+        assert!(app.solve_dialog.as_ref().unwrap().fields.fixed, "{size:?}");
+        assert!(tab_to_at(&mut app, &ctx, size, "Stop time [s]"), "{size:?}");
+        type_then_tab(&mut app, &ctx, size, "2");
+        assert_eq!(
+            app.solve_dialog.as_ref().unwrap().fields.stop_time,
+            "2",
+            "{size:?}: typed 2 over 1"
+        );
+    }
+}

@@ -1405,7 +1405,9 @@ pub(super) fn modal_tab(ctx: &egui::Context) -> (bool, bool) {
 }
 
 /// Move focus along `stops`: the first on the dialog's first frame, the
-/// next or previous on Tab or Shift+Tab, wrapping.
+/// next or previous on Tab or Shift+Tab, wrapping. A text or number field
+/// that takes focus this way has its whole text selected, so what is typed
+/// replaces it, as in desktop dialogs (#47).
 pub(super) fn cycle_focus(
     ui: &egui::Ui,
     stops: &[egui::Id],
@@ -1417,7 +1419,7 @@ pub(super) fn cycle_focus(
         return;
     }
     if first {
-        ui.memory_mut(|m| m.request_focus(stops[0]));
+        focus_and_select(ui, stops[0]);
         return;
     }
     if !tab {
@@ -1431,7 +1433,27 @@ pub(super) fn cycle_focus(
         (Some(i), true) => (i + n - 1) % n,
         (None, _) => 0,
     };
-    ui.memory_mut(|m| m.request_focus(stops[next]));
+    focus_and_select(ui, stops[next]);
+}
+
+/// Give `id` keyboard focus with its whole text selected (#47).
+///
+/// Focus asked for here takes effect after `id` was drawn this frame, so
+/// next frame the field never sees that it gained focus: a number field
+/// (egui's `DragValue`) then does not select its text as it does when
+/// reached by egui's own Tab, and a text field never does. The selection is
+/// set in the text state the field reads next frame instead; it runs from
+/// the start past any end, and the field clamps it to its text. A stop with
+/// no text (a button, a check box) never reads that state. Up and Down on a
+/// focused number field still step it (#77): `spin` takes those keys
+/// before the field is drawn.
+fn focus_and_select(ui: &egui::Ui, id: egui::Id) {
+    use egui::text::{CCursor, CCursorRange};
+    ui.memory_mut(|m| m.request_focus(id));
+    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let all = CCursorRange::two(CCursor::new(0), CCursor::new(usize::MAX));
+    state.cursor.set_char_range(Some(all));
+    state.store(ui.ctx(), id);
 }
 
 #[cfg(test)]
