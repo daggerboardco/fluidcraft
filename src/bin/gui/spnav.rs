@@ -1,16 +1,21 @@
-//! The 3D mouse (#210): a third path into the view's camera, beside the
-//! pointer and the keyboard.
+//! The 3D mouse (#210, #226): a third path into the view's camera, beside
+//! the pointer and the keyboard.
 //!
-//! A background thread reads motion events from spacenavd through
-//! libspnav, which the GUI loads at run time when the file is present, and
-//! forwards them to the window through a channel; [`Sample`] says what the
-//! device reported and [`Motion`] what the view does about it. The mapping
-//! is plain code over plain numbers, so tests drive it without a device or
-//! the library, through the same path the device uses.
+//! A background thread reads spacenavd's Unix socket — plain file I/O over
+//! fixed 32-byte records, no library — and forwards motion to the window
+//! through a channel; [`Sample`] says what the device reported and [`Motion`]
+//! what the view does about it. The daemon owns the device and applies what
+//! its own configuration sets (axis swaps, inversions, sensitivity, dead
+//! zones) before it hands motion to clients, so the reader decodes records
+//! into the existing sample stream unchanged and the mapping, the gains and
+//! the Preferences → 3D mouse controls stay as they are. The mapping is
+//! plain code over plain numbers, so tests drive it without a device or a
+//! daemon, through the same path the device uses.
 //!
-//! libspnav is BSD-3-Clause (LICENSES/DEPENDENCIES.md). Nothing links
-//! against it: without the library, without spacenavd running, or with the
-//! Cargo `spnav` feature off, the 3D mouse does nothing.
+//! The socket reader is ported from SolidCraft's spacenavd backend
+//! (MIT OR Apache-2.0; LICENSES/DEPENDENCIES.md). Without spacenavd running —
+//! or on another platform, or in tests, where no listener thread starts —
+//! the 3D mouse is a silent no-op rather than a failure.
 
 use std::sync::mpsc;
 
@@ -101,18 +106,19 @@ pub(crate) struct Listener {
 
 impl Listener {
     /// Starts the thread, which asks `ctx` to repaint when an event
-    /// arrives. Without the `spnav` feature, off Linux, or in tests, no
-    /// thread starts and the listener stays empty: the 3D mouse then
-    /// does nothing, as it does without libspnav. Tests never read a
-    /// real device — they drive the view through [`Listener::from_events`]
-    /// instead, so no test connects to spacenavd (#210).
+    /// arrives. Off Linux, or in tests, no thread starts and the listener
+    /// stays empty: the 3D mouse then does nothing, as it does without
+    /// spacenavd running. Tests never read a real device or connect to a
+    /// daemon — they drive the view through [`Listener::from_events`] and
+    /// the reader through [`reader::read`] with scripted records instead
+    /// (#210, #226).
     pub(crate) fn start(ctx: egui::Context) -> Listener {
         let (tx, rx) = mpsc::channel();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Tests never read a real device — they drive the view through
         // [`Listener::from_events`] instead, so no test connects to
         // spacenavd (#210).
-        #[cfg(all(feature = "spnav", target_os = "linux", not(test)))]
+        #[cfg(all(target_os = "linux", not(test)))]
         let thread = {
             let stop_for_thread = std::sync::Arc::clone(&stop);
             std::thread::Builder::new()
@@ -120,7 +126,7 @@ impl Listener {
                 .spawn(move || live::run(tx, ctx, stop_for_thread))
                 .ok()
         };
-        #[cfg(not(all(feature = "spnav", target_os = "linux", not(test))))]
+        #[cfg(not(all(target_os = "linux", not(test))))]
         let thread: Option<std::thread::JoinHandle<()>> = {
             drop(tx);
             let _ = ctx;
@@ -169,123 +175,146 @@ pub(crate) fn channel() -> (mpsc::Sender<Sample>, mpsc::Receiver<Sample>) {
     mpsc::channel()
 }
 
-/// The live listener: libspnav's four functions, resolved when the
-/// library loads, and the thread that reads events with them. Tests
-/// never compile it: they drive the view through [`Listener::from_events`]
-/// instead (#210).
-#[cfg(all(feature = "spnav", target_os = "linux", not(test)))]
+/// The socket reader: spacenavd's protocol over its Unix socket. Compiled
+/// in tests too, so the tests below drive it through a scripted stream
+/// without a daemon or hardware (#226).
+#[cfg(target_os = "linux")]
+mod reader {
+    use super::Sample;
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// Where the daemon listens. `/var/run` is a link to `/run` on current
+    /// systems.
+    #[cfg(not(test))]
+    const SOCKETS: [&str; 2] = ["/var/run/spnav.sock", "/run/spnav.sock"];
+
+    /// One record as the daemon sends it: eight native-endian `i32` — the
+    /// kind of record (0 motion, 1 button down, 2 button up, and anything
+    /// else a newer daemon may add), then x, y, z, rx, ry, rz and the
+    /// milliseconds since the last record.
+    pub(super) const RECORD_BYTES: usize = 32;
+
+    /// The daemon's socket, or None when spacenavd is not running (or not
+    /// installed): the 3D mouse is then a silent no-op. Only the live
+    /// listener connects; the tests drive [`read`] with scripted streams.
+    #[cfg(not(test))]
+    pub(super) fn connect() -> Option<UnixStream> {
+        SOCKETS.iter().find_map(|path| connect_to(Path::new(path)))
+    }
+
+    pub(super) fn connect_to(path: &Path) -> Option<UnixStream> {
+        UnixStream::connect(path).ok()
+    }
+
+    /// The motion a record reports, or None for a record that is not
+    /// motion (a button or an unknown kind). The daemon has already
+    /// applied what its own configuration sets, so the values pass through
+    /// unchanged: the mapping and the gains (#210, calibrated on a real
+    /// device's daemon stream) see exactly what they saw through libspnav.
+    pub(super) fn decode(record: &[u8; RECORD_BYTES]) -> Option<Sample> {
+        let mut data = [0_i32; 8];
+        for (slot, bytes) in data.iter_mut().zip(record.as_chunks::<4>().0) {
+            *slot = i32::from_ne_bytes(*bytes);
+        }
+        let [kind, x, y, z, rx, ry, rz, _period] = data;
+        if kind != 0 {
+            return None;
+        }
+        Some(Sample {
+            x,
+            y,
+            z,
+            rx,
+            ry,
+            rz,
+        })
+    }
+
+    /// Hands every motion record to `emit` until the stream ends or fails,
+    /// or `stop` says so. A stream with a read timeout times out when the
+    /// daemon is quiet, which is no record and no disconnect: `stop` is
+    /// asked, and the read goes on, with what of a record had arrived
+    /// kept. `stop` is also asked at least every `check_every` while
+    /// records keep arriving, so a daemon that never pauses for that long
+    /// (a moving cap sends every few milliseconds) does not keep the
+    /// reader from noticing the stop. A partial record at the end is
+    /// dropped. Buttons and unknown kinds are ignored: the app has no 3D
+    /// mouse buttons.
+    pub(super) fn read(
+        mut stream: impl Read,
+        mut emit: impl FnMut(Sample),
+        mut stop: impl FnMut() -> bool,
+        check_every: Duration,
+    ) {
+        let mut record = [0_u8; RECORD_BYTES];
+        let mut filled = 0;
+        let mut asked = Instant::now();
+        loop {
+            if asked.elapsed() >= check_every {
+                asked = Instant::now();
+                if stop() {
+                    return;
+                }
+            }
+            match stream.read(record.get_mut(filled..).unwrap_or_default()) {
+                // The daemon closed the connection.
+                Ok(0) => return,
+                Ok(size) => {
+                    filled += size;
+                    if filled == RECORD_BYTES {
+                        filled = 0;
+                        if let Some(sample) = decode(&record) {
+                            emit(sample);
+                        }
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                // A quiet daemon: no record and no disconnect. Ask whether
+                // to stop, and keep what of a record had arrived.
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    asked = Instant::now();
+                    if stop() {
+                        return;
+                    }
+                }
+                // The connection failed or ended.
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// The live listener: the thread's connect-and-read loop. Tests never
+/// compile it: they drive the view through [`Listener::from_events`] and
+/// the reader through scripted records instead (#226).
+#[cfg(all(target_os = "linux", not(test)))]
 mod live {
+    use super::reader;
     use super::Sample;
     use eframe::egui;
+    use std::cell::Cell;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
     };
     use std::time::Duration;
 
-    /// spnav.h's `SPNAV_EVENT_MOTION`.
-    const MOTION_EVENT: libc::c_int = 1;
-
-    /// One motion event as libspnav reports it (spnav.h's
-    /// `struct spnav_event_motion`).
-    #[derive(Clone, Copy)]
-    #[repr(C)]
-    struct MotionEvent {
-        kind: libc::c_int,
-        x: libc::c_int,
-        y: libc::c_int,
-        z: libc::c_int,
-        rx: libc::c_int,
-        ry: libc::c_int,
-        rz: libc::c_int,
-        period: libc::c_uint,
-        data: *mut libc::c_int,
-    }
-
-    /// libspnav's `spnav_event` union: its first member is the event
-    /// type, so any event reads as its type number.
-    #[derive(Clone, Copy)]
-    #[repr(C)]
-    union SpnavEvent {
-        kind: libc::c_int,
-        motion: MotionEvent,
-    }
-
-    type OpenFn = unsafe extern "C" fn() -> libc::c_int;
-    type CloseFn = unsafe extern "C" fn() -> libc::c_int;
-    type FdFn = unsafe extern "C" fn() -> libc::c_int;
-    type PollEventFn = unsafe extern "C" fn(*mut SpnavEvent) -> libc::c_int;
-
-    /// The four libspnav functions the listener uses.
-    struct Lib {
-        handle: *mut libc::c_void,
-        open: OpenFn,
-        close: CloseFn,
-        fd: FdFn,
-        poll_event: PollEventFn,
-    }
-
-    impl Lib {
-        /// Loads libspnav and resolves its functions; None when the
-        /// library is not installed, which makes the 3D mouse a silent
-        /// no-op rather than a failure.
-        fn load() -> Option<Lib> {
-            unsafe {
-                let name = std::ffi::CString::new("libspnav.so.0").ok()?;
-                let handle = libc::dlopen(name.as_ptr(), libc::RTLD_LAZY);
-                if handle.is_null() {
-                    return None;
-                }
-                let symbol = |symbol: &str| -> Option<*mut libc::c_void> {
-                    let name = std::ffi::CString::new(symbol).ok()?;
-                    let found = libc::dlsym(handle, name.as_ptr());
-                    if found.is_null() {
-                        None
-                    } else {
-                        Some(found)
-                    }
-                };
-                let symbols = (
-                    symbol("spnav_open"),
-                    symbol("spnav_close"),
-                    symbol("spnav_fd"),
-                    symbol("spnav_poll_event"),
-                );
-                let (Some(open), Some(close), Some(fd), Some(poll_event)) = symbols else {
-                    // A library that lacks a function is as good as absent:
-                    // close what opened rather than leak the handle.
-                    libc::dlclose(handle);
-                    return None;
-                };
-                Some(Lib {
-                    handle,
-                    open: std::mem::transmute::<*mut libc::c_void, OpenFn>(open),
-                    close: std::mem::transmute::<*mut libc::c_void, CloseFn>(close),
-                    fd: std::mem::transmute::<*mut libc::c_void, FdFn>(fd),
-                    poll_event: std::mem::transmute::<*mut libc::c_void, PollEventFn>(poll_event),
-                })
-            }
-        }
-    }
-
-    impl Drop for Lib {
-        fn drop(&mut self) {
-            unsafe { libc::dlclose(self.handle) };
-        }
-    }
-
-    /// The listener thread: connect to spacenavd and forward its motion
-    /// events until stopped.
+    /// The listener thread: connect to spacenavd's socket and forward its
+    /// motion records until stopped, reconnecting when the daemon ends the
+    /// connection or was not running yet.
     pub(super) fn run(tx: mpsc::Sender<Sample>, ctx: egui::Context, stop: Arc<AtomicBool>) {
-        // Without the library there is nothing to listen with; the setting
-        // then does nothing, as it does while spacenavd is not running.
-        let Some(lib) = Lib::load() else {
-            return;
-        };
-        while !stop.load(Ordering::Relaxed) {
-            // Connect; while spacenavd is not running, try again now and
-            // then, so starting it later needs no restart of Fluidcraft.
-            if unsafe { (lib.open)() } != 0 {
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            // While spacenavd is not running, try again now and then, so
+            // starting it later needs no restart of Fluidcraft.
+            let Some(stream) = reader::connect() else {
                 for _ in 0..20 {
                     if stop.load(Ordering::Relaxed) {
                         return;
@@ -293,50 +322,293 @@ mod live {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 continue;
-            }
-            // spnav_wait_event blocks with no way to wake it for a stop, so
-            // the thread waits on the connection's file descriptor instead.
-            while !stop.load(Ordering::Relaxed) {
-                let fd = unsafe { (lib.fd)() };
-                if fd < 0 {
-                    break;
-                }
-                let mut pollfd = libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                let poll_result = unsafe { libc::poll(&mut pollfd, 1, 100) };
-                // A daemon that exited while connected wakes poll with
-                // POLLHUP/POLLERR and no events ever come again; break
-                // out and reconnect rather than spin at 100% CPU.
-                if poll_result <= 0 {
-                    continue;
-                }
-                if pollfd.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
-                    break;
-                }
-                let mut event = SpnavEvent { kind: 0 };
-                let got = unsafe { (lib.poll_event)(&mut event) };
-                let kind = unsafe { event.kind };
-                if got != 0 && kind == MOTION_EVENT {
-                    let motion = unsafe { event.motion };
-                    let sample = Sample {
-                        x: motion.x,
-                        y: motion.y,
-                        z: motion.z,
-                        rx: motion.rx,
-                        ry: motion.ry,
-                        rz: motion.rz,
-                    };
+            };
+            // A quiet daemon would block the read forever; the timeout
+            // lets the loop ask `stop` every so often instead of hanging.
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+            // The receiver goes away when the listener is dropped: the
+            // read then ends at the next timeout rather than sending into
+            // the void forever.
+            let gone = Cell::new(false);
+            reader::read(
+                &stream,
+                |sample| {
                     if tx.send(sample).is_err() {
-                        return;
+                        gone.set(true);
+                    } else {
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
-                }
+                },
+                || gone.get() || stop.load(Ordering::Relaxed),
+                Duration::from_millis(100),
+            );
+            if stop.load(Ordering::Relaxed) {
+                return;
             }
-            unsafe { (lib.close)() };
+            // The daemon closed the connection or failed: reconnect at the
+            // top of the loop.
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod reader_tests {
+    use super::reader::{connect_to, decode, read, RECORD_BYTES};
+    use super::Sample;
+    use std::io::{Error, ErrorKind, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    /// A stream that answers reads from a script, for the timeout paths.
+    struct Script(std::collections::VecDeque<Step>);
+
+    enum Step {
+        Data(Vec<u8>),
+        Fail(ErrorKind),
+        End,
+    }
+
+    impl Script {
+        fn new() -> Self {
+            Self(std::collections::VecDeque::new())
+        }
+
+        fn data(&mut self, bytes: &[u8]) -> &mut Self {
+            self.0.push_back(Step::Data(bytes.to_vec()));
+            self
+        }
+
+        fn timeout(&mut self, kind: ErrorKind) -> &mut Self {
+            self.0.push_back(Step::Fail(kind));
+            self
+        }
+
+        fn end(&mut self) -> &mut Self {
+            self.0.push_back(Step::End);
+            self
+        }
+    }
+
+    /// Past the script's last step the stream has ended.
+    impl Read for Script {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.pop_front() {
+                Some(Step::Data(bytes)) => {
+                    let size = bytes.len().min(buf.len());
+                    buf[..size].copy_from_slice(&bytes[..size]);
+                    Ok(size)
+                }
+                Some(Step::Fail(kind)) => Err(Error::from(kind)),
+                Some(Step::End) | None => Ok(0),
+            }
+        }
+    }
+
+    /// One record as the daemon sends it: eight native-endian `i32`.
+    fn record(data: [i32; 8]) -> [u8; RECORD_BYTES] {
+        let mut bytes = [0_u8; RECORD_BYTES];
+        for (chunk, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(data) {
+            *chunk = value.to_ne_bytes();
+        }
+        bytes
+    }
+
+    /// A motion record passes through unchanged: the daemon has applied its
+    /// own configuration (axis swaps, inversions, sensitivity, dead zones)
+    /// before it sends the record, so the reader changes nothing (#226).
+    #[test]
+    fn a_motion_record_passes_through_unchanged() {
+        let sample = decode(&record([0, 100, -200, 300, 40, -50, 60, 8])).unwrap();
+        assert_eq!(
+            sample,
+            Sample {
+                x: 100,
+                y: -200,
+                z: 300,
+                rx: 40,
+                ry: -50,
+                rz: 60
+            }
+        );
+        // Rest is a motion record of zeros.
+        assert_eq!(
+            decode(&record([0, 0, 0, 0, 0, 0, 0, 1200])),
+            Some(Sample::default())
+        );
+    }
+
+    /// Button records (1 pressed, 2 released) and unknown kinds are not
+    /// motion, and hostile values pass through as they came: nothing scales
+    /// them, so nothing overflows (#226).
+    #[test]
+    fn button_and_unknown_records_are_not_motion() {
+        assert_eq!(
+            decode(&record([1, 0, 1, 0, 0, 0, 0, 0])),
+            None,
+            "button down"
+        );
+        assert_eq!(decode(&record([2, 3, 0, 0, 0, 0, 0, 0])), None, "button up");
+        assert_eq!(
+            decode(&record([7, 500, 500, 500, 500, 500, 500, 0])),
+            None,
+            "an unknown kind"
+        );
+        let extreme = decode(&record([
+            0,
+            i32::MIN,
+            i32::MAX,
+            i32::MIN,
+            i32::MAX,
+            i32::MIN,
+            i32::MAX,
+            -1,
+        ]))
+        .unwrap();
+        assert_eq!(
+            extreme,
+            Sample {
+                x: i32::MIN,
+                y: i32::MAX,
+                z: i32::MIN,
+                rx: i32::MAX,
+                ry: i32::MIN,
+                rz: i32::MAX
+            },
+            "the extremes of i32 pass through untouched"
+        );
+    }
+
+    /// A stream is read record by record until it ends: motion records
+    /// arrive in order, buttons are ignored, and a record cut short by the
+    /// daemon going away is dropped (#226).
+    #[test]
+    fn a_stream_is_read_record_by_record_until_it_ends() {
+        let (mut daemon, client) = UnixStream::pair().expect("a socket pair");
+        let mut bytes = Vec::new();
+        bytes.extend(record([0, 100, 0, 0, 0, 0, 0, 8]));
+        bytes.extend(record([1, 4, 0, 0, 0, 0, 0, 0])); // a button, ignored
+        bytes.extend(record([0, 0, 0, 0, 50, 0, 0, 8]));
+        bytes.extend([1, 2, 3]); // the daemon went away mid-record
+        daemon.write_all(&bytes).expect("written");
+        drop(daemon);
+        let mut seen = Vec::new();
+        read(
+            client,
+            |sample| seen.push(sample),
+            || false,
+            Duration::from_secs(3600),
+        );
+        assert_eq!(
+            seen,
+            [
+                Sample {
+                    x: 100,
+                    ..Sample::default()
+                },
+                Sample {
+                    rx: 50,
+                    ..Sample::default()
+                }
+            ],
+            "the partial record at the end was dropped"
+        );
+    }
+
+    /// A quiet daemon times out without losing the record it was sending:
+    /// a timeout is no record and no disconnect, so the read goes on with
+    /// what of a record had arrived kept, and `stop` is asked at each one
+    /// (#226).
+    #[test]
+    fn a_quiet_daemon_times_out_without_losing_the_record_it_was_sending() {
+        let bytes = record([0, 100, 0, 0, 0, 0, 0, 8]);
+        let mut script = Script::new();
+        script
+            .timeout(ErrorKind::WouldBlock)
+            .data(&bytes[..10])
+            .timeout(ErrorKind::TimedOut)
+            .data(&bytes[10..])
+            .end();
+        let (mut seen, mut asked) = (Vec::new(), 0);
+        read(
+            script,
+            |sample| seen.push(sample),
+            || {
+                asked += 1;
+                false
+            },
+            Duration::from_secs(3600),
+        );
+        assert_eq!(
+            seen,
+            [Sample {
+                x: 100,
+                ..Sample::default()
+            }],
+            "the record survived its timeouts"
+        );
+        assert_eq!(asked, 2, "each timeout asks whether to stop");
+    }
+
+    /// A stop ends the read at the next timeout: the record that arrived
+    /// before it was emitted, the ones after never were (#226).
+    #[test]
+    fn a_stop_ends_the_read() {
+        let bytes = record([0, 100, 0, 0, 0, 0, 0, 8]);
+        let mut script = Script::new();
+        script
+            .data(&bytes)
+            .timeout(ErrorKind::WouldBlock)
+            .data(&bytes);
+        let mut seen = 0;
+        read(script, |_| seen += 1, || true, Duration::from_secs(3600));
+        assert_eq!(seen, 1, "the stop ended the read before the second record");
+    }
+
+    /// A daemon that never goes quiet (a moving cap sends every few
+    /// milliseconds) is still asked whether to stop, at the interval given,
+    /// so the reader can end while the device keeps moving (#226).
+    #[test]
+    fn a_busy_daemon_is_asked_whether_to_stop_on_a_timer() {
+        // Ends by itself after half a second, so a read that never asks
+        // fails the assertion below instead of hanging the test.
+        struct Busy(Instant);
+        impl Read for Busy {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0.elapsed() > Duration::from_millis(500) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                let bytes = record([0, 100, 0, 0, 0, 0, 0, 8]);
+                let size = bytes.len().min(buf.len());
+                buf[..size].copy_from_slice(&bytes[..size]);
+                Ok(size)
+            }
+        }
+        let (mut seen, mut asked) = (0, 0);
+        read(
+            Busy(Instant::now()),
+            |_| seen += 1,
+            || {
+                asked += 1;
+                asked == 3
+            },
+            Duration::from_millis(10),
+        );
+        assert_eq!(
+            asked, 3,
+            "asked on the timer although no read ever timed out"
+        );
+        assert!(seen > 3, "records kept coming meanwhile: {seen}");
+    }
+
+    /// A socket path with no daemon behind it gives no connection, which is
+    /// what makes the 3D mouse a silent no-op when spacenavd is absent or
+    /// not running (#226).
+    #[test]
+    fn no_daemon_means_no_connection() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let missing = dir.path().join("fluidcraft-no-spnavd.sock");
+        assert!(connect_to(&missing).is_none());
     }
 }
 

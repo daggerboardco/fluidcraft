@@ -119,7 +119,7 @@ The row of tools directly above the 3D view: **Solve** on the left (and on Resul
 _Avoid_: ribbon (for this row)
 
 **3D mouse**:
-A six-axis input device (a 3Dconnexion SpaceMouse and other spacenavd-compatible devices) that drives the 3D view as a third input path beside the pointer and the keyboard: rotation orbits, translation pans and push/pull zooms (#210). Fluidcraft reads it through spacenavd's libspnav while spacenavd is running; Preferences → 3D mouse turns it off and sets its sensitivity. Linux only; Windows and macOS get their own support later.
+A six-axis input device (a 3Dconnexion SpaceMouse and other spacenavd-compatible devices) that drives the 3D view as a third input path beside the pointer and the keyboard: rotation orbits, translation pans and push/pull zooms (#210). Fluidcraft reads it through spacenavd's socket — the daemon owns the device and applies its own configuration — while spacenavd is running; no library is loaded or bundled (#226). Preferences → 3D mouse turns it off and sets its sensitivity. Linux only; Windows and macOS get their own support later.
 _Avoid_: gamepad, joystick (for this)
 
 **Output bar**:

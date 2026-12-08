@@ -138,7 +138,7 @@ preference_settings! {
     /// Saved profiles (General → Profiles). Survives Restore page defaults.
     profiles: Vec<super::profiles::Profile> = Vec::new();
     // 3D mouse (#210)
-    /// Move the view with a 3D mouse through spacenavd's libspnav.
+    /// Move the view with a 3D mouse through spacenavd's socket (#226).
     mouse3d_enabled: bool = true, PAGE_MOUSE3D
         => check("Use a 3D mouse to move the view");
     /// How strongly the 3D mouse moves the view, in percent of the base
