@@ -275,8 +275,7 @@ impl Workspace {
         let needs = self.all_solve_needs();
         if needs.is_empty() {
             self.toolbar.readiness_open = false;
-            // The same start as Solve → Start simulation, so the case files
-            // are written first (the pre-solve flush).
+            // The case files are written first (the pre-solve flush).
             self.start(self.solve_command());
             return;
         }
@@ -883,29 +882,31 @@ mod tests {
             .any(|n| n.text == again && n.stage == Some(MESH)));
     }
 
+    /// #221: the Solve branch's pane lists what Solve needs, and none of its
+    /// controls starts a run: its Solve… opens the Solve dialog.
     #[test]
-    fn start_simulation_on_the_solve_stage_follows_the_same_needs() {
+    fn the_solve_pane_lists_the_needs_and_starts_no_run() {
         let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, _case, ctx) = ready_case(dir.path());
         app.navigate(Route::Setup(SOLVE));
+        app.menu_bar.task_pane = true;
         app.marks.mesh_stale = true;
-        let mut start = None;
+        let mut labels = Vec::new();
         for _ in 0..3 {
-            let t = tree(frame_at(&mut app, &ctx, SIZES[0], vec![]));
-            start = t
-                .nodes
-                .iter()
-                .find(|(_, n)| n.label() == Some("Start simulation"))
-                .map(|(_, n)| n.is_disabled());
+            labels = texts(&tree(frame_at(&mut app, &ctx, SIZES[0], vec![])));
         }
-        assert_eq!(
-            start,
-            Some(true),
-            "Start simulation is disabled while Solve needs something"
+        assert!(
+            labels.iter().any(|t| t.contains("generate the mesh again")),
+            "{labels:?}"
         );
-        assert!(texts(&tree(frame_at(&mut app, &ctx, SIZES[0], vec![])))
-            .iter()
-            .any(|t| t.contains("generate the mesh again")));
+        assert!(
+            !labels.iter().any(|t| t == "Start simulation"),
+            "no direct start in the pane: {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|t| t == solve_dialog::SOLVE_ITEM),
+            "{labels:?}"
+        );
         // The start itself refuses too.
         app.start(app.solve_command());
         assert!(app.capture_dispatch().is_none());

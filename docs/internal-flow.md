@@ -251,7 +251,7 @@ estimates over the bore length V/A. `FLUIDCRAFT_PIPE_END_TIME` (default 0.2 s) a
 
 `openfoam_imported_fluid_region_meshes_and_solves_through_the_app` (GUI, opt-in) drives
 the app itself: Import geometry, Internal flow from the regions, Create, Generate mesh
-and Start simulation through the app's job runner, serial and then parallel, with
+and Solve through the app's job runner, serial and then parallel, with
 OpenFOAM chosen through the app's Preferences → OpenFOAM setting:
 
 ~~~sh
@@ -319,9 +319,9 @@ The whole workflow runs in the app:
    while the geometry is missing, unpreviewed, has no named regions (an unnamed STL
    is one surface) or does not match the table.
 5. Right-click Mesh → **Generate mesh** (it runs **Autosize** first when no size is
-   set; Mesh sizes… adjusts the sizes and wall layers), then Solve → **Start simulation** on the case's rank
-   count (Preferences → Hardware seeds it; more than one rank runs under MPI). Each
-   tool is announced as it starts; the status area shows the solver time, the latest
+   set; Mesh sizes… adjusts the sizes and wall layers), then Solve → **Solve…** and the
+   dialog's **Solve** on the case's rank count (Preferences → Hardware seeds it; more than
+   one rank runs under MPI). Each tool is announced as it starts; the status area shows the solver time, the latest
    initial residuals and the last output lines, and Cancel operation stops it.
 6. Results opens the solved case.
 
