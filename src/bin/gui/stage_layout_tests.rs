@@ -1100,7 +1100,7 @@ fn the_tree_is_walked_with_the_arrow_keys_and_enter_opens_a_branch() {
         assert!(app.solve_dialog.is_none(), "{size:?}");
         assert!(labels(frame_at(&mut app, &ctx, size, vec![]))
             .iter()
-            .any(|l| l == "Start simulation"));
+            .any(|l| l == solve_dialog::SOLVE_ITEM));
         // Focus stays on the row, so the walk goes on from it.
         assert_eq!(
             focused_node(frame_at(&mut app, &ctx, size, vec![]))
@@ -2119,7 +2119,7 @@ fn no_visible_text_says_stage() {
         // Solve's readiness list, when Solve has needs (a ready Solve
         // would start the solver).
         if !app.solve_needs().is_empty() {
-            app.toolbar_solve();
+            app.start_solve();
             assert!(app.toolbar.readiness_open, "{state}");
             for _ in 0..2 {
                 frame_at(&mut app, &ctx, size, vec![]);
