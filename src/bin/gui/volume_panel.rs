@@ -250,24 +250,46 @@ impl Workspace {
     /// command (#169). Says what it did, and when the cell size it chose is
     /// larger than half the model's smallest extent.
     pub(super) fn fit_volume(&mut self) -> bool {
+        self.size_volume_from_model(
+            FIT_EXTERNAL_VOLUME,
+            domain_editor::NEEDS_MODEL_SIZE,
+            fluidcraft::external_volume::fit,
+            fluidcraft::external_volume::fitted_text,
+        )
+    }
+
+    /// The named command `name` that sizes the External volume from the
+    /// previewed model with `size` (Fit to model, #169; Autosize in
+    /// External flow, #220): it makes the box explicit, and Undo puts back
+    /// the box, the cell size and the regions. Says what it did with
+    /// `said` in the cell size's unit, and when the cells near the model
+    /// are too coarse; without a model, says `needs_model`. False when it
+    /// can't run or changes nothing.
+    pub(super) fn size_volume_from_model(
+        &mut self,
+        name: &'static str,
+        needs_model: &str,
+        size: fn(&mut fluidcraft::domain::Setup, &fluidcraft::meshing::BoundingBox),
+        said: fn(&fluidcraft::domain::Setup, fluidcraft::units::Unit) -> String,
+    ) -> bool {
         let Some(model) = self.preview_bounds() else {
-            self.status = domain_editor::NEEDS_MODEL_SIZE.into();
+            self.status = needs_model.into();
             return false;
         };
         self.commit_drafts();
-        let mut fitted = self.domain.setup.clone();
-        fluidcraft::external_volume::fit(&mut fitted, &model);
+        let mut sized = self.domain.setup.clone();
+        size(&mut sized, &model);
         let after = commands::VolumeState {
             fits_model: false,
             enabled: true,
-            size: commands::VolumeSize::of(&fitted),
+            size: commands::VolumeSize::of(&sized),
         };
-        let changed = self.execute(FIT_EXTERNAL_VOLUME, Change::Volume(after));
+        let changed = self.execute(name, Change::Volume(after));
         let unit = self
             .domain
             .units
             .unit("cell_size", fluidcraft::units::Quantity::Length);
-        self.status = fluidcraft::external_volume::fitted_text(&self.domain.setup, unit);
+        self.status = said(&self.domain.setup, unit);
         if let Some(warning) = self.domain.cell_warning(Some(model)) {
             self.status = format!("{} {warning}", self.status);
         }

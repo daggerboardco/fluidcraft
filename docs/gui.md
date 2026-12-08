@@ -82,8 +82,9 @@ value ("x-min 0.1 m/s → x-max", #169). On the other Setup branches the Externa
 is a light outline, so the model and the room around it can be seen. Mesh has no task
 pane: its menu holds Mesh sizes…, Autosize, Generate mesh and Remove all (the Ribbon's Mesh
 opens Mesh sizes…)
-(#29), and the dialog warns when a cell size is larger than half the model's smallest
-extent (#169). The old Domain and Materials panels are retired.
+(#29); in External flow, Autosize sizes the External volume's cells from the model and
+Remove all is not shown (#220). The dialog warns when a cell size is larger than half the
+model's smallest extent (#169). The old Domain and Materials panels are retired.
 
 The Design study tree shows each branch's state: a tick when done, or a line saying
 what it needs, including Review (a flow-type change affects Geometry and Boundary

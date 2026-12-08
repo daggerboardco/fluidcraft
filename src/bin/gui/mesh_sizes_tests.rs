@@ -229,15 +229,12 @@ fn sizes_follow_a_condition_that_renames_its_faces() {
 }
 
 /// External flow: the dialog holds the background cell size and the
-/// boundary layers; Autosize is not offered, with the reason.
+/// boundary layers.
 #[test]
 fn external_flow_sets_its_cell_size_in_the_dialog() {
     let (mut app, root) = pipe("mesh-external");
     app.domain.set_internal(false);
     app.domain.enabled = true;
-    let items = app.mesh_menu_items();
-    let autosize = items.iter().find(|i| i.label == AUTOSIZE_ITEM).unwrap();
-    assert!(!autosize.enabled);
     app.open_mesh_dialog(None);
     let mut dialog = app.mesh_dialog.take().unwrap();
     dialog.draft.cell_size = 0.004;
@@ -252,13 +249,94 @@ fn external_flow_sets_its_cell_size_in_the_dialog() {
     );
     dialog.draft.cell_size = -1.0;
     assert!(!app.apply_mesh_dialog(&dialog));
-    assert!(!app.autosize());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// #220: in External flow, the Mesh menu's Autosize can be chosen and
+/// sizes the External volume's cells from the model, as Fit to model
+/// does, without moving the box: one command, which Undo and Redo take
+/// back and forth. Remove all is not in the menu: External flow has no
+/// surface sizes to remove.
+#[test]
+fn external_flow_autosize_sizes_the_cells_from_the_model_as_one_command() {
+    let (mut app, root) = pipe("mesh-external-autosize");
+    app.domain.set_internal(false);
+    let model = app.preview_bounds().expect("the pipe is previewed");
+    assert!(app.fit_volume(), "{}", app.status);
+    // A coarse cell, in a study whose box is not explicit yet (#169).
+    app.domain.setup.cell_size = 0.05;
+    app.domain.enabled = false;
+    app.history.clear();
+    let items = app.mesh_menu_items();
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, [MESH_SIZES_ITEM, AUTOSIZE_ITEM, GENERATE_ITEM]);
+    let autosize = items.iter().find(|i| i.label == AUTOSIZE_ITEM).unwrap();
+    assert!(autosize.enabled, "{:?}", autosize.tip);
+    assert_eq!(autosize.tip, None);
+    let before = app.domain.setup.clone();
+    let mut want = before.clone();
+    fluidcraft::external_volume::autosize(&mut want, &model);
+    assert!(want.cell_size < 0.05, "{}", want.cell_size);
+    app.mesh_action(action::AUTOSIZE, None);
+    let after = app.domain.setup.clone();
+    assert_eq!(after.cell_size, want.cell_size);
+    assert_eq!(after.refinement_regions, want.refinement_regions);
+    assert_eq!(after.envelope(), before.envelope());
+    assert_eq!(after.fluid_point, before.fluid_point);
+    assert!(app.domain.enabled, "Autosize makes the box explicit");
+    assert_eq!(app.history.undo_names(), vec![commands::AUTOSIZE]);
     assert!(
-        app.status.starts_with("Autosize sizes Internal flow"),
+        app.status.starts_with("Autosize: cells of "),
         "{}",
         app.status
     );
+    assert!(
+        app.branch_settings(Branch::Mesh).starts_with("Cell size "),
+        "{}",
+        app.branch_settings(Branch::Mesh)
+    );
+    app.undo();
+    assert!(!app.domain.enabled);
+    assert_eq!(app.domain.setup.cell_size, 0.05);
+    assert_eq!(
+        app.domain.setup.refinement_regions,
+        before.refinement_regions
+    );
+    app.redo();
+    assert_eq!(app.domain.setup.cell_size, want.cell_size);
+    assert_eq!(app.domain.setup.refinement_regions, want.refinement_regions);
+    // Again: nothing changes, and nothing is recorded.
+    assert!(!app.autosize());
+    assert_eq!(app.history.undo_names(), vec![commands::AUTOSIZE]);
+    // Remove all, reached another way, leaves Internal flow's sizes kept
+    // for a switch back alone.
+    let kept = app.domain.setup.internal.clone();
+    assert!(!app.remove_all_sizes());
+    assert_eq!(app.status, "External flow has no surface sizes to remove.");
+    assert_eq!(app.domain.setup.internal, kept);
+    assert_eq!(app.history.undo_names(), vec![commands::AUTOSIZE]);
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// #220: in External flow with no model previewed, Autosize is dimmed
+/// with its reason (said by the keyboard menu and on hover), and choosing
+/// it says the reason and records nothing.
+#[test]
+fn external_flow_autosize_waits_for_a_model_and_says_so() {
+    let mut app = Workspace::default();
+    app.domain.set_internal(false);
+    app.navigate(Route::Setup(MESH));
+    app.history.clear();
+    assert!(app.preview_bounds().is_none());
+    let items = app.mesh_menu_items();
+    let autosize = items.iter().find(|i| i.label == AUTOSIZE_ITEM).unwrap();
+    assert!(!autosize.enabled);
+    assert_eq!(autosize.tip.as_deref(), Some(AUTOSIZE_NEEDS_MODEL));
+    let cell = app.domain.setup.cell_size;
+    assert!(!app.autosize());
+    assert_eq!(app.status, AUTOSIZE_NEEDS_MODEL);
+    assert_eq!(app.domain.setup.cell_size, cell);
+    assert!(app.history.undo_names().is_empty());
 }
 
 /// The Mesh task pane panel is gone: selecting Mesh gives the view its
