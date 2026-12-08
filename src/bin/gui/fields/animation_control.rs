@@ -179,7 +179,9 @@ impl View {
         let gap = ui.spacing().item_spacing.x;
         let mut used = [0.0; 3];
         let available = ui.available_width();
-        let group = buttons + gap + slider;
+        // The gap belongs between the controls and the slider; with the
+        // slider hidden there is nothing to space from.
+        let group = buttons + if slider > 0.0 { gap + slider } else { 0.0 };
         if !busy && group <= available {
             // One row at the right end: the controls, then the slider.
             right_aligned(ui, group, height, |ui| {

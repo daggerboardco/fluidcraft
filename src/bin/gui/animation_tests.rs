@@ -3,7 +3,7 @@
 use super::*;
 use crate::stage_layout_tests::{context, frame_at, key, tab_to_at, SIZES};
 use crate::{Route, Workspace, GEOMETRY, RESULTS};
-use egui::accesskit::{Node, Role, Toggled, TreeUpdate};
+use egui::accesskit::{Action, ActionRequest, Node, Role, Toggled, TreeId, TreeUpdate};
 use fluidcraft::section::Axis;
 use fluidcraft::test_mesh::{self, Style};
 
@@ -812,23 +812,48 @@ fn toolbar_fps_slider_sits_right_of_step_forward_and_retimes_playback() {
             forward.x1 <= at.x0 || at.y0 >= forward.y1 - 1.0,
             "{size:?}: the slider right of Step forward, or on the row below"
         );
-        // Dragging it re-times playback from the next frame on.
-        app.fields.animation.set_fps(20);
+        // The slider's own path: a screen reader's Increment on it
+        // re-times playback from the next frame on.
+        let slider_id = *tree(&mut app, &ctx, size)
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Frames per second"))
+            .map(|(id, _)| id)
+            .unwrap();
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Increment,
+                target_tree: TreeId::ROOT,
+                target_node: slider_id,
+                data: None,
+            })],
+        );
+        assert_eq!(app.fields.animation.fps(), 13, "{size:?}");
         let t = tree(&mut app, &ctx, size);
         assert_eq!(
             node(&t, "Frames per second").unwrap().value(),
-            Some("20 FPS"),
+            Some("13 FPS"),
             "{size:?}"
         );
         click(&mut app, &ctx, size, PLAY);
         assert_eq!(
             app.fields.status,
-            "Playing from t = 0 s at 20 frames per second."
+            "Playing from t = 0 s at 13 frames per second."
         );
         // It stays for the next Animation of this run.
         click(&mut app, &ctx, size, ANIMATE);
-        assert_eq!(app.fields.animation.fps(), 20, "{size:?}");
+        assert_eq!(app.fields.animation.fps(), 13, "{size:?}");
         assert_eq!(app.fields.animation.state(), State::Inactive);
+        // And the slider goes with it: it is not shown while the
+        // Animation is inactive.
+        let t = tree(&mut app, &ctx, size);
+        assert!(
+            node(&t, "Frames per second").is_none(),
+            "{size:?}: the slider outlived the Animation"
+        );
     }
 }
 
