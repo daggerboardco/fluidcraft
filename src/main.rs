@@ -1,6 +1,6 @@
 //! Fluidcraft — a CFD application with an OpenFOAM backend.
 //!
-//! Linux-native, parallel, and GPU-capable. Mesh creation is the core focus;
+//! Linux-native and parallel. Mesh creation is the core focus;
 //! the solver backend is OpenFOAM, invoked as a subprocess library.
 //!
 //! See `roadmap.md` for the full project plan.

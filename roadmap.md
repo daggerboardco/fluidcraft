@@ -40,6 +40,13 @@ with a fully flooded pump. Free surfaces, entrained gas, cavitation and boiling 
 separate physical models; a multiphase label does not imply all are supported. Initial
 free-surface scope is reservoir/partially filled liquid–gas flow, not cavitation.
 
+## Platforms
+
+The first release is Linux only: an AppImage for the newest Ubuntu LTS and an AUR package
+for Arch ([ADR 0018](docs/adr/0018-first-release-is-linux-only-with-openfoam-org-packages.md),
+[ADR 0019](docs/adr/0019-linux-installs-are-a-user-level-appimage-and-updates-are-signed-with-ml-dsa.md)).
+More platforms are planned: Flatpak and Debian packages, Windows, and eventually macOS.
+
 ## Material contract
 
 Start with water, air, named oils and specific liquid metals/alloys. Each definition

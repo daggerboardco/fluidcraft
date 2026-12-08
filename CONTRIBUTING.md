@@ -11,6 +11,49 @@ and notices; dependency license alternatives do not dual-license Fluidcraft.
 Humans and agents meet identical review and evidence standards. Read [the roadmap](roadmap.md)
 and [AGENTS.md](AGENTS.md) before work.
 
+## Architecture
+
+```text
+Native workspace (primary frontend) ─┐
+                                    ├─ Shared Rust engine ─ OpenFOAM mesh/solve
+Companion CLI (automation/headless) ─┘                    └─ STEP converter
+```
+
+OpenFOAM is treated as a command-line library: Fluidcraft writes the case files and runs
+the OpenFOAM tools (`blockMesh`, `snappyHexMesh`, the solvers, `decomposePar`) as
+subprocesses, with no FFI. STEP models are converted by the `solidcraft-cli` binary, also
+run as a subprocess. The native workspace and the CLI share one engine (the library).
+GPU qualification is a separate performance track, not a first-release prerequisite
+([performance scope](roadmap.md#gui-examples-and-performance)).
+
+## Project layout
+
+```
+fluidcraft/
+├── Cargo.toml          # Rust crate
+├── roadmap.md          # Approved milestones and acceptance scope
+├── CONTEXT.md          # Domain glossary
+├── CHANGELOG.md        # Release history; changes/ holds the fragments
+├── LICENSE             # Apache-2.0 (Fluidcraft's own code)
+├── licensing.md        # Licensing and copyright-compliance rules
+├── LICENSES/           # Dependency licence matrix (incl. solidcore/solidcraft)
+├── src/
+│   ├── lib.rs          # Shared engine
+│   ├── main.rs         # Companion CLI entry point
+│   ├── cli.rs          # clap CLI: check, setup-solver, new, mesh, solve, …
+│   ├── of.rs, of/      # OpenFOAM subprocess orchestration
+│   ├── bin/gui.rs      # Native workspace (the app)
+│   └── bin/gui/        # Its modules, GUI tests and screenshot scenes
+├── data/               # Fluid library, signing keys and other built-in data
+├── templates/          # Built-in study templates
+├── examples/           # Example cases (the pipe flow), their catalogue, cargo examples
+├── docs/               # User and design documentation, ADRs, README pictures
+├── packaging/          # AppImage, install script and AUR packages
+├── scripts/            # Release, privacy and changelog tooling
+├── tests/              # Integration tests and fixtures
+└── .github/            # CI, issue and pull request templates
+```
+
 ## Claim and coordinate
 
 1. Inspect issues, draft PRs, branch state and existing changes. GitHub Issues owns status;
@@ -190,6 +233,18 @@ Each release:
 7. **AUR** (the owner): push `fluidcraft-bin` with the PKGBUILD the release workflow
    wrote, then start the Arch download check by hand.
 8. **Close-out** (an agent): record the release and its runs on the release issue.
+
+**README pictures.** The pictures in `docs/images/readme/` are drawn by the app
+(`src/bin/gui/readme_scenes.rs`) and regenerated for each release, in its release pull
+request. The logo at the top is the app's icon (`packaging/linux/icons/256x256.png`).
+Home, the pipe's Geometry and Boundary conditions and the logo's External volume need
+only the STEP converter, and run with every GUI test run. The pipe's results, the
+logo's cells (its saved results on a Plane through the letters, zoomed in) and the
+animation at the top of the README need solved cases: the pipe example as Home →
+Examples downloads it, and the solved logo study (the letters
+`tests/fixtures/readme/FC-exo2-italic.step` in an External volume, with saved times
+over one shedding period). Without them those pictures are skipped. The module's comment gives
+the command. Check every picture for private content before committing it.
 
 **Build runner.** The release files are built on the oldest Ubuntu LTS runner GitHub
 offers, named by a fixed label in `.github/workflows/package.yml` (`ubuntu-22.04`).

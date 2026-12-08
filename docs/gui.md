@@ -15,6 +15,8 @@ Launch from an environment where OpenFOAM Foundation 14 and solidcraft-cli are a
 The Cargo `gui` feature controls display dependencies; it does not make the native
 workspace an optional product interface. Existing build defaults are unchanged, and
 the companion CLI remains buildable without display support for headless use.
+Read-only saved results and monitoring from the command line:
+[saved-result inspection](results.md).
 
 ## Initial scope
 
