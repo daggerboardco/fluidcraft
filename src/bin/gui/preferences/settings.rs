@@ -145,6 +145,12 @@ preference_settings! {
     /// mapping.
     mouse3d_sensitivity: u32 = 100, PAGE_MOUSE3D
         => number("Sensitivity (percent)", "How strongly the 3D mouse moves the view.", MOUSE3D_SENSITIVITY);
+    /// Each device's 3D mouse calibration (#227): its dead zones, rest
+    /// positions and axis mapping, keyed by device, saved so a
+    /// recalibrated device keeps its profile across restarts. The wizard
+    /// (#228) writes them; until a device has one, its samples pass through
+    /// as they report. Not a setting: no page resets it.
+    spnav_calibrations: BTreeMap<String, solidcraft_space_mouse::Calibration> = BTreeMap::new();
 }
 
 impl Preferences {
@@ -189,6 +195,10 @@ impl Preferences {
             .retain(|quantity, unit| unit.measures(*quantity));
         self.result_units
             .retain(|quantity, unit| unit.measures(*quantity));
+        // A calibration a hand-edited file made unusable is dropped: the
+        // device then reads as it reports, as before its calibration (#227).
+        self.spnav_calibrations
+            .retain(|_, calibration| calibration.is_usable());
         self
     }
     pub(crate) fn recovery_interval(&self) -> std::time::Duration {

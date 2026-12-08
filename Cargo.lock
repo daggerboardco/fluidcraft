@@ -1409,6 +1409,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "solidcraft-look",
+ "solidcraft-space-mouse",
  "solidcraft-theme",
  "solidcraft-ui-kit",
  "solidcraft-ui-registry",
@@ -3633,6 +3634,14 @@ dependencies = [
  "solidcraft-theme",
  "solidcraft-ui-kit",
  "toml",
+]
+
+[[package]]
+name = "solidcraft-space-mouse"
+version = "0.45.0"
+source = "git+https://github.com/tangency-labs/solidcraft.git?rev=eb7932b7ff6b622c20181bdb9e089c1daa2e7373#eb7932b7ff6b622c20181bdb9e089c1daa2e7373"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

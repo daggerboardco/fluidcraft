@@ -45,6 +45,49 @@ mod unit {
         Ok(())
     }
 
+    /// #227: a device's calibration is saved with the preferences and read
+    /// back, so a recalibrated device keeps its profile across restarts.
+    #[test]
+    fn a_device_calibration_round_trips_through_the_config_file() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let path = root.path().join("fluidcraft").join(FILE_NAME);
+        let mut prefs = Preferences::default();
+        prefs.spnav_calibrations.insert(
+            crate::spnav::DEVICE_KEY.into(),
+            crate::spnav::test_calibration(10, 5, 100),
+        );
+        save(&path, &prefs)?;
+        assert_eq!(load(&path), (prefs, None, Store::File(path.clone())));
+        Ok(())
+    }
+
+    /// #227: a preferences file from before calibrations reads unchanged,
+    /// with no calibration for any device; a calibration a hand-edited file
+    /// made unusable is dropped, and the device reads as it reports.
+    #[test]
+    fn calibrations_read_from_older_and_hand_edited_files() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        std::fs::write(&path, r#"{"version": 3}"#)?;
+        let (prefs, notice, _) = load(&path);
+        assert_eq!(notice, None, "an older file reads without a notice");
+        assert!(prefs.spnav_calibrations.is_empty());
+
+        let mut prefs = Preferences::default();
+        let mut unusable = crate::spnav::test_calibration(0, 0, 350);
+        unusable.axes[0].full = [0; 2];
+        prefs
+            .spnav_calibrations
+            .insert("hand-edited".into(), unusable);
+        save(&path, &prefs)?;
+        let (prefs, _, _) = load(&path);
+        assert!(
+            !prefs.spnav_calibrations.contains_key("hand-edited"),
+            "an unusable calibration is dropped"
+        );
+        Ok(())
+    }
+
     #[test]
     fn corrupt_file_resets_to_defaults_announces_and_keeps_the_file() -> anyhow::Result<()> {
         let root = crate::test_dirs::tempdir()?;
@@ -415,7 +458,8 @@ mod table {
                 "solver_setup_declined",
                 "solver_upgrade_declined",
                 "trusted_environments",
-                "profiles"
+                "profiles",
+                "spnav_calibrations"
             ]
         );
         for (name, page) in settings::FIELD_PAGES {
