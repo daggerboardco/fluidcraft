@@ -318,6 +318,27 @@ fn external_flow_autosize_sizes_the_cells_from_the_model_as_one_command() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// #220: in External flow with no model previewed, Autosize is dimmed
+/// with its reason (said by the keyboard menu and on hover), and choosing
+/// it says the reason and records nothing.
+#[test]
+fn external_flow_autosize_waits_for_a_model_and_says_so() {
+    let mut app = Workspace::default();
+    app.domain.set_internal(false);
+    app.navigate(Route::Setup(MESH));
+    app.history.clear();
+    assert!(app.preview_bounds().is_none());
+    let items = app.mesh_menu_items();
+    let autosize = items.iter().find(|i| i.label == AUTOSIZE_ITEM).unwrap();
+    assert!(!autosize.enabled);
+    assert_eq!(autosize.tip.as_deref(), Some(AUTOSIZE_NEEDS_MODEL));
+    let cell = app.domain.setup.cell_size;
+    assert!(!app.autosize());
+    assert_eq!(app.status, AUTOSIZE_NEEDS_MODEL);
+    assert_eq!(app.domain.setup.cell_size, cell);
+    assert!(app.history.undo_names().is_empty());
+}
+
 /// The Mesh task pane panel is gone: selecting Mesh gives the view its
 /// room, and no Mesh control is drawn outside the dialog.
 #[test]

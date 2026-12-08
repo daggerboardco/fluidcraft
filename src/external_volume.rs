@@ -998,8 +998,10 @@ mod tests {
             None
         );
         setup.validate(Some(plate())).unwrap();
-        // Refine near the model off: the cells as fine as the cap allows,
-        // and no region of Fit's added.
+        // Refine near the model off: the cells as fine as the cell cap
+        // allows in the widened box (21 mm, as Fit gives it in
+        // `refine_near_model_off_keeps_the_region_out_of_the_case`), and
+        // no region of Fit's added.
         let mut off = user.clone();
         off.refinement_regions.retain(|r| r.name() != FIT_REGION);
         off.refine_near_model = false;
