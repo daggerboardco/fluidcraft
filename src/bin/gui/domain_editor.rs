@@ -576,8 +576,9 @@ impl Editor {
     }
     /// Internal flow with no table kept builds one from the model's named
     /// regions: a region named as a waiting condition takes it, which then
-    /// no longer waits, as with Import geometry (docs/adr/0023). The switch
-    /// is not a command (#125), so it records nothing.
+    /// no longer waits, as with Import geometry (docs/adr/0023). It records
+    /// nothing itself: the app's Change flow type command records the
+    /// switch (#125).
     pub fn set_internal(&mut self, internal: bool) {
         if internal {
             // Internal flow is always an explicit setup.
