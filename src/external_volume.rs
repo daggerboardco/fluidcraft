@@ -177,6 +177,16 @@ pub fn fit(setup: &mut Setup, model: &BoundingBox) {
     }
     setup.fluid_point = std::array::from_fn(|i| model.min[i] - 0.5 * clear[2 * i]);
     keep_fluid_point_valid(setup, Some(model));
+    autosize(setup, model);
+}
+
+/// Autosize for External flow (#220): the External volume's cell size
+/// and the refinement region near the model that Fit gives `setup`'s box
+/// ([`fit_cell_size`], [`near_model`]), with the box left where it is:
+/// its faces and the fluid point don't move. The region Fit or Autosize
+/// made before is replaced; the user's are kept. With Refine near the
+/// model off, no region is added or changed.
+pub fn autosize(setup: &mut Setup, model: &BoundingBox) {
     setup.cell_size = fit_cell_size(&setup.envelope(), model);
     if setup.refine_near_model {
         refine_near(setup, model);
@@ -934,6 +944,50 @@ mod tests {
         // The estimate: 68 × 144 × 184 mm at 2 mm.
         let region = &setup.refinement_regions[0];
         assert_eq!(region.cell_estimate(setup.cell_size), 34. * 72. * 92.);
+    }
+
+    /// #220: Autosize sizes the External volume's cells from the model, as
+    /// Fit does, in the box as the user left it: the faces and the fluid
+    /// point stay; the cell size and Fit's region near the model are those
+    /// Fit gives that box; a user's region is kept; with Refine near the
+    /// model off, no region is added.
+    #[test]
+    fn autosize_sizes_the_cells_from_the_model_in_the_box_as_it_is() {
+        let mut setup = Setup::default();
+        fit(&mut setup, &plate());
+        // The user widens the box, types a coarse cell and adds a region.
+        setup.envelope_max[0] += 0.3;
+        setup.cell_size = 0.5;
+        let wake = RefinementRegion::Box {
+            name: "wake".into(),
+            min: [0.1, -0.05, -0.05],
+            max: [0.5, 0.13, 0.17],
+            cell_size: 0.008,
+        };
+        setup.refinement_regions.insert(0, wake.clone());
+        let user = setup.clone();
+        autosize(&mut setup, &plate());
+        assert_eq!(setup.envelope(), user.envelope());
+        assert_eq!(setup.fluid_point, user.fluid_point);
+        // What Fit gives this box, without moving it.
+        let mut fitted = user.clone();
+        fitted.cell_size = fit_cell_size(&user.envelope(), &plate());
+        refine_near(&mut fitted, &plate());
+        assert!(close(setup.cell_size, fitted.cell_size), "{}", setup.cell_size);
+        assert!(setup.cell_size < 0.5);
+        assert_eq!(setup.refinement_regions, fitted.refinement_regions);
+        assert_eq!(setup.refinement_regions[0], wake);
+        assert!(fit_region(&setup).is_some());
+        assert_eq!(cell_too_coarse(cell_near_model(&setup, &plate()), &plate()), None);
+        setup.validate(Some(plate())).unwrap();
+        // Refine near the model off: the cells as fine as the cap allows,
+        // and no region of Fit's added.
+        let mut off = user.clone();
+        off.refinement_regions.retain(|r| r.name() != FIT_REGION);
+        off.refine_near_model = false;
+        autosize(&mut off, &plate());
+        assert!(close(off.cell_size, 0.021), "{}", off.cell_size);
+        assert_eq!(off.refinement_regions, [wake]);
     }
 
     /// Each Fit replaces the region the last one made, never a user's; a
