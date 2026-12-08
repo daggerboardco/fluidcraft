@@ -18,8 +18,7 @@ depends=('glibc' 'gcc-libs' 'libx11' 'libxcursor' 'libxi'
 # The app's Set up solver builds and installs the solver package itself, and
 # finds a solver installed from source (openfoam-org) instead.
 optdepends=('openfoam14-bin: the solver (Set up solver installs it)'
-            'xdg-desktop-portal-impl: file and folder dialogs'
-            'libspnav: 3D mouse support (Preferences → 3D mouse)')
+            'xdg-desktop-portal-impl: file and folder dialogs')
 provides=('fluidcraft')
 conflicts=('fluidcraft')
 # Installed as released and tested: already stripped, with no debug files.

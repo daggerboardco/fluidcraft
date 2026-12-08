@@ -54,17 +54,21 @@ The pinned NOTICE, LICENSE-BRAND and ATTRIBUTION.md are linked in
 complete transitive licenses, notices and compliance with applicable permission
 conditions; Cargo.lock records versions, not license clearance.
 
-## 3D mouse (`spnav` feature, #210)
+## 3D mouse socket reader (#210, #226)
 
-libspnav, the spacenav project's client library for 3Dconnexion-style devices,
-version 1.2, BSD-3-Clause (the copyright and its three conditions in the shipped
-`spnav.h`; upstream https://github.com/jtsiomb/libspnav). Fluidcraft does not
-link against it: the GUI loads `libspnav.so.0` at run time with `dlopen` when
-the file is present and resolves `spnav_open`, `spnav_close`, `spnav_fd` and
-`spnav_poll_event`. Without the library, or without spacenavd running, the 3D
-mouse does nothing; neither the AppImage nor the tarball needs to bundle it, and
-the Arch package lists it as optional. The Cargo `spnav` feature gates the code;
-the GUI tests build with it so the mapping stays compiled.
+The reader of spacenavd's Unix socket in `src/bin/gui/spnav.rs` is ported
+from SolidCraft's spacenavd backend
+(`apps/solidcraft/src/space_mouse/spacenavd.rs`) at the same pinned
+SolidCraft revision as the display dependencies above
+(eb7932b7ff6b622c20181bdb9e089c1daa2e7373): MIT OR Apache-2.0 (SolidCraft's
+workspace licence; upstream https://github.com/tangency-labs/solidcraft).
+Fluidcraft adapts it: the decoded motion feeds Fluidcraft's own `Sample`
+stream rather than SolidCraft's axes, and button records are ignored (the app
+has no 3D mouse buttons). The socket is plain file I/O, so no library is
+loaded, linked or bundled and no udev rule is needed — spacenavd is what has
+access to the device. Without spacenavd running, the 3D mouse does nothing;
+neither the AppImage nor the tarball needs libspnav, and the Arch package no
+longer lists it.
 
 ## Native application folder picker (`gui` feature)
 
