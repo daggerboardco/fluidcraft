@@ -15,8 +15,12 @@ Deleting a user's work by mistake is worse than keeping a file too long, so only
 ## Consequences
 
 - The age counts from the last write, not from the crash being noticed: someone who comes back to a crashed study after more than the set number of days finds its snapshot gone at the next start.
-- When the preferences can't be read, nothing is deleted at that start: they may have said to keep everything.
+- When the preferences can't be known (a corrupt or unreadable file, or a link to nothing), they may have said to keep everything: deletion is off, at that start and every later one, until the user turns it on. The notice says so.
+- With two windows open, saving something in one never undoes what the other chose about old snapshots.
+- A hand-edited 0 days turns deletion off.
+- Ages follow the computer's clock. A clock set far ahead makes every snapshot of an ended process old, and one written while the clock was far behind looks old once it is right again.
 - A process number used again by another program keeps its old snapshot until that program ends too.
-- A Fluidcraft running in another container is not seen as running. If its snapshot is old enough to be deleted, it is written again at its next change.
+- A Fluidcraft running in another container is not seen as running. If its snapshot is old enough to be deleted, it is written again at the next interval.
 - The Log says how many were deleted and how much space that freed, and what could not be deleted.
+- Part-written files that a killed Fluidcraft leaves in the folder are not cleaned up: they don't have a snapshot's name.
 - Tests keep their snapshots in folders of their own (#260), so no test can delete a developer's.

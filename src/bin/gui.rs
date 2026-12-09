@@ -403,9 +403,6 @@ fn over(top: Color32, bottom: Color32) -> Color32 {
 
 fn main() -> eframe::Result {
     let (mut prefs, notice, store) = preferences::startup();
-    // Preferences that could not be read may have said to keep every
-    // recovery snapshot: none is deleted then.
-    let preferences_read = notice.is_none();
     let notice = preferences::guard_card(&mut prefs, &store).or(notice);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -439,9 +436,7 @@ fn main() -> eframe::Result {
             // First start: offer Set up solver when no supported OpenFOAM
             // is found, or ask before upgrading an older pinned pack.
             app.look_for_solver_at_start();
-            if preferences_read {
-                app.delete_old_recovery_snapshots();
-            }
+            app.delete_old_recovery_snapshots();
             Ok(Box::new(app))
         }),
     );
@@ -809,6 +804,10 @@ struct Workspace {
     folder_pick: Option<std::sync::mpsc::Receiver<Result<Option<std::path::PathBuf>, String>>>,
     prefs: preferences::Preferences,
     prefs_store: preferences::Store,
+    /// What this window last read or chose about old recovery snapshots
+    /// (#261): another window's choice in the file is kept until this one
+    /// makes its own.
+    recovery_choice: (bool, u64),
     prefs_dialog: preferences::Dialog,
     prefs_scale_pending: bool,
     openfoam: preferences::InstallCache,
@@ -964,6 +963,7 @@ impl Default for Workspace {
             folder_pick: None,
             prefs: Default::default(),
             prefs_store: preferences::Store::Memory,
+            recovery_choice: preferences::Preferences::default().recovery_choice(),
             prefs_dialog: Default::default(),
             prefs_scale_pending: false,
             openfoam: Default::default(),
@@ -984,6 +984,7 @@ impl Workspace {
         let mut app = Self {
             recent: prefs.recent.clone(),
             ranks: prefs.solver_cores(),
+            recovery_choice: prefs.recovery_choice(),
             prefs: prefs.sanitized(),
             prefs_store,
             prefs_scale_pending: true,

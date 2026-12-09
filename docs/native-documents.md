@@ -209,7 +209,7 @@ not a claim that explicit saves are incremental.
 
 A snapshot last written more than 30 days ago is deleted at the next start, in the
 background, unless its process still runs; Preferences → General sets the days or turns
-this off ([ADR 0029](adr/0029-old-recovery-snapshots-are-deleted-after-a-number-of-days.md)).
+this off, and it stays off while the preferences can't be read ([ADR 0029](adr/0029-old-recovery-snapshots-are-deleted-after-a-number-of-days.md)).
 
 Native integration provides asynchronous file pickers, Save/Save As, retained and
 stored byte counts, periodic recovery snapshots, recovery selection, and

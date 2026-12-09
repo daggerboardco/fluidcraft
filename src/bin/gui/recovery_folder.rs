@@ -73,14 +73,17 @@ impl super::Workspace {
     }
 }
 
-/// The user's recovery folder in an environment with these variables.
+/// The user's recovery folder in an environment with these variables. A
+/// relative path is ignored, as the XDG base-directory spec requires:
+/// snapshots are deleted there.
 fn user_folder(
     state: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
 ) -> Option<PathBuf> {
+    let absolute = |path: std::ffi::OsString| Some(PathBuf::from(path)).filter(|p| p.is_absolute());
     state
-        .map(PathBuf::from)
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".local/state")))
+        .and_then(absolute)
+        .or_else(|| Some(home.and_then(absolute)?.join(".local/state")))
         .map(|base| base.join("fluidcraft/recovery"))
 }
 
@@ -102,6 +105,14 @@ mod tests {
             at(None, Some("/srv/user")),
             path("/srv/user/.local/state/fluidcraft/recovery")
         );
+        for relative in ["", "state", "./state"] {
+            assert_eq!(
+                at(Some(relative), Some("/srv/user")),
+                path("/srv/user/.local/state/fluidcraft/recovery"),
+                "{relative:?}"
+            );
+            assert_eq!(at(Some(relative), Some(relative)), None);
+        }
         assert_eq!(at(None, None), None);
     }
 

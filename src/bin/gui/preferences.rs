@@ -324,34 +324,74 @@ pub(super) fn startup() -> (Preferences, Option<String>, Store) {
     match default_path() {
         Some(path) => load(&path),
         None => (
-            Preferences::default(),
+            unknown(),
             Some(NO_FOLDER.into()),
             Store::SessionOnly(NO_FOLDER.into()),
         ),
     }
 }
 
-/// Missing file: defaults, silently. Corrupt file (including invalid UTF-8):
-/// defaults and a notice; the file is renamed aside, never deleted. A file
-/// that cannot be read at all (permissions, I/O): defaults, a notice, and no
-/// saving this session, so the file is never overwritten unseen.
+/// The defaults when what the user chose can't be known: they may have
+/// chosen to keep every recovery snapshot, so none is deleted until they
+/// turn that on again (docs/adr/0029).
+fn unknown() -> Preferences {
+    Preferences {
+        recovery_delete_old: false,
+        ..Default::default()
+    }
+}
+
+/// What a notice about [`unknown`] preferences adds.
+const SNAPSHOTS_KEPT: &str =
+    "old recovery snapshots are kept until you turn deleting them on in Preferences → General";
+
+/// Whether something in `path`'s place, or on the way to it, is a link to
+/// nothing, such as into a folder on a drive that isn't connected.
+fn link_to_nothing(path: &Path) -> bool {
+    path.ancestors().any(|p| p.is_symlink() && !p.exists())
+}
+
+/// Whether a preferences file was once put aside as corrupt.
+fn put_aside(path: &Path) -> bool {
+    let start = path.with_extension("json.corrupt.");
+    let (Some(folder), Some(start)) = (path.parent(), start.file_name()) else {
+        return false;
+    };
+    let start = start.to_string_lossy();
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(&*start))
+    })
+}
+
+/// Missing file: defaults, silently; after a corrupt one, [`unknown`]
+/// preferences until a file is saved. Corrupt file (including invalid UTF-8):
+/// [`unknown`] and a notice; the file is renamed aside, never deleted. A file
+/// that cannot be read at all (permissions, I/O, a link to nothing):
+/// [`unknown`], a notice, and no saving this session, so the file is never
+/// overwritten unseen.
 pub(super) fn load(path: &Path) -> (Preferences, Option<String>, Store) {
     let store = Store::File(path.to_owned());
+    let unreadable = |why: String| {
+        let note = format!(
+            "Preferences could not be read ({why}); defaults are in use, changes are kept for this session only, and {SNAPSHOTS_KEPT}"
+        );
+        (unknown(), Some(note.clone()), Store::SessionOnly(note))
+    };
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return (Preferences::default(), None, store)
+            if link_to_nothing(path) {
+                return unreadable("a link to it leads nowhere".into());
+            }
+            let prefs = match put_aside(path) {
+                true => unknown(),
+                false => Preferences::default(),
+            };
+            return (prefs, None, store);
         }
-        Err(e) => {
-            let note = format!(
-                "Preferences could not be read ({e}); defaults are in use and changes are kept for this session only"
-            );
-            return (
-                Preferences::default(),
-                Some(note.clone()),
-                Store::SessionOnly(note),
-            );
-        }
+        Err(e) => return unreadable(e.to_string()),
     };
     match settings::migrate(&bytes) {
         Ok(prefs) => (prefs, None, store),
@@ -365,11 +405,26 @@ pub(super) fn load(path: &Path) -> (Preferences, Option<String>, Store) {
                 Err(_) => "the corrupt file was left in place".to_owned(),
             };
             (
-                Preferences::default(),
-                Some(format!("Preferences were reset to defaults: {e}; {note}")),
+                unknown(),
+                Some(format!(
+                    "Preferences were reset to defaults: {e}; {note}; {SNAPSHOTS_KEPT}"
+                )),
                 store,
             )
         }
+    }
+}
+
+/// What the file at `path` says of old recovery snapshots now; None when
+/// there is no file and never was a corrupt one.
+fn recovery_choice_in(path: &Path) -> Option<(bool, u64)> {
+    let keep = Some(unknown().recovery_choice());
+    match std::fs::read(path) {
+        Ok(bytes) => settings::migrate(&bytes).map_or(keep, |p| Some(p.recovery_choice())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            keep.filter(|_| put_aside(path) || link_to_nothing(path))
+        }
+        Err(_) => keep,
     }
 }
 
@@ -853,12 +908,23 @@ impl Workspace {
                 recent: self.recent.clone(),
                 ..held.clone()
             });
-        let prefs = held.as_ref().unwrap_or(&self.prefs);
+        let mut prefs = held.unwrap_or_else(|| self.prefs.clone());
+        // Another window may have chosen meanwhile to keep old recovery
+        // snapshots: only a choice made in this window replaces the file's.
+        let choice = prefs.recovery_choice();
+        if let (Store::File(path), true) = (&self.prefs_store, choice == self.recovery_choice) {
+            if let Some(there) = recovery_choice_in(path) {
+                (prefs.recovery_delete_old, prefs.recovery_keep_days) = there;
+            }
+        }
         match &self.prefs_store {
             Store::Memory => SaveOutcome::Applied,
             Store::SessionOnly(note) => SaveOutcome::Failed(note.clone()),
-            Store::File(path) => match save(path, prefs) {
-                Ok(()) => SaveOutcome::Written,
+            Store::File(path) => match save(path, &prefs) {
+                Ok(()) => {
+                    self.recovery_choice = choice;
+                    SaveOutcome::Written
+                }
                 Err(e) => SaveOutcome::Failed(format!("Preferences could not be saved: {e}")),
             },
         }

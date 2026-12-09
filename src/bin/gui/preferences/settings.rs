@@ -181,6 +181,12 @@ impl Preferences {
         self.recovery_interval_secs = self
             .recovery_interval_secs
             .clamp(*INTERVAL.start(), *INTERVAL.end());
+        // Kept for no days at all can only be meant as "don't keep count":
+        // never as deleting everything.
+        if self.recovery_keep_days == 0 {
+            self.recovery_delete_old = false;
+            self.recovery_keep_days = Self::default().recovery_keep_days;
+        }
         self.recovery_keep_days =
             (self.recovery_keep_days).clamp(*KEEP_DAYS.start(), *KEEP_DAYS.end());
         self.recent_limit = self.recent_limit.clamp(*RECENT.start(), *RECENT.end());
@@ -218,6 +224,10 @@ impl Preferences {
         self.spnav_calibrations
             .retain(|_, calibration| calibration.is_usable());
         self
+    }
+    /// Whether old recovery snapshots are deleted, and after how many days.
+    pub(crate) fn recovery_choice(&self) -> (bool, u64) {
+        (self.recovery_delete_old, self.recovery_keep_days)
     }
     pub(crate) fn recovery_interval(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.recovery_interval_secs)

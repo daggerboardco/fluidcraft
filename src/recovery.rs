@@ -223,6 +223,14 @@ mod tests {
         }
     }
 
+    /// A process of another user, which this one may not signal, runs too.
+    #[test]
+    fn another_user_s_process_is_running() {
+        assert!(crate::reports::process_exists(1));
+        assert!(!crate::reports::process_exists(0));
+        assert!(!crate::reports::process_exists(ended() as libc::pid_t));
+    }
+
     #[test]
     fn a_linked_folder_is_refused_and_a_missing_one_has_none() {
         let dir = crate::test_dirs::tempdir().unwrap();

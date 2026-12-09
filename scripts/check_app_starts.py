@@ -47,10 +47,14 @@ def main(argv=None):
     parser.add_argument('command', nargs='+', help='the program and its arguments, after --')
     args = parser.parse_args(argv)
 
-    with tempfile.TemporaryFile() as log:
+    with tempfile.TemporaryFile() as log, \
+            tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as state:
         try:
+            # Its recovery snapshots, which it deletes when old, are not the user's.
+            environment = {**os.environ, 'XDG_STATE_HOME': state}
             process = subprocess.Popen(args.command, stdout=log, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL, start_new_session=True)
+                                       stdin=subprocess.DEVNULL, start_new_session=True,
+                                       env=environment)
         except OSError as error:
             print(f'check_app_starts: could not start {args.command[0]}: {error}',
                   file=sys.stderr)
