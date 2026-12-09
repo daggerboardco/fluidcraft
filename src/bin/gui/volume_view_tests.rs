@@ -1127,6 +1127,32 @@ fn with_its_settings_open_the_box_keeps_clear_of_the_compass_and_the_dimensions(
     }
 }
 
+/// #258: rolling the view turns the External volume at once, on Boundary
+/// conditions and as the outline on Geometry.
+#[test]
+fn the_box_rolls_with_the_view() {
+    for size in SIZES {
+        let (mut app, root) = pipe_on_geometry("volume-roll");
+        let ctx = context();
+        for stage in [GEOMETRY, BOUNDARY_CONDITIONS] {
+            app.navigate(Route::Setup(stage));
+            let mut edge = |roll: f32| {
+                app.roll = f64::from(roll);
+                for _ in 0..3 {
+                    frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+                }
+                let envelope = app.domain.setup.envelope();
+                let cache = app.volume_cache.as_ref().expect("the box is drawn");
+                cache.to_screen(envelope.max) - cache.to_screen(envelope.min)
+            };
+            let level = edge(0.0);
+            let turned = egui::emath::Rot2::from_angle(0.9) * level;
+            assert!((edge(0.9) - turned).length() < 0.1, "{size:?} {stage}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
 /// #169 review: the selected box shows its clearances as dimensions, not
 /// only while a handle is dragged: at least upstream, downstream and one
 /// side, labels clear of each other and of the compass, at both sizes.

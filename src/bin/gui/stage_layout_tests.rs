@@ -788,10 +788,10 @@ fn a_face_is_picked_where_a_rolled_view_draws_it() {
     }
 }
 
-/// #258: the arrow keys and a drag move a rolled view the way they go on
-/// screen: upside down, the model still follows them.
+/// #258: the arrow keys move a rolled view the way they go on screen:
+/// upside down, the model still follows them.
 #[test]
-fn a_rolled_view_orbits_the_way_it_is_dragged() {
+fn the_arrow_keys_orbit_a_rolled_view_on_screen() {
     let mut app = Workspace::default();
     app.navigate(Route::Setup(GEOMETRY));
     // Where the model's near side is drawn, right and up of its middle.
@@ -822,6 +822,73 @@ fn a_rolled_view_orbits_the_way_it_is_dragged() {
                 "roll {roll} {key:?}: ({x}, {y})"
             );
         }
+    }
+}
+
+/// #258: on its side, a view dragged to the right tips the model instead of
+/// turning it, by the right button and on the compass alike; after Shift
+/// snapped it to an axis view, letting go of Shift gives the roll back.
+#[test]
+fn a_drag_orbits_a_rolled_view_on_screen() {
+    let side = std::f64::consts::FRAC_PI_2;
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(GEOMETRY));
+        let (rect, centre) = compass_at(&mut app, &ctx, size);
+        for (button, from) in [
+            (egui::PointerButton::Secondary, rect.center()),
+            (egui::PointerButton::Primary, centre + vec2(-6.0, 22.0)),
+        ] {
+            (app.yaw, app.pitch, app.roll) = (0.3, 0.0, side);
+            let steps = [10.0, 30.0, 50.0].map(|x| from + vec2(x, 0.0));
+            drag(
+                &mut app,
+                &ctx,
+                size,
+                button,
+                from,
+                &steps,
+                egui::Modifiers::NONE,
+            );
+            assert!(close(app.yaw, 0.3), "{size:?} {button:?}: {}", app.yaw);
+            assert!(app.pitch < -0.3, "{size:?} {button:?}: {}", app.pitch);
+            assert_eq!(app.roll, side);
+        }
+        (app.yaw, app.pitch, app.roll) = (0.3, 0.0, side);
+        let from = centre + vec2(-6.0, 22.0);
+        let shift = egui::Modifiers::SHIFT;
+        let mut events = |events| {
+            frame_at(&mut app, &ctx, size, events);
+            app.roll
+        };
+        let held = egui::Event::ModifiersChanged;
+        let moved = |x| egui::Event::PointerMoved(from + vec2(x, 0.0));
+        events(vec![held(shift), moved(0.0)]);
+        events(vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: shift,
+        }]);
+        events(vec![moved(10.0)]);
+        assert_eq!(events(vec![moved(20.0)]), 0.0, "{size:?}: snapped, level");
+        events(vec![held(egui::Modifiers::NONE)]);
+        assert_eq!(events(vec![moved(30.0)]), side, "{size:?}: free again");
+    }
+}
+
+/// #258: a turn on screen leaves a view from straight above as it is, level
+/// or upside down; the pitch limit is only for tilting.
+#[test]
+fn turning_a_view_from_straight_above_keeps_it_there() {
+    let above = std::f64::consts::FRAC_PI_2;
+    for roll in [0.0, std::f64::consts::PI] {
+        let mut app = Workspace::default();
+        (app.yaw, app.pitch, app.roll) = (0.3, above, roll);
+        app.orbit(0.5, 0.0);
+        assert_eq!(app.pitch, above, "roll {roll}");
+        assert!((app.yaw - 0.3).abs() > 0.4, "roll {roll}");
     }
 }
 

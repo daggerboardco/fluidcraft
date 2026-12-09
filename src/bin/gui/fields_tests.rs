@@ -2380,6 +2380,37 @@ fn results_compass_tip_snaps_and_home_fits_the_field_view() {
     }
 }
 
+/// #258: on its side, the field view dragged to the right, or turned with the
+/// right arrow, tips the model instead of turning it: it follows the screen.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn a_rolled_field_view_orbits_on_screen() {
+    use crate::stage_layout_tests::{context, drag, SIZES};
+    let side = std::f64::consts::FRAC_PI_2;
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        let (rect, centre) = field_compass(&mut app, &ctx, size);
+        // Away from the Plane's handle, and on the compass.
+        let away = rect.left_bottom() + vec2(30.0, -30.0);
+        for from in [away, centre + vec2(-6.0, 22.0)] {
+            (app.fields.yaw, app.fields.pitch, app.fields.roll) = (0.3, 0.0, side);
+            let steps = [10.0, 30.0, 50.0].map(|x| from + vec2(x, 0.0));
+            let primary = egui::PointerButton::Primary;
+            let none = egui::Modifiers::NONE;
+            drag(&mut app, &ctx, size, primary, from, &steps, none);
+            assert!((app.fields.yaw - 0.3).abs() < 1e-9, "{size:?} {from:?}");
+            assert!(app.fields.pitch < -0.3, "{size:?} {from:?}");
+        }
+        for (key, pitch) in [(egui::Key::ArrowRight, -0.1), (egui::Key::ArrowLeft, 0.1)] {
+            (app.fields.yaw, app.fields.pitch, app.fields.roll) = (0.3, 0.0, side);
+            app.fields.camera_key(key, false);
+            assert!((app.fields.yaw - 0.3).abs() < 1e-9, "{key:?}");
+            assert!((app.fields.pitch - pitch).abs() < 1e-9, "{key:?}");
+        }
+    }
+}
+
 /// A drag on the compass orbits the field view as on Geometry (Shift snaps
 /// to the nearest axis view) and nothing else; a drag elsewhere is as before.
 #[cfg(feature = "gui-tests")]

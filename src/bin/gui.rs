@@ -241,8 +241,9 @@ fn orbit_on_screen((yaw, pitch): (&mut f64, &mut f64), roll: f64, right: f64, do
     let (sr, cr) = roll.sin_cos();
     *yaw += right * cr + down * sr;
     let tilt = down * cr - right * sr;
-    // Turning alone leaves a view from straight above as it is.
-    if tilt != 0.0 {
+    // Turning alone leaves a view from straight above as it is, also when
+    // the roll's sine is only nearly zero (upside down).
+    if tilt.abs() > 1e-12 {
         *pitch = (*pitch + tilt).clamp(-PITCH_LIMIT, PITCH_LIMIT);
     }
 }
@@ -597,6 +598,9 @@ struct Workspace {
     reading_preview: bool,
     /// The preview being read puts back a kept preview (#41).
     restoring_preview: bool,
+    /// The model of a study just opened, until it is first read: the view
+    /// saved with the study then stays, instead of fitting the model (#258).
+    opened_view_of: Option<String>,
     preview_file: Option<std::path::PathBuf>,
     preview_read: Option<std::sync::mpsc::Receiver<Result<home::ReadSurface, String>>>,
     // Named boundary regions of the previewed geometry; empty when it has none.
@@ -848,6 +852,7 @@ impl Default for Workspace {
             history: Default::default(),
             reading_preview: true,
             restoring_preview: false,
+            opened_view_of: None,
             preview_file: None,
             preview_read: None,
             regions: None,

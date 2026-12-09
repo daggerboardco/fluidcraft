@@ -2293,6 +2293,46 @@ cp "$(dirname "$0")/faces.3mf" "$out"
         assert_eq!(again.step_faces.as_ref().map(|f| f.faces.len()), Some(4));
     }
 
+    /// #258: a reopened study keeps the view it was saved with, its roll
+    /// included, once its model has been read again; a model imported after
+    /// that is fitted.
+    #[test]
+    fn a_reopened_study_keeps_its_view_once_its_model_is_read() {
+        let view = |app: &Workspace| (app.yaw, app.pitch, app.roll, app.zoom, app.pan);
+        let saved = (1.3, 0.2, 0.7, 2.0, egui::vec2(12.0, -8.0));
+        let fitted = (0.65, 0.45, 0.0, 1.0, egui::Vec2::ZERO);
+        let check = |app: &mut Workspace, path: &std::path::Path, other: &std::path::Path| {
+            assert_eq!(view(app), fitted, "an imported model is fitted");
+            (app.yaw, app.pitch, app.roll, app.zoom, app.pan) = saved;
+            let mut reopened = save_and_reopen(app, path);
+            assert!(reopened.preview_ready(), "{}", reopened.status);
+            assert_eq!(view(&reopened), saved, "{}", path.display());
+            // Only the first read after opening keeps the view (an STL is
+            // previewed again without a tool).
+            if reopened.geometry.ends_with(".stl") {
+                reopened.preview_geometry();
+                drain(&mut reopened);
+                assert!(reopened.preview_ready(), "{}", reopened.status);
+                assert_eq!(view(&reopened), fitted, "previewed again, it is fitted");
+                let app = &mut reopened;
+                (app.yaw, app.pitch, app.roll, app.zoom, app.pan) = saved;
+            }
+            reopened.finish_geometry_pick(Ok(Some(other.to_path_buf())));
+            reopened.accept_import();
+            drain(&mut reopened);
+            assert_eq!(view(&reopened), fitted, "another model is fitted");
+        };
+        let (dir, stl, mut app) = pipe();
+        app.finish_geometry_pick(Ok(Some(stl.clone())));
+        app.accept_import();
+        drain(&mut app);
+        let other = dir.path().join("other.stl");
+        std::fs::copy(&stl, &other).unwrap();
+        check(&mut app, &dir.path().join("stl.flc"), &other);
+        let (mut app, _root) = step_pipe_in(dir.path(), "reopen-view");
+        check(&mut app, &dir.path().join("step.flc"), &other);
+    }
+
     /// A document saved before #147 has no preview: it opens as it did,
     /// runs nothing and asks for a preview; a preview whose source or bytes
     /// no longer match the record is not used.

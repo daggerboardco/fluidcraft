@@ -740,7 +740,9 @@ impl Workspace {
                 if let Some(source) = &mut self.preview_source {
                     source.successful = true;
                 }
-                self.fit();
+                if self.opened_view_of.take().as_ref() != Some(&self.geometry) {
+                    self.fit();
+                }
                 match faces.filter(|_| step) {
                     Some(faces) => {
                         // Names kept from the document (or this geometry's

@@ -840,6 +840,7 @@ impl Workspace {
         self.regions = None;
         self.preview_store = None;
         self.opened_preview = None;
+        self.opened_view_of = None;
         self.source_digest = None;
     }
     /// Whether a study is open: a document, a Case folder or a model. New
@@ -1511,6 +1512,7 @@ impl Workspace {
         // model is set before the setup, as an older setup's unit needs it.
         self.forget_model_preview();
         self.geometry = model;
+        self.opened_view_of = Some(self.geometry.clone());
         // A STEP model's faces come back from the preview kept with it; an
         // STL is read again. Neither runs a tool (#147).
         if let Some(stored) = preview {
