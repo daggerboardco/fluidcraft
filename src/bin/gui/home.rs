@@ -585,10 +585,18 @@ impl Workspace {
             return;
         };
         if !success {
-            self.detail = format!(
-                "Preview staging retained for inspection: {}",
-                path.display()
-            );
+            // Name the file only when it exists: a failure before the faces
+            // were written leaves the staging folder with the model's copy
+            // only, and pointing at a file that is not there misleads (#173).
+            let shown = if path.exists() {
+                path.display().to_string()
+            } else {
+                format!(
+                    "{} (the model's copy; no faces were written)",
+                    path.parent().unwrap_or(path.as_path()).display()
+                )
+            };
+            self.detail = format!("Preview staging retained for inspection: {shown}");
             return;
         }
         // The face-tagged surface is in model units, as an imported STL.
@@ -2056,6 +2064,28 @@ endsolid test
         assert!(app.detail.contains("staging retained"));
         drop(app);
         assert!(root.join("source.step").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn a_preview_failure_before_the_faces_names_no_faces_file() {
+        let (mut app, root) = fixture("no-faces");
+        // A failure before the faces are written leaves only the model's
+        // copy in the staging folder (#173).
+        app.preview_file = Some(root.join("faces.stl"));
+        app.finish_preview(false);
+        drain(&mut app);
+        assert!(!app.detail.contains("faces.stl"), "{}", app.detail);
+        assert!(
+            app.detail.contains("no faces were written"),
+            "{}",
+            app.detail
+        );
+        assert!(
+            app.detail.contains(&root.display().to_string()),
+            "{}",
+            app.detail
+        );
+        drop(app);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
