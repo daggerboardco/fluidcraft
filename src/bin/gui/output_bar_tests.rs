@@ -237,3 +237,152 @@ fn the_plot_offers_log_scale_only_for_one_quantity_and_saves_csv() {
         assert!(app.status.starts_with("Not saved: "), "{}", app.status);
     }
 }
+
+/// A meshed case whose only wall misses M1–M3 (#153): four unit squares,
+/// half the area covered, a quarter at full depth, a thin stack. The files
+/// are written as the mesher writes them.
+pub(crate) fn write_failing_wall_case(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir.join("constant/polyMesh")).unwrap();
+    std::fs::create_dir_all(dir.join("system")).unwrap();
+    std::fs::create_dir_all(dir.join("0")).unwrap();
+    let mut points = String::from("FoamFile\n{\n    class vecGenerator;\n}\n\n");
+    for i in 0..=4 {
+        points.push_str(&format!("({i}.0 0.0 0.0)\n({i}.0 1.0 0.0)\n"));
+    }
+    points.push_str("(5.0 0.0 0.0)\n(5.0 1.0 0.0)\n");
+    std::fs::write(dir.join("constant/polyMesh/points"), points).unwrap();
+    let mut faces = String::from("FoamFile\n{\n    class faceList;\n}\n\n");
+    for i in 0..4 {
+        faces.push_str(&format!(
+            "4({} {} {} {});\n",
+            2 * i,
+            2 * i + 2,
+            2 * i + 3,
+            2 * i + 1
+        ));
+    }
+    faces.push_str("4(8 10 11 9);\n");
+    std::fs::write(dir.join("constant/polyMesh/faces"), faces).unwrap();
+    std::fs::write(
+        dir.join("constant/polyMesh/boundary"),
+        "FoamFile\n{\n    class polyBoundaryMesh;\n}\n\n(\nwall\n{\n    type wall;\n    nFaces 4;\n    startFace 0;\n}\ninlet\n{\n    type patch;\n    nFaces 1;\n    startFace 4;\n}\n)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("system/snappyHexMeshDict"),
+        "addLayersControls\n{\n    layers\n    {\n        wall\n        {\n            nSurfaceLayers 3;\n        }\n    }\n}\n",
+    )
+    .unwrap();
+    let field = |object: &str, values: &[f64]| {
+        let mut s = format!(
+            "FoamFile\n{{\n    class volScalarField;\n    object {object};\n}}\n\ndimensions [0 0 0 0 0 0 0];\n\ninternalField uniform 0;\n\nboundaryField\n{{\n    wall\n    {{\n        value nonuniform List<scalar>\n"
+        );
+        s.push_str(&format!("{}\n        (\n", values.len()));
+        for v in values {
+            s.push_str(&format!("        {v}\n"));
+        }
+        s.push_str("        );\n    }\n    inlet\n    {\n        value uniform 0;\n    }\n}\n");
+        s
+    };
+    std::fs::write(
+        dir.join("0/nSurfaceLayers"),
+        field("nSurfaceLayers", &[3., 0., 1., 0.]),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("0/thickness"),
+        field("thickness", &[0.0015, 0.0, 0.0004, 0.0]),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("0/thicknessFraction"),
+        field("thicknessFraction", &[0.5, 0.0, 0.4, 0.0]),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_mesh_warning_for_a_wall_that_misses_the_aims_links_to_wall_layers() {
+    let ctx = context();
+    for size in SIZES {
+        let case = crate::test_dirs::tempdir().unwrap();
+        write_failing_wall_case(case.path());
+        // As the run path does: the operation is set before it starts, so
+        // output_finished knows a mesh ended and checks the wall layers.
+        let mut app = Workspace {
+            case: case.path().to_string_lossy().into_owned(),
+            operation: Some(Operation::Mesh),
+            ..Default::default()
+        };
+        app.navigate(Route::Setup(GEOMETRY));
+        app.output_started(Some(Operation::Mesh));
+        app.output_finished(&Ok(()));
+        // The summary line ("Finished with 1 warning.") follows the warning.
+        let warning = app
+            .output
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.kind == Kind::Warning)
+            .expect("the wall-layer warning");
+        assert_eq!(warning.kind, Kind::Warning);
+        assert_eq!(warning.link, Some(Link::WallLayers));
+        // One warning naming each missed measure against its aim (#153).
+        assert!(
+            warning.text.starts_with("Wall layers on wall:"),
+            "{}",
+            warning.text
+        );
+        assert!(
+            warning
+                .text
+                .contains("cover 50.0 % of the wall's area (aim: 95 %)"),
+            "{}",
+            warning.text
+        );
+        assert!(
+            warning
+                .text
+                .contains("reach full depth on 25.0 % of the wall (aim: 80 %)"),
+            "{}",
+            warning.text
+        );
+        assert!(
+            warning
+                .text
+                .contains("reach 0.40 of the requested thickness (aim: 0.75)"),
+            "{}",
+            warning.text
+        );
+        // The accessible name says where the link goes; Tab reaches it and
+        // Enter opens Wall layers, as for the other Messages warnings.
+        let label = format!("Warning: {} (open Wall layers)", warning.text);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+        assert!(names.iter().any(|n| n == &label), "{size:?}: {names:?}");
+        let mut reached = false;
+        for _ in 0..200 {
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+            );
+            if focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref()
+                == Some(label.as_str())
+            {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "{size:?}");
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.route(), Route::Setup(MESH), "{size:?}");
+        assert_eq!(app.status, "Wall layers opened from Messages", "{size:?}");
+    }
+}

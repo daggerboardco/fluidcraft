@@ -153,6 +153,25 @@ fn field_names_lists_volume_fields_only() {
 }
 
 #[test]
+fn field_names_leave_out_the_mesher_s_layer_diagnostics() {
+    // #153: the mesh writes nSurfaceLayers, thickness and thicknessFraction
+    // into the time directories with `writeFlags (layerFields)`; they are
+    // mesh diagnostics, not saved results.
+    let (dir, ..) = fixture(Style::Ascii, true);
+    for name in crate::wall_layers::LAYER_FIELD_NAMES {
+        fs::write(
+            dir.path().join(format!("1/{name}")),
+            test_mesh::header(Style::Ascii, "volScalarField", name) + "dimensions [0 0 0 0 0 0 0];",
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        field_names(dir.path(), "1").unwrap(),
+        vec![("U".into(), true), ("p".into(), false)]
+    );
+}
+
+#[test]
 fn each_result_knows_its_quantity() {
     use crate::units::Quantity;
     let field = |name: &str, dimensions: [f64; 7]| Field {

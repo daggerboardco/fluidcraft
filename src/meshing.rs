@@ -228,6 +228,11 @@ pub fn generate_snappy_hex_mesh_dict_at(
         "addLayers       {};\n\n",
         bool_word(config.add_layers)
     ));
+    if config.add_layers {
+        // Ask the mesher for the layer fields the M1–M3 check reads (#153):
+        // a write-level flag, not a meshing control.
+        s.push_str("writeFlags (layerFields);\n\n");
+    }
 
     // Geometry section: the imported triSurface plus an inside refinement region.
     s.push_str("geometry\n{\n");

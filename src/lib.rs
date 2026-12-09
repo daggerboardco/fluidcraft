@@ -55,4 +55,5 @@ pub mod test_mesh;
 pub mod units;
 pub mod update;
 pub mod video;
+pub mod wall_layers;
 pub mod workspace;
