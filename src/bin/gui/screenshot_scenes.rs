@@ -2486,6 +2486,51 @@ fn stale_solve_scenes() {
     }
 }
 
+/// The views rolled by a 3D mouse (#258): its cap tilted to the right over
+/// the setup view and over Results, as a device would report it, each beside
+/// the level view it starts from.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn mouse3d_roll_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tilt = |shot: &mut Shot, app: &mut Workspace| {
+        let (tx, rx) = spnav::channel();
+        app.spnav = Some(spnav::Listener::from_events(rx));
+        app.prefs.mouse3d_enabled = true;
+        for _ in 0..5 {
+            tx.send(spnav::Event::Motion(spnav::Sample {
+                rz: 300,
+                ..spnav::Sample::default()
+            }))
+            .unwrap();
+            shot.frame(app, vec![]);
+        }
+    };
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let tmp = SceneFolder::new(&format!("roll-{suffix}"));
+        let mut shot = Shot::at(size);
+        let (mut app, _) = step_pipe_in(tmp.path(), &format!("shots-roll-{suffix}"));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        shot.snap(&mut app, &dir, &format!("roll-setup-level-{suffix}"));
+        tilt(&mut shot, &mut app);
+        assert!((app.roll - 0.6).abs() < 1e-9, "{}", app.roll);
+        shot.snap(&mut app, &dir, &format!("roll-setup-{suffix}"));
+
+        let mut shot = Shot::at(size);
+        let mut app = results(&mut shot, tmp.path());
+        (app.fields.yaw, app.fields.pitch) = (0.65, 0.45);
+        shot.snap(&mut app, &dir, &format!("roll-results-level-{suffix}"));
+        tilt(&mut shot, &mut app);
+        assert!((app.fields.roll - 0.6).abs() < 1e-9, "{}", app.fields.roll);
+        shot.snap(&mut app, &dir, &format!("roll-results-{suffix}"));
+    }
+}
+
 /// The 3D mouse stack (#226-#229): the Preferences → 3D mouse page — the
 /// calibration section with its Calibrate… button and the modifier button
 /// controls — and the Calibrate… wizard open on its first question, with a

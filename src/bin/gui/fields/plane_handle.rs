@@ -42,7 +42,7 @@ impl View {
     /// when no such point is in view.
     pub(super) fn plane_handle(&self, mesh: &Mesh, rect: Rect) -> Option<Handle> {
         let slice = self.slices.selected_slice().filter(|s| s.visible)?;
-        let camera = Projection::new(rect, self.yaw, self.pitch, self.zoom, self.pan);
+        let camera = Projection::new(rect, self.orientation(), self.zoom, self.pan);
         let screen = |p: &[f64; 3]| camera.screen(&local(&mesh.bounds, p));
         let [lo, hi] = mesh.bounds;
         let i = slice.axis.index();
@@ -104,7 +104,7 @@ impl View {
                 hi[k] = hi[k].max(p[axis]);
             }
         }
-        let camera = Projection::new(rect, self.yaw, self.pitch, self.zoom, self.pan);
+        let camera = Projection::new(rect, self.orientation(), self.zoom, self.pan);
         let corner = |a: f64, b: f64| {
             let mut p = [0.; 3];
             // Where the cut drawn lies, even while a newer one runs.
@@ -299,7 +299,7 @@ impl View {
     /// Where the point `p` (metres) is drawn in the view as last laid out.
     pub(crate) fn screen_point(&self, p: [f64; 3]) -> Option<egui::Pos2> {
         let (rect, _) = self.layout?;
-        let camera = Projection::new(rect, self.yaw, self.pitch, self.zoom, self.pan);
+        let camera = Projection::new(rect, self.orientation(), self.zoom, self.pan);
         Some(camera.screen(&local(&self.mesh.as_ref()?.bounds, &p)))
     }
     /// The selected Plane's outline as last drawn.

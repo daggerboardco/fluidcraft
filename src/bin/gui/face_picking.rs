@@ -100,8 +100,7 @@ struct RasterKey {
     max_texture_side: usize,
     rect: Rect,
     pixels_per_point: f32,
-    yaw: f64,
-    pitch: f64,
+    orientation: (f64, f64, f64),
     zoom: f32,
     pan: egui::Vec2,
     /// The band left for the legend with an External volume frame.
@@ -423,7 +422,7 @@ pub(super) fn refresh_cache(
     faces: &Arc<Vec<FaceGroup>>,
     frame: Option<BoundingBox>,
     shown: Vec<bool>,
-    (yaw, pitch, zoom, pan): (f64, f64, f32, egui::Vec2),
+    (orientation, zoom, pan): ((f64, f64, f64), f32, egui::Vec2),
 ) -> bool {
     if slot
         .as_ref()
@@ -437,8 +436,7 @@ pub(super) fn refresh_cache(
         max_texture_side: ui.input(|i| i.max_texture_side),
         rect,
         pixels_per_point: ui.ctx().pixels_per_point(),
-        yaw,
-        pitch,
+        orientation,
         zoom,
         pan,
         room: frame.map(|_| legend_room(ui, rect)),
@@ -639,7 +637,7 @@ impl Workspace {
                 max: frame.max.map(|v| v / scale),
             });
         let shown = self.shown_faces();
-        let view = (self.yaw, self.pitch, self.zoom, self.pan);
+        let view = ((self.yaw, self.pitch, self.roll), self.zoom, self.pan);
         refresh_cache(
             &mut self.face_cache,
             ui,

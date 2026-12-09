@@ -427,19 +427,22 @@ fn the_box_keeps_clear_of_the_legend_and_the_hint() {
 fn the_box_keeps_clear_at_every_size(app: &mut Workspace, ctx: &egui::Context, rows: usize) {
     // Corners straight down too (a diagonal of the box upright).
     let views = [
-        (0.65, 0.45),
-        (0., 0.),
-        (1.2, -0.6),
-        (2.4, 1.2),
-        (3.9, 0.3),
-        (0.785, 0.62),
-        (3.93, -0.62),
-        (2.36, 0.62),
+        (0.65, 0.45, 0.),
+        (0., 0., 0.),
+        (1.2, -0.6, 0.),
+        (2.4, 1.2, 0.),
+        (3.9, 0.3, 0.),
+        (0.785, 0.62, 0.),
+        (3.93, -0.62, 0.),
+        (2.36, 0.62, 0.),
+        // Rolled (#258).
+        (0.65, 0.45, 0.8),
+        (2.4, 1.2, -1.6),
     ];
     for size in SIZES {
-        for (yaw, pitch) in views {
+        for (yaw, pitch, roll) in views {
             app.fit();
-            (app.yaw, app.pitch) = (yaw, pitch);
+            (app.yaw, app.pitch, app.roll) = (yaw, pitch, roll);
             frame_at(app, ctx, size, vec![egui::Event::PointerGone]);
             frame_at(app, ctx, size, vec![egui::Event::PointerGone]);
             let cache = app.volume_cache.as_ref().expect("the box is drawn");
@@ -464,7 +467,7 @@ fn the_box_keeps_clear_at_every_size(app: &mut Workspace, ctx: &egui::Context, r
                     assert_eq!(
                         cache.face_at(at),
                         None,
-                        "{size:?} {rows} rows, yaw {yaw} pitch {pitch}: the box under {at:?} (band {band:?})"
+                        "{size:?} {rows} rows, yaw {yaw} pitch {pitch} roll {roll}: the box under {at:?} (band {band:?})"
                     );
                     x += 3.;
                 }
@@ -1074,20 +1077,23 @@ fn a_double_click_or_enter_on_a_face_opens_its_boundary_condition() {
 fn with_its_settings_open_the_box_keeps_clear_of_the_compass_and_the_dimensions() {
     use crate::stage_layout_tests::painted_texts;
     let views = [
-        (0.65, 0.45),
-        (0., 0.),
-        (1.2, -0.6),
-        (2.4, 1.2),
-        (0.785, 0.62),
-        (3.93, -0.62),
+        (0.65, 0.45, 0.),
+        (0., 0., 0.),
+        (1.2, -0.6, 0.),
+        (2.4, 1.2, 0.),
+        (0.785, 0.62, 0.),
+        (3.93, -0.62, 0.),
+        // Rolled (#258).
+        (0.65, 0.45, 0.8),
+        (2.4, 1.2, -1.6),
     ];
     for size in SIZES {
         let (mut app, root) = pipe_on_geometry("volume-clear-compass");
         let ctx = context();
         app.select_volume();
-        for (yaw, pitch) in views {
+        for (yaw, pitch, roll) in views {
             app.fit();
-            (app.yaw, app.pitch) = (yaw, pitch);
+            (app.yaw, app.pitch, app.roll) = (yaw, pitch, roll);
             frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
             let out = frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
             let texts = painted_texts(&out);
@@ -1111,13 +1117,39 @@ fn with_its_settings_open_the_box_keeps_clear_of_the_compass_and_the_dimensions(
                             what == "the dimensions" || crate::compass_distance(view, at) <= 0.;
                         assert!(
                             !covered || cache.face_at(at).is_none(),
-                            "{size:?} yaw {yaw} pitch {pitch}: the box under {what} at {at:?}"
+                            "{size:?} yaw {yaw} pitch {pitch} roll {roll}: the box under {what} at {at:?}"
                         );
                         x += 2.;
                     }
                     y += 2.;
                 }
             }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// #258: rolling the view turns the External volume at once, on Boundary
+/// conditions and as the outline on Geometry.
+#[test]
+fn the_box_rolls_with_the_view() {
+    for size in SIZES {
+        let (mut app, root) = pipe_on_geometry("volume-roll");
+        let ctx = context();
+        for stage in [GEOMETRY, BOUNDARY_CONDITIONS] {
+            app.navigate(Route::Setup(stage));
+            let mut edge = |roll: f32| {
+                app.roll = f64::from(roll);
+                for _ in 0..3 {
+                    frame_at(&mut app, &ctx, size, vec![egui::Event::PointerGone]);
+                }
+                let envelope = app.domain.setup.envelope();
+                let cache = app.volume_cache.as_ref().expect("the box is drawn");
+                cache.to_screen(envelope.max) - cache.to_screen(envelope.min)
+            };
+            let level = edge(0.0);
+            let turned = egui::emath::Rot2::from_angle(0.9) * level;
+            assert!((edge(0.9) - turned).length() < 0.1, "{size:?} {stage}");
         }
         let _ = std::fs::remove_dir_all(root);
     }

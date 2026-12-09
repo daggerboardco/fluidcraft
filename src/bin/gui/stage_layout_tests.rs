@@ -650,7 +650,8 @@ fn dragging_the_compass_orbits_without_picking_faces_or_opening_menus() {
             !shown.iter().any(|l| l == "No faces selected"),
             "{size:?}: the assignment menu stayed shut: {shown:?}"
         );
-        // With Shift it snaps to the nearest axis view.
+        // With Shift it snaps to the nearest axis view, with no roll.
+        app.roll = 0.3;
         let (_, centre) = compass_at(&mut app, &ctx, size);
         let from = centre + vec2(-6.0, 22.0);
         let steps = [vec2(10.0, 0.0), vec2(20.0, 0.0)].map(|d| from + d);
@@ -666,7 +667,12 @@ fn dragging_the_compass_orbits_without_picking_faces_or_opening_menus() {
         let snapped = kit::view_compass::AXES
             .iter()
             .any(|(_, d)| close(app.yaw, (-d[0]).atan2(-d[1])) && close(app.pitch, d[2].asin()));
-        assert!(snapped, "{size:?}: ({}, {})", app.yaw, app.pitch);
+        assert!(
+            snapped && app.roll == 0.0,
+            "{size:?}: ({}, {})",
+            app.yaw,
+            app.pitch
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }
@@ -677,14 +683,10 @@ fn a_click_on_the_compass_still_snaps_and_home_still_fits() {
         let ctx = context();
         let mut app = Workspace::default();
         app.navigate(Route::Setup(GEOMETRY));
+        // The tips are drawn, and clicked, as the view is rolled (#258).
+        app.roll = 0.8;
         let (_, centre) = compass_at(&mut app, &ctx, size);
-        let (sy, cy) = app.yaw.sin_cos();
-        let (sp, cp) = app.pitch.sin_cos();
-        let axes = kit::view_compass::ViewAxes {
-            right: [cy, -sy, 0.0],
-            up: [sy * sp, cy * sp, cp],
-            back: [-sy * cp, -cy * cp, sp],
-        };
+        let axes = crate::view_axes((app.yaw, app.pitch, app.roll));
         // The front-most tip.
         let (_, direction, at, _) = *kit::view_compass::tips(&axes, centre).last().unwrap();
         for pressed in [true, false] {
@@ -706,12 +708,14 @@ fn a_click_on_the_compass_still_snaps_and_home_still_fits() {
         frame_at(&mut app, &ctx, size, vec![]);
         assert!(
             close(app.yaw, (-direction[0]).atan2(-direction[1]))
-                && close(app.pitch, direction[2].asin()),
+                && close(app.pitch, direction[2].asin())
+                && app.roll == 0.0,
             "{size:?}: ({}, {}) for {direction:?}",
             app.yaw,
             app.pitch
         );
         app.zoom = 3.0;
+        app.roll = 0.8;
         let home = centre + vec2(-37.0, -37.0);
         for pressed in [true, false] {
             frame_at(
@@ -730,10 +734,161 @@ fn a_click_on_the_compass_still_snaps_and_home_still_fits() {
             );
         }
         assert_eq!(
-            (app.yaw, app.pitch, app.zoom),
-            (0.65, 0.45, 1.0),
+            (app.yaw, app.pitch, app.roll, app.zoom),
+            (0.65, 0.45, 0.0, 1.0),
             "{size:?}"
         );
+    }
+}
+
+/// #258: in a rolled view a face is picked where it is drawn: the picture
+/// turns about the model's centre, and the face under the pointer turns
+/// with it. The edges of the External volume and the picking share that
+/// camera.
+#[test]
+fn a_face_is_picked_where_a_rolled_view_draws_it() {
+    for size in SIZES {
+        let (mut app, root) =
+            super::geometry_import::gui_tests::step_pipe(&format!("roll-pick-{}", size.x));
+        app.domain.set_internal(true);
+        app.navigate(Route::Setup(BOUNDARY_CONDITIONS));
+        let ctx = context();
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        let bounds = app.preview_bounds().expect("the model's size");
+        let centre: [f64; 3] =
+            std::array::from_fn(|i| (bounds.min[i] + bounds.max[i]) / 2.0 / f64::from(app.scale));
+        let cache = app.face_cache.as_ref().expect("the faces are drawn");
+        let middle = cache.to_screen(centre);
+        let face = cache.face_at(middle).expect("a face at the middle");
+        // Off the middle, so a camera that ignored the roll would miss.
+        let at = cache.point_inside(face);
+        let far = (0..400)
+            .map(|k| middle + egui::Vec2::angled(k as f32 * 0.7) * (k as f32))
+            .rfind(|p| cache.face_at(*p).is_some())
+            .unwrap();
+        let picked = cache.face_at(far);
+        let level = app.face_cache.as_ref().unwrap().to_screen(centre);
+        for roll in [0.9_f32, -2.0] {
+            app.roll = f64::from(roll);
+            frame_at(&mut app, &ctx, size, vec![]);
+            let cache = app.face_cache.as_ref().unwrap();
+            assert!((cache.to_screen(centre) - level).length() < 0.01);
+            for (point, face) in [(at, Some(face)), (far, picked)] {
+                let turned = middle + egui::emath::Rot2::from_angle(roll) * (point - middle);
+                assert_eq!(
+                    cache.face_at(turned),
+                    face,
+                    "{size:?} roll {roll}: {point:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// #258: the arrow keys move a rolled view the way they go on screen:
+/// upside down, the model still follows them.
+#[test]
+fn the_arrow_keys_orbit_a_rolled_view_on_screen() {
+    let mut app = Workspace::default();
+    app.navigate(Route::Setup(GEOMETRY));
+    // Where the model's near side is drawn, right and up of its middle.
+    let near = |app: &Workspace, front: [f64; 3]| {
+        let axes = crate::view_axes((app.yaw, app.pitch, app.roll));
+        let along = |axis: [f64; 3]| -> f64 { (0..3).map(|i| axis[i] * front[i]).sum() };
+        (along(axes.right), along(axes.up))
+    };
+    for roll in [
+        0.0,
+        1.0,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+        -2.5,
+    ] {
+        for (key, right, up) in [
+            (egui::Key::ArrowRight, 1.0, 0.0),
+            (egui::Key::ArrowLeft, -1.0, 0.0),
+            (egui::Key::ArrowUp, 0.0, -1.0),
+            (egui::Key::ArrowDown, 0.0, 1.0),
+        ] {
+            (app.yaw, app.pitch, app.roll) = (0.3, 0.0, roll);
+            let front = crate::view_axes((app.yaw, app.pitch, app.roll)).back;
+            app.camera_key(key, false);
+            let (x, y) = near(&app, front);
+            assert!(
+                (x - right * 0.1).abs() < 2e-3 && (y - up * 0.1).abs() < 2e-3,
+                "roll {roll} {key:?}: ({x}, {y})"
+            );
+        }
+    }
+}
+
+/// #258: on its side, a view dragged to the right tips the model instead of
+/// turning it, by the right button and on the compass alike; after Shift
+/// snapped it to an axis view, letting go of Shift gives the roll back.
+#[test]
+fn a_drag_orbits_a_rolled_view_on_screen() {
+    let side = std::f64::consts::FRAC_PI_2;
+    for size in SIZES {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(GEOMETRY));
+        let (rect, centre) = compass_at(&mut app, &ctx, size);
+        for (button, from) in [
+            (egui::PointerButton::Secondary, rect.center()),
+            (egui::PointerButton::Primary, centre + vec2(-6.0, 22.0)),
+        ] {
+            (app.yaw, app.pitch, app.roll) = (0.3, 0.0, side);
+            let steps = [10.0, 30.0, 50.0].map(|x| from + vec2(x, 0.0));
+            drag(
+                &mut app,
+                &ctx,
+                size,
+                button,
+                from,
+                &steps,
+                egui::Modifiers::NONE,
+            );
+            assert!(close(app.yaw, 0.3), "{size:?} {button:?}: {}", app.yaw);
+            assert!(app.pitch < -0.3, "{size:?} {button:?}: {}", app.pitch);
+            assert_eq!(app.roll, side);
+        }
+        (app.yaw, app.pitch, app.roll) = (0.3, 0.0, side);
+        let from = centre + vec2(-6.0, 22.0);
+        let shift = egui::Modifiers::SHIFT;
+        let mut events = |events| {
+            frame_at(&mut app, &ctx, size, events);
+            app.roll
+        };
+        let held = egui::Event::ModifiersChanged;
+        let moved = |x| egui::Event::PointerMoved(from + vec2(x, 0.0));
+        events(vec![held(shift), moved(0.0)]);
+        events(vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: shift,
+        }]);
+        events(vec![moved(10.0)]);
+        assert_eq!(events(vec![moved(20.0)]), 0.0, "{size:?}: snapped, level");
+        events(vec![held(egui::Modifiers::NONE)]);
+        assert_eq!(events(vec![moved(30.0)]), side, "{size:?}: free again");
+    }
+}
+
+/// #258: a turn on screen leaves a view from straight above as it is, level
+/// or upside down; the pitch limit is only for tilting.
+#[test]
+fn turning_a_view_from_straight_above_keeps_it_there() {
+    let above = std::f64::consts::FRAC_PI_2;
+    for roll in [0.0, std::f64::consts::PI] {
+        let mut app = Workspace::default();
+        (app.yaw, app.pitch, app.roll) = (0.3, above, roll);
+        app.orbit(0.5, 0.0);
+        assert_eq!(app.pitch, above, "roll {roll}");
+        assert!((app.yaw - 0.3).abs() > 0.4, "roll {roll}");
     }
 }
 

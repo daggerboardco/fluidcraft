@@ -212,8 +212,7 @@ fn scene_colours_the_section_and_shows_boundary_patches() {
     let projected = project(
         &with,
         Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0)),
-        0.3,
-        0.2,
+        (0.3, 0.2, 0.0),
         1.0,
         egui::Vec2::ZERO,
     );
@@ -2350,30 +2349,65 @@ fn results_compass_tip_snaps_and_home_fits_the_field_view() {
         let ctx = context();
         let mut app = slices_app(&ctx, size);
         let geometry = (app.yaw, app.pitch, app.zoom);
+        app.fields.roll = 0.8;
         let (_, centre) = field_compass(&mut app, &ctx, size);
-        let axes = crate::view_axes(app.fields.yaw, app.fields.pitch);
+        let axes = crate::view_axes(app.fields.orientation());
         let (_, direction, at, _) = *solidcraft_ui_kit::view_compass::tips(&axes, centre)
             .last()
             .unwrap();
         click_at(&mut app, &ctx, size, at);
         assert!(
             near(app.fields.yaw, (-direction[0]).atan2(-direction[1]))
-                && near(app.fields.pitch, direction[2].asin()),
+                && near(app.fields.pitch, direction[2].asin())
+                && app.fields.roll == 0.0,
             "{size:?}: ({}, {}) for {direction:?}",
             app.fields.yaw,
             app.fields.pitch
         );
         app.fields.zoom = 3.0;
         app.fields.pan = vec2(20.0, 0.0);
+        app.fields.roll = 0.8;
         click_at(&mut app, &ctx, size, centre + vec2(-37.0, -37.0));
         let facing = orientation(app.fields.plane().unwrap().0);
         assert_eq!((app.fields.yaw, app.fields.pitch), facing, "{size:?}");
+        assert_eq!(app.fields.roll, 0.0, "{size:?}: Home is level");
         assert_eq!(
             (app.fields.zoom, app.fields.pan),
             (1.0, egui::Vec2::ZERO),
             "{size:?}"
         );
         assert_eq!((app.yaw, app.pitch, app.zoom), geometry, "{size:?}");
+    }
+}
+
+/// #258: on its side, the field view dragged to the right, or turned with the
+/// right arrow, tips the model instead of turning it: it follows the screen.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn a_rolled_field_view_orbits_on_screen() {
+    use crate::stage_layout_tests::{context, drag, SIZES};
+    let side = std::f64::consts::FRAC_PI_2;
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        let (rect, centre) = field_compass(&mut app, &ctx, size);
+        // Away from the Plane's handle, and on the compass.
+        let away = rect.left_bottom() + vec2(30.0, -30.0);
+        for from in [away, centre + vec2(-6.0, 22.0)] {
+            (app.fields.yaw, app.fields.pitch, app.fields.roll) = (0.3, 0.0, side);
+            let steps = [10.0, 30.0, 50.0].map(|x| from + vec2(x, 0.0));
+            let primary = egui::PointerButton::Primary;
+            let none = egui::Modifiers::NONE;
+            drag(&mut app, &ctx, size, primary, from, &steps, none);
+            assert!((app.fields.yaw - 0.3).abs() < 1e-9, "{size:?} {from:?}");
+            assert!(app.fields.pitch < -0.3, "{size:?} {from:?}");
+        }
+        for (key, pitch) in [(egui::Key::ArrowRight, -0.1), (egui::Key::ArrowLeft, 0.1)] {
+            (app.fields.yaw, app.fields.pitch, app.fields.roll) = (0.3, 0.0, side);
+            app.fields.camera_key(key, false);
+            assert!((app.fields.yaw - 0.3).abs() < 1e-9, "{key:?}");
+            assert!((app.fields.pitch - pitch).abs() < 1e-9, "{key:?}");
+        }
     }
 }
 

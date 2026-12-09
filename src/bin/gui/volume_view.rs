@@ -166,7 +166,7 @@ impl Workspace {
         };
         let faces = self.volume_faces(bounds);
         let frame = self.view_frame();
-        let view = (self.yaw, self.pitch, self.zoom, self.pan);
+        let view = ((self.yaw, self.pitch, self.roll), self.zoom, self.pan);
         let redrawn = face_picking::refresh_cache(
             &mut self.volume_cache,
             ui,
@@ -275,7 +275,7 @@ impl Workspace {
         };
         let faces = self.volume_faces(bounds);
         let frame = self.view_frame();
-        let view = (self.yaw, self.pitch, self.zoom, self.pan);
+        let view = ((self.yaw, self.pitch, self.roll), self.zoom, self.pan);
         let redrawn = face_picking::refresh_cache(
             &mut self.volume_cache,
             ui,

@@ -509,16 +509,31 @@ fn a_study_saved_before_refine_near_model_192_opens_and_saves() {
     });
 }
 
+/// Refine near the model off (#192), saved as off.
+fn assert_not_refined(app: &Workspace) {
+    assert!(!app.domain.setup.refine_near_model);
+    assert_eq!(
+        app.setup_value()["domain_setup"]["refine_near_model"],
+        serde_json::json!(false)
+    );
+}
+
+#[test]
+fn a_study_saved_before_the_view_rolled_258_opens_level_and_saves() {
+    round_trip("before-258-view-roll", |app| {
+        assert_saved_by_182(app);
+        assert_not_refined(app);
+        assert_eq!((app.yaw, app.pitch, app.roll), (0.65, 0.45, 0.0));
+    });
+}
+
 #[test]
 fn a_study_saved_by_this_release_opens_and_saves() {
     round_trip("current", |app| {
         assert_saved_by_182(app);
-        // Refine near the model off (#192), saved as off.
-        assert!(!app.domain.setup.refine_near_model);
-        assert_eq!(
-            app.setup_value()["domain_setup"]["refine_near_model"],
-            serde_json::json!(false)
-        );
+        assert_not_refined(app);
+        // The view keeps its roll (#258).
+        assert_eq!((app.yaw, app.pitch, app.roll), (0.65, 0.45, 0.5));
     });
 }
 
@@ -547,6 +562,7 @@ fn every_fixture_folder_is_tested() {
             "before-182-initial-conditions",
             "before-189-material-sources",
             "before-192-refine-near-model",
+            "before-258-view-roll",
             "before-58-step-bodies",
             "current",
         ]
@@ -589,6 +605,16 @@ fn every_fixture_has_the_patch_that_regenerates_it() {
             "{}",
             folder.display()
         );
+        // From #258, the view's roll where the fixture sets it.
+        if let Some(roll) = patch.get("view_roll") {
+            let document = Document::open(&folder.join("study.flc"), Default::default()).unwrap();
+            assert_eq!(
+                *roll,
+                document.manifest().view["roll"],
+                "{}",
+                folder.display()
+            );
+        }
         // From #58, the view's geometry where the fixture sets it.
         if let Some(view) = patch.get("view_geometry") {
             assert_eq!(
@@ -654,6 +680,7 @@ fn preferences_version_3_open_and_save() {
         "before-160-run-control",
         "before-182-external-volume-faces",
         "before-192-refine-near-model",
+        "before-258-view-roll",
         "current",
     ] {
         let saved = preferences(era, |value| {

@@ -678,6 +678,8 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
     for size in SIZES {
         let ctx = context();
         let mut app = animated(&ctx, size, &case);
+        // A rolled view is exported as it is shown (#258).
+        app.fields.roll = 0.5;
         // Frame 3 of 5 on screen.
         app.fields.step_animation(1);
         app.fields.step_animation(1);

@@ -42,6 +42,10 @@
                 app.geometry_tree.hidden = fluidcraft::geometry_tree::Hidden::from_value(&view);
                 app.bodies_from_file = view["bodies"].as_str() == Some("file");
             }
+            // The view's roll, in radians (from #258).
+            if let Ok(roll) = std::env::var("FIXTURE_VIEW_ROLL") {
+                app.roll = roll.parse().unwrap();
+            }
             let path = out.join(std::env::var("FIXTURE_NAME").unwrap());
             let _ = std::fs::remove_file(&path);
             app.save_document(path.clone()).unwrap();

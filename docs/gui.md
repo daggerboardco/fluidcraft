@@ -212,8 +212,12 @@ orbits, middle-drag pans and the wheel zooms; with the view focused, arrows orbi
 Shift+arrows pan, plus/minus zoom and Home fits (the Results field view too; its colour
 legend sits top left, clear of the compass; there, Space plays and pauses an Animation
 and comma and period step it one frame, pausing first). A **3D mouse** drives
-the same views through spacenavd (#210): rotation orbits, translation pans and
-push/pull zooms; Preferences → 3D mouse turns it off and sets its sensitivity.
+the same views through spacenavd (#210), and the model follows its cap (#258):
+pushing moves the model away and pulling brings it closer, sliding, lifting and
+pressing pan, a twist turns the model about the screen's vertical (the model's own
+in a level view), tilting the cap towards or away tips it and tilting it to a side
+rolls it. Home, Fit and the axis views are level again; a study keeps its Setup
+view's roll. Preferences → 3D mouse turns it off and sets its sensitivity.
 View →
 Camera and surface names every camera action (Show surface, Fit view, the six axis
 views, orbit, zoom, pan) and acts on the view shown.

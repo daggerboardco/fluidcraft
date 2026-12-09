@@ -5,18 +5,20 @@
 //! fixed 32-byte records, no library — and forwards events to the window
 //! through one channel; [`Event`] says what the device reported (a motion
 //! record or a button press/release, #229), [`Sample`] what a motion record
-//! carried and [`Motion`] what the view does about it. The daemon owns the device and applies what
-//! its own configuration sets (axis swaps, inversions, sensitivity, dead
-//! zones) before it hands motion to clients, so the reader decodes records
-//! into the existing sample stream unchanged and the mapping, the gains and
-//! the Preferences → 3D mouse controls stay as they are. On top of that, a
-//! device's own calibration (#227) — per-axis dead zone, rest offset and the
-//! settle filter from SolidCraft's space-mouse stack — is applied to the
-//! sample stream before the mapping, and is saved per device with the
-//! preferences; without one, samples pass through as they report. The
-//! mapping is
-//! plain code over plain numbers, so tests drive it without a device or a
-//! daemon, through the same path the device uses.
+//! carried, [`Reading`] which way the cap is moved and [`Motion`] what the
+//! view does about it. The daemon owns the device and applies what its own
+//! configuration sets (axis swaps, inversions, sensitivity, dead zones)
+//! before it hands motion to clients, so the reader decodes records
+//! unchanged.
+//!
+//! A [`Sample`] is in spacenavd's axis order, and a device's calibration
+//! (#227) — per-axis dead zone, rest offset, axis order and the settle
+//! filter from SolidCraft's space-mouse stack — names its axes another way.
+//! [`Calibrator`] turns either into a [`Reading`], whose fields name the
+//! cap's motions, and only a Reading moves the view: with one type for both
+//! orders, a calibrated lift zoomed and a twist did nothing (#258). The
+//! mapping is plain code over plain numbers, so tests drive it without a
+//! device or a daemon, through the same path the device uses.
 //!
 //! The socket reader is ported from SolidCraft's spacenavd backend
 //! (MIT OR Apache-2.0; LICENSES/DEPENDENCIES.md). Without spacenavd running —
@@ -53,11 +55,30 @@ pub(crate) fn test_calibration(rest: i16, dead_zone: u16, travel: u16) -> Calibr
     }
 }
 
+/// Tests (#258): [`test_calibration`] with the axes the wizard records from
+/// a spacenavd device: the crate's X, Y, Z, Rx, Ry and Rz are spacenavd's
+/// x, -z, -y, rx, -rz and -ry.
+#[cfg(test)]
+pub(crate) fn recorded_calibration(rest: i16, dead_zone: u16, travel: u16) -> Calibration {
+    let mut calibration = test_calibration(rest, dead_zone, travel);
+    for (axis, (source, reversed)) in calibration.axes.iter_mut().zip([
+        (0, false),
+        (2, true),
+        (1, true),
+        (3, false),
+        (5, true),
+        (4, true),
+    ]) {
+        (axis.source, axis.reversed) = (source, reversed);
+    }
+    calibration
+}
+
 /// The per-device calibration applied to the sample stream before the view
 /// mapping (#227): each axis's dead zone, rest offset and axis mapping
 /// from the device's [`Calibration`], then the settle filter for a device
-/// that returns to center. Without a usable calibration the sample passes
-/// through unchanged, so an uncalibrated device feels as it did before.
+/// that returns to center. Without a usable calibration the sample is read
+/// in spacenavd's axis order, at the strength it reports.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Calibrator {
     calibration: Option<Calibration>,
@@ -86,16 +107,16 @@ impl Calibrator {
         }
     }
 
-    /// One sample from the device: dead zone, rest offset and settle
-    /// filtering on the calibrated reading, `seconds` after the previous
-    /// one. Without a usable calibration the sample is returned unchanged
-    /// (#227).
-    pub(crate) fn filter(&mut self, sample: Sample, seconds: f64) -> Sample {
+    /// How one sample from the device moves the cap: dead zone, rest offset
+    /// and settle filtering on the calibrated reading, `seconds` after the
+    /// previous one. Without a usable calibration it is the sample as
+    /// spacenavd reports it (#227).
+    pub(crate) fn filter(&mut self, sample: Sample, seconds: f64) -> Reading {
         let Some(calibration) = self
             .calibration
             .filter(|calibration| calibration.is_usable())
         else {
-            return sample;
+            return Reading::uncalibrated(sample);
         };
         let raw = [
             to_i16(sample.x),
@@ -113,19 +134,12 @@ impl Calibrator {
         } else {
             calibrated
         };
-        Sample {
-            x: i32::from(filtered[0]),
-            y: i32::from(filtered[1]),
-            z: i32::from(filtered[2]),
-            rx: i32::from(filtered[3]),
-            ry: i32::from(filtered[4]),
-            rz: i32::from(filtered[5]),
-        }
+        Reading::from_canonical(filtered.map(i32::from))
     }
 
     /// [`filter`](Calibrator::filter) with the wall clock: `seconds` is the
     /// time since the previous sample (#227).
-    pub(crate) fn feed(&mut self, sample: Sample) -> Sample {
+    pub(crate) fn feed(&mut self, sample: Sample) -> Reading {
         let now = std::time::Instant::now();
         let seconds = self
             .last
@@ -141,23 +155,23 @@ fn to_i16(value: i32) -> i16 {
     value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
 }
 
-/// Radians of orbit per unit of device rotation. Calibrated on real
+/// Radians of orbit, and of roll, per unit of device rotation. Calibrated on real
 /// hardware (#210): a held knob streams deltas of a few tens of units
 /// many times a second, so these start an order of magnitude below the
 /// first guess; the sensitivity setting scales them further, and
-/// flipping a sign is a one-line change in [`Sample::motion`].
+/// flipping a sign is a one-line change in [`Reading::motion`].
 const ORBIT: f64 = 0.0004;
 /// Pixels of pan per unit of device translation, as above.
 const PAN: f64 = 0.06;
 /// e-foldings of zoom per unit of push/pull, as above.
 const ZOOM: f64 = 0.0002;
-/// The pitch limit both views clamp at, as their pointer paths do.
-const PITCH_LIMIT: f64 = 1.55;
 
 /// What the device reported in one motion event: translation (x, y, z)
 /// and rotation (rx, ry, rz), deltas in the device's own units as
-/// spacenavd scales them. Plain numbers, so tests drive the mapping
-/// without the library or a device.
+/// spacenavd scales them, in spacenavd's order: x to the right, y up and z
+/// away from the user, and the rotations about them. The calibration's
+/// sources index these six values, so saved calibrations depend on the
+/// order. [`Calibrator`] makes the [`Reading`] that moves the view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sample {
     pub x: i32,
@@ -168,39 +182,103 @@ pub(crate) struct Sample {
     pub rz: i32,
 }
 
-impl Sample {
-    /// The camera motion this event asks for: rotation orbits (yaw from
-    /// ry, pitch from rx; twist rz is ignored — the view has no roll),
-    /// translation X/Y pans and push/pull Z zooms. `sensitivity` scales
-    /// every part (Preferences → 3D mouse).
-    pub(crate) fn motion(&self, sensitivity: f64) -> Motion {
-        Motion {
-            yaw: f64::from(self.ry) * ORBIT * sensitivity,
-            pitch: f64::from(self.rx) * ORBIT * sensitivity,
-            pan: egui::vec2(
-                (f64::from(self.x) * PAN * sensitivity) as f32,
-                (f64::from(self.y) * PAN * sensitivity) as f32,
-            ),
-            zoom: (f64::from(self.z) * ZOOM * sensitivity).exp() as f32,
+/// Which way the cap is moved, each motion by name: what the view follows,
+/// whether the device is calibrated or not (#258). The signs are the
+/// calibration crate's, which the Calibrate… wizard records.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reading {
+    /// Slid to the right (negative: left).
+    pub right: i32,
+    /// Pulled towards the user (negative: pushed away).
+    pub pull: i32,
+    /// Pressed down (negative: lifted).
+    pub press: i32,
+    /// Its top tilted towards the user (negative: away).
+    pub tilt_towards: i32,
+    /// Tilted to the left (negative: right).
+    pub tilt_left: i32,
+    /// Twisted clockwise, seen from above (negative: counterclockwise).
+    pub twist: i32,
+}
+
+impl Reading {
+    /// The calibration crate's canonical axes: X right, Y towards the user,
+    /// Z down, and the rotations about them.
+    fn from_canonical([right, pull, press, tilt_towards, tilt_left, twist]: [i32; 6]) -> Self {
+        Self {
+            right,
+            pull,
+            press,
+            tilt_towards,
+            tilt_left,
+            twist,
         }
     }
 
-    /// The camera motion this event asks for while the modifier button is
-    /// held (#229): the two roles swap — translation X/Y orbits (yaw from
-    /// x, pitch from y) and rotation rx/ry pans (pan from ry, rx), while
-    /// push/pull Z still zooms. `sensitivity` scales every part, as
-    /// [`Sample::motion`] does.
-    pub(crate) fn swapped_motion(&self, sensitivity: f64) -> Motion {
+    /// An uncalibrated device's sample: spacenavd's y (up) and z (away) are
+    /// the canonical -Z and -Y, and so are the rotations about them.
+    fn uncalibrated(sample: Sample) -> Self {
+        // A hostile record can hold i32::MIN, which has no negative.
+        let opposite = |value: i32| value.saturating_neg();
+        Self::from_canonical([
+            sample.x,
+            opposite(sample.z),
+            opposite(sample.y),
+            sample.rx,
+            opposite(sample.rz),
+            opposite(sample.ry),
+        ])
+    }
+
+    /// The camera motion this asks for: the geometry follows the cap, as if
+    /// the cap were the model. Sliding, lifting and pressing pan; pushing
+    /// moves the geometry away and pulling brings it closer; a twist turns
+    /// it, and tilting tips it towards or away, or rolls it to a side
+    /// (#258). `sensitivity` scales every part (Preferences → 3D mouse).
+    pub(crate) fn motion(&self, sensitivity: f64) -> Motion {
+        let orbit = |value: i32| f64::from(value) * ORBIT * sensitivity;
         Motion {
-            yaw: f64::from(self.x) * ORBIT * sensitivity,
-            pitch: f64::from(self.y) * ORBIT * sensitivity,
-            pan: egui::vec2(
-                (f64::from(self.ry) * PAN * sensitivity) as f32,
-                (f64::from(self.rx) * PAN * sensitivity) as f32,
-            ),
-            zoom: (f64::from(self.z) * ZOOM * sensitivity).exp() as f32,
+            // Clockwise from above, the near side goes to the left.
+            turn: -orbit(self.twist),
+            tilt: orbit(self.tilt_towards),
+            roll: -orbit(self.tilt_left),
+            pan: pan(f64::from(self.right), f64::from(self.press), sensitivity),
+            zoom: self.zoom(sensitivity),
         }
     }
+
+    /// The camera motion this asks for while the modifier button is held
+    /// (#229): pan and orbit trade places. Sliding, lifting and pressing
+    /// orbit, and tilting pans the way it leans; a twist still turns and
+    /// push/pull still zooms. `sensitivity` scales every part, as
+    /// [`Reading::motion`] does.
+    pub(crate) fn swapped_motion(&self, sensitivity: f64) -> Motion {
+        let orbit = |value: i32| f64::from(value) * ORBIT * sensitivity;
+        Motion {
+            turn: orbit(self.right) - orbit(self.twist),
+            tilt: orbit(self.press),
+            roll: 0.0,
+            pan: pan(
+                -f64::from(self.tilt_left),
+                f64::from(self.tilt_towards),
+                sensitivity,
+            ),
+            zoom: self.zoom(sensitivity),
+        }
+    }
+
+    /// Pulling brings the geometry closer, pushing moves it away.
+    fn zoom(&self, sensitivity: f64) -> f32 {
+        (f64::from(self.pull) * ZOOM * sensitivity).exp() as f32
+    }
+}
+
+/// A pan to the right and down the screen, by device units.
+fn pan(right: f64, down: f64, sensitivity: f64) -> egui::Vec2 {
+    egui::vec2(
+        (right * PAN * sensitivity) as f32,
+        (down * PAN * sensitivity) as f32,
+    )
 }
 
 /// What the device reported in one event: a motion record, or a button
@@ -217,12 +295,16 @@ pub(crate) enum Event {
     },
 }
 
-/// What the view does about a [`Sample`]: orbit in radians, pan in pixels
-/// and a zoom factor, ready to add to a view's camera.
+/// What the view does about a [`Reading`]: orbit and roll in radians, pan
+/// in pixels and a zoom factor, ready to add to a view's camera.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Motion {
-    pub yaw: f64,
-    pub pitch: f64,
+    /// The geometry's near side goes to the right of the screen.
+    pub turn: f64,
+    /// The geometry's near side goes down the screen.
+    pub tilt: f64,
+    /// The geometry turns clockwise on screen.
+    pub roll: f64,
     pub pan: egui::Vec2,
     /// Multiplied into the view's zoom (1.0 leaves it).
     pub zoom: f32,
@@ -234,14 +316,13 @@ impl Motion {
     /// limits).
     pub(crate) fn apply(
         &self,
-        yaw: &mut f64,
-        pitch: &mut f64,
+        (yaw, pitch, roll): (&mut f64, &mut f64, &mut f64),
         zoom: &mut f32,
         pan: &mut egui::Vec2,
         zoom_range: std::ops::RangeInclusive<f32>,
     ) {
-        *yaw += self.yaw;
-        *pitch = (*pitch + self.pitch).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        crate::orbit_on_screen((yaw, pitch), *roll, self.turn, self.tilt);
+        *roll += self.roll;
         *zoom = (*zoom * self.zoom).clamp(*zoom_range.start(), *zoom_range.end());
         *pan += self.pan;
     }
@@ -820,8 +901,13 @@ mod tests {
         }
     }
 
-    /// #227: without a calibration the sample passes through unchanged —
-    /// an uncalibrated device feels exactly as it did before.
+    /// The same on a reading.
+    fn reading(value: i32) -> Reading {
+        Reading::from_canonical([value; 6])
+    }
+
+    /// #227: without a calibration nothing is filtered: the sample is read
+    /// at the strength it reports, in spacenavd's axis order (#258).
     #[test]
     fn an_uncalibrated_device_passes_its_samples_through() {
         let mut calibrator = Calibrator::default();
@@ -834,7 +920,17 @@ mod tests {
             rz: 60,
         };
         for seconds in [0.0, 0.3, 1.0] {
-            assert_eq!(calibrator.filter(sample, seconds), sample);
+            assert_eq!(
+                calibrator.filter(sample, seconds),
+                Reading {
+                    right: 7,
+                    press: 9,
+                    pull: -3,
+                    tilt_towards: 40,
+                    twist: 50,
+                    tilt_left: -60,
+                }
+            );
         }
     }
 
@@ -845,16 +941,16 @@ mod tests {
     fn the_dead_zone_and_rest_offset_apply() {
         // Rest at 10, dead zone of 5: raw 5..=15 reads as nothing.
         let mut calibrator = Calibrator::new(Some(test_calibration(10, 5, 100)));
-        assert_eq!(calibrator.filter(sample(10), 0.0), Sample::default());
-        assert_eq!(calibrator.filter(sample(14), 0.0), Sample::default());
+        assert_eq!(calibrator.filter(sample(10), 0.0), Reading::default());
+        assert_eq!(calibrator.filter(sample(14), 0.0), Reading::default());
         // Past the dead zone, full deflection reads as full scale.
         assert_eq!(
             calibrator.filter(sample(110), 0.0),
-            sample(i32::from(FULL_SCALE))
+            reading(i32::from(FULL_SCALE))
         );
         assert_eq!(
             calibrator.filter(sample(-90), 0.0),
-            sample(-i32::from(FULL_SCALE))
+            reading(-i32::from(FULL_SCALE))
         );
     }
 
@@ -867,18 +963,18 @@ mod tests {
         // A steady reading within the settle band, held past the settle
         // time, settles to nothing.
         let steady = sample(5);
-        let mut last = steady;
+        let mut last = reading(5);
         for _ in 0..6 {
             last = calibrator.filter(steady, 0.1);
         }
-        assert_eq!(last, Sample::default(), "a held reading settles away");
+        assert_eq!(last, Reading::default(), "a held reading settles away");
         // A reading that keeps changing is not settled away.
         let mut calibrator = Calibrator::new(Some(test_calibration(0, 0, 350)));
-        let mut last = Sample::default();
+        let mut last = Reading::default();
         for value in [100, -100, 100, -100, 100] {
             last = calibrator.filter(sample(value), 0.1);
         }
-        assert_ne!(last, Sample::default(), "a moving reading stays");
+        assert_ne!(last, Reading::default(), "a moving reading stays");
     }
 
     /// #227: a trackball's steady reading is its speed and is meant, so the
@@ -888,11 +984,11 @@ mod tests {
         let mut calibration = test_calibration(0, 0, 350);
         calibration.kind = Kind::Trackball;
         let mut calibrator = Calibrator::new(Some(calibration));
-        let mut last = Sample::default();
+        let mut last = Reading::default();
         for _ in 0..6 {
             last = calibrator.filter(sample(5), 0.1);
         }
-        assert_ne!(last, Sample::default(), "a trackball roll is meant");
+        assert_ne!(last, Reading::default(), "a trackball roll is meant");
     }
 
     /// #227: a calibration a hand-edited file made unusable is ignored, and
@@ -902,122 +998,258 @@ mod tests {
         let mut calibration = test_calibration(0, 0, 350);
         calibration.axes[0].full = [0; 2];
         let mut calibrator = Calibrator::new(Some(calibration));
-        assert_eq!(calibrator.filter(sample(100), 0.0), sample(100));
-    }
-
-    /// Rotation orbits the view: yaw follows ry and pitch follows rx, and
-    /// twist (rz) is ignored — the view has no roll (#210).
-    #[test]
-    fn rotation_orbits_and_ignores_twist() {
-        let base = Sample {
-            rx: 40,
-            ry: 60,
-            ..Sample::default()
-        };
-        let twisted = Sample { rz: 500, ..base };
         assert_eq!(
-            base.motion(1.0),
-            twisted.motion(1.0),
-            "twist changes nothing"
+            calibrator.filter(sample(100), 0.0),
+            Reading::uncalibrated(sample(100))
         );
-        let motion = base.motion(1.0);
-        assert!((motion.yaw - 60.0 * ORBIT).abs() < f64::EPSILON);
-        assert!((motion.pitch - 40.0 * ORBIT).abs() < f64::EPSILON);
-        assert_eq!(motion.pan, egui::Vec2::ZERO);
-        assert_eq!(motion.zoom, 1.0);
     }
 
-    /// Translation X/Y pans and push/pull Z zooms (#210).
+    /// Where `point` is drawn, right and up, by a camera that starts level
+    /// in front of the model and slightly above it, after `motion`.
+    fn drawn(motion: Motion, point: [f64; 3]) -> (f64, f64) {
+        let (mut yaw, mut pitch, mut roll) = (0.0, 0.2, 0.0);
+        let (mut zoom, mut pan) = (1.0, egui::Vec2::ZERO);
+        motion.apply(
+            (&mut yaw, &mut pitch, &mut roll),
+            &mut zoom,
+            &mut pan,
+            0.1..=10.0,
+        );
+        let axes = crate::view_axes((yaw, pitch, roll));
+        let along = |axis: [f64; 3]| -> f64 { (0..3).map(|i| axis[i] * point[i]).sum() };
+        (
+            along(axes.right) * f64::from(zoom) + f64::from(pan.x),
+            along(axes.up) * f64::from(zoom) - f64::from(pan.y),
+        )
+    }
+
+    /// #258: each of the cap's twelve motions moves the geometry its own
+    /// way and no other, with and without a calibration. The samples are in
+    /// spacenavd's order (x right, y up, z away from the user), and the
+    /// checks are on where points of the model are drawn, so a wrong axis
+    /// or a wrong sign anywhere on the way fails.
     #[test]
-    fn translation_pans_and_push_pull_zooms() {
-        let motion = Sample {
-            x: 20,
-            y: -10,
-            z: 50,
-            ..Sample::default()
+    fn each_motion_of_the_cap_moves_the_geometry_the_same_way() {
+        const MIDDLE: [f64; 3] = [0.0; 3];
+        const NEAR: [f64; 3] = [0.0, -1.0, 0.0];
+        const TOP: [f64; 3] = [0.0, 0.0, 1.0];
+        const SIDE: [f64; 3] = [1.0, 0.0, 0.0];
+        type Moves = fn(Motion) -> f64;
+        // How far each motion moves the geometry the positive way; zero
+        // when it does not move it that way at all.
+        let moves: [(&str, Moves); 6] = [
+            ("to the right", |m| drawn(m, MIDDLE).0),
+            ("up", |m| drawn(m, MIDDLE).1),
+            ("closer", |m| f64::from(m.zoom) - 1.0),
+            ("top towards the viewer", |m| {
+                let still = drawn(
+                    Motion {
+                        zoom: 1.0,
+                        ..Motion::default()
+                    },
+                    TOP,
+                );
+                let free = Motion {
+                    zoom: 1.0,
+                    pan: egui::Vec2::ZERO,
+                    roll: 0.0,
+                    ..m
+                };
+                still.1 - drawn(free, TOP).1
+            }),
+            ("clockwise from above", |m| {
+                let free = Motion {
+                    zoom: 1.0,
+                    pan: egui::Vec2::ZERO,
+                    roll: 0.0,
+                    ..m
+                };
+                -drawn(free, NEAR).0
+            }),
+            ("clockwise on screen", |m| {
+                let free = Motion {
+                    zoom: 1.0,
+                    pan: egui::Vec2::ZERO,
+                    ..m
+                };
+                drawn(free, TOP).0
+            }),
+        ];
+        let sample = |axis: usize, value: i32| {
+            let mut axes = [0; 6];
+            axes[axis] = value;
+            let [x, y, z, rx, ry, rz] = axes;
+            Sample {
+                x,
+                y,
+                z,
+                rx,
+                ry,
+                rz,
+            }
+        };
+        // What the cap does, as spacenavd reports it, and the one way it
+        // moves the geometry (its place in `moves`).
+        let cap = [
+            ("slide right", 0, 300, 0, 1.0),
+            ("slide left", 0, -300, 0, -1.0),
+            ("lift", 1, 300, 1, 1.0),
+            ("press", 1, -300, 1, -1.0),
+            ("push", 2, 300, 2, -1.0),
+            ("pull", 2, -300, 2, 1.0),
+            ("tilt towards", 3, 300, 3, 1.0),
+            ("tilt away", 3, -300, 3, -1.0),
+            ("twist clockwise", 4, -300, 4, 1.0),
+            ("twist counterclockwise", 4, 300, 4, -1.0),
+            ("tilt right", 5, 300, 5, 1.0),
+            ("tilt left", 5, -300, 5, -1.0),
+        ];
+        for calibration in [None, Some(recorded_calibration(0, 10, 350))] {
+            for (name, axis, value, way, sign) in cap {
+                let motion = Calibrator::new(calibration)
+                    .filter(sample(axis, value), 0.0)
+                    .motion(1.0);
+                for (index, (what, by)) in moves.iter().enumerate() {
+                    let moved = by(motion);
+                    let calibrated = calibration.is_some();
+                    if index == way {
+                        assert!(
+                            moved * sign > 1e-3,
+                            "{name} (calibrated: {calibrated}) moves it {what} by {moved}"
+                        );
+                    } else {
+                        assert!(
+                            moved.abs() < 1e-9,
+                            "{name} (calibrated: {calibrated}) also moves it {what} by {moved}"
+                        );
+                    }
+                }
+            }
         }
-        .motion(1.0);
-        assert!((motion.pan.x - (20.0 * PAN) as f32).abs() < 1e-4);
-        assert!((motion.pan.y + (10.0 * PAN) as f32).abs() < 1e-4);
-        assert!(motion.zoom > 1.0, "push/pull multiplies the zoom");
-        assert_eq!(motion.yaw, 0.0);
-        assert_eq!(motion.pitch, 0.0);
+        // A side of the model goes down as it rolls clockwise.
+        let right = Calibrator::default().filter(sample(5, 300), 0.0);
+        assert!(drawn(right.motion(1.0), SIDE).1 < 0.0);
     }
 
     /// The sensitivity scales every part of the motion (#210).
     #[test]
     fn sensitivity_scales_the_motion() {
-        let sample = Sample {
-            x: 20,
-            y: -10,
-            z: 50,
-            rx: 40,
-            ry: 60,
-            rz: 7,
-        };
-        let one = sample.motion(1.0);
-        let two = sample.motion(2.0);
-        assert!((two.yaw - 2.0 * one.yaw).abs() < 1e-12);
-        assert!((two.pitch - 2.0 * one.pitch).abs() < 1e-12);
-        assert!((two.pan.x - 2.0 * one.pan.x).abs() < 1e-4);
-        assert!((two.pan.y - 2.0 * one.pan.y).abs() < 1e-4);
-        // Zoom is a factor: doubling the exponent squares it.
-        assert!((two.zoom - one.zoom * one.zoom).abs() < 1e-4);
+        let reading = Reading::from_canonical([20, 50, -10, 40, 7, 60]);
+        for motion in [Reading::motion, Reading::swapped_motion] {
+            let (one, two) = (motion(&reading, 1.0), motion(&reading, 2.0));
+            assert!((two.turn - 2.0 * one.turn).abs() < 1e-12);
+            assert!((two.tilt - 2.0 * one.tilt).abs() < 1e-12);
+            assert!((two.roll - 2.0 * one.roll).abs() < 1e-12);
+            assert!((two.pan - 2.0 * one.pan).length() < 1e-4);
+            // Zoom is a factor: doubling the exponent squares it.
+            assert!((two.zoom - one.zoom * one.zoom).abs() < 1e-4);
+        }
+        assert_ne!(reading.motion(1.0).roll, 0.0);
     }
 
-    /// While the modifier button is held the two roles swap (#229):
-    /// translation X/Y orbits and rotation rx/ry pans, while push/pull Z
-    /// still zooms; the sensitivity scales every part, as the default
-    /// mapping does.
+    /// While the modifier button is held, pan and orbit trade places
+    /// (#229), each the way the cap goes; a twist still turns and push/pull
+    /// still zooms (#258).
     #[test]
     fn the_swapped_mapping_trades_pan_and_orbit() {
-        let sample = Sample {
-            x: 20,
-            y: -10,
-            z: 50,
-            rx: 40,
-            ry: 60,
-            ..Sample::default()
+        let still = Motion {
+            zoom: 1.0,
+            ..Motion::default()
         };
-        let motion = sample.swapped_motion(1.0);
+        let swapped = |reading: Reading| reading.swapped_motion(1.0);
+        let orbit = 100.0 * ORBIT;
+        let pan = (100.0 * PAN) as f32;
+        let rest = Reading::default();
+        for (name, reading, motion) in [
+            (
+                "slide right",
+                Reading { right: 100, ..rest },
+                Motion {
+                    turn: orbit,
+                    ..still
+                },
+            ),
+            (
+                "press",
+                Reading { press: 100, ..rest },
+                Motion {
+                    tilt: orbit,
+                    ..still
+                },
+            ),
+            (
+                "twist",
+                Reading { twist: 100, ..rest },
+                Motion {
+                    turn: -orbit,
+                    ..still
+                },
+            ),
+            (
+                "tilt right",
+                Reading {
+                    tilt_left: -100,
+                    ..rest
+                },
+                Motion {
+                    pan: egui::vec2(pan, 0.0),
+                    ..still
+                },
+            ),
+            (
+                "tilt towards",
+                Reading {
+                    tilt_towards: 100,
+                    ..rest
+                },
+                Motion {
+                    pan: egui::vec2(0.0, pan),
+                    ..still
+                },
+            ),
+        ] {
+            assert_eq!(swapped(reading), motion, "{name}");
+        }
         assert!(
-            (motion.yaw - (20.0 * ORBIT)).abs() < f64::EPSILON,
-            "translation x orbits"
+            swapped(Reading { pull: 100, ..rest }).zoom > 1.0,
+            "pull zooms in"
         );
-        assert!(
-            (motion.pitch - (-10.0 * ORBIT)).abs() < f64::EPSILON,
-            "translation y pitches"
-        );
-        assert!(
-            (motion.pan.x - (60.0 * PAN) as f32).abs() < 1e-4,
-            "rotation ry pans"
-        );
-        assert!(
-            (motion.pan.y - (40.0 * PAN) as f32).abs() < 1e-4,
-            "rotation rx pans"
-        );
-        assert!(motion.zoom > 1.0, "push/pull still zooms");
-        let one = sample.swapped_motion(1.0);
-        let two = sample.swapped_motion(2.0);
-        assert!((two.yaw - 2.0 * one.yaw).abs() < 1e-12);
-        assert!((two.pan.x - 2.0 * one.pan.x).abs() < 1e-4);
+    }
+
+    /// A hostile record's extremes are read without overflowing.
+    #[test]
+    fn the_extremes_are_read_without_overflowing() {
+        let reading = Calibrator::default().filter(sample(i32::MIN), 0.0);
+        assert_eq!((reading.press, reading.twist), (i32::MAX, i32::MAX));
     }
 
     /// [`Motion::apply`] writes a view's camera the way the pointer path
-    /// does: pitch and zoom clamp at the view's limits, pan adds (#210).
+    /// does: pitch and zoom clamp at the view's limits, pan and roll add
+    /// (#210, #258).
     #[test]
     fn apply_moves_the_camera_within_its_limits() {
         let motion = Motion {
-            yaw: 0.3,
-            pitch: 0.2,
+            turn: 0.3,
+            tilt: 0.2,
+            roll: 0.4,
             pan: egui::vec2(4.0, -6.0),
             zoom: 1.5,
         };
-        let (mut yaw, mut pitch, mut zoom, mut pan) = (0.5, 1.5, 2.0, egui::vec2(1.0, 1.0));
-        motion.apply(&mut yaw, &mut pitch, &mut zoom, &mut pan, 0.1..=2.5);
-        assert!((yaw - 0.8).abs() < f64::EPSILON);
-        assert!((pitch - PITCH_LIMIT).abs() < f64::EPSILON, "pitch clamps");
+        let (mut yaw, mut pitch, mut roll) = (0.5, 1.5, 0.0);
+        let (mut zoom, mut pan) = (2.0, egui::vec2(1.0, 1.0));
+        let mut apply = |yaw: &mut f64, pitch: &mut f64, roll: &mut f64| {
+            motion.apply((yaw, pitch, roll), &mut zoom, &mut pan, 0.1..=2.5);
+        };
+        apply(&mut yaw, &mut pitch, &mut roll);
+        assert!((yaw - 0.8).abs() < 1e-12);
+        assert!((pitch - crate::PITCH_LIMIT).abs() < 1e-12, "pitch clamps");
+        assert!((roll - 0.4).abs() < 1e-12, "roll adds");
+        // On its side, a turn on screen tilts the view.
+        let (mut yaw, mut pitch, mut roll) = (0.5, 0.0, std::f64::consts::FRAC_PI_2);
+        apply(&mut yaw, &mut pitch, &mut roll);
+        assert!((yaw - 0.7).abs() < 1e-12, "{yaw}");
+        assert!((pitch + 0.3).abs() < 1e-12, "{pitch}");
         assert!((zoom - 2.5).abs() < f32::EPSILON, "zoom clamps");
-        assert_eq!(pan, egui::vec2(5.0, -5.0));
+        assert_eq!(pan, egui::vec2(9.0, -11.0));
     }
 }

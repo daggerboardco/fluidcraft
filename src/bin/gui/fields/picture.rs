@@ -252,13 +252,18 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    pub(super) fn new(rect: Rect, yaw: f64, pitch: f64, zoom: f32, pan: egui::Vec2) -> Self {
-        let (sy, cy) = (yaw as f32).sin_cos();
-        let (sp, cp) = (pitch as f32).sin_cos();
+    /// `orientation` is the camera's yaw, pitch and roll.
+    pub(super) fn new(
+        rect: Rect,
+        orientation: (f64, f64, f64),
+        zoom: f32,
+        pan: egui::Vec2,
+    ) -> Self {
+        let axes = crate::view_axes(orientation);
         Self {
-            right: [cy, -sy, 0.0],
-            up: [sy * sp, cy * sp, cp],
-            back: [-sy * cp, -cy * cp, sp],
+            right: axes.right.map(|v| v as f32),
+            up: axes.up.map(|v| v as f32),
+            back: axes.back.map(|v| v as f32),
             centre: rect.center() + pan,
             scale: rect.width().min(rect.height()) * 0.8 * zoom,
         }
@@ -285,12 +290,11 @@ fn dot(a: &[f32; 3], b: &[f32; 3]) -> f32 {
 pub(super) fn project(
     scene: &Scene,
     rect: Rect,
-    yaw: f64,
-    pitch: f64,
+    orientation: (f64, f64, f64),
     zoom: f32,
     pan: egui::Vec2,
 ) -> egui::Mesh {
-    let camera = Projection::new(rect, yaw, pitch, zoom, pan);
+    let camera = Projection::new(rect, orientation, zoom, pan);
     let depth: Vec<f32> = scene.positions.iter().map(|p| camera.depth(p)).collect();
     let mut order: Vec<u32> = (0..scene.triangles.len() as u32).collect();
     order.sort_unstable_by(|a, b| {
@@ -359,7 +363,7 @@ pub(super) struct Still {
     pub(super) boundary: Boundary,
     pub(super) range: crate::animation::ColourRange,
     pub(super) legend: Legend,
-    pub(super) camera: (f64, f64, f32, egui::Vec2),
+    pub(super) camera: ((f64, f64, f64), f32, egui::Vec2),
 }
 
 impl Still {
@@ -384,8 +388,8 @@ impl Still {
             self.boundary,
             key,
         );
-        let (yaw, pitch, zoom, pan) = self.camera;
-        let mesh = project(&scene, rect, yaw, pitch, zoom, pan);
+        let (orientation, zoom, pan) = self.camera;
+        let mesh = project(&scene, rect, orientation, zoom, pan);
         paint_picture(
             painter,
             rect,
