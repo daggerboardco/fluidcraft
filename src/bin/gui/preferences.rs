@@ -36,6 +36,8 @@ pub(super) const FILE_NAME: &str = "preferences.json";
 pub(super) const RANKS: std::ops::RangeInclusive<usize> = 0..=256;
 pub(super) const SCALE: std::ops::RangeInclusive<f32> = 0.75..=2.0;
 pub(super) const INTERVAL: std::ops::RangeInclusive<u64> = 10..=3600;
+/// Days a recovery snapshot is kept.
+pub(super) const KEEP_DAYS: std::ops::RangeInclusive<u64> = 1..=3650;
 pub(super) const RECENT: std::ops::RangeInclusive<usize> = 1..=50;
 pub(super) const MOUSE3D_SENSITIVITY: std::ops::RangeInclusive<u32> = 10..=400;
 /// The 3D mouse buttons the modifier can be bound to, numbered from 0 as
@@ -49,6 +51,9 @@ const PAGE_LAYOUT: usize = 2;
 const PAGE_GRAPHICS: usize = 3;
 const PAGE_SETUP: usize = 4;
 const PAGE_UNITS: usize = 5;
+/// The General page, for the screenshot scenes.
+#[cfg(test)]
+pub(super) const PAGE_GENERAL_FOR_TESTS: usize = PAGE_GENERAL;
 /// The Units page, for the units tests outside this module.
 #[cfg(test)]
 pub(super) const PAGE_UNITS_FOR_TESTS: usize = PAGE_UNITS;

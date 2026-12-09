@@ -1554,6 +1554,62 @@ mod gui_tests {
         Ok(())
     }
 
+    /// Preferences → General: deleting old recovery snapshots is turned off
+    /// and on by keyboard, the days with it, and both are saved (#261).
+    #[test]
+    fn old_recovery_snapshots_are_set_on_the_general_page() -> anyhow::Result<()> {
+        const DELETE: &str = "Delete old recovery snapshots automatically";
+        const DAYS: &str = "Keep snapshots (days)";
+        let ctx = context();
+        let root = crate::test_dirs::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        let mut app = Workspace {
+            prefs_store: Store::File(path.clone()),
+            ..Default::default()
+        };
+        assert!(app.prefs.recovery_delete_old);
+        assert_eq!(app.prefs.recovery_keep_days, 30);
+        app.open_preferences_at(PAGE_GENERAL);
+        settled(&mut app, &ctx);
+        let off = |app: &mut Workspace| {
+            let tree = frame(app, &ctx, vec![]);
+            let days = tree.nodes.iter().find(|(_, n)| n.label() == Some(DAYS));
+            days.unwrap().1.is_disabled()
+        };
+        assert!(!off(&mut app));
+        tab_to(&mut app, &ctx, DAYS);
+        press(&mut app, &ctx, egui::Key::ArrowUp, egui::Modifiers::NONE);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.prefs.recovery_keep_days, 31);
+        tab_to(&mut app, &ctx, DELETE);
+        press(&mut app, &ctx, egui::Key::Space, egui::Modifiers::NONE);
+        assert!(!app.prefs.recovery_delete_old);
+        assert!(off(&mut app), "the days say they are off");
+        kit::prefs_window::press(&mut app, PAGES, B::Apply).unwrap();
+        let saved = load(&path).0;
+        assert_eq!(
+            (saved.recovery_delete_old, saved.recovery_keep_days),
+            (false, 31)
+        );
+        kit::prefs_window::press(&mut app, PAGES, B::Defaults).unwrap();
+        assert!(app.prefs.recovery_delete_old);
+        assert_eq!(app.prefs.recovery_keep_days, 30);
+        Ok(())
+    }
+
+    /// A hand-edited number of days is brought into range: 0 would delete
+    /// every snapshot.
+    #[test]
+    fn the_days_recovery_snapshots_are_kept_stay_in_range() {
+        for (days, kept) in [(0, 1), (1, 1), (3650, 3650), (u64::MAX, 3650)] {
+            let prefs = Preferences {
+                recovery_keep_days: days,
+                ..Default::default()
+            };
+            assert_eq!(prefs.sanitized().recovery_keep_days, kept);
+        }
+    }
+
     #[test]
     fn recovery_snapshot_follows_the_interval() -> anyhow::Result<()> {
         for (interval, due) in [(120, false), (30, true)] {

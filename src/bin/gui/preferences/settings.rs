@@ -86,6 +86,12 @@ preference_settings! {
     default_case_folder: String = String::new(), PAGE_GENERAL;
     recovery_interval_secs: u64 = 30, PAGE_GENERAL
         => number("Recovery snapshot interval (seconds)", "How often Fluidcraft keeps a copy of your work to recover after a crash.", INTERVAL);
+    /// Delete recovery snapshots older than `recovery_keep_days` at start
+    /// (#261, docs/adr/0029).
+    recovery_delete_old: bool = true, PAGE_GENERAL
+        => check("Delete old recovery snapshots automatically");
+    recovery_keep_days: u64 = 30, PAGE_GENERAL
+        => number("Keep snapshots (days)", "Recovery snapshots older than this are deleted when Fluidcraft starts. Your saved studies are never deleted.", KEEP_DAYS);
     recent_limit: usize = 12, PAGE_GENERAL
         => number("Number of recent files", "How many cases File → Open Recent lists.", RECENT);
     /// Open Recent, newest first. Not a setting: no page resets it.
@@ -175,6 +181,8 @@ impl Preferences {
         self.recovery_interval_secs = self
             .recovery_interval_secs
             .clamp(*INTERVAL.start(), *INTERVAL.end());
+        self.recovery_keep_days =
+            (self.recovery_keep_days).clamp(*KEEP_DAYS.start(), *KEEP_DAYS.end());
         self.recent_limit = self.recent_limit.clamp(*RECENT.start(), *RECENT.end());
         self.mouse3d_sensitivity = self
             .mouse3d_sensitivity

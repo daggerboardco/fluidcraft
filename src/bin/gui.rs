@@ -403,6 +403,9 @@ fn over(top: Color32, bottom: Color32) -> Color32 {
 
 fn main() -> eframe::Result {
     let (mut prefs, notice, store) = preferences::startup();
+    // Preferences that could not be read may have said to keep every
+    // recovery snapshot: none is deleted then.
+    let preferences_read = notice.is_none();
     let notice = preferences::guard_card(&mut prefs, &store).or(notice);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -436,6 +439,9 @@ fn main() -> eframe::Result {
             // First start: offer Set up solver when no supported OpenFOAM
             // is found, or ask before upgrading an older pinned pack.
             app.look_for_solver_at_start();
+            if preferences_read {
+                app.delete_old_recovery_snapshots();
+            }
             Ok(Box::new(app))
         }),
     );

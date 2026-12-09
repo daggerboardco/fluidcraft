@@ -172,6 +172,12 @@ impl Log {
         read(&state.lines, state.first)
     }
 
+    /// How many hold this log: a thread recording into it is one more.
+    #[doc(hidden)]
+    pub fn holders(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
     /// Why the log can't be written to the Case folder, if it can't.
     pub fn problem(&self) -> Option<String> {
         self.state().problem.clone()

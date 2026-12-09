@@ -1698,6 +1698,31 @@ fn units_scenes() {
     shot.save(&mut app, &dir, "convergence-plot");
 }
 
+/// Preferences → General with old recovery snapshots deleted after 30 days
+/// and with none deleted (#261), as `recovery-snapshots-*.png`.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn recovery_snapshot_scenes() {
+    let dir = std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("FLUIDCRAFT_SHOTS_DIR");
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    solidcraft_ui_text::install(&preferences::CATALOGS);
+    for (size, suffix) in [(SIZE, "large"), (SMALL, "small")] {
+        for (delete, state) in [(true, "on"), (false, "off")] {
+            let shot = Shot::at(size);
+            let mut app = Workspace::default();
+            app.prefs.recovery_delete_old = delete;
+            app.open_preferences_at(preferences::PAGE_GENERAL_FOR_TESTS);
+            shot.save(
+                &mut app,
+                &dir,
+                &format!("recovery-snapshots-{state}-{suffix}"),
+            );
+        }
+    }
+}
+
 /// The Log (#251) after a mesh that fails its check, with the command that
 /// ran and all it printed, as `output-log-*.png` at both window sizes.
 #[test]
