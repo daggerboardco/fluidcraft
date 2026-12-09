@@ -2716,7 +2716,10 @@ mod gui_tests {
                 .expect("the External volume piece");
             if !tree_row_to(&mut app, &ctx, size, "External volume") {
                 let output = frame_at(&mut app, &ctx, size, vec![]);
-                panic!("{size:?}: rows {:?}", crate::stage_layout_tests::labels(output));
+                panic!(
+                    "{size:?}: rows {:?}",
+                    crate::stage_layout_tests::labels(output)
+                );
             }
             press(&mut app, &ctx, size, egui::Key::F2, egui::Modifiers::NONE);
             frame_at(&mut app, &ctx, size, vec![]);
@@ -2732,7 +2735,13 @@ mod gui_tests {
                 size,
                 vec![egui::Event::Text("Coolant box".into())],
             );
-            press(&mut app, &ctx, size, egui::Key::Enter, egui::Modifiers::NONE);
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
             frame_at(&mut app, &ctx, size, vec![]);
             assert_eq!(
                 app.geometry_tree
