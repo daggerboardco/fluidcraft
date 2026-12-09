@@ -35,7 +35,8 @@ pub(super) enum MenuCommand {
     CheckTools,
     LoadSurface,
     CancelOperation,
-    // The toolbar's Solve (F8) and build the current stage (F7); not menu items.
+    // F8 (the Solve dialog, as the toolbar's Solve) and build the current
+    // stage (F7); not menu items.
     Solve,
     Build,
     SimulationHistory,
@@ -115,11 +116,11 @@ pub(super) const SHORTCUTS: [(&str, &str); 20] = [
     ("Keyboard shortcuts", "F1"),
     ("Home", "Alt+Home"),
     (
-        "Build what the selected branch makes: preview or create the case, generate the mesh, or solve",
+        "Build what the selected branch makes: preview or create the case, generate the mesh, or open the Solve dialog",
         super::toolbar::BUILD_SHORTCUT,
     ),
     (
-        "Solve, or list what it needs",
+        "Solve: open the Solve dialog",
         super::toolbar::SOLVE_SHORTCUT,
     ),
     (
@@ -338,10 +339,16 @@ impl Workspace {
                     self.status = "Cancellation requested; waiting for cleanup".into();
                 }
             }
-            // Setup pages only: the toolbar with Solve is there.
-            MenuCommand::Solve if !self.home_page => self.toolbar_solve(),
+            // Setup pages only: the toolbar with Solve is there. F8 opens
+            // the Solve dialog, as the toolbar's Solve does (#221); focus
+            // returns to where it was.
+            MenuCommand::Solve if !self.home_page => {
+                self.open_solve_dialog(ctx.memory(|m| m.focused()));
+            }
             MenuCommand::Solve => {}
-            MenuCommand::Build if !self.home_page => self.build_stage(),
+            MenuCommand::Build if !self.home_page => {
+                self.build_stage(ctx.memory(|m| m.focused()));
+            }
             MenuCommand::Build => {}
             MenuCommand::Shortcuts => self.open_dialog(Dialog::Shortcuts),
             MenuCommand::WorkflowHelp => self.open_dialog(Dialog::WorkflowHelp),

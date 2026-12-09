@@ -365,8 +365,8 @@ fn typed_ranks_are_committed_before_a_solve_starts() {
         frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(app.solve_needs(), vec![], "{size:?}: {}", app.status);
         type_ranks(&mut app, &ctx, size, "8");
-        // F8 and the toolbar's Solve start through here.
-        app.toolbar_solve();
+        // The Solve dialog's Solve starts through here.
+        app.start_solve();
         assert!(
             matches!(
                 app.capture_dispatch(),

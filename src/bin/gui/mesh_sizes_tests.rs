@@ -572,12 +572,12 @@ fn cell_counts_read_to_three_figures() {
 #[test]
 fn solve_before_a_mesh_runs_autosize_first() {
     let (mut app, root) = pipe("mesh-solve");
-    app.toolbar_solve();
+    app.start_solve();
     assert!(!sizes(&app).is_empty(), "{}", app.status);
     assert_eq!(app.history.undo_names(), vec![commands::AUTOSIZE]);
     assert!(app.job.is_none());
     // Sized: Solve does not autosize again.
-    app.toolbar_solve();
+    app.start_solve();
     assert_eq!(app.history.undo_names(), vec![commands::AUTOSIZE]);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -636,7 +636,7 @@ fn a_study_saved_before_mesh_sizing_keeps_its_cell_size() {
         ])
     );
     assert!(!reopened.needs_autosize());
-    reopened.toolbar_solve();
+    reopened.start_solve();
     assert!(reopened.history.undo_names().is_empty(), "no Autosize");
     assert_eq!(sizes(&reopened)["wall"], 0.00125);
     // Remove all, saved and reopened: not sized, so Autosize runs first.

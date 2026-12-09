@@ -1069,7 +1069,7 @@ impl Workspace {
             .last()
             .filter(|t| t.parse::<f64>().is_ok_and(|t| t > 0.))?;
         Some(format!(
-            "Solved: saved results at time {last}; Start simulation runs it again"
+            "Solved: saved results at time {last}; Solve runs it again"
         ))
     }
     fn navigation_bar(&mut self, ui: &mut egui::Ui) {
@@ -1479,7 +1479,7 @@ impl Workspace {
             solidcraft: self.converter.clone(),
         }
     }
-    /// Solve stage → Start simulation, on the case's rank count.
+    /// The Solve dialog's Solve, on the case's rank count.
     fn solve_command(&self) -> Command {
         Command::Solve {
             path: self.case.clone().into(),
@@ -1646,8 +1646,8 @@ impl Workspace {
                 if let Some(solved) = self.solved_summary() {
                     accessibility::status(ui, &solved);
                 }
-                let summary_available = self.start_summary_ui(ui);
-                // The toolbar's needs: both ways to start agree. A body with
+                self.start_summary_ui(ui);
+                // What Solve needs, as the dialog's Solve lists it. A body with
                 // no material is a link that opens Edit material for it.
                 let needs = self.solve_needs();
                 for need in &needs {
@@ -1670,16 +1670,8 @@ impl Workspace {
                 } else {
                     "Generate the mesh in Mesh first."
                 });
-                if ui
-                    .add_enabled(
-                        ready && summary_available && needs.is_empty(),
-                        egui::Button::new("Start simulation"),
-                    )
-                    .clicked()
-                {
-                    self.commit_drafts();
-                    self.start(self.solve_command());
-                }
+                // #221: no control here starts a run; Solve… above opens
+                // the Solve dialog, whose Solve does.
             }
             _ => {
                 if ui

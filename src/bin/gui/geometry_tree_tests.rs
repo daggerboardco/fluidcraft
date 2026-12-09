@@ -871,11 +871,11 @@ fn a_model_of_several_bodies_is_refused_for_internal_flow_naming_them() {
     assert!(needs.iter().any(|n| names(&n.text)), "{needs:?}");
     // Generate mesh (F7 on Mesh) refuses with the same words.
     app.select_branch(super::super::study_tree::Branch::Mesh);
-    app.build_stage();
+    app.build_stage(None);
     assert!(app.job.is_none(), "nothing meshed");
     assert!(names(&app.status), "{}", app.status);
     // Solve lists it and starts nothing.
-    app.toolbar_solve();
+    app.start_solve();
     assert!(app.job.is_none(), "nothing solved");
     // External flow meshes around the model: not refused for this.
     app.domain.set_internal(false);

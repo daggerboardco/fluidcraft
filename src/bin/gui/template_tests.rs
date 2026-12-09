@@ -85,6 +85,65 @@ fn with_step_faces(app: &mut Workspace, root: &std::path::Path, faces: &str) {
     assert!(app.preview_ready(), "{} {}", app.status, app.detail);
 }
 
+/// Undo of a model replacement puts back the condition table exactly as it
+/// was before the import, edited values and options included, and Redo the
+/// import's result (#124): the replaced model's regions are not guessed
+/// again.
+#[test]
+fn undo_of_a_model_replacement_puts_back_the_edited_conditions() {
+    let root = crate::test_dirs::tempdir().unwrap();
+    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
+    let edits = [
+        ("inlet", Boundary::velocity(0.3)),
+        (
+            "outlet",
+            Boundary::PressureOutlet {
+                pressure_pa: 12.5,
+                absolute: false,
+                total: true,
+            },
+        ),
+    ];
+    for (name, boundary) in edits.clone() {
+        app.open_boundary_dialog(
+            Some(Subject::Region {
+                original: Some(name.into()),
+            }),
+            None,
+        );
+        let mut dialog = app.boundary_dialog.take().expect("opened");
+        dialog.boundary = boundary;
+        assert!(app.apply_boundary(&dialog), "{}", app.status);
+    }
+    let before = app.domain.condition_table().expect("Internal flow");
+    for (name, boundary) in &edits {
+        assert_eq!(before.get(*name), Some(boundary), "{before:?}");
+    }
+    app.import_model_command(cube_stl(root.path()), None);
+    drain(&mut app);
+    if app.unit_dialog.is_some() {
+        app.accept_import();
+        drain(&mut app);
+    }
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    let after = app.domain.condition_table().expect("Internal flow");
+    assert!(!after.contains_key("inlet"), "{after:?}");
+    assert_eq!(commands::undo_label(&app.history), "Undo Import geometry");
+    app.undo();
+    drain(&mut app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    assert_eq!(app.domain.condition_table().as_ref(), Some(&before));
+    each_condition_in_one_place(&app, "replacement undone");
+    app.redo();
+    drain(&mut app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    assert_eq!(app.domain.condition_table().as_ref(), Some(&after));
+    // And back again: Undo after Redo is exact too.
+    app.undo();
+    drain(&mut app);
+    assert_eq!(app.domain.condition_table().as_ref(), Some(&before));
+}
+
 /// Start a New case from built-in template `template` through the start
 /// page's Templates section and the New case dialog, in `root`.
 fn start(template: usize, root: &std::path::Path) -> Workspace {
@@ -393,6 +452,9 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
         // also a row of the table the import filled.
         let flow = app.domain.setup.internal.as_ref().unwrap();
         assert!(!flow.boundaries.contains_key("inlet"), "{flow:?}");
+        // Exactly the table before the import: the template's, empty, with
+        // no row of the removed model's regions (#124).
+        assert!(flow.boundaries.is_empty(), "{flow:?}");
         let setup = app.setup_value();
         assert!(
             setup[fluidcraft::template::UNPLACED_CONDITIONS]
@@ -438,35 +500,43 @@ fn a_replaced_model_does_not_bring_back_a_template_condition() {
             app.solve_needs()
         );
         // Undo of the replacement: the pipe, its inlet on its faces again
-        // (with the guessed value, as any placed condition today) and
-        // nothing waiting.
+        // with its value (#124) and nothing waiting.
         app.undo();
         drain(&mut app);
         each_condition_in_one_place(&app, "replacement undone");
         assert!(app.domain.waiting().is_empty(), "edited: {edited}");
         let flow = app.domain.setup.internal.as_ref().unwrap();
-        assert!(flow.boundaries.contains_key("inlet"), "edited: {edited}");
+        let speed = if edited { 0.3 } else { 0.1 };
+        assert_eq!(
+            flow.boundaries.get("inlet"),
+            Some(&Boundary::velocity(speed)),
+            "edited: {edited}"
+        );
     }
 }
 
-/// Undo of the first import after a switch to External flow: the kept
-/// condition table goes back to wherever the switch moved it, so back in
-/// Internal flow each condition is in one place only, waiting and not also
-/// a row the import filled, on screen and in the saved setup.
+/// Undo of a switch to External flow, then of the first import: the switch
+/// is its own command (#125), undone first, so back in Internal flow with
+/// no model each condition is in one place only, waiting and not also a
+/// row the import filled, on screen and in the saved setup.
 #[test]
-fn undo_of_the_import_after_a_flow_switch_leaves_each_condition_in_one_place() {
+fn undo_of_a_flow_switch_and_the_import_leaves_each_condition_in_one_place() {
     let root = crate::test_dirs::tempdir().unwrap();
     let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
     assert!(app.domain.unplaced.is_empty(), "taken by the pipe's ends");
     app.set_flow_type(false);
     each_condition_in_one_place(&app, "external");
     assert!(!app.domain.internal());
-    assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
+    assert_eq!(
+        app.history.undo_names(),
+        [commands::IMPORT_GEOMETRY, commands::CHANGE_FLOW_TYPE]
+    );
+    app.undo();
+    each_condition_in_one_place(&app, "switch undone");
+    assert!(app.domain.internal());
     app.undo();
     drain(&mut app);
-    each_condition_in_one_place(&app, "undone");
-    app.set_flow_type(true);
-    each_condition_in_one_place(&app, "internal");
+    each_condition_in_one_place(&app, "import undone");
     assert!(app.domain.internal());
     let waiting: Vec<&str> = (app.domain.waiting().iter())
         .map(|(n, _)| n.as_str())
@@ -532,20 +602,29 @@ fn internal_flow_built_after_a_reopen_takes_the_waiting_conditions() -> anyhow::
         assert!(!row.is_null(), "{name}: {setup}");
     }
     each_condition_in_one_place(&app, "internal");
-    // Undo of the import: the model and its rows go, and the conditions
-    // its faces held wait again, in one place.
-    assert_eq!(app.history.undo_names(), [commands::IMPORT_GEOMETRY]);
+    // Undo of the switch (#125): External flow with no table again, and
+    // the conditions the switch put on faces wait again, in one place.
+    assert_eq!(
+        app.history.undo_names(),
+        [commands::IMPORT_GEOMETRY, commands::CHANGE_FLOW_TYPE]
+    );
+    app.undo();
+    assert!(!app.domain.internal());
+    assert_eq!(app.domain.condition_table(), None);
+    let names: Vec<&str> = app.domain.unplaced.keys().map(String::as_str).collect();
+    assert_eq!(names, ["inlet", "outlet"]);
+    each_condition_in_one_place(&app, "switch undone");
+    // Undo of the import: the model goes, the conditions still wait.
     app.undo();
     drain(&mut app);
-    each_condition_in_one_place(&app, "undone");
-    let names: Vec<&str> = (app.domain.waiting().iter())
-        .map(|(n, _)| n.as_str())
-        .collect();
-    assert_eq!(names, ["inlet", "outlet"]);
+    each_condition_in_one_place(&app, "import undone");
+    assert_eq!(app.domain.unplaced.len(), 2);
     app.redo();
     drain(&mut app);
+    app.redo();
     each_condition_in_one_place(&app, "redone");
-    assert!(app.domain.waiting().is_empty());
+    assert!(app.domain.internal());
+    assert!(app.domain.unplaced.is_empty(), "{:?}", app.domain.unplaced);
     Ok(())
 }
 
@@ -895,5 +974,155 @@ fn openfoam_cases_from_both_templates_mesh_and_solve() {
             std::fs::rename(root.keep(), &to).unwrap();
             let _ = std::fs::rename(&case, to.join("case-copy"));
         }
+    }
+}
+
+/// What a flow switch changes, as the app shows and saves it: the flow
+/// type, Internal flow's condition table and the one kept while External
+/// flow is selected, and the conditions waiting for faces.
+type FlowSnapshot = (
+    bool,
+    Option<BTreeMap<String, Boundary>>,
+    Option<BTreeMap<String, Boundary>>,
+    BTreeMap<String, Boundary>,
+);
+
+fn flow_snapshot(app: &Workspace) -> FlowSnapshot {
+    let table = |flow: Option<&fluidcraft::internal_flow::InternalFlow>| {
+        flow.map(|flow| flow.boundaries.clone())
+    };
+    (
+        app.domain.internal(),
+        table(app.domain.setup.internal.as_ref()),
+        table(app.domain.internal_draft()),
+        app.domain.unplaced.clone(),
+    )
+}
+
+/// Undo or Redo once, and read the model again where it was put back.
+fn step(app: &mut Workspace, undo: bool) {
+    if undo {
+        app.undo();
+    } else {
+        app.redo();
+    }
+    drain(app);
+}
+
+/// Switching the flow type is one named command, Change flow type (#125,
+/// docs/adr/0015): after an import, in both directions, Undo puts back the
+/// flow type, both condition tables and the waiting conditions, Redo the
+/// switch's, and the import's own Undo and Redo, before or after it, are
+/// exact too.
+#[test]
+fn changing_the_flow_type_is_undone_and_redone_in_one_step() {
+    for template in [INTERNAL_FLOW, EXTERNAL_FLOW] {
+        let root = crate::test_dirs::tempdir().unwrap();
+        let mut app = start_with(template, root.path(), &pipe_stl(root.path()));
+        let imported = flow_snapshot(&app);
+        let internal = imported.0;
+        assert_eq!(internal, template == INTERNAL_FLOW);
+        app.set_flow_type(!internal);
+        let switched = flow_snapshot(&app);
+        assert_eq!(switched.0, !internal, "{template}: switched");
+        assert_eq!(
+            app.history.undo_names(),
+            [commands::IMPORT_GEOMETRY, commands::CHANGE_FLOW_TYPE],
+            "{template}"
+        );
+        assert_eq!(commands::undo_label(&app.history), "Undo Change flow type");
+        let marked = |app: &Workspace| {
+            [GEOMETRY, BOUNDARY_CONDITIONS].map(|stage| app.marks.review.contains(&stage))
+        };
+        assert_eq!(marked(&app), [true; 2], "{template}: marked for review");
+        // Undo the switch, then Redo it.
+        step(&mut app, true);
+        assert_eq!(flow_snapshot(&app), imported, "{template}: switch undone");
+        assert_eq!(marked(&app), [false; 2], "{template}: marks undone");
+        each_condition_in_one_place(&app, "switch undone");
+        step(&mut app, false);
+        assert_eq!(flow_snapshot(&app), switched, "{template}: switch redone");
+        assert_eq!(marked(&app), [true; 2], "{template}: marks redone");
+        each_condition_in_one_place(&app, "switch redone");
+        // Undo both, then Redo both: the import's own ends are as they were.
+        step(&mut app, true);
+        step(&mut app, true);
+        let no_model = flow_snapshot(&app);
+        assert_eq!(no_model.0, internal, "{template}: import undone");
+        each_condition_in_one_place(&app, "both undone");
+        step(&mut app, false);
+        assert_eq!(flow_snapshot(&app), imported, "{template}: import redone");
+        step(&mut app, false);
+        assert_eq!(flow_snapshot(&app), switched, "{template}: both redone");
+        each_condition_in_one_place(&app, "both redone");
+        // A switch back is a second command, undone on its own.
+        app.set_flow_type(internal);
+        assert_eq!(flow_snapshot(&app).0, internal, "{template}: back");
+        step(&mut app, true);
+        assert_eq!(flow_snapshot(&app), switched, "{template}: back undone");
+    }
+}
+
+/// An External volume edit still being typed when the flow type changes is
+/// its own command, recorded before the switch, so Undo takes back the
+/// switch first and then the edit (#125, review of #235).
+#[test]
+fn an_edit_in_progress_is_recorded_before_the_flow_switch() {
+    let root = crate::test_dirs::tempdir().unwrap();
+    let mut app = start_with(EXTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
+    let before = app.volume_state();
+    app.begin_volume_edit(commands::EDIT_EXTERNAL_VOLUME, before);
+    let cell = app.domain.setup.cell_size;
+    app.domain.setup.cell_size = cell * 2.0;
+    app.set_flow_type(true);
+    assert_eq!(
+        app.history.undo_names(),
+        [
+            commands::IMPORT_GEOMETRY,
+            commands::EDIT_EXTERNAL_VOLUME,
+            commands::CHANGE_FLOW_TYPE
+        ]
+    );
+    step(&mut app, true);
+    assert!(!app.domain.internal(), "the switch is undone first");
+    assert_eq!(app.domain.setup.cell_size, cell * 2.0);
+    step(&mut app, true);
+    assert_eq!(app.domain.setup.cell_size, cell, "then the edit");
+}
+
+/// The other order: the flow type switched with no model, then a model
+/// imported. Undo takes back the import, then the switch, each to its own
+/// state, and Redo applies them again in order (#125).
+#[test]
+fn a_flow_switch_before_an_import_is_undone_after_it() {
+    for template in [INTERNAL_FLOW, EXTERNAL_FLOW] {
+        let root = crate::test_dirs::tempdir().unwrap();
+        let mut app = start(template, root.path());
+        let started = flow_snapshot(&app);
+        app.set_flow_type(!started.0);
+        let switched = flow_snapshot(&app);
+        app.import_model_command(pipe_stl(root.path()), None);
+        drain(&mut app);
+        if app.unit_dialog.is_some() {
+            app.accept_import();
+            drain(&mut app);
+        }
+        assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+        let imported = flow_snapshot(&app);
+        assert_eq!(
+            app.history.undo_names(),
+            [commands::CHANGE_FLOW_TYPE, commands::IMPORT_GEOMETRY],
+            "{template}"
+        );
+        step(&mut app, true);
+        assert_eq!(flow_snapshot(&app), switched, "{template}: import undone");
+        step(&mut app, true);
+        assert_eq!(flow_snapshot(&app), started, "{template}: switch undone");
+        each_condition_in_one_place(&app, "switch undone");
+        step(&mut app, false);
+        assert_eq!(flow_snapshot(&app), switched, "{template}: switch redone");
+        step(&mut app, false);
+        assert_eq!(flow_snapshot(&app), imported, "{template}: import redone");
+        each_condition_in_one_place(&app, "import redone");
     }
 }

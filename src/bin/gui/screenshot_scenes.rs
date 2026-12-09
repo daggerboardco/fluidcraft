@@ -786,7 +786,7 @@ fn screenshot_scenes() {
     // Solve held back by a body with no material: its readiness list.
     let mut app = external_on(fixtures, SOLVE, "solve-unassigned");
     app.apply_material(&["flow_box".into()], "default/fluid/dry_air");
-    app.toolbar_solve();
+    app.start_solve();
     Shot::new().save(&mut app, &dir, "solve-unassigned");
 
     // Solve's lightning bolt on the View toolbar, ready and held back, at
@@ -1715,7 +1715,7 @@ fn external_volume_faces_scenes() {
 
     let mut app = open("external-volume-no-inflow", SOLVE);
     app.domain.setup.faces.set(Face::XMin, Boundary::Slip {});
-    app.toolbar_solve();
+    app.start_solve();
     Shot::new().save(&mut app, &dir, "external-volume-no-inflow");
 
     // A new study at 900×600: the six faces listed open, as they start.
@@ -1731,6 +1731,72 @@ fn external_volume_faces_scenes() {
     app.browser
         .reveal(super::study_tree::Branch::InitialConditions.id());
     Shot::at(SMALL).save(&mut app, &dir, "external-volume-faces-new-study-900x600");
+}
+
+/// A field reached by Tab in a setup dialog has its whole text selected
+/// (#47), at 1280×800 and 900×600: `dialog-field-selected-by-tab`, the
+/// Edit scenario environment dialog with Temperature reached by Tab, and
+/// `dialog-field-typed-over-by-tab`, Mesh sizes… with 8 typed into Number of
+/// layers reached by Tab (3 before; not 38).
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn dialog_field_selected_by_tab_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tab = |shot: &mut Shot, app: &mut Workspace, name: &str| {
+        for _ in 0..40 {
+            shot.frame(
+                app,
+                vec![crate::stage_layout_tests::key(
+                    egui::Key::Tab,
+                    egui::Modifiers::NONE,
+                )],
+            );
+            let output = shot.frame(app, vec![]);
+            if crate::stage_layout_tests::focus_label(output).as_deref() == Some(name) {
+                return;
+            }
+        }
+        panic!("Tab never reached {name}");
+    };
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let name = format!("dialog-field-selected-by-tab-{suffix}");
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        app.navigate(Route::Setup(PHYSICS));
+        app.open_environment_dialog(None);
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![]);
+        tab(&mut shot, &mut app, "Temperature [°C]");
+        shot.snap(&mut app, &dir, &name);
+
+        let name = format!("dialog-field-typed-over-by-tab-{suffix}");
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        app.domain.enabled = true;
+        app.domain.set_internal(true);
+        app.domain.setup.internal = Some(Default::default());
+        app.navigate(Route::Setup(MESH));
+        app.open_mesh_dialog(None);
+        let mut shot = Shot::at(size);
+        shot.frame(&mut app, vec![]);
+        tab(&mut shot, &mut app, "Number of layers");
+        shot.frame(&mut app, vec![egui::Event::Text("8".into())]);
+        let layers = (app
+            .mesh_dialog
+            .as_ref()
+            .and_then(|d| d.draft.internal.as_ref()))
+        .map(|i| i.wall_layers);
+        assert_eq!(layers, Some(8), "{name}");
+        shot.snap(&mut app, &dir, &name);
+    }
 }
 
 /// The Solve dialog (#183) at 1280×800 and 900×600, over a meshed
@@ -1765,6 +1831,49 @@ fn solve_dialog_scenes() {
             if advection {
                 shot.click(&mut app, "Advection: First order");
             }
+            shot.snap(&mut app, &dir, &name);
+        }
+    }
+}
+
+/// The View toolbar's Solve opens the Solve dialog (#221), at 1280×800 and
+/// 900×600, over a meshed Internal flow case: `solve-dialog-from-toolbar`
+/// right after the click (focus on Fixed time step, nothing started), and
+/// `solve-dialog-solve-lists-needs`, the dialog's Solve pressed while the
+/// mesh must be generated again: nothing starts and the list of what Solve
+/// needs opens under the toolbar's Solve.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn solve_dialog_from_toolbar_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        for needs in [false, true] {
+            let name = if needs {
+                format!("solve-dialog-solve-lists-needs-{suffix}")
+            } else {
+                format!("solve-dialog-from-toolbar-{suffix}")
+            };
+            let folder = SceneFolder::new(&name);
+            let (mut app, _case) = super::stages::tests::open_case(folder.path());
+            app.select_branch(super::study_tree::Branch::Solve);
+            let mut shot = Shot::at(size);
+            shot.frame(&mut app, vec![]);
+            if needs {
+                app.marks.mesh_stale = true;
+            }
+            shot.click(&mut app, crate::toolbar::SOLVE_NAME);
+            assert!(app.solve_dialog.is_some(), "{name}: {}", app.status);
+            if needs {
+                // A modal's first frame lays it out unseen.
+                shot.frame(&mut app, vec![]);
+                shot.click(&mut app, super::solve_dialog::SOLVE_BUTTON_NAME);
+                assert!(app.toolbar.readiness_open, "{name}: {}", app.status);
+            }
+            assert!(app.capture_dispatch().is_none(), "{name}: nothing starts");
             shot.snap(&mut app, &dir, &name);
         }
     }
@@ -2260,7 +2369,7 @@ fn stale_solve_scenes() {
         // kept and stale, so Solve asks before deleting them.
         app.marks.results_stale = true;
         app.refresh_disk();
-        app.toolbar_solve();
+        app.start_solve();
         let mut shot = Shot::at(size);
         shot.snap(&mut app, &dir, &name);
     }
@@ -2334,4 +2443,25 @@ fn mouse3d_scenes() {
         "{shown:?}"
     );
     shot.save(&mut app, &dir, "mouse3d-02-wizard");
+}
+/// Change flow type is a setup command (#125): the Edit menu after a switch
+/// to External flow on the Materials branch offers "Undo Change flow type",
+/// as `edit-menu-undo-change-flow-type.png` at 1280×800.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn flow_type_command_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let tmp = crate::test_dirs::tempdir().unwrap();
+    let name = "edit-menu-undo-change-flow-type";
+    let mut app = pipe_on(tmp.path(), PHYSICS, name);
+    assert!(app.domain.internal());
+    app.set_flow_type(false);
+    let mut shot = Shot::new();
+    shot.frame(&mut app, vec![]);
+    shot.click(&mut app, "Edit");
+    shot.save(&mut app, &dir, name);
 }

@@ -9,18 +9,21 @@ pub(super) const INTERNAL_FLOW: &str = "Internal flow — through a part (pipe, 
 pub(super) const EXTERNAL_FLOW: &str = "External flow — around a part (car, wing, building)";
 
 impl Workspace {
-    /// Internal or External flow. A change updates the Geometry and Boundary
-    /// conditions stages, which the Design study tree then marks for review.
+    /// Internal or External flow, as the Change flow type command (#125).
+    /// A change updates the Geometry and Boundary conditions stages, which
+    /// the Design study tree then marks for review.
     pub(super) fn set_flow_type(&mut self, internal: bool) {
-        let before = self.domain.internal();
+        self.change_flow_type(internal);
+    }
+
+    /// The flow type was `before` and is now the domain's: mark the
+    /// Geometry and Boundary conditions branches for review, or clear the
+    /// marks when it is back to the type they were set up for. Undo and
+    /// Redo of Change flow type mark them the same way.
+    pub(super) fn mark_flow_review(&mut self, before: bool) {
+        let internal = self.domain.internal();
         if before == internal {
             return;
-        }
-        self.domain.set_internal(internal);
-        if !internal {
-            // A model imported while Internal flow was selected may cover
-            // the External volume's mesher seed point (#198).
-            self.keep_fluid_point_with_model();
         }
         if self.marks.flow_before_review.get_or_insert(before) == &internal {
             // Back to what the stages were set up for: nothing to review.
