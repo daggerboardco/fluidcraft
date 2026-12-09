@@ -30,6 +30,8 @@ pub(crate) struct Session {
     /// shows, and what a frame with no new report repeats (spacenavd sends
     /// only on change, and a quiet daemon sends nothing at all).
     raw: Sample,
+    /// The latest reading of the rest stage: the cap with no hand on it.
+    still: Sample,
     /// When the last frame was fed.
     last: Option<std::time::Instant>,
 }
@@ -41,6 +43,7 @@ impl Session {
         Self {
             wizard: solidcraft_space_mouse::Wizard::choosing(),
             raw: Sample::default(),
+            still: Sample::default(),
             last: None,
         }
     }
@@ -50,6 +53,9 @@ impl Session {
     /// arriving is not fresh).
     pub(crate) fn feed(&mut self, sample: Sample, seconds: f64, fresh: bool) {
         self.raw = sample;
+        if self.stage() == Stage::Rest {
+            self.still = sample;
+        }
         self.wizard.feed_reading(raw_axes(sample), seconds, fresh);
     }
 
@@ -67,6 +73,14 @@ impl Session {
             Some(sample) => self.feed(sample, seconds, true),
             None => self.feed(self.raw, seconds, false),
         }
+    }
+
+    /// The window is not active, so the device is not read (#259): nothing
+    /// is recorded until it is again. The cap's release is not seen
+    /// meanwhile, and a push left standing would go on recording itself:
+    /// the reading goes back to the cap at rest.
+    pub(crate) fn forget_push(&mut self) {
+        self.raw = self.still;
     }
 
     /// The live reading on the canonical axes, as the wizard records it:
@@ -686,7 +700,7 @@ mod device_path {
     /// stream the running view uses.
     #[test]
     fn while_the_wizard_is_open_the_raw_readings_go_to_it_and_the_view_stays() {
-        let ctx = kit::test_support::context();
+        let ctx = spnav::active_window();
         let (mut app, tx, _path) = app_with_device().unwrap();
         app.start_spnav_calibration();
         tx.send(spnav::Event::Motion(sample([100, 0, 0, 0, 0, 0])))
@@ -714,7 +728,7 @@ mod device_path {
     #[test]
     fn the_recorded_calibration_is_saved_for_the_device_and_applies_at_once() -> anyhow::Result<()>
     {
-        let ctx = kit::test_support::context();
+        let ctx = spnav::active_window();
         let (mut app, tx, path) = app_with_device()?;
         app.start_spnav_calibration();
         // Scripted samples, no hardware: the kind, rest, the hand on the
@@ -799,6 +813,45 @@ mod device_path {
         Ok(())
     }
 
+    /// #259: the wizard records nothing while another window is active, and
+    /// a push held when the window was left does not go on recording itself
+    /// on return, as its release was never seen.
+    #[test]
+    fn the_wizard_records_nothing_while_another_window_is_active() {
+        let ctx = spnav::active_window();
+        let (mut app, tx, _path) = app_with_device().unwrap();
+        app.start_spnav_calibration();
+        let session = app.spnav_wizard.as_mut().unwrap();
+        session.choose(Kind::ReturnToCenter);
+        for _ in 0..105 {
+            hold(session, STILL, 0.02);
+            hold(session, STILL_ALT, 0.02);
+        }
+        assert_eq!(session.stage(), Stage::Step(0));
+        // Half of the first motion, then the window is left.
+        hold(session, motions()[0], 0.2);
+        let (progress, reading) = (session.progress(), session.reading());
+        assert!(progress > 0.0 && progress < 1.0, "{progress}");
+        spnav::window_frame(&ctx, false, true);
+        app.drain_spnav(&ctx);
+        for _ in 0..50 {
+            tx.send(spnav::Event::Motion(sample(motions()[0]))).unwrap();
+            spnav::window_frame(&ctx, false, false);
+            app.drain_spnav(&ctx);
+        }
+        let session = app.spnav_wizard.as_ref().unwrap();
+        assert_eq!(session.stage(), Stage::Step(0));
+        assert_eq!(session.progress(), progress, "nothing was recorded");
+        // Back, with no report from the cap: it is at rest.
+        spnav::window_frame(&ctx, true, true);
+        app.drain_spnav(&ctx);
+        spnav::window_frame(&ctx, true, false);
+        app.drain_spnav(&ctx);
+        let session = app.spnav_wizard.as_ref().unwrap();
+        assert_ne!(session.reading(), reading, "the old push is gone");
+        assert!([STILL, STILL_ALT].contains(&session.reading()));
+    }
+
     /// #228: the dialog asks the kind first, in the app's own words, and
     /// the Preferences → 3D mouse page offers Calibrate… beside the state
     /// of the device's calibration.
@@ -862,7 +915,7 @@ mod device_path {
     /// and Fit does not run while the view stays put.
     #[test]
     fn a_modifier_press_or_release_inside_the_wizard_is_not_lost() {
-        let ctx = kit::test_support::context();
+        let ctx = spnav::active_window();
         let (mut app, tx, _path) = app_with_device().unwrap();
         let button = app.prefs.mouse3d_modifier_button;
 
