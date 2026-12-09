@@ -1084,7 +1084,6 @@ pub(super) mod gui_tests {
     /// As [`fake_converter`], answering `--version` with `version`.
     fn fake_converter_version(dir: &std::path::Path, version: &str) -> std::path::PathBuf {
         use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
         let folder = dir.join(format!("stand-in converter {version}"));
         std::fs::create_dir(&folder).unwrap();
         // The model, its vertices shared between the faces that meet.
@@ -1133,8 +1132,7 @@ cp "$(dirname "$0")/faces.3mf" "$out"
 "#
         );
         let converter = folder.join("solidcraft-cli");
-        std::fs::write(&converter, script).unwrap();
-        std::fs::set_permissions(&converter, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_scripts::write(&converter, script);
         converter
     }
 
@@ -2674,13 +2672,11 @@ cp "$(dirname "$0")/faces.3mf" "$out"
     }
 
     fn fake_openfoam(root: &std::path::Path) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let home = root.join("OpenFOAM-14");
         let bin = home.join("platforms/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let tool = bin.join("blockMesh");
-        std::fs::write(&tool, "#!/bin/sh\nsleep 0.3\necho 'foamVersion : 14'\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_scripts::write(&tool, "#!/bin/sh\nsleep 0.3\necho 'foamVersion : 14'\n");
         std::fs::create_dir_all(home.join("etc")).unwrap();
         let bashrc = home.join("etc/bashrc");
         std::fs::write(
@@ -2773,7 +2769,7 @@ cp "$(dirname "$0")/faces.3mf" "$out"
         let root = crate::test_dirs::tempdir().unwrap();
         let bashrc = fake_openfoam(root.path());
         let tool = root.path().join("OpenFOAM-14/platforms/bin/blockMesh");
-        std::fs::write(&tool, "#!/bin/sh\nsleep 2.5\necho 'foamVersion : 14'\n").unwrap();
+        crate::test_scripts::write(&tool, "#!/bin/sh\nsleep 2.5\necho 'foamVersion : 14'\n");
         let mut app = Workspace::default();
         app.prefs.openfoam_bashrc = bashrc.to_string_lossy().into_owned();
         app.allow_openfoam_environment();
@@ -2831,7 +2827,7 @@ cp "$(dirname "$0")/faces.3mf" "$out"
         let bashrc = fake_openfoam(root.path());
         // This install's blockMesh reports release 77.
         let tool = root.path().join("OpenFOAM-14/platforms/bin/blockMesh");
-        std::fs::write(&tool, "#!/bin/sh\necho 'foamVersion : 77'\n").unwrap();
+        crate::test_scripts::write(&tool, "#!/bin/sh\necho 'foamVersion : 77'\n");
         let mut app = Workspace::default();
         app.prefs.openfoam_bashrc = bashrc.to_string_lossy().into_owned();
         app.allow_openfoam_environment();

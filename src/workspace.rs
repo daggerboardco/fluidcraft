@@ -235,7 +235,6 @@ mod tests {
         converter_cleanup("drop");
     }
     fn converter_cleanup(mode: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let test_dir = crate::test_dirs::tempdir().unwrap();
         let root = test_dir.path().join(format!("gui-cancel-{mode}"));
         std::fs::create_dir_all(&root).unwrap();
@@ -243,15 +242,13 @@ mod tests {
         std::fs::write(&source, "fixture").unwrap();
         let converter = root.join("converter");
         let pid_file = root.join("pid");
-        std::fs::write(
+        crate::test_scripts::write(
             &converter,
             format!(
                 "#!/bin/sh\necho $$ > \"{}\"\nexec sleep 60\n",
                 pid_file.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&converter, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let case = root.join("case");
         let mut job = super::Job::start(crate::cli::Command::New {
             domain: None,
@@ -367,7 +364,6 @@ mod tests {
     /// A fake OpenFOAM install whose tools record their argv and the
     /// `WM_PROJECT_DIR` they see; `mpirun` records itself, then runs the rest.
     fn fake_install(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let home = root.join("OpenFOAM-14");
         let bin = home.join("platforms/bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -385,8 +381,7 @@ mod tests {
             ("mpirun", "shift 2\nexec \"$@\"\n"),
         ] {
             let path = bin.join(tool);
-            std::fs::write(&path, format!("#!/bin/sh\n{record}{body}")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_scripts::write(&path, format!("#!/bin/sh\n{record}{body}"));
         }
         std::fs::create_dir_all(home.join("etc")).unwrap();
         let bashrc = home.join("etc/bashrc");
@@ -538,15 +533,10 @@ mod tests {
 
         // A failing tool: all it printed, on both streams.
         let tool = root.path().join("OpenFOAM-14/platforms/bin/snappyHexMesh");
-        // Written by another process: a file this one has open for writing
-        // can't be run while another test starts a process.
-        let script = "#!/bin/sh\\nseq 1 300\\necho 'FOAM FATAL ERROR' >&2\\nexit 1\\n";
-        let written = std::process::Command::new("sh")
-            .args(["-c", "printf '%b' \"$2\" > \"$1\"", "sh"])
-            .arg(&tool)
-            .arg(script)
-            .status();
-        assert!(written.unwrap().success());
+        crate::test_scripts::write(
+            &tool,
+            "#!/bin/sh\nseq 1 300\necho 'FOAM FATAL ERROR' >&2\nexit 1\n",
+        );
         let (outcome, lines) = run(mesh());
         assert!(outcome.is_err());
         for number in 1..=300 {
@@ -615,14 +605,12 @@ mod tests {
     /// the operation's progress.
     #[test]
     fn the_loaded_environment_never_reaches_progress() {
-        use std::os::unix::fs::PermissionsExt;
         const SECRET: &str = "fake-secret-0d1e";
         let root = crate::test_dirs::tempdir().unwrap();
         let bin = root.path().join("OpenFOAM-14/platforms/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let tool = bin.join("blockMesh");
-        std::fs::write(&tool, "#!/bin/sh\necho 'foamVersion : 14'\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_scripts::write(&tool, "#!/bin/sh\necho 'foamVersion : 14'\n");
         let etc = root.path().join("OpenFOAM-14/etc");
         std::fs::create_dir_all(&etc).unwrap();
         let bashrc = etc.join("bashrc");
@@ -668,17 +656,13 @@ mod tests {
     }
     #[test]
     fn jobs_run_tools_from_the_selected_openfoam_environment() {
-        use std::os::unix::fs::PermissionsExt;
         let root = crate::test_dirs::tempdir().unwrap();
         let bin = root.path().join("OpenFOAM-14/platforms/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let tool = bin.join("blockMesh");
-        std::fs::write(
-            &tool,
+        crate::test_scripts::write(&tool,
             "#!/bin/sh\necho \"foamVersion : 14\"\necho \"accelerator=$OMPI_MCA_accelerator\" >&2\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let etc = root.path().join("OpenFOAM-14/etc");
         std::fs::create_dir_all(&etc).unwrap();
         let bashrc = etc.join("bashrc");

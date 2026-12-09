@@ -30,7 +30,13 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
             sources(&path, out);
         } else if name.ends_with(".rs")
             && !name.contains("tests")
-            && !["run_log.rs", "screenshot_scenes.rs", "test_mesh.rs"].contains(&name.as_str())
+            && ![
+                "run_log.rs",
+                "screenshot_scenes.rs",
+                "test_mesh.rs",
+                "test_scripts.rs",
+            ]
+            .contains(&name.as_str())
         {
             out.push(path);
         }

@@ -1482,17 +1482,13 @@ pub(crate) mod tests {
     /// A stand-in converter in `dir` whose face-tagged export is `model`.
     #[cfg(unix)]
     pub(crate) fn fake_converter(dir: &Path, model: &[u8]) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         // The 3MF beside the script, which finds it whatever the folder's
         // name.
         std::fs::write(dir.join("prepared.3mf"), model).unwrap();
         let fake = dir.join("fake-solidcraft");
-        std::fs::write(
-            &fake,
+        crate::test_scripts::write(&fake,
             "#!/bin/sh\n# args: run <script> --in <step> --quiet\n[ \"$1\" = run ] && [ \"$3\" = --in ] || exit 9\nout=$(sed 's/.*\"path\":\"\\([^\"]*\\)\".*/\\1/' \"$2\")\ngrep -q 3mf-tagged \"$2\" || exit 8\ncp \"$(dirname \"$0\")/prepared.3mf\" \"$out\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         fake
     }
 

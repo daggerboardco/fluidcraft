@@ -59,6 +59,9 @@ Terms are those of the [domain glossary](CONTEXT.md).
 - A test must be able to fail: with the fix reverted (or the code it covers broken), it
   fails. Reviewers check this for each new test; the weekly mutation test reports code
   changed on `main` that no test notices (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+- A test that writes a script and runs it writes it with `test_scripts::write`
+  (`src/test_scripts.rs`), never `fs::write`: Linux now and then refuses to run a file this
+  process has just written ("Text file busy") while another test starts a process.
 - A security check (a refusal of links, paths, folders, inputs or environments) ships
   with committed adversarial cases: crafted inputs that must be refused or asked about.
   Every probe a reviewer builds against it becomes one of those tests.

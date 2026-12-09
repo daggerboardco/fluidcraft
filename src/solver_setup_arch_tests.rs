@@ -2,7 +2,6 @@
 //! against stand-in `pacman`, `makepkg`, `setpriv`, `chown` and `id` that
 //! log what they were asked to do. The admin prompt is the [`Host`] seam.
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 /// The stand-ins find the test's folder from their own path: makepkg runs
 /// with a cleared environment.
@@ -112,8 +111,7 @@ impl Fake {
             ("id", ID),
         ] {
             let path = bin.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{FAKE_DIR}\n{body}")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_scripts::write(&path, format!("#!/bin/sh\n{FAKE_DIR}\n{body}"));
         }
         Self {
             dir,

@@ -2687,20 +2687,13 @@ mod tests {
         stderr: &str,
         exit_code: i32,
     ) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         let body = format!(
             "#!/bin/sh\nprintf '%s' {q}{stdout}{q}\nprintf '%s' {q}{stderr}{q} >&2\nexit {code}\n",
             q = "'",
             code = exit_code,
         );
-        // Remove any stale copy first so a killed prior run cannot leave the
-        // executable locked and cause a spurious ETXTBSY on the next run.
-        let _ = std::fs::remove_file(&path);
-        std::fs::write(&path, body).unwrap();
-        let mut perm = std::fs::metadata(&path).unwrap().permissions();
-        perm.set_mode(0o755);
-        std::fs::set_permissions(&path, perm).unwrap();
+        crate::test_scripts::write(&path, body);
         path
     }
 

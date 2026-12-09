@@ -809,22 +809,19 @@ fn the_new_copy_starts_without_the_old_mounts_folders_in_its_environment() {
 
 #[test]
 fn the_new_copy_starts_in_the_original_folder_and_inherits_no_open_files() {
-    use std::os::unix::fs::PermissionsExt;
     let root = crate::test_dirs::tempdir().unwrap();
     let report = root.path().join("report");
     let image = root.path().join("Fluidcraft.AppImage");
     // Stands in for the new AppImage: says where it started, what it was
     // given and whether descriptor 900 (the old keep-alive pipe) is open.
-    std::fs::write(
+    crate::test_scripts::write(
         &image,
         format!(
             "#!/bin/sh\n{{ pwd; echo \"PATH=$PATH\"; echo \"APPDIR=${{APPDIR-unset}}\"; \
              if [ -e /proc/$$/fd/900 ]; then echo inherited; else echo closed; fi; }} > \"{}\"\n",
             report.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     // A descriptor without close-on-exec, as the runtime's pipe is.
     let mut pipe = [0; 2];
     unsafe {

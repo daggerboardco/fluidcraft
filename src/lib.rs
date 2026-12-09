@@ -52,6 +52,8 @@ mod test_dirs_tests;
 #[cfg(any(test, feature = "gui-tests"))]
 #[doc(hidden)]
 pub mod test_mesh;
+#[cfg(test)]
+mod test_scripts;
 pub mod units;
 pub mod update;
 pub mod video;
