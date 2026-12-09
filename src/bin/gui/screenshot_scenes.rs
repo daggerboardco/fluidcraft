@@ -1728,7 +1728,10 @@ fn log_after_close_scenes() {
             "Operation failed: mesh failed quality check: mesh reported invalid by checkMesh"
                 .into();
         shot.frame(&mut app, vec![]);
+        // A study is open, with nothing unsaved to ask about.
+        app.geometry = "model.step".into();
         app.file_close(&shot.ctx);
+        assert!(app.home_page, "closed");
         app.navigate(Route::Setup(GEOMETRY));
         app.output.tab = output_bar::Tab::Log;
         shot.save(&mut app, &dir, &format!("log-after-close-{suffix}"));

@@ -81,6 +81,9 @@ fn export(log: &run_log::Log, answer: file_chooser::Answer) -> Exported {
 impl Workspace {
     /// Another study is opened, or none: its log starts empty.
     pub(super) fn restart_log(&mut self) {
+        // What was said last, such as that the study was saved, is the old
+        // log's.
+        self.record_said();
         self.output.log.retire();
         self.output.log = run_log::Log::default();
         run_log::replace(&self.output.log);

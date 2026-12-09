@@ -196,6 +196,7 @@ fn an_operation_is_logged_in_its_case_and_a_new_study_starts_a_new_log() {
     let _ = job.shutdown_and_join();
     app.output.log.begin_work();
     app.output.log.remark("a step");
+    app.record_said();
     let saved = std::fs::read_to_string(dir.path().join(fluidcraft::run_log::LOG_FILE)).unwrap();
     assert!(saved.contains("[app] Meshing started.\n"), "{saved}");
     app.perform_document_action(documents::Action::New, &ctx);
@@ -356,6 +357,7 @@ fn leaving_a_study_leaves_its_status_and_errors_behind() {
         [Workspace::file_new, Workspace::file_close];
     for leave in leave {
         let mut app = on_log_tab();
+        app.geometry = "model.step".into();
         app.operation = Some(Operation::Mesh);
         app.finish_terminal(&ctx, Err(JobFailure::Operation("the old failure".into())));
         app.detail = "the old detail".into();
@@ -374,7 +376,14 @@ fn leaving_a_study_leaves_its_status_and_errors_behind() {
                 "{text}: {before:?}"
             );
         }
+        // Said just before leaving: in the old log, not the new one.
+        app.status = "the old study was saved".into();
+        let old_log = app.output.log.clone();
         leave(&mut app, &ctx);
+        old_log.read(|lines, _| {
+            let last = lines.back().unwrap();
+            assert!(last.ends_with("[app] the old study was saved"), "{last}");
+        });
         assert!(app.home_page);
         for _ in 0..3 {
             let shown = labels(frame_at(&mut app, &ctx, SIZES[0], vec![]));
@@ -386,4 +395,18 @@ fn leaving_a_study_leaves_its_status_and_errors_behind() {
         app.record_said();
         assert!(lines(&app).contains(&format!("[app] {old}")));
     }
+}
+
+/// With no study open, File → New keeps what the app said at start-up.
+#[test]
+fn a_notice_at_start_up_outlives_file_new() {
+    let ctx = context();
+    let mut app = Workspace {
+        status: "A notice at start-up".into(),
+        ..Default::default()
+    };
+    app.file_new(&ctx);
+    assert_eq!(app.status, "A notice at start-up");
+    app.record_said();
+    assert!(lines(&app).contains(&"[app] A notice at start-up".to_owned()));
 }

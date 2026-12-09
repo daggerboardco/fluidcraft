@@ -96,7 +96,7 @@ mod template_tests;
 #[cfg(test)]
 #[path = "../test_dirs.rs"]
 mod test_dirs;
-/// The status while no study is open.
+/// The status once a study is closed, and until something else is said.
 const NO_STUDY_STATUS: &str = "Choose geometry or a template to begin";
 /// The converter a test's Workspace names by default: none is there, as on
 /// CI, whatever this machine has installed.
