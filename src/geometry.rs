@@ -882,6 +882,35 @@ STL
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn step_to_stl_sync_matches_the_async_conversion() {
+        // #237: the synchronous counterpart of `step_to_stl`, used when a
+        // case-file update re-imports a missing surface: the same normalized
+        // output survives, and the temp STL is removed.
+        use std::os::unix::fs::PermissionsExt;
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let dir = test_dir.path().join("fc-step-sync");
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("part.step");
+        std::fs::write(&input, b"FAKE STEP").unwrap();
+        let output = dir.join("mesh.stl");
+
+        let fake = dir.join("fake-solidcraft.sh");
+        std::fs::write(&fake, FAKE_SOLIDCRAFT).unwrap();
+        let mut perm = std::fs::metadata(&fake).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&fake, perm).unwrap();
+
+        step_to_stl_sync(&input, &output, &fake, 1.0).unwrap();
+        assert!(output.exists(), "output must survive cleanup");
+        let mesh = read_stl(&output).expect("output must be a valid STL");
+        assert_eq!(mesh.triangles.len(), 1);
+        assert_eq!(mesh.triangles[0].v1, [1.0, 0.0, 0.0]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn ascii_roundtrip_preserves_triangle() {
         let test_dir = crate::test_dirs::tempdir().unwrap();
