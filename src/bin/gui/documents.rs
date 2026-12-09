@@ -1668,12 +1668,20 @@ impl Workspace {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Action::New | Action::CloseDocument => {
+                let open = self.study_open();
                 self.restart_log();
                 self.fields = Default::default();
                 self.geometry_tree = Default::default();
                 self.study_tree = Default::default();
                 self.simulations = Default::default();
                 self.documents = Documents::default();
+                // What was said of the last study goes with it, from the
+                // status line and so from the new log (#254); what was said
+                // with none open, such as a notice at start-up, stays.
+                if open {
+                    self.status = super::NO_STUDY_STATUS.into();
+                    self.detail.clear();
+                }
                 self.case.clear();
                 self.geometry.clear();
                 self.mesh = None;

@@ -1710,6 +1710,34 @@ fn log_scenes() {
     }
 }
 
+/// The Log and the status after File → Close on a study whose mesh failed,
+/// back in the empty setup (#254): nothing of the failure is left, as
+/// `log-after-close-*.png`.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn log_after_close_scenes() {
+    let dir = std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("FLUIDCRAFT_SHOTS_DIR");
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    for (size, suffix) in [(SIZE, "large"), (SMALL, "small")] {
+        let mut shot = Shot::at(size);
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(MESH));
+        app.status =
+            "Operation failed: mesh failed quality check: mesh reported invalid by checkMesh"
+                .into();
+        shot.frame(&mut app, vec![]);
+        // A study is open, with nothing unsaved to ask about.
+        app.geometry = "model.step".into();
+        app.file_close(&shot.ctx);
+        assert!(app.home_page, "closed");
+        app.navigate(Route::Setup(GEOMETRY));
+        app.output.tab = output_bar::Tab::Log;
+        shot.save(&mut app, &dir, &format!("log-after-close-{suffix}"));
+    }
+}
+
 /// What the Log holds after a mesh that fails its check: the tools' records
 /// as a run makes them, without running any.
 fn log_a_failed_mesh(app: &mut Workspace) {

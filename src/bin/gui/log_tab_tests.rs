@@ -196,6 +196,7 @@ fn an_operation_is_logged_in_its_case_and_a_new_study_starts_a_new_log() {
     let _ = job.shutdown_and_join();
     app.output.log.begin_work();
     app.output.log.remark("a step");
+    app.record_said();
     let saved = std::fs::read_to_string(dir.path().join(fluidcraft::run_log::LOG_FILE)).unwrap();
     assert!(saved.contains("[app] Meshing started.\n"), "{saved}");
     app.perform_document_action(documents::Action::New, &ctx);
@@ -344,4 +345,68 @@ fn a_failure_is_recorded_once() {
     let lines = lines(&app);
     let count = lines.iter().filter(|l| l.contains("the reason")).count();
     assert_eq!(count, 1, "{lines:?}");
+}
+
+/// File → New and File → Close leave the last study's status and errors
+/// neither shown nor in the new log (#254); a status that comes again in the
+/// next study is in its log.
+#[test]
+fn leaving_a_study_leaves_its_status_and_errors_behind() {
+    let ctx = context();
+    let leave: [fn(&mut Workspace, &egui::Context); 2] =
+        [Workspace::file_new, Workspace::file_close];
+    for leave in leave {
+        let mut app = on_log_tab();
+        app.geometry = "model.step".into();
+        app.operation = Some(Operation::Mesh);
+        app.finish_terminal(&ctx, Err(JobFailure::Operation("the old failure".into())));
+        app.detail = "the old detail".into();
+        app.documents.error = "the old document error".into();
+        app.record_said();
+        let old = app.status.clone();
+        assert!(old.contains("the old failure"), "{old}");
+        let before = lines(&app);
+        for text in [
+            "the old failure",
+            "the old detail",
+            "the old document error",
+        ] {
+            assert!(
+                before.iter().any(|l| l.contains(text)),
+                "{text}: {before:?}"
+            );
+        }
+        // Said just before leaving: in the old log, not the new one.
+        app.status = "the old study was saved".into();
+        let old_log = app.output.log.clone();
+        leave(&mut app, &ctx);
+        old_log.read(|lines, _| {
+            let last = lines.back().unwrap();
+            assert!(last.ends_with("[app] the old study was saved"), "{last}");
+        });
+        assert!(app.home_page);
+        for _ in 0..3 {
+            let shown = labels(frame_at(&mut app, &ctx, SIZES[0], vec![]));
+            assert!(!shown.iter().any(|l| l.contains("the old")), "{shown:?}");
+        }
+        let after = lines(&app);
+        assert!(!after.iter().any(|l| l.contains("the old")), "{after:?}");
+        app.status = old.clone();
+        app.record_said();
+        assert!(lines(&app).contains(&format!("[app] {old}")));
+    }
+}
+
+/// With no study open, File → New keeps what the app said at start-up.
+#[test]
+fn a_notice_at_start_up_outlives_file_new() {
+    let ctx = context();
+    let mut app = Workspace {
+        status: "A notice at start-up".into(),
+        ..Default::default()
+    };
+    app.file_new(&ctx);
+    assert_eq!(app.status, "A notice at start-up");
+    app.record_said();
+    assert!(lines(&app).contains(&"[app] A notice at start-up".to_owned()));
 }
