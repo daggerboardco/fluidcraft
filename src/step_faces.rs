@@ -89,6 +89,59 @@ const FINGERPRINT_TOLERANCE: f64 = 1e-4;
 /// Whether `saved` fingerprints describe the faces summarised, one for one:
 /// each area within [`FINGERPRINT_TOLERANCE`] of the total area, each centre
 /// within it of the model's characteristic length (√ total area).
+/// Each body's faces' fingerprints, by body number (#165): what a saved
+/// body name is checked against when the model is read again.
+pub fn per_body_fingerprints(
+    summaries: &[FaceSummary],
+    bodies: &[usize],
+) -> Vec<Vec<FaceFingerprint>> {
+    let count = body_count(bodies);
+    let mut out = vec![Vec::new(); count];
+    for (face, body) in summaries.iter().zip(bodies) {
+        if *body < count {
+            out[*body].push(face.fingerprint());
+        }
+    }
+    out
+}
+
+/// Whether a saved body's faces still describe a body: each area within
+/// [`FINGERPRINT_TOLERANCE`] of the body's total area, each centre within
+/// it of the body's characteristic length.
+fn body_fingerprints_match(saved: &[FaceFingerprint], now: &[FaceFingerprint]) -> bool {
+    let total: f64 = now.iter().map(|f| f[0]).sum();
+    let (area_tol, length_tol) = (
+        FINGERPRINT_TOLERANCE * total,
+        FINGERPRINT_TOLERANCE * total.sqrt(),
+    );
+    saved.len() == now.len()
+        && saved.iter().zip(now).all(|(saved, now)| {
+            (saved[0] - now[0]).abs() <= area_tol
+                && (1..4).all(|i| (saved[i] - now[i]).abs() <= length_tol)
+        })
+}
+
+/// Which saved bodies are still the same bodies (#165): for each saved
+/// body, the one body now it matches by its faces' fingerprints, or
+/// `None` when it changed or two bodies could match.
+pub fn match_bodies(
+    saved: &[Vec<FaceFingerprint>],
+    now: &[Vec<FaceFingerprint>],
+) -> Vec<Option<usize>> {
+    saved
+        .iter()
+        .map(|saved| {
+            let hits: Vec<usize> = now
+                .iter()
+                .enumerate()
+                .filter(|(_, now)| body_fingerprints_match(saved, now))
+                .map(|(index, _)| index)
+                .collect();
+            (hits.len() == 1).then(|| hits[0])
+        })
+        .collect()
+}
+
 pub fn fingerprints_match(saved: &[FaceFingerprint], faces: &[FaceSummary]) -> bool {
     let total: f64 = faces.iter().map(|f| f.area).sum();
     let (area_tol, length_tol) = (
@@ -1230,6 +1283,60 @@ pub(crate) mod tests {
         assert!(fingerprints_match(&shifted(0.), &faces));
         assert!(fingerprints_match(&shifted(5e-5), &faces));
         assert!(!fingerprints_match(&shifted(2e-4), &faces));
+    }
+
+    /// #165: a saved body name follows its body across a re-read: each
+    /// saved body matches the one body now it still describes. A changed
+    /// body, a body whose faces changed in number, and a body that could
+    /// match more than one body now are `None` (dropped, not guessed).
+    #[test]
+    fn saved_bodies_are_matched_by_their_faces_fingerprints() {
+        let summary = |area: f64, z: f64| FaceSummary {
+            area,
+            centroid: [0., 0., z],
+            normal: None,
+        };
+        let per_body =
+            |summaries: &[FaceSummary], bodies: &[usize]| per_body_fingerprints(summaries, bodies);
+        // Two bodies: one face each, areas 1 and 2.
+        let saved_summaries = [summary(1., 0.), summary(2., 5.)];
+        let saved = per_body(&saved_summaries, &[0, 1]);
+        // The same model read again: each body matches itself.
+        assert_eq!(match_bodies(&saved, &saved), [Some(0), Some(1)]);
+        // The bodies swapped: each name follows its own body.
+        let swapped = per_body(&saved_summaries, &[1, 0]);
+        assert_eq!(match_bodies(&saved, &swapped), [Some(1), Some(0)]);
+        // A slightly re-tessellated body still matches.
+        let jittered: Vec<FaceSummary> = saved_summaries
+            .iter()
+            .map(|f| FaceSummary {
+                area: f.area * (1. + 1e-6),
+                centroid: [f.centroid[0], f.centroid[1], f.centroid[2] * (1. + 1e-6)],
+                normal: None,
+            })
+            .collect();
+        assert_eq!(
+            match_bodies(&saved, &per_body(&jittered, &[0, 1])),
+            [Some(0), Some(1)]
+        );
+        // The second body changed beyond tolerance: it no longer matches.
+        let changed = [summary(1., 0.), summary(9., 5.)];
+        assert_eq!(
+            match_bodies(&saved, &per_body(&changed, &[0, 1])),
+            [Some(0), None]
+        );
+        // The second body's faces changed in number: no match.
+        let extra = [summary(1., 0.), summary(1., 5.), summary(1., 9.)];
+        assert_eq!(
+            match_bodies(&saved, &per_body(&extra, &[0, 1, 1])),
+            [Some(0), None]
+        );
+        // Two bodies now that both describe a saved body: ambiguous, none.
+        let twins = per_body(&[summary(1., 0.), summary(1., 0.)], &[0, 1]);
+        assert_eq!(
+            match_bodies(&per_body(&[summary(1., 0.)], &[0]), &twins),
+            [None]
+        );
     }
 
     #[test]

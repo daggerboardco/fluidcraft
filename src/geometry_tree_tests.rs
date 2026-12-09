@@ -356,3 +356,90 @@ fn show_all_parts_shows_every_body_and_says_whether_any_was_hidden() {
     assert!(!hidden.show_all_parts(), "nothing left to show");
     assert_eq!(hidden.value()["hidden"], serde_json::json!(["body"]));
 }
+
+/// #165: a body's custom name round-trips through its saved form.
+#[test]
+fn body_names_round_trip_through_their_saved_form() {
+    let mut names = Names::default();
+    assert!(names.is_empty());
+    assert!(names.set(&Key::Part(1), "Heater"));
+    assert!(names.set(&Key::Part(2), "Housing"));
+    assert_eq!(names.get(&Key::Part(1)), Some("Heater"));
+    assert_eq!(names.get(&Key::Part(2)), Some("Housing"));
+    assert!(names.get(&Key::Part(3)).is_none());
+    let value = names.value();
+    let read = Names::from_value(&serde_json::json!({ "version": 1, "names": value }));
+    assert_eq!(read, names);
+    assert_eq!(read.len(), 2);
+}
+
+/// #165: blank and over-long names are refused; a name at the limit is kept.
+#[test]
+fn body_names_refuse_blank_and_over_long_names() {
+    let mut names = Names::default();
+    assert!(!names.set(&Key::Part(1), ""));
+    assert!(!names.set(&Key::Part(1), &"n".repeat(MAX_NAME + 1)));
+    assert!(names.is_empty());
+    assert!(names.set(&Key::Part(1), &"n".repeat(MAX_NAME)));
+    assert_eq!(names.get(&Key::Part(1)).map(str::len), Some(MAX_NAME));
+}
+
+/// #165: names of pieces no longer in the model are dropped, so only
+/// current pieces count toward the cap.
+#[test]
+fn body_names_prune_pieces_no_longer_there() {
+    let mut names = Names::default();
+    for n in 1..=3 {
+        assert!(names.set(&Key::Part(n), &format!("B{n}")));
+    }
+    names.prune(&[Key::Part(1), Key::Part(3)]);
+    assert_eq!(names.get(&Key::Part(2)), None);
+    assert_eq!(names.get(&Key::Part(1)), Some("B1"));
+    assert_eq!(names.get(&Key::Part(3)), Some("B3"));
+    names.remove(&Key::Part(1));
+    assert!(names.get(&Key::Part(1)).is_none());
+}
+
+/// #165: the cap holds; damaged and unknown saved entries are skipped and
+/// a newer saved version is ignored.
+#[test]
+fn hostile_saved_body_names_are_bounded_and_skipped() {
+    let mut full = Names::default();
+    for n in 0..MAX_NAMES {
+        assert!(full.set(&Key::Part(n as u32 + 1), &format!("B{n}")));
+    }
+    // Full: one more distinct key is refused, an existing key may change.
+    assert!(!full.set(&Key::Part(MAX_NAMES as u32 + 1), "one more"));
+    assert!(full.set(&Key::Part(1), "changed"));
+
+    let hostile = Names::from_value(&serde_json::json!({
+        "version": 1,
+        "names": {
+            "body:1": "ok",
+            "body:2": "",
+            "body:3": 5,
+            "nonsense": "skipped",
+            "body:4": null,
+        },
+    }));
+    assert_eq!(hostile.len(), 1);
+    assert_eq!(hostile.get(&Key::Part(1)), Some("ok"));
+
+    let newer = Names::from_value(&serde_json::json!({
+        "version": 2,
+        "names": { "body:1": "ignored" },
+    }));
+    assert!(newer.is_empty());
+
+    // More than the cap saved: at most MAX_NAMES are kept.
+    let many: serde_json::Map<String, serde_json::Value> = (0..MAX_NAMES + 10)
+        .map(|n| {
+            (
+                format!("body:{}", n + 1),
+                serde_json::json!(format!("B{n}")),
+            )
+        })
+        .collect();
+    let kept = Names::from_value(&serde_json::json!({ "version": 1, "names": many }));
+    assert_eq!(kept.len(), MAX_NAMES);
+}

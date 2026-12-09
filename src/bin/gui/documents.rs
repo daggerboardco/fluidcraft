@@ -581,17 +581,22 @@ impl Workspace {
                 "face_names": self.face_names,
                 "face_name_choices": self.face_name_choices,
                 "face_fingerprints": self.face_fingerprints,
+                "body_fingerprints": self.body_fingerprints,
                 "domain_setup": merge_owned_metadata(
                     &self.documents.setup_metadata["domain_setup"],
                     &self.documents.domain_baseline,
                     self.domain.metadata_value())}),
         )
     }
-    /// The hidden set as saved, with how its bodies are numbered (#39).
+    /// The hidden set and the renamed bodies as saved, with how its
+    /// bodies are numbered (#39) and each body's name (#165).
     pub(super) fn hidden_value(&self) -> serde_json::Value {
         let mut value = self.geometry_tree.hidden.value();
         if self.bodies_from_file {
             value["bodies"] = serde_json::json!("file");
+        }
+        if !self.geometry_tree.names.is_empty() {
+            value["names"] = self.geometry_tree.names.value();
         }
         value
     }
@@ -751,6 +756,28 @@ impl Workspace {
                             *out.get_mut(i)? = v.as_f64()?;
                         }
                         (f.len() == 4).then_some(out)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Each body's faces' fingerprints (#165): a body's saved name
+        // applies only while its faces still match.
+        let fingerprint = |f: &serde_json::Value| {
+            let f = f.as_array()?;
+            let mut out = [0.; 4];
+            for (i, v) in f.iter().enumerate() {
+                *out.get_mut(i)? = v.as_f64()?;
+            }
+            (f.len() == 4).then_some(out)
+        };
+        self.body_fingerprints = setup["body_fingerprints"]
+            .as_array()
+            .map(|bodies| {
+                bodies
+                    .iter()
+                    .filter_map(|body| {
+                        body.as_array()
+                            .map(|faces| faces.iter().filter_map(fingerprint).collect())
                     })
                     .collect()
             })
@@ -1475,9 +1502,11 @@ impl Workspace {
         self.fields.slices = fluidcraft::slices::Slices::from_value(&view["slices"]);
         self.fields.legend_units =
             serde_json::from_value(view["result_units"].clone()).unwrap_or_default();
-        // A document from before the geometry tree hides nothing.
+        // A document from before the geometry tree hides nothing, and from
+        // before bodies could be renamed holds no names.
         self.geometry_tree = super::geometry_tree::GeometryTree {
             hidden: fluidcraft::geometry_tree::Hidden::from_value(&view["geometry"]),
+            names: fluidcraft::geometry_tree::Names::from_value(&view["geometry"]),
             ..Default::default()
         };
         // How the saved hidden bodies are numbered (#39).
@@ -4350,6 +4379,64 @@ mod tests {
         let doc = legacy.documents.document.as_ref().unwrap();
         assert!(doc.dirty());
         assert_eq!(doc.manifest().view["geometry"]["hidden"][0], "body");
+        Ok(())
+    }
+    /// Body names (#165) are saved with the document's view and reopen as
+    /// they were; a document from before renaming holds no names and
+    /// opening it alone changes nothing; a rename is then saved.
+    #[test]
+    fn body_names_are_saved_and_reopen() -> anyhow::Result<()> {
+        use fluidcraft::geometry_tree::Key;
+        let root = crate::test_dirs::tempdir()?;
+        let path = root.path().join("named-bodies.flc");
+        let mut app = Workspace::default();
+        assert!(app.geometry_tree.names.set(&Key::Part(1), "Heater"));
+        assert!(app.geometry_tree.names.set(&Key::Part(2), "Housing"));
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        let saved = serde_json::to_value(Document::open(&path, Default::default())?.manifest())?;
+        assert_eq!(
+            saved["view"]["geometry"]["names"],
+            serde_json::json!({ "body:1": "Heater", "body:2": "Housing" })
+        );
+        let mut reopened = Workspace::default();
+        reopened.open_document(path.clone(), false)?;
+        assert_eq!(
+            reopened.geometry_tree.names.get(&Key::Part(1)),
+            Some("Heater")
+        );
+        assert_eq!(
+            reopened.geometry_tree.names.get(&Key::Part(2)),
+            Some("Housing")
+        );
+        reopened.sync_document(false)?;
+        assert!(!reopened.documents.document.as_ref().unwrap().dirty());
+        // A document from before renaming holds no names: opening it alone
+        // changes nothing.
+        let db = rusqlite::Connection::open(&path)?;
+        let bytes: Vec<u8> = db.query_row("SELECT data FROM manifest", [], |r| r.get(0))?;
+        let mut metadata: serde_json::Value = serde_json::from_slice(&bytes)?;
+        metadata["view"]["geometry"] = serde_json::json!({ "version": 1, "hidden": [] });
+        db.execute(
+            "UPDATE manifest SET data=?1",
+            [serde_json::to_vec(&metadata)?],
+        )?;
+        let mut legacy = Workspace::default();
+        legacy.open_document(path.clone(), false)?;
+        assert!(legacy.geometry_tree.names.is_empty());
+        legacy.sync_document(false)?;
+        let doc = legacy.documents.document.as_ref().unwrap();
+        assert!(!doc.dirty(), "opening alone changes nothing");
+        assert!(doc.manifest().view["geometry"].get("names").is_none());
+        // A rename is then saved.
+        legacy.geometry_tree.names.set(&Key::Body, "Main");
+        legacy.sync_document(false)?;
+        let doc = legacy.documents.document.as_ref().unwrap();
+        assert!(doc.dirty());
+        assert_eq!(
+            doc.manifest().view["geometry"]["names"],
+            serde_json::json!({ "body": "Main" })
+        );
         Ok(())
     }
     /// Slices are saved with the document's view and reopen as they were;

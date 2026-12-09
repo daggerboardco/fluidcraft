@@ -11,28 +11,50 @@
 //! Edit material…, which opens the Edit material dialog for it; the menu
 //! never lists the materials themselves. It also has Initial condition…
 //! (#151), for a fluid body.
+//!
+//! Renaming (#165): a body's row can be renamed in place (right-click →
+//! Rename, F2, or a slower second click on the label). The name replaces
+//! "Body N" wherever the body is named, is saved with the document view,
+//! and follows the body across a re-import when the bodies still match by
+//! their faces' fingerprints. Names are unique and non-empty; renaming is
+//! a named, undoable command (ADR 0015).
 use super::*;
 use fluidcraft::geometry_tree::{self as tree, Key, Piece};
 use kit::menu::Item;
 
-/// The Geometry stage's tree state: what is hidden (saved), which piece is
-/// selected, and where keyboard focus goes next.
+/// The Geometry stage's tree state: what is hidden and what bodies are
+/// named (saved), which piece is selected, and where keyboard focus goes
+/// next.
 #[derive(Default)]
 pub(super) struct GeometryTree {
     pub(super) hidden: tree::Hidden,
+    /// Each renamed body's name, by piece key (#165).
+    pub(super) names: tree::Names,
     pub(super) selected: Option<Key>,
     /// The rows drawn last frame: rect, piece index and label.
     pub(super) rows: Vec<(Rect, u32, String)>,
 }
 
-/// A row's context menu: Show or Hide, then Edit material… and Initial
-/// condition… for a piece that takes a material.
+/// Whether a piece is a body that can be renamed (#165): the model's one
+/// body, or one of several. Boundary regions are named by the model, and
+/// the External volume is not a body.
+pub(super) fn renamable(piece: &Piece) -> bool {
+    matches!(piece.key, Key::Body | Key::Part(_))
+}
+
+/// A row's context menu: Rename for a body, then Show or Hide, then Edit
+/// material… and Initial condition… for a piece that takes a material.
 pub(super) fn menu_items(piece: &Piece, visible: bool) -> Vec<Item> {
-    let mut items = vec![if visible {
+    let mut items = Vec::new();
+    if renamable(piece) {
+        items.push(Item::action("rename", "Rename", ""));
+        items.push(Item::sep());
+    }
+    items.push(if visible {
         Item::action("hide", &format!("Hide {}", piece.label), "")
     } else {
         Item::action("show", &format!("Show {}", piece.label), "")
-    }];
+    });
     // External flow's External volume: its settings (#169).
     if piece.key == Key::FlowBox {
         items.push(Item::action(
@@ -58,17 +80,24 @@ pub(super) fn menu_items(piece: &Piece, visible: bool) -> Vec<Item> {
 }
 
 impl Workspace {
-    /// The geometry pieces in tree order.
+    /// The geometry pieces in tree order, each with its custom name (#165)
+    /// in place of its default label.
     pub(super) fn geometry_pieces(&self) -> Vec<Piece> {
         let regions = self.regions.as_deref().unwrap_or_default();
-        tree::pieces(tree::Source {
+        let mut pieces = tree::pieces(tree::Source {
             geometry: !self.geometry.trim().is_empty(),
             internal: self.domain.internal(),
             regions,
             bodies: self.body_count(),
             // External flow's External volume, a piece of the Design (#169).
             flow_box: true,
-        })
+        });
+        for piece in &mut pieces {
+            if let Some(name) = self.geometry_tree.names.get(&piece.key) {
+                piece.label = name.to_owned();
+            }
+        }
+        pieces
     }
 
     /// How many bodies the model has (#147): a STEP model's, from its
@@ -122,6 +151,10 @@ impl Workspace {
         };
         let menu = if piece.key == Key::FlowBox {
             "Enter for its settings; Shift+F10 for Show, External volume, Edit material and Initial condition"
+        } else if renamable(piece) && piece.kind.material().is_some() {
+            "Shift+F10 for Rename, Show, Edit material and Initial condition"
+        } else if renamable(piece) {
+            "Shift+F10 for Rename and Show"
         } else if piece.kind.material().is_some() {
             "Shift+F10 for Show, Edit material and Initial condition"
         } else {
@@ -222,6 +255,111 @@ impl Workspace {
         self.geometry_tree.selected = Some(piece.key);
     }
 
+    /// Rename a body (#165): the name replaces "Body N" wherever the body
+    /// is named. Renaming changes no setting: materials, hidden state and
+    /// starting values stay keyed as they are. Blank and duplicate names
+    /// are refused, keeping the old name. A named, undoable command
+    /// (ADR 0015).
+    pub(super) fn rename_piece(&mut self, key: &Key, name: &str) {
+        let Some(piece) = self.geometry_pieces().into_iter().find(|p| &p.key == key) else {
+            return;
+        };
+        if !renamable(&piece) {
+            return;
+        }
+        let name = name.trim();
+        if name.is_empty() {
+            self.status = format!("{} keeps its name: a name cannot be empty.", piece.label);
+            return;
+        }
+        if name.chars().count() > tree::MAX_NAME {
+            self.status = format!(
+                "{} keeps its name: a name is at most {} characters.",
+                piece.label,
+                tree::MAX_NAME
+            );
+            return;
+        }
+        if name == piece.label {
+            return;
+        }
+        // Names are unique within the design: no other piece may show it.
+        if let Some(other) = self
+            .geometry_pieces()
+            .into_iter()
+            .find(|p| p.key != piece.key && p.label == name)
+        {
+            self.status = format!(
+                "{} cannot be named {}: {} already has that name.",
+                piece.label, name, other.label
+            );
+            return;
+        }
+        let mut names = self.geometry_tree.names.clone();
+        if !names.set(key, name) {
+            self.status = format!(
+                "{} keeps its name: too many bodies are named (at most {}).",
+                piece.label,
+                tree::MAX_NAMES
+            );
+            return;
+        }
+        self.execute(
+            super::commands::RENAME_BODY,
+            super::commands::Change::BodyNames(names),
+        );
+        self.status = format!("{} renamed to {}.", piece.label, name);
+    }
+
+    /// Move each saved body name to the body it still matches (#165): a
+    /// name whose body's faces no longer match any body now is dropped,
+    /// and its old name is returned (so Messages can say which were
+    /// dropped). `now` holds each body's faces' fingerprints, by body.
+    pub(super) fn rematch_body_names(
+        &mut self,
+        now: &[Vec<fluidcraft::step_faces::FaceFingerprint>],
+    ) -> Vec<String> {
+        let mut dropped = Vec::new();
+        if self.geometry_tree.names.is_empty() {
+            return dropped;
+        }
+        let mapping = fluidcraft::step_faces::match_bodies(&self.body_fingerprints, now);
+        let mut names = tree::Names::default();
+        for (key, name) in self.geometry_tree.names.iter() {
+            let Some(key) = Key::parse(key) else { continue };
+            // The saved body's fingerprint index: Part(n) is body n-1;
+            // the whole model's name is its one body's.
+            let index = match key {
+                Key::Part(n) if n >= 1 => n as usize - 1,
+                Key::Body => 0,
+                _ => {
+                    // Not a body (should not happen): keep it as it is.
+                    names.set(&key, name);
+                    continue;
+                }
+            };
+            match mapping.get(index).and_then(|hit| hit.as_ref()) {
+                Some(&matched) => {
+                    let new_key = if matches!(key, Key::Body) {
+                        Key::Body
+                    } else {
+                        Key::Part(matched as u32 + 1)
+                    };
+                    if names.get(&new_key).is_some() {
+                        // Two saved bodies matched one body now: keep the
+                        // first, drop the rest.
+                        dropped.push(name.clone());
+                    } else if !names.set(&new_key, name) {
+                        dropped.push(name.clone());
+                    }
+                }
+                None => dropped.push(name.clone()),
+            }
+        }
+        self.geometry_tree.names = names;
+        dropped
+    }
+
     /// A Design study tree event on a geometry row (`index` in tree order).
     pub(super) fn geometry_row_event(&mut self, index: u32, event: GeometryEvent) {
         let Some(piece) = self.geometry_pieces().into_iter().nth(index as usize) else {
@@ -230,6 +368,7 @@ impl Workspace {
         match event {
             GeometryEvent::Select => self.select_piece(&piece.key),
             GeometryEvent::Visible(visible) => self.set_piece_visible(&piece.key, visible),
+            GeometryEvent::Rename(text) => self.rename_piece(&piece.key, &text),
             GeometryEvent::Menu { action, .. } => match action.as_str() {
                 geometry_dialogs::action::EXTERNAL_VOLUME => {
                     let back = self
@@ -240,6 +379,9 @@ impl Workspace {
                         .map(|r| r.widget);
                     self.open_volume_settings(back);
                 }
+                "rename" => self
+                    .browser
+                    .request_rename(study_tree::child_id(GEOMETRY, index)),
                 "show" => self.set_piece_visible(&piece.key, true),
                 "hide" => self.set_piece_visible(&piece.key, false),
                 "edit_material" => {
@@ -270,7 +412,11 @@ impl Workspace {
 pub(super) enum GeometryEvent {
     Select,
     Visible(bool),
-    Menu { action: String },
+    Menu {
+        action: String,
+    },
+    /// The name editor kept `text` (#165).
+    Rename(String),
 }
 
 #[cfg(all(test, feature = "gui-tests"))]

@@ -85,6 +85,8 @@ pub(super) const REFINE_NEAR_MODEL: &str = "Refine near the model";
 pub(super) const DONT_REFINE_NEAR_MODEL: &str = "Don't refine near the model";
 /// The name of switching between Internal flow and External flow (#125).
 pub(super) const CHANGE_FLOW_TYPE: &str = "Change flow type";
+/// The name of renaming a body in the geometry tree (#165).
+pub(super) const RENAME_BODY: &str = "Rename body";
 /// Import geometry commands, newest first, that keep the bytes of the
 /// model they replaced and of its preview (see the module documentation).
 const KEPT_MODELS: usize = 4;
@@ -127,6 +129,9 @@ pub(super) enum Change {
     Mesh(Box<super::mesh_sizes::MeshState>),
     /// The flow type with what switching it moves (Change flow type, #125).
     Flow(Box<FlowState>),
+    /// Every body's custom name, whole (#165): one command covers the
+    /// rename, so Undo and Redo restore it.
+    BodyNames(fluidcraft::geometry_tree::Names),
     /// Several values changed by one command, written in order and undone
     /// together: Edit material with the units it keeps (#174).
     Several(Vec<Change>),
@@ -193,6 +198,12 @@ pub(super) struct ModelState {
     pub(super) names: Vec<String>,
     pub(super) fingerprints: Vec<fluidcraft::step_faces::FaceFingerprint>,
     pub(super) hidden: fluidcraft::geometry_tree::Hidden,
+    /// Each body's custom name (#165), as the import left it: an import
+    /// keeps the names before it, so Undo of the import puts them back.
+    pub(super) body_names: fluidcraft::geometry_tree::Names,
+    /// Each body's faces' fingerprints (#165), as the import left them: a
+    /// re-read matches the saved names against them.
+    pub(super) body_fingerprints: Vec<Vec<fluidcraft::step_faces::FaceFingerprint>>,
     /// Each body's material (#149): a model read as several bodies moves
     /// the whole model's material to them, which Undo puts back.
     pub(super) materials: fluidcraft::material_library::StudyMaterials,
@@ -290,6 +301,8 @@ impl std::fmt::Debug for ModelState {
             )
             .field("names", &self.names)
             .field("hidden", &self.hidden)
+            .field("body_names", &self.body_names)
+            .field("body_fingerprints", &self.body_fingerprints.len())
             .field("materials", &self.materials)
             .field("volume", &self.volume)
             .field("unplaced", &self.unplaced)
@@ -493,6 +506,7 @@ impl Workspace {
             Change::Mesh(_) => Change::Mesh(Box::new(self.mesh_state())),
             Change::Volume(_) => Change::Volume(self.volume_state()),
             Change::Flow(_) => Change::Flow(Box::new(self.flow_state())),
+            Change::BodyNames(_) => Change::BodyNames(self.geometry_tree.names.clone()),
             Change::Several(changes) => {
                 Change::Several(changes.iter().map(|c| self.current(c)).collect())
             }
@@ -548,6 +562,8 @@ impl Workspace {
             names: self.face_names.clone(),
             fingerprints: self.face_fingerprints.clone(),
             hidden: self.geometry_tree.hidden.clone(),
+            body_names: self.geometry_tree.names.clone(),
+            body_fingerprints: self.body_fingerprints.clone(),
             materials: self.materials.clone(),
             copy: PrivateCopy::default(),
             volume: self.volume_state(),
@@ -651,6 +667,8 @@ impl Workspace {
         self.face_fingerprints = state.fingerprints.clone();
         self.face_selection.clear();
         self.geometry_tree.hidden = state.hidden.clone();
+        self.geometry_tree.names = state.body_names.clone();
+        self.body_fingerprints = state.body_fingerprints.clone();
         self.geometry_tree.selected = None;
         self.materials = state.materials.clone();
         self.domain.unplaced = state.unplaced.clone();
@@ -731,6 +749,8 @@ impl Workspace {
                         after.preview = state.preview.clone();
                         after.names = state.names.clone();
                         after.fingerprints = state.fingerprints.clone();
+                        after.body_names = state.body_names.clone();
+                        after.body_fingerprints = state.body_fingerprints.clone();
                     }
                     return;
                 }
@@ -883,6 +903,7 @@ impl Workspace {
                 self.put_volume(&state.volume);
                 self.mark_flow_review(was);
             }
+            Change::BodyNames(names) => self.geometry_tree.names = names.clone(),
             Change::Several(changes) => {
                 let Change::Several(from) = from else {
                     unreachable!("both ends of a command are the same kind")
@@ -1045,6 +1066,14 @@ impl Workspace {
                     "External flow"
                 };
                 format!("Flow type: {flow}.")
+            }
+            Change::BodyNames(names) => {
+                if names.is_empty() {
+                    "No bodies named.".into()
+                } else {
+                    let named: Vec<&str> = names.iter().map(|(_, name)| name.as_str()).collect();
+                    format!("Body names: {}.", named.join(", "))
+                }
             }
             // The first change is what the command is named after; the
             // units it keeps go with it unannounced.
