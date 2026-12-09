@@ -1318,7 +1318,7 @@ async fn write_files(
 /// ([`crate::domain::RefinementRegion`]), whose shapes are named
 /// `region_<name>`, so a model can't take a region's name. The box's patch
 /// names before #182 stay reserved too, so a model is named as it was.
-fn imported_surface_name(input: &Path) -> String {
+pub(crate) fn imported_surface_name(input: &Path) -> String {
     const EARLIER: [&str; 5] = ["inlet", "outlet", "lowerWall", "upperWall", "sideWalls"];
     let name = input.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let reserved = crate::domain::BOX_PATCHES;

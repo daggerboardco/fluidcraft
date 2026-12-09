@@ -484,6 +484,14 @@ impl Workspace {
             None
         };
         let initial = self.case_initial().map_err(|why| anyhow::anyhow!(why))?;
+        // #237: an External-flow case whose surface STL went missing
+        // re-imports it from the open model instead of meshing a plain box;
+        // a missing or unconvertible source refuses the update.
+        let source = (!internal && !self.geometry.trim().is_empty()).then(|| OwnedSource {
+            path: self.geometry.clone().into(),
+            scale: self.scale,
+            solidcraft: self.converter.clone(),
+        });
         Ok(OwnedSettings {
             initial,
             environment_pressure_pa: self.materials.environment.pressure_pa,
@@ -491,6 +499,7 @@ impl Workspace {
             layers: self.layers && !internal,
             material,
             surface,
+            source,
             solve: self.solve_settings.settings,
             faces: self.domain.setup.faces.clone(),
         })
@@ -567,10 +576,20 @@ struct OwnedSettings {
     layers: bool,
     material: Option<fluidcraft::materials::Snapshot>,
     surface: Option<(std::path::PathBuf, f64)>,
+    /// The source model an External-flow case re-imports from (#237).
+    source: Option<OwnedSource>,
     initial: fluidcraft::initial::Initial,
     environment_pressure_pa: f64,
     solve: fluidcraft::solve_settings::SolveSettings,
     faces: fluidcraft::domain::ExternalFaces,
+}
+
+/// The open model an External-flow case was made from, owned for the worker
+/// thread (#237).
+struct OwnedSource {
+    path: std::path::PathBuf,
+    scale: f32,
+    solidcraft: Option<std::path::PathBuf>,
 }
 
 impl OwnedSettings {
@@ -582,6 +601,11 @@ impl OwnedSettings {
                 layers: self.layers,
                 material: self.material.as_ref(),
                 surface: self.surface.as_ref().map(|(p, s)| (p.as_path(), *s)),
+                source: self.source.as_ref().map(|s| case_update::SourceModel {
+                    path: s.path.as_path(),
+                    scale: s.scale,
+                    solidcraft: s.solidcraft.as_deref(),
+                }),
                 initial: self.initial,
                 environment_pressure_pa: self.environment_pressure_pa,
                 solve: self.solve,

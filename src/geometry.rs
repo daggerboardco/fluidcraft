@@ -569,13 +569,8 @@ pub async fn step_to_stl(
     let staging = reserve_export_directory(parent)?;
     let tmp = temp_stl_path(&staging.join("geometry.stl"));
     crate::cancellation::check()?;
-    let args = vec![
-        solidcraft_bin.to_string_lossy().into_owned(),
-        "run".into(),
-        input.to_string_lossy().into_owned(),
-        "--out".into(),
-        tmp.to_string_lossy().into_owned(),
-    ];
+    let mut args = vec![solidcraft_bin.to_string_lossy().into_owned()];
+    args.extend(solidcraft_run_args(input, &tmp));
     let status = crate::cancellation::output(&args, None)
         .await
         .with_context(|| format!("failed to run {}", solidcraft_bin.display()))?;
@@ -593,6 +588,68 @@ pub async fn step_to_stl(
 
     let mesh = read_stl(&tmp)?;
     crate::cancellation::check()?;
+    write_stl_ascii(output, &mesh, scale)?;
+
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_dir(&staging);
+    Ok(())
+}
+
+/// The `solidcraft-cli run` arguments converting `input` into `tmp`, shared
+/// by [`step_to_stl`] and [`step_to_stl_sync`].
+fn solidcraft_run_args(input: &Path, tmp: &Path) -> Vec<String> {
+    vec![
+        "run".into(),
+        input.to_string_lossy().into_owned(),
+        "--out".into(),
+        tmp.to_string_lossy().into_owned(),
+    ]
+}
+
+/// Convert a STEP file to a normalized ASCII STL via the solidcraft CLI,
+/// synchronously: the counterpart of [`step_to_stl`] for callers without a
+/// runtime, such as a case-file update re-importing a missing surface (#237).
+/// It cannot be cancelled mid-run; the caller waits for it to finish.
+pub fn step_to_stl_sync(
+    input: &Path,
+    output: &Path,
+    solidcraft_bin: &Path,
+    scale: f32,
+) -> Result<()> {
+    validate_scale(scale)?;
+    if !input.exists() {
+        return Err(FluidcraftError::Geometry(format!(
+            "input STEP file not found: {}",
+            input.display()
+        ))
+        .into());
+    }
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+
+    // solidcraft writes its own STL next to the requested output; read that
+    // back and normalize into `output`. The temp path must differ from `output`.
+    let staging = reserve_export_directory(parent)?;
+    let tmp = temp_stl_path(&staging.join("geometry.stl"));
+    let status = std::process::Command::new(solidcraft_bin)
+        .args(solidcraft_run_args(input, &tmp))
+        .output()
+        .with_context(|| format!("failed to run {}", solidcraft_bin.display()))?;
+
+    if !status.status.success() {
+        let stderr = String::from_utf8_lossy(&status.stderr);
+        return Err(FluidcraftError::Geometry(format!(
+            "solidcraft failed to convert STEP (exit {}): {}",
+            status.status.code().unwrap_or(-1),
+            stderr.trim()
+        ))
+        .into());
+    }
+
+    let mesh = read_stl(&tmp)?;
     write_stl_ascii(output, &mesh, scale)?;
 
     let _ = std::fs::remove_file(&tmp);
