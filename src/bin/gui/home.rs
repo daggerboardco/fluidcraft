@@ -797,7 +797,28 @@ impl Workspace {
                             }
                             self.bodies_from_file = true;
                         }
+                        // Body names (#165) follow their bodies across a
+                        // re-read: each saved name's body is matched by its
+                        // faces' fingerprints, as face names are. A body
+                        // that no longer matches falls back to "Body N",
+                        // and Messages says which names were dropped.
+                        let fingerprints = fluidcraft::step_faces::per_body_fingerprints(
+                            &faces.summaries,
+                            &faces.bodies,
+                        );
                         self.step_faces = Some(faces);
+                        let dropped = self.rematch_body_names(&fingerprints);
+                        self.body_fingerprints = fingerprints;
+                        if !dropped.is_empty() {
+                            let note = format!(
+                                "Body names {} no longer match the model, so those bodies show their default names again.",
+                                dropped.join(", ")
+                            );
+                            self.body_note = Some(match self.body_note.take() {
+                                Some(previous) => format!("{previous} {note}"),
+                                None => note,
+                            });
+                        }
                         // An older document's hidden model is every body,
                         // and so are its material (#149) and starting values.
                         self.migrate_body_keys();

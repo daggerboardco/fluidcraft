@@ -107,7 +107,7 @@ fn the_tree_lists_the_pieces_of_each_geometry_under_geometry() {
         assert!(row(&app, "wall").left() >= row(&app, "Fluid region").left() - 0.5);
         assert_eq!(
             description(out, "Fluid region"),
-            "Shown. Fluid region. Material: Unassigned. Shift+F10 for Show, Edit material and Initial condition."
+            "Shown. Fluid region. Material: Unassigned. Shift+F10 for Rename, Show, Edit material and Initial condition."
         );
         let out = frame_at(&mut app, &ctx, size, vec![]);
         assert_eq!(
@@ -122,7 +122,7 @@ fn the_tree_lists_the_pieces_of_each_geometry_under_geometry() {
         assert_eq!(row_names(&app), ["Body", "External volume"], "{size:?}");
         assert_eq!(
             description(out, "Body"),
-            "Shown. Solid body. Material: Unassigned. Shift+F10 for Show, Edit material and Initial condition."
+            "Shown. Solid body. Material: Unassigned. Shift+F10 for Rename, Show, Edit material and Initial condition."
         );
         // No geometry: the External volume alone (#169).
         app.geometry.clear();
@@ -264,7 +264,14 @@ fn every_piece_that_takes_a_material_has_edit_material_and_regions_do_not() {
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(
         ids,
-        ["hide", "-", "edit_material", "initial_condition"],
+        [
+            "rename",
+            "-",
+            "hide",
+            "-",
+            "edit_material",
+            "initial_condition"
+        ],
         "{ids:?}"
     );
     let wall = pieces.iter().find(|p| p.label == "wall").unwrap();
@@ -338,6 +345,9 @@ fn rows_are_selected_by_keyboard_and_their_menu_shows_hides_and_sets_material() 
             vec![key(egui::Key::F10, egui::Modifiers::SHIFT)],
         );
         assert_eq!(app.geometry_tree.selected, Some(Key::Body));
+        // The body's menu starts with Rename (#165), then Show/Hide.
+        assert_eq!(focus(&mut app).as_deref(), Some("Rename"), "{size:?}");
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::ArrowDown, none)]);
         assert_eq!(
             focus(&mut app).as_deref(),
             Some("Hide Fluid region"),
@@ -1094,4 +1104,147 @@ fn an_stl_of_two_shells_lists_two_pieces_hidden_per_piece() {
             );
         }
     }
+}
+
+/// #165: renaming a body — the name shows in the tree, the material list
+/// and messages; blank or duplicate names are refused, keeping the old
+/// name; renaming changes no hidden state and is a named, undoable command
+/// (ADR 0015). The name editor is the kit's (the menu's Rename, F2 or a
+/// slower second click open it); the kept name arrives as Rename.
+#[test]
+fn renaming_a_body_changes_its_name_everywhere_and_is_undoable() {
+    for size in SIZES {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let mut app = two_bodies(dir.path());
+        app.navigate(Route::Setup(GEOMETRY));
+        let ctx = context();
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(
+            row_names(&app),
+            ["Body 1", "Body 2", "External volume"],
+            "{size:?}"
+        );
+
+        // Rename the first body.
+        app.geometry_row_event(0, geometry_tree::GeometryEvent::Rename("Heater".into()));
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(
+            app.geometry_tree.names.get(&Key::Part(1)),
+            Some("Heater"),
+            "{size:?}"
+        );
+        assert_eq!(
+            row_names(&app),
+            ["Heater", "Body 2", "External volume"],
+            "{size:?}"
+        );
+        // The name shows where the body is named: the material list, and
+        // the message that says the rename.
+        assert_eq!(app.body_label(&Key::Part(1).text()), "Heater", "{size:?}");
+        assert!(app.status.contains("Heater"), "{}", app.status);
+        // Renaming changes no hidden state.
+        assert!(app.geometry_tree.hidden.is_empty(), "{size:?}");
+
+        // A named, undoable command: Undo restores the name, Redo re-applies it.
+        assert_eq!(
+            app.history.undo_name(),
+            Some(crate::commands::RENAME_BODY),
+            "{size:?}"
+        );
+        app.undo();
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(
+            row_names(&app),
+            ["Body 1", "Body 2", "External volume"],
+            "{size:?}"
+        );
+        assert_eq!(app.geometry_tree.names.get(&Key::Part(1)), None, "{size:?}");
+        app.redo();
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(
+            row_names(&app),
+            ["Heater", "Body 2", "External volume"],
+            "{size:?}"
+        );
+        assert_eq!(
+            app.geometry_tree.names.get(&Key::Part(1)),
+            Some("Heater"),
+            "{size:?}"
+        );
+
+        // A blank name is refused, keeping the old name.
+        app.geometry_row_event(1, geometry_tree::GeometryEvent::Rename("   ".into()));
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(app.geometry_tree.names.get(&Key::Part(2)), None, "{size:?}");
+        assert!(app.status.contains("cannot be empty"), "{}", app.status);
+
+        // A duplicate name is refused, keeping the old name.
+        app.geometry_row_event(1, geometry_tree::GeometryEvent::Rename("Heater".into()));
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(app.geometry_tree.names.get(&Key::Part(2)), None, "{size:?}");
+        assert!(
+            app.status.contains("already has that name"),
+            "{}",
+            app.status
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// #165: a single-body model's body ("Fluid region" / "Body") can be
+/// renamed too, and its name shows in the tree and the material list.
+#[test]
+fn a_single_body_model_s_body_can_be_renamed_too() {
+    let (mut app, root) = internal_pipe("single-rename");
+    app.rename_piece(&Key::Body, "Main fluid");
+    assert_eq!(app.geometry_tree.names.get(&Key::Body), Some("Main fluid"));
+    let labels: Vec<String> = app.geometry_pieces().into_iter().map(|p| p.label).collect();
+    assert_eq!(labels[0], "Main fluid");
+    assert_eq!(app.body_label(&Key::Body.text()), "Main fluid");
+    assert_eq!(app.history.undo_name(), Some(crate::commands::RENAME_BODY));
+    app.undo();
+    assert_eq!(app.geometry_tree.names.get(&Key::Body), None);
+    assert_eq!(app.geometry_pieces()[0].label, "Fluid region");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// #165: on a re-read, a body's name follows its body when the faces still
+/// match (even swapped between bodies); a body that no longer matches is
+/// dropped, and its name is said (so Messages can report it).
+#[test]
+fn body_names_follow_their_bodies_across_a_re_read() {
+    use fluidcraft::step_faces::FaceFingerprint;
+    let fp = |area: f64, z: f64| -> FaceFingerprint { [area, 0., 0., z] };
+    let named_app = || {
+        // Two saved bodies, each named, with their faces' fingerprints.
+        let mut app = Workspace {
+            body_fingerprints: vec![vec![fp(1., 0.)], vec![fp(2., 5.)]],
+            ..Default::default()
+        };
+        app.geometry_tree.names.set(&Key::Part(1), "Heater");
+        app.geometry_tree.names.set(&Key::Part(2), "Housing");
+        app
+    };
+
+    // The same model read again: each name stays on its body.
+    let mut app = named_app();
+    let same = app.body_fingerprints.clone();
+    assert!(app.rematch_body_names(&same).is_empty());
+    assert_eq!(app.geometry_tree.names.get(&Key::Part(1)), Some("Heater"));
+    assert_eq!(app.geometry_tree.names.get(&Key::Part(2)), Some("Housing"));
+
+    // The bodies swapped: each name follows its own body.
+    let mut app = named_app();
+    let swapped = vec![vec![fp(2., 5.)], vec![fp(1., 0.)]];
+    assert!(app.rematch_body_names(&swapped).is_empty());
+    assert_eq!(app.geometry_tree.names.get(&Key::Part(1)), Some("Housing"));
+    assert_eq!(app.geometry_tree.names.get(&Key::Part(2)), Some("Heater"));
+
+    // The second body changed beyond tolerance: its name is dropped and
+    // said; the first stays.
+    let mut app = named_app();
+    let changed = vec![vec![fp(1., 0.)], vec![fp(9., 5.)]];
+    assert_eq!(app.rematch_body_names(&changed), ["Housing"]);
+    assert_eq!(app.geometry_tree.names.get(&Key::Part(1)), Some("Heater"));
+    assert_eq!(app.geometry_tree.names.get(&Key::Part(2)), None);
 }

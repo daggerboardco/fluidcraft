@@ -846,6 +846,17 @@ impl Workspace {
                 None => {}
             },
             Event::Fold { id, open } => self.fold_row(id, open),
+            // The panel's name editor kept a body's new name (#165):
+            // Enter accepted it, Escape cancelled (no event).
+            Event::Rename { id, text } => {
+                if let Some(Target::Child {
+                    stage: GEOMETRY,
+                    id: index,
+                }) = target(id)
+                {
+                    self.geometry_row_event(index, GeometryEvent::Rename(text));
+                }
+            }
             Event::Eye { id: row, visible } => match target(row) {
                 Some(Target::Child { stage: RESULTS, id }) => {
                     self.fields.set_slice_visible(id, visible)
@@ -1346,6 +1357,9 @@ impl Workspace {
         let piece_descriptions: Vec<String> =
             pieces.iter().map(|p| self.piece_description(p)).collect();
         let piece_visible: Vec<bool> = pieces.iter().map(|p| self.piece_visible(&p.key)).collect();
+        // Bodies can be renamed in place (#165): F2, a slower second click,
+        // or the menu's Rename open the panel's name editor.
+        let piece_renamable: Vec<bool> = pieces.iter().map(geometry_tree::renamable).collect();
         let piece_selected = self.geometry_tree.selected.clone();
         let on_geometry = self.stage == GEOMETRY && self.study_tree.selected.is_none();
         let on_results = self.stage == RESULTS && self.study_tree.selected.is_none();
@@ -1466,7 +1480,7 @@ impl Workspace {
                                         .map(|(index, piece)| {
                                             let selected = on_geometry
                                                 && piece_selected.as_ref() == Some(&piece.key);
-                                            let out = rows.row(node(
+                                            let mut kit_row = node(
                                                 &Child {
                                                     stage: GEOMETRY,
                                                     id: index as u32,
@@ -1482,7 +1496,11 @@ impl Workspace {
                                                     ),
                                                 },
                                                 &piece_keys[index],
-                                            ));
+                                            );
+                                            if piece_renamable[index] {
+                                                kit_row.rename = kit::browser::Rename::Inline;
+                                            }
+                                            let out = rows.row(kit_row);
                                             let parent = piece_parent[index]
                                                 .map_or(branch.id(), |j| {
                                                     child_id(GEOMETRY, j as u32)

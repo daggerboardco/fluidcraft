@@ -7,7 +7,7 @@
 //! A piece also says which kind of material it takes: the fluid region a
 //! fluid, a solid body a solid. Boundary regions take none.
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Saved-form version.
 const VERSION: u64 = 1;
@@ -16,6 +16,10 @@ pub const MAX_HIDDEN: usize = 256;
 /// Longest piece key kept, in characters; a longer saved key is dropped,
 /// never cut (a cut name could hide another region).
 pub const MAX_KEY: usize = 256;
+/// Most body names kept; a larger saved list is cut here.
+pub const MAX_NAMES: usize = 256;
+/// Longest body name kept, in characters; a longer name is refused.
+pub const MAX_NAME: usize = 64;
 
 /// Which piece: stable across frames and saves.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -321,6 +325,90 @@ impl Hidden {
             out.insert(key);
         }
         Hidden(out)
+    }
+}
+
+/// The custom names of bodies (#165), by piece key: a body the user
+/// renamed shows its name instead of "Body N". Names are saved with the
+/// document view and follow their bodies across a re-import when the
+/// bodies still match by their faces' fingerprints.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Names(BTreeMap<String, String>);
+
+impl Names {
+    /// The name of `key`, if it has one.
+    pub fn get(&self, key: &Key) -> Option<&str> {
+        self.0.get(&key.text()).map(String::as_str)
+    }
+    /// Every saved (key text, name) pair, in key order.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.0.iter()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    /// Name `key`. False when the name is empty, too long, the key too
+    /// long to save, or the list is full.
+    pub fn set(&mut self, key: &Key, name: &str) -> bool {
+        if name.is_empty()
+            || name.chars().count() > MAX_NAME
+            || key.text().chars().count() > MAX_KEY
+        {
+            return false;
+        }
+        if !self.0.contains_key(&key.text()) && self.0.len() >= MAX_NAMES {
+            return false;
+        }
+        self.0.insert(key.text(), name.to_owned());
+        true
+    }
+    /// Forget the name of `key`.
+    pub fn remove(&mut self, key: &Key) {
+        self.0.remove(&key.text());
+    }
+    /// Forget names of pieces no longer in `current`, so only current
+    /// pieces count toward [`MAX_NAMES`].
+    pub fn prune(&mut self, current: &[Key]) {
+        self.0
+            .retain(|key, _| current.iter().any(|k| k.text() == *key));
+    }
+    /// The saved form: an object of piece key to name, under the
+    /// document view's `geometry` entry.
+    pub fn value(&self) -> Value {
+        Value::Object(
+            self.0
+                .iter()
+                .map(|(key, name)| (key.clone(), Value::String(name.clone())))
+                .collect(),
+        )
+    }
+    /// Reads the saved form from the document view's `geometry` entry.
+    /// A newer saved version is ignored; damaged and unknown entries are
+    /// skipped, and at most [`MAX_NAMES`] are kept.
+    pub fn from_value(value: &Value) -> Self {
+        if value["version"].as_u64().is_some_and(|v| v > VERSION) {
+            return Self::default();
+        }
+        let mut out = BTreeMap::new();
+        for (key, name) in value["names"].as_object().into_iter().flatten() {
+            if out.len() >= MAX_NAMES {
+                break;
+            }
+            let Some(parsed) = Key::parse(key) else {
+                continue;
+            };
+            let Some(name) = name.as_str() else {
+                continue;
+            };
+            if name.is_empty() || name.chars().count() > MAX_NAME {
+                continue;
+            }
+            out.insert(parsed.text(), name.to_owned());
+        }
+        Self(out)
     }
 }
 

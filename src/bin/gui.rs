@@ -588,6 +588,9 @@ struct Workspace {
     // Area and centre of each named face, saved with the names: names apply
     // to a model only when its faces still match.
     face_fingerprints: Vec<fluidcraft::step_faces::FaceFingerprint>,
+    // Each body's faces' fingerprints (#165), saved with the body names: a
+    // re-read keeps a body's name only when its faces still match.
+    body_fingerprints: Vec<Vec<fluidcraft::step_faces::FaceFingerprint>>,
     // Custom region names in the order they were first used: the order of
     // their colours.
     face_name_choices: Vec<String>,
@@ -821,6 +824,7 @@ impl Default for Workspace {
             geometry_dialog: None,
             face_names: Vec::new(),
             face_fingerprints: Vec::new(),
+            body_fingerprints: Vec::new(),
             face_name_choices: Vec::new(),
             face_selection: Default::default(),
             face_hover: None,
