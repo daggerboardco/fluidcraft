@@ -1792,7 +1792,9 @@ impl Workspace {
         if !self.file_new_enabled() {
             return;
         }
-        self.documents.recovery_candidates = recovery_directory()
+        self.documents.recovery_candidates = self
+            .recovery_folder
+            .create()
             .ok()
             .and_then(|p| std::fs::read_dir(p).ok())
             .into_iter()
@@ -1995,7 +1997,7 @@ impl Workspace {
                 .is_some_and(Document::dirty)
         {
             let result = (|| -> anyhow::Result<()> {
-                let dir = recovery_directory()?;
+                let dir = self.recovery_folder.create()?;
                 let path = self
                     .documents
                     .recovery_path
@@ -2103,16 +2105,6 @@ impl Workspace {
 pub(super) const SAVE_AS_STUDY: &str =
     "Save As for a study comes later: it will copy the whole study. Use Save.";
 use fluidcraft::study::same_document as same_file;
-fn recovery_directory() -> anyhow::Result<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .ok_or_else(|| anyhow::anyhow!("no recovery state directory"))?;
-    let dir = base.join("fluidcraft/recovery");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 /// Remove the `case/...` copies from `doc`.
 fn drop_case_copies(doc: &mut Document) {
     let copies: Vec<_> = doc
@@ -3209,6 +3201,40 @@ mod tests {
             .iter()
             .find(|(id, _)| *id == tree.focus)
             .and_then(|(_, n)| n.label())
+    }
+    /// An automatic snapshot goes to the workspace's own recovery folder,
+    /// and File → Recover lists what is there and nothing else (#260).
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn recover_lists_the_snapshots_of_its_own_folder() -> anyhow::Result<()> {
+        let ctx = crate::stage_layout_tests::context();
+        let mut app = Workspace::default();
+        app.file_recover();
+        assert!(app.documents.recovery_candidates.is_empty());
+        assert_eq!(app.status, "No recovery snapshots found");
+        app.sync_document(false)?;
+        app.documents
+            .document
+            .as_mut()
+            .unwrap()
+            .set_interrupted(true);
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        app.documents.last_recovery = None;
+        gui_frame(&mut app, &ctx, vec![]);
+        finish(&mut app);
+        let snapshot = app.documents.recovery_path.clone().expect("a snapshot");
+        assert_eq!(
+            snapshot.parent(),
+            Some(app.recovery_folder.create()?.as_path())
+        );
+        assert!(snapshot.is_file());
+        app.file_recover();
+        assert_eq!(app.documents.recovery_candidates, [snapshot]);
+        // Another workspace has none of it.
+        let mut other = Workspace::default();
+        other.file_recover();
+        assert!(other.documents.recovery_candidates.is_empty());
+        Ok(())
     }
     #[cfg(feature = "gui-tests")]
     #[test]
