@@ -519,6 +519,8 @@ impl Workspace {
         if was == internal {
             return;
         }
+        // An edit still being typed is its own command, before the switch.
+        self.commit_drafts();
         let before = self.flow_state();
         self.domain.set_internal(internal);
         if !internal {
