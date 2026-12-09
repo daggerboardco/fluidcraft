@@ -64,8 +64,9 @@ SolidCraft revision as the display dependencies above
 (eb7932b7ff6b622c20181bdb9e089c1daa2e7373): MIT OR Apache-2.0 (SolidCraft's
 workspace licence; upstream https://github.com/tangency-labs/solidcraft).
 Fluidcraft adapts it: the decoded motion feeds Fluidcraft's own `Sample`
-stream rather than SolidCraft's axes, and button records are ignored (the app
-has no 3D mouse buttons). The socket is plain file I/O, so no library is
+stream rather than SolidCraft's axes, and button records feed the modifier
+handling (#229): a configurable button swaps pan and orbit while held, or
+triggers Fit on press. The socket is plain file I/O, so no library is
 loaded, linked or bundled and no udev rule is needed — spacenavd is what has
 access to the device. Without spacenavd running, the 3D mouse does nothing;
 neither the AppImage nor the tarball needs libspnav, and the Arch package no
