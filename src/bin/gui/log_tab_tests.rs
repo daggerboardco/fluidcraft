@@ -345,3 +345,45 @@ fn a_failure_is_recorded_once() {
     let count = lines.iter().filter(|l| l.contains("the reason")).count();
     assert_eq!(count, 1, "{lines:?}");
 }
+
+/// File → New and File → Close leave the last study's status and errors
+/// neither shown nor in the new log (#254); a status that comes again in the
+/// next study is in its log.
+#[test]
+fn leaving_a_study_leaves_its_status_and_errors_behind() {
+    let ctx = context();
+    let leave: [fn(&mut Workspace, &egui::Context); 2] =
+        [Workspace::file_new, Workspace::file_close];
+    for leave in leave {
+        let mut app = on_log_tab();
+        app.operation = Some(Operation::Mesh);
+        app.finish_terminal(&ctx, Err(JobFailure::Operation("the old failure".into())));
+        app.detail = "the old detail".into();
+        app.documents.error = "the old document error".into();
+        app.record_said();
+        let old = app.status.clone();
+        assert!(old.contains("the old failure"), "{old}");
+        let before = lines(&app);
+        for text in [
+            "the old failure",
+            "the old detail",
+            "the old document error",
+        ] {
+            assert!(
+                before.iter().any(|l| l.contains(text)),
+                "{text}: {before:?}"
+            );
+        }
+        leave(&mut app, &ctx);
+        assert!(app.home_page);
+        for _ in 0..3 {
+            let shown = labels(frame_at(&mut app, &ctx, SIZES[0], vec![]));
+            assert!(!shown.iter().any(|l| l.contains("the old")), "{shown:?}");
+        }
+        let after = lines(&app);
+        assert!(!after.iter().any(|l| l.contains("the old")), "{after:?}");
+        app.status = old.clone();
+        app.record_said();
+        assert!(lines(&app).contains(&format!("[app] {old}")));
+    }
+}

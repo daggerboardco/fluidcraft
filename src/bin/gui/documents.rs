@@ -1674,6 +1674,10 @@ impl Workspace {
                 self.study_tree = Default::default();
                 self.simulations = Default::default();
                 self.documents = Documents::default();
+                // What was said of the last study goes with it: from the status
+                // line, and so from the new log (#254).
+                self.status = super::NO_STUDY_STATUS.into();
+                self.detail.clear();
                 self.case.clear();
                 self.geometry.clear();
                 self.mesh = None;

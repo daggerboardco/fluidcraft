@@ -96,6 +96,8 @@ mod template_tests;
 #[cfg(test)]
 #[path = "../test_dirs.rs"]
 mod test_dirs;
+/// The status while no study is open.
+const NO_STUDY_STATUS: &str = "Choose geometry or a template to begin";
 /// The converter a test's Workspace names by default: none is there, as on
 /// CI, whatever this machine has installed.
 #[cfg(test)]
@@ -889,7 +891,7 @@ impl Default for Workspace {
             mesh_dialog: None,
             ranks: 1,
             job: None,
-            status: "Choose geometry or a template to begin".into(),
+            status: NO_STUDY_STATUS.into(),
             detail: String::new(),
             mesh: None,
             mesh_for: None,
