@@ -612,28 +612,57 @@ fn tries_to_write_are_spaced_out_while_many_lines_wait() {
     assert_eq!(log.problem(), None);
 }
 
-/// A write that fails part-way, as on a full disk, leaves nothing half
-/// written behind.
+/// A write cut short, in a process of its own: the limit on a file's size
+/// is the whole process's.
 #[test]
-fn a_write_that_fails_leaves_the_file_as_it_was() {
+#[ignore = "run by a_write_cut_short_leaves_the_file_as_it_was"]
+fn a_process_with_a_file_size_limit() {
+    if std::env::var_os("FLUIDCRAFT_TEST_FILE_LIMIT").is_none() {
+        return;
+    }
+    let limit = |bytes: libc::rlim_t| {
+        // SAFETY: plain calls with a valid, initialized limit; the signal
+        // is ignored so that a write over the limit fails instead.
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let mut now = std::mem::zeroed::<libc::rlimit>();
+            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut now), 0);
+            now.rlim_cur = bytes.min(now.rlim_max);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &now), 0);
+        }
+    };
     let (_dir, case) = case();
     let log = Log::default();
     log.set_case(Some(&case));
     work(&log, "first");
     let before = file(&case);
-    // Read-only now: the write fails.
-    let read_only = std::fs::File::open(case.join(LOG_FILE)).unwrap();
-    let writable = {
-        let mut state = log.state();
-        std::mem::replace(&mut state.opened[0].file, Arc::new(read_only))
-    };
+    limit(before.len() as libc::rlim_t + 10);
     work(&log, "second");
-    assert!(log.problem().is_some());
-    assert_eq!(file(&case), before);
-    log.state().opened[0].file = writable;
+    let (problem, after) = (log.problem(), file(&case));
+    limit(libc::RLIM_INFINITY);
+    assert!(problem.is_some());
+    assert_eq!(after, before, "nothing half written stays");
     work(&log, "third");
     assert_eq!(log.problem(), None);
     assert_eq!(file(&case), shown(&log));
+}
+
+/// A write that fails part-way, as on a full disk, leaves nothing half
+/// written behind.
+#[test]
+fn a_write_cut_short_leaves_the_file_as_it_was() {
+    let run = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "run_log::tests::a_process_with_a_file_size_limit",
+        ])
+        .env("FLUIDCRAFT_TEST_FILE_LIMIT", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
 }
 
 /// A tool names the case by its real path; the study may be open through a

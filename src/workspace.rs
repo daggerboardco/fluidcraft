@@ -538,8 +538,15 @@ mod tests {
 
         // A failing tool: all it printed, on both streams.
         let tool = root.path().join("OpenFOAM-14/platforms/bin/snappyHexMesh");
-        let script = "#!/bin/sh\nseq 1 300\necho 'FOAM FATAL ERROR' >&2\nexit 1\n";
-        std::fs::write(&tool, script).unwrap();
+        // Written by another process: a file this one has open for writing
+        // can't be run while another test starts a process.
+        let script = "#!/bin/sh\\nseq 1 300\\necho 'FOAM FATAL ERROR' >&2\\nexit 1\\n";
+        let written = std::process::Command::new("sh")
+            .args(["-c", "printf '%b' \"$2\" > \"$1\"", "sh"])
+            .arg(&tool)
+            .arg(script)
+            .status();
+        assert!(written.unwrap().success());
         let (outcome, lines) = run(mesh());
         assert!(outcome.is_err());
         for number in 1..=300 {
