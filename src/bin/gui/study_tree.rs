@@ -501,7 +501,9 @@ impl Workspace {
             self.status = format!("{old} keeps its name: {problem}");
             return;
         }
-        if Some(name) == design.geometry_name.as_deref() {
+        if name == old {
+            // The row already shows this name, even as the default "Geometry"
+            // with no name given: no change, nothing recorded.
             return;
         }
         let mut changed = study.clone();
@@ -2475,6 +2477,11 @@ mod tests {
         // The same name is no change: nothing is recorded.
         app.rename_design("Design 1");
         assert!(app.history.undo_name().is_none());
+        // The Geometry row's own default is no change either, even though no
+        // name was ever given: nothing is recorded.
+        app.rename_geometry("Geometry");
+        assert!(app.history.undo_name().is_none());
+        assert_eq!(app.branch_name(Branch::Geometry), "Geometry");
         // No Study yet: a rename does nothing.
         let mut bare = Workspace::default();
         bare.rename_design("Nowhere");
@@ -2683,6 +2690,62 @@ mod gui_tests {
             press(&mut app, &ctx, size, egui::Key::F2, egui::Modifiers::NONE);
             frame_at(&mut app, &ctx, size, vec![]);
             assert_eq!(app.browser.renaming(), None, "{size:?}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// #214: F2 on a geometry piece renames it in place, as its menu's Rename
+    /// does: the External volume takes a name through the kit's editor, and
+    /// the rename is recorded as its own command.
+    #[test]
+    fn f2_renames_a_geometry_piece_in_place() {
+        for size in SIZES {
+            let dir = crate::test_dirs::tempdir().unwrap();
+            let (mut app, _root) =
+                crate::geometry_import::gui_tests::step_pipe_in(dir.path(), "f2-piece");
+            app.converter = None;
+            app.domain.enabled = true;
+            app.domain.set_internal(false);
+            app.navigate(Route::Setup(GEOMETRY));
+            let ctx = context();
+            frame_at(&mut app, &ctx, size, vec![]);
+            let index = app
+                .geometry_pieces()
+                .iter()
+                .position(|p| p.key == fluidcraft::geometry_tree::Key::FlowBox)
+                .expect("the External volume piece");
+            if !tree_row_to(&mut app, &ctx, size, "External volume") {
+                let output = frame_at(&mut app, &ctx, size, vec![]);
+                panic!("{size:?}: rows {:?}", crate::stage_layout_tests::labels(output));
+            }
+            press(&mut app, &ctx, size, egui::Key::F2, egui::Modifiers::NONE);
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_eq!(
+                app.browser.renaming(),
+                Some(child_id(GEOMETRY, index as u32)),
+                "{size:?}"
+            );
+            // Type a new name; Enter keeps it.
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::Text("Coolant box".into())],
+            );
+            press(&mut app, &ctx, size, egui::Key::Enter, egui::Modifiers::NONE);
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_eq!(
+                app.geometry_tree
+                    .names
+                    .get(&fluidcraft::geometry_tree::Key::FlowBox),
+                Some("Coolant box"),
+                "{size:?}"
+            );
+            assert_eq!(
+                app.history.undo_name(),
+                Some(crate::commands::RENAME_VOLUME),
+                "{size:?}"
+            );
             let _ = std::fs::remove_dir_all(dir);
         }
     }

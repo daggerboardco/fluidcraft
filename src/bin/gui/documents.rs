@@ -877,10 +877,18 @@ impl Workspace {
             let located = match &self.documents.path {
                 Some(path) => study.located(path, root).ok(),
                 // A record already on the document is the located Study of
-                // its last save: the in-memory Study cannot locate itself
-                // without a path, and overwriting it would mark a just-saved
-                // document unsaved again.
-                None if doc.manifest().study.is_some() => None,
+                // its last save (a recovery, template or example copy opens
+                // with no path yet): keep the folder it holds, but let the
+                // names it shows follow the in-memory Study, so a rename
+                // counts as unsaved work without losing where the Study
+                // folder is.
+                None if doc.manifest().study.is_some() => {
+                    doc.manifest().study.as_ref().map(|record| {
+                        let mut named = record.clone();
+                        named.designs = study.designs.clone();
+                        named
+                    })
+                }
                 None => Some(study.clone()),
             };
             if let Some(located) = located {
@@ -5343,6 +5351,48 @@ mod tests {
             reopened.branch_name(crate::study_tree::Branch::Scenario),
             "Steady"
         );
+        Ok(())
+    }
+    /// #214: a rename counts as unsaved work even in a copy opened without a
+    /// path (a recovery, template or example copy), whose close confirmation
+    /// is gated on the document's dirty flag; the located Study record keeps
+    /// the folder of its last save.
+    #[test]
+    fn a_rename_counts_as_unsaved_in_a_copy_opened_without_a_path() -> anyhow::Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        // As a recovery, template or example copy opens: no path, but the
+        // document's record holds the located Study, and the document is
+        // clean. A rename must count as unsaved work without losing the
+        // folder the record holds.
+        let (study, root) = fluidcraft::study::Study::create(place.path(), "T")?;
+        let document = place.path().join("T/T.flc");
+        let mut doc = Document::new("T", Default::default())?;
+        doc.set_study(Some(study.located(&document, &root)?));
+        doc.save(&document)?;
+        assert!(!doc.dirty());
+        let mut app = Workspace::default();
+        app.documents.document = Some(doc);
+        app.documents.study = Some((study, root));
+        app.documents.path = None;
+        let folder = app
+            .documents
+            .document
+            .as_ref()
+            .unwrap()
+            .manifest()
+            .study
+            .as_ref()
+            .unwrap()
+            .folder
+            .clone();
+        app.rename_design("Renamed in recovery");
+        app.sync_document(false)?;
+        let doc = app.documents.document.as_ref().unwrap();
+        assert!(doc.dirty());
+        let study = doc.manifest().study.as_ref().unwrap();
+        assert_eq!(study.designs[0].name, "Renamed in recovery");
+        // The record keeps the folder of its last save.
+        assert_eq!(study.folder, folder);
         Ok(())
     }
     /// Open Recent, then wait for a document it opens.
