@@ -12,3 +12,5 @@
   up and down, and a twist turns it. A calibrated one zoomed when lifted, turned
   when tilted to a side and ignored a twist. Saved calibrations keep working
   (#258).
+- A study opens with the view it was saved with: reading its model again no
+  longer fits the view a moment later (#258).
