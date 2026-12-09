@@ -866,6 +866,29 @@ impl Workspace {
         if doc.manifest().view != view {
             doc.set_view(view);
         }
+        // The Design's, Geometry's and Scenario's names live in the Study
+        // (#214): keep the document's record in step, so a rename is saved,
+        // counts as unsaved, and reaches a recovery snapshot. A saved
+        // document's record is the located Study, as Save writes it; one
+        // with no path yet and no record (a new study) keeps the Study as it
+        // is in memory until its first save locates it. A record that cannot
+        // be located keeps its last one.
+        if let Some((study, root)) = &self.documents.study {
+            let located = match &self.documents.path {
+                Some(path) => study.located(path, root).ok(),
+                // A record already on the document is the located Study of
+                // its last save: the in-memory Study cannot locate itself
+                // without a path, and overwriting it would mark a just-saved
+                // document unsaved again.
+                None if doc.manifest().study.is_some() => None,
+                None => Some(study.clone()),
+            };
+            if let Some(located) = located {
+                if doc.manifest().study.as_ref() != Some(&located) {
+                    doc.set_study(Some(located));
+                }
+            }
+        }
         if capture {
             doc.update_assets(|doc| {
                 if std::path::Path::new(&self.case).is_dir() {
@@ -5272,6 +5295,54 @@ mod tests {
         assert_eq!(documents_in(&root)?, ["Plain.flc"]);
         assert_eq!(app.documents.path, Some(root.join("Plain.flc")));
         assert_eq!(marker_document(&root)?.as_deref(), Some("Plain.flc"));
+        Ok(())
+    }
+    /// #214: the Design's, Geometry's and Scenario's renamed names are saved
+    /// with the document and come back when it is opened; a rename counts as
+    /// unsaved work, and no folder ever moves (ADR 0006, #34).
+    #[test]
+    fn renamed_study_parts_are_saved_and_reopened() -> anyhow::Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Renames");
+        app.rename_design("Pipe study");
+        app.rename_geometry("Pipe v2");
+        app.rename_scenario("Steady");
+        // A rename counts as unsaved work.
+        app.sync_document(false)?;
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        let document = place.path().join("Renames/Renames.flc");
+        app.save_document(document.clone())?;
+        finish(&mut app);
+        anyhow::ensure!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert!(!app.documents.document.as_ref().unwrap().dirty());
+        let saved = Document::open(&document, Default::default())?;
+        let study = saved
+            .manifest()
+            .study
+            .as_ref()
+            .expect("the saved Study record");
+        assert_eq!(study.designs[0].name, "Pipe study");
+        assert_eq!(study.designs[0].geometry_name.as_deref(), Some("Pipe v2"));
+        assert_eq!(study.designs[0].scenarios[0].name, "Steady");
+        // The folders never move: the record keeps the original folder names.
+        assert_eq!(study.designs[0].folder, "Design 1");
+        assert_eq!(study.designs[0].scenarios[0].folder, "Scenario 1");
+        // Opening the document brings the names back on the rows.
+        let mut reopened = Workspace::default();
+        reopened.open_document(document, false)?;
+        assert_eq!(
+            reopened.branch_name(crate::study_tree::Branch::Design),
+            "Pipe study"
+        );
+        assert_eq!(
+            reopened.branch_name(crate::study_tree::Branch::Geometry),
+            "Pipe v2"
+        );
+        assert_eq!(
+            reopened.branch_name(crate::study_tree::Branch::Scenario),
+            "Steady"
+        );
         Ok(())
     }
     /// Open Recent, then wait for a document it opens.

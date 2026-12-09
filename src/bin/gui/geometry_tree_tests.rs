@@ -1208,6 +1208,30 @@ fn a_single_body_model_s_body_can_be_renamed_too() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// #214: the External volume takes a name too, as its own command
+/// (Rename External volume), undoable like a body's (#165).
+#[test]
+fn the_external_volume_can_be_renamed_and_is_undoable() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let mut app = two_bodies(dir.path());
+    app.rename_piece(&Key::FlowBox, "Coolant box");
+    assert_eq!(
+        app.geometry_tree.names.get(&Key::FlowBox),
+        Some("Coolant box")
+    );
+    let labels: Vec<String> = app.geometry_pieces().into_iter().map(|p| p.label).collect();
+    assert!(labels.contains(&"Coolant box".to_owned()), "{labels:?}");
+    assert_eq!(
+        app.history.undo_name(),
+        Some(crate::commands::RENAME_VOLUME)
+    );
+    app.undo();
+    let labels: Vec<String> = app.geometry_pieces().into_iter().map(|p| p.label).collect();
+    assert!(labels.iter().any(|l| l == "External volume"), "{labels:?}");
+    assert_eq!(app.geometry_tree.names.get(&Key::FlowBox), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// #165: on a re-read, a body's name follows its body when the faces still
 /// match (even swapped between bodies); a body that no longer matches is
 /// dropped, and its name is said (so Messages can report it).

@@ -406,7 +406,8 @@ impl Workspace {
             .map(|r| r.widget)
     }
 
-    /// The name a branch row shows: the Design's and Scenario's own names.
+    /// The name a branch row shows: the Design's, Geometry's and Scenario's
+    /// own names (#214); Geometry shows "Geometry" until it is renamed.
     pub(super) fn branch_name(&self, branch: Branch) -> String {
         let design = self
             .documents
@@ -415,11 +416,137 @@ impl Workspace {
             .and_then(|(study, _)| study.designs.first());
         match branch {
             Branch::Design => design.map_or_else(|| "Design 1".into(), |d| d.name.clone()),
+            Branch::Geometry => design
+                .and_then(|d| d.geometry_name.clone())
+                .unwrap_or_else(|| branch.title().into()),
             Branch::Scenario => design
                 .and_then(|d| d.scenarios.first())
                 .map_or_else(|| "Scenario 1".into(), |s| s.name.clone()),
             _ => branch.title().into(),
         }
+    }
+
+    /// Run a command that renames the Design, its Geometry or a Scenario
+    /// (#214): the changed Study is recorded whole, so Undo and Redo restore
+    /// the names exactly, and the Study folder's root is kept: a rename
+    /// never moves a folder (ADR 0006, #34).
+    fn execute_study_rename(&mut self, name: &'static str, study: fluidcraft::study::Study) {
+        let root = self
+            .documents
+            .study
+            .as_ref()
+            .map(|(_, root)| root.clone())
+            .unwrap_or_default();
+        self.execute(
+            name,
+            super::commands::Change::StudyNames(Box::new((study, root))),
+        );
+    }
+
+    /// Rename the Design row (#214): the Design's own name. Only the display
+    /// name changes; the Design's folder never moves (ADR 0006, #34).
+    pub(super) fn rename_design(&mut self, text: &str) {
+        let Some((study, _)) = self.documents.study.as_ref() else {
+            return;
+        };
+        let Some(design) = study.designs.first() else {
+            return;
+        };
+        let old = design.name.clone();
+        let name = text.trim();
+        if name.is_empty() {
+            self.status = format!("{old} keeps its name: a name cannot be empty.");
+            return;
+        }
+        if let Some(problem) = fluidcraft::study::name_problem(name) {
+            self.status = format!("{old} keeps its name: {problem}");
+            return;
+        }
+        if name == old {
+            return;
+        }
+        // Names are unique within the study: no other Design may show it.
+        if let Some(other) = study.designs.iter().find(|d| d.name == name) {
+            self.status = format!(
+                "{old} cannot be named {name}: {} already has that name.",
+                other.name
+            );
+            return;
+        }
+        let mut changed = study.clone();
+        changed.designs[0].name = name.to_owned();
+        self.execute_study_rename(super::commands::RENAME_DESIGN, changed);
+        self.status = format!("{old} renamed to {name}.");
+    }
+
+    /// Rename the Geometry row (#214): the imported model's name. Only the
+    /// display name changes; the model file and the folders never move.
+    pub(super) fn rename_geometry(&mut self, text: &str) {
+        let Some((study, _)) = self.documents.study.as_ref() else {
+            return;
+        };
+        let Some(design) = study.designs.first() else {
+            return;
+        };
+        let old = design
+            .geometry_name
+            .clone()
+            .unwrap_or_else(|| Branch::Geometry.title().to_owned());
+        let name = text.trim();
+        if name.is_empty() {
+            self.status = format!("{old} keeps its name: a name cannot be empty.");
+            return;
+        }
+        if let Some(problem) = fluidcraft::study::name_problem(name) {
+            self.status = format!("{old} keeps its name: {problem}");
+            return;
+        }
+        if Some(name) == design.geometry_name.as_deref() {
+            return;
+        }
+        let mut changed = study.clone();
+        changed.designs[0].geometry_name = Some(name.to_owned());
+        self.execute_study_rename(super::commands::RENAME_GEOMETRY, changed);
+        self.status = format!("{old} renamed to {name}.");
+    }
+
+    /// Rename the Scenario row (#214): the Scenario's own name. Only the
+    /// display name changes; the Case folder never moves (ADR 0006, #34).
+    pub(super) fn rename_scenario(&mut self, text: &str) {
+        let Some((study, _)) = self.documents.study.as_ref() else {
+            return;
+        };
+        let Some(design) = study.designs.first() else {
+            return;
+        };
+        let Some(scenario) = design.scenarios.first() else {
+            return;
+        };
+        let old = scenario.name.clone();
+        let name = text.trim();
+        if name.is_empty() {
+            self.status = format!("{old} keeps its name: a name cannot be empty.");
+            return;
+        }
+        if let Some(problem) = fluidcraft::study::name_problem(name) {
+            self.status = format!("{old} keeps its name: {problem}");
+            return;
+        }
+        if name == old {
+            return;
+        }
+        // Names are unique within the Design: no other Scenario may show it.
+        if let Some(other) = design.scenarios.iter().find(|s| s.name == name) {
+            self.status = format!(
+                "{old} cannot be named {name}: {} already has that name.",
+                other.name
+            );
+            return;
+        }
+        let mut changed = study.clone();
+        changed.designs[0].scenarios[0].name = name.to_owned();
+        self.execute_study_rename(super::commands::RENAME_SCENARIO, changed);
+        self.status = format!("{old} renamed to {name}.");
     }
 
     /// The branch's main settings, shown in its row.
@@ -705,6 +832,29 @@ impl Workspace {
         }
         let take = |key: egui::Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
         let row = rows[at].clone();
+        // F2 renames the focused row when it takes a name (#214): the Design,
+        // Geometry and Scenario branches, and a geometry piece that can be
+        // renamed in place. A row that keeps its fixed name ignores F2.
+        let f2_row = match target(row.id) {
+            Some(Target::Branch(Branch::Design | Branch::Geometry | Branch::Scenario)) => {
+                Some(row.id)
+            }
+            Some(Target::Child { stage, id }) if stage == GEOMETRY => {
+                let renames = self
+                    .geometry_pieces()
+                    .into_iter()
+                    .nth(id as usize)
+                    .is_some_and(|piece| geometry_tree::renamable(&piece));
+                renames.then_some(row.id)
+            }
+            _ => None,
+        };
+        if f2_row.is_some() && take(egui::Key::F2) {
+            if let Some(id) = f2_row {
+                self.browser.request_rename(id);
+                return;
+            }
+        }
         // Walk every row laid out, not only those on screen: a long tree
         // scrolls (#182), and a row scrolled out of view is revealed first.
         let order = &self.study_tree.order;
@@ -846,17 +996,22 @@ impl Workspace {
                 None => {}
             },
             Event::Fold { id, open } => self.fold_row(id, open),
-            // The panel's name editor kept a body's new name (#165):
-            // Enter accepted it, Escape cancelled (no event).
-            Event::Rename { id, text } => {
-                if let Some(Target::Child {
+            // The panel's name editor kept a new name (#165, #214): Enter
+            // accepted it, Escape cancelled (no event). A body's name goes
+            // to its geometry row; the Design's, Geometry's and Scenario's
+            // to the study's record.
+            Event::Rename { id, text } => match target(id) {
+                Some(Target::Branch(Branch::Design)) => self.rename_design(&text),
+                Some(Target::Branch(Branch::Geometry)) => self.rename_geometry(&text),
+                Some(Target::Branch(Branch::Scenario)) => self.rename_scenario(&text),
+                Some(Target::Child {
                     stage: GEOMETRY,
                     id: index,
-                }) = target(id)
-                {
+                }) => {
                     self.geometry_row_event(index, GeometryEvent::Rename(text));
                 }
-            }
+                _ => {}
+            },
             Event::Eye { id: row, visible } => match target(row) {
                 Some(Target::Child { stage: RESULTS, id }) => {
                     self.fields.set_slice_visible(id, visible)
@@ -908,8 +1063,19 @@ impl Workspace {
                     self.open_solve_dialog(back);
                 }
                 Some(Target::Branch(Branch::Geometry)) => {
-                    let back = self.geometry_menu_return();
-                    self.geometry_action(ctx, &action, back);
+                    if action == "rename" {
+                        self.browser.request_rename(Branch::Geometry.id());
+                    } else {
+                        let back = self.geometry_menu_return();
+                        self.geometry_action(ctx, &action, back);
+                    }
+                }
+                // The Design's and Scenario's menus hold Rename (#214).
+                Some(Target::Branch(Branch::Design)) if action == "rename" => {
+                    self.browser.request_rename(Branch::Design.id());
+                }
+                Some(Target::Branch(Branch::Scenario)) if action == "rename" => {
+                    self.browser.request_rename(Branch::Scenario.id());
                 }
                 _ => {}
             },
@@ -1354,6 +1520,9 @@ impl Workspace {
         // The Geometry branch's right-click menu (geometry_dialogs.rs).
         let geometry_menu = self.geometry_menu_items();
         let geometry_menu_fn = move || geometry_menu.clone();
+        // The Design's and Scenario's right-click menus: Rename (#214).
+        let rename_menu = vec![kit::menu::Item::action("rename", "Rename", "")];
+        let rename_menu_fn = move || rename_menu.clone();
         let piece_descriptions: Vec<String> =
             pieces.iter().map(|p| self.piece_description(p)).collect();
         let piece_visible: Vec<bool> = pieces.iter().map(|p| self.piece_visible(&p.key)).collect();
@@ -1410,7 +1579,7 @@ impl Workspace {
                                     Mark::Needs(why) => Some(why.as_str()),
                                     _ => None,
                                 };
-                                let out = rows.row(kit::browser::Node {
+                                let mut kit_row = kit::browser::Node {
                                     id: branch.id(),
                                     key: branch.key(),
                                     row: kit::Row {
@@ -1433,6 +1602,9 @@ impl Workspace {
                                         Branch::Geometry => {
                                             kit::browser::NodeMenu::Items(&geometry_menu_fn)
                                         }
+                                        Branch::Design | Branch::Scenario => {
+                                            kit::browser::NodeMenu::Items(&rename_menu_fn)
+                                        }
                                         Branch::Materials => {
                                             kit::browser::NodeMenu::Items(&materials_menu_fn)
                                         }
@@ -1451,7 +1623,20 @@ impl Workspace {
                                         _ => kit::browser::NodeMenu::None,
                                     },
                                     ..Default::default()
-                                });
+                                };
+                                // The Design, Geometry and Scenario rows hold
+                                // names the user gave (#214): shown as typed,
+                                // and renamable in place — F2, a slower second
+                                // click, or the menu's Rename open the panel's
+                                // name editor.
+                                if matches!(
+                                    branch,
+                                    Branch::Design | Branch::Geometry | Branch::Scenario
+                                ) {
+                                    kit_row.row.name = true;
+                                    kit_row.rename = kit::browser::Rename::Inline;
+                                }
+                                let out = rows.row(kit_row);
                                 paint_branch(rows.ui(), &out, v);
                                 order.push(branch.id());
                                 if let Some(widget) = out.widget {
@@ -1774,6 +1959,31 @@ impl Workspace {
                     if menu_key(ui) {
                         let items = self.geometry_menu_items();
                         self.open_key_menu(&row, "Geometry", items);
+                    }
+                }
+                // Shift+F10 or the Menu key on the Design or Scenario row:
+                // its menu, from the keyboard (#214).
+                let on_named_row = self
+                    .study_tree
+                    .rows
+                    .iter()
+                    .find(|r| {
+                        Some(r.widget) == focused
+                            && matches!(
+                                target(r.id),
+                                Some(Target::Branch(Branch::Design))
+                                    | Some(Target::Branch(Branch::Scenario))
+                            )
+                    })
+                    .cloned();
+                if let Some(row) = on_named_row {
+                    if menu_key(ui) {
+                        let name = match target(row.id) {
+                            Some(Target::Branch(branch)) => self.branch_name(branch),
+                            _ => String::new(),
+                        };
+                        let items = vec![kit::menu::Item::action("rename", "Rename", "")];
+                        self.open_key_menu(&row, &name, items);
                     }
                 }
                 // Shift+F10 or the Menu key on the Materials branch: its
@@ -2164,6 +2374,316 @@ mod tests {
                 assert_eq!(parent.depth() + 1, branch.depth(), "{branch:?}");
                 assert!(parent < branch, "{branch:?} after its parent");
             }
+        }
+    }
+
+    /// A Workspace with a fresh Study on disk, as a new study has.
+    fn study_app(_name: &str) -> (Workspace, tempfile::TempDir) {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let mut app = Workspace::default();
+        crate::documents::give_study(&mut app, dir.path()).unwrap();
+        app.navigate(Route::Setup(GEOMETRY));
+        (app, dir)
+    }
+
+    /// #214: the Design, Geometry and Scenario rows rename through the Study
+    /// record: the name shows on the row, a blank, illegal or duplicated name
+    /// is refused keeping the old one, no folder moves (ADR 0006, #34), and
+    /// every rename is a named, undoable command (ADR 0015).
+    #[test]
+    fn the_design_geometry_and_scenario_rows_rename_and_are_undoable() {
+        let (mut app, dir) = study_app("Renames");
+        assert_eq!(app.branch_name(Branch::Design), "Design 1");
+        assert_eq!(app.branch_name(Branch::Geometry), "Geometry");
+        assert_eq!(app.branch_name(Branch::Scenario), "Scenario 1");
+        let root = app.documents.study.as_ref().unwrap().1.clone();
+
+        // The Design's own name.
+        app.rename_design("Pipe study");
+        assert_eq!(app.branch_name(Branch::Design), "Pipe study");
+        assert!(
+            app.status.contains("renamed to Pipe study"),
+            "{}",
+            app.status
+        );
+        assert_eq!(
+            app.history.undo_name(),
+            Some(crate::commands::RENAME_DESIGN)
+        );
+        app.undo();
+        assert_eq!(app.branch_name(Branch::Design), "Design 1");
+        app.redo();
+        assert_eq!(app.branch_name(Branch::Design), "Pipe study");
+
+        // The Geometry row's name: the imported model's display name.
+        app.rename_geometry("Pipe v2");
+        assert_eq!(app.branch_name(Branch::Geometry), "Pipe v2");
+        assert_eq!(
+            app.history.undo_name(),
+            Some(crate::commands::RENAME_GEOMETRY)
+        );
+        app.undo();
+        assert_eq!(app.branch_name(Branch::Geometry), "Geometry");
+        app.redo();
+        assert_eq!(app.branch_name(Branch::Geometry), "Pipe v2");
+
+        // The Scenario's own name.
+        app.rename_scenario("Steady");
+        assert_eq!(app.branch_name(Branch::Scenario), "Steady");
+        assert_eq!(
+            app.history.undo_name(),
+            Some(crate::commands::RENAME_SCENARIO)
+        );
+        app.undo();
+        assert_eq!(app.branch_name(Branch::Scenario), "Scenario 1");
+        app.redo();
+        assert_eq!(app.branch_name(Branch::Scenario), "Steady");
+
+        // A rename never moves a folder (ADR 0006, #34): the Study folder
+        // and its Case folder are where they were.
+        assert_eq!(app.documents.study.as_ref().unwrap().1, root);
+        let case = fluidcraft::study::Study {
+            ..app.documents.study.as_ref().unwrap().0.clone()
+        };
+        assert_eq!(
+            case.case_folder(&root),
+            root.join("Design 1").join("Scenario 1")
+        );
+        assert!(root.join("Design 1").join("Scenario 1").is_dir());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #214: a blank, illegal or duplicated name is refused, keeping the old
+    /// name, and says why; the same name again is no change at all.
+    #[test]
+    fn refused_study_renames_keep_the_old_name() {
+        let (mut app, dir) = study_app("Refusals");
+
+        // A blank name keeps the old one.
+        app.rename_design("   ");
+        assert_eq!(app.branch_name(Branch::Design), "Design 1");
+        assert!(
+            app.status.contains("a name cannot be empty"),
+            "{}",
+            app.status
+        );
+        // An illegal name keeps the old one and says why.
+        app.rename_design("a/b");
+        assert_eq!(app.branch_name(Branch::Design), "Design 1");
+        assert!(app.status.contains("cannot contain"), "{}", app.status);
+        // The same name is no change: nothing is recorded.
+        app.rename_design("Design 1");
+        assert!(app.history.undo_name().is_none());
+        // No Study yet: a rename does nothing.
+        let mut bare = Workspace::default();
+        bare.rename_design("Nowhere");
+        assert_eq!(bare.branch_name(Branch::Design), "Design 1");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #214: a Scenario name is unique within its Design: a name another
+    /// Scenario already shows is refused, keeping the old one.
+    #[test]
+    fn a_duplicated_scenario_name_is_refused() {
+        let (mut app, dir) = study_app("Duplicates");
+        // A second Scenario named "Steady".
+        {
+            let (study, _) = app.documents.study.as_mut().unwrap();
+            let extra = fluidcraft::study::Scenario {
+                name: "Steady".into(),
+                folder: "Steady".into(),
+            };
+            study.designs[0].scenarios.push(extra);
+        }
+        app.rename_scenario("Steady");
+        assert_eq!(app.branch_name(Branch::Scenario), "Scenario 1");
+        assert!(
+            app.status.contains("already has that name"),
+            "{}",
+            app.status
+        );
+        // The Design's names are unique within the Study too.
+        {
+            let (study, _) = app.documents.study.as_mut().unwrap();
+            let extra = fluidcraft::study::Design {
+                name: "Other".into(),
+                folder: "Other".into(),
+                scenarios: vec![],
+                geometry_name: None,
+            };
+            study.designs.push(extra);
+        }
+        app.rename_design("Other");
+        assert_eq!(app.branch_name(Branch::Design), "Design 1");
+        assert!(
+            app.status.contains("already has that name"),
+            "{}",
+            app.status
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// #214: F2 on a focused row opens the panel's name editor for the rows
+/// that take a name — the Design, Geometry and Scenario branches and a
+/// geometry piece — while a fixed category row ignores it. Enter keeps the
+/// typed name as a named, undoable command; Escape cancels.
+#[cfg(all(test, feature = "gui-tests"))]
+mod gui_tests {
+    use super::*;
+    use crate::stage_layout_tests::{context, frame_at, press, tree_row_to, SIZES};
+
+    /// A Workspace with a fresh Study on disk, as a new study has.
+    fn study_app() -> (Workspace, tempfile::TempDir) {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let mut app = Workspace::default();
+        crate::documents::give_study(&mut app, dir.path()).unwrap();
+        app.navigate(Route::Setup(GEOMETRY));
+        (app, dir)
+    }
+
+    #[test]
+    fn f2_renames_the_design_row_in_place() {
+        for size in SIZES {
+            let (mut app, dir) = study_app();
+            let ctx = context();
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert!(tree_row_to(&mut app, &ctx, size, "Design 1"), "{size:?}");
+            press(&mut app, &ctx, size, egui::Key::F2, egui::Modifiers::NONE);
+            frame_at(&mut app, &ctx, size, vec![]);
+            // The editor opened on the Design row, with its name selected.
+            assert_eq!(
+                app.browser.renaming(),
+                Some(Branch::Design.id()),
+                "{size:?}"
+            );
+            // Type a new name; Enter keeps it.
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::Text("Pipe study".into())],
+            );
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_eq!(app.branch_name(Branch::Design), "Pipe study", "{size:?}");
+            assert_eq!(
+                app.history.undo_name(),
+                Some(crate::commands::RENAME_DESIGN),
+                "{size:?}"
+            );
+            // Escape cancels a second rename: the name stays.
+            press(&mut app, &ctx, size, egui::Key::F2, egui::Modifiers::NONE);
+            frame_at(&mut app, &ctx, size, vec![]);
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::Text("Elsewhere".into())],
+            );
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+            );
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_eq!(app.branch_name(Branch::Design), "Pipe study", "{size:?}");
+            assert_eq!(app.browser.renaming(), None, "{size:?}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn f2_renames_the_geometry_and_scenario_rows_in_place() {
+        for size in SIZES {
+            let (mut app, dir) = study_app();
+            let ctx = context();
+            frame_at(&mut app, &ctx, size, vec![]);
+            // The Geometry row: F2 opens its editor, Enter keeps the name.
+            assert!(tree_row_to(&mut app, &ctx, size, "Geometry"), "{size:?}");
+            press(&mut app, &ctx, size, egui::Key::F2, egui::Modifiers::NONE);
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_eq!(
+                app.browser.renaming(),
+                Some(Branch::Geometry.id()),
+                "{size:?}"
+            );
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::Text("Pipe v2".into())],
+            );
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_eq!(app.branch_name(Branch::Geometry), "Pipe v2", "{size:?}");
+            assert_eq!(
+                app.history.undo_name(),
+                Some(crate::commands::RENAME_GEOMETRY),
+                "{size:?}"
+            );
+            // The Scenario row the same way.
+            assert!(tree_row_to(&mut app, &ctx, size, "Scenario 1"), "{size:?}");
+            press(&mut app, &ctx, size, egui::Key::F2, egui::Modifiers::NONE);
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_eq!(
+                app.browser.renaming(),
+                Some(Branch::Scenario.id()),
+                "{size:?}"
+            );
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::Text("Steady".into())],
+            );
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_eq!(app.branch_name(Branch::Scenario), "Steady", "{size:?}");
+            assert_eq!(
+                app.history.undo_name(),
+                Some(crate::commands::RENAME_SCENARIO),
+                "{size:?}"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn f2_ignores_a_fixed_category_row() {
+        for size in SIZES {
+            let (mut app, dir) = study_app();
+            let ctx = context();
+            frame_at(&mut app, &ctx, size, vec![]);
+            // Mesh keeps its fixed name: F2 opens no editor.
+            assert!(tree_row_to(&mut app, &ctx, size, "Mesh"), "{size:?}");
+            press(&mut app, &ctx, size, egui::Key::F2, egui::Modifiers::NONE);
+            frame_at(&mut app, &ctx, size, vec![]);
+            assert_eq!(app.browser.renaming(), None, "{size:?}");
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 }

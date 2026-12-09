@@ -35,11 +35,11 @@ pub(super) struct GeometryTree {
     pub(super) rows: Vec<(Rect, u32, String)>,
 }
 
-/// Whether a piece is a body that can be renamed (#165): the model's one
-/// body, or one of several. Boundary regions are named by the model, and
-/// the External volume is not a body.
+/// Whether a piece can be renamed (#165, #214): a body of the imported
+/// model — its one body, or one of several — or the External volume.
+/// Boundary regions are named by the model.
 pub(super) fn renamable(piece: &Piece) -> bool {
-    matches!(piece.key, Key::Body | Key::Part(_))
+    matches!(piece.key, Key::Body | Key::Part(_) | Key::FlowBox)
 }
 
 /// A row's context menu: Rename for a body, then Show or Hide, then Edit
@@ -298,16 +298,18 @@ impl Workspace {
         let mut names = self.geometry_tree.names.clone();
         if !names.set(key, name) {
             self.status = format!(
-                "{} keeps its name: too many bodies are named (at most {}).",
+                "{} keeps its name: too many pieces are named (at most {}).",
                 piece.label,
                 tree::MAX_NAMES
             );
             return;
         }
-        self.execute(
-            super::commands::RENAME_BODY,
-            super::commands::Change::BodyNames(names),
-        );
+        let command = if piece.key == Key::FlowBox {
+            super::commands::RENAME_VOLUME
+        } else {
+            super::commands::RENAME_BODY
+        };
+        self.execute(command, super::commands::Change::BodyNames(names));
         self.status = format!("{} renamed to {}.", piece.label, name);
     }
 
@@ -328,7 +330,8 @@ impl Workspace {
         for (key, name) in self.geometry_tree.names.iter() {
             let Some(key) = Key::parse(key) else { continue };
             // The saved body's fingerprint index: Part(n) is body n-1;
-            // the whole model's name is its one body's.
+            // the whole model's name is its one body's. The External
+            // volume's name (#214) is no body's: it is kept as it is.
             let index = match key {
                 Key::Part(n) if n >= 1 => n as usize - 1,
                 Key::Body => 0,

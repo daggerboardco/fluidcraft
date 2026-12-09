@@ -204,6 +204,9 @@ impl Workspace {
             .is_empty()
             .then(|| "Import geometry first.".to_owned());
         let mut items = vec![
+            // The row's own name (#214), as a body's menu leads with it.
+            Item::action("rename", "Rename", ""),
+            Item::sep(),
             Item::action(action::IMPORT, IMPORT_ITEM, "").off_because(busy.clone()),
             Item::action(action::MODEL_UNIT, MODEL_UNIT_ITEM, "")
                 .off_because(model.clone().or(busy.clone())),
@@ -939,7 +942,8 @@ mod tests {
     }
 
     /// The Geometry menu holds every action the task pane had, each off
-    /// with its reason when it cannot run (#147).
+    /// with its reason when it cannot run (#147), and leads with Rename
+    /// for the row's own name (#214).
     #[test]
     fn the_geometry_menu_offers_the_former_panel_and_says_why_an_action_is_off() {
         let mut app = Workspace {
@@ -954,6 +958,7 @@ mod tests {
         assert_eq!(
             labels,
             [
+                "Rename",
                 IMPORT_ITEM,
                 MODEL_UNIT_ITEM,
                 PREVIEW_ITEM,
@@ -963,6 +968,8 @@ mod tests {
         );
         let item = |label: &str| items.iter().find(|(l, _, _)| l == label).cloned().unwrap();
         assert!(item(IMPORT_ITEM).1);
+        // Rename is the row's own name: it is never off (#214).
+        assert!(item("Rename").1);
         assert_eq!(
             item(MODEL_UNIT_ITEM).2.as_deref(),
             Some("Import geometry first.")
@@ -1126,7 +1133,17 @@ mod tests {
             for _ in 0..3 {
                 now = focused(frame_at(&mut app, &ctx, size, vec![]));
             }
-            assert_eq!(now.map(|n| n.0).as_deref(), Some(IMPORT_ITEM), "{size:?}");
+            // The menu leads with Rename (#214), then Import geometry….
+            assert_eq!(now.map(|n| n.0).as_deref(), Some("Rename"), "{size:?}");
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::ArrowDown,
+                egui::Modifiers::NONE,
+            );
+            let (label, _, _) = focused(frame_at(&mut app, &ctx, size, vec![])).unwrap();
+            assert_eq!(label, IMPORT_ITEM, "{size:?}");
             press(
                 &mut app,
                 &ctx,
@@ -1151,7 +1168,15 @@ mod tests {
                 format!("{MODEL_UNIT_ITEM} is unavailable: Import geometry first."),
                 "{size:?}"
             );
-            // Up from the top wraps to the last item, dimmed or not.
+            // Up from the top wraps to the last item, dimmed or not: the
+            // menu now leads with Rename (#214), so one more step reaches it.
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::ArrowUp,
+                egui::Modifiers::NONE,
+            );
             press(
                 &mut app,
                 &ctx,
