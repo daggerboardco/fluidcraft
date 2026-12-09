@@ -233,7 +233,7 @@ static ENGLISH: solidcraft_ui_text::Catalog = solidcraft_ui_text::Catalog::new(
     "English",
     r#"{"prefs.search": "Search preferences", "prefs.search_empty": "No matching settings", "prefs.restore_page_defaults": "Restore page defaults"}"#,
 );
-static CATALOGS: [&solidcraft_ui_text::Catalog; 1] = [&ENGLISH];
+pub(super) static CATALOGS: [&solidcraft_ui_text::Catalog; 1] = [&ENGLISH];
 
 /// Space on a focused button or check box also arrives as the text " ",
 /// which the window's type-to-search would take, moving focus to search
