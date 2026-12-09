@@ -331,6 +331,11 @@ pub fn field_names(case: &Path, time: &str) -> Result<Vec<(String, bool)>> {
         if component(&name).is_err() || out.iter().any(|(n, _)| *n == name) {
             continue;
         }
+        // The mesher's layer diagnostics (#153), written into the time
+        // directories with `writeFlags (layerFields)`: not saved results.
+        if crate::wall_layers::LAYER_FIELD_NAMES.contains(&name.as_str()) {
+            continue;
+        }
         let Ok((mut lexer, _)) = open(&root, &dir.join(&name), &limits, &progress) else {
             continue;
         };

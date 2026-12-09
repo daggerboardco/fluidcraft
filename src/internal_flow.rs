@@ -1320,6 +1320,11 @@ pub fn snappy_hex_mesh_dict(flow: &InternalFlow, inside: Vec3) -> String {
         "\ncastellatedMesh on;\nsnap            on;\naddLayers       {};\n\n",
         if layers { "on" } else { "off" }
     ));
+    if layers {
+        // Ask the mesher for the layer fields the M1–M3 check reads (#153):
+        // a write-level flag, not a meshing control.
+        s.push_str("writeFlags (layerFields);\n\n");
+    }
     // snappyHexMesh names region patches `<geometry>_<region>` unless each
     // region is renamed; keep the region names as the patch names.
     s.push_str(&format!(

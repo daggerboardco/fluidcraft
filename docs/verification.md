@@ -67,13 +67,29 @@ take no layers and are not checked. `scripts/layer_criteria.py` applies them.
 
 | # | Quantity | Minimum | Why | Status |
 |---|---|---|---|---|
-| M1 | Covered area: share of the wall's area with at least one layer | 95 % | gaps leave cells with no wall resolution | approved; not enforced until one measured run with ADR 0012's layer settings is recorded (#152) |
+| M1 | Covered area: share of the wall's area with at least one layer | 95 % | gaps leave cells with no wall resolution | enforced: `tests/wall_layers_openfoam.rs` (opt-in) on the example cases; measured below (#152) |
 | M2 | Full-layer area: share with every requested layer | 80 % | layers collapse first near concave corners and feature edges | same |
 | M3 | Thickness: median over covered faces of the actual / requested stack height | 0.75 | a thinner stack moves the first cell and the y+ the wall treatment sees | same |
 
 A mesh that misses one is not refused: Fluidcraft warns in the Output bar's Messages (#153)
 and Solve stays available; the example cases are where M1–M3 are enforced. Why these
 measures exist, and earlier measurements, are in docs/boundary-layers.md.
+
+Measured 2026-12-09 with OpenFOAM 14 and ADR 0012's layer defaults (3 layers, Layer
+factor 0.45, Layer gradation Auto 1.2), meshed through the app's writer by the opt-in
+test above (`--ignored`, one command per case):
+
+| Case | Cells | Wall faces | M1 | M2 | M3 | Result |
+|---|---|---|---|---|---|---|
+| Circular pipe, 10 × 30 mm, 0.5 mm cells | 29 040 | 3 360 | 100.0 % | 100.0 % | 1.00 | passes every measure |
+| Square duct, 20 × 10 × 10 mm, 0.5 mm cells | 24 052 | 3 188 | 95.0 % | 74.0 % | 0.99 | M1 and M2 missed at the corners |
+| Imported STEP part (examples/pipe) | 252 507 | 28 839 | 100.0 % | 99.7 % | 1.00 | passes every measure |
+
+The duct's M1 sits just under the aim once rounded to a tenth, and its corners lose
+full layers, as docs/boundary-layers.md records for coarse square ducts; M2 flags that,
+which is the intent, and the test asserts the flag rather than a pass. The example cases
+— the circular pipe and the imported STEP part — pass every measure, so M1–M3 are
+enforced there.
 
 ## Not covered here
 

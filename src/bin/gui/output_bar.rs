@@ -37,13 +37,26 @@ impl Kind {
     }
 }
 
-/// One line in Messages; a warning or error may link to the branch that
-/// fixes it (a Setup page index).
+/// What a linked message opens: a Setup page (by index in STAGES), or the
+/// Mesh sizes dialog where Wall layers live (#153).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Link {
+    Stage(usize),
+    WallLayers,
+}
+
+/// Where a clicked message link goes (#153).
+enum Go {
+    Stage(usize),
+    WallLayers,
+}
+
+/// One line in Messages; a warning or error may link to what fixes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Message {
     pub(super) kind: Kind,
     pub(super) text: String,
-    pub(super) link: Option<usize>,
+    pub(super) link: Option<Link>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,6 +118,11 @@ pub(super) fn plain(step: &str) -> String {
 
 impl State {
     pub(super) fn push(&mut self, kind: Kind, text: impl Into<String>, link: Option<usize>) {
+        self.push_to(kind, text, link.map(Link::Stage));
+    }
+
+    /// A message linked to something other than a Setup page (#153).
+    pub(super) fn push_to(&mut self, kind: Kind, text: impl Into<String>, link: Option<Link>) {
         if kind != Kind::Info {
             self.warnings += 1;
         }
@@ -217,6 +235,27 @@ impl Workspace {
         }
     }
 
+    /// The wall-layer check after a mesh (#153): one warning per wall patch
+    /// that misses M1–M3 of docs/verification.md, linked to Wall layers.
+    /// The mesh itself succeeded; a check that cannot run says so in the
+    /// Log, not as a warning about the mesh.
+    fn wall_layer_warnings(&mut self) {
+        let case = std::path::Path::new(&self.case);
+        match fluidcraft::wall_layers::warnings(case) {
+            Ok(texts) => {
+                for text in texts {
+                    self.output
+                        .push_to(Kind::Warning, text, Some(Link::WallLayers));
+                }
+            }
+            Err(error) => {
+                self.output
+                    .log
+                    .remark(&format!("Wall-layer check skipped: {error}"));
+            }
+        }
+    }
+
     /// The operation ended: why, in plain words, and the convergence
     /// verdict after a solve.
     pub(super) fn output_finished(&mut self, result: &Result<(), JobFailure>) {
@@ -236,6 +275,9 @@ impl Workspace {
                     _ => "Finished.",
                 };
                 self.output.push(Kind::Info, what, None);
+                if self.operation == Some(Operation::Mesh) {
+                    self.wall_layer_warnings();
+                }
             }
             Ok(()) => {
                 // The case's own criterion, never one of Fluidcraft's.
@@ -336,13 +378,23 @@ impl Workspace {
                         ui.label(message.kind.icon());
                         let text = format!("{}{}", message.kind.word(), message.text);
                         match message.link {
-                            Some(stage) => {
+                            Some(Link::Stage(stage)) => {
                                 let name = format!("{text} (go to {})", STAGES[stage]);
                                 let link = ui.link(&message.text);
                                 ui.ctx()
                                     .accesskit_node_builder(link.id, |node| node.set_label(name));
                                 if link.clicked() {
-                                    go = Some(stage);
+                                    go = Some(Go::Stage(stage));
+                                }
+                            }
+                            Some(Link::WallLayers) => {
+                                // Read with its kind; it opens Wall layers (#153).
+                                let name = format!("{text} (open Wall layers)");
+                                let link = ui.link(&message.text);
+                                ui.ctx()
+                                    .accesskit_node_builder(link.id, |node| node.set_label(name));
+                                if link.clicked() {
+                                    go = Some(Go::WallLayers);
                                 }
                             }
                             None => {
@@ -368,9 +420,18 @@ impl Workspace {
                     ui.push_id("diagnostics", |ui| ui.monospace(details));
                 }
             });
-        if let Some(stage) = go {
-            self.navigate(Route::Setup(stage));
-            self.status = format!("{} opened from Messages", STAGES[stage]);
+        if let Some(go) = go {
+            match go {
+                Go::Stage(stage) => {
+                    self.navigate(Route::Setup(stage));
+                    self.status = format!("{} opened from Messages", STAGES[stage]);
+                }
+                Go::WallLayers => {
+                    self.navigate(Route::Setup(MESH));
+                    self.open_mesh_dialog(None);
+                    self.status = "Wall layers opened from Messages".into();
+                }
+            }
         }
     }
 
@@ -710,4 +771,4 @@ fn draw_plot(
 
 #[cfg(test)]
 #[path = "output_bar_tests.rs"]
-mod tests;
+pub(crate) mod tests;

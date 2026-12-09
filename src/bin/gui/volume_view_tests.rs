@@ -5,6 +5,7 @@
 //! at 900×600 and 1280×800.
 use super::*;
 use crate::geometry_import::gui_tests::{click_at, step_model, step_pipe};
+use crate::output_bar::Link;
 use crate::stage_layout_tests::{context, frame_at, SIZES};
 use crate::volume_view::PREVIEW_FOR_VOLUME;
 use egui::accesskit::Role;
@@ -995,8 +996,9 @@ fn solve_warns_of_short_clearances_and_a_coarse_cell() {
     app.output_started(Some(Operation::Solve));
     for (warning, stage) in &warnings {
         assert!(
-            (app.output.messages.iter())
-                .any(|m| m.kind == Kind::Warning && &m.text == warning && m.link == Some(*stage)),
+            (app.output.messages.iter()).any(|m| m.kind == Kind::Warning
+                && &m.text == warning
+                && m.link == Some(Link::Stage(*stage))),
             "{warning}"
         );
     }

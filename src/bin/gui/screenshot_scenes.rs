@@ -1049,6 +1049,20 @@ fn screenshot_scenes() {
     app.domain.setup.cell_size = 0.05;
     assert!(app.autosize(), "{}", app.status);
     Shot::new().save(&mut app, &dir, "mesh-external-autosized");
+
+    // The wall-layer warning after a mesh (#153): Messages warns for the
+    // wall whose layers miss the coverage or thickness aims, naming each
+    // measure against its aim, and the warning opens Wall layers. The
+    // study's own case folder holds the meshed case the check reads.
+    {
+        let mut app = pipe_on(fixtures, MESH, "wall-layers-warning");
+        assert!(app.autosize(), "{}", app.status);
+        crate::output_bar::tests::write_failing_wall_case(std::path::Path::new(&app.case));
+        app.operation = Some(Operation::Mesh);
+        app.output_started(Some(Operation::Mesh));
+        app.output_finished(&Ok(()));
+        Shot::new().save(&mut app, &dir, "wall-layers-warning");
+    }
 }
 
 /// Scenes are numbered when written, in order, from their slugs; a slug
