@@ -1332,13 +1332,14 @@ mod gui_tests {
     /// #267: Reset calibration on the 3D mouse page removes the saved
     /// calibration and the view follows the device as it reports at once;
     /// Cancel brings it back, OK saves it. By keyboard, the focus goes on
-    /// to Calibrate… as the button greys out with nothing left to reset.
+    /// to Calibrate… as the button greys out with nothing left to reset, or
+    /// with the 3D mouse off, when that is greyed out too, to its check box.
     #[test]
     fn reset_calibration_puts_the_3d_mouse_back_until_ok_or_cancel() -> anyhow::Result<()> {
         use crate::spnav;
         const RESET: &str = "Reset calibration";
         for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
-            for button in [B::Cancel, B::Ok] {
+            for (button, on) in [(B::Cancel, true), (B::Ok, true), (B::Ok, false)] {
                 let tmp = crate::test_dirs::tempdir()?;
                 let path = tmp.path().join(FILE_NAME);
                 let ctx = context();
@@ -1365,6 +1366,7 @@ mod gui_tests {
                     app.pan != pan
                 };
                 assert!(!touch(&mut app), "the dead zone drops it");
+                app.prefs.mouse3d_enabled = on;
 
                 open(&mut app, &ctx);
                 app.prefs_dialog.state.section = PAGE_MOUSE3D;
@@ -1385,7 +1387,12 @@ mod gui_tests {
                 }
                 assert!(app.prefs.spnav_calibrations.is_empty(), "{size:?}");
                 assert_eq!(app.prefs.mouse3d_sensitivity, 150, "nothing else is reset");
-                assert_eq!(name(&tree).as_deref(), Some("Calibrate…"), "{size:?}");
+                let next = if on {
+                    "Calibrate…"
+                } else {
+                    "Use a 3D mouse to move the view"
+                };
+                assert_eq!(name(&tree).as_deref(), Some(next), "{size:?} on: {on}");
                 let disabled = (tree.nodes.iter())
                     .find(|(_, n)| n.label() == Some(RESET))
                     .map(|(_, n)| n.is_disabled());
@@ -1396,7 +1403,9 @@ mod gui_tests {
                         .any(|text| text.starts_with("Not calibrated")),
                     "{size:?}: the section says so"
                 );
-                assert!(touch(&mut app), "{size:?}: read as it reports");
+                if on {
+                    assert!(touch(&mut app), "{size:?}: read as it reports");
+                }
 
                 let ok = matches!(button, B::Ok);
                 kit::prefs_window::press(&mut app, PAGES, button).unwrap();
@@ -1405,7 +1414,9 @@ mod gui_tests {
                 let (reloaded, notice, _) = load(&path);
                 assert_eq!(notice, None);
                 assert_eq!(reloaded.spnav_calibrations, kept, "{size:?} OK: {ok}");
-                assert_eq!(touch(&mut app), ok, "{size:?} OK: {ok}");
+                if on {
+                    assert_eq!(touch(&mut app), ok, "{size:?} OK: {ok}");
+                }
             }
         }
         Ok(())
