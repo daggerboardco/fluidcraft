@@ -866,6 +866,37 @@ impl Workspace {
         if doc.manifest().view != view {
             doc.set_view(view);
         }
+        // The Design's, Geometry's and Scenario's names live in the Study
+        // (#214): keep the document's record in step, so a rename is saved,
+        // counts as unsaved, and reaches a recovery snapshot. A saved
+        // document's record is the located Study, as Save writes it; one
+        // with no path yet and no record (a new study) keeps the Study as it
+        // is in memory until its first save locates it. A record that cannot
+        // be located keeps its last one.
+        if let Some((study, root)) = &self.documents.study {
+            let located = match &self.documents.path {
+                Some(path) => study.located(path, root).ok(),
+                // A record already on the document is the located Study of
+                // its last save (a recovery, template or example copy opens
+                // with no path yet): keep the folder it holds, but let the
+                // names it shows follow the in-memory Study, so a rename
+                // counts as unsaved work without losing where the Study
+                // folder is.
+                None if doc.manifest().study.is_some() => {
+                    doc.manifest().study.as_ref().map(|record| {
+                        let mut named = record.clone();
+                        named.designs = study.designs.clone();
+                        named
+                    })
+                }
+                None => Some(study.clone()),
+            };
+            if let Some(located) = located {
+                if doc.manifest().study.as_ref() != Some(&located) {
+                    doc.set_study(Some(located));
+                }
+            }
+        }
         if capture {
             doc.update_assets(|doc| {
                 if std::path::Path::new(&self.case).is_dir() {
@@ -5272,6 +5303,96 @@ mod tests {
         assert_eq!(documents_in(&root)?, ["Plain.flc"]);
         assert_eq!(app.documents.path, Some(root.join("Plain.flc")));
         assert_eq!(marker_document(&root)?.as_deref(), Some("Plain.flc"));
+        Ok(())
+    }
+    /// #214: the Design's, Geometry's and Scenario's renamed names are saved
+    /// with the document and come back when it is opened; a rename counts as
+    /// unsaved work, and no folder ever moves (ADR 0006, #34).
+    #[test]
+    fn renamed_study_parts_are_saved_and_reopened() -> anyhow::Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let mut app = Workspace::default();
+        new_study(&mut app, place.path(), "Renames");
+        app.rename_design("Pipe study");
+        app.rename_geometry("Pipe v2");
+        app.rename_scenario("Steady");
+        // A rename counts as unsaved work.
+        app.sync_document(false)?;
+        assert!(app.documents.document.as_ref().unwrap().dirty());
+        let document = place.path().join("Renames/Renames.flc");
+        app.save_document(document.clone())?;
+        finish(&mut app);
+        anyhow::ensure!(app.documents.error.is_empty(), "{}", app.documents.error);
+        assert!(!app.documents.document.as_ref().unwrap().dirty());
+        let saved = Document::open(&document, Default::default())?;
+        let study = saved
+            .manifest()
+            .study
+            .as_ref()
+            .expect("the saved Study record");
+        assert_eq!(study.designs[0].name, "Pipe study");
+        assert_eq!(study.designs[0].geometry_name.as_deref(), Some("Pipe v2"));
+        assert_eq!(study.designs[0].scenarios[0].name, "Steady");
+        // The folders never move: the record keeps the original folder names.
+        assert_eq!(study.designs[0].folder, "Design 1");
+        assert_eq!(study.designs[0].scenarios[0].folder, "Scenario 1");
+        // Opening the document brings the names back on the rows.
+        let mut reopened = Workspace::default();
+        reopened.open_document(document, false)?;
+        assert_eq!(
+            reopened.branch_name(crate::study_tree::Branch::Design),
+            "Pipe study"
+        );
+        assert_eq!(
+            reopened.branch_name(crate::study_tree::Branch::Geometry),
+            "Pipe v2"
+        );
+        assert_eq!(
+            reopened.branch_name(crate::study_tree::Branch::Scenario),
+            "Steady"
+        );
+        Ok(())
+    }
+    /// #214: a rename counts as unsaved work even in a copy opened without a
+    /// path (a recovery, template or example copy), whose close confirmation
+    /// is gated on the document's dirty flag; the located Study record keeps
+    /// the folder of its last save.
+    #[test]
+    fn a_rename_counts_as_unsaved_in_a_copy_opened_without_a_path() -> anyhow::Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        // As a recovery, template or example copy opens: no path, but the
+        // document's record holds the located Study, and the document is
+        // clean. A rename must count as unsaved work without losing the
+        // folder the record holds.
+        let (study, root) = fluidcraft::study::Study::create(place.path(), "T")?;
+        let document = place.path().join("T/T.flc");
+        let mut doc = Document::new("T", Default::default())?;
+        doc.set_study(Some(study.located(&document, &root)?));
+        doc.save(&document)?;
+        assert!(!doc.dirty());
+        let mut app = Workspace::default();
+        app.documents.document = Some(doc);
+        app.documents.study = Some((study, root));
+        app.documents.path = None;
+        let folder = app
+            .documents
+            .document
+            .as_ref()
+            .unwrap()
+            .manifest()
+            .study
+            .as_ref()
+            .unwrap()
+            .folder
+            .clone();
+        app.rename_design("Renamed in recovery");
+        app.sync_document(false)?;
+        let doc = app.documents.document.as_ref().unwrap();
+        assert!(doc.dirty());
+        let study = doc.manifest().study.as_ref().unwrap();
+        assert_eq!(study.designs[0].name, "Renamed in recovery");
+        // The record keeps the folder of its last save.
+        assert_eq!(study.folder, folder);
         Ok(())
     }
     /// Open Recent, then wait for a document it opens.

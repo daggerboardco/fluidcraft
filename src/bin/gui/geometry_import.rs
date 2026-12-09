@@ -2007,6 +2007,15 @@ cp "$(dirname "$0")/faces.3mf" "$out"
             press(&mut app, &ctx, size, egui::Key::F10, egui::Modifiers::SHIFT);
             frame_at(&mut app, &ctx, size, vec![]);
             let focus = |app: &mut Workspace| focus_label(frame_at(app, &ctx, size, vec![]));
+            // The menu leads with Rename (#214), then Import geometry….
+            assert_eq!(focus(&mut app).as_deref(), Some("Rename"), "{size:?}");
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::ArrowDown,
+                egui::Modifiers::NONE,
+            );
             assert_eq!(
                 focus(&mut app).as_deref(),
                 Some("Import geometry…"),

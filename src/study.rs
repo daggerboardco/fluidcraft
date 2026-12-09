@@ -56,6 +56,11 @@ pub struct Design {
     /// Folder inside the Study folder: one path component.
     pub folder: String,
     pub scenarios: Vec<Scenario>,
+    /// The Geometry row's name (#214): the imported model's display name.
+    /// `None` shows "Geometry". Renaming changes only this name: it never
+    /// moves a folder or changes a setting key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry_name: Option<String>,
 }
 
 /// One complete setup of a Design, with its own Case folder.
@@ -277,6 +282,7 @@ impl Study {
                     name: FIRST_SCENARIO.into(),
                     folder: FIRST_SCENARIO.into(),
                 }],
+                geometry_name: None,
             }],
         }
     }

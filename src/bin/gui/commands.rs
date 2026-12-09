@@ -87,6 +87,15 @@ pub(super) const DONT_REFINE_NEAR_MODEL: &str = "Don't refine near the model";
 pub(super) const CHANGE_FLOW_TYPE: &str = "Change flow type";
 /// The name of renaming a body in the geometry tree (#165).
 pub(super) const RENAME_BODY: &str = "Rename body";
+/// The name of renaming the External volume in the geometry tree (#214):
+/// the shared rename path (#165) under the volume's own name.
+pub(super) const RENAME_VOLUME: &str = "Rename External volume";
+/// The name of renaming the Design row in the study tree (#214).
+pub(super) const RENAME_DESIGN: &str = "Rename design";
+/// The name of renaming the Geometry row in the study tree (#214).
+pub(super) const RENAME_GEOMETRY: &str = "Rename geometry";
+/// The name of renaming the Scenario row in the study tree (#214).
+pub(super) const RENAME_SCENARIO: &str = "Rename scenario";
 /// Import geometry commands, newest first, that keep the bytes of the
 /// model they replaced and of its preview (see the module documentation).
 const KEPT_MODELS: usize = 4;
@@ -132,6 +141,11 @@ pub(super) enum Change {
     /// Every body's custom name, whole (#165): one command covers the
     /// rename, so Undo and Redo restore it.
     BodyNames(fluidcraft::geometry_tree::Names),
+    /// The Design study's record after renaming its Design, Geometry or a
+    /// Scenario (#214), whole: the Study with the names changed, and the
+    /// Study folder's root. One command covers the rename, so Undo and
+    /// Redo restore the names exactly, and no folder ever moves.
+    StudyNames(Box<(fluidcraft::study::Study, std::path::PathBuf)>),
     /// Several values changed by one command, written in order and undone
     /// together: Edit material with the units it keeps (#174).
     Several(Vec<Change>),
@@ -507,6 +521,18 @@ impl Workspace {
             Change::Volume(_) => Change::Volume(self.volume_state()),
             Change::Flow(_) => Change::Flow(Box::new(self.flow_state())),
             Change::BodyNames(_) => Change::BodyNames(self.geometry_tree.names.clone()),
+            Change::StudyNames(_) => Change::StudyNames(Box::new(
+                self.documents
+                    .study
+                    .clone()
+                    // A rename command implies a study: Open, New and Close
+                    // clear the history. The placeholder never reaches a
+                    // recorded command.
+                    .unwrap_or((
+                        fluidcraft::study::Study::new("Study"),
+                        std::path::PathBuf::new(),
+                    )),
+            )),
             Change::Several(changes) => {
                 Change::Several(changes.iter().map(|c| self.current(c)).collect())
             }
@@ -904,6 +930,16 @@ impl Workspace {
                 self.mark_flow_review(was);
             }
             Change::BodyNames(names) => self.geometry_tree.names = names.clone(),
+            Change::StudyNames(study) => {
+                // The Study folder's root never changes with a name (#214):
+                // the record keeps the root it has.
+                let root = self
+                    .documents
+                    .study
+                    .as_ref()
+                    .map_or_else(|| study.1.clone(), |(_, root)| root.clone());
+                self.documents.study = Some((study.0.clone(), root));
+            }
             Change::Several(changes) => {
                 let Change::Several(from) = from else {
                     unreachable!("both ends of a command are the same kind")
@@ -1073,6 +1109,26 @@ impl Workspace {
                 } else {
                     let named: Vec<&str> = names.iter().map(|(_, name)| name.as_str()).collect();
                     format!("Body names: {}.", named.join(", "))
+                }
+            }
+            Change::StudyNames(study) => {
+                let (study, _) = study.as_ref();
+                let mut parts = Vec::new();
+                if let Some(design) = study.designs.first() {
+                    parts.push(format!("Design: {}.", design.name));
+                    if let Some(geometry) = design.geometry_name.as_deref() {
+                        parts.push(format!("Geometry: {geometry}."));
+                    }
+                    if !design.scenarios.is_empty() {
+                        let scenarios: Vec<&str> =
+                            design.scenarios.iter().map(|s| s.name.as_str()).collect();
+                        parts.push(format!("Scenarios: {}.", scenarios.join(", ")));
+                    }
+                }
+                if parts.is_empty() {
+                    "No names.".into()
+                } else {
+                    parts.join(" ")
                 }
             }
             // The first change is what the command is named after; the

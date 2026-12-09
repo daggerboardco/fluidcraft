@@ -591,6 +591,14 @@ fn screenshot_scenes() {
     shot.click_at(&mut app, row, egui::PointerButton::Secondary);
     shot.save(&mut app, &dir, "geometry-menu");
 
+    // #214: the Design row's inline name editor, opened with F2 on the
+    // focused row: the row's name is selected, ready to be replaced.
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "rename-editor");
+    app.browser
+        .request_rename(crate::study_tree::Branch::Design.id());
+    shot.save(&mut app, &dir, "rename-editor");
+
     let shot = Shot::new();
     let stl = fixtures.join("pipe.stl");
     std::fs::write(
