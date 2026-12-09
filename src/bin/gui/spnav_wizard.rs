@@ -855,4 +855,123 @@ mod device_path {
             "both kinds are offered: {names:?}"
         );
     }
+
+    /// #228 + #229: a modifier press or release that happens while the
+    /// wizard is open is not lost — the held state tracks the button
+    /// inside the wizard too, so closing it leaves no stale swap behind,
+    /// and Fit does not run while the view stays put.
+    #[test]
+    fn a_modifier_press_or_release_inside_the_wizard_is_not_lost() {
+        let ctx = kit::test_support::context();
+        let (mut app, tx, _path) = app_with_device().unwrap();
+        let button = app.prefs.mouse3d_modifier_button;
+
+        // Held before the wizard opens, as if the user pressed it first.
+        tx.send(spnav::Event::Button { button, down: true })
+            .unwrap();
+        app.drain_spnav(&ctx);
+        assert!(app.spnav_modifier_held, "the press is held");
+
+        // The wizard opens; the button is released inside it.
+        app.start_spnav_calibration();
+        tx.send(spnav::Event::Button {
+            button,
+            down: false,
+        })
+        .unwrap();
+        app.drain_spnav(&ctx);
+        assert!(
+            !app.spnav_modifier_held,
+            "a release inside the wizard is not lost"
+        );
+
+        // The wizard closes: no stale swap — rotation orbits by the
+        // default mapping at once.
+        app.spnav_wizard = None;
+        tx.send(spnav::Event::Motion(sample([0, 0, 0, 0, 100, 0])))
+            .unwrap();
+        let yaw = app.yaw;
+        app.drain_spnav(&ctx);
+        assert!(
+            app.yaw != yaw,
+            "rotation orbits again once the wizard is closed"
+        );
+
+        // With Fit on press, a press inside the wizard does not fit the
+        // view (it stays put while recording); the press is still held,
+        // matching the button that is physically down.
+        app.prefs.mouse3d_modifier = preferences::Mouse3dModifier::FitOnPress;
+        app.start_spnav_calibration();
+        let (yaw, pitch, zoom, pan) = (app.yaw, app.pitch, app.zoom, app.pan);
+        tx.send(spnav::Event::Button { button, down: true })
+            .unwrap();
+        app.drain_spnav(&ctx);
+        assert!(app.spnav_modifier_held, "a press inside the wizard is held");
+        assert_eq!(
+            (app.yaw, app.pitch, app.zoom, app.pan),
+            (yaw, pitch, zoom, pan),
+            "the view stays put: Fit does not run while the wizard is open"
+        );
+
+        // Its release is not lost either.
+        tx.send(spnav::Event::Button {
+            button,
+            down: false,
+        })
+        .unwrap();
+        app.drain_spnav(&ctx);
+        assert!(
+            !app.spnav_modifier_held,
+            "and its release is not lost either"
+        );
+    }
+
+    /// #228: with the 3D mouse off, Calibrate… is unavailable and says
+    /// why — the wizard reads the device through the listener, so with it
+    /// off the dialog would never receive a reading and would sit frozen
+    /// at its first stage.
+    #[test]
+    fn calibrate_is_unavailable_while_the_device_is_off() {
+        let ctx = crate::stage_layout_tests::context();
+        let mut app = Workspace::default();
+        app.prefs.mouse3d_enabled = false;
+        app.open_preferences_at(preferences::PAGE_MOUSE3D_FOR_TESTS);
+        // The window settles into the tree over a few frames, as the
+        // preferences tests' `until` does.
+        let mut names = Vec::new();
+        let mut disabled = None;
+        for _ in 0..4 {
+            let output = crate::stage_layout_tests::frame_at(
+                &mut app,
+                &ctx,
+                crate::stage_layout_tests::SIZES[0],
+                vec![],
+            );
+            let tree = output.platform_output.accesskit_update.unwrap();
+            // A label's text is its value; its text runs repeat it in pieces.
+            names = tree
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() != egui::accesskit::Role::TextRun)
+                .filter_map(|(_, n)| n.label().or(n.value()).map(str::to_owned))
+                .collect();
+            disabled = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Calibrate…"))
+                .map(|(_, n)| n.is_disabled());
+            if disabled.is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            disabled,
+            Some(true),
+            "Calibrate… is unavailable while the 3D mouse is off"
+        );
+        assert!(
+            names.iter().any(|n| n.contains("Turn on the 3D mouse")),
+            "and it says why: {names:?}"
+        );
+    }
 }

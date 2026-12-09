@@ -1749,10 +1749,22 @@ impl Workspace {
         // Frames with no new report still tick it: the rest and touch stages
         // are measured in seconds, and a quiet daemon sends nothing.
         if let Some(session) = self.spnav_wizard.as_mut() {
+            let modifier_button = self.prefs.mouse3d_modifier_button;
             let mut latest = None;
             for event in listener.drain() {
-                if let spnav::Event::Motion(sample) = event {
-                    latest = Some(sample);
+                match event {
+                    spnav::Event::Motion(sample) => latest = Some(sample),
+                    spnav::Event::Button { button, down } => {
+                        // The modifier button still tracks its held state
+                        // while the wizard is open (#228): a press or a
+                        // release that happens inside is not lost, so
+                        // closing the wizard leaves no stale swap behind
+                        // (#229). Fit does not run here — the view stays
+                        // put while the wizard records.
+                        if button == modifier_button {
+                            self.spnav_modifier_held = down;
+                        }
+                    }
                 }
             }
             session.frame(latest);
