@@ -217,29 +217,53 @@ fn task_pane_max(width: f32) -> f32 {
     }
 }
 
-/// The compass's axes for a camera's yaw and pitch.
-fn view_axes(yaw: f64, pitch: f64) -> kit::view_compass::ViewAxes {
+/// A camera's axes for its yaw, pitch and roll: the one place they are made,
+/// so the drawing, the picking, the handles and the compass agree. Roll
+/// turns the picture clockwise on screen (#258).
+fn view_axes((yaw, pitch, roll): (f64, f64, f64)) -> kit::view_compass::ViewAxes {
     let (sy, cy) = yaw.sin_cos();
     let (sp, cp) = pitch.sin_cos();
+    let (sr, cr) = roll.sin_cos();
+    let right = [cy, -sy, 0.0];
+    let up = [sy * sp, cy * sp, cp];
     kit::view_compass::ViewAxes {
-        right: [cy, -sy, 0.0],
-        up: [sy * sp, cy * sp, cp],
+        right: std::array::from_fn(|i| cr * right[i] + sr * up[i]),
+        up: std::array::from_fn(|i| cr * up[i] - sr * right[i]),
         back: [-sy * cp, -cy * cp, sp],
     }
 }
 
+/// Orbits a camera by a turn given on screen, in radians to the right and
+/// down, as a drag gives it. It is taken back through the camera's roll
+/// first, so a rolled view still follows the pointer, the arrow keys and
+/// the 3D mouse the way they move on screen (#258).
+fn orbit_on_screen((yaw, pitch): (&mut f64, &mut f64), roll: f64, right: f64, down: f64) {
+    let (sr, cr) = roll.sin_cos();
+    *yaw += right * cr + down * sr;
+    let tilt = down * cr - right * sr;
+    // Turning alone leaves a view from straight above as it is.
+    if tilt != 0.0 {
+        *pitch = (*pitch + tilt).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+    }
+}
+
+/// How far a view tilts up or down, in radians: short of straight above or
+/// below.
+const PITCH_LIMIT: f64 = 1.55;
+
 /// A drag on the compass orbits a camera (#131), as the right-drag does;
 /// with Shift it snaps to the nearest axis view. A press that does not
 /// move stays a click: the compass snaps to a tip or fits on Home.
-/// `free` keeps the unsnapped orientation while Shift is held.
+/// `free` keeps the unsnapped orientation while Shift is held. An axis view
+/// has no roll.
 /// Returns whether the drag is turning the view this frame.
 fn compass_orbit(
     ui: &egui::Ui,
     response: &egui::Response,
     centre: egui::Pos2,
     drag: &mut kit::view_compass::Drag,
-    free: &mut Option<(f64, f64)>,
-    (yaw, pitch): (&mut f64, &mut f64),
+    free: &mut Option<(f64, f64, f64)>,
+    (yaw, pitch, roll): (&mut f64, &mut f64, &mut f64),
 ) -> bool {
     let may_start = ui.is_enabled() && response.hovered();
     let orbit = kit::view_compass::orbit(ui, drag, may_start, |p| {
@@ -249,11 +273,13 @@ fn compass_orbit(
         *free = None;
     }
     if let Some(step) = orbit.step {
-        let (y, p) = free.unwrap_or((*yaw, *pitch));
-        let turned = (y + step.dx * 0.01, (p + step.dy * 0.01).clamp(-1.55, 1.55));
-        (*yaw, *pitch) = if step.snap {
+        let (mut y, mut p, r) = free.unwrap_or((*yaw, *pitch, *roll));
+        orbit_on_screen((&mut y, &mut p), r, step.dx * 0.01, step.dy * 0.01);
+        let turned = (y, p, r);
+        (*yaw, *pitch, *roll) = if step.snap {
             *free = Some(turned);
-            snapped_orientation(turned)
+            let (y, p) = snapped_orientation((y, p));
+            (y, p, 0.0)
         } else {
             *free = None;
             turned
@@ -736,12 +762,14 @@ struct Workspace {
     visible: bool,
     yaw: f64,
     pitch: f64,
+    /// How far the view is turned clockwise on screen, in radians (#258).
+    roll: f64,
     zoom: f32,
     pan: egui::Vec2,
     /// A drag on the compass, between frames (#131).
     compass_drag: kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
-    compass_free: Option<(f64, f64)>,
+    compass_free: Option<(f64, f64, f64)>,
     /// Whether the 3D view's focus came from the pointer: no focus ring then.
     view_focus: accessibility::ViewFocus,
     /// The 3D mouse (#210): its listener while Preferences → 3D mouse is
@@ -901,6 +929,7 @@ impl Default for Workspace {
             visible: true,
             yaw: 0.65,
             pitch: 0.45,
+            roll: 0.0,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             compass_drag: Default::default(),
@@ -1521,12 +1550,17 @@ impl Workspace {
             centre,
             &mut self.compass_drag,
             &mut self.compass_free,
-            (&mut self.yaw, &mut self.pitch),
+            (&mut self.yaw, &mut self.pitch, &mut self.roll),
         )
+    }
+    /// Orbits the setup view by a turn on screen; see [`orbit_on_screen`].
+    fn orbit(&mut self, right: f64, down: f64) {
+        orbit_on_screen((&mut self.yaw, &mut self.pitch), self.roll, right, down);
     }
     fn fit(&mut self) {
         self.yaw = 0.65;
         self.pitch = 0.45;
+        self.roll = 0.0;
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;
     }
@@ -1831,8 +1865,7 @@ impl Workspace {
                         self.fields.spnav_motion(&motion);
                     } else {
                         motion.apply(
-                            &mut self.yaw,
-                            &mut self.pitch,
+                            (&mut self.yaw, &mut self.pitch, &mut self.roll),
                             &mut self.zoom,
                             &mut self.pan,
                             0.05..=30.0,
@@ -1873,8 +1906,7 @@ impl Workspace {
         if !over_compass {
             if response.dragged_by(egui::PointerButton::Secondary) {
                 let delta = ui.input(|i| i.pointer.delta());
-                self.yaw += delta.x as f64 * 0.01;
-                self.pitch = (self.pitch + delta.y as f64 * 0.01).clamp(-1.55, 1.55);
+                self.orbit(f64::from(delta.x) * 0.01, f64::from(delta.y) * 0.01);
             }
             if response.dragged_by(egui::PointerButton::Middle) {
                 self.pan += ui.input(|i| i.pointer.delta());
@@ -1884,7 +1916,7 @@ impl Workspace {
                     .clamp(0.05, 30.0);
             }
         }
-        let axes = view_axes(self.yaw, self.pitch);
+        let axes = view_axes((self.yaw, self.pitch, self.roll));
         let picking = self.visible && self.pickable_faces().is_some();
         let hint = if picking {
             self.faces_viewport(ui, rect, &response, axes, compass_rect);
@@ -1916,10 +1948,7 @@ impl Workspace {
         if let Some(action) = compass_show(ui, rect, axes, compass_orbiting) {
             match action {
                 kit::view_compass::ViewAction::Home => self.fit(),
-                kit::view_compass::ViewAction::Snap { direction, .. } => {
-                    self.yaw = (-direction[0]).atan2(-direction[1]);
-                    self.pitch = direction[2].asin();
-                }
+                kit::view_compass::ViewAction::Snap { direction, .. } => self.look_from(direction),
             }
         }
         self.viewport_accessibility(ui, &response);
@@ -3011,7 +3040,7 @@ mod tests {
         app.prefs.mouse3d_enabled = true;
         app.prefs.spnav_calibrations.insert(
             spnav::DEVICE_KEY.into(),
-            spnav::test_calibration(0, 20, 100),
+            spnav::recorded_calibration(0, 20, 100),
         );
 
         // Inside the dead zone: the sample reads as no motion.
@@ -3076,16 +3105,20 @@ mod tests {
         assert!(app.yaw != yaw_before, "translation orbits while held");
         assert_eq!(app.pan.x, pan_before, "and no longer pans");
 
-        // Held: rotation pans instead of orbiting.
+        // Held: tilting to the right pans instead of orbiting.
         let (yaw_held, pan_held) = (app.yaw, app.pan.x);
         tx.send(spnav::Event::Motion(spnav::Sample {
-            ry: 100,
+            rz: 100,
             ..spnav::Sample::default()
         }))
         .unwrap();
         app.drain_spnav(&ctx);
-        assert_eq!(app.yaw, yaw_held, "rotation no longer orbits while held");
-        assert!(app.pan.x != pan_held, "rotation pans while held");
+        assert_eq!(
+            (app.yaw, app.roll),
+            (yaw_held, 0.0),
+            "a tilt no longer rolls while held"
+        );
+        assert!(app.pan.x > pan_held, "a tilt pans while held");
 
         // Released: the default mapping is back at once.
         tx.send(spnav::Event::Button {
@@ -3168,16 +3201,20 @@ mod tests {
         app.spnav = Some(spnav::Listener::from_events(rx));
         app.prefs.mouse3d_enabled = true;
         app.stage = RESULTS;
+        app.fields.zoom = 1.0;
         tx.send(spnav::Event::Motion(spnav::Sample {
             rx: 100,
             z: 100,
+            rz: 100,
             ..spnav::Sample::default()
         }))
         .unwrap();
         let (pitch, zoom) = (app.fields.pitch, app.fields.zoom);
+        assert_eq!(app.fields.roll, 0.0);
         app.drain_spnav(&ctx);
         assert!(app.fields.pitch != pitch, "rotation orbits the field view");
-        assert!(app.fields.zoom != zoom, "push/pull zooms the field view");
+        assert!(app.fields.zoom < zoom, "a push moves the field view away");
+        assert!(app.fields.roll > 0.0, "a tilt to the right rolls it");
     }
     #[test]
     fn confirmed_cancellation_allows_pending_close() {

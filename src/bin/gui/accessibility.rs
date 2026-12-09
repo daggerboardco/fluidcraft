@@ -263,6 +263,7 @@ impl Workspace {
         }
         self.yaw = (-direction[0]).atan2(-direction[1]);
         self.pitch = direction[2].asin();
+        self.roll = 0.0;
     }
 
     /// A camera key (or its View menu item), on the view shown.
@@ -277,10 +278,10 @@ impl Workspace {
             (ArrowRight, true) => self.pan.x += 10.0,
             (ArrowUp, true) => self.pan.y -= 10.0,
             (ArrowDown, true) => self.pan.y += 10.0,
-            (ArrowLeft, false) => self.yaw -= 0.1,
-            (ArrowRight, false) => self.yaw += 0.1,
-            (ArrowUp, false) => self.pitch = (self.pitch + 0.1).clamp(-1.55, 1.55),
-            (ArrowDown, false) => self.pitch = (self.pitch - 0.1).clamp(-1.55, 1.55),
+            (ArrowLeft, false) => self.orbit(-0.1, 0.0),
+            (ArrowRight, false) => self.orbit(0.1, 0.0),
+            (ArrowUp, false) => self.orbit(0.0, 0.1),
+            (ArrowDown, false) => self.orbit(0.0, -0.1),
             (Plus | Equals, _) => self.zoom = (self.zoom * 1.1).min(30.0),
             (Minus, _) => self.zoom = (self.zoom / 1.1).max(0.05),
             (Home, _) => self.fit(),

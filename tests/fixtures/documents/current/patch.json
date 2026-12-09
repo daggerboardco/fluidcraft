@@ -30,6 +30,7 @@
     "written_by": "0.1.0"
   },
   "setup": {
+    "body_fingerprints": [],
     "domain_enabled": true,
     "domain_setup": {
       "cell_size": 0.004,
@@ -636,5 +637,6 @@
       "body:2"
     ],
     "version": 1
-  }
+  },
+  "view_roll": 0.5
 }

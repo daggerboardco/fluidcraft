@@ -159,6 +159,8 @@ pub struct View {
     focus: Option<Focus>,
     pub(super) yaw: f64,
     pub(super) pitch: f64,
+    /// How far the view is turned clockwise on screen, in radians (#258).
+    pub(super) roll: f64,
     pub(super) zoom: f32,
     pan: egui::Vec2,
     /// The unit slice offsets are shown and typed in (the study's length
@@ -175,11 +177,11 @@ pub struct View {
     /// A drag on the compass, between frames (#131).
     compass_drag: solidcraft_ui_kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
-    compass_free: Option<(f64, f64)>,
+    compass_free: Option<(f64, f64, f64)>,
     /// Whether the view's focus came from the pointer: no focus ring then.
     view_focus: super::accessibility::ViewFocus,
     scene: Option<Scene>,
-    projected: Option<([u32; 8], Arc<egui::Mesh>)>,
+    projected: Option<([u32; 9], Arc<egui::Mesh>)>,
     /// Animate on the View toolbar: its dialog, reading and frames (#139).
     pub(super) animation: super::animation::Animation,
     /// Export video… while Animation is active (#143).
@@ -398,7 +400,7 @@ impl View {
                     // section: it becomes Slice 1.
                     self.slices.ensure_default(&mesh.bounds);
                     let axis = self.slices.selected_slice().map_or(Axis::Y, |s| s.axis);
-                    (self.yaw, self.pitch) = orientation(axis);
+                    self.face(axis);
                     self.zoom = 1.0;
                     self.pan = egui::Vec2::ZERO;
                     self.cuts.clear();
@@ -1055,7 +1057,7 @@ impl View {
         if changed {
             axis = Axis::ALL[axes.iter().position(|a| *a == axis_name).unwrap_or(1)];
             offset = section::centre(&mesh.bounds, axis);
-            (self.yaw, self.pitch) = orientation(axis);
+            self.face(axis);
             self.announce_section = true;
         }
         let i = axis.index();
@@ -1102,7 +1104,7 @@ impl View {
         }
         if ui.button("Default plane").clicked() {
             (axis, offset) = section::default_plane(&mesh.bounds);
-            (self.yaw, self.pitch) = orientation(axis);
+            self.face(axis);
             self.announce_section = true;
         }
         if let Some(s) = self.slices.get_mut(id) {
@@ -1183,17 +1185,17 @@ impl View {
             (ArrowRight, true) => self.pan.x += 10.0,
             (ArrowUp, true) => self.pan.y -= 10.0,
             (ArrowDown, true) => self.pan.y += 10.0,
-            (ArrowLeft, false) => self.yaw -= 0.1,
-            (ArrowRight, false) => self.yaw += 0.1,
-            (ArrowUp, false) => self.pitch = (self.pitch + 0.1).clamp(-1.55, 1.55),
-            (ArrowDown, false) => self.pitch = (self.pitch - 0.1).clamp(-1.55, 1.55),
+            (ArrowLeft, false) => self.orbit(-0.1, 0.0),
+            (ArrowRight, false) => self.orbit(0.1, 0.0),
+            (ArrowUp, false) => self.orbit(0.0, 0.1),
+            (ArrowDown, false) => self.orbit(0.0, -0.1),
             (Plus | Equals, _) => self.zoom = (self.zoom * 1.25).min(50.0),
             (Minus, _) => self.zoom = (self.zoom / 1.25).max(0.1),
             // As Fit view on Geometry: orientation, zoom and pan, here
             // facing the selected slice.
             (Home, _) => {
                 let axis = self.slices.selected_slice().map_or(Axis::Y, |s| s.axis);
-                (self.yaw, self.pitch) = orientation(axis);
+                self.face(axis);
                 self.zoom = 1.0;
                 self.pan = egui::Vec2::ZERO;
             }
@@ -1205,8 +1207,7 @@ impl View {
     /// through the same fields the keys and pointer write.
     pub(super) fn spnav_motion(&mut self, motion: &super::spnav::Motion) {
         motion.apply(
-            &mut self.yaw,
-            &mut self.pitch,
+            (&mut self.yaw, &mut self.pitch, &mut self.roll),
             &mut self.zoom,
             &mut self.pan,
             0.1..=50.0,
@@ -1217,6 +1218,23 @@ impl View {
     pub(super) fn look_from(&mut self, direction: [f64; 3]) {
         self.yaw = (-direction[0]).atan2(-direction[1]);
         self.pitch = direction[2].asin();
+        self.roll = 0.0;
+    }
+
+    /// Faces a plane of normal `axis`, level.
+    fn face(&mut self, axis: Axis) {
+        (self.yaw, self.pitch) = orientation(axis);
+        self.roll = 0.0;
+    }
+
+    /// Orbits by a turn on screen; see [`super::orbit_on_screen`].
+    fn orbit(&mut self, right: f64, down: f64) {
+        super::orbit_on_screen((&mut self.yaw, &mut self.pitch), self.roll, right, down);
+    }
+
+    /// The camera's yaw, pitch and roll.
+    pub(super) fn orientation(&self) -> (f64, f64, f64) {
+        (self.yaw, self.pitch, self.roll)
     }
 
     /// The Slice tool: a new slice (the default plane first, then the axes
@@ -1231,7 +1249,7 @@ impl View {
             return Slice::Full;
         };
         let axis = self.slices.get(id).map_or(Axis::Y, |s| s.axis);
-        (self.yaw, self.pitch) = orientation(axis);
+        self.face(axis);
         self.focus = Some(Focus::Normal);
         self.announce_section = true;
         self.scene = None;
@@ -1351,7 +1369,7 @@ impl View {
             super::compass_centre(rect),
             &mut self.compass_drag,
             &mut self.compass_free,
-            (&mut self.yaw, &mut self.pitch),
+            (&mut self.yaw, &mut self.pitch, &mut self.roll),
         );
         let on_compass = self.compass_drag.at.is_some()
             || ui
@@ -1389,8 +1407,7 @@ impl View {
             self.pan += ui.input(|i| i.pointer.delta());
         } else if response.dragged() && !on_handle && self.plane_drag.is_none() {
             let delta = ui.input(|i| i.pointer.delta());
-            self.yaw += delta.x as f64 * 0.01;
-            self.pitch = (self.pitch + delta.y as f64 * 0.01).clamp(-1.55, 1.55);
+            self.orbit(f64::from(delta.x) * 0.01, f64::from(delta.y) * 0.01);
         }
         if response.hovered() && !over_compass {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -1411,12 +1428,13 @@ impl View {
             rect.max.y,
             self.yaw as f32,
             self.pitch as f32,
+            self.roll as f32,
             self.zoom,
             self.pan.x + self.pan.y * 7919.0,
         ]
         .map(f32::to_bits);
         if self.projected.as_ref().is_none_or(|(k, _)| *k != view) {
-            let mesh = project(scene, rect, self.yaw, self.pitch, self.zoom, self.pan);
+            let mesh = project(scene, rect, self.orientation(), self.zoom, self.pan);
             self.projected = Some((view, Arc::new(mesh)));
         }
         // A click on a drawn Plane selects it, as its row does (#195).
@@ -1469,7 +1487,7 @@ impl View {
         {
             self.legend = legend;
         }
-        let axes = super::view_axes(self.yaw, self.pitch);
+        let axes = super::view_axes(self.orientation());
         if let Some(action) = super::compass_show(ui, rect, axes, orbiting) {
             match action {
                 // As Home on the focused view: facing the selected slice.

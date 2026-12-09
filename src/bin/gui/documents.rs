@@ -604,7 +604,7 @@ impl Workspace {
         let mut view = merge_metadata(
             &self.documents.view_metadata,
             &self.documents.view_baseline,
-            serde_json::json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,"pan":[self.pan.x,self.pan.y],"visible":self.visible,
+            serde_json::json!({"yaw":self.yaw,"pitch":self.pitch,"roll":self.roll,"zoom":self.zoom,"pan":[self.pan.x,self.pan.y],"visible":self.visible,
                 "stage": legacy_stage(self.stage), "study_stage": self.stage, "stage_marks": self.marks.value(),
                 "slices": self.fields.slices.value(),
                 "result_units": self.fields.legend_units,
@@ -1520,6 +1520,8 @@ impl Workspace {
         self.apply_setup_value(&setup, false);
         self.yaw = view["yaw"].as_f64().unwrap_or(0.65);
         self.pitch = view["pitch"].as_f64().unwrap_or(0.45);
+        // A study from before the view could roll (#258) opens level.
+        self.roll = view["roll"].as_f64().unwrap_or(0.0);
         self.zoom = view["zoom"].as_f64().unwrap_or(1.0) as f32;
         self.pan = vec2(
             view["pan"][0].as_f64().unwrap_or(0.0) as f32,

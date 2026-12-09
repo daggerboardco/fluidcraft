@@ -122,7 +122,7 @@ impl View {
                 range: scene.range.map(|v| self.shown(data, v)),
                 label: scene.range_label.clone(),
             },
-            camera: (self.yaw, self.pitch, self.zoom, self.pan),
+            camera: (self.orientation(), self.zoom, self.pan),
         })
     }
 

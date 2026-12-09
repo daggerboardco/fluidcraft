@@ -18,8 +18,7 @@ fn screen_of(app: &crate::Workspace, p: [f64; 3]) -> egui::Pos2 {
     let view = &app.fields;
     let (rect, _) = view.layout.expect("the field view is drawn");
     let mesh = view.mesh.as_ref().unwrap();
-    Projection::new(rect, view.yaw, view.pitch, view.zoom, view.pan)
-        .screen(&local(&mesh.bounds, &p))
+    Projection::new(rect, view.orientation(), view.zoom, view.pan).screen(&local(&mesh.bounds, &p))
 }
 
 /// The selected Plane's offset, in metres.
@@ -625,6 +624,41 @@ fn the_selected_plane_is_outlined_in_the_selection_colour() {
         app.fields.set_slice_visible(two, false);
         frame_at(&mut app, &ctx, size, vec![]);
         assert!(app.fields.outline_drawn().is_none(), "{size:?}");
+    }
+}
+
+/// #258: a rolled Results view turns the picture about its middle, at once,
+/// and the selected Plane's handle turns with it and still drags the Plane
+/// along its normal as drawn.
+#[test]
+fn a_rolled_view_turns_the_picture_and_the_handle_with_it() {
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        // From the side, so the Plane's normal is seen.
+        app.fields.look_from([0.9, 0., 0.436]);
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        let (rect, _) = app.fields.layout.unwrap();
+        let corner = screen_of(&app, [2.0, 0.5, 2.0]);
+        let vertices = |app: &crate::Workspace| app.fields.projected.as_ref().unwrap().1.clone();
+        let level = vertices(&app);
+        app.fields.roll = 0.6;
+        let turn = egui::emath::Rot2::from_angle(0.6);
+        let turned = |p: egui::Pos2| rect.center() + turn * (p - rect.center());
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(turned(corner).distance(screen_of(&app, [2.0, 0.5, 2.0])) < 0.05);
+        for (before, after) in level.vertices.iter().zip(&vertices(&app).vertices) {
+            assert!(turned(before.pos).distance(after.pos) < 0.05, "{size:?}");
+        }
+        let before = offset(&app);
+        let by = points(&mut app, &ctx, size, 0.2);
+        drag_with(&mut app, by, true, |app, events| {
+            frame_at(app, &ctx, size, events);
+        });
+        let moved = offset(&app) - before;
+        assert!((moved - 0.2).abs() < 0.03, "{size:?}: moved {moved} m");
     }
 }
 
