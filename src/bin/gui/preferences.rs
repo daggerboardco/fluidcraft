@@ -321,7 +321,11 @@ pub(super) const NO_FOLDER: &str = "Preferences are kept for this session only (
 
 /// Load from the platform location, or keep preferences for this session.
 pub(super) fn startup() -> (Preferences, Option<String>, Store) {
-    match default_path() {
+    startup_at(default_path())
+}
+
+fn startup_at(path: Option<PathBuf>) -> (Preferences, Option<String>, Store) {
+    match path {
         Some(path) => load(&path),
         None => (
             unknown(),
@@ -351,23 +355,30 @@ fn link_to_nothing(path: &Path) -> bool {
     path.ancestors().any(|p| p.is_symlink() && !p.exists())
 }
 
-/// Whether a preferences file was once put aside as corrupt.
-fn put_aside(path: &Path) -> bool {
+/// Whether the missing file at `path` may have held preferences: one was
+/// once put aside as corrupt, the folder can't be looked into, or it is a
+/// link, such as to a drive whose mount point is empty now.
+fn may_be_lost(path: &Path) -> bool {
     let start = path.with_extension("json.corrupt.");
     let (Some(folder), Some(start)) = (path.parent(), start.file_name()) else {
         return false;
     };
     let start = start.to_string_lossy();
-    std::fs::read_dir(folder).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().starts_with(&*start))
-    })
+    match std::fs::read_dir(folder) {
+        Ok(entries) => {
+            folder.is_symlink()
+                || entries
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with(&*start))
+        }
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
-/// Missing file: defaults, silently; after a corrupt one, [`unknown`]
-/// preferences until a file is saved. Corrupt file (including invalid UTF-8):
-/// [`unknown`] and a notice; the file is renamed aside, never deleted. A file
+/// Missing file: defaults, silently, or [`unknown`] preferences where one
+/// [`may_be_lost`]. Corrupt file (including invalid UTF-8): [`unknown`],
+/// which is saved at once, and a notice; the file is renamed aside, never
+/// deleted. A file
 /// that cannot be read at all (permissions, I/O, a link to nothing):
 /// [`unknown`], a notice, and no saving this session, so the file is never
 /// overwritten unseen.
@@ -385,7 +396,7 @@ pub(super) fn load(path: &Path) -> (Preferences, Option<String>, Store) {
             if link_to_nothing(path) {
                 return unreadable("a link to it leads nowhere".into());
             }
-            let prefs = match put_aside(path) {
+            let prefs = match may_be_lost(path) {
                 true => unknown(),
                 false => Preferences::default(),
             };
@@ -398,10 +409,15 @@ pub(super) fn load(path: &Path) -> (Preferences, Option<String>, Store) {
         Err(e) => {
             let kept = corrupt_sidecar(path);
             let note = match std::fs::rename(path, &kept) {
-                Ok(()) => format!(
-                    "the corrupt file was kept as {}",
-                    kept.file_name().unwrap_or_default().to_string_lossy()
-                ),
+                Ok(()) => {
+                    // Saved now, so that it holds whatever becomes of the
+                    // file put aside; if it can't be, that file says so.
+                    let _ = save(path, &unknown());
+                    format!(
+                        "the corrupt file was kept as {}",
+                        kept.file_name().unwrap_or_default().to_string_lossy()
+                    )
+                }
                 Err(_) => "the corrupt file was left in place".to_owned(),
             };
             (
@@ -422,7 +438,7 @@ fn recovery_choice_in(path: &Path) -> Option<(bool, u64)> {
     match std::fs::read(path) {
         Ok(bytes) => settings::migrate(&bytes).map_or(keep, |p| Some(p.recovery_choice())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            keep.filter(|_| put_aside(path) || link_to_nothing(path))
+            keep.filter(|_| may_be_lost(path) || link_to_nothing(path))
         }
         Err(_) => keep,
     }
@@ -910,11 +926,17 @@ impl Workspace {
             });
         let mut prefs = held.unwrap_or_else(|| self.prefs.clone());
         // Another window may have chosen meanwhile to keep old recovery
-        // snapshots: only a choice made in this window replaces the file's.
+        // snapshots: of the two settings, only one changed in this window
+        // replaces the file's.
         let choice = prefs.recovery_choice();
-        if let (Store::File(path), true) = (&self.prefs_store, choice == self.recovery_choice) {
-            if let Some(there) = recovery_choice_in(path) {
-                (prefs.recovery_delete_old, prefs.recovery_keep_days) = there;
+        if let Store::File(path) = &self.prefs_store {
+            if let Some((delete, days)) = recovery_choice_in(path) {
+                if choice.0 == self.recovery_choice.0 {
+                    prefs.recovery_delete_old = delete;
+                }
+                if choice.1 == self.recovery_choice.1 {
+                    prefs.recovery_keep_days = days;
+                }
             }
         }
         match &self.prefs_store {
@@ -961,7 +983,29 @@ impl Workspace {
         self.open_preferences_at(PAGE_GENERAL);
     }
 
+    /// Show what the file says of old recovery snapshots now: another window
+    /// may have changed it. A change of this window's that could not be
+    /// saved stays.
+    fn refresh_recovery_choice(&mut self) {
+        let Store::File(path) = &self.prefs_store else {
+            return;
+        };
+        if self.prefs.recovery_choice() != self.recovery_choice {
+            return;
+        }
+        if let Some(there) = recovery_choice_in(path) {
+            (
+                self.prefs.recovery_delete_old,
+                self.prefs.recovery_keep_days,
+            ) = there;
+            self.recovery_choice = there;
+        }
+    }
+
     pub(super) fn open_preferences_at(&mut self, page: usize) {
+        if !self.prefs_dialog.state.open {
+            self.refresh_recovery_choice();
+        }
         let dialog = &mut self.prefs_dialog;
         dialog.state.open_at(page, PAGES.len());
         dialog.return_to = self.menu_bar.edit.or(self.commands_focus);

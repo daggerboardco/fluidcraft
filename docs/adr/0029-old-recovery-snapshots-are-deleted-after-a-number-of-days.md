@@ -15,8 +15,9 @@ Deleting a user's work by mistake is worse than keeping a file too long, so only
 ## Consequences
 
 - The age counts from the last write, not from the crash being noticed: someone who comes back to a crashed study after more than the set number of days finds its snapshot gone at the next start.
-- When the preferences can't be known (a corrupt or unreadable file, or a link to nothing), they may have said to keep everything: deletion is off, at that start and every later one, until the user turns it on. The notice says so.
-- With two windows open, saving something in one never undoes what the other chose about old snapshots.
+- When the preferences can't be known (a corrupt or unreadable file, a link to nothing, or a missing file where one may be lost), they may have said to keep everything: deletion is off, at that start and every later one, until the user turns it on. After a corrupt file that is saved at once, and the notice says so. A settings folder that is itself a link counts as one that may be lost while it holds no file, as its drive may not be connected.
+- With two windows open, each of the two settings is saved only by the window that changed it, so saving something in one never undoes what the other chose. Opening Preferences shows what the file says then.
+- A Fluidcraft from before this setting doesn't know it. One still open when the setting is first saved writes its own copy of the file later, without it, which reads as the default: on.
 - A hand-edited 0 days turns deletion off.
 - Ages follow the computer's clock. A clock set far ahead makes every snapshot of an ended process old, and one written while the clock was far behind looks old once it is right again.
 - A process number used again by another program keeps its old snapshot until that program ends too.
