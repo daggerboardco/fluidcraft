@@ -416,11 +416,14 @@ pub(super) fn mouse3d(ui: &mut egui::Ui, app: &mut Workspace) {
             "3D mouse",
             "Moving the view with a 3D mouse such as a SpaceMouse.",
         );
-        let mut enabled = None;
+        // Where the keyboard focus goes from a control that greys out when no
+        // other is left beside it: the search field, always there, or the
+        // check box that turns the 3D mouse on, unless its section is folded.
+        let mut fallback = kit::prefs_window::search_id(super::window_id());
         kit::settings_section(ui, "device", "Device", |ui| {
             let response = setting::mouse3d_enabled(app, ui);
             named(ui, &response, "Use a 3D mouse to move the view");
-            enabled = Some(response.id);
+            fallback = response.id;
             setting::mouse3d_sensitivity(app, ui);
         });
         kit::settings_section(ui, "calibration", "Calibration", |ui| {
@@ -458,10 +461,9 @@ pub(super) fn mouse3d(ui: &mut egui::Ui, app: &mut Workspace) {
                         .spnav_calibrations
                         .remove(crate::spnav::DEVICE_KEY);
                     // The button greys out: the keyboard focus goes on to
-                    // the one beside it, or with the 3D mouse off, when that
-                    // is greyed out too, to what turns it on.
-                    let next = if listening { Some(calibrate.id) } else { enabled };
-                    if let Some(next) = next.filter(|_| reset.has_focus()) {
+                    // the one beside it, unless that is greyed out too.
+                    if reset.has_focus() {
+                        let next = if listening { calibrate.id } else { fallback };
                         ui.memory_mut(|memory| memory.request_focus(next));
                     }
                 }

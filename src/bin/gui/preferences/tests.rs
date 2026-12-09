@@ -1333,13 +1333,19 @@ mod gui_tests {
     /// calibration and the view follows the device as it reports at once;
     /// Cancel brings it back, OK saves it. By keyboard, the focus goes on
     /// to Calibrate… as the button greys out with nothing left to reset, or
-    /// with the 3D mouse off, when that is greyed out too, to its check box.
+    /// with the 3D mouse off, when that is greyed out too, to its check box,
+    /// or to the search field when the check box's section is folded.
     #[test]
     fn reset_calibration_puts_the_3d_mouse_back_until_ok_or_cancel() -> anyhow::Result<()> {
         use crate::spnav;
         const RESET: &str = "Reset calibration";
         for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
-            for (button, on) in [(B::Cancel, true), (B::Ok, true), (B::Ok, false)] {
+            for (button, on, folded) in [
+                (B::Cancel, true, false),
+                (B::Ok, true, true),
+                (B::Ok, false, false),
+                (B::Ok, false, true),
+            ] {
                 let tmp = crate::test_dirs::tempdir()?;
                 let path = tmp.path().join(FILE_NAME);
                 let ctx = context();
@@ -1373,26 +1379,44 @@ mod gui_tests {
                 let name = |tree: &egui::accesskit::TreeUpdate| {
                     focused(tree).and_then(|n| n.label().map(str::to_owned))
                 };
-                let reached = (0..80).any(|_| {
-                    let tab = key(egui::Key::Tab, egui::Modifiers::NONE);
-                    frame_at(&mut app, &ctx, vec![tab], size);
-                    name(&frame_at(&mut app, &ctx, vec![], size)).as_deref() == Some(RESET)
-                });
-                assert!(reached, "{size:?}: {RESET} by Tab");
-                let space = key(egui::Key::Space, egui::Modifiers::NONE);
-                frame_at(&mut app, &ctx, vec![space], size);
+                let tab_to = |app: &mut Workspace, wanted: &str| {
+                    let reached = (0..80).any(|_| {
+                        let tab = key(egui::Key::Tab, egui::Modifiers::NONE);
+                        frame_at(app, &ctx, vec![tab], size);
+                        name(&frame_at(app, &ctx, vec![], size)).as_deref() == Some(wanted)
+                    });
+                    assert!(reached, "{size:?}: {wanted} by Tab");
+                };
+                let space = || key(egui::Key::Space, egui::Modifiers::NONE);
+                const TURN_ON: &str = "Use a 3D mouse to move the view";
+                if folded {
+                    tab_to(&mut app, "Device");
+                    frame_at(&mut app, &ctx, vec![space()], size);
+                    let mut tree = frame_at(&mut app, &ctx, vec![], size);
+                    for _ in 0..30 {
+                        tree = frame_at(&mut app, &ctx, vec![], size);
+                    }
+                    let shown = (tree.nodes.iter()).any(|(_, n)| n.label() == Some(TURN_ON));
+                    assert!(!shown, "{size:?}: Device is folded");
+                }
+                tab_to(&mut app, RESET);
+                frame_at(&mut app, &ctx, vec![space()], size);
                 let mut tree = frame_at(&mut app, &ctx, vec![], size);
                 for _ in 0..3 {
                     tree = frame_at(&mut app, &ctx, vec![], size);
                 }
                 assert!(app.prefs.spnav_calibrations.is_empty(), "{size:?}");
                 assert_eq!(app.prefs.mouse3d_sensitivity, 150, "nothing else is reset");
-                let next = if on {
-                    "Calibrate…"
-                } else {
-                    "Use a 3D mouse to move the view"
+                let next = match (on, folded) {
+                    (true, _) => "Calibrate…",
+                    (false, false) => TURN_ON,
+                    (false, true) => "Search preferences",
                 };
-                assert_eq!(name(&tree).as_deref(), Some(next), "{size:?} on: {on}");
+                assert_eq!(
+                    name(&tree).as_deref(),
+                    Some(next),
+                    "{size:?} on: {on}, folded: {folded}"
+                );
                 let disabled = (tree.nodes.iter())
                     .find(|(_, n)| n.label() == Some(RESET))
                     .map(|(_, n)| n.is_disabled());
