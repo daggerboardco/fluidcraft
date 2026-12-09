@@ -2375,6 +2375,75 @@ fn stale_solve_scenes() {
     }
 }
 
+/// The 3D mouse stack (#226-#229): the Preferences → 3D mouse page — the
+/// calibration section with its Calibrate… button and the modifier button
+/// controls — and the Calibrate… wizard open on its first question, with a
+/// synthetic reading live in it. The readings travel the reader's test
+/// channel and drain, as a device's would: no hardware, no spacenavd.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn mouse3d_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    // The window's own words (the search box, Restore page defaults) come
+    // from Fluidcraft's catalogs, installed before the kit's test context
+    // installs its own: a catalog is installed once per process.
+    solidcraft_ui_text::install(&preferences::CATALOGS);
+    // The listener the wizard reads through, fed by a test channel instead
+    // of a device: the scene injects its own readings.
+    let (tx, rx) = spnav::channel();
+    let mut app = Workspace {
+        spnav: Some(spnav::Listener::from_events(rx)),
+        ..Default::default()
+    };
+    let mut shot = Shot::new();
+    app.open_preferences_at(preferences::PAGE_MOUSE3D_FOR_TESTS);
+    // The window settles into the tree over a few frames, as the
+    // preferences tests' frames do.
+    let mut shown = Vec::new();
+    for _ in 0..6 {
+        shown = crate::stage_layout_tests::labels(shot.frame(&mut app, vec![]));
+        if shown.iter().any(|label| label == "Calibrate…") {
+            break;
+        }
+    }
+    assert!(shown.iter().any(|label| label == "Calibrate…"), "{shown:?}");
+    shot.snap(&mut app, &dir, "mouse3d-01-preferences");
+
+    // The Calibrate… wizard, open on the kind question, with a synthetic
+    // reading live in it: the report travels the same channel and drain a
+    // real device's would.
+    shot.click(&mut app, "Calibrate…");
+    tx.send(spnav::Event::Motion(spnav::Sample {
+        x: 120,
+        y: -60,
+        z: 30,
+        rx: 45,
+        ry: -20,
+        rz: 10,
+    }))
+    .unwrap();
+    let mut shown = Vec::new();
+    for _ in 0..6 {
+        shown = crate::stage_layout_tests::labels(shot.frame(&mut app, vec![]));
+        if shown
+            .iter()
+            .any(|label| label == "What kind of device is it?")
+        {
+            break;
+        }
+    }
+    assert!(
+        shown
+            .iter()
+            .any(|label| label == "What kind of device is it?"),
+        "{shown:?}"
+    );
+    shot.save(&mut app, &dir, "mouse3d-02-wizard");
+}
 /// Change flow type is a setup command (#125): the Edit menu after a switch
 /// to External flow on the Materials branch offers "Undo Change flow type",
 /// as `edit-menu-undo-change-flow-type.png` at 1280×800.

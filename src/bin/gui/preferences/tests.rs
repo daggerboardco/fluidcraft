@@ -20,6 +20,8 @@ mod unit {
             recent_limit: 3,
             recent: vec!["a".into(), "b".into()],
             graphics_adapter: "Card".into(),
+            mouse3d_modifier: Mouse3dModifier::FitOnPress,
+            mouse3d_modifier_button: 3,
             startup_length_units: fluidcraft::units::UnitSystem::Foot,
             setup_units: [(
                 fluidcraft::units::Quantity::Velocity,
@@ -42,6 +44,49 @@ mod unit {
             (Preferences::default(), None, Store::File(path.clone()))
         );
         assert!(!path.exists(), "loading never creates the file");
+        Ok(())
+    }
+
+    /// #227: a device's calibration is saved with the preferences and read
+    /// back, so a recalibrated device keeps its profile across restarts.
+    #[test]
+    fn a_device_calibration_round_trips_through_the_config_file() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let path = root.path().join("fluidcraft").join(FILE_NAME);
+        let mut prefs = Preferences::default();
+        prefs.spnav_calibrations.insert(
+            crate::spnav::DEVICE_KEY.into(),
+            crate::spnav::test_calibration(10, 5, 100),
+        );
+        save(&path, &prefs)?;
+        assert_eq!(load(&path), (prefs, None, Store::File(path.clone())));
+        Ok(())
+    }
+
+    /// #227: a preferences file from before calibrations reads unchanged,
+    /// with no calibration for any device; a calibration a hand-edited file
+    /// made unusable is dropped, and the device reads as it reports.
+    #[test]
+    fn calibrations_read_from_older_and_hand_edited_files() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        std::fs::write(&path, r#"{"version": 3}"#)?;
+        let (prefs, notice, _) = load(&path);
+        assert_eq!(notice, None, "an older file reads without a notice");
+        assert!(prefs.spnav_calibrations.is_empty());
+
+        let mut prefs = Preferences::default();
+        let mut unusable = crate::spnav::test_calibration(0, 0, 350);
+        unusable.axes[0].full = [0; 2];
+        prefs
+            .spnav_calibrations
+            .insert("hand-edited".into(), unusable);
+        save(&path, &prefs)?;
+        let (prefs, _, _) = load(&path);
+        assert!(
+            !prefs.spnav_calibrations.contains_key("hand-edited"),
+            "an unusable calibration is dropped"
+        );
         Ok(())
     }
 
@@ -210,6 +255,20 @@ mod unit {
         assert_eq!(p(None, Some("rel")), None);
         assert_eq!(p(Some("rel"), Some("")), None);
         assert_eq!(p(None, None), None);
+    }
+
+    #[test]
+    fn a_hand_edited_modifier_button_is_clamped() {
+        let prefs = Preferences {
+            mouse3d_modifier_button: u32::MAX,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(
+            prefs.mouse3d_modifier_button,
+            *MOUSE3D_MODIFIER_BUTTON.end(),
+            "a hand-edited file can never set a button the window could not"
+        );
     }
 
     #[test]
@@ -415,7 +474,8 @@ mod table {
                 "solver_setup_declined",
                 "solver_upgrade_declined",
                 "trusted_environments",
-                "profiles"
+                "profiles",
+                "spnav_calibrations"
             ]
         );
         for (name, page) in settings::FIELD_PAGES {
@@ -436,6 +496,8 @@ mod table {
             )]
             .into(),
             confirm_openfoam_environment: false,
+            mouse3d_modifier: Mouse3dModifier::FitOnPress,
+            mouse3d_modifier_button: 5,
             trusted_environments: vec![TrustedFile {
                 path: "/x/etc/bashrc".into(),
                 sha256: "00".into(),
@@ -468,6 +530,12 @@ mod table {
         assert!(prefs.result_units.is_empty());
         settings::reset_page(&mut prefs, PAGE_SECURITY);
         assert!(prefs.confirm_openfoam_environment);
+        settings::reset_page(&mut prefs, PAGE_MOUSE3D);
+        assert_eq!(
+            (prefs.mouse3d_modifier, prefs.mouse3d_modifier_button),
+            (Mouse3dModifier::default(), 0),
+            "the 3D mouse page resets the modifier binding"
+        );
         assert_eq!(
             prefs.trusted_environments, changed.trusted_environments,
             "grants survive"

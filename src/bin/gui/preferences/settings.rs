@@ -138,13 +138,25 @@ preference_settings! {
     /// Saved profiles (General → Profiles). Survives Restore page defaults.
     profiles: Vec<super::profiles::Profile> = Vec::new();
     // 3D mouse (#210)
-    /// Move the view with a 3D mouse through spacenavd's libspnav.
+    /// Move the view with a 3D mouse through spacenavd's socket (#226).
     mouse3d_enabled: bool = true, PAGE_MOUSE3D
         => check("Use a 3D mouse to move the view");
     /// How strongly the 3D mouse moves the view, in percent of the base
     /// mapping.
     mouse3d_sensitivity: u32 = 100, PAGE_MOUSE3D
         => number("Sensitivity (percent)", "How strongly the 3D mouse moves the view.", MOUSE3D_SENSITIVITY);
+    /// Each device's 3D mouse calibration (#227): its dead zones, rest
+    /// positions and axis mapping, keyed by device, saved so a
+    /// recalibrated device keeps its profile across restarts. The wizard
+    /// (#228) writes them; until a device has one, its samples pass through
+    /// as they report. Not a setting: no page resets it.
+    spnav_calibrations: BTreeMap<String, solidcraft_space_mouse::Calibration> = BTreeMap::new();
+    /// The 3D mouse button that acts as the modifier (#229), numbered
+    /// from 0 as spacenavd numbers them.
+    mouse3d_modifier_button: u32 = 0, PAGE_MOUSE3D
+        => number("Modifier button (number)", "The 3D mouse button that acts as the modifier, numbered from 0 as spacenavd numbers them.", MOUSE3D_MODIFIER_BUTTON);
+    /// What the modifier button does while held (#229).
+    mouse3d_modifier: Mouse3dModifier = Mouse3dModifier::default(), PAGE_MOUSE3D;
 }
 
 impl Preferences {
@@ -167,6 +179,10 @@ impl Preferences {
         self.mouse3d_sensitivity = self
             .mouse3d_sensitivity
             .clamp(*MOUSE3D_SENSITIVITY.start(), *MOUSE3D_SENSITIVITY.end());
+        self.mouse3d_modifier_button = self.mouse3d_modifier_button.clamp(
+            *MOUSE3D_MODIFIER_BUTTON.start(),
+            *MOUSE3D_MODIFIER_BUTTON.end(),
+        );
         let mut seen = std::collections::HashSet::new();
         self.recent.retain(|entry| seen.insert(entry.clone()));
         self.recent.truncate(self.recent_limit);
@@ -189,6 +205,10 @@ impl Preferences {
             .retain(|quantity, unit| unit.measures(*quantity));
         self.result_units
             .retain(|quantity, unit| unit.measures(*quantity));
+        // A calibration a hand-edited file made unusable is dropped: the
+        // device then reads as it reports, as before its calibration (#227).
+        self.spnav_calibrations
+            .retain(|_, calibration| calibration.is_usable());
         self
     }
     pub(crate) fn recovery_interval(&self) -> std::time::Duration {

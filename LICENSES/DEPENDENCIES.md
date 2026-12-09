@@ -42,6 +42,7 @@ flags are build configuration, not a designation of the primary frontend as opti
 | winit patch | same SolidCraft revision; 0.30.13 | Apache-2.0; exact vendor/winit/Cargo.toml and upstream license |
 | solidcraft-viewport-gpu, solidcraft-ui-registry, solidcraft-color, solidcraft-ui-text, solidcraft-viewport, solidcraft-viewport-egui | same SolidCraft revision; 0.45.0 | MIT OR Apache-2.0; exact component manifests inherit the pinned root workspace license |
 | solidcore, solidcore-tess, solidcore-record, solidcore-convert | same SolidCraft revision; 1.0.1, 0.1.0, 0.1.0, 0.1.0 respectively | Apache-2.0; exact component manifests inherit solidcore/Cargo.toml workspace license, with solidcore/LICENSE retained upstream |
+| solidcraft-space-mouse | same SolidCraft revision | MIT OR Apache-2.0; the crate manifest inherits the pinned root workspace license (see the 3D mouse calibration model section below) |
 | IBM Plex Mono and Sans fonts brought by solidcraft-look | same SolidCraft revision | SIL OFL 1.1; upstream crates/look/fonts/*/OFL.txt and ATTRIBUTION.md |
 | Discord and Ko-fi symbols in solidcraft-look's compiled icon table (flat/discord.svg, flat/kofi.svg) | same SolidCraft revision | Third-party trademarks under the Discord and Ko-fi brand terms per upstream ATTRIBUTION.md; not LICENSE-BRAND, MIT or Apache-2.0. Embedded in the GUI binary by solidcraft-look; Fluidcraft never shows them. Owner decision: they are not used anywhere in Fluidcraft (no screen, link or menu). |
 
@@ -54,17 +55,41 @@ The pinned NOTICE, LICENSE-BRAND and ATTRIBUTION.md are linked in
 complete transitive licenses, notices and compliance with applicable permission
 conditions; Cargo.lock records versions, not license clearance.
 
-## 3D mouse (`spnav` feature, #210)
+## 3D mouse socket reader (#210, #226)
 
-libspnav, the spacenav project's client library for 3Dconnexion-style devices,
-version 1.2, BSD-3-Clause (the copyright and its three conditions in the shipped
-`spnav.h`; upstream https://github.com/jtsiomb/libspnav). Fluidcraft does not
-link against it: the GUI loads `libspnav.so.0` at run time with `dlopen` when
-the file is present and resolves `spnav_open`, `spnav_close`, `spnav_fd` and
-`spnav_poll_event`. Without the library, or without spacenavd running, the 3D
-mouse does nothing; neither the AppImage nor the tarball needs to bundle it, and
-the Arch package lists it as optional. The Cargo `spnav` feature gates the code;
-the GUI tests build with it so the mapping stays compiled.
+The reader of spacenavd's Unix socket in `src/bin/gui/spnav.rs` is ported
+from SolidCraft's spacenavd backend
+(`apps/solidcraft/src/space_mouse/spacenavd.rs`) at the same pinned
+SolidCraft revision as the display dependencies above
+(eb7932b7ff6b622c20181bdb9e089c1daa2e7373): MIT OR Apache-2.0 (SolidCraft's
+workspace licence; upstream https://github.com/tangency-labs/solidcraft).
+Fluidcraft adapts it: the decoded motion feeds Fluidcraft's own `Sample`
+stream rather than SolidCraft's axes, and button records feed the modifier
+handling (#229): a configurable button swaps pan and orbit while held, or
+triggers Fit on press. The socket is plain file I/O, so no library is
+loaded, linked or bundled and no udev rule is needed — spacenavd is what has
+access to the device. Without spacenavd running, the 3D mouse does nothing;
+neither the AppImage nor the tarball needs libspnav, and the Arch package no
+longer lists it.
+
+## 3D mouse calibration model (#227)
+
+The calibration applied to the 3D mouse sample stream is SolidCraft's
+`solidcraft-space-mouse` crate (`crates/space-mouse` in the SolidCraft
+repository), a direct dependency of the `gui` feature at the same pinned
+SolidCraft revision as the display dependencies above
+(eb7932b7ff6b622c20181bdb9e089c1daa2e7373): MIT OR Apache-2.0 (SolidCraft's
+workspace licence; the crate manifest inherits it). Its `serde` feature
+saves each device's calibration with the app's preferences. Fluidcraft
+adapts it: the calibrated reading feeds Fluidcraft's own `Sample` stream
+rather than SolidCraft's axes, and the settle filter runs only on a device
+that returns to center. The Calibrate… flow (#228) also mirrors SolidCraft's
+guided calibration window: the step sequence, stages and settle/rest timing
+are the crate's `Wizard` state machine, and the window's flow (the kind
+question, the per-step prompts, the live raw reading, the dead-zone slider,
+back/skip/start-over, and the problems shown rather than swallowed) follows
+SolidCraft's calibration window, presented in Fluidcraft's own dialog and
+preferences framework.
 
 ## Native application folder picker (`gui` feature)
 

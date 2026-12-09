@@ -77,6 +77,8 @@ mod spin;
 mod spin_tests;
 #[path = "gui/spnav.rs"]
 mod spnav;
+#[path = "gui/spnav_wizard.rs"]
+mod spnav_wizard;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/stage_layout_tests.rs"]
 mod stage_layout_tests;
@@ -735,6 +737,17 @@ struct Workspace {
     /// The 3D mouse (#210): its listener while Preferences → 3D mouse is
     /// on; None turns it off.
     spnav: Option<spnav::Listener>,
+    /// The 3D mouse's calibration filter (#227): dead zones, rest offsets
+    /// and settle filtering on the device's saved profile, if it has one.
+    spnav_calibrator: spnav::Calibrator,
+    /// The 3D mouse calibration in progress (#228): the guided wizard from
+    /// Preferences → 3D mouse, opened over the preferences window while it
+    /// records the device.
+    spnav_wizard: Option<spnav_wizard::Session>,
+    /// Whether the 3D mouse's modifier button is held right now (#229):
+    /// while held, the motion mapping swaps (or Fit ran on press, as the
+    /// setting says).
+    spnav_modifier_held: bool,
     closing: bool,
     recovery: Option<String>,
     /// The platform's file and folder choosers, parented to the app's
@@ -883,6 +896,9 @@ impl Default for Workspace {
             compass_free: None,
             view_focus: Default::default(),
             spnav: None,
+            spnav_calibrator: spnav::Calibrator::new(None),
+            spnav_wizard: None,
+            spnav_modifier_held: false,
             closing: false,
             recovery: None,
             // Tests never open a native window: their chooser is cancelled
@@ -1708,27 +1724,101 @@ impl Workspace {
     /// pointer and keyboard paths write.
     fn drain_spnav(&mut self, ctx: &egui::Context) {
         if !self.prefs.mouse3d_enabled {
-            // Dropping the listener stops its thread.
+            // Dropping the listener stops its thread, and a button held
+            // when that happens is no longer held (#229).
             self.spnav = None;
+            self.spnav_modifier_held = false;
         } else if self.spnav.is_none() {
             self.spnav = Some(spnav::Listener::start(ctx.clone()));
         }
         let Some(listener) = self.spnav.as_mut() else {
             return;
         };
+        // While the calibration wizard is open (#228), the device's RAW
+        // readings go to it — a distinct path from the calibrated sample
+        // stream below — and the view stays put: the wizard records rest
+        // and dead zones on what the device reports, before any calibration.
+        // Frames with no new report still tick it: the rest and touch stages
+        // are measured in seconds, and a quiet daemon sends nothing.
+        if let Some(session) = self.spnav_wizard.as_mut() {
+            let modifier_button = self.prefs.mouse3d_modifier_button;
+            let mut latest = None;
+            for event in listener.drain() {
+                match event {
+                    spnav::Event::Motion(sample) => latest = Some(sample),
+                    spnav::Event::Button { button, down } => {
+                        // The modifier button still tracks its held state
+                        // while the wizard is open (#228): a press or a
+                        // release that happens inside is not lost, so
+                        // closing the wizard leaves no stale swap behind
+                        // (#229). Fit does not run here — the view stays
+                        // put while the wizard records.
+                        if button == modifier_button {
+                            self.spnav_modifier_held = down;
+                        }
+                    }
+                }
+            }
+            session.frame(latest);
+            ctx.request_repaint();
+            return;
+        }
         let sensitivity = f64::from(self.prefs.mouse3d_sensitivity) / 100.0;
-        for sample in listener.drain() {
-            let motion = sample.motion(sensitivity);
-            if self.stage == RESULTS {
-                self.fields.spnav_motion(&motion);
-            } else {
-                motion.apply(
-                    &mut self.yaw,
-                    &mut self.pitch,
-                    &mut self.zoom,
-                    &mut self.pan,
-                    0.05..=30.0,
-                );
+        // The device's saved calibration, if it has one (#227): samples
+        // pass its dead zones, rest offsets and settle filter before the
+        // mapping below; without one they pass through as they report.
+        self.spnav_calibrator.set(
+            self.prefs
+                .spnav_calibrations
+                .get(spnav::DEVICE_KEY)
+                .copied(),
+        );
+        let modifier = self.prefs.mouse3d_modifier;
+        let modifier_button = self.prefs.mouse3d_modifier_button;
+        for event in listener.drain() {
+            match event {
+                spnav::Event::Button { button, down } => {
+                    if button != modifier_button {
+                        continue;
+                    }
+                    self.spnav_modifier_held = down;
+                    if down && modifier == preferences::Mouse3dModifier::FitOnPress {
+                        // Fit on press, as the Home key fits the view that
+                        // is shown (#229).
+                        if self.stage == RESULTS {
+                            self.fields.camera_key(egui::Key::Home, false);
+                        } else {
+                            self.fit();
+                        }
+                    }
+                }
+                spnav::Event::Motion(sample) => {
+                    // Calibration runs on the motion samples before the
+                    // mapping (#227); button events pass through untouched
+                    // for the modifier handling above (#229).
+                    let sample = self.spnav_calibrator.feed(sample);
+                    // While the modifier button is held, the mapping swaps
+                    // (#229): translation orbits and rotation pans. Releasing
+                    // it restores the default mapping at once.
+                    let swapped = self.spnav_modifier_held
+                        && modifier == preferences::Mouse3dModifier::SwapPanOrbit;
+                    let motion = if swapped {
+                        sample.swapped_motion(sensitivity)
+                    } else {
+                        sample.motion(sensitivity)
+                    };
+                    if self.stage == RESULTS {
+                        self.fields.spnav_motion(&motion);
+                    } else {
+                        motion.apply(
+                            &mut self.yaw,
+                            &mut self.pitch,
+                            &mut self.zoom,
+                            &mut self.pan,
+                            0.05..=30.0,
+                        );
+                    }
+                }
             }
         }
     }
@@ -2840,10 +2930,10 @@ mod tests {
         app.spnav = Some(spnav::Listener::from_events(rx));
         app.prefs.mouse3d_enabled = true;
 
-        tx.send(spnav::Sample {
+        tx.send(spnav::Event::Motion(spnav::Sample {
             ry: 100,
             ..spnav::Sample::default()
-        })
+        }))
         .unwrap();
         let yaw_before = app.yaw;
         app.drain_spnav(&ctx);
@@ -2853,10 +2943,10 @@ mod tests {
         // Half strength, as the setting says: the same event orbits half.
         let yaw_after_first = app.yaw;
         app.prefs.mouse3d_sensitivity = 50;
-        tx.send(spnav::Sample {
+        tx.send(spnav::Event::Motion(spnav::Sample {
             ry: 100,
             ..spnav::Sample::default()
-        })
+        }))
         .unwrap();
         app.drain_spnav(&ctx);
         assert!(
@@ -2864,10 +2954,10 @@ mod tests {
             "the sensitivity scales the orbit"
         );
 
-        tx.send(spnav::Sample {
+        tx.send(spnav::Event::Motion(spnav::Sample {
             x: 40,
             ..spnav::Sample::default()
-        })
+        }))
         .unwrap();
         app.drain_spnav(&ctx);
         assert!(app.pan.x > 0.0, "translation pans");
@@ -2875,6 +2965,167 @@ mod tests {
         app.prefs.mouse3d_enabled = false;
         app.drain_spnav(&ctx);
         assert!(app.spnav.is_none(), "the setting turns the listener off");
+    }
+    /// #227: a calibrated device's samples pass the dead zone, rest offset
+    /// and settle filter before the mapping: a touch inside the dead zone
+    /// moves nothing, a push past it orbits, and with the calibration gone
+    /// the same small touch orbits as it always did.
+    #[test]
+    fn the_3d_mouse_calibration_filters_before_the_mapping() {
+        let ctx = kit::test_support::context();
+        let mut app = Workspace::default();
+        let (tx, rx) = spnav::channel();
+        app.spnav = Some(spnav::Listener::from_events(rx));
+        app.prefs.mouse3d_enabled = true;
+        app.prefs.spnav_calibrations.insert(
+            spnav::DEVICE_KEY.into(),
+            spnav::test_calibration(0, 20, 100),
+        );
+
+        // Inside the dead zone: the sample reads as no motion.
+        tx.send(spnav::Event::Motion(spnav::Sample {
+            ry: 10,
+            ..spnav::Sample::default()
+        }))
+        .unwrap();
+        let yaw_before = app.yaw;
+        app.drain_spnav(&ctx);
+        assert_eq!(app.yaw, yaw_before, "the dead zone drops a small touch");
+
+        // Past it: full deflection reads as full scale, and the mapping
+        // turns that into an orbit.
+        tx.send(spnav::Event::Motion(spnav::Sample {
+            ry: 100,
+            ..spnav::Sample::default()
+        }))
+        .unwrap();
+        app.drain_spnav(&ctx);
+        assert!(app.yaw > yaw_before, "a push past the dead zone orbits");
+
+        // An uncalibrated device is untouched (#227): with the calibration
+        // gone, the same small touch orbits as it always did.
+        app.prefs.spnav_calibrations.clear();
+        tx.send(spnav::Event::Motion(spnav::Sample {
+            ry: 10,
+            ..spnav::Sample::default()
+        }))
+        .unwrap();
+        let yaw_after_clear = app.yaw;
+        app.drain_spnav(&ctx);
+        assert!(
+            app.yaw > yaw_after_clear,
+            "without a calibration the sample passes through"
+        );
+    }
+    /// The modifier button (#229): while it is held, translation orbits
+    /// and rotation pans — the mapping swaps — and releasing it restores
+    /// the default mapping at once.
+    #[test]
+    fn the_modifier_button_swaps_pan_and_orbit_until_released() {
+        let ctx = kit::test_support::context();
+        let mut app = Workspace::default();
+        let (tx, rx) = spnav::channel();
+        app.spnav = Some(spnav::Listener::from_events(rx));
+        app.prefs.mouse3d_enabled = true;
+
+        // Held: translation orbits instead of panning.
+        tx.send(spnav::Event::Button {
+            button: app.prefs.mouse3d_modifier_button,
+            down: true,
+        })
+        .unwrap();
+        tx.send(spnav::Event::Motion(spnav::Sample {
+            x: 40,
+            ..spnav::Sample::default()
+        }))
+        .unwrap();
+        let (yaw_before, pan_before) = (app.yaw, app.pan.x);
+        app.drain_spnav(&ctx);
+        assert!(app.yaw != yaw_before, "translation orbits while held");
+        assert_eq!(app.pan.x, pan_before, "and no longer pans");
+
+        // Held: rotation pans instead of orbiting.
+        let (yaw_held, pan_held) = (app.yaw, app.pan.x);
+        tx.send(spnav::Event::Motion(spnav::Sample {
+            ry: 100,
+            ..spnav::Sample::default()
+        }))
+        .unwrap();
+        app.drain_spnav(&ctx);
+        assert_eq!(app.yaw, yaw_held, "rotation no longer orbits while held");
+        assert!(app.pan.x != pan_held, "rotation pans while held");
+
+        // Released: the default mapping is back at once.
+        tx.send(spnav::Event::Button {
+            button: app.prefs.mouse3d_modifier_button,
+            down: false,
+        })
+        .unwrap();
+        tx.send(spnav::Event::Motion(spnav::Sample {
+            ry: 100,
+            ..spnav::Sample::default()
+        }))
+        .unwrap();
+        let yaw_released = app.yaw;
+        app.drain_spnav(&ctx);
+        assert!(
+            app.yaw > yaw_released,
+            "rotation orbits again after release"
+        );
+
+        // A held button does not stay held when the setting turns the
+        // listener off (#229).
+        tx.send(spnav::Event::Button {
+            button: app.prefs.mouse3d_modifier_button,
+            down: true,
+        })
+        .unwrap();
+        app.drain_spnav(&ctx);
+        assert!(app.spnav_modifier_held, "the press is held");
+        app.prefs.mouse3d_enabled = false;
+        app.drain_spnav(&ctx);
+        assert!(
+            !app.spnav_modifier_held,
+            "turning the listener off drops the held state"
+        );
+    }
+    /// A button bound to Fit fits the view on press (#229); the mapping
+    /// does not swap for it.
+    #[test]
+    fn a_button_bound_to_fit_fits_on_press() {
+        let ctx = kit::test_support::context();
+        let mut app = Workspace::default();
+        let (tx, rx) = spnav::channel();
+        app.spnav = Some(spnav::Listener::from_events(rx));
+        app.prefs.mouse3d_enabled = true;
+        app.prefs.mouse3d_modifier = preferences::Mouse3dModifier::FitOnPress;
+        app.yaw = 2.0;
+        app.zoom = 5.0;
+        app.pan = egui::vec2(30.0, -10.0);
+
+        tx.send(spnav::Event::Button {
+            button: app.prefs.mouse3d_modifier_button,
+            down: true,
+        })
+        .unwrap();
+        app.drain_spnav(&ctx);
+        assert_eq!(
+            (app.yaw, app.pitch, app.zoom, app.pan),
+            (0.65, 0.45, 1.0, egui::Vec2::ZERO),
+            "press fits the view, as the Home key does"
+        );
+        // While held, motion still maps as default (no swap for Fit).
+        tx.send(spnav::Event::Motion(spnav::Sample {
+            ry: 100,
+            ..spnav::Sample::default()
+        }))
+        .unwrap();
+        let yaw_after = app.yaw;
+        app.drain_spnav(&ctx);
+        assert!(
+            app.yaw > yaw_after,
+            "rotation orbits while the Fit button is held"
+        );
     }
     /// On Results the 3D mouse moves the field view (#210).
     #[test]
@@ -2885,11 +3136,11 @@ mod tests {
         app.spnav = Some(spnav::Listener::from_events(rx));
         app.prefs.mouse3d_enabled = true;
         app.stage = RESULTS;
-        tx.send(spnav::Sample {
+        tx.send(spnav::Event::Motion(spnav::Sample {
             rx: 100,
             z: 100,
             ..spnav::Sample::default()
-        })
+        }))
         .unwrap();
         let (pitch, zoom) = (app.fields.pitch, app.fields.zoom);
         app.drain_spnav(&ctx);

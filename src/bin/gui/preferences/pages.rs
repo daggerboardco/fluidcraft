@@ -421,6 +421,60 @@ pub(super) fn mouse3d(ui: &mut egui::Ui, app: &mut Workspace) {
             named(ui, &response, "Use a 3D mouse to move the view");
             setting::mouse3d_sensitivity(app, ui);
         });
+        kit::settings_section(ui, "calibration", "Calibration", |ui| {
+            let calibrated = app
+                .prefs
+                .spnav_calibrations
+                .contains_key(crate::spnav::DEVICE_KEY);
+            note(
+                ui,
+                if calibrated {
+                    "The 3D mouse is calibrated: its saved dead zones, rest positions and settle filter are applied to the view."
+                } else {
+                    "Not calibrated: the 3D mouse moves the view as it reports. Calibrating records where each axis rests and how far it goes."
+                },
+            );
+            // The wizard reads the device through the listener (#228), so
+            // with the 3D mouse off it would never receive a reading: the
+            // button is unavailable then, and says why, instead of opening
+            // a dialog frozen at its first stage.
+            let listening = app.prefs.mouse3d_enabled;
+            if ui
+                .add_enabled(listening, egui::Button::new("Calibrate…"))
+                .clicked()
+            {
+                app.start_spnav_calibration();
+            }
+            if !listening {
+                note(
+                    ui,
+                    "Turn on the 3D mouse to calibrate it: the wizard reads the device as it moves.",
+                );
+            }
+        });
+        kit::settings_section(ui, "modifier", "Modifier button", |ui| {
+            note(
+                ui,
+                "One 3D mouse button acts as a modifier. The number is the \
+                 button as spacenavd numbers them, counting from 0.",
+            );
+            let labels: Vec<&str> = Mouse3dModifier::ALL.iter().map(|m| m.label()).collect();
+            let mut selected = Mouse3dModifier::ALL
+                .iter()
+                .position(|m| *m == app.prefs.mouse3d_modifier)
+                .unwrap_or(0);
+            choice(
+                ui,
+                "While held",
+                "prefs_mouse3d_modifier",
+                &mut selected,
+                &labels,
+            );
+            if let Some(modifier) = Mouse3dModifier::ALL.get(selected) {
+                app.prefs.mouse3d_modifier = *modifier;
+            }
+            setting::mouse3d_modifier_button(app, ui);
+        });
         note(
             ui,
             "Fluidcraft reads the device through spacenavd. While spacenavd \

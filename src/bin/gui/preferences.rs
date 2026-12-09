@@ -38,6 +38,9 @@ pub(super) const SCALE: std::ops::RangeInclusive<f32> = 0.75..=2.0;
 pub(super) const INTERVAL: std::ops::RangeInclusive<u64> = 10..=3600;
 pub(super) const RECENT: std::ops::RangeInclusive<usize> = 1..=50;
 pub(super) const MOUSE3D_SENSITIVITY: std::ops::RangeInclusive<u32> = 10..=400;
+/// The 3D mouse buttons the modifier can be bound to, numbered from 0 as
+/// spacenavd numbers them (#229).
+pub(super) const MOUSE3D_MODIFIER_BUTTON: std::ops::RangeInclusive<u32> = 0..=31;
 
 // The pages, in the order the sidebar lists them.
 const PAGE_GENERAL: usize = 0;
@@ -49,6 +52,9 @@ const PAGE_UNITS: usize = 5;
 /// The Units page, for the units tests outside this module.
 #[cfg(test)]
 pub(super) const PAGE_UNITS_FOR_TESTS: usize = PAGE_UNITS;
+/// The 3D mouse page, for the calibration wizard tests (#228).
+#[cfg(test)]
+pub(super) const PAGE_MOUSE3D_FOR_TESTS: usize = PAGE_MOUSE3D;
 pub(super) const PAGE_OPENFOAM: usize = 6;
 const PAGE_HARDWARE: usize = 7;
 const PAGE_SECURITY: usize = 8;
@@ -72,6 +78,28 @@ impl Theme {
             Theme::System => "System",
             Theme::Light => "Light",
             Theme::Dark => "Dark",
+        }
+    }
+}
+
+/// What the 3D mouse's modifier button does while held (#229).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Mouse3dModifier {
+    /// Translation pans and rotation orbits swap while the button is
+    /// held; releasing it restores the default mapping at once.
+    #[default]
+    SwapPanOrbit,
+    /// The view fits on press.
+    FitOnPress,
+}
+
+impl Mouse3dModifier {
+    const ALL: [Mouse3dModifier; 2] = [Mouse3dModifier::SwapPanOrbit, Mouse3dModifier::FitOnPress];
+    fn label(self) -> &'static str {
+        match self {
+            Mouse3dModifier::SwapPanOrbit => "Swaps pan and orbit while held",
+            Mouse3dModifier::FitOnPress => "Fits the view on press",
         }
     }
 }
@@ -205,7 +233,7 @@ static ENGLISH: solidcraft_ui_text::Catalog = solidcraft_ui_text::Catalog::new(
     "English",
     r#"{"prefs.search": "Search preferences", "prefs.search_empty": "No matching settings", "prefs.restore_page_defaults": "Restore page defaults"}"#,
 );
-static CATALOGS: [&solidcraft_ui_text::Catalog; 1] = [&ENGLISH];
+pub(super) static CATALOGS: [&solidcraft_ui_text::Catalog; 1] = [&ENGLISH];
 
 /// Space on a focused button or check box also arrives as the text " ",
 /// which the window's type-to-search would take, moving focus to search
@@ -836,6 +864,20 @@ impl Workspace {
             (self.save_preferences(), &self.prefs_store)
         {
             self.status = note;
+        }
+    }
+
+    /// Writes the preferences to the file now (#228): through the window's
+    /// Apply while it is open, so the change is kept in its snapshot and the
+    /// window's Cancel does not put it back; directly when the window is
+    /// closed. Used by the 3D mouse calibration wizard, which saves outside
+    /// the window's own OK.
+    pub(super) fn persist_now(&mut self) {
+        if self.prefs_dialog.state.open {
+            // Apply saves and takes a fresh snapshot, keeping the window open.
+            let _ = kit::prefs_window::press(self, PAGES, kit::prefs_window::Button::Apply);
+        } else {
+            let _ = self.save_preferences();
         }
     }
 
