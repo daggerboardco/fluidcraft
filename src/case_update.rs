@@ -16,6 +16,11 @@ pub struct CaseSettings<'a> {
     /// Internal flow: a named-region STL (and its unit scale) that replaces
     /// the case's fluid region, after its boundary regions were renamed.
     pub surface: Option<(&'a Path, f64)>,
+    /// External flow: the source model the case was made from (#237). When
+    /// the case has no surface STL, it is re-imported from here instead of
+    /// falling back to a plain box; `None` keeps the box fallback for cases
+    /// with no model at all.
+    pub source: Option<SourceModel<'a>>,
     /// The fluid's starting velocity and pressure (#151).
     pub initial: crate::initial::Initial,
     /// The Environment's absolute pressure, Pa: an absolute boundary
@@ -26,6 +31,21 @@ pub struct CaseSettings<'a> {
     /// The External volume's faces (#182) when its size is not set (the
     /// generated box); a setup holds its own.
     pub faces: crate::domain::ExternalFaces,
+}
+
+/// The source model an External-flow case was made from (#237). When the
+/// case's surface STL is missing, the update re-imports it from here rather
+/// than meshing a plain box; a source that is missing or cannot be converted
+/// refuses the update.
+#[derive(Clone, Copy)]
+pub struct SourceModel<'a> {
+    /// The source file as the document stores it: a STEP model or an STL.
+    pub path: &'a Path,
+    /// The unit scale the case was made with (1.0 = leave as it is).
+    pub scale: f32,
+    /// The solidcraft CLI for STEP conversion, when one is named; `None`
+    /// finds it as [`crate::geometry::locate_solidcraft`] does.
+    pub solidcraft: Option<&'a Path>,
 }
 
 /// What [`update_case`] did.
@@ -301,7 +321,16 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
             ]);
         }
         None => {
-            let part = external_surface(case)?;
+            let part = match external_surface(case)? {
+                Some(part) => Some(part),
+                // #237: a saved design whose surface STL went missing is
+                // re-imported from its source model; only a case with no
+                // model at all keeps the plain-box fallback.
+                None => settings
+                    .source
+                    .map(|source| reimport_surface(case, source))
+                    .transpose()?,
+            };
             let (block, snappy) = match &part {
                 Some((stem, path)) => {
                     let mesh = crate::geometry::read_stl(path)?;
@@ -362,6 +391,40 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
         );
     }
     Ok(files)
+}
+
+/// Re-import the source model of an External-flow case whose surface STL is
+/// missing (#237): convert it to the normalized ASCII STL the case expects,
+/// `constant/geometry/<stem>.stl`, under the name it was created with. The
+/// surface is only written when the case has none, so a good one is never
+/// replaced; a missing or unconvertible source refuses the update rather
+/// than meshing a plain box.
+fn reimport_surface(case: &Path, source: SourceModel<'_>) -> Result<(String, PathBuf)> {
+    let stem = crate::of::imported_surface_name(source.path);
+    let target = case.join("constant/geometry").join(format!("{stem}.stl"));
+    ensure!(
+        source.path.is_file(),
+        "The case's surface model is missing and its stored source was not found: {}. Import the geometry again in Geometry.",
+        source.path.display()
+    );
+    (|| -> Result<()> {
+        match crate::geometry::SourceKind::of(source.path)? {
+            crate::geometry::SourceKind::Step => {
+                let bin = crate::geometry::locate_solidcraft(source.solidcraft)?;
+                crate::geometry::step_to_stl_sync(source.path, &target, &bin, source.scale)
+            }
+            crate::geometry::SourceKind::Stl => {
+                crate::geometry::stl_to_stl(source.path, &target, source.scale)
+            }
+        }
+    })()
+    .with_context(|| {
+        format!(
+            "The case's surface model could not be re-imported from {}",
+            source.path.display()
+        )
+    })?;
+    Ok((stem, target))
 }
 
 /// The imported part of an external-flow case: `constant/geometry/<stem>.stl`.
@@ -467,6 +530,7 @@ mod tests {
             layers: false,
             material: Some(material),
             surface: None,
+            source: None,
             initial: Default::default(),
             environment_pressure_pa: crate::material_library::DEFAULT_PRESSURE_PA,
             solve: Default::default(),
@@ -1037,5 +1101,117 @@ mod tests {
         // A flow type the case's files cannot give is refused, not guessed.
         let error = update_case(&case, &settings(None, &material)).unwrap_err();
         assert!(error.to_string().contains("Internal flow"), "{error}");
+    }
+
+    /// An External-flow case made from a source STL outside the case, of
+    /// water, as the app creates it.
+    async fn external_source_case(dir: &Path) -> (PathBuf, PathBuf) {
+        let source = dir.join("part.stl");
+        std::fs::write(
+            &source,
+            crate::internal_flow::fixtures::cylinder(5., 20., 16).to_ascii(),
+        )
+        .unwrap();
+        let case = dir.join("case");
+        let profile = crate::of::GeometryProfile {
+            input: source.clone(),
+            scale: 1.0,
+            solidcraft: None,
+            add_layers: false,
+        };
+        crate::of::create_case_with_setup(&case, false, Some(profile), None, &Default::default())
+            .await
+            .unwrap();
+        crate::materials::write_case(&case, &water(293.15)).unwrap();
+        (case, source)
+    }
+
+    /// #237: an External-flow case whose surface STL went missing is
+    /// re-imported from its source model; the case files keep naming the
+    /// surface and no plain-box dictionary is written.
+    #[tokio::test]
+    async fn a_missing_surface_is_reimported_from_its_source() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let (case, source) = external_source_case(dir.path()).await;
+        let surface = case.join("constant/geometry/part.stl");
+        assert!(surface.is_file());
+        std::fs::remove_file(&surface).unwrap();
+        let update = update_case(
+            &case,
+            &CaseSettings {
+                source: Some(SourceModel {
+                    path: &source,
+                    scale: 1.0,
+                    solidcraft: None,
+                }),
+                ..settings(None, &material)
+            },
+        )
+        .unwrap();
+        // The surface is back under the name the case was created with, and
+        // the dictionaries still mesh it: nothing fell back to the box.
+        assert!(surface.is_file());
+        let snappy = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
+        assert!(snappy.contains("part.stl"), "{snappy}");
+        assert!(update.changed.is_empty(), "{:?}", update.changed);
+    }
+
+    /// #237: with the stored source gone too, the update refuses instead of
+    /// meshing a plain box; the case files keep naming the missing surface.
+    #[tokio::test]
+    async fn a_missing_source_refuses_the_update() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let (case, _source) = external_source_case(dir.path()).await;
+        std::fs::remove_file(case.join("constant/geometry/part.stl")).unwrap();
+        let gone = dir.path().join("gone.stl");
+        let error = update_case(
+            &case,
+            &CaseSettings {
+                source: Some(SourceModel {
+                    path: &gone,
+                    scale: 1.0,
+                    solidcraft: None,
+                }),
+                ..settings(None, &material)
+            },
+        )
+        .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("Import the geometry again in Geometry"),
+            "{text}"
+        );
+        // Nothing was rewritten: the dictionaries still name the surface.
+        let snappy = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
+        assert!(snappy.contains("part.stl"), "{snappy}");
+    }
+
+    /// #237: a STEP source whose converter cannot be found refuses the
+    /// update instead of meshing a plain box.
+    #[tokio::test]
+    async fn a_step_source_without_a_converter_refuses() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let material = water(293.15);
+        let (case, _source) = external_source_case(dir.path()).await;
+        std::fs::remove_file(case.join("constant/geometry/part.stl")).unwrap();
+        let step = dir.path().join("part.step");
+        std::fs::write(&step, "ISO-10303-21;").unwrap();
+        let error = update_case(
+            &case,
+            &CaseSettings {
+                source: Some(SourceModel {
+                    path: &step,
+                    scale: 1.0,
+                    solidcraft: Some(&dir.path().join("solidcraft-cli")),
+                }),
+                ..settings(None, &material)
+            },
+        )
+        .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("solidcraft"), "{text}");
+        assert!(text.contains("re-imported"), "{text}");
     }
 }
