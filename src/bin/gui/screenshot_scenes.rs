@@ -2569,6 +2569,19 @@ fn mouse3d_scenes() {
     assert!(shown.iter().any(|label| label == "Calibrate…"), "{shown:?}");
     shot.snap(&mut app, &dir, "mouse3d-01-preferences");
 
+    // A calibrated device, at both sizes: Reset calibration is there to use
+    // (#267).
+    let mut calibrated = Workspace::default();
+    (calibrated.prefs.spnav_calibrations).insert(
+        spnav::DEVICE_KEY.into(),
+        spnav::test_calibration(0, 20, 350),
+    );
+    calibrated.open_preferences_at(preferences::PAGE_MOUSE3D_FOR_TESTS);
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let name = format!("mouse3d-reset-calibration-{suffix}");
+        Shot::at(size).snap(&mut calibrated, &dir, &name);
+    }
+
     // The Calibrate… wizard, open on the kind question, with a synthetic
     // reading live in it: the report travels the same channel and drain a
     // real device's would.

@@ -439,12 +439,29 @@ pub(super) fn mouse3d(ui: &mut egui::Ui, app: &mut Workspace) {
             // button is unavailable then, and says why, instead of opening
             // a dialog frozen at its first stage.
             let listening = app.prefs.mouse3d_enabled;
-            if ui
-                .add_enabled(listening, egui::Button::new("Calibrate…"))
-                .clicked()
-            {
-                app.start_spnav_calibration();
-            }
+            ui.horizontal(|ui| {
+                let calibrate = ui.add_enabled(listening, egui::Button::new("Calibrate…"));
+                if calibrate.clicked() {
+                    app.start_spnav_calibration();
+                }
+                // Applies at once, as the page's other settings do: OK or
+                // Apply keeps it, Cancel brings the calibration back (#267).
+                let reset = ui
+                    .add_enabled(calibrated, egui::Button::new("Reset calibration"))
+                    .on_hover_text(
+                        "Remove the saved calibration, so the 3D mouse moves the view as it reports.",
+                    );
+                if reset.clicked() {
+                    app.prefs
+                        .spnav_calibrations
+                        .remove(crate::spnav::DEVICE_KEY);
+                    // The button greys out: the keyboard focus goes on to
+                    // the one beside it instead of being lost.
+                    if reset.has_focus() && listening {
+                        calibrate.request_focus();
+                    }
+                }
+            });
             if !listening {
                 note(
                     ui,
