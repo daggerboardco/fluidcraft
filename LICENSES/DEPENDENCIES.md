@@ -82,7 +82,13 @@ workspace licence; the crate manifest inherits it). Its `serde` feature
 saves each device's calibration with the app's preferences. Fluidcraft
 adapts it: the calibrated reading feeds Fluidcraft's own `Sample` stream
 rather than SolidCraft's axes, and the settle filter runs only on a device
-that returns to center.
+that returns to center. The Calibrate… flow (#228) also mirrors SolidCraft's
+guided calibration window: the step sequence, stages and settle/rest timing
+are the crate's `Wizard` state machine, and the window's flow (the kind
+question, the per-step prompts, the live raw reading, the dead-zone slider,
+back/skip/start-over, and the problems shown rather than swallowed) follows
+SolidCraft's calibration window, presented in Fluidcraft's own dialog and
+preferences framework.
 
 ## Native application folder picker (`gui` feature)
 

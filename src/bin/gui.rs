@@ -77,6 +77,8 @@ mod spin;
 mod spin_tests;
 #[path = "gui/spnav.rs"]
 mod spnav;
+#[path = "gui/spnav_wizard.rs"]
+mod spnav_wizard;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "gui/stage_layout_tests.rs"]
 mod stage_layout_tests;
@@ -738,6 +740,10 @@ struct Workspace {
     /// The 3D mouse's calibration filter (#227): dead zones, rest offsets
     /// and settle filtering on the device's saved profile, if it has one.
     spnav_calibrator: spnav::Calibrator,
+    /// The 3D mouse calibration in progress (#228): the guided wizard from
+    /// Preferences → 3D mouse, opened over the preferences window while it
+    /// records the device.
+    spnav_wizard: Option<spnav_wizard::Session>,
     /// Whether the 3D mouse's modifier button is held right now (#229):
     /// while held, the motion mapping swaps (or Fit ran on press, as the
     /// setting says).
@@ -891,6 +897,7 @@ impl Default for Workspace {
             view_focus: Default::default(),
             spnav: None,
             spnav_calibrator: spnav::Calibrator::new(None),
+            spnav_wizard: None,
             spnav_modifier_held: false,
             closing: false,
             recovery: None,
@@ -1735,6 +1742,35 @@ impl Workspace {
         let Some(listener) = self.spnav.as_mut() else {
             return;
         };
+        // While the calibration wizard is open (#228), the device's RAW
+        // readings go to it — a distinct path from the calibrated sample
+        // stream below — and the view stays put: the wizard records rest
+        // and dead zones on what the device reports, before any calibration.
+        // Frames with no new report still tick it: the rest and touch stages
+        // are measured in seconds, and a quiet daemon sends nothing.
+        if let Some(session) = self.spnav_wizard.as_mut() {
+            let modifier_button = self.prefs.mouse3d_modifier_button;
+            let mut latest = None;
+            for event in listener.drain() {
+                match event {
+                    spnav::Event::Motion(sample) => latest = Some(sample),
+                    spnav::Event::Button { button, down } => {
+                        // The modifier button still tracks its held state
+                        // while the wizard is open (#228): a press or a
+                        // release that happens inside is not lost, so
+                        // closing the wizard leaves no stale swap behind
+                        // (#229). Fit does not run here — the view stays
+                        // put while the wizard records.
+                        if button == modifier_button {
+                            self.spnav_modifier_held = down;
+                        }
+                    }
+                }
+            }
+            session.frame(latest);
+            ctx.request_repaint();
+            return;
+        }
         let sensitivity = f64::from(self.prefs.mouse3d_sensitivity) / 100.0;
         // The device's saved calibration, if it has one (#227): samples
         // pass its dead zones, rest offsets and settle filter before the
