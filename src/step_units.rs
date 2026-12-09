@@ -982,12 +982,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_converter_version_is_asked_of_the_converter() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = crate::test_dirs::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_scripts::write(&path, format!("#!/bin/sh\n{body}\n"));
             path
         };
         let good = script(

@@ -495,7 +495,6 @@ fn the_ribbon_mesh_opens_mesh_sizes() {
 /// meshes (here with a stand-in OpenFOAM whose blockMesh only prints).
 #[test]
 fn generate_mesh_with_no_sizes_runs_autosize_first() {
-    use std::os::unix::fs::PermissionsExt;
     let (mut app, root) = pipe("mesh-generate");
     let tools = crate::test_dirs::tempdir().unwrap();
     let home = tools.path().join("OpenFOAM-14");
@@ -503,8 +502,7 @@ fn generate_mesh_with_no_sizes_runs_autosize_first() {
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(home.join("etc")).unwrap();
     let tool = bin.join("blockMesh");
-    std::fs::write(&tool, "#!/bin/sh\necho 'foamVersion : 14'\n").unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_scripts::write(&tool, "#!/bin/sh\necho 'foamVersion : 14'\n");
     let bashrc = home.join("etc/bashrc");
     std::fs::write(
         &bashrc,

@@ -422,18 +422,7 @@ mod tests {
                 ["no driver", "Ended: exit status 9"],
             ),
         ] {
-            // Written by another process: a file this one has open for
-            // writing can't be run while another test starts a process.
-            let written = std::process::Command::new("sh")
-                .args([
-                    "-c",
-                    "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
-                    "sh",
-                ])
-                .arg(&tool)
-                .arg(script)
-                .status();
-            assert!(written.unwrap().success());
+            crate::test_scripts::write(&tool, format!("#!/bin/sh\n{script}\n"));
             let log = crate::run_log::Log::default();
             let found =
                 crate::run_log::scope_sync(&log, || nvidia_smi(&tool, Duration::from_secs(10)));

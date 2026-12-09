@@ -5,6 +5,8 @@
 //! so no OpenFOAM is needed.
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
+#[path = "../src/test_scripts.rs"]
+mod test_scripts;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -107,7 +109,6 @@ fn external_case(dir: &Path, downstream: f64) -> PathBuf {
 /// A fake solver printing one converged residual (or failing), which
 /// leaves `ran` behind so a test can tell it was started.
 fn fake_solver(dir: &Path, fail: bool) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join("solver.sh");
     // The folder's name has an apostrophe: the script finds it from $0.
     let touch = "touch \"$(dirname \"$0\")/ran\"";
@@ -118,8 +119,7 @@ fn fake_solver(dir: &Path, fail: bool) -> PathBuf {
             "#!/bin/sh\n{touch}\nprintf 'Ux\\n{{\\n    initial-residual 1.0,\\n    final-residual 4.5e-08,\\n}}\\n'\n"
         )
     };
-    std::fs::write(&path, body).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    test_scripts::write(&path, body);
     path
 }
 

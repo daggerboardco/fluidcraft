@@ -2,7 +2,6 @@
 //! stand-in `apt-get` and `apt-mark` commands that log what they were asked
 //! to do, in a temporary apt folder. The admin prompt is the [`Host`] seam.
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 const UBUNTU: &str = "PRETTY_NAME=\"Ubuntu 26.04 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"26.04\"\nVERSION_CODENAME=resolute\nID=ubuntu\nID_LIKE=debian\nUBUNTU_CODENAME=resolute\n";
 
@@ -61,8 +60,7 @@ impl Fake {
         std::fs::create_dir_all(dir.path().join("apt/sources.list.d")).unwrap();
         for (name, body) in [("apt-get", APT_GET), ("apt-mark", APT_MARK)] {
             let path = bin.join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_scripts::write(&path, body);
         }
         Self {
             dir,

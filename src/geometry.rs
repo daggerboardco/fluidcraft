@@ -853,7 +853,6 @@ STL
     async fn step_to_stl_output_survives_cleanup() {
         // Regression for the self-deletion defect: after the fix the normalized
         // `output` must remain on disk and the temp STL must be removed.
-        use std::os::unix::fs::PermissionsExt;
         let test_dir = crate::test_dirs::tempdir().unwrap();
         let dir = test_dir.path().join("fc-step");
         std::fs::create_dir_all(&dir).unwrap();
@@ -862,10 +861,7 @@ STL
         let output = dir.join("mesh.stl");
 
         let fake = dir.join("fake-solidcraft.sh");
-        std::fs::write(&fake, FAKE_SOLIDCRAFT).unwrap();
-        let mut perm = std::fs::metadata(&fake).unwrap().permissions();
-        perm.set_mode(0o755);
-        std::fs::set_permissions(&fake, perm).unwrap();
+        crate::test_scripts::write(&fake, FAKE_SOLIDCRAFT);
 
         let res = step_to_stl(&input, &output, &fake, 1.0).await;
         assert!(res.is_ok(), "step_to_stl should succeed: {res:?}");
@@ -889,7 +885,6 @@ STL
         // #237: the synchronous counterpart of `step_to_stl`, used when a
         // case-file update re-imports a missing surface: the same normalized
         // output survives, and the temp STL is removed.
-        use std::os::unix::fs::PermissionsExt;
         let test_dir = crate::test_dirs::tempdir().unwrap();
         let dir = test_dir.path().join("fc-step-sync");
         std::fs::create_dir_all(&dir).unwrap();
@@ -898,10 +893,7 @@ STL
         let output = dir.join("mesh.stl");
 
         let fake = dir.join("fake-solidcraft.sh");
-        std::fs::write(&fake, FAKE_SOLIDCRAFT).unwrap();
-        let mut perm = std::fs::metadata(&fake).unwrap().permissions();
-        perm.set_mode(0o755);
-        std::fs::set_permissions(&fake, perm).unwrap();
+        crate::test_scripts::write(&fake, FAKE_SOLIDCRAFT);
 
         step_to_stl_sync(&input, &output, &fake, 1.0).unwrap();
         assert!(output.exists(), "output must survive cleanup");

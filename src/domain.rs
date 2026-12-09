@@ -1582,10 +1582,9 @@ mod tests {
     }
     #[tokio::test]
     async fn rejected_import_leaves_destination_retryable() {
-        use std::os::unix::fs::PermissionsExt;
         let temp = Staging::new().unwrap();
         let converter = temp.path.join("converter");
-        std::fs::write(
+        crate::test_scripts::write(
             &converter,
             "#!/bin/sh
 while [ $# -gt 0 ]; do if [ \"$1\" = --out ]; then shift; out=$1; fi; shift; done
@@ -1601,9 +1600,7 @@ endfacet
 endsolid part
 STL
 ",
-        )
-        .unwrap();
-        std::fs::set_permissions(&converter, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let input = temp.path.join("part.step");
         std::fs::write(&input, "fixture").unwrap();
         let profile = crate::of::GeometryProfile {
