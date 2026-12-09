@@ -30,7 +30,8 @@ pub(crate) struct Session {
     /// shows, and what a frame with no new report repeats (spacenavd sends
     /// only on change, and a quiet daemon sends nothing at all).
     raw: Sample,
-    /// The latest reading of the rest stage: the cap with no hand on it.
+    /// The cap let go: its latest reading of the rest stage, then where it
+    /// settled after the last step recorded.
     still: Sample,
     /// When the last frame was fed.
     last: Option<std::time::Instant>,
@@ -56,7 +57,11 @@ impl Session {
         if self.stage() == Stage::Rest {
             self.still = sample;
         }
+        let step = self.stage();
         self.wizard.feed_reading(raw_axes(sample), seconds, fresh);
+        if matches!(step, Stage::Step(_)) && self.stage() != step {
+            self.still = sample;
+        }
     }
 
     /// One frame of the device path while the wizard is open: a new report
@@ -850,6 +855,30 @@ mod device_path {
         let session = app.spnav_wizard.as_ref().unwrap();
         assert_ne!(session.reading(), reading, "the old push is gone");
         assert!([STILL, STILL_ALT].contains(&session.reading()));
+    }
+
+    /// #259 review: a cap that settles off its rest after a step is still
+    /// untouched when the window is active again: its jitter there does not
+    /// record the next motion.
+    #[test]
+    fn a_cap_settled_off_rest_stays_untouched_after_the_window_was_left() {
+        let mut session = Session::start();
+        session.choose(Kind::ReturnToCenter);
+        for _ in 0..105 {
+            hold(&mut session, STILL, 0.02);
+            hold(&mut session, STILL_ALT, 0.02);
+        }
+        hold(&mut session, motions()[0], 0.5);
+        let settled = [40, 0, 0, 0, 0, 0];
+        hold(&mut session, settled, 1.0);
+        assert_eq!(session.stage(), Stage::Step(1));
+        session.forget_push();
+        assert_eq!(session.reading(), settled);
+        session.feed(sample(session.reading()), 0.02, false);
+        for x in [40, 41, 40, 41].repeat(20) {
+            hold(&mut session, [x, 0, 0, 0, 0, 0], 0.02);
+        }
+        assert_eq!((session.stage(), session.progress()), (Stage::Step(1), 0.0));
     }
 
     /// #228: the dialog asks the kind first, in the app's own words, and

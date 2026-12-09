@@ -3259,11 +3259,14 @@ mod tests {
             tx.send(press(true)).unwrap();
             app.drain_spnav(&ctx);
             assert!(app.spnav_modifier_held);
+            let forwards = |app: &Workspace| app.spnav.as_ref().unwrap().is_active();
+            assert!(forwards(&app), "the reader thread sends events on");
             let before = cameras(&app);
             tx.send(push()).unwrap();
             spnav::window_frame(&ctx, false, true);
             app.drain_spnav(&ctx);
             assert!(!app.spnav_modifier_held, "{stage}: let go");
+            assert!(!forwards(&app), "the reader thread drops events");
             // Motion and a button that fits, while another is active.
             app.prefs.mouse3d_modifier = preferences::Mouse3dModifier::FitOnPress;
             app.zoom = 5.0;
@@ -3285,6 +3288,10 @@ mod tests {
             spnav::window_frame(&ctx, true, true);
             app.drain_spnav(&ctx);
             assert_eq!(cameras(&app), away, "{stage}: no jump on return");
+            assert!(forwards(&app));
+            spnav::window_frame(&ctx, true, false);
+            app.drain_spnav(&ctx);
+            assert_eq!(cameras(&app), away, "{stage}: nothing was kept");
             // From then on the device moves the view again.
             tx.send(push()).unwrap();
             spnav::window_frame(&ctx, true, false);

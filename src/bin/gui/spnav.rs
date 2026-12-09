@@ -339,8 +339,10 @@ impl Motion {
 pub(crate) struct Listener {
     events: mpsc::Receiver<Event>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Whether the window is active: while it is not, the thread drops what
-    /// the device sends instead of waking the window for it (#259).
+    /// Whether the window was active when it last drew a frame: while it was
+    /// not, the thread drops what the device sends instead of waking the
+    /// window for it (#259). What a window hidden before it could say so
+    /// still gets is dropped by its first frame back.
     active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -386,6 +388,12 @@ impl Listener {
     /// Says whether the window is active (#259).
     pub(crate) fn set_active(&self, active: bool) {
         (self.active).store(active, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Tests: whether the thread forwards what the device sends.
+    #[cfg(test)]
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The events that arrived since the last call, in order.
