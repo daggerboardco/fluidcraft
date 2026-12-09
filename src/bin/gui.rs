@@ -56,6 +56,8 @@ mod output_bar;
 mod physics;
 #[path = "gui/preferences.rs"]
 mod preferences;
+#[path = "gui/recovery_folder.rs"]
+mod recovery_folder;
 #[path = "gui/ribbon.rs"]
 mod ribbon;
 #[cfg(all(test, feature = "gui-tests"))]
@@ -653,6 +655,9 @@ struct Workspace {
     // Drop the job before the snapshot it may still be converting.
     job: Option<Job>,
     documents: documents::Documents,
+    /// Where recovery snapshots are kept. After `documents`, whose writer
+    /// ends first when the workspace goes.
+    recovery_folder: recovery_folder::RecoveryFolder,
     simulations: simulations::Simulations,
     preview_reader: Option<home::PreviewReader>,
     preview_source: Option<home::PreviewSource>,
@@ -785,6 +790,7 @@ impl Default for Workspace {
             auto_results: false,
             auto_preview: false,
             documents: Default::default(),
+            recovery_folder: Default::default(),
             simulations: Default::default(),
             domain: Default::default(),
             home_page: true,
