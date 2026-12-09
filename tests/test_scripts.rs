@@ -10,6 +10,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Set when dropped, so the threads waiting for it stop on a panic too.
+struct Done<'a>(&'a AtomicBool);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// A script runs right after it is written while other threads start
 /// processes all the time, as other tests do.
 #[test]
@@ -24,6 +33,7 @@ fn a_script_runs_while_other_tests_start_processes() {
                 }
             });
         }
+        let _done = Done(&done);
         let failed: Vec<String> = (0..300)
             .filter_map(|i| {
                 let script = dir.path().join(format!("tool {i}"));
@@ -34,7 +44,6 @@ fn a_script_runs_while_other_tests_start_processes() {
                 run.err().map(|e| format!("{i}: {e}"))
             })
             .collect();
-        done.store(true, Ordering::Relaxed);
         assert!(failed.is_empty(), "{failed:?}");
     });
 }
@@ -59,8 +68,9 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The ways `code` writes a program itself: each mode that makes a file
-/// executable, and each script's text given to a plain write.
+/// The usual ways `code` writes a program itself: a mode `0o7…` set on a
+/// file, and a script's text given to a plain write. Not every way: a
+/// script in a variable, or another mode, is for the reviewer to see.
 fn own_programs(code: &str) -> usize {
     let code: String = code.split_whitespace().collect();
     let modes = ["from_mode(0o7", "set_mode(0o7"].map(|m| code.matches(m).count());
