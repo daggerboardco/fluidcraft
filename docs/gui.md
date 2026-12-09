@@ -33,7 +33,9 @@ remaining processes before recovery. A later explicit window close exits without
 claiming recovery succeeded.
 Creation refuses existing nonempty cases. Setup changes apply to the open case
 ([stages](#stages-in-study-order)).
-Tool output currently remains in the launching terminal; the GUI shows operation outcomes.
+The Output bar's **Log** tab shows every command an operation runs and all it prints, also
+saved as `fluidcraft.log` in the Case folder
+([ADR 0028](adr/0028-one-log-per-open-study-written-in-the-case-folder-as-it-grows.md)).
 
 On every Setup branch the viewport draws the imported model (#132) as Geometry does, at
 the same camera: a STEP model's faces shaded from one cached image (in their bodies'

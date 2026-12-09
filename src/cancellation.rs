@@ -167,10 +167,16 @@ async fn run(argv: &[String], cwd: Option<&Path>, reported: bool) -> Result<std:
     if reported {
         crate::launch::prepare(&mut command);
     }
-    let mut child = command.spawn()?;
-    let feed = |bytes: &[u8]| {
+    let (mut child, mut log) = crate::run_log::spawn(&mut command)?;
+    if !reported {
+        log.say("Its output is the user's environment, so it is not shown.");
+    }
+    let mut feed = |out: &[u8], err: &[u8]| {
         if reported {
-            crate::progress::feed(bytes);
+            crate::progress::feed(out);
+            crate::progress::feed(err);
+            log.out(out);
+            log.err(err);
         }
     };
     if reported {
@@ -189,8 +195,7 @@ async fn run(argv: &[String], cwd: Option<&Path>, reported: bool) -> Result<std:
             let seen = (out.len(), err.len());
             drain(&mut stdout, &mut out)?;
             drain(&mut stderr, &mut err)?;
-            feed(&out[seen.0..]);
-            feed(&err[seen.1..]);
+            feed(&out[seen.0..], &err[seen.1..]);
             if exited(group)? { break; }
             tokio::select! { _ = cancelled() => { check()?; }, _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {} }
         }
@@ -210,8 +215,7 @@ async fn run(argv: &[String], cwd: Option<&Path>, reported: bool) -> Result<std:
             let seen = (out.len(), err.len());
             let eof_out = drain(&mut stdout, &mut out)?;
             let eof_err = drain(&mut stderr, &mut err)?;
-            feed(&out[seen.0..]);
-            feed(&err[seen.1..]);
+            feed(&out[seen.0..], &err[seen.1..]);
             if exited(group)? && !live_members(group)? && eof_out && eof_err {
                 break;
             }
@@ -225,10 +229,12 @@ async fn run(argv: &[String], cwd: Option<&Path>, reported: bool) -> Result<std:
     }
     .await;
     if let Err(error) = cleanup {
+        log.finish(&format!("cleanup not confirmed: {error}"));
         // Do not reap/reuse the group identifier or claim the case is unlocked.
         return Err(CleanupIncomplete(error.to_string()).into());
     }
     let status = child.wait().context("cannot reap exited launcher")?;
+    log.end(&status);
     observed?;
     check()?;
     Ok(std::process::Output {

@@ -659,12 +659,9 @@ impl Host for System {
     fn installed_pack(&self) -> Option<String> {
         /// What `program args` prints, without its errors.
         fn output(program: &str, args: &[&str]) -> Option<String> {
-            let output = std::process::Command::new(program)
-                .args(args)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .ok()?;
+            let mut command = std::process::Command::new(program);
+            command.args(args).stdin(Stdio::null());
+            let output = crate::run_log::output(&mut command).ok()?;
             Some(String::from_utf8_lossy(&output.stdout).into_owned())
         }
         match self.distro() {
@@ -1052,8 +1049,8 @@ pub async fn run(host: &dyn Host) -> Result<Outcome> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::progress::begin_step("Asking for the admin password");
-    let mut child = match command.spawn() {
-        Ok(child) => child,
+    let (mut child, mut log) = match crate::run_log::spawn(&mut command) {
+        Ok(started) => started,
         Err(error) => {
             return Ok(Outcome::NotAllowed(format!(
                 "{} could not start: {error}",
@@ -1090,7 +1087,13 @@ pub async fn run(host: &dyn Host) -> Result<Outcome> {
     loop {
         tokio::select! {
             line = lines.recv() => match line {
-                Some(line) => report.take(line, steps),
+                Some(line) => {
+                    match &line {
+                        Line::Out(text) => log.out(format!("{text}\n").as_bytes()),
+                        Line::Err(text) => log.err(format!("{text}\n").as_bytes()),
+                    }
+                    report.take(line, steps)
+                }
                 None => break,
             },
             // Closing the script's input is how it is cancelled.
@@ -1104,6 +1107,7 @@ pub async fn run(host: &dyn Host) -> Result<Outcome> {
         let _ = reader.join();
     }
     let status = tokio::task::spawn_blocking(move || child.wait()).await??;
+    log.end(&status);
     Ok(report.outcome(status.code(), steps))
 }
 
@@ -1122,7 +1126,7 @@ impl Running {
         let (send, result) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("solver-setup".into())
-            .spawn(move || {
+            .spawn(crate::run_log::inherit(move || {
                 let outcome = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -1145,7 +1149,7 @@ impl Running {
                         detail: error.to_string(),
                     },
                 });
-            })?;
+            }))?;
         Ok(Self {
             progress,
             cancel,

@@ -41,7 +41,7 @@ impl PersistenceWorker {
     ) -> Self {
         #[cfg(test)]
         let hold = HOLD_NEXT_WORKER.with(|h| h.borrow_mut().take());
-        let handle = std::thread::spawn(move || {
+        let handle = std::thread::spawn(fluidcraft::run_log::inherit(move || {
             #[cfg(test)]
             if let Some(hold) = hold {
                 // Released when the test drops its `HeldWorker`.
@@ -52,7 +52,7 @@ impl PersistenceWorker {
                     .map_err(|_| "Document worker panicked; document retained".to_owned())
                     .and_then(|r| r.map_err(|e| format!("{e:#}")));
             (document, result)
-        });
+        }));
         Self {
             handle: Some(handle),
             path,
@@ -1505,6 +1505,8 @@ impl Workspace {
         let setup = doc.manifest().setup.clone();
         let view = doc.manifest().view.clone();
         self.documents.view_metadata = view.clone();
+        self.restart_log();
+        (self.output.log).remark(&format!("Opening {}", path.display()));
         // Another document: nothing read from the last model stays. The
         // model is set before the setup, as an older setup's unit needs it.
         self.forget_model_preview();
@@ -1546,6 +1548,7 @@ impl Workspace {
         self.documents.view_baseline = serde_json::Value::Null;
         self.documents.view_baseline = self.view_value();
         self.case = case;
+        self.place_log();
         let stl = fluidcraft::geometry::SourceKind::of(std::path::Path::new(&self.geometry))
             .is_ok_and(|kind| kind == fluidcraft::geometry::SourceKind::Stl);
         self.mesh = None;
@@ -1665,6 +1668,7 @@ impl Workspace {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Action::New | Action::CloseDocument => {
+                self.restart_log();
                 self.fields = Default::default();
                 self.geometry_tree = Default::default();
                 self.study_tree = Default::default();

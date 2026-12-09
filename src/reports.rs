@@ -506,7 +506,15 @@ fn clear_stale_lock_then(case: &Path, judged: impl FnOnce()) -> Result<StaleLock
     let cleared = match std::fs::read(&path) {
         // The nonce makes each record unique: the same bytes are the same lock.
         Ok(now) if now == text => std::fs::remove_file(&path)
-            .map(|()| StaleLock::Cleared)
+            .map(|()| {
+                // Clearing up is not work on the case: an interrupted run's
+                // log stays where it is.
+                crate::run_log::remark(format!(
+                    "Deleted a case lock left by a process that ended: {}",
+                    path.display()
+                ));
+                StaleLock::Cleared
+            })
             .context("clearing a stale case lock"),
         Ok(_) => Ok(StaleLock::Held),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StaleLock::Absent),
@@ -586,6 +594,7 @@ impl RunLock {
         created.context(
             "case is locked or unavailable; inspect interrupted work before removing its lock",
         )?;
+        crate::run_log::remark(format!("Case lock taken: {}", case.display()));
         Ok(Self(lock_path, true))
     }
     pub fn retain_on_uncertain_cleanup<T>(&mut self, result: &Result<T>) {
@@ -600,7 +609,16 @@ impl RunLock {
 impl Drop for RunLock {
     fn drop(&mut self) {
         if self.1 {
-            let _ = std::fs::remove_file(&self.0);
+            let released = std::fs::remove_file(&self.0);
+            crate::run_log::remark(match released {
+                Ok(()) => "Case lock released".to_owned(),
+                Err(e) => format!("Case lock not released: {e}: {}", self.0.display()),
+            });
+        } else {
+            crate::run_log::remark(format!(
+                "Case lock kept, as a process may still be running: {}",
+                self.0.display()
+            ));
         }
     }
 }
@@ -618,6 +636,7 @@ fn save(case: &Path, value: &SavedRun) -> Result<()> {
         file.write_all(&bytes)?;
         file.sync_all()?;
         std::fs::rename(&temp, case.join(REPORT))?;
+        crate::run_log::wrote(&case.join(REPORT));
         Ok(())
     })();
     if result.is_err() {
@@ -718,9 +737,10 @@ pub fn delete_saved_times(case: &Path) -> Result<usize> {
     for time in &times {
         std::fs::remove_dir_all(case.join(time))
             .with_context(|| format!("cannot delete saved time {time}"))?;
+        crate::run_log::deleted(&case.join(time));
     }
     match std::fs::remove_file(case.join(REPORT)) {
-        Ok(()) => {}
+        Ok(()) => crate::run_log::deleted(&case.join(REPORT)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).context("cannot delete the run report"),
     }
@@ -728,6 +748,7 @@ pub fn delete_saved_times(case: &Path) -> Result<usize> {
     // time: drop it too, so the next run picks its start from the directories.
     if case.join("latestTime").exists() {
         std::fs::remove_file(case.join("latestTime")).context("cannot delete latestTime")?;
+        crate::run_log::deleted(&case.join("latestTime"));
     }
     Ok(times.len())
 }
@@ -1287,7 +1308,16 @@ mod delete_saved_times_tests {
     fn delete_saved_times_drops_a_latest_time_pointer() {
         let case = saved_case().unwrap();
         std::fs::write(case.path().join("latestTime"), "0.008").unwrap();
-        assert_eq!(delete_saved_times(case.path()).unwrap(), 2);
+        let log = crate::run_log::Log::default();
+        log.set_case(Some(case.path()));
+        let deleted = crate::run_log::scope_sync(&log, || delete_saved_times(case.path()));
+        assert_eq!(deleted.unwrap(), 2);
+        // Each deletion is in the log (#251).
+        let saved = std::fs::read_to_string(case.path().join(crate::run_log::LOG_FILE)).unwrap();
+        for name in ["0.004", "0.008", REPORT, "latestTime"] {
+            let line = format!("[app] Deleted {}\n", case.path().join(name).display());
+            assert!(saved.contains(&line), "{line}: {saved}");
+        }
         assert!(
             !case.path().join("latestTime").exists(),
             "the pointer names a deleted time and must go"

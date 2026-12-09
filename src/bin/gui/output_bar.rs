@@ -1,7 +1,8 @@
 //! The Output bar (#32, CONTEXT.md): the panel along the bottom with a
 //! **Messages** tab (plain-English progress, the summary before solving,
 //! warnings and errors linked to the branch that fixes them, and why the
-//! operation ended) and a **Convergence plot** tab (the initial residual of
+//! operation ended), a **Log** tab (everything in full, `log_tab.rs`) and a
+//! **Convergence plot** tab (the initial residual of
 //! each solved quantity per iteration, as a plot or a table, saved as CSV).
 use super::*;
 use fluidcraft::convergence::{self, Series, Verdict};
@@ -49,6 +50,7 @@ pub(super) struct Message {
 pub(super) enum Tab {
     #[default]
     Messages,
+    Log,
     Plot,
 }
 
@@ -57,6 +59,9 @@ pub(super) enum Tab {
 pub(super) struct State {
     pub(super) tab: Tab,
     pub(super) messages: Vec<Message>,
+    /// The open study's log, and the tab that shows it.
+    pub(super) log: fluidcraft::run_log::Log,
+    pub(super) log_tab: log_tab::State,
     /// Show details: the end of the tool output under the messages.
     pub(super) details: bool,
     /// The last solve's residuals: (iteration, quantity, value).
@@ -103,11 +108,9 @@ impl State {
         if kind != Kind::Info {
             self.warnings += 1;
         }
-        self.messages.push(Message {
-            kind,
-            text: text.into(),
-            link,
-        });
+        let text = text.into();
+        self.log.remark(&format!("{}{text}", kind.word()));
+        self.messages.push(Message { kind, text, link });
         // A long session keeps the latest messages only.
         if self.messages.len() > 500 {
             self.messages.drain(..100);
@@ -277,7 +280,11 @@ impl Workspace {
     pub(super) fn output_bar(&mut self, ui: &mut egui::Ui) {
         self.poll_csv_save();
         ui.horizontal(|ui| {
-            for (tab, name) in [(Tab::Messages, "Messages"), (Tab::Plot, "Convergence plot")] {
+            for (tab, name) in [
+                (Tab::Messages, "Messages"),
+                (Tab::Log, "Log"),
+                (Tab::Plot, "Convergence plot"),
+            ] {
                 let selected = self.output.tab == tab;
                 let button = ui.selectable_label(selected, name);
                 ui.ctx().accesskit_node_builder(button.id, |node| {
@@ -304,11 +311,13 @@ impl Workspace {
                         self.output.details = details;
                     }
                 }
+                Tab::Log => self.log_controls(ui),
                 Tab::Plot => self.plot_controls(ui),
             }
         });
         match self.output.tab {
             Tab::Messages => self.messages_tab(ui),
+            Tab::Log => self.log_tab(ui),
             Tab::Plot => self.plot_tab(ui),
         }
     }

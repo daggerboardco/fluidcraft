@@ -154,9 +154,9 @@ impl Job {
         let (send, result) = mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("case-operation".into())
-            .spawn(move || {
+            .spawn(crate::run_log::inherit(move || {
                 let _ = send.send(terminal(work(receiver)));
-            })?;
+            }))?;
         Ok(Self {
             progress,
             cancel,
@@ -461,6 +461,104 @@ mod tests {
             },
         };
         assert_eq!(super::Launch::for_command(&new, Some(bashrc)).bashrc, None);
+    }
+
+    /// #251: a mesh and a parallel solve leave every command in the log, in
+    /// order, with its arguments, ranks, output, exit status and duration;
+    /// so does a tool that fails.
+    #[test]
+    fn the_log_shows_every_command_of_a_mesh_and_a_solve() {
+        let root = crate::test_dirs::tempdir().unwrap();
+        let (bashrc, _) = fake_install(root.path());
+        let case = root.path().join("my case");
+        std::fs::create_dir(&case).unwrap();
+        let log = crate::run_log::Log::default();
+        log.set_case(Some(&case));
+        let run = |command: crate::cli::Command| {
+            let from = log.read(|lines, _| lines.len());
+            let launch = super::Launch::for_command(&command, Some(bashrc.clone()));
+            let mut job = crate::run_log::scope_sync(&log, || {
+                super::Job::start_with(command, launch).unwrap()
+            });
+            let outcome = finish(&mut job);
+            let lines: Vec<String> = log.read(|lines, _| {
+                let new = lines.iter().skip(from);
+                new.map(|l| l.split_once(" [").unwrap().1.to_owned())
+                    .collect()
+            });
+            (outcome, lines)
+        };
+        let commands = |lines: &[String]| -> Vec<String> {
+            // As a shell takes it: the test folder's name has a quote.
+            let case = case.display().to_string().replace('\'', r"'\''");
+            (lines.iter())
+                .filter_map(|l| l.split_once("] $ "))
+                .map(|(tool, line)| format!("{tool}: {}", line.replace(&case, "CASE")))
+                .filter(|l| !l.starts_with("env: "))
+                .collect()
+        };
+        let mesh = || crate::cli::Command::Mesh { path: case.clone() };
+        let (outcome, lines) = run(mesh());
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(
+            commands(&lines),
+            [
+                "blockMesh: blockMesh -case 'CASE'",
+                "snappyHexMesh: snappyHexMesh -case 'CASE' -overwrite",
+                "checkMesh: checkMesh -case 'CASE' -latestTime",
+            ]
+        );
+        let at = |text: &str| {
+            (lines.iter())
+                .position(|l| l.starts_with(text))
+                .unwrap_or_else(|| panic!("{text}: {lines:?}"))
+        };
+        assert!(at("checkMesh] Mesh OK.") < at("checkMesh] Ended: exit status 0, after "));
+        assert!(at("blockMesh] Ended: exit status 0") < at("snappyHexMesh] $"));
+
+        let (outcome, lines) = run(crate::cli::Command::Solve {
+            path: case.clone(),
+            solver: "foamRun".into(),
+            backend: crate::of::Backend::Cpu,
+            parallel: 2,
+        });
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(
+            commands(&lines),
+            [
+                "foamDictionary: foamDictionary -case 'CASE' system/decomposeParDict -entry numberOfSubdomains -set 2",
+                "decomposePar: decomposePar -case 'CASE'",
+                "foamRun: mpirun -np 2 foamRun -case 'CASE' -parallel",
+                "reconstructPar: reconstructPar -case 'CASE' -latestTime",
+            ]
+        );
+        for line in ["foamRun] on 2 ranks", "app] Case lock released"] {
+            assert!(lines.iter().any(|l| l == line), "{line}: {lines:?}");
+        }
+
+        // A failing tool: all it printed, on both streams.
+        let tool = root.path().join("OpenFOAM-14/platforms/bin/snappyHexMesh");
+        // Written by another process: a file this one has open for writing
+        // can't be run while another test starts a process.
+        let script = "#!/bin/sh\\nseq 1 300\\necho 'FOAM FATAL ERROR' >&2\\nexit 1\\n";
+        let written = std::process::Command::new("sh")
+            .args(["-c", "printf '%b' \"$2\" > \"$1\"", "sh"])
+            .arg(&tool)
+            .arg(script)
+            .status();
+        assert!(written.unwrap().success());
+        let (outcome, lines) = run(mesh());
+        assert!(outcome.is_err());
+        for number in 1..=300 {
+            assert!(lines.contains(&format!("snappyHexMesh] {number}")));
+        }
+        assert!(lines.contains(&"snappyHexMesh] FOAM FATAL ERROR".to_owned()));
+        assert!(lines
+            .iter()
+            .any(|l| l.starts_with("snappyHexMesh] Ended: exit status 1, after ")));
+
+        let saved = std::fs::read_to_string(case.join(crate::run_log::LOG_FILE)).unwrap();
+        log.read(|lines, _| assert!(saved.lines().eq(lines.iter())));
     }
 
     #[test]

@@ -1684,6 +1684,67 @@ fn units_scenes() {
     shot.save(&mut app, &dir, "convergence-plot");
 }
 
+/// The Log (#251) after a mesh that fails its check, with the command that
+/// ran and all it printed, as `output-log-*.png` at both window sizes.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn log_scenes() {
+    let dir = std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("FLUIDCRAFT_SHOTS_DIR");
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let fixtures = crate::test_dirs::tempdir().unwrap();
+    for (size, suffix) in [(SIZE, "large"), (SMALL, "small")] {
+        let mut shot = Shot::at(size);
+        let mut app = pipe_on(fixtures.path(), MESH, &format!("output-log-{suffix}"));
+        // The first recovery snapshot names a folder of this computer: it is
+        // written, and recorded, before the log pictured starts.
+        for _ in 0..40 {
+            shot.frame(&mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.restart_log();
+        log_a_failed_mesh(&mut app);
+        app.output.tab = output_bar::Tab::Log;
+        shot.save(&mut app, &dir, &format!("output-log-{suffix}"));
+    }
+}
+
+/// What the Log holds after a mesh that fails its check: the tools' records
+/// as a run makes them, without running any.
+fn log_a_failed_mesh(app: &mut Workspace) {
+    use fluidcraft::run_log;
+    let case = "/tmp/Pipe/Design 1/Scenario 1";
+    let log = app.output.log.clone();
+    app.output
+        .push(output_bar::Kind::Info, "Meshing started.", None);
+    let tool = |argv: &[&str], output: &str, end: &str| {
+        let mut command = std::process::Command::new(argv[0]);
+        command.args(&argv[1..]).current_dir(case);
+        let mut run = run_log::scope_sync(&log, || run_log::command(&command));
+        run.out(output.as_bytes());
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        run.finish(end);
+    };
+    log.remark(&format!("Case lock taken: {case}"));
+    tool(
+        &["snappyHexMesh", "-case", case, "-overwrite"],
+        "Finished meshing without any errors\nFinished meshing in = 0.11 s.\nEnd\n",
+        "exit status 0",
+    );
+    tool(
+        &["checkMesh", "-case", case, "-latestTime"],
+        " ***Max skewness = 6.2, 3 highly skew faces detected which may impair the quality of the results\nFailed 1 mesh checks.\n",
+        "exit status 0",
+    );
+    log.remark("Case lock released");
+    app.output.push(
+        output_bar::Kind::Error,
+        "Failed: mesh failed quality check: mesh reported invalid by checkMesh",
+        None,
+    );
+}
+
 /// The External volume's faces take Boundary conditions (#182), as
 /// `external-volume-*.png` at 1280×800: the Boundary conditions branch with
 /// its six faces (a ground plane on z-min), the Boundary condition dialog on

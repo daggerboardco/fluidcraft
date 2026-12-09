@@ -969,6 +969,7 @@ impl Workspace {
         // The setup is now the user's: a box saved without its size is no
         // longer settled on loading (see `settle_legacy_box`).
         self.legacy_box_pending = false;
+        (self.output.log).remark(&format!("Setup: {name}. {}", self.describe(&after)));
         self.history.undo.push_back(Command {
             name,
             before,

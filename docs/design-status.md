@@ -2,7 +2,7 @@
 
 Tracks the design of the workspace redesign (design study tree, ribbon, scenarios). Terms are defined in [CONTEXT.md](../CONTEXT.md); the larger decisions are recorded in [docs/adr](adr). Nothing here is implemented yet unless stated.
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-09.
 
 ## Decided
 
@@ -19,6 +19,7 @@ Last updated: 2026-12-06.
 | Solve: Solve dialog (Physics and Control), steady or transient, k-omega SST, inlet turbulence | CONTEXT.md (Solve dialog, Steady state / Transient, Inlet turbulence); ADR 0011, ADR 0013 |
 | Results: planes, global result, summary, results probing, convergence plot | CONTEXT.md (Plane, Global result, Summary, Results probing, Output bar) |
 | Output bar: Messages and Convergence plot contents | CONTEXT.md (Output bar) |
+| Log: every command and its output, one log per open study, written in the Case folder | CONTEXT.md (Log); [ADR 0028](adr/0028-one-log-per-open-study-written-in-the-case-folder-as-it-grows.md). Implemented (#251) |
 | Templates: built-in Internal flow and External flow, as data files in the saved setup form; boundary conditions held by name, on no faces, until put on faces; Box baseline replaced | CONTEXT.md (Template); [ADR 0023](adr/0023-built-in-templates-hold-settings-and-named-conditions-without-faces.md). Implemented (#121) |
 | New case: optional model, name and location | CONTEXT.md (New case, Study folder); ADR 0006. Implemented (#144): one Design and Scenario, the Study folder and `Design 1/Scenario 1/` Case folder, paths relative to the document |
 | Solve meshes when needed; Solve and Generate mesh autosize when no sizes are set | CONTEXT.md (Solve, Autosize, Mesh Sizes dialog) |

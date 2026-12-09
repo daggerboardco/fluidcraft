@@ -36,6 +36,11 @@ fn capture_locked(document: &mut Document, case: &Path, reuse: bool) -> Result<(
             }
             let ty = entry.file_type()?;
             ensure!(!ty.is_symlink(), "case links cannot be retained");
+            // The log of this session (#251), which grows while it is read:
+            // a record of the work, not part of the case.
+            if ty.is_file() && relative.to_str().is_some_and(crate::run_log::is_log_file) {
+                continue;
+            }
             if ty.is_dir() {
                 visit(root, &path, files)?;
             } else {
@@ -200,6 +205,24 @@ mod tests {
         doc.save_snapshot(&path)?;
         assert!(Document::open(&path, Default::default()).is_ok());
         crate::document::CLOCK_OFFSET.with(|c| c.set(std::time::Duration::ZERO));
+        Ok(())
+    }
+    /// The log (#251) grows while a case is captured and is no part of it;
+    /// a link of its name is refused as any link is.
+    #[test]
+    fn the_log_is_not_captured() -> Result<()> {
+        use crate::run_log::{LOG_FILE, PREVIOUS_LOG_FILE};
+        let case = crate::test_dirs::tempdir()?;
+        for name in [LOG_FILE, PREVIOUS_LOG_FILE, "log.foamRun"] {
+            fs::write(case.path().join(name), "text")?;
+        }
+        let mut doc = Document::new("log", Default::default())?;
+        capture(&mut doc, case.path())?;
+        let names: Vec<_> = doc.manifest().assets.keys().collect();
+        assert_eq!(names, ["case/log.foamRun"]);
+        fs::remove_file(case.path().join(LOG_FILE))?;
+        std::os::unix::fs::symlink("log.foamRun", case.path().join(LOG_FILE))?;
+        assert!(capture(&mut doc, case.path()).is_err());
         Ok(())
     }
     #[test]

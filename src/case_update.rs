@@ -170,6 +170,7 @@ pub fn update_case(case: &Path, settings: &CaseSettings) -> Result<CaseUpdate> {
         if path.starts_with("constant/geometry/") || is_mesh_dictionary(&path) {
             update.mesh_changed = true;
         }
+        crate::run_log::wrote(&target);
         update.changed.push(path);
     }
     // Make the renames themselves durable: sync each folder they happened in.
@@ -210,8 +211,9 @@ fn remove_leftovers(case: &Path) {
             if name.starts_with('.')
                 && name.ends_with(TEMPORARY_SUFFIX)
                 && entry.file_type().is_ok_and(|t| t.is_file())
+                && std::fs::remove_file(entry.path()).is_ok()
             {
-                let _ = std::fs::remove_file(entry.path());
+                crate::run_log::deleted(&entry.path());
             }
         }
     }

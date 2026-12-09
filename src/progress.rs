@@ -300,7 +300,7 @@ impl StatusPacer {
     }
 }
 
-fn step_name(argv: &[String]) -> String {
+pub(crate) fn step_name(argv: &[String]) -> String {
     let base = |s: &str| {
         std::path::Path::new(s)
             .file_name()

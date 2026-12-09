@@ -606,6 +606,7 @@ impl Document {
         )?;
         temp.as_file().sync_all()?;
         temp.persist(path).map_err(|e| e.error)?;
+        crate::run_log::remark(format!("Wrote {}", path.display()));
         directory.sync_all().map_err(PublishedDurabilityUncertain)?;
         Ok(())
     }

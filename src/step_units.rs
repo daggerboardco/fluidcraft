@@ -113,13 +113,13 @@ pub fn parse_converter_version(printed: &str) -> Option<String> {
 /// `--version` (at most [`VERSION_WAIT`]); None when it cannot be told.
 pub fn converter_version(converter: &Path) -> Option<String> {
     use std::process::{Command, Stdio};
-    let mut child = Command::new(converter)
+    let mut command = Command::new(converter);
+    command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::piped());
+    let (mut child, mut log) = crate::run_log::spawn(&mut command).ok()?;
     let deadline = std::time::Instant::now() + VERSION_WAIT;
     let status = loop {
         match child.try_wait() {
@@ -141,6 +141,11 @@ pub fn converter_version(converter: &Path) -> Option<String> {
         .take(4096)
         .read_to_string(&mut printed)
         .ok()?;
+    log.out(printed.as_bytes());
+    let mut errors = Vec::new();
+    let _ = child.stderr.take()?.take(4096).read_to_end(&mut errors);
+    log.err(&errors);
+    log.end(&status);
     status
         .success()
         .then(|| parse_converter_version(&printed))
@@ -990,8 +995,20 @@ mod tests {
             "[ \"$1\" = --version ] && echo 'solidcraft-cli 9.8.7'",
         );
         assert_eq!(converter_version(&good).as_deref(), Some("9.8.7"));
-        let failing = script("failing", "echo 'solidcraft-cli 9.8.7'; exit 3");
-        assert_eq!(converter_version(&failing), None);
+        let failing = script(
+            "failing",
+            "echo 'solidcraft-cli 9.8.7'; echo why >&2; exit 3",
+        );
+        // What it printed and how it ended are in the log (#251).
+        let log = crate::run_log::Log::default();
+        let version = crate::run_log::scope_sync(&log, || converter_version(&failing));
+        assert_eq!(version, None);
+        log.read(|lines, _| {
+            for text in ["solidcraft-cli 9.8.7", "why", "Ended: exit status 3"] {
+                let text = format!("[failing] {text}");
+                assert!(lines.iter().any(|l| l.contains(&text)), "{text}: {lines:?}");
+            }
+        });
         let hung = script("hung", "exec sleep 30");
         let started = std::time::Instant::now();
         assert_eq!(converter_version(&hung), None);

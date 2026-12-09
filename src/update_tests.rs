@@ -320,10 +320,15 @@ fn no_published_release_says_so() {
 #[test]
 fn a_server_error_names_its_http_status() {
     let base = serve(vec![("/latest.json".into(), reply(503, b"busy".to_vec()))]);
-    assert_eq!(
-        check_at(&base, Signer::new().public(), "0.2.0"),
-        Some(Offer::CantCheck(Unreachable::Http(503)))
-    );
+    let log = crate::run_log::Log::default();
+    let offer =
+        crate::run_log::scope_sync(&log, || check_at(&base, Signer::new().public(), "0.2.0"));
+    assert_eq!(offer, Some(Offer::CantCheck(Unreachable::Http(503))));
+    // The answer is in the log (#251).
+    log.read(|lines, _| {
+        assert!(lines.iter().any(|l| l.contains("[curl] 503")), "{lines:?}");
+        assert!(lines.back().unwrap().contains("[curl] Ended: exit status "));
+    });
 }
 
 #[test]
@@ -600,7 +605,14 @@ fn a_failed_download_deletes_the_partial_file_and_says_why() {
     let mut download = missing.download.clone();
     download.url = download.url.replace("/v0.3.0/", "/v9.9.9/");
     let (_root, image) = installed_image();
-    let error = install(&download, &image, &Transfer::default());
+    let log = crate::run_log::Log::default();
+    let error =
+        crate::run_log::scope_sync(&log, || install(&download, &image, &Transfer::default()));
+    log.read(|lines, _| {
+        for text in ["[curl] 404", "[curl] Ended: exit status "] {
+            assert!(lines.iter().any(|l| l.contains(text)), "{text}: {lines:?}");
+        }
+    });
     assert_eq!(
         error,
         Err(InstallError::Failed("the server answered HTTP 404".into()))
