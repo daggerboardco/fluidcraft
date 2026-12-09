@@ -646,6 +646,7 @@ pub async fn step_to_face_stl(input: &Path, output: &Path, solidcraft_bin: &Path
     let (faces, bodies) = step_to_faces_with_bodies(input, solidcraft_bin).await?;
     let text = tagged_surface_with_bodies(&faces, &bodies).to_ascii();
     std::fs::write(output, text).with_context(|| format!("writing {}", output.display()))?;
+    crate::run_log::wrote(output);
     Ok(faces.len())
 }
 

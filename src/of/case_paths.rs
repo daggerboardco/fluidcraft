@@ -96,7 +96,10 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     temporary.write_all(text.as_bytes())?;
     temporary.as_file().sync_all()?;
     match temporary.persist_noclobber(path) {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            crate::run_log::wrote(path);
+            Ok(())
+        }
         // Something appeared meanwhile: it is left as it is, and the
         // temporary file is removed as the error is dropped.
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),

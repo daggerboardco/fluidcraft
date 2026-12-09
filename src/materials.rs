@@ -255,7 +255,9 @@ impl Definition {
 /// Existing cases are not refreshed when external library definitions change.
 pub fn write_case(case: &std::path::Path, snapshot: &Snapshot) -> Result<()> {
     for (path, text) in case_files(snapshot)? {
-        std::fs::write(case.join(path), text)?;
+        let path = case.join(path);
+        std::fs::write(&path, text)?;
+        crate::run_log::wrote(&path);
     }
     Ok(())
 }

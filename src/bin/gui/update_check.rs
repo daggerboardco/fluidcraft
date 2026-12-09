@@ -133,7 +133,9 @@ impl UpdateCheck {
         };
         let transfer = Arc::new(Transfer::default());
         let (image, shared) = (image.clone(), transfer.clone());
-        let handle = std::thread::spawn(move || update::install(&download, &image, &shared));
+        let handle = std::thread::spawn(fluidcraft::run_log::inherit(move || {
+            update::install(&download, &image, &shared)
+        }));
         self.state = State::Downloading(Downloading {
             update,
             transfer,
@@ -175,7 +177,9 @@ impl UpdateCheck {
             self.running.clone(),
         );
         let flag = cancel.clone();
-        let handle = std::thread::spawn(move || update::check(&source, &running, &install, &flag));
+        let handle = std::thread::spawn(fluidcraft::run_log::inherit(move || {
+            update::check(&source, &running, &install, &flag)
+        }));
         self.state = State::Checking(Worker {
             cancel,
             handle: Some(handle),

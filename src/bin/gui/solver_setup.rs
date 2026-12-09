@@ -177,7 +177,9 @@ impl Workspace {
     /// At start: look whether the solver needs setting up, and offer it.
     /// Only where Set up solver can install it (Ubuntu and Arch).
     pub(super) fn look_for_solver_at_start(&mut self) {
-        self.look_for_solver(true);
+        // Before the first frame, so in no log's scope yet.
+        let log = self.output.log.clone();
+        fluidcraft::run_log::scope_sync(&log, || self.look_for_solver(true));
     }
 
     /// Look at the selected OpenFOAM again (after a setup, or when
@@ -188,9 +190,9 @@ impl Workspace {
         let (send, receive) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("solver-status".into())
-            .spawn(move || {
+            .spawn(fluidcraft::run_log::inherit(move || {
                 let _ = send.send(setup::status(&install, || host.installed_pack()));
-            });
+            }));
         if spawned.is_ok() {
             self.solver_setup.looking = Some((receive, offer));
         }

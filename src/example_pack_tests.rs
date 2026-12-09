@@ -280,7 +280,15 @@ fn install_verifies_unpacks_and_removes() {
     let examples = dir.path().join("data/examples");
     assert_eq!(installed(&entry, &examples), None);
     let transfer = Transfer::default();
-    let root = install(&entry, &examples, &url, &transfer).unwrap();
+    let log = crate::run_log::Log::default();
+    let root = crate::run_log::scope_sync(&log, || install(&entry, &examples, &url, &transfer));
+    let root = root.unwrap();
+    // The download is in the log: the address, the answer, the end (#251).
+    log.read(|lines, _| {
+        for text in [url.as_str(), "[curl] 200", "[curl] Ended: exit status 0"] {
+            assert!(lines.iter().any(|l| l.contains(text)), "{text}: {lines:?}");
+        }
+    });
     assert_eq!(transfer.received.load(Ordering::Relaxed), entry.size);
     assert_eq!(installed(&entry, &examples), Some(root.clone()));
     assert_eq!(document(&entry, &examples), Some(root.join("tiny.flc")));

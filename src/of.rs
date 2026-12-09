@@ -1129,6 +1129,7 @@ async fn create_case_from(
             resolved.join("constant/geometry").join(&name),
         )
         .await?;
+        crate::run_log::wrote(&resolved.join("constant/geometry").join(&name));
     }
     write_files(
         &resolved,
@@ -1216,11 +1217,11 @@ async fn create_internal_case(
     let files = files.into_iter().chain(turbulence.into_iter().flatten());
     for (path, text) in files {
         crate::cancellation::check()?;
-        tokio::fs::write(case.join(&path), text)
+        write_file(case.join(&path), text)
             .await
             .with_context(|| format!("writing {path}"))?;
     }
-    tokio::fs::write(
+    write_file(
         case.join(crate::external_volume::CASE_RECORD),
         serde_json::to_vec_pretty(setup)?,
     )
@@ -1239,11 +1240,21 @@ async fn case_exists(case: &Path) -> Result<bool> {
     };
     while let Some(entry) = reader.next_entry().await? {
         // CLI creation holds this lock before inspecting or writing case files.
-        if entry.file_name() != ".fluidcraft-run.lock" {
+        // The log of making this case is written from the start (#251).
+        let name = entry.file_name();
+        if name != ".fluidcraft-run.lock" && !name.to_str().is_some_and(crate::run_log::is_log_file)
+        {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Write one file of a case, and say so in the log.
+async fn write_file(path: PathBuf, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    tokio::fs::write(&path, contents).await?;
+    crate::run_log::wrote(&path);
+    Ok(())
 }
 
 /// Generate the default case files.
@@ -1272,17 +1283,17 @@ async fn write_files(
     };
 
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("blockMeshDict"), block_mesh_dict).await?;
+    write_file(system.join("blockMeshDict"), block_mesh_dict).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("snappyHexMeshDict"), snappy_dict).await?;
+    write_file(system.join("snappyHexMeshDict"), snappy_dict).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("controlDict"), external_control_dict(solve)).await?;
+    write_file(system.join("controlDict"), external_control_dict(solve)).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("decomposeParDict"), DECOMPOSE_DICT).await?;
+    write_file(system.join("decomposeParDict"), DECOMPOSE_DICT).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("fvSchemes"), external_fv_schemes(solve)).await?;
+    write_file(system.join("fvSchemes"), external_fv_schemes(solve)).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(system.join("fvSolution"), FV_SOLUTION).await?;
+    write_file(system.join("fvSolution"), FV_SOLUTION).await?;
 
     // Initial + boundary-condition fields. When geometry is imported, the
     // snappy generator creates a wall patch for the imported triSurface, so the
@@ -1290,19 +1301,19 @@ async fn write_files(
     let stem = geometry.map(|g| imported_surface_name(&g.input));
     let [u, p, nut, nu_tilda] = external_fields(stem.as_deref(), setup, faces, inputs)?;
     crate::cancellation::check()?;
-    tokio::fs::write(case.join("0").join("U"), u).await?;
+    write_file(case.join("0").join("U"), u).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(case.join("0").join("p"), p).await?;
+    write_file(case.join("0").join("p"), p).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(case.join("0").join("nut"), nut).await?;
+    write_file(case.join("0").join("nut"), nut).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(case.join("0").join("nuTilda"), nu_tilda).await?;
+    write_file(case.join("0").join("nuTilda"), nu_tilda).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(constant.join("transportProperties"), TRANSPORT_PROPERTIES).await?;
+    write_file(constant.join("transportProperties"), TRANSPORT_PROPERTIES).await?;
     crate::cancellation::check()?;
-    tokio::fs::write(constant.join("momentumTransport"), MOMENTUM_TRANSPORT).await?;
+    write_file(constant.join("momentumTransport"), MOMENTUM_TRANSPORT).await?;
     if let Some(setup) = setup {
-        tokio::fs::write(
+        write_file(
             case.join(crate::external_volume::CASE_RECORD),
             serde_json::to_vec_pretty(setup)?,
         )

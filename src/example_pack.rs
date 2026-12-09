@@ -871,19 +871,19 @@ fn fetch(
     transfer: &Transfer,
 ) -> std::result::Result<(), DownloadError> {
     use std::process::{Command, Stdio};
-    let mut child = Command::new("curl")
+    let mut command = Command::new("curl");
+    command
         .args(curl_args(url, entry.size, out))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            DownloadError::Failed(if e.kind() == std::io::ErrorKind::NotFound {
-                "curl is needed to download examples and was not found on PATH".into()
-            } else {
-                format!("starting curl: {e}")
-            })
-        })?;
+        .stderr(Stdio::piped());
+    let (mut child, mut log) = crate::run_log::spawn(&mut command).map_err(|e| {
+        DownloadError::Failed(if e.kind() == std::io::ErrorKind::NotFound {
+            "curl is needed to download examples and was not found on PATH".into()
+        } else {
+            format!("starting curl: {e}")
+        })
+    })?;
     let status = loop {
         let received = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
         transfer.received.store(received, Ordering::Relaxed);
@@ -913,6 +913,9 @@ fn fetch(
     if let Some(mut s) = child.stderr.take() {
         let _ = s.read_to_string(&mut error);
     }
+    log.out(code.as_bytes());
+    log.err(error.as_bytes());
+    log.end(&status);
     let code: u32 = code.trim().parse().unwrap_or(0);
     transfer.received.store(
         std::fs::metadata(out).map(|m| m.len()).unwrap_or(0),

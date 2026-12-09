@@ -364,14 +364,14 @@ fn fetch(url: &str, limit: u64, out: &Path, cancel: &AtomicBool) -> Fetched {
             "refusing to download from `{url}`: only https is allowed"
         ));
     }
-    let mut child = match Command::new("curl")
+    let mut command = Command::new("curl");
+    command
         .args(crate::example_pack::curl_args(url, limit, out))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
+        .stderr(Stdio::piped());
+    let (mut child, mut log) = match crate::run_log::spawn(&mut command) {
+        Ok(started) => started,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return failed("curl is needed to check for updates and was not found".into())
         }
@@ -396,6 +396,9 @@ fn fetch(url: &str, limit: u64, out: &Path, cancel: &AtomicBool) -> Fetched {
     if let Some(mut s) = child.stderr.take() {
         let _ = s.read_to_string(&mut error);
     }
+    log.out(code.as_bytes());
+    log.err(error.as_bytes());
+    log.end(&status);
     let code: u16 = code.trim().parse().unwrap_or(0);
     match (code, status.code()) {
         (200, Some(0)) => match std::fs::read(out) {
@@ -621,14 +624,14 @@ fn download_into(
     let output = file
         .try_clone()
         .map_err(|e| failed(format!("writing the download: {e}")))?;
-    let mut child = match Command::new("curl")
+    let mut command = Command::new("curl");
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(output)
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
+        .stderr(Stdio::piped());
+    let (mut child, mut log) = match crate::run_log::spawn(&mut command) {
+        Ok(started) => started,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(failed(
                 "curl is needed to download updates and was not found".into(),
@@ -661,6 +664,8 @@ fn download_into(
     if let Some(mut s) = child.stderr.take() {
         let _ = s.read_to_string(&mut error);
     }
+    log.err(error.as_bytes());
+    log.end(&status);
     // The status is the line of three digits; any other line is curl's error.
     let is_code = |l: &str| l.len() == 3 && l.bytes().all(|b| b.is_ascii_digit());
     let code: u16 = error

@@ -457,6 +457,7 @@ pub fn write_stl_ascii(path: &Path, mesh: &StlMesh, scale: f32) -> Result<()> {
     }
     out.push_str("endsolid fluidcraft\n");
     std::fs::write(path, out).with_context(|| format!("writing STL file {}", path.display()))?;
+    crate::run_log::wrote(path);
     Ok(())
 }
 
@@ -634,9 +635,9 @@ pub fn step_to_stl_sync(
     // back and normalize into `output`. The temp path must differ from `output`.
     let staging = reserve_export_directory(parent)?;
     let tmp = temp_stl_path(&staging.join("geometry.stl"));
-    let status = std::process::Command::new(solidcraft_bin)
-        .args(solidcraft_run_args(input, &tmp))
-        .output()
+    let mut command = std::process::Command::new(solidcraft_bin);
+    command.args(solidcraft_run_args(input, &tmp));
+    let status = crate::run_log::output(&mut command)
         .with_context(|| format!("failed to run {}", solidcraft_bin.display()))?;
 
     if !status.status.success() {

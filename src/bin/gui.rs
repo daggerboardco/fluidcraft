@@ -32,6 +32,8 @@ mod home;
 mod icons;
 #[path = "gui/initial_conditions.rs"]
 mod initial_conditions;
+#[path = "gui/log_tab.rs"]
+mod log_tab;
 #[path = "gui/material_dialogs.rs"]
 mod material_dialogs;
 #[path = "gui/material_editor.rs"]
@@ -439,13 +441,13 @@ fn stale_lock_notice(case: &str) -> Option<String> {
     let key = case.to_owned();
     let spawned = std::thread::Builder::new()
         .name("stale-lock-check".into())
-        .spawn(move || {
+        .spawn(fluidcraft::run_log::inherit(move || {
             let found = fluidcraft::reports::clear_stale_lock(&path);
             if let Ok(mut checking) = CHECKING.lock() {
                 checking.remove(&key);
             }
             let _ = sender.send(found);
-        });
+        }));
     if spawned.is_err() {
         if let Ok(mut checking) = CHECKING.lock() {
             checking.remove(case);
@@ -662,7 +664,7 @@ struct Workspace {
     preview_drawn: bool,
     recent: Vec<String>,
     creating_case: Option<String>,
-    /// The Output bar: Messages and the convergence plot (#32).
+    /// The Output bar: Messages, the Log (#251) and the convergence plot (#32).
     output: output_bar::State,
     stage: usize,
     browser: kit::browser::BrowserState,
@@ -1179,6 +1181,7 @@ impl Workspace {
             self.simulations.clear_results();
             self.marks = Default::default();
             self.case = case;
+            self.place_log();
             self.fields.discard();
             self.mesh = None;
             self.detail.clear();
@@ -1403,7 +1406,14 @@ impl Workspace {
             Command::Solve { .. } | Command::Parallel { .. } => Some(Operation::Solve),
             _ => None,
         };
-        match Job::start_with(command, launch) {
+        // Started outside a frame too (a test, a queued request).
+        self.place_log();
+        let log = self.output.log.clone();
+        if operation.is_some() {
+            log.begin_work();
+        }
+        let started = fluidcraft::run_log::scope_sync(&log, || Job::start_with(command, launch));
+        match started {
             Ok(job) => {
                 self.solving = solving;
                 self.operation = operation;
@@ -1440,12 +1450,13 @@ impl Workspace {
             if self.progress_step.as_ref() != Some(&step) {
                 self.progress_step = Some(step);
                 if let Some(text) = self.announcer.step(announcement, now) {
-                    self.status = text;
+                    // The log has the command itself.
+                    self.say_unrecorded(text);
                 }
             }
         }
         if let Some(text) = self.announcer.due_over(&self.status, now) {
-            self.status = text;
+            self.say_unrecorded(text);
         }
         self.announcer.next_due_over(&self.status)
     }
@@ -2180,6 +2191,11 @@ impl Workspace {
         if let Some(steps) = unannounced {
             self.status = format!("{} ({steps})", self.status);
         }
+        if failed {
+            // The log has it from Messages.
+            let status = std::mem::take(&mut self.status);
+            self.say_unrecorded(status);
+        }
         // A new study's model that could not be previewed: where its Unit
         // system came from is still said (#173).
         if failed {
@@ -2187,9 +2203,16 @@ impl Workspace {
         }
     }
     fn render(&mut self, root: &mut egui::Ui) {
-        self.drain_spnav(root.ctx());
-        self.render_panels(root);
-        self.hold_operation_focus(root.ctx());
+        self.place_log();
+        // What a frame starts or writes goes to the study's log (#251).
+        let log = self.output.log.clone();
+        fluidcraft::run_log::scope_sync(&log, || {
+            self.poll_log_export();
+            self.drain_spnav(root.ctx());
+            self.render_panels(root);
+            self.hold_operation_focus(root.ctx());
+        });
+        self.record_said();
     }
     // A worker lock disables the control that started it (or the one the user
     // is on), and egui drops focus from disabled widgets, so the next Tab would

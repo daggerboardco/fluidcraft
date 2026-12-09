@@ -182,7 +182,9 @@ impl Workspace {
         let url = entry.download_url_with(self.examples.url_base.as_deref());
         let transfer = Arc::new(Transfer::default());
         let worker = transfer.clone();
-        let handle = std::thread::spawn(move || pack::install(&entry, &dir, &url, &worker));
+        let handle = std::thread::spawn(fluidcraft::run_log::inherit(move || {
+            pack::install(&entry, &dir, &url, &worker)
+        }));
         self.examples.error.clear();
         self.examples.download = Some(Download {
             index,

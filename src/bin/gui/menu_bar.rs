@@ -386,16 +386,21 @@ impl Workspace {
     pub(super) fn open_link(&mut self, url: &'static str) {
         self.menu_bar.opened_url = Some(url);
         #[cfg(not(test))]
-        let result = std::process::Command::new("xdg-open")
-            .arg(url)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map(|mut child| {
-                // Reap the opener; the browser itself outlives it.
-                std::thread::spawn(move || child.wait());
+        let result = fluidcraft::run_log::spawn(
+            std::process::Command::new("xdg-open")
+                .arg(url)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        )
+        .map(|(mut child, log)| {
+            // Reap the opener; the browser itself outlives it.
+            std::thread::spawn(move || {
+                if let Ok(status) = child.wait() {
+                    log.end(&status);
+                }
             });
+        });
         #[cfg(test)]
         let result: std::io::Result<()> = Ok(());
         self.status = match result {
@@ -821,11 +826,11 @@ impl Workspace {
 
 /// The version of the OpenFOAM in `bashrc` (as Mesh and Solve load it), or
 /// of one already on `PATH`.
-fn probe_openfoam(
+pub(super) fn probe_openfoam(
     bashrc: Option<std::path::PathBuf>,
 ) -> std::sync::mpsc::Receiver<Result<String, String>> {
     let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    std::thread::spawn(fluidcraft::run_log::inherit(move || {
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -848,6 +853,6 @@ fn probe_openfoam(
                     .map_err(|e| e.to_string())
             });
         let _ = sender.send(result);
-    });
+    }));
     receiver
 }

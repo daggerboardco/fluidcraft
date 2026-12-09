@@ -634,12 +634,13 @@ impl<T: Send + 'static> Pending<T> {
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                let _ = sender.send(work());
-                ctx.request_repaint();
-            });
+        let spawned =
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(fluidcraft::run_log::inherit(move || {
+                    let _ = sender.send(work());
+                    ctx.request_repaint();
+                }));
         *self = match spawned {
             Ok(_) => Self::Running(receiver),
             Err(error) => Self::Failed(error.to_string()),

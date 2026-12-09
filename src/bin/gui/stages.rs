@@ -400,10 +400,10 @@ impl Workspace {
                 let repaint = ctx.clone();
                 let spawned = std::thread::Builder::new()
                     .name("case-update".into())
-                    .spawn(move || {
+                    .spawn(fluidcraft::run_log::inherit(move || {
                         let _ = sender.send(settings.apply(&case));
                         repaint.request_repaint();
-                    });
+                    }));
                 match spawned {
                     Ok(_) => self.sync.running = Some((current, receiver)),
                     Err(error) => self.finish_case_update(current, Err(error.into())),

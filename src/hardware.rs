@@ -246,25 +246,25 @@ pub fn merge_adapter_names(gpus: &mut [Gpu], adapters: &[(u32, u32, String)]) {
 
 /// Run `nvidia-smi` for at most `limit`; nothing when it is missing, fails or
 /// hangs.
-fn nvidia_smi(limit: Duration) -> Vec<(String, Option<u64>, String)> {
+fn nvidia_smi(program: &Path, limit: Duration) -> Vec<(String, Option<u64>, String)> {
     use std::process::{Command, Stdio};
-    let Ok(mut child) = Command::new("nvidia-smi")
+    let mut command = Command::new(program);
+    command
         .args([
             "--query-gpu=name,memory.total,pci.bus_id",
             "--format=csv,noheader,nounits",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
+        .stderr(Stdio::piped());
+    let Ok((mut child, mut log)) = crate::run_log::spawn(&mut command) else {
         return Vec::new();
     };
     let deadline = std::time::Instant::now() + limit;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) | Err(_) => return Vec::new(),
+            Ok(Some(status)) => break status,
+            Err(_) => return Vec::new(),
             Ok(None) if std::time::Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -272,10 +272,19 @@ fn nvidia_smi(limit: Duration) -> Vec<(String, Option<u64>, String)> {
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
         }
-    }
-    let mut out = String::new();
+    };
+    let (mut out, mut errors) = (String::new(), Vec::new());
     if let Some(mut stdout) = child.stdout.take() {
         let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = std::io::Read::read_to_end(&mut stderr, &mut errors);
+    }
+    log.out(out.as_bytes());
+    log.err(&errors);
+    log.end(&status);
+    if !status.success() {
+        return Vec::new();
     }
     parse_nvidia_smi(&out)
 }
@@ -293,7 +302,10 @@ pub fn detect() -> Hardware {
         .map(|text| parse_meminfo(&text))
         .unwrap_or((None, None));
     let mut gpus = drm_gpus(Path::new("/sys/class/drm"));
-    merge_nvidia(&mut gpus, nvidia_smi(Duration::from_secs(5)));
+    merge_nvidia(
+        &mut gpus,
+        nvidia_smi(Path::new("nvidia-smi"), Duration::from_secs(5)),
+    );
     Hardware {
         cpu_model,
         // A process limited to fewer threads than the machine has cannot use
@@ -393,6 +405,47 @@ mod tests {
         );
     }
 
+    /// The query and what it answered, or why it failed, are in the log (#251).
+    #[test]
+    fn the_gpu_query_is_logged() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let tool = dir.path().join("nvidia-smi");
+        for (script, cards, texts) in [
+            (
+                "echo 'Example, 1024, 0000:02:00.0'",
+                1,
+                ["Example, 1024, 0000:02:00.0", "Ended: exit status 0"],
+            ),
+            (
+                "echo 'no driver' >&2; exit 9",
+                0,
+                ["no driver", "Ended: exit status 9"],
+            ),
+        ] {
+            // Written by another process: a file this one has open for
+            // writing can't be run while another test starts a process.
+            let written = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
+                    "sh",
+                ])
+                .arg(&tool)
+                .arg(script)
+                .status();
+            assert!(written.unwrap().success());
+            let log = crate::run_log::Log::default();
+            let found =
+                crate::run_log::scope_sync(&log, || nvidia_smi(&tool, Duration::from_secs(10)));
+            assert_eq!(found.len(), cards);
+            log.read(|lines, _| {
+                for text in texts {
+                    let text = format!("[nvidia-smi] {text}");
+                    assert!(lines.iter().any(|l| l.contains(&text)), "{text}: {lines:?}");
+                }
+            });
+        }
+    }
     #[test]
     fn drm_cards_are_listed_once_with_memory_and_named_by_nvidia_smi() -> anyhow::Result<()> {
         let root = crate::test_dirs::tempdir()?;
