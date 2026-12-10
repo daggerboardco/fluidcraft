@@ -19,6 +19,18 @@ pub(super) fn outlet_pressure_key(name: &str) -> String {
 /// The Internal flow condition table of [`Editor::condition_table`].
 pub(super) type ConditionTable = std::collections::BTreeMap<String, Boundary>;
 
+/// The per-surface mesh sizes and the Automatic/Manual choice of
+/// [`Editor::sizing_state`] (#248).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SizingState {
+    /// Each surface's mesh size in metres, as Autosize, a Size adjustment
+    /// and Manual sizing set it.
+    pub(super) sizes: std::collections::BTreeMap<String, f64>,
+    /// **Mesh sizing**'s type: Manual (sizes typed per surface) rather
+    /// than Automatic.
+    pub(super) manual_sizes: bool,
+}
+
 #[derive(Default)]
 pub struct Editor {
     pub enabled: bool,
@@ -364,6 +376,29 @@ impl Editor {
             }
             flow.boundaries
                 .retain(|name, _| !waiting.contains_key(name));
+        }
+    }
+    /// The mesh sizes in use (#248): Internal flow's, or the kept draft's
+    /// while External flow is selected. A model replacement drops the
+    /// sizes of the surfaces the new model lacks, so Import geometry keeps
+    /// these at both ends and Undo puts them back, as it does the
+    /// condition table (#124).
+    pub(super) fn sizing_state(&self) -> Option<SizingState> {
+        (self.setup.internal.as_ref())
+            .or(self.internal_draft.as_ref())
+            .map(|flow| SizingState {
+                sizes: flow.sizes.clone(),
+                manual_sizes: flow.manual_sizes,
+            })
+    }
+    /// Put back the mesh sizes an Import geometry kept (#248) into the
+    /// flow in use now, wherever a flow switch since has moved them.
+    /// Like [`Editor::put_condition_table`], this happens before the
+    /// model is read again: its regions keep the sizes of their names.
+    pub(super) fn put_sizing(&mut self, sizing: Option<&SizingState>) {
+        if let (Some(flow), Some(sizing)) = (self.active_flow(), sizing) {
+            flow.sizes = sizing.sizes.clone();
+            flow.manual_sizes = sizing.manual_sizes;
         }
     }
     /// The internal-flow settings kept while External flow is selected.
