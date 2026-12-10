@@ -1329,6 +1329,123 @@ mod gui_tests {
         Ok(())
     }
 
+    /// #267: Reset calibration on the 3D mouse page removes the saved
+    /// calibration and the view follows the device as it reports at once;
+    /// Cancel brings it back, OK saves it. By keyboard, the focus goes on
+    /// to Calibrate… as the button greys out with nothing left to reset, or
+    /// with the 3D mouse off, when that is greyed out too, to its check box,
+    /// or to the search field when the check box's section is folded.
+    #[test]
+    fn reset_calibration_puts_the_3d_mouse_back_until_ok_or_cancel() -> anyhow::Result<()> {
+        use crate::spnav;
+        const RESET: &str = "Reset calibration";
+        for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
+            for (button, on, folded) in [
+                (B::Cancel, true, false),
+                (B::Ok, true, true),
+                (B::Ok, false, false),
+                (B::Ok, false, true),
+            ] {
+                let tmp = crate::test_dirs::tempdir()?;
+                let path = tmp.path().join(FILE_NAME);
+                let ctx = context();
+                let mut app = Workspace {
+                    prefs_store: Store::File(path.clone()),
+                    ..Default::default()
+                };
+                let (tx, rx) = spnav::channel();
+                app.spnav = Some(spnav::Listener::from_events(rx));
+                let calibration = spnav::test_calibration(0, 50, 350);
+                let saved = [(spnav::DEVICE_KEY.to_owned(), calibration)];
+                app.prefs.spnav_calibrations = saved.clone().into();
+                app.prefs.mouse3d_sensitivity = 150;
+                save(&path, &app.prefs)?;
+                // A touch inside the calibrated dead zone.
+                let touch = |app: &mut Workspace| {
+                    let pan = app.pan;
+                    let sample = spnav::Sample {
+                        x: 40,
+                        ..Default::default()
+                    };
+                    tx.send(spnav::Event::Motion(sample)).unwrap();
+                    frame_at(app, &ctx, vec![], size);
+                    app.pan != pan
+                };
+                assert!(!touch(&mut app), "the dead zone drops it");
+                app.prefs.mouse3d_enabled = on;
+
+                open(&mut app, &ctx);
+                app.prefs_dialog.state.section = PAGE_MOUSE3D;
+                let name = |tree: &egui::accesskit::TreeUpdate| {
+                    focused(tree).and_then(|n| n.label().map(str::to_owned))
+                };
+                let tab_to = |app: &mut Workspace, wanted: &str| {
+                    let reached = (0..80).any(|_| {
+                        let tab = key(egui::Key::Tab, egui::Modifiers::NONE);
+                        frame_at(app, &ctx, vec![tab], size);
+                        name(&frame_at(app, &ctx, vec![], size)).as_deref() == Some(wanted)
+                    });
+                    assert!(reached, "{size:?}: {wanted} by Tab");
+                };
+                let space = || key(egui::Key::Space, egui::Modifiers::NONE);
+                const TURN_ON: &str = "Use a 3D mouse to move the view";
+                if folded {
+                    tab_to(&mut app, "Device");
+                    frame_at(&mut app, &ctx, vec![space()], size);
+                    let mut tree = frame_at(&mut app, &ctx, vec![], size);
+                    for _ in 0..30 {
+                        tree = frame_at(&mut app, &ctx, vec![], size);
+                    }
+                    let shown = (tree.nodes.iter()).any(|(_, n)| n.label() == Some(TURN_ON));
+                    assert!(!shown, "{size:?}: Device is folded");
+                }
+                tab_to(&mut app, RESET);
+                frame_at(&mut app, &ctx, vec![space()], size);
+                let mut tree = frame_at(&mut app, &ctx, vec![], size);
+                for _ in 0..3 {
+                    tree = frame_at(&mut app, &ctx, vec![], size);
+                }
+                assert!(app.prefs.spnav_calibrations.is_empty(), "{size:?}");
+                assert_eq!(app.prefs.mouse3d_sensitivity, 150, "nothing else is reset");
+                let next = match (on, folded) {
+                    (true, _) => "Calibrate…",
+                    (false, false) => TURN_ON,
+                    (false, true) => "Search preferences",
+                };
+                assert_eq!(
+                    name(&tree).as_deref(),
+                    Some(next),
+                    "{size:?} on: {on}, folded: {folded}"
+                );
+                let disabled = (tree.nodes.iter())
+                    .find(|(_, n)| n.label() == Some(RESET))
+                    .map(|(_, n)| n.is_disabled());
+                assert_eq!(disabled, Some(true), "{size:?}: nothing left to reset");
+                assert!(
+                    (tree.nodes.iter())
+                        .filter_map(|(_, n)| n.value())
+                        .any(|text| text.starts_with("Not calibrated")),
+                    "{size:?}: the section says so"
+                );
+                if on {
+                    assert!(touch(&mut app), "{size:?}: read as it reports");
+                }
+
+                let ok = matches!(button, B::Ok);
+                kit::prefs_window::press(&mut app, PAGES, button).unwrap();
+                let kept = if ok { [].into() } else { saved.into() };
+                assert_eq!(app.prefs.spnav_calibrations, kept, "{size:?} OK: {ok}");
+                let (reloaded, notice, _) = load(&path);
+                assert_eq!(notice, None);
+                assert_eq!(reloaded.spnav_calibrations, kept, "{size:?} OK: {ok}");
+                if on {
+                    assert_eq!(touch(&mut app), ok, "{size:?} OK: {ok}");
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn restore_page_defaults_resets_only_the_page_shown() {
         let ctx = context();

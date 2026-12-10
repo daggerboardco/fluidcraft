@@ -420,9 +420,14 @@ pub(super) fn mouse3d(ui: &mut egui::Ui, app: &mut Workspace) {
             "3D mouse",
             "Moving the view with a 3D mouse such as a SpaceMouse.",
         );
+        // Where the keyboard focus goes from a control that greys out when no
+        // other is left beside it: the search field, always there, or the
+        // check box that turns the 3D mouse on, unless its section is folded.
+        let mut fallback = kit::prefs_window::search_id(super::window_id());
         kit::settings_section(ui, "device", "Device", |ui| {
             let response = setting::mouse3d_enabled(app, ui);
             named(ui, &response, "Use a 3D mouse to move the view");
+            fallback = response.id;
             setting::mouse3d_sensitivity(app, ui);
         });
         kit::settings_section(ui, "calibration", "Calibration", |ui| {
@@ -443,12 +448,30 @@ pub(super) fn mouse3d(ui: &mut egui::Ui, app: &mut Workspace) {
             // button is unavailable then, and says why, instead of opening
             // a dialog frozen at its first stage.
             let listening = app.prefs.mouse3d_enabled;
-            if ui
-                .add_enabled(listening, egui::Button::new("Calibrate…"))
-                .clicked()
-            {
-                app.start_spnav_calibration();
-            }
+            ui.horizontal(|ui| {
+                let calibrate = ui.add_enabled(listening, egui::Button::new("Calibrate…"));
+                if calibrate.clicked() {
+                    app.start_spnav_calibration();
+                }
+                // Applies at once, as the page's other settings do: OK or
+                // Apply keeps it, Cancel brings the calibration back (#267).
+                let reset = ui
+                    .add_enabled(calibrated, egui::Button::new("Reset calibration"))
+                    .on_hover_text(
+                        "Remove the saved calibration, so the 3D mouse moves the view as it reports.",
+                    );
+                if reset.clicked() {
+                    app.prefs
+                        .spnav_calibrations
+                        .remove(crate::spnav::DEVICE_KEY);
+                    // The button greys out: the keyboard focus goes on to
+                    // the one beside it, unless that is greyed out too.
+                    if reset.has_focus() {
+                        let next = if listening { calibrate.id } else { fallback };
+                        ui.memory_mut(|memory| memory.request_focus(next));
+                    }
+                }
+            });
             if !listening {
                 note(
                     ui,

@@ -155,7 +155,8 @@ preference_settings! {
     /// positions and axis mapping, keyed by device, saved so a
     /// recalibrated device keeps its profile across restarts. The wizard
     /// (#228) writes them; until a device has one, its samples pass through
-    /// as they report. Not a setting: no page resets it.
+    /// as they report. Not a setting: Restore page defaults keeps it, and Reset
+    /// calibration (#267) removes it.
     spnav_calibrations: BTreeMap<String, solidcraft_space_mouse::Calibration> = BTreeMap::new();
     /// The 3D mouse button that acts as the modifier (#229), numbered
     /// from 0 as spacenavd numbers them.
