@@ -1400,8 +1400,28 @@ impl Workspace {
             }
         }
         if !matches!(command, Command::Check | Command::New { .. }) {
+            // A solve that continues a stopped run says from where it
+            // continues before it starts (#213). The message replaces the
+            // capture notice; the run log keeps it once the job runs.
+            let continues = match &command {
+                Command::Solve { path, parallel, .. } => {
+                    fluidcraft::reports::continue_from_message(path, *parallel)
+                        .ok()
+                        .flatten()
+                }
+                Command::Parallel { path, ranks, .. } => {
+                    fluidcraft::reports::continue_from_message(path, *ranks)
+                        .ok()
+                        .flatten()
+                }
+                _ => None,
+            };
             if let Err(error) = self.start_capture(documents::CaptureNext::Dispatch(command)) {
                 self.status = format!("Cannot freeze document before operation: {error}");
+                return;
+            }
+            if let Some(message) = continues {
+                self.announce(&message);
             }
             return;
         }

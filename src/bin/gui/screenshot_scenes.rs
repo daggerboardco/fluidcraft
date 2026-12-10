@@ -2511,6 +2511,41 @@ fn stale_solve_scenes() {
     }
 }
 
+/// The status a solve says before it continues a stopped run (#213), as
+/// `solve-continues-from-<size>.png`: the Solve stage's status line naming
+/// the last saved time the run continues from, because a stopped run's
+/// steps after its last save are not saved. The scene states the line Solve
+/// itself says: a real Solve starts a capture worker that dispatches the
+/// solve once the frames run, and a scene must not start a run.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn solve_continues_from_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let name = format!("solve-continues-from-{suffix}");
+        let folder = SceneFolder::new(&name);
+        let (mut app, _case) = super::stages::tests::open_case(folder.path());
+        app.select_branch(super::study_tree::Branch::Solve);
+        // The saved times continue the run: the marks are current, so Solve
+        // does not ask to delete them (#202's other path), and it says from
+        // where the run continues (#213).
+        app.marks = Default::default();
+        app.refresh_disk();
+        let message =
+            fluidcraft::reports::continue_from_message(std::path::Path::new(&app.case), app.ranks)
+                .ok()
+                .flatten()
+                .expect("the case holds a saved time to continue from");
+        app.announce(&message);
+        let mut shot = Shot::at(size);
+        shot.snap(&mut app, &dir, &name);
+    }
+}
+
 /// The views rolled by a 3D mouse (#258): its cap tilted to the right over
 /// the setup view and over Results, as a device would report it, each beside
 /// the level view it starts from.

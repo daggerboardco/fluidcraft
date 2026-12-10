@@ -1500,6 +1500,31 @@ mod tests {
     }
 
     #[test]
+    fn a_solve_that_continues_saved_results_says_from_where_it_continues() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case, _ctx) = stale_results_case(dir.path());
+        // The same saved results, but the marks are current: the solve
+        // continues from them instead of deleting them (#202's other path),
+        // and says from where before it starts (#213).
+        app.flush_case_files().unwrap();
+        app.marks = Default::default();
+        app.refresh_disk();
+        app.start_solve();
+        assert!(app.toolbar.stale_prompt.is_none());
+        assert!(
+            app.status.contains("The run continues from t = 0.5 s"),
+            "{}",
+            app.status
+        );
+        assert!(
+            matches!(app.capture_dispatch(), Some(Command::Solve { .. })),
+            "{}",
+            app.status
+        );
+        assert!(case.join("0.5").is_dir(), "the saved time is kept");
+    }
+
+    #[test]
     fn confirming_deletes_the_stale_results_and_starts_the_solve() {
         let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case, _ctx) = stale_results_case(dir.path());

@@ -771,6 +771,24 @@ pub async fn execute(case: &Path, solver: &str, ranks: usize) -> Result<RunResul
         lock.retain_on_uncertain_cleanup(&preflight);
         preflight?;
     }
+    // Say where the run continues from before it starts (#213): a stopped
+    // run's steps after its last save are lost, and a solve does not use
+    // saved times it cannot see. The command line has no log in scope, so
+    // it prints the line there too.
+    match continue_from_message(case, ranks) {
+        Ok(Some(message)) => {
+            crate::run_log::remark(&message);
+            if crate::run_log::current().is_none() {
+                println!("{message}");
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            crate::run_log::remark(format!(
+                "Cannot check where the run continues from: {error:#}"
+            ));
+        }
+    }
     // Invalidate the previous success before attempting any external tool.
     save(
         case,
@@ -859,6 +877,201 @@ pub fn delete_saved_times(case: &Path) -> Result<usize> {
         crate::run_log::deleted(&case.join("latestTime"));
     }
     Ok(times.len())
+}
+
+/// Where a solve continues from before it starts (#213).
+///
+/// A case is written with `startFrom latestTime`, so a run starts at the
+/// latest saved time folder it can see. Stopping a run kills the solver
+/// before it can save anything newer, so a restarted run continues from the
+/// last *saved* time, not the last time the previous run reached.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContinueFrom {
+    /// The saved time the run continues from: its folder name and its value
+    /// in s. None: the run uses no saved time and starts at 0.
+    pub start: Option<(String, f64)>,
+    /// The latest saved times of folders the run does not read, as
+    /// (folder, time) pairs: a stopped parallel run's results a
+    /// single-process solve leaves behind, and processor folders beyond the
+    /// rank count.
+    pub unused: Vec<(String, f64)>,
+    /// Whether the processor folders the run reads hold different latest
+    /// times, so it cannot continue from one time.
+    pub disagreeing: bool,
+}
+
+/// The latest saved time above `0/` in `dir`: its folder name and its value
+/// in s. None when the folder holds no saved time or does not exist.
+fn latest_saved(dir: &Path) -> Result<Option<(String, f64)>> {
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    Ok(crate::fields::times(dir)?
+        .into_iter()
+        .rev()
+        .find_map(|name| {
+            name.parse::<f64>()
+                .ok()
+                .filter(|t| *t > 0.0)
+                .map(|t| (name, t))
+        }))
+}
+
+/// The case's `processor<rank>` folders, by rank number.
+fn processor_dirs(case: &Path) -> Result<Vec<(usize, String, std::path::PathBuf)>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(case)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(rank) = name
+            .strip_prefix("processor")
+            .and_then(|rest| rest.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        if entry.file_type()?.is_dir() {
+            out.push((rank, name, entry.path()));
+        }
+    }
+    out.sort_by_key(|(rank, _, _)| *rank);
+    Ok(out)
+}
+
+/// Where a solve of `case` with `ranks` ranks continues from (#213), the way
+/// OpenFOAM picks it: the case's controlDict says `startFrom latestTime`, so
+/// a run starts at the latest saved time folder it can see.
+///
+/// A single-process solve sees the case folder's own time folders. A
+/// parallel solve first decomposes the case folder's times into the
+/// processor folders (leaving times already there), and each rank then sees
+/// its own folder: the run continues from the latest time the folders it
+/// reads hold, and only while they agree. Times in folders the run does not
+/// read are reported as unused, not continued from.
+pub fn continue_from(case: &Path, ranks: usize) -> Result<ContinueFrom> {
+    let root = latest_saved(case)?;
+    let root_start = root.as_ref().map(|(_, t)| *t).unwrap_or(0.0);
+    let processors = processor_dirs(case)?;
+    if ranks == 1 {
+        // A single-process solve reads the case folder only: whatever the
+        // processor folders hold, it does not use.
+        let unused = processors
+            .iter()
+            .filter_map(|(_, _, path)| latest_saved(path).ok().flatten())
+            .filter(|(_, t)| *t > root_start)
+            .collect();
+        return Ok(ContinueFrom {
+            start: root,
+            unused,
+            disagreeing: false,
+        });
+    }
+    // Each rank reads its own processor folder; a folder decomposePar
+    // creates holds the case folder's times only.
+    let mut common: Option<f64> = None;
+    let mut disagreeing = false;
+    for rank in 0..ranks {
+        let own = processors
+            .iter()
+            .find(|(r, _, _)| *r == rank)
+            .map(|(_, _, path)| latest_saved(path))
+            .transpose()?
+            .flatten()
+            .map(|(_, t)| t)
+            .unwrap_or(0.0);
+        let effective = own.max(root_start);
+        match common {
+            None => common = Some(effective),
+            Some(first) if first.total_cmp(&effective) != std::cmp::Ordering::Equal => {
+                disagreeing = true;
+            }
+            _ => {}
+        }
+    }
+    let start = if disagreeing {
+        None
+    } else {
+        let value = common.unwrap_or(0.0);
+        (value > 0.0).then(|| {
+            root.as_ref()
+                .filter(|(_, t)| *t == value)
+                .cloned()
+                .or_else(|| {
+                    processors.iter().find_map(|(_, _, path)| {
+                        latest_saved(path)
+                            .ok()
+                            .flatten()
+                            .filter(|(_, t)| *t == value)
+                            .map(|(name, _)| (name, value))
+                    })
+                })
+                .unwrap_or_else(|| (format!("{value}"), value))
+        })
+    };
+    let start_value = start.as_ref().map(|(_, t)| *t).unwrap_or(0.0);
+    let unused = processors
+        .iter()
+        .filter(|(rank, _, _)| *rank >= ranks)
+        .filter_map(|(_, _, path)| latest_saved(path).ok().flatten())
+        .filter(|(_, t)| *t > start_value)
+        .collect();
+    Ok(ContinueFrom {
+        start,
+        unused,
+        disagreeing,
+    })
+}
+
+/// The line the app says before a solve that continues a stopped run or
+/// would leave saved results behind (#213): the time it continues from, and
+/// any saved times the run does not use. None for a run with no saved times
+/// to continue from and none left behind.
+pub fn continue_from_message(case: &Path, ranks: usize) -> Result<Option<String>> {
+    Ok(message_from(&continue_from(case, ranks)?))
+}
+
+fn message_from(resume: &ContinueFrom) -> Option<String> {
+    if resume.disagreeing {
+        return Some(
+            "The saved times in the processor folders do not agree, so the run cannot \
+             continue from one time; inspect the case before solving."
+                .to_owned(),
+        );
+    }
+    let folders = |unused: &[(String, f64)]| -> String {
+        unused
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let latest_unused = resume.unused.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+    let mut message = match &resume.start {
+        Some((name, _)) => format!(
+            "The run continues from t = {name} s, the last saved time; steps after \
+             the last save are not saved when a run is stopped."
+        ),
+        None => {
+            let latest = latest_unused?;
+            format!(
+                "The run starts at 0 s and does not use the saved results in {} \
+                 (latest t = {} s). Solve with the same ranks to continue from \
+                 t = {} s.",
+                folders(&resume.unused),
+                latest.0,
+                latest.0
+            )
+        }
+    };
+    if resume.start.is_some() {
+        if let Some(latest) = latest_unused {
+            message.push_str(&format!(
+                " The saved results in {} (latest t = {} s) are not used by this run.",
+                folders(&resume.unused),
+                latest.0
+            ));
+        }
+    }
+    Some(message)
 }
 
 pub fn inspect(case: &Path, log: Option<&Path>) -> Result<RunResult> {
@@ -1522,5 +1735,146 @@ mod delete_saved_times_tests {
         assert!(delete_saved_times(case.path()).is_err());
         drop(lock);
         assert_eq!(delete_saved_times(case.path()).unwrap(), 2);
+    }
+}
+
+/// Where a solve continues from before it starts (#213): a stopped run
+/// continues from the last *saved* time, and a solve never uses saved times
+/// in folders it does not read.
+#[cfg(test)]
+mod continue_from_tests {
+    use super::*;
+
+    fn case_with(times: &[&str]) -> tempfile::TempDir {
+        let case = crate::test_dirs::tempdir().unwrap();
+        for time in times {
+            std::fs::create_dir(case.path().join(time)).unwrap();
+        }
+        case
+    }
+
+    fn processor_at(case: &std::path::Path, rank: usize, times: &[&str]) {
+        let dir = case.join(format!("processor{rank}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for time in times {
+            std::fs::create_dir(dir.join(time)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_fresh_case_starts_at_zero_and_says_nothing() {
+        let case = case_with(&["0"]);
+        let resume = continue_from(case.path(), 1).unwrap();
+        assert_eq!(resume.start, None);
+        assert!(!resume.disagreeing);
+        assert!(resume.unused.is_empty());
+        assert_eq!(continue_from_message(case.path(), 1).unwrap(), None);
+    }
+
+    #[test]
+    fn a_serial_solve_continues_from_the_last_saved_root_time() {
+        // case1 repro: 0/ plus saved 0.004 and 0.008, stopped after 0.008.
+        let case = case_with(&["0", "0.004", "0.008"]);
+        let resume = continue_from(case.path(), 1).unwrap();
+        assert_eq!(resume.start, Some(("0.008".to_owned(), 0.008)));
+        assert!(!resume.disagreeing);
+        assert!(resume.unused.is_empty());
+        let message = continue_from_message(case.path(), 1).unwrap().unwrap();
+        assert!(message.contains("t = 0.008"), "{message}");
+    }
+
+    #[test]
+    fn a_serial_solve_ignores_processor_folders_and_says_so() {
+        // case4 repro: a stopped parallel run left processor results at
+        // 0.012; the case folder itself only reached 0.008.
+        let case = case_with(&["0", "0.004", "0.008"]);
+        processor_at(case.path(), 0, &["0", "0.004", "0.012"]);
+        processor_at(case.path(), 1, &["0", "0.004", "0.012"]);
+        let resume = continue_from(case.path(), 1).unwrap();
+        assert_eq!(resume.start, Some(("0.008".to_owned(), 0.008)));
+        assert_eq!(
+            resume.unused,
+            vec![("0.012".to_owned(), 0.012); 2],
+            "each processor folder's unused time is named"
+        );
+        let message = continue_from_message(case.path(), 1).unwrap().unwrap();
+        assert!(message.contains("t = 0.008"), "{message}");
+        assert!(message.contains("0.012"), "{message}");
+        assert!(message.contains("not used"), "{message}");
+    }
+
+    #[test]
+    fn a_parallel_solve_continues_from_the_last_saved_processor_time() {
+        // case3 repro: a stopped parallel run left each processor folder at
+        // 0.008 while the case folder itself only reached 0.004.
+        let case = case_with(&["0", "0.004"]);
+        processor_at(case.path(), 0, &["0", "0.004", "0.008"]);
+        processor_at(case.path(), 1, &["0", "0.004", "0.008"]);
+        let resume = continue_from(case.path(), 2).unwrap();
+        assert!(!resume.disagreeing);
+        assert_eq!(resume.start.map(|(_, t)| t), Some(0.008));
+        assert!(resume.unused.is_empty());
+        let message = continue_from_message(case.path(), 2).unwrap().unwrap();
+        assert!(message.contains("0.008"), "{message}");
+    }
+
+    #[test]
+    fn a_parallel_solve_with_fewer_ranks_says_which_results_it_leaves() {
+        // case5 repro: a stopped 2-rank run left processor results at 0.008;
+        // a 1-rank restart reads only the case folder, which only reached 0.
+        let case = case_with(&["0"]);
+        processor_at(case.path(), 0, &["0", "0.004", "0.008"]);
+        processor_at(case.path(), 1, &["0", "0.004", "0.008"]);
+        let resume = continue_from(case.path(), 1).unwrap();
+        assert_eq!(resume.start, None, "the case folder has no saved time");
+        assert_eq!(
+            resume.unused,
+            vec![("0.008".to_owned(), 0.008); 2],
+            "both processor folders' saved times are unused"
+        );
+        let message = continue_from_message(case.path(), 1).unwrap().unwrap();
+        assert!(message.contains("starts at 0"), "{message}");
+        assert!(message.contains("0.008"), "{message}");
+    }
+
+    #[test]
+    fn a_parallel_solve_with_more_ranks_says_which_results_it_leaves() {
+        // A 1-rank stopped run left 0/0.008 and processor0/0.008; a 2-rank
+        // restart reads processor0 and the (empty) processor1.
+        let case = case_with(&["0", "0.008"]);
+        processor_at(case.path(), 0, &["0", "0.008"]);
+        let resume = continue_from(case.path(), 2).unwrap();
+        assert!(!resume.disagreeing);
+        assert_eq!(resume.start.map(|(_, t)| t), Some(0.008));
+        assert!(resume.unused.is_empty());
+    }
+
+    #[test]
+    fn disagreeing_processor_times_stop_the_run_before_it_starts() {
+        let case = case_with(&["0"]);
+        processor_at(case.path(), 0, &["0", "0.008"]);
+        processor_at(case.path(), 1, &["0", "0.004"]);
+        let resume = continue_from(case.path(), 2).unwrap();
+        assert!(resume.disagreeing);
+        assert_eq!(resume.start, None);
+        let message = continue_from_message(case.path(), 2).unwrap().unwrap();
+        assert!(message.contains("do not agree"), "{message}");
+    }
+
+    #[test]
+    fn a_processor_folder_beyond_the_rank_count_is_unused() {
+        // A stopped 3-rank run leaves processor2 behind; a 2-rank restart
+        // never reads it.
+        let case = case_with(&["0", "0.008"]);
+        processor_at(case.path(), 0, &["0", "0.008"]);
+        processor_at(case.path(), 1, &["0", "0.008"]);
+        processor_at(case.path(), 2, &["0", "0.012"]);
+        let resume = continue_from(case.path(), 2).unwrap();
+        assert!(!resume.disagreeing);
+        assert_eq!(resume.start.map(|(_, t)| t), Some(0.008));
+        assert_eq!(resume.unused, vec![("0.012".to_owned(), 0.012)]);
+        let message = continue_from_message(case.path(), 2).unwrap().unwrap();
+        assert!(message.contains("0.012"), "{message}");
+        assert!(message.contains("not used"), "{message}");
     }
 }
