@@ -1008,6 +1008,23 @@ fn screenshot_scenes() {
     }));
     shot.save(&mut app, &dir, "about-detected-distribution");
 
+    // Preferences → OpenFOAM: installed versions and how each stands (#71).
+    use fluidcraft::of::install::{Distribution, InstallInfo};
+    let info = |root: &str, distribution, version: &str| InstallInfo {
+        root: root.into(),
+        bashrc: std::path::Path::new(root).join("etc/bashrc"),
+        distribution,
+        version: Some(version.into()),
+    };
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "preferences-openfoam-versions");
+    app.open_openfoam_preferences_with(vec![
+        info("/opt/openfoam15", Distribution::Foundation, "15"),
+        info("/opt/openfoam14", Distribution::Foundation, "14"),
+        info("/opt/OpenFOAM-v2412", Distribution::DotCom, "v2412"),
+    ]);
+    shot.save(&mut app, &dir, "preferences-openfoam-versions");
+
     // Boundary conditions (#150): the conditions striped on their faces
     // with a legend and listed in the tree, then a new condition for a
     // selected wall face in its dialog, and the face's right-click menu.
