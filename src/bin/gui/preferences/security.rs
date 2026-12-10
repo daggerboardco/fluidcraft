@@ -348,19 +348,6 @@ pub(super) fn page(ui: &mut egui::Ui, app: &mut Workspace) {
                 )
             });
         });
-        kit::settings_section(ui, "case_code", "Code in cases", |ui| {
-            kit::row(ui, "Case scripts", |ui| {
-                note(
-                    ui,
-                    "Fluidcraft never runs Allrun or Allclean scripts; it runs the OpenFOAM tools itself.",
-                )
-            });
-            kit::row(ui, "Code in case files", |ui| {
-                note(
-                    ui,
-                    "OpenFOAM compiles and runs code written in case files (#codeStream, coded boundary conditions). Fluidcraft does not check for it yet, so only open cases you trust.",
-                )
-            });
-        });
+        super::case_check::sections(ui, app);
     });
 }

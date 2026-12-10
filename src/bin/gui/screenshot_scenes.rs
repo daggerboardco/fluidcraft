@@ -1063,6 +1063,60 @@ fn screenshot_scenes() {
         app.output_finished(&Ok(()));
         Shot::new().save(&mut app, &dir, "wall-layers-warning");
     }
+
+    // The check before meshing a case with code and a file outside it
+    // (#118, #119): the question over the case, then the two case sections
+    // of Preferences → Security.
+    {
+        let shot = Shot::new();
+        let case = crate::test_dirs::tempdir().unwrap();
+        for (name, text) in [
+            (
+                "0/U",
+                "inlet\n{\n    type codedFixedValue;\n    code\n    #{\n        operator==(vector(1, 0, 0));\n    #};\n}\n",
+            ),
+            (
+                "system/controlDict",
+                "application foamRun;\nlibs (\"libmyBoundaryConditions.so\");\n#include \"/srv/shared/solverSettings\"\n",
+            ),
+        ] {
+            let path = case.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut app = pipe_on(fixtures, GEOMETRY, "case-check-question");
+        app.prefs.confirm_openfoam_environment = false;
+        app.launch_command(Command::Mesh {
+            path: case.path().to_path_buf(),
+        });
+        assert!(app.case_check_pending());
+        shot.save(&mut app, &dir, "case-check-question");
+    }
+    {
+        let mut app = pipe_on(fixtures, GEOMETRY, "security-case-settings");
+        app.prefs.allowed_case_folders = vec!["/srv/shared".into()];
+        app.open_security_preferences();
+        let mut shot = Shot::new();
+        for _ in 0..FRAMES {
+            shot.frame(&mut app, vec![]);
+        }
+        // Scroll the page to its two case sections.
+        let over = egui::pos2(680.0, 400.0);
+        shot.frame(&mut app, vec![egui::Event::PointerMoved(over)]);
+        for _ in 0..6 {
+            shot.frame(
+                &mut app,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -200.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Unknown,
+                }],
+            );
+        }
+        shot.save(&mut app, &dir, "security-case-settings");
+    }
 }
 
 /// Scenes are numbered when written, in order, from their slugs; a slug
