@@ -31,6 +31,7 @@ pub mod mesh_sizing;
 pub mod meshing;
 pub mod my_materials;
 pub mod of;
+pub mod plausibility;
 pub mod pressure;
 pub mod progress;
 pub mod recovery;

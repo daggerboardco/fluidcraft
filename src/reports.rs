@@ -807,6 +807,24 @@ pub async fn execute(case: &Path, solver: &str, ranks: usize) -> Result<RunResul
     let result = result.and_then(|run| {
         crate::cancellation::check()?;
         validate_result(&run)?;
+        // #241: the residuals alone cannot say the results are right. A run
+        // whose saved results are not plausible (a speed far beyond the
+        // inflow the case was set up with) is reported as failed, not
+        // completed. The check reads under this run's own lock, so the
+        // reader skips the lock it holds.
+        match crate::plausibility::check_saved_run(case, true) {
+            Ok(_) => {}
+            Err(crate::plausibility::PlausibilityError::Unreadable(error)) => {
+                crate::run_log::remark(format!(
+                    "Cannot check the saved results for plausibility: {error:#}"
+                ));
+            }
+            Err(crate::plausibility::PlausibilityError::Implausible(why)) => {
+                return Err(anyhow::anyhow!(
+                    "the run finished, but the saved results are not plausible: {why}"
+                ));
+            }
+        }
         Ok(run)
     });
     lock.1 = !result.as_ref().err().is_some_and(|e| {
@@ -1117,6 +1135,13 @@ pub fn inspect(case: &Path, log: Option<&Path>) -> Result<RunResult> {
         saved.result.context("saved report contains no result")?
     };
     validate_result(&run)?;
+    // #241: a completed run whose saved results are not plausible is not
+    // reported as passing; the saved times say what was found.
+    if let Err(crate::plausibility::PlausibilityError::Implausible(why)) =
+        crate::plausibility::check_saved_run(case, false)
+    {
+        anyhow::bail!("the saved results are not plausible: {why}");
+    }
     anyhow::ensure!(
         !case.join(".fluidcraft-run.lock").exists(),
         "run started during inspection; retry after completion"

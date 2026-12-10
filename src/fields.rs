@@ -279,6 +279,11 @@ fn case_root(case: &Path) -> Result<PathBuf> {
     );
     Ok(root)
 }
+/// The case root for a reader that holds the case's own run lock: the
+/// holder is the case's only writer, so no lock is checked (#241).
+fn case_root_held(case: &Path) -> Result<PathBuf> {
+    case.canonicalize().context("saved case unavailable")
+}
 fn unlocked(root: &Path) -> Result<()> {
     ensure!(
         !crate::reports::locked_for_reading(root),
@@ -311,8 +316,23 @@ pub fn times(case: &Path) -> Result<Vec<String>> {
 /// Volume fields saved at `time`: (name, is a vector), sorted by name. Only
 /// each file's header is read.
 pub fn field_names(case: &Path, time: &str) -> Result<Vec<(String, bool)>> {
+    field_names_inner(case, time, false)
+}
+
+/// [`field_names`] for a caller that holds the case's own run lock
+/// ([`crate::plausibility::check_saved_run`], #241): the holder is the
+/// case's only writer, so no lock is checked.
+pub fn field_names_held(case: &Path, time: &str) -> Result<Vec<(String, bool)>> {
+    field_names_inner(case, time, true)
+}
+
+fn field_names_inner(case: &Path, time: &str, held: bool) -> Result<Vec<(String, bool)>> {
     component(time)?;
-    let root = case_root(case)?;
+    let root = if held {
+        case_root_held(case)?
+    } else {
+        case_root(case)?
+    };
     let dir = root.join(time);
     let progress = Progress::default();
     let limits = Limits {
@@ -413,7 +433,22 @@ pub fn presize_times(
 
 /// Loads `constant/polyMesh`. Moving or time-local meshes are refused.
 pub fn load_mesh(case: &Path, limits: &Limits, progress: &Progress) -> Result<Mesh> {
-    let root = case_root(case)?;
+    load_mesh_inner(case, limits, progress, false)
+}
+
+/// [`load_mesh`] for a caller that holds the case's own run lock
+/// ([`crate::plausibility::check_saved_run`], #241): the holder is the
+/// case's only writer, so no lock is checked.
+pub fn load_mesh_held(case: &Path, limits: &Limits, progress: &Progress) -> Result<Mesh> {
+    load_mesh_inner(case, limits, progress, true)
+}
+
+fn load_mesh_inner(case: &Path, limits: &Limits, progress: &Progress, held: bool) -> Result<Mesh> {
+    let root = if held {
+        case_root_held(case)?
+    } else {
+        case_root(case)?
+    };
     for t in times(&root)? {
         ensure!(
             !root.join(t).join("polyMesh").exists(),
@@ -497,7 +532,9 @@ pub fn load_mesh(case: &Path, limits: &Limits, progress: &Progress) -> Result<Me
             bounds[1][i] = bounds[1][i].max(p[i]);
         }
     }
-    unlocked(&root)?;
+    if !held {
+        unlocked(&root)?;
+    }
     Ok(Mesh {
         source: root,
         points,
@@ -520,13 +557,41 @@ pub fn load_field(
     limits: &Limits,
     progress: &Progress,
 ) -> Result<Field> {
+    load_field_inner(mesh, time, name, limits, progress, false)
+}
+
+/// [`load_field`] for a caller that holds the case's own run lock
+/// ([`crate::plausibility::check_saved_run`], #241): the holder is the
+/// case's only writer, so no lock is checked.
+pub fn load_field_held(
+    mesh: &Mesh,
+    time: &str,
+    name: &str,
+    limits: &Limits,
+    progress: &Progress,
+) -> Result<Field> {
+    load_field_inner(mesh, time, name, limits, progress, true)
+}
+
+fn load_field_inner(
+    mesh: &Mesh,
+    time: &str,
+    name: &str,
+    limits: &Limits,
+    progress: &Progress,
+    held: bool,
+) -> Result<Field> {
     component(time)?;
     component(name)?;
     ensure!(
         time.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0),
         "invalid time"
     );
-    let root = case_root(&mesh.source)?;
+    let root = if held {
+        case_root_held(&mesh.source)?
+    } else {
+        case_root(&mesh.source)?
+    };
     ensure!(root == mesh.source, "mesh belongs to another case");
     let (mut lx, _) = open(&root, &root.join(time).join(name), limits, progress)?;
     let header = lx.header(&["volScalarField", "volVectorField"], Some(name))?;
@@ -538,7 +603,9 @@ pub fn load_field(
         .fold([f64::INFINITY, f64::NEG_INFINITY], |r, v| {
             [r[0].min(*v), r[1].max(*v)]
         });
-    unlocked(&root)?;
+    if !held {
+        unlocked(&root)?;
+    }
     Ok(Field {
         source: root,
         time: time.into(),
@@ -561,15 +628,45 @@ pub fn load_vectors(
     limits: &Limits,
     progress: &Progress,
 ) -> Result<Vec<[f64; 3]>> {
+    load_vectors_inner(mesh, time, name, limits, progress, false)
+}
+
+/// [`load_vectors`] for a caller that holds the case's own run lock
+/// ([`crate::plausibility::check_saved_run`], #241): the holder is the
+/// case's only writer, so no lock is checked.
+pub fn load_vectors_held(
+    mesh: &Mesh,
+    time: &str,
+    name: &str,
+    limits: &Limits,
+    progress: &Progress,
+) -> Result<Vec<[f64; 3]>> {
+    load_vectors_inner(mesh, time, name, limits, progress, true)
+}
+
+fn load_vectors_inner(
+    mesh: &Mesh,
+    time: &str,
+    name: &str,
+    limits: &Limits,
+    progress: &Progress,
+    held: bool,
+) -> Result<Vec<[f64; 3]>> {
     component(time)?;
     component(name)?;
-    let root = case_root(&mesh.source)?;
+    let root = if held {
+        case_root_held(&mesh.source)?
+    } else {
+        case_root(&mesh.source)?
+    };
     ensure!(root == mesh.source, "mesh belongs to another case");
     let (mut lx, _) = open(&root, &root.join(time).join(name), limits, progress)?;
     lx.header(&["volVectorField"], Some(name))?;
     let (_, values) = lx.internal_vectors(mesh.cells)?;
     progress.check()?;
-    unlocked(&root)?;
+    if !held {
+        unlocked(&root)?;
+    }
     Ok(values)
 }
 

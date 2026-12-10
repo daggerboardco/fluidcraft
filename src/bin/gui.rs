@@ -1633,7 +1633,7 @@ impl Workspace {
         match fluidcraft::reports::inspect(std::path::Path::new(self.result_case()), None) {
             Ok(run) => {
                 self.detail = serde_json::to_string_pretty(&run).unwrap_or_default();
-                self.status = format!("Saved execution completed; residual diagnostic: {} at 1e-5 (not accuracy validation)", if run.converged(1e-5) { "PASS" } else { "FAIL" });
+                self.status = format!("Saved execution completed; linear-solver residual check: {} at 1e-5 (the solver's own final residuals, not the results' accuracy)", if run.converged(1e-5) { "PASS" } else { "FAIL" });
             }
             Err(e) => {
                 self.detail.clear();
