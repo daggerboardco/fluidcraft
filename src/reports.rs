@@ -159,6 +159,11 @@ struct TestProbe {
     fs_type: Option<u64>,
     proc_denied: bool,
     pids_hidden: bool,
+    /// The file system has no hard links (vfat, exFAT): linking the
+    /// record to its name fails (#104).
+    no_hard_links: bool,
+    /// The record file is created, then the write fails (#104).
+    fail_clearing_write: bool,
 }
 #[cfg(test)]
 thread_local! {
@@ -464,6 +469,21 @@ fn clear_stale_lock_then(case: &Path, judged: impl FnOnce()) -> Result<StaleLock
     // be replaced only after it is removed, and only a clearer removes a
     // dead owner's lock, so the lock read again under it is the one there.
     let clearing = case.join(format!("{LOCK_FILE}.clearing"));
+    // A `.clearing` this process abandoned — a failed removal left it
+    // behind and no live thread of this process is clearing the case —
+    // names no holder: remove it so this clear can proceed (#104).
+    if std::fs::read(&clearing)
+        .ok()
+        .and_then(|text| serde_json::from_slice::<LockOwner>(&text).ok())
+        .is_some_and(|owner| owner.pid == std::process::id() && owner.liveness() == Liveness::Alive)
+        && !clearing_registered(case)
+    {
+        let _ = std::fs::remove_file(&clearing);
+    }
+    // Marks the case as cleared by a live thread of this process until the
+    // record is gone (#104): acquiring waits for a registered clearer and
+    // never for an abandoned record.
+    let _clearing_registration = ClearingRegistration::new(case);
     // Written aside, then linked to its name (which fails if it exists), so
     // nobody sees it without its owner.
     let staged = case.join(format!(
@@ -476,20 +496,13 @@ fn clear_stale_lock_then(case: &Path, judged: impl FnOnce()) -> Result<StaleLock
         serde_json::to_vec(&LockOwner::current(LockPurpose::Mutation))?,
     )
     .context("clearing a stale case lock")?;
-    let linked = match std::fs::hard_link(&staged, &clearing) {
+    let linked = match link_record(&staged, &clearing) {
         // A file system without hard links (vfat, exFAT): create, then write.
         Err(e)
             if e.kind() != std::io::ErrorKind::AlreadyExists
                 && e.kind() != std::io::ErrorKind::NotFound =>
         {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&clearing)
-                .and_then(|mut file| {
-                    use std::io::Write;
-                    file.write_all(&std::fs::read(&staged)?)
-                })
+            create_and_write_record(&staged, &clearing)
         }
         linked => linked,
     };
@@ -529,16 +542,102 @@ fn clear_stale_lock_then(case: &Path, judged: impl FnOnce()) -> Result<StaleLock
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StaleLock::Absent),
         Err(e) => Err(e).context("clearing a stale case lock"),
     };
-    let _ = std::fs::remove_file(&clearing);
+    // A removal that fails strands the record: say so rather than hiding it,
+    // so an abandoned `.clearing` is recognisable instead of silently
+    // blocking every later acquire (#104).
+    if let Err(error) = std::fs::remove_file(&clearing) {
+        crate::run_log::remark(format!(
+            "Case lock clearing record not removed: {error}: {}",
+            clearing.display()
+        ));
+    }
     cleared
 }
 
-/// Whether a live thread of this process holds the case's `.clearing` file.
-fn clearing_by_this_process(case: &Path) -> bool {
-    std::fs::read(case.join(format!("{LOCK_FILE}.clearing")))
-        .ok()
-        .and_then(|text| serde_json::from_slice::<LockOwner>(&text).ok())
-        .is_some_and(|owner| owner.pid == std::process::id() && owner.liveness() == Liveness::Alive)
+/// Link the record to its name. A file system without hard links (vfat,
+/// exFAT) fails here; the caller falls back to create-then-write.
+fn link_record(staged: &Path, clearing: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if probe().no_hard_links {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "file system has no hard links (test)",
+        ));
+    }
+    std::fs::hard_link(staged, clearing)
+}
+
+/// Cases whose `.clearing` a live thread of this process holds right now
+/// (#104), counted: several threads may clear the same case at once. A
+/// `.clearing` owned by this process but not counted was abandoned by a
+/// failed removal.
+static ACTIVE_CLEARINGS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, usize>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Whether a live thread of this process is clearing `case` right now.
+fn clearing_registered(case: &Path) -> bool {
+    ACTIVE_CLEARINGS
+        .lock()
+        .map(|counts| counts.get(case).copied().unwrap_or(0) > 0)
+        .unwrap_or(false)
+}
+
+/// Marks `case` as being cleared by a live thread of this process until
+/// dropped (#104).
+struct ClearingRegistration(std::path::PathBuf);
+
+impl ClearingRegistration {
+    fn new(case: &Path) -> Self {
+        if let Ok(mut counts) = ACTIVE_CLEARINGS.lock() {
+            *counts.entry(case.to_path_buf()).or_insert(0) += 1;
+        }
+        Self(case.to_path_buf())
+    }
+}
+
+impl Drop for ClearingRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = ACTIVE_CLEARINGS.lock() {
+            if let Some(count) = counts.get_mut(&self.0) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    counts.remove(&self.0);
+                }
+            }
+        }
+    }
+}
+
+/// On a file system without hard links (vfat, exFAT): create the record
+/// file, then write it. A failed write leaves no file behind: an empty
+/// `.clearing` would name no owner and block every later clear (#104).
+fn create_and_write_record(staged: &Path, clearing: &Path) -> std::io::Result<()> {
+    // Read first: a failure before the file exists leaves nothing behind.
+    let bytes = std::fs::read(staged)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(clearing)?;
+    use std::io::Write;
+    #[cfg(test)]
+    let written = if probe().fail_clearing_write {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "write failed (test)",
+        ))
+    } else {
+        file.write_all(&bytes)
+    };
+    #[cfg(not(test))]
+    let written = file.write_all(&bytes);
+    match written {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(clearing);
+            Err(error)
+        }
+    }
 }
 
 /// Whether a lock on `case` forbids reading it: any lock except a capture's.
@@ -589,7 +688,7 @@ impl RunLock {
                                 std::fs::symlink_metadata(&lock_path),
                                 Err(e) if e.kind() == std::io::ErrorKind::NotFound
                             );
-                            if gone || clearing_by_this_process(case) {
+                            if gone || clearing_registered(case) {
                                 std::thread::sleep(std::time::Duration::from_millis(5))
                             } else {
                                 break Err(e);
@@ -1088,8 +1187,14 @@ mod lock_tests {
                 std::fs::remove_file(&clearing).unwrap();
             })
         };
-        let acquired = RunLock::acquire(case.path());
-        finisher.join().unwrap();
+        let acquired = {
+            // The record names a live thread of this process (#104):
+            // acquiring waits for it instead of removing it.
+            let _registration = ClearingRegistration::new(case.path());
+            let acquired = RunLock::acquire(case.path());
+            finisher.join().unwrap();
+            acquired
+        };
         assert!(acquired.is_ok(), "{:?}", acquired.err());
         // Another process's clearing is not waited for.
         drop(acquired);
@@ -1124,7 +1229,11 @@ mod lock_tests {
                 std::fs::remove_file(&clearing).unwrap();
             }))
         });
-        let acquired = RunLock::acquire(case.path());
+        let acquired = {
+            // The record names a live thread of this process (#104).
+            let _registration = ClearingRegistration::new(case.path());
+            RunLock::acquire(case.path())
+        };
         assert!(acquired.is_ok(), "{:?}", acquired.err());
         assert!(CLEAR_JUDGED.with(|h| h.borrow().is_none()), "hook ran");
     }
@@ -1153,7 +1262,11 @@ mod lock_tests {
                 std::fs::write(&clearing_in, serde_json::to_vec(&other).unwrap()).unwrap();
             }))
         });
-        let acquired = RunLock::acquire(case.path());
+        let acquired = {
+            // The record names a live thread of this process (#104).
+            let _registration = ClearingRegistration::new(case.path());
+            RunLock::acquire(case.path())
+        };
         assert!(acquired.is_ok(), "{:?}", acquired.err());
         assert!(CLEAR_JUDGED.with(|h| h.borrow().is_none()), "hook ran");
     }
@@ -1201,7 +1314,11 @@ mod lock_tests {
             serde_json::to_vec(&LockOwner::current(LockPurpose::Mutation)).unwrap(),
         )
         .unwrap();
-        assert_eq!(clear_stale_lock(case.path()).unwrap(), StaleLock::Held);
+        {
+            // The record names a live thread of this process (#104).
+            let _registration = ClearingRegistration::new(case.path());
+            assert_eq!(clear_stale_lock(case.path()).unwrap(), StaleLock::Held);
+        }
         std::fs::write(
             &clearing,
             serde_json::to_vec(&dead_owner(LockPurpose::Mutation)).unwrap(),
@@ -1212,6 +1329,71 @@ mod lock_tests {
         std::fs::remove_file(&clearing).unwrap();
         assert_eq!(clear_stale_lock(case.path()).unwrap(), StaleLock::Cleared);
         assert!(!clearing.exists());
+    }
+
+    /// #104: on a file system without hard links the record is created and
+    /// then written. A failed write leaves no file behind: an empty
+    /// `.clearing` names no owner and blocks every later clear.
+    #[test]
+    fn a_failed_write_of_the_clearing_record_leaves_no_file() {
+        let case = crate::test_dirs::tempdir().unwrap();
+        write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
+        let clearing = case.path().join(format!("{LOCK_FILE}.clearing"));
+        let probe = TestProbe {
+            no_hard_links: true,
+            fail_clearing_write: true,
+            ..Default::default()
+        };
+        let failed = with_probe(probe, || clear_stale_lock(case.path()));
+        assert!(failed.is_err(), "{failed:?}");
+        assert!(
+            !clearing.exists(),
+            "an empty record was left behind: {}",
+            clearing.display()
+        );
+        assert!(
+            case.path().join(LOCK_FILE).exists(),
+            "the lock is kept after the failure"
+        );
+        // The same file system clears once the write works.
+        let probe = TestProbe {
+            no_hard_links: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            with_probe(probe, || clear_stale_lock(case.path()).unwrap()),
+            StaleLock::Cleared
+        );
+        assert!(!clearing.exists());
+    }
+
+    /// #104: a `.clearing` this process abandoned — its removal failed and
+    /// no live thread is clearing — names no holder: acquiring removes it
+    /// and proceeds instead of waiting a second and failing every time.
+    #[test]
+    fn an_abandoned_clearing_of_this_process_is_not_waited_for() {
+        let case = crate::test_dirs::tempdir().unwrap();
+        write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
+        let clearing = case.path().join(format!("{LOCK_FILE}.clearing"));
+        std::fs::write(
+            &clearing,
+            serde_json::to_vec(&LockOwner::current(LockPurpose::Mutation)).unwrap(),
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let acquired = RunLock::acquire(case.path());
+        let elapsed = started.elapsed();
+        assert!(acquired.is_ok(), "{:?}", acquired.err());
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "acquiring waited {elapsed:?} for the abandoned record"
+        );
+        assert!(
+            !clearing.exists(),
+            "the abandoned record is gone: {}",
+            clearing.display()
+        );
+        drop(acquired);
     }
 
     /// Threads take the case, and some leave a stale lock behind as a killed
