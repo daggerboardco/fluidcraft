@@ -1,0 +1,3 @@
+### Fixed
+
+- Starting a solve again after a stop now says where it continues from before it begins (#213). A stopped run loses the steps after its last saved time, so the solve starts at the last saved time, not at the last time reached: the status and the Log both name it, e.g. "The run continues from t = 0.008 s, the last saved time". Saved results the solve cannot use are named too — a single-process solve left behind by a wider parallel run, or processor folders beyond the rank count — with the time they hold, so solving again with the same ranks continues from them instead of leaving them behind (#164).
