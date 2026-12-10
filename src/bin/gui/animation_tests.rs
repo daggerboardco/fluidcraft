@@ -1,6 +1,7 @@
 //! Animate through the Results view as the user drives it (#139): the View
 //! toolbar's toggle, its dialog, reading the chosen saved times and ending.
 use super::*;
+use crate::documents::{finish_queued, hold_recovery_snapshot};
 use crate::stage_layout_tests::{context, frame_at, key, tab_to_at, SIZES};
 use crate::{Route, Workspace, GEOMETRY, RESULTS};
 use egui::accesskit::{Action, ActionRequest, Node, Role, Toggled, TreeId, TreeUpdate};
@@ -1156,6 +1157,8 @@ fn another_saved_time_or_result_ends_the_animation_with_a_note() {
     }
 }
 
+/// Also when asked while a recovery snapshot is being written: Close and a
+/// case operation then run once it is done (#270).
 #[test]
 fn leaving_results_closing_the_study_or_a_case_operation_ends_it_and_frees_the_frames() {
     let dir = crate::test_dirs::tempdir().unwrap();
@@ -1172,15 +1175,29 @@ fn leaving_results_closing_the_study_or_a_case_operation_ends_it_and_frees_the_f
         }),
     ];
     for (what, end) in ends {
-        let ctx = context();
-        let mut app = animated(&ctx, size, &case);
-        let frame = Arc::downgrade(app.fields.animation.frame().unwrap());
-        end(&mut app, &ctx);
-        for _ in 0..5 {
-            frame_at(&mut app, &ctx, size, vec![]);
+        for during_snapshot in [false, true] {
+            let what = format!("{what}, during a snapshot: {during_snapshot}");
+            let ctx = context();
+            let draw = |app: &mut Workspace| {
+                frame_at(app, &ctx, size, vec![]);
+            };
+            let mut app = animated(&ctx, size, &case);
+            let held = hold_recovery_snapshot(&mut app, draw);
+            let held = during_snapshot.then_some(held);
+            if !during_snapshot {
+                finish_queued(&mut app, draw);
+            }
+            let frame = Arc::downgrade(app.fields.animation.frame().unwrap());
+            end(&mut app, &ctx);
+            draw(&mut app);
+            drop(held);
+            finish_queued(&mut app, draw);
+            for _ in 0..5 {
+                draw(&mut app);
+            }
+            assert_eq!(app.fields.animation.state(), State::Inactive, "{what}");
+            assert!(frame.upgrade().is_none(), "{what}: the frames are freed");
         }
-        assert_eq!(app.fields.animation.state(), State::Inactive, "{what}");
-        assert!(frame.upgrade().is_none(), "{what}: the frames are freed");
     }
 }
 

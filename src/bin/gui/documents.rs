@@ -78,6 +78,47 @@ pub(super) fn hold_next_worker() -> HeldWorker {
     HOLD_NEXT_WORKER.with(|h| *h.borrow_mut() = Some(rx));
     HeldWorker(tx)
 }
+/// Tests: draws frames with `frame` until a recovery snapshot has started,
+/// and holds it there until the result is dropped. What is asked of the app
+/// meanwhile (Save, Close, a case operation) waits in the queue; after the
+/// drop, [`finish_queued`] runs it (#270).
+#[cfg(all(test, feature = "gui-tests"))]
+pub(super) fn hold_recovery_snapshot(
+    app: &mut Workspace,
+    mut frame: impl FnMut(&mut Workspace),
+) -> HeldWorker {
+    finish_queued(app, &mut frame);
+    // Due now, with something to write, and past the grace given to the
+    // keyboard: a key a test pressed counts as still down.
+    app.sync_document(false).unwrap();
+    let document = app.documents.document.as_mut().unwrap();
+    document.set_view(document.manifest().view.clone());
+    app.documents.last_recovery = None;
+    app.documents.recovery_keyboard_deferred = Instant::now().checked_sub(Duration::from_secs(5));
+    let held = hold_next_worker();
+    frame(app);
+    assert!(app.documents.recovering(), "the snapshot started");
+    held
+}
+/// Tests: draws frames with `frame` until no document is being written and
+/// nothing waits for a recovery snapshot any more, or an unsaved-changes
+/// prompt does. A request made during a snapshot runs in a frame after it,
+/// so a fixed number of frames, or waiting without any, misses it on a slow
+/// machine (#270). Returns whether a job ever ran meanwhile.
+#[cfg(all(test, feature = "gui-tests"))]
+pub(super) fn finish_queued(app: &mut Workspace, mut frame: impl FnMut(&mut Workspace)) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut job = false;
+    while (!app.documents.after_recovery.is_empty() && !app.documents.action_pending())
+        || app.documents.persisting()
+    {
+        frame(app);
+        job |= app.job.is_some();
+        assert!(Instant::now() < deadline, "queue never drained");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    job
+}
 impl Drop for PersistenceWorker {
     fn drop(&mut self) {
         // Never detach a writer or delete its materialized inputs while it runs.
@@ -2576,17 +2617,9 @@ mod tests {
     /// whether a job ever ran meanwhile.
     #[cfg(feature = "gui-tests")]
     fn settle(app: &mut Workspace, ctx: &egui::Context) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let mut job = false;
-        while (!app.documents.after_recovery.is_empty() && !app.documents.action_pending())
-            || app.documents.persisting()
-        {
+        finish_queued(app, |app| {
             gui_frame(app, ctx, vec![]);
-            job |= app.job.is_some();
-            assert!(Instant::now() < deadline, "queue never drained");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        job
+        })
     }
     /// Answer an unsaved-changes prompt with Discard, then settle.
     #[cfg(feature = "gui-tests")]
