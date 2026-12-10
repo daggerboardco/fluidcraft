@@ -663,6 +663,15 @@ fn the_dialog_warns_of_a_courant_number_above_the_limit() {
         )),
         "{lines:?}"
     );
+    // The suggested step is an estimate with the documented margin (#241's
+    // review): 0.002 / 4, and the text says local speeds can be higher.
+    assert!(
+        lines.iter().any(|line| line.contains(
+            "a time step of 0.0005 s or smaller is estimated to keep the Courant number at or \
+             below 1 at the inflow speed"
+        )),
+        "{lines:?}"
+    );
     // At a time step within the limit: no warning.
     let safe = RunControl {
         time_step: 0.002,
