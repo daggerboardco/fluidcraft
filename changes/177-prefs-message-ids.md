@@ -1,0 +1,3 @@
+### Fixed
+
+- Preferences no longer shows message ids: the search box reads "Search preferences", the footer button "Restore page defaults", and an empty search "No matching settings", in the app and in the offscreen renders (#177). The catalogs install once at startup, before the first frame, instead of from the Preferences window, and every test context installs them first, so the kit's small test catalog can no longer win the once-per-process install and leave ids reading as themselves. The 3D view's compass hover text and the study tree's fold and visibility hover texts are English too, and a test fails when any kit message id a Fluidcraft window draws has no English entry.

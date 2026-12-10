@@ -61,7 +61,7 @@ pub(super) fn frame(
 /// theme installed before the first frame, so the first frame is drawn in
 /// the app's style and the second does not lay every text out again.
 pub(super) fn context() -> egui::Context {
-    let ctx = kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     super::icons::install(&ctx);
     solidcraft_theme::apply(&ctx);

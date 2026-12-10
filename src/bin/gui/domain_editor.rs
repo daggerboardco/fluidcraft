@@ -670,7 +670,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "gui-tests")]
     fn harness() -> (egui::Context, Editor) {
-        let ctx = solidcraft_ui_kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut editor = Editor {
             enabled: true,
@@ -787,7 +787,7 @@ mod tests {
         use fluidcraft::units::{LengthUnit, UnitSystem};
         for unit in [LengthUnit::Millimetre, LengthUnit::Metre, LengthUnit::Inch] {
             for (stage, name, internal, stored) in fields {
-                let ctx = solidcraft_ui_kit::test_support::context();
+                let ctx = crate::text::test_context();
                 ctx.enable_accesskit();
                 let mut editor = Editor {
                     enabled: true,

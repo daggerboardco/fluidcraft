@@ -1707,7 +1707,7 @@ fn recovery_snapshot_scenes() {
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).unwrap();
     WRITTEN.with(|written| written.borrow_mut().clear());
-    solidcraft_ui_text::install(&preferences::CATALOGS);
+    text::install();
     for (size, suffix) in [(SIZE, "large"), (SMALL, "small")] {
         for (delete, state) in [(true, "on"), (false, "off")] {
             let shot = Shot::at(size);
@@ -2570,9 +2570,9 @@ fn mouse3d_scenes() {
     std::fs::create_dir_all(&dir).unwrap();
     WRITTEN.with(|written| written.borrow_mut().clear());
     // The window's own words (the search box, Restore page defaults) come
-    // from Fluidcraft's catalogs, installed before the kit's test context
-    // installs its own: a catalog is installed once per process.
-    solidcraft_ui_text::install(&preferences::CATALOGS);
+    // from Fluidcraft's catalogs (#177). The test contexts install them
+    // first anyway; a catalog installs once per process.
+    text::install();
     // The listener the wizard reads through, fed by a test channel instead
     // of a device: the scene injects its own readings.
     let (tx, rx) = spnav::channel();

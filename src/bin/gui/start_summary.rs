@@ -118,7 +118,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn rendered_summary_labels_parse_unavailable_and_blocks_missing_source() {
-        let ctx = super::super::kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let app = super::super::Workspace::default();
         let mut available = true;

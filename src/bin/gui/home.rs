@@ -2137,7 +2137,7 @@ endsolid test
     #[test]
     fn completion_frame_close_waits_for_reader_join() {
         let (mut app, root) = fixture("close");
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         let commands = super::super::tests::close_frame(&mut app, &ctx, Some(Ok(())), true);
         assert!(commands.contains(&egui::ViewportCommand::CancelClose));
         assert!(!commands.contains(&egui::ViewportCommand::Close));

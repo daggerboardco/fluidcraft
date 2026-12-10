@@ -397,7 +397,7 @@ fn cancel_loading_stops_the_worker_and_is_announced() {
 #[cfg(feature = "gui-tests")]
 #[test]
 fn results_controls_bind_retained_case_not_active_setup() {
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     let retained = crate::test_dirs::tempdir().unwrap();
     let mut app = super::super::Workspace {
         stage: 5,
@@ -438,7 +438,7 @@ pub(super) fn named(
 #[test]
 fn results_controls_expose_accessible_names_and_summary() {
     use egui::accesskit::{Action, Role};
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let mut view = loaded("saved-case");
     for _ in 0..2 {
@@ -500,7 +500,7 @@ fn results_controls_expose_accessible_names_and_summary() {
 #[cfg(feature = "gui-tests")]
 #[test]
 fn loading_shows_named_progress_and_cancel() {
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let mut view = View::default();
     view.synchronize(&ctx, "saved-case", false);
@@ -529,7 +529,7 @@ fn loading_shows_named_progress_and_cancel() {
 fn full_workspace_results_rotation_and_canvas_remain_visible() {
     for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
         for reverse in [false, true] {
-            let ctx = solidcraft_ui_kit::test_support::context();
+            let ctx = crate::text::test_context();
             ctx.enable_accesskit();
             let mut app = crate::Workspace {
                 stage: 5,
@@ -648,7 +648,7 @@ fn full_workspace_results_rotation_and_canvas_remain_visible() {
 #[cfg(feature = "gui-tests")]
 #[test]
 fn document_write_keeps_loaded_field_and_its_rotation_focus() -> anyhow::Result<()> {
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let root = crate::test_dirs::tempdir()?;
     let mut app = crate::Workspace {
@@ -786,7 +786,7 @@ fn missing_field_load_fails_with_announcement() {
 #[test]
 fn field_status_is_a_polite_live_region() {
     use egui::accesskit::{Live, Role};
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let mut view = View {
         case: "saved-case".into(),
@@ -812,7 +812,7 @@ fn field_status_is_a_polite_live_region() {
 #[test]
 fn locking_keeps_the_status_live_region_the_same_node() {
     use egui::accesskit::Role;
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let mut view = loaded("saved-case");
     assert_eq!(view.status, view.summary_text());
@@ -897,7 +897,7 @@ fn keyboard_load_returns_focus_to_load_saved_field() {
     let u: Vec<[f64; 3]> = (0..mesh.cells).map(|c| [c as f64, 0.0, 0.0]).collect();
     test_mesh::write_field(root.path(), "1", "U", Style::Ascii, false, &[], &u);
     let case = root.path().to_string_lossy().into_owned();
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let mut app = crate::Workspace {
         stage: 5,
@@ -970,7 +970,7 @@ fn keyboard_load_returns_focus_to_load_saved_field() {
 #[test]
 fn section_canvas_is_a_named_image_and_a_named_tab_stop() {
     use egui::accesskit::Role;
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let mut view = loaded("saved-case");
     let summary = view.summary_text().clone();
@@ -1067,7 +1067,7 @@ fn section_canvas_is_a_named_image_and_a_named_tab_stop() {
 #[test]
 fn status_updates_are_paced_so_the_latest_is_announced() {
     use egui::accesskit::Role;
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let mut view = loaded("saved-case");
     let shown = |view: &mut View| {
@@ -1197,7 +1197,7 @@ fn a_stale_cut_is_discarded_and_summaries_name_their_own_plane() {
 #[test]
 fn a_repeated_outcome_is_announced_again() {
     use egui::accesskit::Role;
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let mut view = loaded("saved-case");
     let summary = view.summary_text().clone();
@@ -1407,7 +1407,7 @@ fn results_view_is_navigated_by_its_keys_and_the_view_menu_not_buttons() {
     };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
     for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
-        let ctx = solidcraft_ui_kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let (mut app, draw) = results_app(&ctx, size);
         let tree = draw(&mut app, vec![]);
@@ -1493,7 +1493,7 @@ fn results_view_is_navigated_by_its_keys_and_the_view_menu_not_buttons() {
 #[test]
 fn slice_adds_a_selected_slice_and_says_so_when_nothing_is_loaded() {
     use super::super::toolbar::Slice;
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let (mut app, draw) = results_app(&ctx, vec2(900.0, 600.0));
     app.menu_bar.task_pane = false;
@@ -2141,7 +2141,7 @@ fn rows_with_one_name_keep_their_own_descriptions() {
 #[test]
 fn slice_refuses_past_the_limit() {
     use super::super::toolbar::Slice;
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     ctx.enable_accesskit();
     let (mut app, _draw) = results_app(&ctx, vec2(1280.0, 800.0));
     while app.fields.slices.items().len() < fluidcraft::slices::MAX_SLICES {
@@ -2174,7 +2174,7 @@ fn the_slice_offset_shows_and_takes_the_model_unit() {
             "Plane 1: Y = 19.69 in, |U|",
         ),
     ] {
-        let ctx = solidcraft_ui_kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut view = loaded_in("saved-case", unit);
         let run = |view: &mut View, events| {

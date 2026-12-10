@@ -101,6 +101,11 @@ mod test_dirs;
 #[cfg(all(test, feature = "gui-tests"))]
 #[path = "../test_scripts.rs"]
 mod test_scripts;
+#[path = "gui/text.rs"]
+mod text;
+#[cfg(all(test, feature = "gui-tests"))]
+#[path = "gui/text_tests.rs"]
+mod text_tests;
 /// The status once a study is closed, and until something else is said.
 const NO_STUDY_STATUS: &str = "Choose geometry or a template to begin";
 /// The converter a test's Workspace names by default: none is there, as on
@@ -402,6 +407,9 @@ fn over(top: Color32, bottom: Color32) -> Color32 {
 }
 
 fn main() -> eframe::Result {
+    // #177: the message catalogs install once per process and the first list wins, so
+    // Fluidcraft's go in before anything reads a message — not from the Preferences window.
+    text::install();
     let (mut prefs, notice, store) = preferences::startup();
     let notice = preferences::guard_card(&mut prefs, &store).or(notice);
     let mut options = eframe::NativeOptions {
@@ -2673,7 +2681,7 @@ mod tests {
         let (_sender, receiver) = std::sync::mpsc::channel();
         app.folder_pick = Some(receiver);
         app.closing = true;
-        let commands = close_frame(&mut app, &kit::test_support::context(), None, false);
+        let commands = close_frame(&mut app, &crate::text::test_context(), None, false);
         assert!(commands.contains(&egui::ViewportCommand::Close));
         app.finish_folder_pick(Ok(Some("late-case".into())));
         assert_eq!(app.case, "old-case");
@@ -2698,7 +2706,7 @@ mod tests {
     }
     #[test]
     fn actual_workspace_frames_and_navigation() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         icons::install(&ctx);
         let mut app = Workspace::default();
         let mut textures = std::collections::HashMap::new();
@@ -2775,7 +2783,7 @@ mod tests {
     #[test]
     fn home_icon_is_named_visible_and_clickable_at_supported_sizes() {
         for size in [vec2(1280.0, 800.0), vec2(900.0, 600.0)] {
-            let ctx = kit::test_support::context();
+            let ctx = crate::text::test_context();
             ctx.enable_accesskit();
             icons::install(&ctx);
             let bounds = Rect::from_min_size(egui::Pos2::ZERO, size);
@@ -2816,7 +2824,7 @@ mod tests {
     }
     #[test]
     fn no_global_back_and_back_link_only_on_new_and_templates() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0));
         for route in [
@@ -2992,7 +3000,7 @@ mod tests {
     }
     #[test]
     fn uncertain_cleanup_blocks_automatic_close_until_later_explicit_close() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         let mut app = Workspace {
             closing: true,
             ..Default::default()
@@ -3366,7 +3374,7 @@ mod tests {
     }
     #[test]
     fn confirmed_cancellation_allows_pending_close() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         let mut app = Workspace {
             closing: true,
             ..Default::default()

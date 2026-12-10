@@ -2293,7 +2293,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn recovery_waits_for_text_and_pointer_then_resumes_dirty() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
@@ -2341,7 +2341,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn recovery_keyboard_boundary_preserves_traversal() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
@@ -2431,7 +2431,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn recovery_snapshot_disables_nothing_and_defers_operations() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let root = crate::test_dirs::tempdir()?;
         let case = root.path().join("case");
@@ -2533,7 +2533,7 @@ mod tests {
     #[test]
     fn a_recovery_snapshot_keeps_no_preview_of_a_model_changed_in_place() -> anyhow::Result<()> {
         use fluidcraft::geometry_preview::{ASSET, VIEW_KEY};
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let dir = crate::test_dirs::tempdir()?;
         let (mut app, _root) =
@@ -2576,7 +2576,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn requests_during_a_recovery_snapshot_all_run_in_order() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
@@ -2637,7 +2637,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn a_full_recovery_queue_refuses_operations_but_never_a_save() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
@@ -2695,7 +2695,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn queued_operations_never_run_on_the_case_switched_to() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
@@ -2732,7 +2732,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn a_case_switch_during_a_recovery_snapshot_waits_without_blocking() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
@@ -2773,7 +2773,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn requests_after_a_queued_switch_run_on_the_new_case() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
@@ -2834,7 +2834,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn a_new_case_accepted_during_a_snapshot_switches_as_one_step() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
@@ -2871,7 +2871,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn a_queued_open_recent_opens_the_case_chosen() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;
@@ -2892,7 +2892,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn recovery_keyboard_grace_is_bounded_and_does_not_steal_new_focus() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
@@ -2945,7 +2945,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn recovery_waits_for_a_saved_field_read() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
@@ -2974,7 +2974,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn a_read_finished_off_results_does_not_block_recovery() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.navigate(Route::Setup(0));
@@ -3001,7 +3001,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn keyboard_file_save_returns_focus_to_file_after_writer_finishes() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
@@ -3046,7 +3046,7 @@ mod tests {
     #[test]
     fn background_write_keeps_focus_on_disabled_control_and_tab_moves_on() -> anyhow::Result<()> {
         for tab in [false, true] {
-            let ctx = kit::test_support::context();
+            let ctx = crate::text::test_context();
             ctx.enable_accesskit();
             let mut app = Workspace::default();
             app.sync_document(false)?;
@@ -3097,7 +3097,7 @@ mod tests {
     #[test]
     fn escape_or_pointer_press_releases_the_focus_hold() -> anyhow::Result<()> {
         for pointer in [false, true] {
-            let ctx = kit::test_support::context();
+            let ctx = crate::text::test_context();
             ctx.enable_accesskit();
             let mut app = Workspace::default();
             app.sync_document(false)?;
@@ -3156,7 +3156,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn operation_focus_yields_to_a_newly_chosen_control() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
@@ -3182,7 +3182,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn accepted_close_does_not_start_due_recovery() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
@@ -3272,7 +3272,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn recovery_list_starts_on_cancel_and_escape_returns_to_commands() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         gui_frame(&mut app, &ctx, vec![]);
@@ -3304,7 +3304,7 @@ mod tests {
     fn dirty_selection_modal_handoff_and_cancel_escape() -> anyhow::Result<()> {
         for blank in [false, true] {
             for escape in [false, true] {
-                let ctx = kit::test_support::context();
+                let ctx = crate::text::test_context();
                 ctx.enable_accesskit();
                 let home = crate::test_dirs::tempdir()?;
                 let (study, study_root) =
@@ -3384,7 +3384,7 @@ mod tests {
                 let original = root.path().join("original.step");
                 std::fs::write(&original, b"original geometry")?;
                 let path = root.path().join("saved.flc");
-                let ctx = kit::test_support::context();
+                let ctx = crate::text::test_context();
                 ctx.enable_accesskit();
                 let mut app = Workspace {
                     geometry: original.to_string_lossy().into_owned(),
@@ -3466,7 +3466,7 @@ mod tests {
     fn picker_cancel_restores_commands_or_safe_unsaved_prompt() -> anyhow::Result<()> {
         for (pending, disconnected) in [(false, false), (true, false), (false, true), (true, true)]
         {
-            let ctx = kit::test_support::context();
+            let ctx = crate::text::test_context();
             ctx.enable_accesskit();
             let mut app = Workspace::default();
             app.sync_document(false)?;
@@ -5273,7 +5273,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn a_queued_open_recent_changes_the_study_with_the_case() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let root = crate::test_dirs::tempdir()?;
         let mut app = writing_recovery_snapshot(&ctx, root.path())?;

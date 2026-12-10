@@ -232,14 +232,6 @@ const PAGES: &[kit::prefs_window::Page<Workspace>] = &[
     ),
 ];
 
-/// The kit's own words in the window, which Fluidcraft gives in English.
-static ENGLISH: solidcraft_ui_text::Catalog = solidcraft_ui_text::Catalog::new(
-    "en",
-    "English",
-    r#"{"prefs.search": "Search preferences", "prefs.search_empty": "No matching settings", "prefs.restore_page_defaults": "Restore page defaults"}"#,
-);
-pub(super) static CATALOGS: [&solidcraft_ui_text::Catalog; 1] = [&ENGLISH];
-
 /// Space on a focused button or check box also arrives as the text " ",
 /// which the window's type-to-search would take, moving focus to search
 /// instead of pressing the control. Drop that text when focus is on a
@@ -1058,8 +1050,8 @@ impl Workspace {
     }
 
     pub(super) fn preferences_dialog(&mut self, ctx: &egui::Context) {
-        // Installing the same catalogs again does nothing.
-        solidcraft_ui_text::install(&CATALOGS);
+        // The message catalogs install once at startup (crate::text, #177), not here: the
+        // first frame of a test process, or of the app, reads messages before this runs.
         self.trust_prompt(ctx);
         if !self.prefs_dialog.state.open {
             return;
