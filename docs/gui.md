@@ -218,6 +218,8 @@ pressing pan, a twist turns the model about the screen's vertical (the model's o
 in a level view), tilting the cap towards or away tips it and tilting it to a side
 rolls it. Home, Fit and the axis views are level again; a study keeps its Setup
 view's roll. Preferences → 3D mouse turns it off and sets its sensitivity.
+It moves the view only while the window is active (#259): spacenavd sends every
+event to every program, so what arrives while another is in use is dropped.
 View →
 Camera and surface names every camera action (Show surface, Fit view, the six axis
 views, orbit, zoom, pan) and acts on the view shown.

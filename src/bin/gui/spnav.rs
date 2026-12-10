@@ -102,9 +102,15 @@ impl Calibrator {
     pub(crate) fn set(&mut self, calibration: Option<Calibration>) {
         if self.calibration != calibration {
             self.calibration = calibration;
-            self.settle = Settle::default();
-            self.last = None;
+            self.restart();
         }
+    }
+
+    /// Starts the settle state over, for a device not read for a while
+    /// (#259).
+    pub(crate) fn restart(&mut self) {
+        self.settle = Settle::default();
+        self.last = None;
     }
 
     /// How one sample from the device moves the cap: dead zone, rest offset
@@ -333,6 +339,11 @@ impl Motion {
 pub(crate) struct Listener {
     events: mpsc::Receiver<Event>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the window was active when it last drew a frame: while it was
+    /// not, the thread drops what the device sends instead of waking the
+    /// window for it (#259). What a window hidden before it could say so
+    /// still gets is dropped by its first frame back.
+    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -347,15 +358,17 @@ impl Listener {
     pub(crate) fn start(ctx: egui::Context) -> Listener {
         let (tx, rx) = mpsc::channel();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Tests never read a real device — they drive the view through
         // [`Listener::from_events`] instead, so no test connects to
         // spacenavd (#210).
         #[cfg(all(target_os = "linux", not(test)))]
         let thread = {
             let stop_for_thread = std::sync::Arc::clone(&stop);
+            let active_for_thread = std::sync::Arc::clone(&active);
             std::thread::Builder::new()
                 .name("fluidcraft-spnav".into())
-                .spawn(move || live::run(tx, ctx, stop_for_thread))
+                .spawn(move || live::run(tx, ctx, stop_for_thread, active_for_thread))
                 .ok()
         };
         #[cfg(not(all(target_os = "linux", not(test))))]
@@ -367,8 +380,20 @@ impl Listener {
         Listener {
             events: rx,
             stop,
+            active,
             thread,
         }
+    }
+
+    /// Says whether the window is active (#259).
+    pub(crate) fn set_active(&self, active: bool) {
+        (self.active).store(active, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Tests: whether the thread forwards what the device sends.
+    #[cfg(test)]
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The events that arrived since the last call, in order.
@@ -387,6 +412,7 @@ impl Listener {
         Listener {
             events,
             stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             thread: None,
         }
     }
@@ -399,6 +425,28 @@ impl Drop for Listener {
             let _ = thread.join();
         }
     }
+}
+
+/// Tests (#259): an active window, as the app's is while it is used.
+#[cfg(test)]
+pub(crate) fn active_window() -> egui::Context {
+    let ctx = solidcraft_ui_kit::test_support::context();
+    window_frame(&ctx, true, false);
+    ctx
+}
+
+/// Tests (#259): one frame of a window that is active or not; `changed`
+/// says it became so since the last frame.
+#[cfg(test)]
+pub(crate) fn window_frame(ctx: &egui::Context, active: bool, changed: bool) {
+    let mut input = egui::RawInput {
+        focused: active,
+        ..Default::default()
+    };
+    if changed {
+        input.events.push(egui::Event::WindowFocused(active));
+    }
+    solidcraft_ui_kit::test_support::raw_frame(ctx, input, |_| {});
 }
 
 /// Tests: the channel a [`Listener`] is fed through (#210).
@@ -551,7 +599,12 @@ mod live {
     /// The listener thread: connect to spacenavd's socket and forward its
     /// motion records until stopped, reconnecting when the daemon ends the
     /// connection or was not running yet.
-    pub(super) fn run(tx: mpsc::Sender<Event>, ctx: egui::Context, stop: Arc<AtomicBool>) {
+    pub(super) fn run(
+        tx: mpsc::Sender<Event>,
+        ctx: egui::Context,
+        stop: Arc<AtomicBool>,
+        active: Arc<AtomicBool>,
+    ) {
         loop {
             if stop.load(Ordering::Relaxed) {
                 return;
@@ -577,6 +630,9 @@ mod live {
             reader::read(
                 &stream,
                 |event| {
+                    if !active.load(Ordering::Relaxed) {
+                        return;
+                    }
                     if tx.send(event).is_err() {
                         gone.set(true);
                     } else {

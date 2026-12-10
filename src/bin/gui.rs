@@ -1787,6 +1787,11 @@ impl Workspace {
     /// event that arrived moves the view that is shown — the Results
     /// field view or this view — through the same camera fields the
     /// pointer and keyboard paths write.
+    ///
+    /// Only while the window is active (#259): spacenavd sends every event
+    /// to every program connected to it, so what arrives while another
+    /// window is in use is meant for that one. It is dropped, not kept for
+    /// later.
     fn drain_spnav(&mut self, ctx: &egui::Context) {
         if !self.prefs.mouse3d_enabled {
             // Dropping the listener stops its thread, and a button held
@@ -1799,6 +1804,23 @@ impl Workspace {
         let Some(listener) = self.spnav.as_mut() else {
             return;
         };
+        // A frame the focus changed in does not say when: a window that is
+        // hidden draws no frames, so what came meanwhile may all be here.
+        let active = ctx.input(|i| {
+            i.focused && !(i.events.iter()).any(|e| matches!(e, egui::Event::WindowFocused(_)))
+        });
+        listener.set_active(ctx.input(|i| i.focused));
+        if !active {
+            listener.drain();
+            // A release meanwhile is never seen: the button is let go, and
+            // the filter and the wizard start from a cap at rest.
+            self.spnav_modifier_held = false;
+            self.spnav_calibrator.restart();
+            if let Some(session) = self.spnav_wizard.as_mut() {
+                session.forget_push();
+            }
+            return;
+        }
         // While the calibration wizard is open (#228), the device's RAW
         // readings go to it — a distinct path from the calibrated sample
         // stream below — and the view stays put: the wizard records rest
@@ -2996,7 +3018,7 @@ mod tests {
     /// listener off.
     #[test]
     fn the_3d_mouse_moves_the_setup_view() {
-        let ctx = kit::test_support::context();
+        let ctx = spnav::active_window();
         let mut app = Workspace::default();
         let (tx, rx) = spnav::channel();
         app.spnav = Some(spnav::Listener::from_events(rx));
@@ -3044,7 +3066,7 @@ mod tests {
     /// the same small touch orbits as it always did.
     #[test]
     fn the_3d_mouse_calibration_filters_before_the_mapping() {
-        let ctx = kit::test_support::context();
+        let ctx = spnav::active_window();
         let mut app = Workspace::default();
         let (tx, rx) = spnav::channel();
         app.spnav = Some(spnav::Listener::from_events(rx));
@@ -3094,7 +3116,7 @@ mod tests {
     /// the default mapping at once.
     #[test]
     fn the_modifier_button_swaps_pan_and_orbit_until_released() {
-        let ctx = kit::test_support::context();
+        let ctx = spnav::active_window();
         let mut app = Workspace::default();
         let (tx, rx) = spnav::channel();
         app.spnav = Some(spnav::Listener::from_events(rx));
@@ -3169,7 +3191,7 @@ mod tests {
     /// does not swap for it.
     #[test]
     fn a_button_bound_to_fit_fits_on_press() {
-        let ctx = kit::test_support::context();
+        let ctx = spnav::active_window();
         let mut app = Workspace::default();
         let (tx, rx) = spnav::channel();
         app.spnav = Some(spnav::Listener::from_events(rx));
@@ -3203,10 +3225,118 @@ mod tests {
             "rotation orbits while the Fit button is held"
         );
     }
+    /// While another window is active the 3D mouse is meant for it (#259):
+    /// neither view moves, a button neither fits nor stays held, and
+    /// nothing is kept for when the window is active again.
+    #[test]
+    fn the_3d_mouse_is_left_to_the_active_window() {
+        let push = || {
+            spnav::Event::Motion(spnav::Sample {
+                x: 200,
+                z: 200,
+                rx: 200,
+                ry: 200,
+                ..spnav::Sample::default()
+            })
+        };
+        let cameras = |app: &Workspace| {
+            (
+                (app.yaw, app.pitch, app.zoom, app.pan),
+                (app.fields.yaw, app.fields.pitch, app.fields.zoom),
+            )
+        };
+        for stage in [GEOMETRY, RESULTS] {
+            let ctx = spnav::active_window();
+            let mut app = Workspace::default();
+            let (tx, rx) = spnav::channel();
+            app.spnav = Some(spnav::Listener::from_events(rx));
+            app.prefs.mouse3d_enabled = true;
+            app.stage = stage;
+            let button = app.prefs.mouse3d_modifier_button;
+            let press = |down| spnav::Event::Button { button, down };
+
+            // Held when the window is left: its release is never seen.
+            tx.send(press(true)).unwrap();
+            app.drain_spnav(&ctx);
+            assert!(app.spnav_modifier_held);
+            let forwards = |app: &Workspace| app.spnav.as_ref().unwrap().is_active();
+            assert!(forwards(&app), "the reader thread sends events on");
+            let before = cameras(&app);
+            tx.send(push()).unwrap();
+            spnav::window_frame(&ctx, false, true);
+            app.drain_spnav(&ctx);
+            assert!(!app.spnav_modifier_held, "{stage}: let go");
+            assert!(!forwards(&app), "the reader thread drops events");
+            // Motion and a button that fits, while another is active.
+            app.prefs.mouse3d_modifier = preferences::Mouse3dModifier::FitOnPress;
+            app.zoom = 5.0;
+            app.fields.zoom = 5.0;
+            let away = cameras(&app);
+            assert_ne!(away, before);
+            for event in [push(), press(true), push()] {
+                tx.send(event).unwrap();
+                spnav::window_frame(&ctx, false, false);
+                app.drain_spnav(&ctx);
+            }
+            assert_eq!(cameras(&app), away, "{stage}: the views stay put");
+            assert!(!app.spnav_modifier_held, "{stage}");
+
+            // What came in a hidden window, which draws no frames, is
+            // found by the first frame back: it does not move the view.
+            tx.send(push()).unwrap();
+            tx.send(press(true)).unwrap();
+            spnav::window_frame(&ctx, true, true);
+            app.drain_spnav(&ctx);
+            assert_eq!(cameras(&app), away, "{stage}: no jump on return");
+            assert!(forwards(&app));
+            spnav::window_frame(&ctx, true, false);
+            app.drain_spnav(&ctx);
+            assert_eq!(cameras(&app), away, "{stage}: nothing was kept");
+            // From then on the device moves the view again.
+            tx.send(push()).unwrap();
+            spnav::window_frame(&ctx, true, false);
+            app.drain_spnav(&ctx);
+            assert_ne!(cameras(&app), away, "{stage}: active again");
+        }
+    }
+    /// A lean that had settled starts over when the window is active again
+    /// (#259): a push of the same size then is a new one and moves the view.
+    #[test]
+    fn the_settle_filter_starts_over_when_the_window_is_active_again() {
+        let ctx = spnav::active_window();
+        let mut app = Workspace::default();
+        let (tx, rx) = spnav::channel();
+        app.spnav = Some(spnav::Listener::from_events(rx));
+        app.prefs.mouse3d_enabled = true;
+        app.prefs
+            .spnav_calibrations
+            .insert(spnav::DEVICE_KEY.into(), spnav::test_calibration(0, 0, 350));
+        app.spnav_calibrator
+            .set(Some(spnav::test_calibration(0, 0, 350)));
+        let lean = spnav::Sample {
+            x: 40,
+            ..spnav::Sample::default()
+        };
+        for _ in 0..6 {
+            app.spnav_calibrator.filter(lean, 0.1);
+        }
+        let pan = app.pan;
+        tx.send(spnav::Event::Motion(lean)).unwrap();
+        app.drain_spnav(&ctx);
+        assert_eq!(app.pan, pan, "a settled lean moves nothing");
+        spnav::window_frame(&ctx, false, true);
+        app.drain_spnav(&ctx);
+        spnav::window_frame(&ctx, true, true);
+        app.drain_spnav(&ctx);
+        spnav::window_frame(&ctx, true, false);
+        tx.send(spnav::Event::Motion(lean)).unwrap();
+        app.drain_spnav(&ctx);
+        assert!(app.pan.x > pan.x, "a new push moves the view");
+    }
     /// On Results the 3D mouse moves the field view (#210).
     #[test]
     fn the_3d_mouse_moves_the_results_view() {
-        let ctx = kit::test_support::context();
+        let ctx = spnav::active_window();
         let mut app = Workspace::default();
         let (tx, rx) = spnav::channel();
         app.spnav = Some(spnav::Listener::from_events(rx));
