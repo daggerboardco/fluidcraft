@@ -3,6 +3,7 @@
 //! command per committed edit, at both window sizes.
 use super::super::*;
 use super::{Change, EDIT_MATERIAL, EDIT_SOLVE_SETTINGS};
+use crate::documents::{finish_queued, hold_recovery_snapshot};
 use crate::geometry_import::gui_tests::{click_at, node_centre, step_model, step_pipe};
 use crate::material_dialogs::gui_tests::assign_in_dialog;
 use crate::stage_layout_tests::{context, drag, frame_at, key, press, tab_to_at, SIZES};
@@ -320,21 +321,36 @@ fn type_ranks(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, text: 
     assert_eq!(app.history.undo_name(), None, "{size:?}: not yet recorded");
 }
 
+/// Also when pressed while a recovery snapshot is being written: the save
+/// then runs once it is done (#270).
 #[test]
 fn typed_ranks_are_committed_by_ctrl_s_and_saved() -> anyhow::Result<()> {
     let ctx = context();
-    for size in SIZES {
+    for (size, during_snapshot) in SIZES.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        let draw = |app: &mut Workspace| {
+            frame_at(app, &ctx, size, vec![]);
+        };
         let root = crate::test_dirs::tempdir()?;
         let path = root.path().join("study.flc");
         let mut app = Workspace::default();
         app.save_document(path.clone())?;
         finish(&mut app);
+        app.navigate(Route::Setup(SOLVE));
+        let held = hold_recovery_snapshot(&mut app, draw);
+        let held = during_snapshot.then_some(held);
+        if !during_snapshot {
+            finish_queued(&mut app, draw);
+        }
         type_ranks(&mut app, &ctx, size, "8");
         press(&mut app, &ctx, size, egui::Key::S, egui::Modifiers::COMMAND);
-        finish(&mut app);
+        drop(held);
+        finish_queued(&mut app, draw);
         let mut reopened = Workspace::default();
         reopened.open_document(path.clone(), false)?;
-        assert_eq!(reopened.ranks, 8, "{size:?}: the saved document has 8");
+        assert_eq!(
+            reopened.ranks, 8,
+            "{size:?}, during a snapshot: {during_snapshot}: the saved document has 8"
+        );
         // Leaving the field afterwards records nothing more.
         frame_at(
             &mut app,
