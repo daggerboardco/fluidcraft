@@ -455,12 +455,14 @@ fn on_arch_installing_the_libraries_cant_be_cancelled() {
 fn on_arch_a_found_source_built_openfoam_offers_nothing() {
     // The AUR's source-built openfoam-org package installs under
     // /opt/OpenFOAM/OpenFOAM-14; found and supported, it is used as it is.
+    // Its bashrc carries openfoam.org's banner, which names the website:
+    // the distribution is read from that, never from the version number.
     let root = crate::test_dirs::tempdir().unwrap();
     let etc = root.path().join("opt/OpenFOAM/OpenFOAM-14/etc");
     std::fs::create_dir_all(&etc).unwrap();
     std::fs::write(
         etc.join("bashrc"),
-        "export WM_PROJECT=OpenFOAM\nexport WM_PROJECT_VERSION=14\n",
+        "#  \\    /   O peration     | Website:  https://openfoam.org\nexport WM_PROJECT=OpenFOAM\nexport WM_PROJECT_VERSION=14\n",
     )
     .unwrap();
     let install = fluidcraft::launch::Install::Detected(etc.join("bashrc"));

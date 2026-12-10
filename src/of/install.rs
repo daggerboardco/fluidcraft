@@ -107,7 +107,8 @@ pub fn support(distribution: Distribution, version: Option<&str>) -> Support {
     }
 }
 
-/// The distribution and `WM_PROJECT_VERSION` a bashrc sets, read as text.
+/// The distribution a bashrc names ([`site_distribution`]) and the
+/// `WM_PROJECT_VERSION` it sets, read as text.
 pub fn parse_bashrc(text: &str) -> (Distribution, Option<String>) {
     let version = text.lines().find_map(|line| {
         let line = line.trim();
@@ -120,23 +121,51 @@ pub fn parse_bashrc(text: &str) -> (Distribution, Option<String>) {
         // `${WM_PROJECT_VERSION:-…}` and other expansions are not a version.
         (!value.is_empty() && !value.contains('$')).then(|| value.to_owned())
     });
-    let lower = text.to_ascii_lowercase();
-    let dated = version.as_deref().is_some_and(|v| {
-        v.strip_prefix('v')
-            .is_some_and(|d| d.len() == 4 && d.chars().all(|c| c.is_ascii_digit()))
-    });
-    let distribution = if lower.contains("openfoam.com") || dated {
-        Distribution::DotCom
-    } else if lower.contains("openfoam.org")
-        || version
-            .as_deref()
-            .is_some_and(|v| v == "dev" || v.chars().all(|c| c.is_ascii_digit()))
-    {
-        Distribution::Foundation
-    } else {
-        Distribution::Unknown
-    };
+    // The website the installation names, never a guess from the version
+    // number: the same reading About uses ([`detected_distribution`]).
+    let distribution = site_distribution(text).unwrap_or(Distribution::Unknown);
     (distribution, version)
+}
+
+/// Where [`detected_distribution`] found the distribution.
+pub const DETECTED_FROM: &str = "the website named in its etc/bashrc";
+
+/// Most bytes of an installation's `etc/bashrc` read to find its website.
+const BASHRC_LIMIT: u64 = 1 << 20;
+
+/// The distribution an installation's own files name: the website in the
+/// banner of `etc/bashrc` ("Website:  https://openfoam.org" or
+/// "www.openfoam.com"), the first one named. `None` when neither is named;
+/// the version number is not used.
+pub fn site_distribution(text: &str) -> Option<Distribution> {
+    text.lines().find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        match (lower.find("openfoam.org"), lower.find("openfoam.com")) {
+            (Some(org), Some(com)) if com < org => Some(Distribution::DotCom),
+            (Some(_), _) => Some(Distribution::Foundation),
+            (None, Some(_)) => Some(Distribution::DotCom),
+            (None, None) => None,
+        }
+    })
+}
+
+/// The distribution of the installation in `project_dir` (`WM_PROJECT_DIR`),
+/// read from its `etc/bashrc` without running anything (see
+/// [`site_distribution`]). `None` when the file can't be read, is a link,
+/// or names no website.
+pub fn detected_distribution(project_dir: &Path) -> Option<Distribution> {
+    use std::io::Read;
+    let bashrc = project_dir.join("etc/bashrc");
+    if !std::fs::symlink_metadata(&bashrc).ok()?.is_file() {
+        return None;
+    }
+    let mut text = Vec::new();
+    std::fs::File::open(&bashrc)
+        .ok()?
+        .take(BASHRC_LIMIT)
+        .read_to_end(&mut text)
+        .ok()?;
+    site_distribution(&String::from_utf8_lossy(&text))
 }
 
 /// The `etc/bashrc` a chosen folder means: the installation folder itself,
@@ -305,7 +334,8 @@ mod tests {
         );
         assert_eq!(
             parse_bashrc("WM_PROJECT_VERSION=\"dev\" # comment\n"),
-            (Distribution::Foundation, Some("dev".into()))
+            (Distribution::Unknown, Some("dev".into())),
+            "no website named: the version alone says nothing"
         );
         assert_eq!(
             parse_bashrc("export WM_PROJECT_VERSION=${X:-1}\n"),
@@ -314,12 +344,16 @@ mod tests {
     }
 
     #[test]
-    fn a_dated_version_is_openfoam_com_even_without_its_website() {
+    fn a_version_alone_names_no_distribution() {
+        // One reading of the installation: the website its bashrc names, as
+        // About and the installation list both show.
         let v2406 = "#!/bin/sh\nexport WM_PROJECT=OpenFOAM\nexport WM_PROJECT_VERSION=v2406\n";
         assert_eq!(
             parse_bashrc(v2406),
-            (Distribution::DotCom, Some("v2406".into()))
+            (Distribution::Unknown, Some("v2406".into()))
         );
+        let both = "# www.openfoam.com (formerly openfoam.org)\nexport WM_PROJECT_VERSION=v2406\n";
+        assert_eq!(parse_bashrc(both).0, site_distribution(both).unwrap());
         assert_eq!(
             parse_bashrc("export WM_PROJECT_VERSION=v24\n"),
             (Distribution::Unknown, Some("v24".into())),
@@ -410,6 +444,46 @@ mod tests {
                 PathBuf::from("opt/OpenFOAM/OpenFOAM-12"),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_installation_names_its_distribution_by_its_website() -> anyhow::Result<()> {
+        assert_eq!(site_distribution(ORG), Some(Distribution::Foundation));
+        let com = "#   \\\\  /    A nd           | www.openfoam.com\n#     Copyright (C) 2011-2016 OpenFOAM Foundation\nexport WM_PROJECT_VERSION=v2412\n";
+        assert_eq!(site_distribution(com), Some(Distribution::DotCom));
+        // The version number alone says nothing: no website, no distribution.
+        assert_eq!(site_distribution("export WM_PROJECT_VERSION=v2412\n"), None);
+        assert_eq!(site_distribution("export WM_PROJECT_VERSION=14\n"), None);
+        // The first website named wins, also within one line.
+        assert_eq!(
+            site_distribution("# www.openfoam.com (formerly openfoam.org)\n"),
+            Some(Distribution::DotCom)
+        );
+        let root = crate::test_dirs::tempdir()?;
+        let of14 = root.path().join("OpenFOAM-14");
+        install(&of14, ORG);
+        assert_eq!(detected_distribution(&of14), Some(Distribution::Foundation));
+        let v2412 = root.path().join("OpenFOAM-v2412");
+        install(&v2412, com);
+        assert_eq!(detected_distribution(&v2412), Some(Distribution::DotCom));
+        assert_eq!(detected_distribution(root.path()), None, "no etc/bashrc");
+        let bare = root.path().join("bare");
+        install(&bare, "export WM_PROJECT_VERSION=14\n");
+        assert_eq!(detected_distribution(&bare), None, "no website named");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_bashrc_is_not_read_for_the_distribution() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let real = root.path().join("real");
+        let bashrc = install(&real, ORG);
+        let linked = root.path().join("linked");
+        std::fs::create_dir_all(linked.join("etc"))?;
+        std::os::unix::fs::symlink(&bashrc, linked.join("etc/bashrc"))?;
+        assert_eq!(detected_distribution(&linked), None);
         Ok(())
     }
 }

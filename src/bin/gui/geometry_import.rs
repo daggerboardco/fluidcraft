@@ -2880,10 +2880,46 @@ cp "$(dirname "$0")/faces.3mf" "$out"
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let names = labels(frame(&mut app, &ctx, vec![]));
+        // Its bashrc names no website: the distribution isn't guessed from 77.
         assert!(
-            names.iter().any(|n| n.starts_with("OpenFOAM: 77 (")),
+            names.iter().any(|n| n
+                == "OpenFOAM: 77 (distribution not detected: the installation's etc/bashrc names no OpenFOAM website)"),
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn about_names_the_distribution_the_installation_names() {
+        use super::super::menu_bar::{MenuCommand, Probe};
+        for (website, label) in [
+            ("Website:  https://openfoam.org", "openfoam.org"),
+            ("www.openfoam.com", "openfoam.com"),
+        ] {
+            let root = crate::test_dirs::tempdir().unwrap();
+            let bashrc = fake_openfoam(root.path());
+            let text = std::fs::read_to_string(&bashrc).unwrap();
+            std::fs::write(
+                &bashrc,
+                format!("#  \\\\    /   O peration     | {website}\n{text}"),
+            )
+            .unwrap();
+            let mut app = Workspace::default();
+            app.prefs.openfoam_bashrc = bashrc.to_string_lossy().into_owned();
+            app.allow_openfoam_environment();
+            let ctx = context();
+            app.run_menu_command(MenuCommand::About, &ctx);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !matches!(app.menu_bar.openfoam, Probe::Done(_)) {
+                frame(&mut app, &ctx, vec![]);
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let names = labels(frame(&mut app, &ctx, vec![]));
+            let expected = format!(
+                "OpenFOAM: 14 ({label} distribution, detected from the website named in its etc/bashrc)"
+            );
+            assert!(names.contains(&expected), "{names:?}");
+        }
     }
 
     #[test]

@@ -1268,9 +1268,102 @@ mod tests {
         let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
         assert!(commands.contains(&egui::ViewportCommand::Close));
         assert!(commands.contains(&egui::ViewportCommand::Fullscreen(true)));
-        assert_eq!(menu_bar::distribution("v2412"), "openfoam.com");
-        assert_eq!(menu_bar::distribution("14"), "openfoam.org");
-        assert_eq!(menu_bar::distribution("v14"), "openfoam.org");
+        app.run_menu_command(M::UserGuide, &ctx);
+        assert_eq!(app.menu_bar.dialog, Some(menu_bar::Dialog::UserGuide));
+        assert_eq!(app.menu_bar.guide_section, 0);
+        assert!(
+            app.status.starts_with("User guide opened. Section 1 of "),
+            "{}",
+            app.status
+        );
+    }
+    #[test]
+    fn the_user_guide_is_read_section_by_section_from_the_keyboard() {
+        let ctx = kit::test_support::context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.navigate(Route::Setup(1));
+        frame(&mut app, &ctx, vec![]);
+        let enter = || vec![key(egui::Key::Enter, egui::Modifiers::NONE)];
+        let tab = || vec![key(egui::Key::Tab, egui::Modifiers::NONE)];
+        let back = || vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)];
+        assert!(tab_to(&mut app, &ctx, "Help"));
+        frame(&mut app, &ctx, enter());
+        frame(&mut app, &ctx, vec![]);
+        assert!(tab_to(&mut app, &ctx, "User guide"));
+        // Accessibility updates carry only the nodes that changed: gather
+        // the labels published by the frames that follow an input.
+        let published = |app: &mut Workspace, events: Vec<egui::Event>| {
+            let mut all = labels(frame(app, &ctx, events));
+            for _ in 0..3 {
+                all.extend(labels(frame(app, &ctx, vec![])));
+            }
+            all
+        };
+        let shown = published(&mut app, enter());
+        let sections = user_guide::sections().len();
+        // A Dialog named "User guide", its first section, focus on Next.
+        assert!(shown.iter().any(|l| l == "User guide"), "{shown:?}");
+        assert!(
+            shown.contains(&format!("Section 1 of {sections}: Getting started")),
+            "{shown:?}"
+        );
+        assert_eq!(
+            settled_focus(&mut app, &ctx).as_deref(),
+            Some("Next section")
+        );
+        // Enter reads on; the dialog's status line announces the new section.
+        let shown = published(&mut app, enter());
+        assert_eq!(app.menu_bar.guide_section, 1);
+        assert!(
+            shown.contains(&format!("Section 2 of {sections}: Starting a study")),
+            "{shown:?}"
+        );
+        // Tab cycles Previous section → Next section → Close inside the dialog.
+        assert_eq!(
+            settled_focus(&mut app, &ctx).as_deref(),
+            Some("Next section")
+        );
+        for expected in ["Close", "Previous section", "Next section", "Close"] {
+            frame(&mut app, &ctx, tab());
+            assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some(expected));
+        }
+        frame(&mut app, &ctx, back());
+        assert_eq!(
+            settled_focus(&mut app, &ctx).as_deref(),
+            Some("Next section")
+        );
+        frame(&mut app, &ctx, back());
+        assert_eq!(
+            settled_focus(&mut app, &ctx).as_deref(),
+            Some("Previous section")
+        );
+        frame(&mut app, &ctx, enter());
+        assert_eq!(app.menu_bar.guide_section, 0);
+        // Previous is now disabled: focus moves to Next, never out of the dialog.
+        assert_eq!(
+            settled_focus(&mut app, &ctx).as_deref(),
+            Some("Next section")
+        );
+        for section in 1..sections {
+            frame(&mut app, &ctx, enter());
+            assert_eq!(app.menu_bar.guide_section, section);
+            let focus = settled_focus(&mut app, &ctx);
+            // At the end Next is disabled: focus moves to Previous section.
+            let expected = if section + 1 < sections {
+                "Next section"
+            } else {
+                "Previous section"
+            };
+            assert_eq!(focus.as_deref(), Some(expected), "section {section}");
+        }
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(app.menu_bar.dialog.is_none());
+        assert_eq!(settled_focus(&mut app, &ctx).as_deref(), Some("Help"));
     }
     #[test]
     fn standard_shortcuts_dispatch_and_yield_to_dialogs() {

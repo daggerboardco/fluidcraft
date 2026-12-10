@@ -985,6 +985,29 @@ fn screenshot_scenes() {
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);
     shot.save(&mut app, &dir, "keyboard-shortcuts");
 
+    // Help → User guide, on its second section (#75).
+    let mut shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "user-guide");
+    app.run_menu_command(menu_bar::MenuCommand::UserGuide, &shot.ctx);
+    shot.frame(&mut app, vec![]);
+    shot.click(&mut app, "Next section");
+    shot.save(&mut app, &dir, "user-guide");
+
+    let mut shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "help-menu");
+    shot.click(&mut app, "Help");
+    shot.save(&mut app, &dir, "help-menu");
+
+    // About names the distribution its installation names (#75).
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, GEOMETRY, "about-detected-distribution");
+    app.run_menu_command(menu_bar::MenuCommand::About, &shot.ctx);
+    app.menu_bar.openfoam = menu_bar::Probe::Done(Ok(menu_bar::Found {
+        version: "14".into(),
+        distribution: Some(fluidcraft::of::install::Distribution::Foundation),
+    }));
+    shot.save(&mut app, &dir, "about-detected-distribution");
+
     // Boundary conditions (#150): the conditions striped on their faces
     // with a legend and listed in the tree, then a new condition for a
     // selected wall face in its dialog, and the face's right-click menu.

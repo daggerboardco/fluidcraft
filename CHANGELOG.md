@@ -227,6 +227,10 @@ pull request; `scripts/assemble_changelog.py` adds them at a release.
   from elsewhere that is not signed always asks) and **Case files outside this case
   folder** (Ask, Only allowed folders, Allow; default Ask) with its list of allowed
   folders. Fluidcraft's own cases pass without a question.
+- Help → User guide (#75): a guide to the whole workflow, built into the app from
+  docs/user-guide.md so it works offline, shown one section at a time with Previous
+  section and Next section. Opening it is announced in the status area, and each
+  section's position ("Section 2 of 12: Starting a study") is read out as it changes.
 
 - Initial conditions (#151, CONTEXT.md **Initial condition**). A fluid starts at rest at
   0 Pa, so a new study solves without opening anything; the Initial conditions branch
@@ -552,6 +556,12 @@ pull request; `scripts/assemble_changelog.py` adds them at a release.
   either way. Types read "Velocity" and "Pressure" (were "Velocity inlet" and "Pressure
   outlet"); the velocity field is "Velocity for <region>". Internal flow no longer needs a
   velocity inlet: pressure openings alone, or a closed box, are allowed.
+- About Fluidcraft names the OpenFOAM distribution the installation names itself (#75):
+  the website in the banner of its `etc/bashrc` (openfoam.org or openfoam.com), read
+  from the folder the loaded environment's `WM_PROJECT_DIR` points to, without running
+  anything. It no longer guesses the distribution from the version number; when the file
+  names neither website, About says the distribution was not detected.
+
 - External flow cases start at rest (#151): `0/U`'s internal field is now (0 0 0), the
   default initial condition, instead of the inlet velocity. Set **Initial condition…**
   on the flow box to start from a moving fluid.
