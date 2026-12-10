@@ -1154,7 +1154,7 @@ mod gui_tests {
         assert!(app.prefs_dialog.is_open());
     }
     fn context() -> egui::Context {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         ctx
     }

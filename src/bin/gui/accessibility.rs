@@ -566,7 +566,7 @@ mod tests {
     }
     #[test]
     fn collapsing_sections_publish_open_state() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut toggled = Vec::new();
         for open in [false, true] {
@@ -602,7 +602,7 @@ mod tests {
     }
     #[test]
     fn keyboard_cancel_hands_focus_to_commands_when_operation_ends() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.navigate(Route::Setup(4));
@@ -644,7 +644,7 @@ mod tests {
     }
     #[test]
     fn keyboard_combo_publishes_value_closes_on_choice_and_keeps_focus() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let items: Vec<String> = ["0", "0.0001", "0.0002"].map(String::from).into();
         let mut current = "0.0002".to_owned();
@@ -716,7 +716,7 @@ mod tests {
     }
     #[test]
     fn cancelled_case_picker_returns_focus_to_browse() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         frame(&mut app, &ctx, vec![]);
@@ -745,7 +745,7 @@ mod tests {
     }
 
     fn small_home_tab_reveals_example_card(reverse: bool) {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         let mut draw = |events| {
@@ -813,7 +813,7 @@ mod tests {
 
     #[test]
     fn setup_inputs_have_accessible_names_and_status_is_live() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace {
             home_page: false,
@@ -872,7 +872,7 @@ mod tests {
     /// is replaced within the gap and publishes the newest after it.
     #[test]
     fn a_burst_of_status_changes_publishes_only_its_last_status_after_the_gap() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         // The pacer goes by a fixed time, not the clock: a slow machine
         // must not stretch the burst past the gap.
@@ -920,7 +920,7 @@ mod tests {
     }
     #[test]
     fn keyboard_back_link_returns_home_and_respects_confirmation() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         for route in [Route::New, Route::Templates] {
             let mut app = Workspace::default();
@@ -964,7 +964,7 @@ mod tests {
     }
 
     fn confirmation_tab_cycle(multipass: bool) {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace {
             pending_template: Some(fluidcraft::template::EXTERNAL_FLOW),
@@ -1055,7 +1055,7 @@ mod tests {
 
     #[test]
     fn file_menu_opens_by_tab_and_enter_without_pointer() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         frame(&mut app, &ctx, vec![]);
@@ -1109,7 +1109,7 @@ mod tests {
     }
     #[test]
     fn home_status_and_modal_name_and_return_focus() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         frame(&mut app, &ctx, vec![]);
@@ -1169,7 +1169,7 @@ mod tests {
                 if menu == "Edit" && !escape {
                     continue; // Nothing is enabled without a text field.
                 }
-                let ctx = kit::test_support::context();
+                let ctx = crate::text::test_context();
                 ctx.enable_accesskit();
                 let mut app = Workspace::default();
                 app.navigate(Route::Setup(1));
@@ -1228,7 +1228,7 @@ mod tests {
     #[test]
     fn menu_commands_dispatch_to_their_backends() {
         use menu_bar::MenuCommand as M;
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         let mut app = Workspace::default();
         app.run_menu_command(M::Templates, &ctx);
         assert_eq!(app.route(), Route::Templates);
@@ -1274,7 +1274,7 @@ mod tests {
     }
     #[test]
     fn standard_shortcuts_dispatch_and_yield_to_dialogs() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.navigate(Route::Setup(2));
@@ -1324,7 +1324,7 @@ mod tests {
     fn dialog_keeps_tab_inside_and_close_returns_focus_to_help() {
         for route in [Route::Home, Route::Setup(2)] {
             for close in [egui::Key::Enter, egui::Key::Escape] {
-                let ctx = kit::test_support::context();
+                let ctx = crate::text::test_context();
                 ctx.enable_accesskit();
                 let mut app = Workspace::default();
                 app.navigate(route);
@@ -1360,7 +1360,7 @@ mod tests {
     }
     #[test]
     fn quit_with_unsaved_document_cancels_close_and_prompts() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         let mut app = Workspace::default();
         app.sync_document(false)?;
         assert!(app.documents.document.as_ref().unwrap().dirty());
@@ -1396,7 +1396,7 @@ mod tests {
     #[test]
     fn refused_file_commands_announce_why() {
         use menu_bar::MenuCommand as M;
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         for (command, name) in [(M::New, "New"), (M::Open, "Open"), (M::Close, "Close")] {
             let mut app = Workspace {
                 recovery: Some("preserve lock".into()),
@@ -1412,7 +1412,7 @@ mod tests {
     }
     #[test]
     fn workflow_help_is_a_dialog_returning_focus_to_help() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.navigate(Route::Setup(1));
@@ -1439,7 +1439,7 @@ mod tests {
     #[test]
     fn only_one_tab_stop_is_named_home() {
         for route in [Route::Home, Route::New, Route::Setup(0), Route::Setup(5)] {
-            let ctx = kit::test_support::context();
+            let ctx = crate::text::test_context();
             ctx.enable_accesskit();
             let mut app = Workspace::default();
             app.navigate(route);
@@ -1460,7 +1460,7 @@ mod tests {
     }
     #[test]
     fn edit_menu_copy_refocuses_the_last_text_field() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         // The New case dialog's Location is a text field.
         let mut app = Workspace {
@@ -1496,7 +1496,7 @@ mod tests {
     }
     #[test]
     fn every_stage_tab_stop_publishes_a_name() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut bad = Vec::new();
         for stage in 0..STAGES.len() {
@@ -1535,7 +1535,7 @@ mod tests {
     }
     #[test]
     fn tab_scrolls_task_pane_controls_into_view() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut bad = Vec::new();
         let mut sections = 0;
@@ -1570,7 +1570,7 @@ mod tests {
     }
     #[test]
     fn home_shortcut_lands_on_file_menu() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         for shortcut in [egui::Key::Home] {
             let mut app = Workspace::default();
@@ -1619,7 +1619,7 @@ mod tests {
     #[test]
     fn document_and_history_toolbar_rows_are_gone() {
         for route in [Route::Home, Route::Setup(0), Route::Setup(5)] {
-            let ctx = kit::test_support::context();
+            let ctx = crate::text::test_context();
             ctx.enable_accesskit();
             let mut app = Workspace::default();
             app.sync_document(false).unwrap();
@@ -1644,7 +1644,7 @@ mod tests {
     }
     #[test]
     fn results_pane_states_the_results_source() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.navigate(Route::Setup(5));
@@ -1678,7 +1678,7 @@ mod tests {
     }
     #[test]
     fn folded_commands_are_named_menu_items() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.navigate(Route::Setup(1));
@@ -1698,7 +1698,7 @@ mod tests {
     #[test]
     fn folded_commands_dispatch_and_keep_their_enabled_rules() {
         use menu_bar::MenuCommand as M;
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         let mut app = Workspace::default();
         assert!(!app.simulations.show);
         app.run_menu_command(M::SimulationHistory, &ctx);
@@ -1730,7 +1730,7 @@ mod tests {
     }
     #[test]
     fn simulation_history_from_case_menu_returns_focus_to_case() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false).unwrap();
@@ -1751,7 +1751,7 @@ mod tests {
     #[test]
     fn current_results_on_results_page_announces_once() {
         use menu_bar::MenuCommand as M;
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         let mut app = Workspace::default();
         app.navigate(Route::Setup(5));
         app.status = "before".into();
@@ -1767,7 +1767,7 @@ mod tests {
     }
     #[test]
     fn locked_case_disables_folded_menu_items() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.navigate(Route::Setup(1));
@@ -1804,7 +1804,7 @@ mod tests {
 
     #[test]
     fn a_grouped_list_gives_each_item_its_group_as_description() {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let groups = [
             ("Gas", vec!["Dry air".to_owned(), "Nitrogen".to_owned()]),

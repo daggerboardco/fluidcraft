@@ -1114,7 +1114,7 @@ mod tests {
     #[test]
     fn history_modal_keyboard_cycle_escape_and_reopen() -> anyhow::Result<()> {
         for variation in [false, true] {
-            let ctx = kit::test_support::context();
+            let ctx = crate::text::test_context();
             ctx.enable_accesskit();
             let mut app = Workspace::default();
             app.sync_document(false)?;
@@ -1249,7 +1249,7 @@ mod tests {
         };
         app.simulations.cases.insert(1, root);
         app.finish_terminal(
-            &kit::test_support::context(),
+            &crate::text::test_context(),
             Err(JobFailure::CleanupIncomplete("fixture".into())),
         );
         drop(app);
@@ -1411,7 +1411,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn rendered_geometry_review_requires_all_three_controls() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
@@ -1480,7 +1480,7 @@ mod tests {
     fn history_worker_keyboard_continuation() -> anyhow::Result<()> {
         for outcome in 0..5 {
             let failure = outcome == 1;
-            let ctx = kit::test_support::context();
+            let ctx = crate::text::test_context();
             ctx.enable_accesskit();
             let mut app = Workspace::default();
             app.sync_document(false)?;
@@ -1564,7 +1564,7 @@ mod tests {
     #[test]
     fn history_mutations_keep_keyboard_handoff() -> anyhow::Result<()> {
         for action in 0..4 {
-            let ctx = kit::test_support::context();
+            let ctx = crate::text::test_context();
             ctx.enable_accesskit();
             let mut app = Workspace::default();
             app.sync_document(false)?;
@@ -1654,7 +1654,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn recovery_does_not_interrupt_history_windows() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;
@@ -1687,7 +1687,7 @@ mod tests {
     #[cfg(feature = "gui-tests")]
     #[test]
     fn busy_history_windows_remain_visible_and_inert() -> anyhow::Result<()> {
-        let ctx = kit::test_support::context();
+        let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         let mut app = Workspace::default();
         app.sync_document(false)?;

@@ -430,7 +430,7 @@ impl Drop for Listener {
 /// Tests (#259): an active window, as the app's is while it is used.
 #[cfg(test)]
 pub(crate) fn active_window() -> egui::Context {
-    let ctx = solidcraft_ui_kit::test_support::context();
+    let ctx = crate::text::test_context();
     window_frame(&ctx, true, false);
     ctx
 }
