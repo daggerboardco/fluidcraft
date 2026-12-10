@@ -207,6 +207,10 @@ inside private staging; publishing a portable artifact currently copies the
 whole database. No WAL sidecar is required. Full-file copying is a known cost,
 not a claim that explicit saves are incremental.
 
+A snapshot last written more than 30 days ago is deleted at the next start, in the
+background, unless its process still runs; Preferences → General sets the days or turns
+this off, and it stays off while the preferences can't be read ([ADR 0029](adr/0029-old-recovery-snapshots-are-deleted-after-a-number-of-days.md)).
+
 Native integration provides asynchronous file pickers, Save/Save As, retained and
 stored byte counts, periodic recovery snapshots, recovery selection, and
 Save/Discard/Cancel prompts before replacing or closing a dirty document. Recovery

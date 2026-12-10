@@ -3,6 +3,8 @@
   "written_by": "0.1.0",
   "default_case_folder": "",
   "recovery_interval_secs": 45,
+  "recovery_delete_old": false,
+  "recovery_keep_days": 90,
   "recent_limit": 7,
   "recent": [],
   "internal_flow": false,
@@ -26,5 +28,10 @@
   "confirm_openfoam_environment": true,
   "trusted_environments": [],
   "profiles": [],
+  "mouse3d_enabled": true,
+  "mouse3d_sensitivity": 100,
+  "spnav_calibrations": {},
+  "mouse3d_modifier_button": 0,
+  "mouse3d_modifier": "swap_pan_orbit",
   "unit_system": "si"
 }

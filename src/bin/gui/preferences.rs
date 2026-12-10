@@ -36,6 +36,8 @@ pub(super) const FILE_NAME: &str = "preferences.json";
 pub(super) const RANKS: std::ops::RangeInclusive<usize> = 0..=256;
 pub(super) const SCALE: std::ops::RangeInclusive<f32> = 0.75..=2.0;
 pub(super) const INTERVAL: std::ops::RangeInclusive<u64> = 10..=3600;
+/// Days a recovery snapshot is kept.
+pub(super) const KEEP_DAYS: std::ops::RangeInclusive<u64> = 1..=3650;
 pub(super) const RECENT: std::ops::RangeInclusive<usize> = 1..=50;
 pub(super) const MOUSE3D_SENSITIVITY: std::ops::RangeInclusive<u32> = 10..=400;
 /// The 3D mouse buttons the modifier can be bound to, numbered from 0 as
@@ -49,6 +51,9 @@ const PAGE_LAYOUT: usize = 2;
 const PAGE_GRAPHICS: usize = 3;
 const PAGE_SETUP: usize = 4;
 const PAGE_UNITS: usize = 5;
+/// The General page, for the screenshot scenes.
+#[cfg(test)]
+pub(super) const PAGE_GENERAL_FOR_TESTS: usize = PAGE_GENERAL;
 /// The Units page, for the units tests outside this module.
 #[cfg(test)]
 pub(super) const PAGE_UNITS_FOR_TESTS: usize = PAGE_UNITS;
@@ -316,55 +321,126 @@ pub(super) const NO_FOLDER: &str = "Preferences are kept for this session only (
 
 /// Load from the platform location, or keep preferences for this session.
 pub(super) fn startup() -> (Preferences, Option<String>, Store) {
-    match default_path() {
+    startup_at(default_path())
+}
+
+fn startup_at(path: Option<PathBuf>) -> (Preferences, Option<String>, Store) {
+    match path {
         Some(path) => load(&path),
         None => (
-            Preferences::default(),
+            unknown(),
             Some(NO_FOLDER.into()),
             Store::SessionOnly(NO_FOLDER.into()),
         ),
     }
 }
 
-/// Missing file: defaults, silently. Corrupt file (including invalid UTF-8):
-/// defaults and a notice; the file is renamed aside, never deleted. A file
-/// that cannot be read at all (permissions, I/O): defaults, a notice, and no
-/// saving this session, so the file is never overwritten unseen.
+/// The defaults when what the user chose can't be known: they may have
+/// chosen to keep every recovery snapshot, so none is deleted until they
+/// turn that on again (docs/adr/0029).
+fn unknown() -> Preferences {
+    Preferences {
+        recovery_delete_old: false,
+        ..Default::default()
+    }
+}
+
+/// What a notice about [`unknown`] preferences adds.
+const SNAPSHOTS_KEPT: &str =
+    "old recovery snapshots are kept until you turn deleting them on in Preferences → General";
+
+/// Whether something in `path`'s place, or on the way to it, is a link to
+/// nothing, such as into a folder on a drive that isn't connected.
+fn link_to_nothing(path: &Path) -> bool {
+    path.ancestors().any(|p| p.is_symlink() && !p.exists())
+}
+
+/// Whether the missing file at `path` may have held preferences: one was
+/// once put aside as corrupt, the folder can't be looked into, or it is a
+/// link, such as to a drive whose mount point is empty now.
+fn may_be_lost(path: &Path) -> bool {
+    let start = path.with_extension("json.corrupt.");
+    let (Some(folder), Some(start)) = (path.parent(), start.file_name()) else {
+        return false;
+    };
+    let start = start.to_string_lossy();
+    match std::fs::read_dir(folder) {
+        Ok(entries) => {
+            folder.is_symlink()
+                || entries
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with(&*start))
+        }
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Missing file: defaults, silently, or [`unknown`] preferences where one
+/// [`may_be_lost`]. Corrupt file (including invalid UTF-8): [`unknown`],
+/// which is saved at once, and a notice; the file is renamed aside, never
+/// deleted. A file
+/// that cannot be read at all (permissions, I/O, a link to nothing):
+/// [`unknown`], a notice, and no saving this session, so the file is never
+/// overwritten unseen.
 pub(super) fn load(path: &Path) -> (Preferences, Option<String>, Store) {
     let store = Store::File(path.to_owned());
+    let unreadable = |why: String| {
+        let note = format!(
+            "Preferences could not be read ({why}); defaults are in use, changes are kept for this session only, and {SNAPSHOTS_KEPT}"
+        );
+        (unknown(), Some(note.clone()), Store::SessionOnly(note))
+    };
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return (Preferences::default(), None, store)
+            if link_to_nothing(path) {
+                return unreadable("a link to it leads nowhere".into());
+            }
+            let prefs = match may_be_lost(path) {
+                true => unknown(),
+                false => Preferences::default(),
+            };
+            return (prefs, None, store);
         }
-        Err(e) => {
-            let note = format!(
-                "Preferences could not be read ({e}); defaults are in use and changes are kept for this session only"
-            );
-            return (
-                Preferences::default(),
-                Some(note.clone()),
-                Store::SessionOnly(note),
-            );
-        }
+        Err(e) => return unreadable(e.to_string()),
     };
     match settings::migrate(&bytes) {
         Ok(prefs) => (prefs, None, store),
         Err(e) => {
             let kept = corrupt_sidecar(path);
             let note = match std::fs::rename(path, &kept) {
-                Ok(()) => format!(
-                    "the corrupt file was kept as {}",
-                    kept.file_name().unwrap_or_default().to_string_lossy()
-                ),
+                Ok(()) => {
+                    // Saved now, so that it holds whatever becomes of the
+                    // file put aside; if it can't be, that file says so.
+                    let _ = save(path, &unknown());
+                    format!(
+                        "the corrupt file was kept as {}",
+                        kept.file_name().unwrap_or_default().to_string_lossy()
+                    )
+                }
                 Err(_) => "the corrupt file was left in place".to_owned(),
             };
             (
-                Preferences::default(),
-                Some(format!("Preferences were reset to defaults: {e}; {note}")),
+                unknown(),
+                Some(format!(
+                    "Preferences were reset to defaults: {e}; {note}; {SNAPSHOTS_KEPT}"
+                )),
                 store,
             )
         }
+    }
+}
+
+/// What the file at `path` says of old recovery snapshots now; None when
+/// there is no file and never was a corrupt one.
+fn recovery_choice_in(path: &Path) -> Option<(bool, u64)> {
+    let keep = Some(unknown().recovery_choice());
+    match std::fs::read(path) {
+        Ok(bytes) => settings::migrate(&bytes).map_or(keep, |p| Some(p.recovery_choice())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            keep.filter(|_| may_be_lost(path) || link_to_nothing(path))
+        }
+        Err(_) => keep,
     }
 }
 
@@ -848,12 +924,29 @@ impl Workspace {
                 recent: self.recent.clone(),
                 ..held.clone()
             });
-        let prefs = held.as_ref().unwrap_or(&self.prefs);
+        let mut prefs = held.unwrap_or_else(|| self.prefs.clone());
+        // Another window may have chosen meanwhile to keep old recovery
+        // snapshots: of the two settings, only one changed in this window
+        // replaces the file's.
+        let choice = prefs.recovery_choice();
+        if let Store::File(path) = &self.prefs_store {
+            if let Some((delete, days)) = recovery_choice_in(path) {
+                if choice.0 == self.recovery_choice.0 {
+                    prefs.recovery_delete_old = delete;
+                }
+                if choice.1 == self.recovery_choice.1 {
+                    prefs.recovery_keep_days = days;
+                }
+            }
+        }
         match &self.prefs_store {
             Store::Memory => SaveOutcome::Applied,
             Store::SessionOnly(note) => SaveOutcome::Failed(note.clone()),
-            Store::File(path) => match save(path, prefs) {
-                Ok(()) => SaveOutcome::Written,
+            Store::File(path) => match save(path, &prefs) {
+                Ok(()) => {
+                    self.recovery_choice = choice;
+                    SaveOutcome::Written
+                }
                 Err(e) => SaveOutcome::Failed(format!("Preferences could not be saved: {e}")),
             },
         }
@@ -890,7 +983,29 @@ impl Workspace {
         self.open_preferences_at(PAGE_GENERAL);
     }
 
+    /// Show what the file says of old recovery snapshots now: another window
+    /// may have changed it. A change of this window's that could not be
+    /// saved stays.
+    fn refresh_recovery_choice(&mut self) {
+        let Store::File(path) = &self.prefs_store else {
+            return;
+        };
+        if self.prefs.recovery_choice() != self.recovery_choice {
+            return;
+        }
+        if let Some(there) = recovery_choice_in(path) {
+            (
+                self.prefs.recovery_delete_old,
+                self.prefs.recovery_keep_days,
+            ) = there;
+            self.recovery_choice = there;
+        }
+    }
+
     pub(super) fn open_preferences_at(&mut self, page: usize) {
+        if !self.prefs_dialog.state.open {
+            self.refresh_recovery_choice();
+        }
         let dialog = &mut self.prefs_dialog;
         dialog.state.open_at(page, PAGES.len());
         dialog.return_to = self.menu_bar.edit.or(self.commands_focus);

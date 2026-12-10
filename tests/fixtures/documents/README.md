@@ -26,11 +26,12 @@ version 2's `unit_system`; My Materials reads, saves and reads again.
 | `before-169-generated-box` | `82e5122` (main before #169) | the `current` format, but External flow without the External volume's size: `domain_enabled` false |
 | `before-192-refine-near-model` | #182 (`feat/external-faces-182`, from #157's `fecc90b`) | as `before-182-external-volume-faces`, with the External volume's faces in `domain_setup.faces` instead of `inlet_velocity`, `outlet_pressure_pa` and `outer_faces` |
 | `before-258-view-roll` | #192 (`feat/fit-refinement-192`, `3dad134`) | as `before-192-refine-near-model`, with Refine near the model off (`domain_setup.refine_near_model` false, written only when off), and the Internal flow mesh sizes #194's build writes (`manual_sizes`, `sizes`) |
-| `current` | #258 (`fix/3d-mouse-axes-roll-258`) | as `before-258-view-roll`, with the view rolled by 0.5 rad (`roll` in the view), and the key renamed bodies are matched by (`body_fingerprints`, #165) |
+| `before-261-recovery-snapshots` | #258 (`fix/3d-mouse-axes-roll-258`) | as `before-258-view-roll`, with the view rolled by 0.5 rad (`roll` in the view), and the key renamed bodies are matched by (`body_fingerprints`, #165) |
+| `current` | #261 (`feat/delete-old-recovery-261`) | as `before-261-recovery-snapshots` (the same study and My Materials), and preferences with the 3D mouse's settings (#210) and old recovery snapshots kept (`recovery_delete_old` false, `recovery_keep_days` 90) |
 
 The numbers in the folder names before `before-123-templates` are pull requests and
 issues of the previous repository ([previous numbers](../../../docs/previous-numbers.md));
-`before-123-templates`, `before-58-step-bodies`, `before-158-advection`, `before-160-run-control`, `before-169-generated-box`, `before-182-external-volume-faces`, `before-192-refine-near-model` and `before-258-view-roll` are this repository's #123, #58, #158, #160, #169, #182, #192 and #258 (not the previous repository's #182 of `before-182-initial-conditions`).
+`before-123-templates`, `before-58-step-bodies`, `before-158-advection`, `before-160-run-control`, `before-169-generated-box`, `before-182-external-volume-faces`, `before-192-refine-near-model`, `before-258-view-roll` and `before-261-recovery-snapshots` are this repository's #123, #58, #158, #160, #169, #182, #192, #258 and #261 (not the previous repository's #182 of `before-182-initial-conditions`).
 
 Every study is the same: internal flow with inlet, outlet and wall regions, 3 ranks, a
 model in mm (`scale` 0.001), wall layers on, water at 300 K on the body, a 0.004 m cell
@@ -45,7 +46,7 @@ from `before-182-external-volume-faces`, run control too: 0.5 ms time steps to 2
 (`"run_control": {"time_step": 0.0005, "stop_time": 2.5, "time_steps": 4000, "save_interval": {"seconds": 0.005}}`);
 from `before-192-refine-near-model`, the External volume's six faces in `domain_setup.faces` (#182): the inlet and outlet as before
 (a Velocity of 0.25 m/s on x-min, a Pressure of 120 Pa on x-max), a wall on y-min and on z-max alone, Slip/Symmetry
-on y-max and z-min, and none of the older keys; from `before-258-view-roll`, Refine near the model off (#192); in `current`, the view rolled (#258).
+on y-max and z-min, and none of the older keys; from `before-258-view-roll`, Refine near the model off (#192); from `before-261-recovery-snapshots`, the view rolled (#258).
 `before-169-generated-box` is the exception to "every study is the same": External flow (`internal` null),
 3 ranks, a model in mm, wall layers on, `domain_enabled` and `flow_box_fits_model` false and an envelope
 (0 to 2 m, 0.05 m cells) that its case never used, with a Velocity of 0.25 m/s on x-min, a Pressure of 0 Pa

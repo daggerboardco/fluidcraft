@@ -33,6 +33,7 @@ pub mod my_materials;
 pub mod of;
 pub mod pressure;
 pub mod progress;
+pub mod recovery;
 pub mod reports;
 pub mod run_control;
 pub mod run_log;

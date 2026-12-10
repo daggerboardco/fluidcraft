@@ -215,6 +215,15 @@ fn process_start(pid: u32) -> std::io::Result<Option<u64>> {
         .ok_or_else(|| std::io::ErrorKind::InvalidData.into())
 }
 
+/// Whether process `pid` is there, as any user's; a number one can't have
+/// is none's.
+pub(crate) fn process_exists(pid: libc::pid_t) -> bool {
+    // SAFETY: kill with signal 0 only checks whether the process exists.
+    pid > 0
+        && (unsafe { libc::kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
 /// Whether /proc shows every process, so a missing PID has exited: a /proc
 /// mounted with `hidepid` hides other users' processes, including init.
 fn all_processes_visible() -> bool {

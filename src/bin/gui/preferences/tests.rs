@@ -96,7 +96,7 @@ mod unit {
         let path = root.path().join(FILE_NAME);
         std::fs::write(&path, "{ not json")?;
         let (prefs, notice, store) = load(&path);
-        assert_eq!(prefs, Preferences::default());
+        assert_eq!(prefs, unknown());
         assert_eq!(store, Store::File(path.clone()), "saving still allowed");
         let notice = notice.expect("a reset is announced");
         assert!(notice.contains("reset to defaults"), "{notice}");
@@ -154,10 +154,10 @@ mod unit {
         let path = root.path().join(FILE_NAME);
         std::fs::write(&path, [0xff, 0xfe, 0x00])?;
         let (prefs, notice, store) = load(&path);
-        assert_eq!(prefs, Preferences::default());
+        assert_eq!(prefs, unknown());
         assert!(notice.is_some_and(|n| n.contains("reset to defaults")));
         assert_eq!(store, Store::File(path.clone()));
-        assert!(!path.exists());
+        assert_eq!(load(&path).0, unknown(), "saved at once");
         assert_eq!(
             std::fs::read(root.path().join("preferences.json.corrupt.1"))?,
             [0xff, 0xfe, 0x00]
@@ -1551,6 +1551,287 @@ mod gui_tests {
             "{}",
             app.status
         );
+        Ok(())
+    }
+
+    /// Preferences → General: deleting old recovery snapshots is turned off
+    /// and on by keyboard, the days with it, and both are saved (#261).
+    #[test]
+    fn old_recovery_snapshots_are_set_on_the_general_page() -> anyhow::Result<()> {
+        const DELETE: &str = "Delete old recovery snapshots automatically";
+        const DAYS: &str = "Keep snapshots (days)";
+        let ctx = context();
+        let root = crate::test_dirs::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        let mut app = Workspace {
+            prefs_store: Store::File(path.clone()),
+            ..Default::default()
+        };
+        assert!(app.prefs.recovery_delete_old);
+        assert_eq!(app.prefs.recovery_keep_days, 30);
+        app.open_preferences_at(PAGE_GENERAL);
+        settled(&mut app, &ctx);
+        let off = |app: &mut Workspace| {
+            let tree = frame(app, &ctx, vec![]);
+            let days = tree.nodes.iter().find(|(_, n)| n.label() == Some(DAYS));
+            days.unwrap().1.is_disabled()
+        };
+        assert!(!off(&mut app));
+        tab_to(&mut app, &ctx, DAYS);
+        press(&mut app, &ctx, egui::Key::ArrowUp, egui::Modifiers::NONE);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.prefs.recovery_keep_days, 31);
+        tab_to(&mut app, &ctx, DELETE);
+        press(&mut app, &ctx, egui::Key::Space, egui::Modifiers::NONE);
+        assert!(!app.prefs.recovery_delete_old);
+        assert!(off(&mut app), "the days say they are off");
+        kit::prefs_window::press(&mut app, PAGES, B::Apply).unwrap();
+        let saved = load(&path).0;
+        assert_eq!(
+            (saved.recovery_delete_old, saved.recovery_keep_days),
+            (false, 31)
+        );
+        kit::prefs_window::press(&mut app, PAGES, B::Defaults).unwrap();
+        assert!(app.prefs.recovery_delete_old);
+        assert_eq!(app.prefs.recovery_keep_days, 30);
+        Ok(())
+    }
+
+    /// Each of the two settings is kept apart from the other, also by a
+    /// window that shows old values or whose last save failed; opening
+    /// Preferences shows what the file says now.
+    #[test]
+    fn changing_the_days_never_turns_deleting_back_on() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        save(&path, &Preferences::default())?;
+        let window = || {
+            let (prefs, notice, store) = load(&path);
+            Workspace::with_preferences(prefs, store, notice, Default::default())
+        };
+        let (mut one, mut two, mut three) = (window(), window(), window());
+        // Its Preferences are open before the other window's change.
+        two.open_preferences_at(PAGE_GENERAL);
+        settled(&mut two, &context());
+        one.prefs.recovery_delete_old = false;
+        one.save_preferences();
+        two.prefs.recovery_keep_days = 60;
+        kit::prefs_window::press(&mut two, PAGES, B::Apply).unwrap();
+        assert_eq!(load(&path).0.recovery_choice(), (false, 60));
+        two.save_recent();
+        assert_eq!(load(&path).0.recovery_choice(), (false, 60));
+        // A change that could not be saved is saved later, alone.
+        let file = std::mem::replace(
+            &mut three.prefs_store,
+            Store::File(root.path().join("preferences.json/no")),
+        );
+        three.prefs.recovery_keep_days = 90;
+        assert!(matches!(three.save_preferences(), SaveOutcome::Failed(_)));
+        three.prefs_store = file;
+        three.open_preferences_at(PAGE_GENERAL);
+        assert_eq!(three.prefs.recovery_keep_days, 90, "still shown");
+        three.save_recent();
+        assert_eq!(load(&path).0.recovery_choice(), (false, 90));
+        // Opened now, the window shows the file's, and turns it on again.
+        let mut four = window();
+        one.prefs.recovery_delete_old = true;
+        one.save_preferences();
+        assert!(!four.prefs.recovery_delete_old);
+        four.open_preferences_at(PAGE_GENERAL);
+        assert_eq!(four.prefs.recovery_choice(), (true, 90));
+        four.prefs.recovery_delete_old = false;
+        kit::prefs_window::press(&mut four, PAGES, B::Apply).unwrap();
+        assert_eq!(load(&path).0.recovery_choice(), (false, 90));
+        Ok(())
+    }
+
+    /// A hand-edited number of days is brought into range; 0 deletes
+    /// nothing rather than everything.
+    #[test]
+    fn the_days_recovery_snapshots_are_kept_stay_in_range() {
+        for (days, kept) in [
+            (0, (false, 30)),
+            (1, (true, 1)),
+            (3650, (true, 3650)),
+            (u64::MAX, (true, 3650)),
+        ] {
+            let prefs = Preferences {
+                recovery_keep_days: days,
+                ..Default::default()
+            };
+            assert_eq!(prefs.sanitized().recovery_choice(), kept);
+        }
+    }
+
+    /// Whether a start with the preferences at `path` would delete old
+    /// recovery snapshots.
+    fn deletes(path: &Path) -> bool {
+        load(path).0.recovery_delete_old
+    }
+
+    /// Preferences that can't be known keep every snapshot, at this start
+    /// and at every later one, until the user turns deleting on (#261).
+    #[test]
+    fn unknown_preferences_keep_recovery_snapshots_until_told_otherwise() -> anyhow::Result<()> {
+        for text in [
+            "{\"recovery_delete_old\": fal",
+            r#"{"theme": "Sepia", "recovery_delete_old": false}"#,
+        ] {
+            let root = crate::test_dirs::tempdir()?;
+            let path = root.path().join(FILE_NAME);
+            assert!(deletes(&path), "a first start has the default");
+            std::fs::write(&path, text)?;
+            let (prefs, notice, store) = load(&path);
+            assert!(!prefs.recovery_delete_old, "{text}");
+            let notice = notice.unwrap();
+            assert!(notice.contains(SNAPSHOTS_KEPT), "{notice}");
+            // Saved at once: it holds without the file put aside.
+            let aside = |n| path.with_extension(format!("json.corrupt.{n}"));
+            assert!(path.exists() && aside(1).exists());
+            std::fs::rename(aside(1), aside(2))?;
+            for _ in 0..2 {
+                assert!(!deletes(&path), "a later start: {text}");
+            }
+            // And where it could not be saved, the file put aside tells.
+            std::fs::remove_file(&path)?;
+            for _ in 0..2 {
+                assert!(!deletes(&path), "a later start: {text}");
+            }
+            // Saving something else keeps it off.
+            let mut app = Workspace::with_preferences(prefs, store, None, Default::default());
+            app.recent = vec!["case".into()];
+            app.save_recent();
+            assert!(path.exists() && !deletes(&path));
+            app.prefs.recovery_delete_old = true;
+            app.save_preferences();
+            assert!(deletes(&path), "the user turned it on");
+        }
+        Ok(())
+    }
+
+    /// A file that can't be read, or a link to nothing in its place or on
+    /// the way, keeps every snapshot and is never replaced.
+    #[test]
+    fn preferences_out_of_reach_keep_recovery_snapshots() -> anyhow::Result<()> {
+        use std::os::unix::fs::symlink;
+        let root = crate::test_dirs::tempdir()?;
+        let link = root.path().join(FILE_NAME);
+        symlink(root.path().join("not mounted/preferences.json"), &link)?;
+        let folder = root.path().join("fluidcraft");
+        symlink(root.path().join("not mounted"), &folder)?;
+        // A folder in the file's place: an error other than "not found".
+        let blocked = root.path().join("blocked").join(FILE_NAME);
+        std::fs::create_dir_all(&blocked)?;
+        for path in [link.clone(), folder.join(FILE_NAME), blocked] {
+            let (prefs, notice, store) = load(&path);
+            assert!(!prefs.recovery_delete_old, "{}", path.display());
+            assert!(notice.unwrap().contains(SNAPSHOTS_KEPT));
+            assert!(matches!(store, Store::SessionOnly(_)));
+        }
+        assert!(link.is_symlink() && folder.is_symlink());
+        // Without any place for preferences, they are not known either.
+        assert!(!startup_at(None).0.recovery_delete_old);
+        // The folder links to where a drive would be, which is empty now.
+        let empty = root.path().join("mount point");
+        std::fs::create_dir(&empty)?;
+        let linked = root.path().join("linked");
+        symlink(&empty, &linked)?;
+        assert!(!deletes(&linked.join(FILE_NAME)));
+        Ok(())
+    }
+
+    /// A folder that can't be listed may hold a file put aside.
+    #[test]
+    fn a_folder_that_cannot_be_listed_keeps_recovery_snapshots() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = crate::test_dirs::tempdir()?;
+        let folder = root.path().join("fluidcraft");
+        std::fs::create_dir(&folder)?;
+        let path = folder.join(FILE_NAME);
+        assert!(deletes(&path));
+        let mode = |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // Files in it can be opened by name, but not listed.
+        mode(0o300);
+        // Root lists any folder: nothing to check then.
+        let listed = std::fs::read_dir(&folder).is_ok();
+        let deleted = deletes(&path);
+        mode(0o700);
+        assert!(listed || !deleted);
+        Ok(())
+    }
+
+    /// What a save takes for another window's choice when the file can't
+    /// tell: to keep the snapshots.
+    #[test]
+    fn a_save_takes_a_file_it_cannot_read_as_keeping_snapshots() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        assert_eq!(recovery_choice_in(&path), None, "no file was ever there");
+        std::os::unix::fs::symlink("nowhere", &path)?;
+        assert_eq!(recovery_choice_in(&path), Some((false, 30)));
+        std::fs::remove_file(&path)?;
+        std::fs::create_dir(&path)?;
+        assert_eq!(recovery_choice_in(&path), Some((false, 30)));
+        Ok(())
+    }
+
+    /// Two windows: what one chose about old snapshots is not undone by the
+    /// other saving something else; a choice of its own is saved.
+    #[test]
+    fn another_window_s_choice_about_recovery_snapshots_is_kept() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let path = root.path().join(FILE_NAME);
+        // Not the defaults: what each window read is what counts.
+        let first = Preferences {
+            recovery_keep_days: 60,
+            ..Default::default()
+        };
+        save(&path, &first)?;
+        let window = || {
+            let (prefs, notice, store) = load(&path);
+            Workspace::with_preferences(prefs, store, notice, Default::default())
+        };
+        let (mut one, mut two) = (window(), window());
+        two.prefs.recovery_delete_old = false;
+        two.prefs.recovery_keep_days = 90;
+        two.save_preferences();
+        for _ in 0..2 {
+            one.recent.push("case".into());
+            one.save_recent();
+            assert_eq!(load(&path).0.recovery_choice(), (false, 90));
+        }
+        // Also from under an open Preferences window, and after its Cancel.
+        one.open_preferences_at(PAGE_GENERAL);
+        settled(&mut one, &context());
+        one.save_recent();
+        kit::prefs_window::press(&mut one, PAGES, B::Cancel).unwrap();
+        one.save_recent();
+        assert_eq!(load(&path).0.recovery_choice(), (false, 90));
+        // The file put aside by a third window's start counts as unknown.
+        std::fs::write(&path, "{")?;
+        assert!(!deletes(&path));
+        one.save_recent();
+        assert!(!deletes(&path));
+        one.prefs.recovery_delete_old = true;
+        one.prefs.recovery_keep_days = 7;
+        one.save_preferences();
+        assert_eq!(load(&path).0.recovery_choice(), (true, 7));
+        // The other chooses last: that stands, for what it changed.
+        two.prefs.recovery_keep_days = 400;
+        two.save_preferences();
+        one.save_recent();
+        assert_eq!(load(&path).0.recovery_choice(), (true, 400));
+        two.open_preferences_at(PAGE_GENERAL);
+        two.prefs.recovery_delete_old = false;
+        kit::prefs_window::press(&mut two, PAGES, B::Apply).unwrap();
+        one.save_recent();
+        assert_eq!(load(&path).0.recovery_choice(), (false, 400));
+        // A file that went bad meanwhile may have said to keep them.
+        std::fs::write(&path, "{")?;
+        one.save_recent();
+        assert!(!deletes(&path));
         Ok(())
     }
 

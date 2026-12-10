@@ -2002,13 +2002,13 @@ impl Workspace {
                     .documents
                     .recovery_path
                     .get_or_insert_with(|| {
-                        dir.join(format!(
-                            "recovery-{}-{}.flc",
+                        let nanos = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos();
+                        dir.join(fluidcraft::recovery::snapshot_name(
                             std::process::id(),
-                            std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_nanos()
+                            nanos,
                         ))
                     })
                     .clone();

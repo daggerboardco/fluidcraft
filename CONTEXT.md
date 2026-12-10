@@ -162,6 +162,10 @@ _Avoid_: model (for a Design), variant
 One complete setup of a **Design** (materials, boundary conditions, initial conditions, mesh sizing, Solve dialog settings) together with its own mesh and results. Exactly one Scenario is active; the **Ribbon**, the **Solve dialog** and Results always act on it. Right-click → Clone scenario… makes a new one, with checkboxes for what to copy (materials, boundary conditions, initial conditions, mesh sizing, solve settings) and an "Include mesh and results" checkbox, off by default. Comparing Scenarios side by side is a later feature.
 _Avoid_: variant, case, run
 
+**Recovery snapshot**:
+A copy of the open document with its unsaved changes, written every so often while there are any (Preferences → General, Recovery snapshot interval) to a folder of Fluidcraft's own, never to the study. File → Recover… opens one as a new unsaved document after a crash. A session keeps one per document. Snapshots last written more than 30 days ago are deleted when Fluidcraft starts; Preferences → General sets the days or turns that off (docs/adr/0029).
+_Avoid_: Autosave (the document itself is never saved on its own), backup
+
 **Study folder**:
 The folder created once, from the study's name in the chosen location, when a **New case** starts; it holds the OpenFOAM work of the whole **Design study**, and is shown in the status bar at the bottom of the window ("Study folder: …"). It records the study's one document (inside it or beside it); Open Recent opens the study through that document, or as a fresh document when it has none yet.
 _Avoid_: Case directory, destination, case path field

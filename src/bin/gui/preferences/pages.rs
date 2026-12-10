@@ -61,6 +61,10 @@ pub(super) fn general(ui: &mut egui::Ui, app: &mut Workspace) {
         kit::settings_heading(ui, "General", "Saving, recent cases and profiles.");
         kit::settings_section(ui, "saving", "Saving", |ui| {
             setting::recovery_interval_secs(app, ui);
+            setting::recovery_delete_old(app, ui);
+            ui.add_enabled_ui(app.prefs.recovery_delete_old, |ui| {
+                setting::recovery_keep_days(app, ui)
+            });
         });
         kit::settings_section(ui, "recent", "Recent cases", |ui| {
             setting::recent_limit(app, ui);

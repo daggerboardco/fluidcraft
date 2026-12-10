@@ -347,7 +347,7 @@ fn saved_values(case: &std::path::Path) -> u64 {
 }
 
 /// `n` bytes to two significant digits in decimal units (770 kB, 1.2 GB).
-fn bytes(n: f64) -> String {
+pub(crate) fn bytes(n: f64) -> String {
     const UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
     // Rounded first, so 999 B is 1.0 kB rather than 1000 B.
     let rounded = if n > 0. {

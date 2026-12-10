@@ -462,7 +462,7 @@ fn a_study_saved_before_external_volume_faces_182_opens_and_saves() {
     });
 }
 
-/// #182's faces and what `before-192-refine-near-model` and `current` share.
+/// #182's faces and what `before-192-refine-near-model` and later folders share.
 fn assert_saved_by_182(app: &Workspace) {
     {
         use fluidcraft::domain::Face;
@@ -528,6 +528,16 @@ fn a_study_saved_before_the_view_rolled_258_opens_level_and_saves() {
 }
 
 #[test]
+fn a_study_saved_before_old_recovery_snapshots_went_261_opens_and_saves() {
+    round_trip("before-261-recovery-snapshots", |app| {
+        assert_saved_by_182(app);
+        assert_not_refined(app);
+        // The view keeps its roll (#258).
+        assert_eq!((app.yaw, app.pitch, app.roll), (0.65, 0.45, 0.5));
+    });
+}
+
+#[test]
 fn a_study_saved_by_this_release_opens_and_saves() {
     round_trip("current", |app| {
         assert_saved_by_182(app);
@@ -563,6 +573,7 @@ fn every_fixture_folder_is_tested() {
             "before-189-material-sources",
             "before-192-refine-near-model",
             "before-258-view-roll",
+            "before-261-recovery-snapshots",
             "before-58-step-bodies",
             "current",
         ]
@@ -681,6 +692,7 @@ fn preferences_version_3_open_and_save() {
         "before-182-external-volume-faces",
         "before-192-refine-near-model",
         "before-258-view-roll",
+        "before-261-recovery-snapshots",
         "current",
     ] {
         let saved = preferences(era, |value| {
@@ -688,6 +700,14 @@ fn preferences_version_3_open_and_save() {
             assert_eq!(value["startup_length_units"], "cm");
             assert_eq!(value["setup_units"]["pressure"], "kilopascal");
             assert_eq!(value["result_units"]["velocity"], "millimetre_per_second");
+            // Old recovery snapshots (#261): as chosen, or the defaults in a
+            // file from before they were deleted.
+            let chosen = match era {
+                "current" => (false, 90),
+                _ => (true, 30),
+            };
+            assert_eq!(value["recovery_delete_old"], chosen.0);
+            assert_eq!(value["recovery_keep_days"], chosen.1);
         });
         assert_eq!(saved["version"], 3);
     }

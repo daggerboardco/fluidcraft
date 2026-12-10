@@ -815,11 +815,7 @@ pub fn sweep(dir: &Path) {
         let Some(pid) = pid.filter(|_| kind) else {
             continue;
         };
-        // SAFETY: kill with signal 0 only checks whether the process exists.
-        let alive = pid > 0
-            && (unsafe { libc::kill(pid, 0) } == 0
-                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM));
-        if !alive {
+        if !crate::reports::process_exists(pid) {
             drop(Cleanup(vec![item.path()]));
         }
     }

@@ -16,6 +16,8 @@ Terms are those of the [domain glossary](CONTEXT.md).
     and writes its hidden partial file next to it ([ADR 0021](docs/adr/0021-the-update-button-replaces-only-an-appimage-and-trusts-only-the-signed-manifest.md)).
   - The install script writes the AppImage in `~/Applications`, the menu entry and the
     icon under the user's data folder ([ADR 0019](docs/adr/0019-linux-installs-are-a-user-level-appimage-and-updates-are-signed-with-ml-dsa.md)).
+- Delete on its own only a file that is certainly the app's and no longer used: an exact
+  name, a regular file, its process ended ([ADR 0029](docs/adr/0029-old-recovery-snapshots-are-deleted-after-a-number-of-days.md)).
 - Refuse a folder that is not empty when something new is created in it (a **New case**,
   a **Save As** copy, an unpacked **Share file**).
 - Build a new folder in a temporary sibling and rename it into place when complete. On
