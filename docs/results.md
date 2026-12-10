@@ -48,6 +48,10 @@ Results and monitor both return zero only when a completed saved report has fini
 nonnegative residuals and every recorded final residual meets the finite, nonnegative
 threshold. Otherwise they return nonzero. This retains the all-recorded-residual diagnostic,
 not a last-iteration criterion. It is not physical convergence or CFD accuracy.
+Results inspection also fails on the plausibility check (#241): a completed report whose
+saved results are not plausible — a speed far beyond the inflow the case was set up with,
+or a value that is not a number — is not reported as passing. The check runs only on a
+case's own saved report, not on an inspection with an explicitly selected external log.
 
 Explicit external logs require exactly one End marker as the final nonblank line, parsed finite residuals and no recognized
 fatal/nonfinite diagnostic. Concatenated or appended runs are rejected as ambiguous. They cannot certify exit status or successful reconstruction;

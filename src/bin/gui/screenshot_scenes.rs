@@ -1937,8 +1937,10 @@ fn dialog_field_selected_by_tab_scenes() {
 
 /// The Solve dialog (#183) at 1280×800 and 900×600, over a meshed
 /// Internal flow case: Control with a save interval that is not a whole
-/// number of time steps (the warning and the estimate), then Solution
-/// control → Advection with First order chosen and focused.
+/// number of time steps (the warning and the estimate), Solution
+/// control → Advection with First order chosen and focused, and the
+/// Courant warning of a time step that lets the flow cross a cell in less
+/// than one step (#241: 0.01 s steps at 1 m/s inflow over 2 mm cells).
 #[test]
 #[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
 fn solve_dialog_scenes() {
@@ -1948,23 +1950,35 @@ fn solve_dialog_scenes() {
     std::fs::create_dir_all(&dir).unwrap();
     WRITTEN.with(|written| written.borrow_mut().clear());
     for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
-        for advection in [false, true] {
-            let name = if advection {
-                format!("solve-dialog-advection-{suffix}")
-            } else {
-                format!("solve-dialog-control-warning-{suffix}")
-            };
+        for scene in ["control-warning", "advection", "courant-warning"] {
+            let name = format!("solve-dialog-{scene}-{suffix}");
             let folder = SceneFolder::new(&name);
             let (mut app, _case) = super::stages::tests::open_case(folder.path());
             app.select_branch(super::study_tree::Branch::Solve);
             app.open_solve_dialog(None);
             if let Some(dialog) = app.solve_dialog.as_mut() {
                 dialog.fields.fixed = true;
-                dialog.fields.save_interval = "0.0025".into();
+                if scene == "courant-warning" {
+                    // #241: the owner's diverged case's settings — 0.01 s
+                    // steps at a 1 m/s inflow over 2 mm cells. The case
+                    // stays Internal flow, so nothing disagrees with it.
+                    dialog.fields.time_step = "0.01".into();
+                    let internal = app.domain.setup.internal.take().unwrap_or_default();
+                    app.domain.setup.internal = Some(fluidcraft::internal_flow::InternalFlow {
+                        cell_size: 0.002,
+                        boundaries: std::collections::BTreeMap::from([(
+                            "inlet".to_owned(),
+                            fluidcraft::internal_flow::Boundary::velocity(1.0),
+                        )]),
+                        ..internal
+                    });
+                } else {
+                    dialog.fields.save_interval = "0.0025".into();
+                }
             }
             let mut shot = Shot::at(size);
             shot.frame(&mut app, vec![]);
-            if advection {
+            if scene == "advection" {
                 shot.click(&mut app, "Advection: First order");
             }
             shot.snap(&mut app, &dir, &name);

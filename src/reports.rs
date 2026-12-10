@@ -807,6 +807,38 @@ pub async fn execute(case: &Path, solver: &str, ranks: usize) -> Result<RunResul
     let result = result.and_then(|run| {
         crate::cancellation::check()?;
         validate_result(&run)?;
+        // #241: the residuals alone cannot say the results are right. A run
+        // whose saved results are not plausible (a speed far beyond the
+        // inflow the case was set up with) is reported as failed, not
+        // completed. The check reads under this run's own lock, so the
+        // reader skips the lock it holds.
+        match crate::plausibility::check_saved_run(case, true) {
+            Ok(plausibility) => {
+                // #241's M2: when no inflow speed could be named or
+                // estimated, say plainly in the run summary that the speed
+                // check was not run; never a silent pass-looking result.
+                if let Some(why) = plausibility.speed_check_skipped {
+                    let message = format!(
+                        "The speed plausibility check was not run: {why}; a run that diverges \
+                         cannot be caught by it."
+                    );
+                    crate::run_log::remark(message.clone());
+                    if crate::run_log::current().is_none() {
+                        println!("{message}");
+                    }
+                }
+            }
+            Err(crate::plausibility::PlausibilityError::Unreadable(error)) => {
+                crate::run_log::remark(format!(
+                    "Cannot check the saved results for plausibility: {error:#}"
+                ));
+            }
+            Err(crate::plausibility::PlausibilityError::Implausible(why)) => {
+                return Err(anyhow::anyhow!(
+                    "the run finished, but the saved results are not plausible: {why}"
+                ));
+            }
+        }
         Ok(run)
     });
     lock.1 = !result.as_ref().err().is_some_and(|e| {
@@ -1114,6 +1146,15 @@ pub fn inspect(case: &Path, log: Option<&Path>) -> Result<RunResult> {
             "unsupported or invalid run report"
         );
         anyhow::ensure!(saved.state == "completed", "saved run is not completed");
+        // #241: a completed run whose saved results are not plausible is not
+        // reported as passing; the saved times say what was found. Only on
+        // the saved-report path: with an external log, the case's saved
+        // fields may belong to an unrelated earlier run (m2).
+        if let Err(crate::plausibility::PlausibilityError::Implausible(why)) =
+            crate::plausibility::check_saved_run(case, false)
+        {
+            anyhow::bail!("the saved results are not plausible: {why}");
+        }
         saved.result.context("saved report contains no result")?
     };
     validate_result(&run)?;

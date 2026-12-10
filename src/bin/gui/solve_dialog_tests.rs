@@ -625,3 +625,61 @@ fn every_way_to_ask_for_a_solve_opens_the_solve_dialog() {
         }
     }
 }
+
+/// #241: the Solve dialog warns of a Courant number above the limit as the
+/// time step is typed: the owner's diverged case's settings (0.01 s steps,
+/// 2 mm cells, 1 m/s inflow) say the number, the limit and a safe time
+/// step, before the run starts.
+#[test]
+fn the_dialog_warns_of_a_courant_number_above_the_limit() {
+    let mut app = Workspace::default();
+    app.domain.setup = fluidcraft::domain::Setup {
+        cell_size: 0.002,
+        ..Default::default()
+    };
+    app.domain.setup.faces.set(
+        fluidcraft::domain::Face::XMin,
+        fluidcraft::internal_flow::Boundary::velocity(1.0),
+    );
+    let run = RunControl {
+        time_step: 0.01,
+        stop_time: 1.0,
+        time_steps: None,
+        save_interval: SaveInterval::Seconds(0.1),
+    };
+    let mut dialog = SolveDialog {
+        tab: Tab::Control,
+        fields: ControlFields::of(Some(run)),
+        advection: Advection::default(),
+        report: None,
+        first: false,
+        back: None,
+    };
+    let lines = app.control_report(&mut dialog, run);
+    assert!(
+        lines.iter().any(|line| line.starts_with(
+            "Warning: the time step of 0.01 s gives a Courant number of 5 (1 m/s inflow over \
+             2 mm cells; the limit is 1)."
+        )),
+        "{lines:?}"
+    );
+    // The suggested step is an estimate with the documented margin (#241's
+    // review): 0.002 / 4, and the text says local speeds can be higher.
+    assert!(
+        lines.iter().any(|line| line.contains(
+            "a time step of 0.0005 s or smaller is estimated to keep the Courant number at or \
+             below 1 at the inflow speed"
+        )),
+        "{lines:?}"
+    );
+    // At a time step within the limit: no warning.
+    let safe = RunControl {
+        time_step: 0.002,
+        ..run
+    };
+    let lines = app.control_report(&mut dialog, safe);
+    assert!(
+        !lines.iter().any(|line| line.contains("Courant")),
+        "{lines:?}"
+    );
+}

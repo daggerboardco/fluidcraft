@@ -657,6 +657,13 @@ fn model_bounds(case: &Path) -> Option<BoundingBox> {
         .then_some(model)
 }
 
+/// The bytes of the case's recorded setup ([`CASE_RECORD`]), or `None`
+/// when it is missing, not a regular file, or unreadable (#241's
+/// plausibility check reads it the way [`case_warnings`] does).
+pub(crate) fn read_case_record(case: &Path) -> Option<Vec<u8>> {
+    read_regular(&case.join(CASE_RECORD))
+}
+
 /// The bytes of the regular file at `path`, never following a link nor
 /// waiting on a pipe ([`crate::fields::open_regular`]); `None` otherwise.
 fn read_regular(path: &Path) -> Option<Vec<u8>> {

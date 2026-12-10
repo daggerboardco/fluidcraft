@@ -86,9 +86,12 @@ impl Workspace {
 
     /// What the Control tab says under its fields for `run`: the
     /// save-interval warning and the estimate `fluidcraft new` prints, from
-    /// the case's background mesh when the case is written.
+    /// the case's background mesh when the case is written; then the
+    /// Courant number the typed time step gives at the setup's inflow speed
+    /// and smallest cell (#241). The External volume can change while the
+    /// dialog is open, so that warning is not cached.
     fn control_report(&self, dialog: &mut SolveDialog, run: RunControl) -> Vec<String> {
-        match &dialog.report {
+        let mut lines = match &dialog.report {
             Some(report) if report.run == run && report.case == self.case => report.lines.clone(),
             _ => {
                 let case = std::path::Path::new(&self.case);
@@ -101,7 +104,13 @@ impl Workspace {
                 });
                 lines
             }
-        }
+        };
+        lines.extend(fluidcraft::plausibility::courant_warning(
+            &run,
+            &self.domain.setup,
+            fluidcraft::units::Unit::from(self.unit_system.length()),
+        ));
+        lines
     }
 
     /// The Solve dialog, while it is open.
