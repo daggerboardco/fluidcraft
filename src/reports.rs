@@ -774,15 +774,22 @@ pub async fn execute(case: &Path, solver: &str, ranks: usize) -> Result<RunResul
     // Say where the run continues from before it starts (#213): a stopped
     // run's steps after its last save are lost, and a solve does not use
     // saved times it cannot see. The command line has no log in scope, so
-    // it prints the line there too.
-    match continue_from_message(case, ranks) {
-        Ok(Some(message)) => {
-            crate::run_log::remark(&message);
-            if crate::run_log::current().is_none() {
-                println!("{message}");
+    // it prints the line there too. A solve whose processor folders hold
+    // disagreeing saved times does not start at all: its ranks would begin
+    // at different times, and a run saved as completed from that would be
+    // the broken-parallel-run class #241/#213 are about.
+    match continue_from(case, ranks) {
+        Ok(resume) if resume.disagreeing => {
+            return Err(anyhow::anyhow!(disagreeing_times_reason()));
+        }
+        Ok(resume) => {
+            if let Some(message) = message_from(&resume) {
+                crate::run_log::remark(&message);
+                if crate::run_log::current().is_none() {
+                    println!("{message}");
+                }
             }
         }
-        Ok(None) => {}
         Err(error) => {
             crate::run_log::remark(format!(
                 "Cannot check where the run continues from: {error:#}"
@@ -923,13 +930,26 @@ pub struct ContinueFrom {
     /// in s. None: the run uses no saved time and starts at 0.
     pub start: Option<(String, f64)>,
     /// The latest saved times of folders the run does not read, as
-    /// (folder, time) pairs: a stopped parallel run's results a
+    /// (processor folder, time) pairs: a stopped parallel run's results a
     /// single-process solve leaves behind, and processor folders beyond the
-    /// rank count.
+    /// rank count. The folder named is the `processor<rank>` folder holding
+    /// the saved time, so the message says where the results are (#213).
     pub unused: Vec<(String, f64)>,
     /// Whether the processor folders the run reads hold different latest
     /// times, so it cannot continue from one time.
     pub disagreeing: bool,
+    /// Some((found, requested)) when the case's processor folders came from
+    /// a run with a different rank count than this solve asks for: the
+    /// decomposition step fails on them before any solver starts, so the
+    /// run cannot continue from the saved times. None when the folders
+    /// agree with the rank count, when there are none, or for a
+    /// single-process solve, which leaves them alone.
+    pub rank_mismatch: Option<(usize, usize)>,
+    /// The rank count the run that saved the unused results used: the
+    /// number of ranks a solve must use to read them, which the message
+    /// names instead of saying "the same ranks". None when there are no
+    /// unused results.
+    pub saved_ranks: Option<usize>,
 }
 
 /// The latest saved time above `0/` in `dir`: its folder name and its value
@@ -947,6 +967,17 @@ fn latest_saved(dir: &Path) -> Result<Option<(String, f64)>> {
                 .filter(|t| *t > 0.0)
                 .map(|t| (name, t))
         }))
+}
+
+/// The rank count a set of processor folders represents: one more than the
+/// highest rank folder, the count the decomposition tool itself uses to
+/// detect an existing decomposition. Zero when there are no folders.
+fn written_ranks(processors: &[(usize, String, std::path::PathBuf)]) -> usize {
+    processors
+        .iter()
+        .map(|(rank, _, _)| rank + 1)
+        .max()
+        .unwrap_or(0)
 }
 
 /// The case's `processor<rank>` folders, by rank number.
@@ -985,16 +1016,23 @@ pub fn continue_from(case: &Path, ranks: usize) -> Result<ContinueFrom> {
     let processors = processor_dirs(case)?;
     if ranks == 1 {
         // A single-process solve reads the case folder only: whatever the
-        // processor folders hold, it does not use.
-        let unused = processors
+        // processor folders hold, it does not use. The unused entry names
+        // the processor folder holding the saved time, not the time folder
+        // inside it (#213 review).
+        let unused: Vec<(String, f64)> = processors
             .iter()
-            .filter_map(|(_, _, path)| latest_saved(path).ok().flatten())
-            .filter(|(_, t)| *t > root_start)
+            .filter_map(|(_, name, path)| {
+                let (_, t) = latest_saved(path).ok().flatten()?;
+                (t > root_start).then(|| (name.clone(), t))
+            })
             .collect();
+        let saved_ranks = (!unused.is_empty()).then(|| written_ranks(&processors));
         return Ok(ContinueFrom {
             start: root,
             unused,
             disagreeing: false,
+            rank_mismatch: None,
+            saved_ranks,
         });
     }
     // Each rank reads its own processor folder; a folder decomposePar
@@ -1040,16 +1078,26 @@ pub fn continue_from(case: &Path, ranks: usize) -> Result<ContinueFrom> {
         })
     };
     let start_value = start.as_ref().map(|(_, t)| *t).unwrap_or(0.0);
-    let unused = processors
+    let unused: Vec<(String, f64)> = processors
         .iter()
         .filter(|(rank, _, _)| *rank >= ranks)
-        .filter_map(|(_, _, path)| latest_saved(path).ok().flatten())
-        .filter(|(_, t)| *t > start_value)
+        .filter_map(|(_, name, path)| {
+            let (_, t) = latest_saved(path).ok().flatten()?;
+            (t > start_value).then(|| (name.clone(), t))
+        })
         .collect();
+    // The decomposition step fails on processor folders whose count differs
+    // from the rank count, so the announced continuation could never
+    // happen: say the run cannot continue instead (#213 review).
+    let found = written_ranks(&processors);
+    let rank_mismatch = (found != 0 && found != ranks).then_some((found, ranks));
+    let saved_ranks = (!unused.is_empty()).then_some(found);
     Ok(ContinueFrom {
         start,
         unused,
         disagreeing,
+        rank_mismatch,
+        saved_ranks,
     })
 }
 
@@ -1061,13 +1109,26 @@ pub fn continue_from_message(case: &Path, ranks: usize) -> Result<Option<String>
     Ok(message_from(&continue_from(case, ranks)?))
 }
 
+/// The reason a solve cannot start when the processor folders it reads hold
+/// different latest times: its ranks would begin at different times (#213).
+/// `execute` refuses the run with this reason; the app says it before the
+/// run is attempted.
+fn disagreeing_times_reason() -> &'static str {
+    "The saved times in the processor folders do not agree, so the run cannot \
+     continue from one time; inspect the case before solving."
+}
+
 fn message_from(resume: &ContinueFrom) -> Option<String> {
+    if let Some((found, requested)) = resume.rank_mismatch {
+        return Some(format!(
+            "The run cannot continue from the saved times: the case holds \
+             leftover processor folders from a {found}-rank run, but this \
+             solve asks for {requested} ranks. Remove the leftover processor \
+             folders before solving, or decomposing the case will fail."
+        ));
+    }
     if resume.disagreeing {
-        return Some(
-            "The saved times in the processor folders do not agree, so the run cannot \
-             continue from one time; inspect the case before solving."
-                .to_owned(),
-        );
+        return Some(disagreeing_times_reason().to_owned());
     }
     let folders = |unused: &[(String, f64)]| -> String {
         unused
@@ -1084,13 +1145,19 @@ fn message_from(resume: &ContinueFrom) -> Option<String> {
         ),
         None => {
             let latest = latest_unused?;
+            // Name the rank count the saved results were written with, not
+            // "the same ranks", which had no antecedent (#213 review).
+            let ranks = resume
+                .saved_ranks
+                .map(|n| format!("{n} ranks"))
+                .unwrap_or_else(|| "the ranks that saved them".to_owned());
             format!(
                 "The run starts at 0 s and does not use the saved results in {} \
-                 (latest t = {} s). Solve with the same ranks to continue from \
+                 (latest t = {} s). Solve with {ranks} to continue from \
                  t = {} s.",
                 folders(&resume.unused),
-                latest.0,
-                latest.0
+                latest.1,
+                latest.1
             )
         }
     };
@@ -1099,7 +1166,7 @@ fn message_from(resume: &ContinueFrom) -> Option<String> {
             message.push_str(&format!(
                 " The saved results in {} (latest t = {} s) are not used by this run.",
                 folders(&resume.unused),
-                latest.0
+                latest.1
             ));
         }
     }
@@ -1835,8 +1902,11 @@ mod continue_from_tests {
         assert_eq!(resume.start, Some(("0.008".to_owned(), 0.008)));
         assert_eq!(
             resume.unused,
-            vec![("0.012".to_owned(), 0.012); 2],
-            "each processor folder's unused time is named"
+            vec![
+                ("processor0".to_owned(), 0.012),
+                ("processor1".to_owned(), 0.012)
+            ],
+            "each processor folder holding the unused time is named"
         );
         let message = continue_from_message(case.path(), 1).unwrap().unwrap();
         assert!(message.contains("t = 0.008"), "{message}");
@@ -1853,6 +1923,7 @@ mod continue_from_tests {
         processor_at(case.path(), 1, &["0", "0.004", "0.008"]);
         let resume = continue_from(case.path(), 2).unwrap();
         assert!(!resume.disagreeing);
+        assert_eq!(resume.rank_mismatch, None, "two folders, two ranks agree");
         assert_eq!(resume.start.map(|(_, t)| t), Some(0.008));
         assert!(resume.unused.is_empty());
         let message = continue_from_message(case.path(), 2).unwrap().unwrap();
@@ -1870,24 +1941,44 @@ mod continue_from_tests {
         assert_eq!(resume.start, None, "the case folder has no saved time");
         assert_eq!(
             resume.unused,
-            vec![("0.008".to_owned(), 0.008); 2],
+            vec![
+                ("processor0".to_owned(), 0.008),
+                ("processor1".to_owned(), 0.008)
+            ],
             "both processor folders' saved times are unused"
         );
+        assert_eq!(resume.saved_ranks, Some(2));
         let message = continue_from_message(case.path(), 1).unwrap().unwrap();
         assert!(message.contains("starts at 0"), "{message}");
         assert!(message.contains("0.008"), "{message}");
+        // The message names the folders and the rank count that saved them,
+        // not "the same ranks", which had no antecedent (#213 review).
+        assert!(message.contains("processor0, processor1"), "{message}");
+        assert!(message.contains("Solve with 2 ranks"), "{message}");
     }
 
     #[test]
-    fn a_parallel_solve_with_more_ranks_says_which_results_it_leaves() {
-        // A 1-rank stopped run left 0/0.008 and processor0/0.008; a 2-rank
-        // restart reads processor0 and the (empty) processor1.
+    fn a_parallel_solve_with_more_ranks_cannot_continue_and_says_why() {
+        // A stopped 1-rank run left 0/0.008 and processor0/0.008; a 2-rank
+        // restart cannot continue from the saved times: the decomposition
+        // step fails on the leftover folder before any solver starts, so
+        // the app says so instead of announcing a time (#213 review).
         let case = case_with(&["0", "0.008"]);
         processor_at(case.path(), 0, &["0", "0.008"]);
         let resume = continue_from(case.path(), 2).unwrap();
-        assert!(!resume.disagreeing);
-        assert_eq!(resume.start.map(|(_, t)| t), Some(0.008));
-        assert!(resume.unused.is_empty());
+        assert_eq!(resume.rank_mismatch, Some((1, 2)));
+        let message = continue_from_message(case.path(), 2).unwrap().unwrap();
+        assert!(message.contains("cannot continue"), "{message}");
+        assert!(message.contains("1-rank"), "{message}");
+        assert!(message.contains("2 ranks"), "{message}");
+        assert!(
+            message.contains("Remove the leftover processor folders"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("continues from t ="),
+            "the message must not announce a time: {message}"
+        );
     }
 
     #[test]
@@ -1902,20 +1993,41 @@ mod continue_from_tests {
         assert!(message.contains("do not agree"), "{message}");
     }
 
+    #[tokio::test]
+    async fn disagreeing_processor_times_make_execute_fail_before_it_starts() {
+        // The announcement alone is not the fix: the run must not start.
+        // execute refuses it before any solver launches, so no run report
+        // is written at all (#213 review).
+        let case = case_with(&["0"]);
+        processor_at(case.path(), 0, &["0", "0.008"]);
+        processor_at(case.path(), 1, &["0", "0.004"]);
+        let error = execute(case.path(), "foamRun", 2).await.unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("do not agree"), "{text}");
+        assert!(
+            !case.path().join(REPORT).exists(),
+            "the run must not start: no run report may be written"
+        );
+    }
+
     #[test]
-    fn a_processor_folder_beyond_the_rank_count_is_unused() {
+    fn a_processor_folder_beyond_the_rank_count_means_the_run_cannot_continue() {
         // A stopped 3-rank run leaves processor2 behind; a 2-rank restart
-        // never reads it.
+        // cannot continue from the saved times: the decomposition step
+        // fails on the three leftover folders before any solver starts
+        // (#213 review), so the app says so instead of announcing a time.
         let case = case_with(&["0", "0.008"]);
         processor_at(case.path(), 0, &["0", "0.008"]);
         processor_at(case.path(), 1, &["0", "0.008"]);
         processor_at(case.path(), 2, &["0", "0.012"]);
         let resume = continue_from(case.path(), 2).unwrap();
-        assert!(!resume.disagreeing);
-        assert_eq!(resume.start.map(|(_, t)| t), Some(0.008));
-        assert_eq!(resume.unused, vec![("0.012".to_owned(), 0.012)]);
+        assert_eq!(resume.rank_mismatch, Some((3, 2)));
         let message = continue_from_message(case.path(), 2).unwrap().unwrap();
-        assert!(message.contains("0.012"), "{message}");
-        assert!(message.contains("not used"), "{message}");
+        assert!(message.contains("cannot continue"), "{message}");
+        assert!(message.contains("3-rank"), "{message}");
+        assert!(
+            !message.contains("continues from t ="),
+            "the message must not announce a time: {message}"
+        );
     }
 }
