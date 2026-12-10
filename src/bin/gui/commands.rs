@@ -236,6 +236,11 @@ pub(super) struct ModelState {
     /// result; with no model, each condition is then in one place (waiting,
     /// not also a row).
     pub(super) conditions: Option<super::domain_editor::ConditionTable>,
+    /// The per-surface mesh sizes and the Automatic/Manual choice in use
+    /// (#248): the import drops the sizes of the surfaces the new model
+    /// lacks, so Undo puts them back exactly, as it does the condition
+    /// table (#124).
+    pub(super) sizing: Option<super::domain_editor::SizingState>,
 }
 
 /// The flow type as Change flow type switches it (#125): Internal flow's
@@ -321,6 +326,7 @@ impl std::fmt::Debug for ModelState {
             .field("volume", &self.volume)
             .field("unplaced", &self.unplaced)
             .field("conditions", &self.conditions)
+            .field("sizing", &self.sizing)
             .finish()
     }
 }
@@ -595,6 +601,7 @@ impl Workspace {
             volume: self.volume_state(),
             unplaced: self.domain.unplaced.clone(),
             conditions: self.domain.condition_table(),
+            sizing: self.domain.sizing_state(),
         }
     }
 
@@ -610,11 +617,13 @@ impl Workspace {
 
     /// What the model just previewed changes in the setup, as part of the
     /// Import geometry that brought it (docs/adr/0015, docs/adr/0023): its
-    /// regions have taken the waiting conditions of their names, and the
-    /// External flow template's flow box is fitted around it, once. Both
-    /// are kept in the command's result, so Undo of the import puts back the
-    /// conditions, the box and the wish to fit it, and Redo the import's
-    /// result. Only an import's first preview settles it: a model put back
+    /// regions have taken the waiting conditions of their names, the
+    /// import has dropped the mesh sizes of the surfaces it lacks (#248),
+    /// and the External flow template's flow box is fitted around it, once.
+    /// All are kept in the command's result, so Undo of the import puts
+    /// back the conditions, the sizes, the box and the wish to fit it, and
+    /// Redo the import's result. Only an import's first preview settles it:
+    /// a model put back
     /// by Undo or Redo, or read again, is as its import left the setup.
     pub(super) fn settle_import_setup(&mut self) {
         let (model, geometry) = (self.geometry_imports, self.geometry.clone());
@@ -649,6 +658,7 @@ impl Workspace {
         }
         let (fit, unplaced) = (self.volume_state(), self.domain.unplaced.clone());
         let conditions = self.domain.condition_table();
+        let sizing = self.domain.sizing_state();
         let after = (self.history.undo.iter_mut().rev()).find_map(|c| match &mut c.after {
             Change::Model(after) => Some(after),
             _ => None,
@@ -657,6 +667,7 @@ impl Workspace {
             after.volume = fit;
             after.unplaced = unplaced;
             after.conditions = conditions;
+            after.sizing = sizing;
         }
     }
 
@@ -700,6 +711,8 @@ impl Workspace {
         self.domain.unplaced = state.unplaced.clone();
         // Before the model is read again: its regions keep these rows.
         self.domain.put_condition_table(state.conditions.as_ref());
+        // Its regions also keep these sizes (#248).
+        self.domain.put_sizing(state.sizing.as_ref());
         if self.geometry.is_empty() {
             return;
         }

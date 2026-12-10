@@ -43,6 +43,16 @@ fn pipe_stl(dir: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// The pipe's fluid region without its outlet (#248): a replacement model
+/// that lacks one of the pipe's surfaces.
+fn pipe_without_outlet_stl(dir: &std::path::Path) -> String {
+    let mut surface = fluidcraft::internal_flow::fixtures::cylinder(5., 30., 32);
+    surface.regions.retain(|r| r.name != "outlet");
+    let path = dir.join("pipe-no-outlet.stl");
+    std::fs::write(&path, surface.to_ascii()).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
 /// The faces of a capsule as the STEP converter gives them: the side of a
 /// 10 mm × 30 mm cylinder in millimetres, then its two ends, each a cone
 /// 5 mm high. No face is flat, so none is guessed as an inlet or an outlet
@@ -142,6 +152,97 @@ fn undo_of_a_model_replacement_puts_back_the_edited_conditions() {
     app.undo();
     drain(&mut app);
     assert_eq!(app.domain.condition_table().as_ref(), Some(&before));
+}
+
+/// Undo of a model replacement puts back the per-surface mesh sizes the
+/// replacement dropped (#248): Autosize's sizes, the Size adjustment's,
+/// and the Manual sizing with the Manual choice, exactly; Redo and Undo
+/// after Redo are exact too, as they are for the condition table (#124).
+#[test]
+fn undo_of_a_model_replacement_puts_back_the_mesh_sizes() {
+    let root = crate::test_dirs::tempdir().unwrap();
+    let mut app = start_with(INTERNAL_FLOW, root.path(), &pipe_stl(root.path()));
+    // Autosize sizes every surface of the pipe, Automatic.
+    assert!(app.autosize(), "{}", app.status);
+    let flow = app.domain.setup.internal.as_ref().expect("Internal flow");
+    assert!(!flow.manual_sizes);
+    assert_eq!(
+        flow.sizes.keys().collect::<Vec<_>>(),
+        ["inlet", "outlet", "wall"]
+    );
+    // A Size adjustment refines the wall, as the dialog's Apply changes
+    // does.
+    {
+        app.open_mesh_dialog(None);
+        let mut dialog = app.mesh_dialog.take().expect("opened");
+        let sizing = dialog.draft.internal.as_mut().expect("Internal flow");
+        fluidcraft::mesh_sizing::adjust(&mut sizing.sizes, &["wall".into()], 0.5).unwrap();
+        if let Some(largest) = fluidcraft::mesh_sizing::background(&sizing.sizes) {
+            sizing.cell_size = largest;
+        }
+        assert!(app.apply_mesh_dialog(&dialog), "{}", app.status);
+    }
+    // Manual sizing: the Manual choice with a typed outlet size.
+    {
+        app.open_mesh_dialog(None);
+        let mut dialog = app.mesh_dialog.take().expect("opened");
+        let sizing = dialog.draft.internal.as_mut().expect("Internal flow");
+        sizing.manual = true;
+        sizing.sizes.insert("outlet".into(), 0.001);
+        assert!(app.apply_mesh_dialog(&dialog), "{}", app.status);
+    }
+    let flow = app.domain.setup.internal.as_ref().expect("Internal flow");
+    let before = flow.sizes.clone();
+    assert!(flow.manual_sizes, "the Manual choice is in effect");
+    // The replacement lacks the outlet, so the outlet's size goes with it.
+    app.import_model_command(pipe_without_outlet_stl(root.path()), None);
+    drain(&mut app);
+    if app.unit_dialog.is_some() {
+        app.accept_import();
+        drain(&mut app);
+    }
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    let after = app
+        .domain
+        .setup
+        .internal
+        .as_ref()
+        .expect("Internal flow")
+        .sizes
+        .clone();
+    assert!(!after.contains_key("outlet"), "{after:?}");
+    assert_eq!(commands::undo_label(&app.history), "Undo Import geometry");
+    // Undo puts every size back exactly, the Manual choice included.
+    app.undo();
+    drain(&mut app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    let flow = app.domain.setup.internal.as_ref().expect("Internal flow");
+    assert_eq!(flow.sizes, before, "{:?}", flow.sizes);
+    assert!(flow.manual_sizes);
+    // Redo puts back the import's result, and Undo after Redo is exact too.
+    app.redo();
+    drain(&mut app);
+    assert!(app.preview_ready(), "{} {}", app.status, app.detail);
+    assert_eq!(
+        app.domain
+            .setup
+            .internal
+            .as_ref()
+            .expect("Internal flow")
+            .sizes,
+        after
+    );
+    app.undo();
+    drain(&mut app);
+    assert_eq!(
+        app.domain
+            .setup
+            .internal
+            .as_ref()
+            .expect("Internal flow")
+            .sizes,
+        before
+    );
 }
 
 /// Start a New case from built-in template `template` through the start
