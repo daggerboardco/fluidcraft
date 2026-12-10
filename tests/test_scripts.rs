@@ -55,6 +55,11 @@ const OTHERS: &[(&str, usize, &str)] = &[
     ("update_tests.rs", 3, "a folder, and images never run"),
     ("output_bar_tests.rs", 1, "a folder"),
     ("update_check_tests.rs", 2, "folders"),
+    (
+        "tests.rs",
+        1,
+        "the mode of a GnuPG keyring folder, which GnuPG itself requires; no file it wrote is run",
+    ),
 ];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

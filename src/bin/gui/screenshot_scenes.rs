@@ -1140,6 +1140,38 @@ fn screenshot_scenes() {
         }
         shot.save(&mut app, &dir, "security-case-settings");
     }
+    // Security → Signing with a key chosen and one trusted (#120).
+    {
+        let mut app = pipe_on(fixtures, GEOMETRY, "security-signing");
+        let key = "45B85402DC2ED2FE65894AA6A9591F8A065C19A8";
+        app.prefs.sign_on_save = true;
+        app.prefs.signing_key = key.into();
+        app.prefs.trusted_keys = vec![key.into()];
+        app.open_security_preferences_with_keys(vec![fluidcraft::signing::SecretKey {
+            fingerprint: key.into(),
+            user_id: "Example Signer <signer@example.invalid>".into(),
+        }]);
+        let mut shot = Shot::new();
+        for _ in 0..FRAMES {
+            shot.frame(&mut app, vec![]);
+        }
+        // Scroll the page to the Signing section.
+        let over = egui::pos2(680.0, 400.0);
+        shot.frame(&mut app, vec![egui::Event::PointerMoved(over)]);
+        for _ in 0..20 {
+            shot.frame(
+                &mut app,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -200.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Unknown,
+                }],
+            );
+        }
+        shot.save(&mut app, &dir, "security-signing");
+    }
 }
 
 /// Scenes are numbered when written, in order, from their slugs; a slug

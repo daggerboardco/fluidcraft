@@ -153,6 +153,13 @@ preference_settings! {
     /// Case folders New case created on this computer, newest first (Allow
     /// for cases I created). Not a setting: no page resets it.
     created_cases: Vec<String> = Vec::new();
+    /// The fingerprint of the key GnuPG signs saved cases with (#120);
+    /// empty: none.
+    signing_key: String = String::new(), PAGE_SECURITY;
+    sign_on_save: bool = false, PAGE_SECURITY => check("Sign cases when saving");
+    /// Fingerprints whose signatures count (#120). Survives Restore page
+    /// defaults, as a grant should.
+    trusted_keys: Vec<String> = Vec::new();
     /// Saved profiles (General → Profiles). Survives Restore page defaults.
     profiles: Vec<super::profiles::Profile> = Vec::new();
     // 3D mouse (#210)
@@ -233,6 +240,19 @@ impl Preferences {
         self.created_cases
             .retain(|case| Path::new(case).is_absolute());
         self.created_cases.truncate(super::case_check::MAX_CREATED);
+        // Full fingerprints only, once each.
+        let mut keys: Vec<String> = Vec::new();
+        for key in self
+            .trusted_keys
+            .iter()
+            .filter_map(|k| fluidcraft::signing::fingerprint(k))
+        {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        self.trusted_keys = keys;
+        self.signing_key = fluidcraft::signing::fingerprint(&self.signing_key).unwrap_or_default();
         // A unit that does not measure its quantity (a hand-edited file)
         // is dropped: the quantity follows the study's system.
         self.setup_units

@@ -476,6 +476,7 @@ mod table {
                 "trusted_environments",
                 "allowed_case_folders",
                 "created_cases",
+                "trusted_keys",
                 "profiles",
                 "spnav_calibrations"
             ]
@@ -2563,5 +2564,248 @@ mod gui_tests {
         ] {
             assert!(!super::super::profiles::HELD.contains(&key), "{key}");
         }
+    }
+
+    /// A case signed with a new key in a throwaway keyring, and that key's
+    /// fingerprint. Without GnuPG the test fails; `None` only when
+    /// `FLUIDCRAFT_SKIP_GPG_TESTS` is set on purpose.
+    fn signed_case(code: &str) -> Option<(tempfile::TempDir, tempfile::TempDir, String)> {
+        let Some(program) = ["/usr/bin/gpg", "/usr/local/bin/gpg"]
+            .into_iter()
+            .find(|p| Path::new(p).is_file())
+        else {
+            assert!(
+                std::env::var_os("FLUIDCRAFT_SKIP_GPG_TESTS").is_some(),
+                "GnuPG is needed for the signing tests: install it, or set FLUIDCRAFT_SKIP_GPG_TESTS=1 to skip them on purpose"
+            );
+            return None;
+        };
+        let home = crate::test_dirs::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let made = std::process::Command::new(program)
+            .arg("--homedir")
+            .arg(home.path())
+            .args(["--batch", "--passphrase", "", "--quick-gen-key"])
+            .args([
+                "Case Signer <signer@example.invalid>",
+                "ed25519",
+                "sign",
+                "never",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .ok()?;
+        assert!(made.success());
+        let gpg = fluidcraft::signing::Gpg::find()
+            .expect("GnuPG runs")
+            .with_home(home.path());
+        let key = gpg.secret_keys().unwrap()[0].fingerprint.clone();
+        let (case, _) = case_with(&[("0/U", code)]);
+        gpg.sign_case(case.path(), &key).unwrap();
+        let _ = std::process::Command::new("gpgconf")
+            .arg("--homedir")
+            .arg(home.path())
+            .args(["--kill", "all"])
+            .status();
+        Some((case, home, key))
+    }
+
+    #[test]
+    fn code_in_a_case_signed_by_a_trusted_key_runs_under_always() {
+        use fluidcraft::case_scan::CodePolicy;
+        let Some((case, _home, key)) = signed_case("inlet { type codedFixedValue; }\n") else {
+            return;
+        };
+        let mut app = without_environment_question();
+        app.prefs.run_code_in_cases = CodePolicy::Always;
+        // Not trusted yet: asked, and the question says why.
+        assert!(app.allow_case_for(mesh(case.path())).is_none());
+        let signature = app
+            .prefs_dialog
+            .case_check
+            .as_ref()
+            .unwrap()
+            .signature
+            .clone();
+        let signature = signature.unwrap();
+        assert!(
+            signature.starts_with("This case was signed on 20")
+                && signature.ends_with(&format!(
+                    "by a key you have not said to trust ({key}). Add it in Preferences → Security only if you know whose it is."
+                )),
+            "{signature}"
+        );
+        app.prefs_dialog.case_check = None;
+        app.prefs.trusted_keys = vec![key.clone()];
+        assert!(
+            app.allow_case_for(mesh(case.path())).is_some(),
+            "trusted and unchanged"
+        );
+        // Ask still asks, and says the case is signed.
+        app.prefs.run_code_in_cases = CodePolicy::Ask;
+        assert!(app.allow_case_for(mesh(case.path())).is_none());
+        let signature = app
+            .prefs_dialog
+            .case_check
+            .take()
+            .unwrap()
+            .signature
+            .unwrap();
+        assert!(
+            signature.ends_with(&format!(
+                "by a key you trust ({key}). An older signed copy of a case also verifies: check the date."
+            )),
+            "{signature}"
+        );
+        // Changed after signing: asked again.
+        app.prefs.run_code_in_cases = CodePolicy::Always;
+        std::fs::write(case.path().join("0/U"), "inlet { type codedMixed; }\n").unwrap();
+        assert!(app.allow_case_for(mesh(case.path())).is_none());
+        assert_eq!(
+            app.prefs_dialog
+                .case_check
+                .take()
+                .unwrap()
+                .signature
+                .as_deref(),
+            Some("This case's files changed since it was signed.")
+        );
+    }
+
+    #[test]
+    fn sign_on_save_signs_code_only_after_it_was_allowed() {
+        let ctx = context();
+        let (_case, at) = case_with(&[("0/U", "inlet { type codedFixedValue; }\n")]);
+        let mut app = without_environment_question();
+        app.case = at.to_string_lossy().into_owned();
+        app.prefs.sign_on_save = true;
+        app.prefs.signing_key = "0000000000000000000000000000000000000000".into();
+        let signed = |app: &mut Workspace| {
+            app.sign_after_save();
+            app.prefs_dialog
+                .signing
+                .take()
+                .expect("signing started")
+                .recv()
+                .unwrap()
+        };
+        let refused = signed(&mut app).unwrap_err();
+        assert!(
+            refused.starts_with("it holds code you have not allowed (0/U, line 1)"),
+            "{refused}"
+        );
+        // Allow once in the case question records what was shown.
+        frame(&mut app, &ctx, vec![]);
+        app.launch_command(mesh(&at));
+        assert!(app.case_check_pending());
+        frame(&mut app, &ctx, vec![]);
+        settled(&mut app, &ctx);
+        tab_to(&mut app, &ctx, "Allow once");
+        press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(!app.case_check_pending());
+        let after = signed(&mut app);
+        assert!(
+            !after
+                .as_ref()
+                .is_err_and(|e| e.starts_with("it holds code you have not allowed")),
+            "{after:?}"
+        );
+        // Changed since it was allowed: refused again.
+        std::fs::write(at.join("0/U"), "inlet { type codedMixed; }\n").unwrap();
+        assert!(signed(&mut app)
+            .unwrap_err()
+            .starts_with("it holds code you have not allowed"));
+    }
+
+    #[test]
+    fn signing_is_off_until_a_key_and_sign_on_save_are_chosen() {
+        let (case, _) = case_with(&[("system/controlDict", "application foamRun;\n")]);
+        let mut app = Workspace {
+            case: case.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert!(!app.prefs.sign_on_save && app.prefs.signing_key.is_empty());
+        app.sign_after_save();
+        assert!(app.prefs_dialog.signing.is_none(), "off by default");
+        app.prefs.sign_on_save = true;
+        app.sign_after_save();
+        assert!(app.prefs_dialog.signing.is_none(), "no key chosen");
+        app.prefs.signing_key = "0000000000000000000000000000000000000000".into();
+        app.case.clear();
+        app.sign_after_save();
+        assert!(app.prefs_dialog.signing.is_none(), "no case folder");
+    }
+
+    #[test]
+    fn a_trusted_key_is_a_full_fingerprint_typed_or_kept() {
+        let mut app = Workspace::default();
+        app.prefs_dialog.trust_typed = "A9591F8A065C19A8".into();
+        app.trust_typed_key();
+        assert!(app.prefs.trusted_keys.is_empty());
+        assert!(app.prefs_dialog.trust_note.is_some());
+        assert_eq!(
+            app.prefs_dialog.trust_typed, "A9591F8A065C19A8",
+            "kept to fix"
+        );
+        app.prefs_dialog.trust_typed = "45b8 5402 dc2e d2fe 6589 4aa6 a959 1f8a 065c 19a8".into();
+        app.trust_typed_key();
+        app.prefs_dialog.trust_typed = "45B85402DC2ED2FE65894AA6A9591F8A065C19A8".into();
+        app.trust_typed_key();
+        assert_eq!(
+            app.prefs.trusted_keys,
+            ["45B85402DC2ED2FE65894AA6A9591F8A065C19A8"]
+        );
+        assert!(app.prefs_dialog.trust_note.is_none());
+        assert!(app.prefs_dialog.trust_typed.is_empty());
+        // A hand-edited file keeps only full fingerprints, once each.
+        let prefs = Preferences {
+            trusted_keys: vec![
+                "45b85402dc2ed2fe65894aa6a9591f8a065c19a8".into(),
+                "45B85402DC2ED2FE65894AA6A9591F8A065C19A8".into(),
+                "short".into(),
+            ],
+            signing_key: "Ada".into(),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(
+            prefs.trusted_keys,
+            ["45B85402DC2ED2FE65894AA6A9591F8A065C19A8"]
+        );
+        assert_eq!(prefs.signing_key, "", "a name is not a key");
+    }
+
+    #[test]
+    fn the_signing_section_is_named_and_off() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_SECURITY;
+        let names = until(&mut app, &ctx, "signing", |names| {
+            names.iter().any(|n| n == "Signing key: None")
+        });
+        assert!(
+            names.iter().any(|n| n == "Sign cases when saving"),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "No keys are trusted yet."),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "Fingerprint to trust"),
+            "{names:?}"
+        );
+        app.prefs.trusted_keys = vec!["45B85402DC2ED2FE65894AA6A9591F8A065C19A8".into()];
+        until(&mut app, &ctx, "forget", |names| {
+            names
+                .iter()
+                .any(|n| n == "Forget key 45B85402DC2ED2FE65894AA6A9591F8A065C19A8")
+        });
     }
 }
