@@ -876,6 +876,9 @@ fn progress_shows_while_writing_and_cancel_leaves_the_existing_file_as_it_was() 
     frame_at(&mut app, &ctx, size, vec![]);
     click(&mut app, &ctx, size, Format::Gif.label());
     click(&mut app, &ctx, size, EXPORT);
+    // The export reports it started on a later frame; reading the status
+    // before that shows the step before it (#205). Wait for the report.
+    frame_until(&mut app, &ctx, size, |app| app.fields.export.running());
     assert_eq!(app.fields.status, "Exporting 5 frames to flow.gif…");
     // Two pictures through, then it waits.
     open.send(()).unwrap();
@@ -952,6 +955,9 @@ fn mp4_progress_counts_pictures_handed_over_then_says_the_file_is_being_finished
     click(&mut app, &ctx, size, EXPORT_VIDEO);
     frame_at(&mut app, &ctx, size, vec![]);
     click(&mut app, &ctx, size, EXPORT);
+    // The export reports it started on a later frame; reading the status
+    // before that shows the step before it (#205). Wait for the report.
+    frame_until(&mut app, &ctx, size, |app| app.fields.export.running());
     assert_eq!(app.fields.status, "Exporting 5 frames to flow.mp4…");
     // Two pictures go to the encoder, which holds them back from the
     // file; the progress still moves.
