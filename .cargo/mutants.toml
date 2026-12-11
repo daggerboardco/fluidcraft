@@ -26,4 +26,11 @@ exclude_re = [
     # Equivalent: with the interval equal to the time step, both arms save
     # every time step (count = steps, the m-th save at step m) (#160).
     "^src/run_control.rs:190:43: replace > with >= in RunControl::counted$",
+    # Timeout, not survival: replacing the != with == in the path-compression
+    # loop of root() makes it never terminate (i stays its own parent, and
+    # the loop condition never changes). The original loop terminates and is
+    # correct: parent[i] only moves toward the root, and each hop strictly
+    # decreases the parent distance for a non-root i. A test cannot kill it
+    # except by not finishing, so it is excluded (#201).
+    "^src/step_faces.rs:315:25: replace != with == in bodies_of::root$",
 ]
