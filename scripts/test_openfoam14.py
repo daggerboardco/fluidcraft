@@ -57,6 +57,11 @@ def main():
         for field in ['U', 'p', 'phi']:
             data = (case/'0.0002'/field).read_text()
             validate_saved_field(case, '0.0002', field)
+        # Every saved time must reach the case root, not just the latest
+        # (#291): the intermediate time proves the parallel path reconstructs
+        # the full history, as the serial path writes it.
+        for field in ['U', 'p', 'phi']:
+            validate_saved_field(case, '0.0001', field)
         assert 'Mesh OK' in run(['checkMesh', '-case', case, '-latestTime'])
         if ranks == 2:
             assert (case/'processor0').is_dir() and (case/'processor1').is_dir()

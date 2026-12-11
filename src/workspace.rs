@@ -538,7 +538,10 @@ mod tests {
                 "foamDictionary: foamDictionary -case 'CASE' system/decomposeParDict -entry numberOfSubdomains -set 2",
                 "decomposePar: decomposePar -case 'CASE'",
                 "foamRun: mpirun -np 2 foamRun -case 'CASE' -parallel",
-                "reconstructPar: reconstructPar -case 'CASE' -latestTime",
+                // Every saved time is reconstructed, not only the latest
+                // (#291): the case root must hold the same history a serial
+                // solve writes.
+                "reconstructPar: reconstructPar -case 'CASE'",
             ]
         );
         for line in ["foamRun] on 2 ranks", "app] Case lock released"] {

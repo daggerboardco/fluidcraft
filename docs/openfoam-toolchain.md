@@ -12,7 +12,8 @@ It accepts only successful probes and reads both output streams.
 - The default solver is foamRun; the generated controlDict selects incompressibleFluid.
   Explicit solver executables remain supported.
 - One rank uses the serial path. Zero ranks fail. Two or more ranks use
-  mpirun -np N with the solver's -parallel flag, then reconstructPar -latestTime.
+  mpirun -np N with the solver's -parallel flag, then reconstructPar over every
+  saved time.
 - Reconstruction failure is fatal. Existing processor directories are not forcibly
   deleted; use a fresh case or manage prior decomposition explicitly.
 - Standard solver residual lines and legacy diagnostic blocks are parsed. Residual
@@ -20,7 +21,8 @@ It accepts only successful probes and reads both output streams.
 
 Old generated cases with only decomposeDict must be regenerated or migrated to the
 supported dictionary contract before parallel solving. No destructive migration is
-performed. Reconstruction guarantees only the latest saved time, not full time history.
+performed. Reconstruction reconstructs every saved time the solver wrote, so the
+case root holds the same time history a serial solve would have written (#291).
 
 ## OpenFOAM environment
 

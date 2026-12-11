@@ -364,7 +364,9 @@ async fn second_order_keeps_the_wake_sharper_than_first_order() {
     for advection in [Advection::FirstOrder, Advection::SecondOrder] {
         let dir = test_dirs::tempdir().unwrap();
         let s = solve(dir.path(), &[], advection, 1.5).await;
-        // The run reconstructs only its last time from the ranks.
+        // The solve reconstructs every saved time from the ranks (#291);
+        // this re-runs reconstruction over the times from 1.0 s on as a
+        // safeguard — reconstructPar overwrites existing times in place.
         let out = std::process::Command::new("reconstructPar")
             .args(["-time", "1:"])
             .current_dir(&s.case)
