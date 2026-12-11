@@ -2550,6 +2550,71 @@ fn fit_region_192_scenes() {
     }
 }
 
+/// #240: the one Home orientation every 3D view shares, as
+/// `view-menu-look-at-plane.png` and `home-orientation-results.png`:
+/// the View → Camera and surface menu open on the Results view, with
+/// "Look at plane" beside the camera actions; and the Results view after
+/// Home with an X plane selected in the slices — turned away and zoomed
+/// in beforehand, Home puts it back at the Geometry view's shared
+/// orientation with fit zoom and zero pan, not facing the selected plane.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn home_orientation_240_scenes() {
+    use fluidcraft::section::Axis;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    // The Results status line changes at most every 0.3 s.
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(350));
+    let tmp = SceneFolder::new("home-orientation-240");
+
+    // The View → Camera and surface menu open on the Results view: "Look
+    // at plane" faces the selected plane, the action Home used to do
+    // there (#240).
+    let mut shot = Shot::new();
+    let mut app = results(&mut shot, tmp.path());
+    settle();
+    shot.click(&mut app, "View");
+    shot.click(&mut app, "Camera and surface");
+    shot.snap(&mut app, &dir, "view-menu-look-at-plane");
+
+    // The Results view after Home with an X plane selected in the slices:
+    // the one orientation every 3D view shares — the Geometry view's —
+    // whatever plane is selected, not facing the selected plane (#240).
+    let mut shot = Shot::new();
+    let mut app = results(&mut shot, tmp.path());
+    app.fields.set_plane(Axis::X, 0.5);
+    // Turned away from the plane and zoomed in, so Home's effect is the
+    // whole picture.
+    (app.fields.yaw, app.fields.pitch, app.fields.roll) = (2.0, 1.0, 0.7);
+    app.fields.zoom = 4.0;
+    settle();
+    shot.tab_to(&mut app, "Field section view");
+    shot.frame(
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Home,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    // The self-check: Home gives the one shared orientation — level, at
+    // fit zoom — not facing the selected plane (#240).
+    assert_eq!(
+        (app.fields.yaw, app.fields.pitch),
+        (super::HOME_YAW, super::HOME_PITCH),
+        "Home gives the one shared orientation, whatever plane is selected"
+    );
+    assert_eq!(app.fields.roll, 0.0, "Home is level");
+    assert_eq!(app.fields.zoom, 1.0, "Home fits");
+    settle();
+    shot.snap(&mut app, &dir, "home-orientation-results");
+}
+
 /// A Plane's handle in the Results view (#195), as `plane-handle-*.png` at
 /// 1280×800 and 900×600: Plane 1 selected by a click on it in the view,
 /// with its handle; a drag of the handle in progress, its offset shown as a
