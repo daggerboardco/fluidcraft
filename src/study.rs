@@ -1737,6 +1737,50 @@ mod tests {
         Ok(())
     }
 
+    /// The document Open Recent opens for a Study folder is the recorded
+    /// one only when it is there and is this study's: a document beside
+    /// the folder counts only while its own record points back to the
+    /// folder, and a folder recorded as the document is not a document.
+    #[test]
+    fn only_a_recorded_document_that_is_this_studies_own_is_opened() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (_, root) = Study::create(place.path(), "Rec")?;
+        let canonical = fs::canonicalize(place.path())?;
+
+        // Beside the folder, but its own record does not point back:
+        // not opened.
+        fs::write(
+            root.join(MARKER),
+            serde_json::json!({"format": 1, "name": "Rec", "document": "../Other.flc", "saved": true})
+                .to_string(),
+        )?;
+        fs::write(place.path().join("Other.flc"), "not a study record")?;
+        assert_eq!(study_document(&root)?, None);
+
+        // A recorded document that is there and is this study's is
+        // opened.
+        fs::write(
+            root.join(MARKER),
+            serde_json::json!({"format": 1, "name": "Rec", "document": "Rec.flc", "saved": true})
+                .to_string(),
+        )?;
+        fs::write(root.join("Rec.flc"), "x")?;
+        assert_eq!(
+            study_document(&root)?,
+            Some(canonical.join("Rec").join("Rec.flc"))
+        );
+
+        // A folder recorded as the document is not a document.
+        fs::write(
+            root.join(MARKER),
+            serde_json::json!({"format": 1, "name": "Rec", "document": "Dir.flc", "saved": true})
+                .to_string(),
+        )?;
+        fs::create_dir(root.join("Dir.flc"))?;
+        assert_eq!(study_document(&root)?, None);
+        Ok(())
+    }
+
     /// A document whose folder is a regular file cannot reach a Study
     /// folder: the walk to it either reports the folder missing or fails
     /// on the way, and a step that is only `.` or `..` is never stat'ed.
