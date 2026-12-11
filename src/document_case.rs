@@ -176,12 +176,15 @@ mod tests {
         assert_eq!(read(&mut doc)?, 0);
         capture_for_recovery(&mut doc, case.path())?;
         assert_eq!(doc.manifest().assets, before);
-        // Same size, new content: read again.
-        fs::write(&field, "again")?;
+        // New content of a different size: read again. (A same-size rewrite
+        // would leave detection resting on the two writes landing in
+        // different clock ticks, which coarse-granularity file systems do
+        // not guarantee.)
+        fs::write(&field, "again!")?;
         assert_eq!(read(&mut doc)?, 1);
         let mut bytes = Vec::new();
         doc.read_asset("case/1/U", &mut bytes)?;
-        assert_eq!(bytes, b"again");
+        assert_eq!(bytes, b"again!");
         // The capture lock is gone afterwards and inspection was never refused.
         assert!(!case.path().join(".fluidcraft-run.lock").exists());
         // An identical snapshot is not written again; a changed one is.
