@@ -654,3 +654,108 @@ fn only_two_eight_digit_dates_are_compared() {
     assert!(!is_older("20261008", "2026100"));
     assert!(!is_older("abc", "xyz"));
 }
+
+/// The system's name for a sentence: the Ubuntu version when there is
+/// one, "Ubuntu" when there is not, and the other distros as themselves.
+#[test]
+fn the_distro_names_itself_for_a_sentence() {
+    let ubuntu = Distro::Ubuntu {
+        version: "26.04".into(),
+        codename: "resolute".into(),
+    };
+    assert_eq!(ubuntu.name(), "Ubuntu 26.04");
+    let bare = Distro::Ubuntu {
+        version: String::new(),
+        codename: String::new(),
+    };
+    assert_eq!(bare.name(), "Ubuntu");
+    assert_eq!(Distro::Arch.name(), "Arch Linux");
+    assert_eq!(
+        Distro::Other("Fedora Linux 43".into()).name(),
+        "Fedora Linux 43"
+    );
+}
+
+/// The detail is the system's own words, when there are any: an empty
+/// detail is no detail at all, and an outcome without words has none.
+#[test]
+fn the_detail_is_the_system_words_when_there_are_any() {
+    let failed = |detail: &str| Outcome::Failed {
+        step: None,
+        installing: false,
+        downloading: false,
+        detail: detail.into(),
+    };
+    assert_eq!(failed("").detail(), None);
+    assert_eq!(
+        failed("E: stand-in failure").detail(),
+        Some("E: stand-in failure")
+    );
+    assert_eq!(Outcome::NotAllowed(String::new()).detail(), None);
+    assert_eq!(
+        Outcome::NotOffered("apt's words".into()).detail(),
+        Some("apt's words")
+    );
+    assert_eq!(Outcome::Installed.detail(), None);
+}
+
+/// Only apt's real "not offered" words match, in full: half of a pattern
+/// — one side of an `&&` — matches nothing.
+#[test]
+fn only_the_real_not_offered_apt_words_match() {
+    assert!(not_offered("E: Unable to locate package openfoam14"));
+    assert!(not_offered("E: Version '20261008' was not found"));
+    assert!(not_offered(
+        "E: Package 'openfoam14' has no installation candidate"
+    ));
+    // Half-matches: one side of each pattern without the other.
+    assert!(!not_offered(
+        "E: Version '20261008' is unavailable elsewhere"
+    ));
+    assert!(!not_offered("E: Package 'openfoam14' was not found"));
+    assert!(!not_offered(
+        "E: Something else has no installation candidate"
+    ));
+    // Without the error prefix: not an apt error at all.
+    assert!(!not_offered("Unable to locate package openfoam14"));
+}
+
+/// The report maps what the script said: a clean exit without "done" is
+/// not a success, and "not offered" names the package source only at a
+/// step that could be cancelled.
+#[test]
+fn the_report_needs_done_and_a_cancellable_step_to_name_the_source() {
+    let steps = UBUNTU_STEPS;
+    // Exited 0 without reporting done: not installed.
+    let mut report = Report::default();
+    report.take(Line::Out("fluidcraft:started".into()), &steps);
+    let outcome = report.outcome(Some(0), &steps);
+    assert!(!matches!(outcome, Outcome::Installed), "{outcome:?}");
+    assert!(
+        matches!(outcome, Outcome::Failed { step: None, .. }),
+        "{outcome:?}"
+    );
+    // The package not in the lists, at a step that could be cancelled:
+    // the source is named.
+    let mut report = Report::default();
+    report.take(Line::Out("fluidcraft:started".into()), &steps);
+    report.take(Line::Out("fluidcraft:step 2".into()), &steps);
+    report.take(
+        Line::Err("E: Unable to locate package openfoam14".into()),
+        &steps,
+    );
+    let outcome = report.outcome(Some(1), &steps);
+    assert!(matches!(outcome, Outcome::NotOffered(_)), "{outcome:?}");
+    // The same words with no step reported: a plain failure.
+    let mut report = Report::default();
+    report.take(Line::Out("fluidcraft:started".into()), &steps);
+    report.take(
+        Line::Err("E: Unable to locate package openfoam14".into()),
+        &steps,
+    );
+    let outcome = report.outcome(Some(1), &steps);
+    assert!(
+        matches!(outcome, Outcome::Failed { step: None, .. }),
+        "{outcome:?}"
+    );
+}
