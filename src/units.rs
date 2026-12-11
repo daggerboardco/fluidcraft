@@ -1134,6 +1134,15 @@ mod tests {
         assert_eq!(LengthUnit::Millimetre.decimals_for(6), 3);
         assert_eq!(LengthUnit::Metre.decimals_for(6), 6);
         assert_eq!(LengthUnit::Inch.decimals_for(6), 4);
+        // The places a model-sized value suits, per unit (#201).
+        assert_eq!(LengthUnit::Millimetre.decimals(), 2);
+        assert_eq!(LengthUnit::Centimetre.decimals(), 3);
+        assert_eq!(LengthUnit::Inch.decimals(), 3);
+        assert_eq!(LengthUnit::Metre.decimals(), 4);
+        assert_eq!(LengthUnit::Foot.decimals(), 4);
+        // Exactly half of the last kept place is not zeroed: it rounds up
+        // to one in that place, so the value is still shown (#201).
+        assert_eq!(LengthUnit::Metre.format(0.0005, 3), "0.001 m");
         let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
         assert!(close(LengthUnit::Millimetre.step(0.01), 10.0));
         assert!(close(LengthUnit::Centimetre.step(0.01), 1.0));
@@ -1296,6 +1305,26 @@ mod system_tests {
         assert!(close(si(Unit::PoundPerCubicFoot, 1.0), 16.018463373960138));
         assert!(close(si(Unit::BtuPerPoundFahrenheit, 1.0), 4186.8));
         assert!(close(si(Unit::PoundForceInch, 1.0), 0.1129848290276167));
+        // The round trip cannot check a factor: to_si and from_si would
+        // carry the same wrong factor both ways. Each unit's factor is
+        // pinned to its SI value here (#201).
+        assert!(close(si(Unit::CubicMetrePerHour, 1.0), 1.0 / 3600.0));
+        assert!(close(si(Unit::PoundPerCubicInch, 1.0), 27679.904710203125));
+        assert!(close(si(Unit::SquareFootPerSecond, 1.0), 0.09290304));
+        assert!(close(si(Unit::SquareInchPerSecond, 1.0), 0.00064516));
+        assert!(close(si(Unit::PoundForceFoot, 1.0), 1.3558179483314003));
+        assert!(close(si(Unit::SquareFoot, 1.0), 0.09290304));
+        assert!(close(si(Unit::SquareInch, 1.0), 0.00064516));
+        assert!(close(si(Unit::CubicFoot, 1.0), 0.028316846592000004));
+        assert!(close(si(Unit::CubicInch, 1.0), 1.6387064e-5));
+        assert!(close(si(Unit::BtuPerHourSquareFoot, 1.0), 3.1545907450630484));
+        assert!(close(si(Unit::BtuPerSecondSquareInch, 1.0), 1635339.8422406844));
+        assert!(close(si(Unit::WattPerSquareInch, 1.0), 1550.0031000062002));
+        assert!(close(si(Unit::BtuPerHour, 1.0), 0.2930710701722222));
+        assert!(close(
+            si(Unit::BtuPerHourSquareFootFahrenheit, 1.0),
+            5.678263341113487
+        ));
         for quantity in Quantity::ALL {
             for unit in quantity.units() {
                 for value in [-3.5, 0.0, 0.25, 1234.5] {
