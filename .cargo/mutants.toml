@@ -55,4 +55,16 @@ exclude_re = [
     # Equivalent: || differs from && only at size == 0 (the same coincident
     # vertices, grouped identically by either step) or at an infinite size,
     '^src/step_faces.rs:305:29: replace && with \|\| in bodies_of$',
+    # Not deterministically testable: the bound only limits how far the
+    # check walks into the location's readdir, and the conflicting folder
+    # must land past it in readdir order. Readdir order is filesystem-
+    # dependent (hash order, not creation order), so no test can place the
+    # conflicting study folder past entry 100, let alone 1010, on demand
+    # (#201).
+    "^src/study.rs:1021:56: replace \\* with \\+ in adoption_problem$",
+    # The same bound and the same reason as the + mutant above: take(100)
+    # differs from take(10000) only when the conflicting folder lands past
+    # the 100th entry in readdir order, which is filesystem-dependent
+    # (#201).
+    "^src/study.rs:1021:56: replace \\* with / in adoption_problem$",
 ]
