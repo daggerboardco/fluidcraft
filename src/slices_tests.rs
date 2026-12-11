@@ -208,3 +208,10 @@ fn naming_continues_from_loaded_names_without_next() {
     let id = s.add_default(&BOUNDS).unwrap();
     assert_eq!(s.get(id).unwrap().name, "Plane 8");
 }
+
+/// The colour scale's choices keep their labels: the combo box shows them.
+#[test]
+fn the_range_choices_keep_their_labels() {
+    assert_eq!(Range::Visible.label(), "All visible planes");
+    assert_eq!(Range::Selected.label(), "Selected plane");
+}

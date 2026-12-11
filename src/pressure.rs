@@ -378,4 +378,16 @@ mod tests {
         assert!(case_density(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// An error that is not "missing" surfaces: a case path that is not a
+    /// directory cannot have its material read, and must not be reported
+    /// as a case without one.
+    #[test]
+    fn a_case_path_that_is_not_a_directory_fails_reading_its_material() {
+        let test_dir = crate::test_dirs::tempdir().unwrap();
+        let not_a_dir = test_dir.path().join("file");
+        std::fs::write(&not_a_dir, b"x").unwrap();
+        let err = case_density(&not_a_dir).unwrap_err().to_string();
+        assert!(err.contains("reading the case's material"), "{err}");
+    }
 }

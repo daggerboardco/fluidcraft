@@ -1682,6 +1682,234 @@ mod tests {
         Ok(())
     }
 
+    /// The document a study saves to is the one its marker records while
+    /// that record is unsaved, even when the recorded document is not
+    /// there: an unsaved record gives way only to a claim, never to
+    /// absence.
+    #[test]
+    fn an_unsaved_record_names_its_document_even_when_it_is_not_there() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (study, root) = Study::create(place.path(), "One")?;
+        fs::write(
+            root.join(MARKER),
+            serde_json::json!({"format": 1, "name": "One", "document": "Other.flc", "saved": false})
+                .to_string(),
+        )?;
+        let canonical = fs::canonicalize(&root)?;
+        assert_eq!(study.document(&root)?, canonical.join("Other.flc"));
+        assert_ne!(study.document(&root)?, root.join("One.flc"));
+        Ok(())
+    }
+
+    /// Recording a document over a record of another document rewrites the
+    /// marker, saved or not: a study has one document, and the new record
+    /// replaces the old one while the old document is not there.
+    #[test]
+    fn recording_a_document_replaces_a_record_of_another() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (_, root) = Study::create(place.path(), "Rew")?;
+        // The old record names a document that is not there, and was saved.
+        fs::write(
+            root.join(MARKER),
+            serde_json::json!({"format": 1, "name": "Rew", "document": "Old.flc", "saved": true})
+                .to_string(),
+        )?;
+        Study::record_document(&root, &root.join("New.flc"))?;
+        let marker: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(root.join(MARKER))?)?;
+        assert_eq!(marker["document"], serde_json::json!("New.flc"));
+        assert_eq!(marker["saved"], serde_json::json!(true));
+        Ok(())
+    }
+
+    /// Recording the same document again changes nothing: the marker is not
+    /// rewritten, down to its bytes.
+    #[test]
+    fn recording_the_same_document_again_changes_nothing() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (_, root) = Study::create(place.path(), "Same")?;
+        let marker =
+            serde_json::json!({"format": 1, "name": "Same", "document": "Same.flc", "saved": true});
+        let pretty = format!("{}\n", serde_json::to_string_pretty(&marker)?);
+        fs::write(root.join(MARKER), &pretty)?;
+        Study::record_document(&root, &root.join("Same.flc"))?;
+        assert_eq!(fs::read_to_string(root.join(MARKER))?, pretty);
+        Ok(())
+    }
+
+    /// A save is refused when it would write over a document another
+    /// study records: the check reads the marker of every folder beside
+    /// the new one, so a record in a sibling folder is enough.
+    #[test]
+    fn a_save_over_another_studies_recorded_document_is_refused() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (_, other) = Study::create(place.path(), "Other")?;
+        // The sibling study records ../Pick.flc: the document Pick.flc
+        // beside its Study folder.
+        fs::write(
+            other.join(MARKER),
+            serde_json::json!({"format": 1, "name": "Other", "document": "../Pick.flc", "saved": true})
+                .to_string(),
+        )?;
+        let error = adoption_problem(place.path(), "Pick.flc").unwrap_err();
+        assert!(
+            error.to_string().contains("document of the study"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    /// The file cap counts every file visited into a study, from wherever
+    /// the count starts: one file short of the cap, the next file is
+    /// refused.
+    #[test]
+    fn the_file_cap_counts_from_wherever_the_count_starts() -> Result<()> {
+        let case = crate::test_dirs::tempdir()?;
+        fs::write(case.path().join("a.txt"), "a")?;
+        fs::write(case.path().join("b.txt"), "b")?;
+        let target = crate::test_dirs::tempdir()?;
+        let mut copied = COPY_FILES - 1;
+        let error = copy_files(case.path(), case.path(), target.path(), &mut copied).unwrap_err();
+        assert!(error.to_string().contains("more than"), "{error}");
+        Ok(())
+    }
+
+    /// A Case folder holding a link is refused by the check Open and
+    /// recovery run, and that check must not pass silently.
+    #[cfg(unix)]
+    #[test]
+    fn a_case_folder_holding_a_link_is_refused() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let case = place.path().join("case");
+        fs::create_dir(&case)?;
+        let target = place.path().join("target.txt");
+        fs::write(&target, "x")?;
+        std::os::unix::fs::symlink(&target, case.join("link"))?;
+        let error = check_case_folder(&case).unwrap_err().to_string();
+        assert!(error.contains("was not used"), "{error}");
+        assert!(error.contains("link"), "{error}");
+        Ok(())
+    }
+
+    /// Opening a document other than the one the marker records: refused
+    /// while the recorded document is there and is this study's, and while
+    /// the record was never saved; accepted as a rename only when the
+    /// record was saved, its document is gone, and the names match.
+    #[test]
+    fn check_opened_refuses_unless_a_saved_record_gave_way() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (_, root) = Study::create(place.path(), "Main")?;
+        let other = root.join("Other.flc");
+        let marker = |saved: bool| {
+            serde_json::json!({"format": 1, "name": "Main", "document": "Main.flc", "saved": saved})
+                .to_string()
+        };
+
+        // The recorded document is there: another document is refused.
+        fs::write(root.join("Main.flc"), "x")?;
+        fs::write(root.join(MARKER), marker(true))?;
+        assert!(check_opened(&root, &other, "Main").is_err());
+
+        // The record was never saved: another document is refused even
+        // when its recorded document is gone.
+        fs::remove_file(root.join("Main.flc"))?;
+        fs::write(root.join(MARKER), marker(false))?;
+        assert!(check_opened(&root, &other, "Main").is_err());
+
+        // Saved, recorded document gone, same name: the new document is
+        // the renamed study's, accepted.
+        fs::write(root.join(MARKER), marker(true))?;
+        assert!(check_opened(&root, &other, "Main").is_ok());
+        Ok(())
+    }
+
+    /// The document Open Recent opens for a Study folder is the recorded
+    /// one only when it is there and is this study's: a document beside
+    /// the folder counts only while its own record points back to the
+    /// folder, and a folder recorded as the document is not a document.
+    #[test]
+    fn only_a_recorded_document_that_is_this_studies_own_is_opened() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (_, root) = Study::create(place.path(), "Rec")?;
+        let canonical = fs::canonicalize(place.path())?;
+
+        // Beside the folder, but its own record does not point back:
+        // not opened.
+        fs::write(
+            root.join(MARKER),
+            serde_json::json!({"format": 1, "name": "Rec", "document": "../Other.flc", "saved": true})
+                .to_string(),
+        )?;
+        fs::write(place.path().join("Other.flc"), "not a study record")?;
+        assert_eq!(study_document(&root)?, None);
+
+        // A recorded document that is there and is this study's is
+        // opened.
+        fs::write(
+            root.join(MARKER),
+            serde_json::json!({"format": 1, "name": "Rec", "document": "Rec.flc", "saved": true})
+                .to_string(),
+        )?;
+        fs::write(root.join("Rec.flc"), "x")?;
+        assert_eq!(
+            study_document(&root)?,
+            Some(canonical.join("Rec").join("Rec.flc"))
+        );
+
+        // A folder recorded as the document is not a document.
+        fs::write(
+            root.join(MARKER),
+            serde_json::json!({"format": 1, "name": "Rec", "document": "Dir.flc", "saved": true})
+                .to_string(),
+        )?;
+        fs::create_dir(root.join("Dir.flc"))?;
+        assert_eq!(study_document(&root)?, None);
+        Ok(())
+    }
+
+    /// A document whose folder is a regular file cannot reach a Study
+    /// folder: the walk to it either reports the folder missing or fails
+    /// on the way, and a step that is only `.` or `..` is never stat'ed.
+    #[test]
+    fn a_document_inside_a_regular_file_never_reaches_a_study_folder() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let blocker = place.path().join("notes.txt");
+        fs::write(&blocker, "x")?;
+        let document = blocker.join("doc.flc");
+        // A `..` step is skipped, so the Study folder is reported missing
+        // rather than as an error from the walk.
+        let mut ghost = Study::new("Ghost");
+        ghost.folder = "..".into();
+        assert!(matches!(
+            ghost.open_root(&document)?,
+            StudyFolder::Missing(_)
+        ));
+        // A step that is not `.` or `..` is checked, and a path that
+        // cannot be walked is an error, not a missing folder.
+        let mut walker = Study::new("Walker");
+        walker.folder = "Real".into();
+        assert!(walker.open_root(&document).is_err());
+        Ok(())
+    }
+
+    /// The active Scenario's Case folder is named by reference, and only
+    /// that reference resolves: another reference names no Case folder.
+    #[test]
+    fn the_case_reference_names_the_active_scenario_only() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (study, root) = Study::create(place.path(), "Ref")?;
+        assert_eq!(
+            study.case_reference().as_deref(),
+            Some("Design 1/Scenario 1")
+        );
+        assert_eq!(
+            study.referenced_case(&root, "Design 1/Scenario 1"),
+            Some(root.join(FIRST_DESIGN).join(FIRST_SCENARIO))
+        );
+        assert_eq!(study.referenced_case(&root, "Design 9/Scenario 9"), None);
+        Ok(())
+    }
+
     /// A document name of dots only before `.flc` is refused, and so are
     /// bidirectional control characters in study, Design and Scenario names.
     #[test]

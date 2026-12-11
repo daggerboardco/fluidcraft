@@ -1447,6 +1447,25 @@ mod lock_tests {
         assert_eq!(clear_stale_lock(case.path()).unwrap(), StaleLock::Cleared);
     }
 
+    /// A lock that clear_stale_lock cleared (or found absent) is simply
+    /// retried: the judged branch — with its test hook — belongs to locks
+    /// that could not be cleared, so clearing one never runs the hook.
+    #[test]
+    fn a_cleared_lock_never_takes_the_judged_branch() {
+        let case = crate::test_dirs::tempdir().unwrap();
+        write_lock(case.path(), &dead_owner(LockPurpose::Capture));
+        let judged = std::rc::Rc::new(std::cell::RefCell::new(false));
+        let flag = judged.clone();
+        CLEAR_JUDGED
+            .with(|hook| *hook.borrow_mut() = Some(Box::new(move || *flag.borrow_mut() = true)));
+        let lock = RunLock::acquire(case.path()).expect("stale lock cleared");
+        drop(lock);
+        assert!(
+            !*judged.borrow(),
+            "a cleared lock must not take the judged branch"
+        );
+    }
+
     #[test]
     fn a_lock_without_an_owner_or_with_a_tool_in_the_case_is_kept() {
         let case = crate::test_dirs::tempdir().unwrap();

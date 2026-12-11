@@ -26,4 +26,86 @@ exclude_re = [
     # Equivalent: with the interval equal to the time step, both arms save
     # every time step (count = steps, the m-th save at step m) (#160).
     "^src/run_control.rs:190:43: replace > with >= in RunControl::counted$",
+    # Timeout, not survival: replacing the != with == in the path-compression
+    # loop of root() makes it never terminate (i stays its own parent, and
+    # the loop condition never changes). The original loop terminates and is
+    # correct: parent[i] only moves toward the root, and each hop strictly
+    # decreases the parent distance for a non-root i. A test cannot kill it
+    # except by not finishing, so it is excluded (#201).
+    "^src/step_faces.rs:315:25: replace != with == in bodies_of::root$",
+    # Equivalent in practice: the two comparisons differ only at the exact
+    # instant of the deadline, where the mutant sleeps one more 10 ms and
+    # may then read the child's status instead of killing it. No test can
+    # reach that instant on purpose, and the loop ends the same way within
+    # one sleep either way (#201).
+    "^src/step_units.rs:127:51: replace < with <= in converter_version$",
+    # Equivalent: the buffer size only changes how many bytes are read at
+    # once; the scan is byte-driven and its result does not depend on the
+    # chunk size (#201).
+    '^src/step_units.rs:258:35: replace \* with \+ in Scan::feed$',
+    # Equivalent: the filter only drops flow rates that do not come in; a
+    # boundary at exactly 0 m³/s would add 0.0 to the sum, so the total
+    # rate and the branch taken are unchanged (#201).
+    "^src/internal_flow.rs:1203:24: replace > with >= in flow_through_time_with$",
+    # Equivalent: size is never negative, so >= differs from > only at
+    # size == 0, where every vertex coincides and both steps (0 and 1)
+    # group the vertices identically; only NaN or infinite coordinates,
+    # which no valid model carries, could tell them apart (#201).
+    "^src/step_faces.rs:305:24: replace > with >= in bodies_of$",
+    # Equivalent: || differs from && only at size == 0 (the same coincident
+    # vertices, grouped identically by either step) or at an infinite size,
+    '^src/step_faces.rs:305:29: replace && with \|\| in bodies_of$',
+    # Not deterministically testable: the bound only limits how far the
+    # check walks into the location's readdir, and the conflicting folder
+    # must land past it in readdir order. Readdir order is filesystem-
+    # dependent (hash order, not creation order), so no test can place the
+    # conflicting study folder past entry 100, let alone 1010, on demand
+    # (#201).
+    "^src/study.rs:1021:56: replace \\* with \\+ in adoption_problem$",
+    # The same bound and the same reason as the + mutant above: take(100)
+    # differs from take(10000) only when the conflicting folder lands past
+    # the 100th entry in readdir order, which is filesystem-dependent
+    # (#201).
+    "^src/study.rs:1021:56: replace \\* with / in adoption_problem$",
+    # Equivalent: the default method body is already `Paths::default()`, so
+    # the mutant produces the same code (#201).
+    '^src/solver_setup.rs:616:9: replace Host::paths -> Paths with Default::default\(\)$',
+    # Not test-reachable: the only error `run()` returns on a path a test
+    # can reach is `Cancelled` itself (a cancel before the setup starts).
+    # The remaining error paths — an io error from `child.wait()` and a
+    # runtime build failure — cannot be forced from a test, so every
+    # test-reachable error already takes the Cancelled arm (#201).
+    '^src/solver_setup.rs:1146:35: replace match guard error.is::<crate::cancellation::Cancelled>\(\) with true in Running::start$',
+    # Not deterministically testable: `System::installed_pack` queries the
+    # real package manager (`dpkg-query`/`pacman`); whether it answers Some
+    # depends on whether the solver package is installed on the test
+    # machine, so no test can assert a fixed answer without failing on a
+    # machine without the package. Where the package is not installed a
+    # clean run is None too, so this mutant is equivalent there as well
+    # (#201).
+    "^src/solver_setup.rs:664:9: replace <impl Host for System>::installed_pack -> Option<String> with None$",
+    # The same real query and the same reason as the None mutant above:
+    # these differ from a clean run only on a machine where the solver
+    # package is installed, which no test can assume (#201).
+    '^src/solver_setup.rs:664:9: replace <impl Host for System>::installed_pack -> Option<String> with Some\(String::new\(\)\)$',
+    '^src/solver_setup.rs:664:9: replace <impl Host for System>::installed_pack -> Option<String> with Some\("xyzzy"\.into\(\)\)$',
+    # The same real query and the same reason: the parsers
+    # (`installed_version`/`arch_installed_pack`) reject every non-package
+    # answer, so these collapse `installed_pack` to None — the same as a
+    # clean run on a machine where the solver package is not installed
+    # (the CI runners and a fresh machine). They differ from a clean run
+    # only on a machine where the package is installed (#201).
+    "^src/solver_setup.rs:666:13: replace <impl Host for System>::installed_pack::output -> Option<String> with None$",
+    '^src/solver_setup.rs:666:13: replace <impl Host for System>::installed_pack::output -> Option<String> with Some\(String::new\(\)\)$',
+    '^src/solver_setup.rs:666:13: replace <impl Host for System>::installed_pack::output -> Option<String> with Some\("xyzzy"\.into\(\)\)$',
+    # Not test-reachable: the arm needs the selected install's bashrc to be
+    # exactly the fixed absolute system path `/opt/openfoam14/etc/bashrc`,
+    # holding a readable install that parses as supported. A test runs
+    # unprivileged and cannot create a file at an absolute system path, and
+    # CI runners do not have it (#201).
+    '^src/solver_setup.rs:773:31: replace match guard bashrc == Path::new\(BASHRC\) with false in status$',
+    # The same reachability as the bashrc guard above: the inner
+    # comparisons are only reached through that arm (#201).
+    '^src/solver_setup.rs:774:27: replace match guard is_older\(&pack, PACK\) with false in status$',
+    '^src/solver_setup.rs:774:27: replace match guard is_older\(&pack, PACK\) with true in status$',
 ]

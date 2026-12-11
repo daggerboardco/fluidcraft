@@ -572,3 +572,97 @@ fn unassign_where_removes_only_the_matching_assignments() {
     );
     assert_eq!(materials.assignments().count(), 2);
 }
+
+/// The library names the Material DB Name shows (#201).
+#[test]
+fn library_names_are_the_dialog_names() {
+    assert_eq!(Library::Default.name(), "Default");
+    assert_eq!(Library::MyMaterials.name(), "My Materials");
+}
+
+/// check() refuses a blank name, a zero solid value and a source text
+/// past the readable length (#201).
+#[test]
+fn a_blank_name_zero_value_or_long_source_text_fails_the_check() {
+    let mut water = default(MaterialType::Fluid, "water");
+    water.name = "   ".into();
+    assert!(!water.check(), "a blank name");
+
+    let mut aluminium = default(MaterialType::Solid, "aluminium-6061-t6");
+    assert!(aluminium.check());
+    {
+        let MaterialData::Solid(solid) = &mut aluminium.data else {
+            panic!("a solid")
+        };
+        solid.density_kg_m3.value = 0.0;
+    }
+    assert!(!aluminium.check(), "a zero value");
+    {
+        let MaterialData::Solid(solid) = &mut aluminium.data else {
+            panic!("a solid")
+        };
+        solid.density_kg_m3.value = 2713.0;
+        solid.sources.get_mut("M").unwrap().licence = "x".repeat(MAX_TEXT + 1);
+    }
+    assert!(!aluminium.check(), "a source text past the limit");
+}
+
+/// A My Materials fluid has no Default group, even when its id is a
+/// Default fluid's (#201).
+#[test]
+fn a_my_materials_fluid_has_no_group() {
+    let mut mine = default(MaterialType::Fluid, "water");
+    mine.library = Library::MyMaterials;
+    mine.reference = reference(Library::MyMaterials, MaterialType::Fluid, "water");
+    assert_eq!(group(&mine), None);
+}
+
+/// An Environment at absolute zero is not valid (#201).
+#[test]
+fn an_environment_at_zero_kelvin_is_not_valid() {
+    let env = Environment {
+        temperature_k: 0.0,
+        ..Environment::default()
+    };
+    assert!(!env.valid());
+}
+
+/// assign keeps its key bounds: no empty key, the longest key still
+/// fits, and a full study takes no more (#201).
+#[test]
+fn assign_keeps_its_key_bounds() {
+    let water = default(MaterialType::Fluid, "water");
+    let mut study = StudyMaterials::default();
+    study.assign(&keys(&[""]), &water);
+    assert!(study.material_of("").is_none(), "an empty key");
+    let longest = "k".repeat(MAX_KEY);
+    study.assign(&keys(&[&longest]), &water);
+    assert!(study.material_of(&longest).is_some(), "the longest key");
+    let mut full = StudyMaterials::default();
+    let many: Vec<String> = (0..MAX_ASSIGNMENTS).map(|i| format!("k{i}")).collect();
+    full.assign(&many, &water);
+    assert_eq!(full.material_of("k0").unwrap().reference, water.reference);
+    full.assign(&keys(&["one too many"]), &water);
+    assert!(full.material_of("one too many").is_none(), "a full study");
+}
+
+/// take_version says whether the study had a Local copy that differed
+/// (#201): none, or one that is already the record, says no.
+#[test]
+fn take_version_says_only_a_differing_copy_is_taken() {
+    let water = default(MaterialType::Fluid, "water");
+    let mut study = StudyMaterials::default();
+    assert!(!study.take_version(&water), "no Local copy");
+    study.assign(&keys(&["body"]), &water);
+    assert!(!study.take_version(&water), "the copy is the record");
+}
+
+/// migrate_key refuses an empty target key (#201).
+#[test]
+fn migrate_key_refuses_an_empty_target_key() {
+    let water = default(MaterialType::Fluid, "water");
+    let mut study = StudyMaterials::default();
+    study.assign(&keys(&["body"]), &water);
+    assert!(!study.migrate_key("body", &keys(&[""])));
+    assert!(study.material_of("body").is_some(), "nothing changed");
+}
