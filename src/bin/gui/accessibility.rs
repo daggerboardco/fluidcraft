@@ -65,10 +65,15 @@ impl Workspace {
     /// View → Camera and surface: every camera action by name, on the view
     /// shown (the field view on Results, the surface elsewhere). With the
     /// view's own keys these replace the toolbar's old view buttons (#131).
+    /// On Results, "Look at plane" faces the selected plane (#240); Home is
+    /// the one orientation every 3D view shares.
     pub(super) fn camera_controls(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.visible, "Show surface");
         if ui.button("Fit view").clicked() {
             self.camera_key(egui::Key::Home, false);
+        }
+        if self.stage == RESULTS && ui.button("Look at plane").clicked() {
+            self.fields.look_at_plane();
         }
         for (label, direction) in [
             ("View +X", [1.0_f64, 0.0, 0.0]),

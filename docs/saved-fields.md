@@ -77,8 +77,10 @@ field and cancel a running load; a document write alone keeps them.
    the patch value, on one scale shared with them ("planes and boundary range" under
    the colour bar). The patch-kind colours remain the default context.
 7. The view orbits (drag away from the selected plane's handle, or the toolbar's Orbit view left/right/up/down icons), zooms
-   (wheel, or Zoom view in/out), pans (middle drag) and fits (Fit view, facing the
-   selected plane). Changing a plane's normal turns the view to face it.
+   (wheel, or Zoom view in/out), pans (middle drag) and fits (Fit view, at the one
+   orientation every 3D view shares — the Geometry view's — whatever plane is
+   selected, #240). Look at plane (View → Camera and surface) faces the selected
+   plane and fits it. Changing a plane's normal turns the view to face it.
 
 ## Animation
 

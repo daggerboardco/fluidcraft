@@ -1175,9 +1175,9 @@ impl View {
     }
 
     /// The view's keys on the field view's camera: arrows orbit,
-    /// Shift+arrows pan, plus/minus zoom, Home fits (facing the selected
-    /// slice). The same keys as the Geometry view; View → Camera and surface
-    /// uses them too.
+    /// Shift+arrows pan, plus/minus zoom, Home fits at the one orientation
+    /// every 3D view shares (#240). The same keys as the Geometry view;
+    /// View → Camera and surface uses them too.
     pub(super) fn camera_key(&mut self, key: egui::Key, shift: bool) {
         use egui::Key::*;
         match (key, shift) {
@@ -1191,11 +1191,13 @@ impl View {
             (ArrowDown, false) => self.orbit(0.0, -0.1),
             (Plus | Equals, _) => self.zoom = (self.zoom * 1.25).min(50.0),
             (Minus, _) => self.zoom = (self.zoom / 1.25).max(0.1),
-            // As Fit view on Geometry: orientation, zoom and pan, here
-            // facing the selected slice.
+            // As Fit view on Geometry: the one orientation every 3D view
+            // shares (#240), whatever plane is selected, with fit zoom and
+            // zero pan. Facing the selected plane is "Look at plane".
             (Home, _) => {
-                let axis = self.slices.selected_slice().map_or(Axis::Y, |s| s.axis);
-                self.face(axis);
+                self.yaw = super::HOME_YAW;
+                self.pitch = super::HOME_PITCH;
+                self.roll = 0.0;
                 self.zoom = 1.0;
                 self.pan = egui::Vec2::ZERO;
             }
@@ -1225,6 +1227,18 @@ impl View {
     fn face(&mut self, axis: Axis) {
         (self.yaw, self.pitch) = orientation(axis);
         self.roll = 0.0;
+    }
+
+    /// Faces the selected plane and fits it (#240): the named action
+    /// View → Camera and surface offers where Home used to face the
+    /// selected plane. Home itself is the one orientation every 3D view
+    /// shares ([`super::HOME_YAW`], [`super::HOME_PITCH`]), whatever plane
+    /// is selected.
+    pub(super) fn look_at_plane(&mut self) {
+        let axis = self.slices.selected_slice().map_or(Axis::Y, |s| s.axis);
+        self.face(axis);
+        self.zoom = 1.0;
+        self.pan = egui::Vec2::ZERO;
     }
 
     /// Orbits by a turn on screen; see [`super::orbit_on_screen`].
@@ -1490,7 +1504,8 @@ impl View {
         let axes = super::view_axes(self.orientation());
         if let Some(action) = super::compass_show(ui, rect, axes, orbiting) {
             match action {
-                // As Home on the focused view: facing the selected slice.
+                // As Home on the focused view: the one orientation every
+                // 3D view shares (#240).
                 solidcraft_ui_kit::view_compass::ViewAction::Home => {
                     self.camera_key(egui::Key::Home, false)
                 }
