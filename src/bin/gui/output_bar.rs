@@ -150,6 +150,8 @@ impl State {
         // A Save (CSV) waiting for the chooser was of the last document's
         // residuals; writing them now would save what the plot no longer shows.
         self.save = None;
+        // warnings and step are not per-document state: the next operation's
+        // output_started resets them, and nothing shows them in between.
     }
 
     /// Messages as plain text, for Copy.
