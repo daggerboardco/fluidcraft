@@ -443,3 +443,60 @@ fn hostile_saved_body_names_are_bounded_and_skipped() {
     let kept = Names::from_value(&serde_json::json!({ "version": 1, "names": many }));
     assert_eq!(kept.len(), MAX_NAMES);
 }
+
+/// The piece's kind in words, as its row's description (#201).
+#[test]
+fn kind_words_are_the_words_the_rows_show() {
+    assert_eq!(Kind::FluidRegion.words(), "Fluid region");
+    assert_eq!(Kind::SolidBody.words(), "Solid body");
+    assert_eq!(Kind::BoundaryRegion.words(), "Boundary region");
+    assert_eq!(Kind::FlowBox.words(), "External volume");
+}
+
+/// prune keeps the whole model's key only while the model has several
+/// bodies: with one, a stale Body key is pruned like any other (#201).
+#[test]
+fn pruning_a_single_body_model_forgets_a_stale_model_key() {
+    let mut hidden = Hidden::default();
+    assert!(hidden.set_visible(&Key::Body, false));
+    assert!(hidden.set_visible(&Key::Region("r".into()), false));
+    hidden.prune(&[Key::Region("r".into())]);
+    assert!(!hidden.is_hidden(&Key::Body), "a stale model key goes");
+    assert!(hidden.is_hidden(&Key::Region("r".into())));
+    assert_eq!(hidden.len(), 1);
+}
+
+/// migrate_model_key migrates when the room is exact: the model's key
+/// frees the one slot the last body's key needs (#201).
+#[test]
+fn a_model_key_migrates_when_the_room_is_exact() {
+    let mut hidden = Hidden::default();
+    assert!(hidden.set_visible(&Key::Body, false));
+    for n in 0..MAX_HIDDEN - 2 {
+        assert!(hidden.set_visible(&Key::Region(format!("r{n}")), false));
+    }
+    assert_eq!(hidden.len(), MAX_HIDDEN - 1);
+    // Two bodies need two keys: the model's one freed slot, plus one more.
+    hidden.migrate_model_key(2);
+    assert!(!hidden.is_hidden(&Key::Body), "the model's key went");
+    assert!(hidden.is_hidden(&Key::Part(1)) && hidden.is_hidden(&Key::Part(2)));
+    assert_eq!(hidden.len(), MAX_HIDDEN);
+}
+
+/// With one body the model's own key decides: a stray body key of an
+/// earlier numbering does not hide a single-body model's faces (#201).
+#[test]
+fn a_single_body_model_is_hidden_only_by_its_own_key() {
+    let faces = names(&["inlet", "outlet"]);
+    let mut hidden = Hidden::default();
+    assert!(hidden.set_visible(&Key::Part(1), false));
+    assert_eq!(
+        hidden.face_visibility_of_bodies(false, &faces, &[0, 0]),
+        [true, true]
+    );
+    assert!(hidden.set_visible(&Key::Body, false));
+    assert_eq!(
+        hidden.face_visibility_of_bodies(false, &faces, &[0, 0]),
+        [false, false]
+    );
+}
