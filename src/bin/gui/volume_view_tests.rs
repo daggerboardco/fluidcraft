@@ -1703,8 +1703,9 @@ fn fit_shows_the_region_it_added() {
 
 /// #192: a 2 × 200 × 300 mm sheet can't be resolved within the mesher's
 /// cell limit: Fit refines near it as far as the limit allows, and its
-/// status, the Mesh settings and Solve's warning say the sheet can't be
-/// resolved, naming the cells near it and half its smallest extent.
+/// status, the Mesh settings and Solve's warning say the sheet's thickness
+/// can't be resolved, naming the thickness, the cell it needs and the
+/// finest cell the mesher can make near it (#224).
 #[test]
 fn fit_says_when_the_meshers_limit_keeps_the_cells_coarse() {
     let tmp = crate::test_dirs::tempdir().unwrap();
@@ -1712,7 +1713,7 @@ fn fit_says_when_the_meshers_limit_keeps_the_cells_coarse() {
         crate::screenshot_scenes::box_study(tmp.path(), GEOMETRY, "fit-sheet", [2., 200., 300.]);
     app.select_volume();
     app.fit_volume();
-    let said = "the model can't be resolved within the mesher's limit of 500,000 cells: the cells near it are 8 mm, larger than half its smallest extent (1 mm)";
+    let said = "the model's thinnest part is 2 mm thick and needs cells of 1 mm or finer to be resolved, but within the mesher's 500,000-cell limit it can make only cells of 8 mm near it";
     assert!(app.status.contains(said), "{}", app.status);
     let warnings = app.volume_warnings();
     let (warning, stage) = (warnings.iter())
