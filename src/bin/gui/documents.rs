@@ -1549,7 +1549,7 @@ impl Workspace {
         let setup = doc.manifest().setup.clone();
         let view = doc.manifest().view.clone();
         self.documents.view_metadata = view.clone();
-        self.restart_log();
+        self.restart_document_view();
         (self.output.log).remark(&format!("Opening {}", path.display()));
         // Another document: nothing read from the last model stays. The
         // model is set before the setup, as an older setup's unit needs it.
@@ -1716,7 +1716,7 @@ impl Workspace {
             }
             Action::New | Action::CloseDocument => {
                 let open = self.study_open();
-                self.restart_log();
+                self.restart_document_view();
                 self.fields = Default::default();
                 self.geometry_tree = Default::default();
                 self.study_tree = Default::default();

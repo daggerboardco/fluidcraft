@@ -1025,7 +1025,7 @@ impl Workspace {
                     self.documents.error = format!("{error:#}");
                     return;
                 }
-                self.restart_log();
+                self.restart_document_view();
                 self.fields = Default::default();
                 self.geometry_tree = Default::default();
                 self.simulations = Default::default();
@@ -1180,7 +1180,7 @@ impl Workspace {
             }
         };
         let case = study.case_folder(&root).to_string_lossy().into_owned();
-        self.restart_log();
+        self.restart_document_view();
         (self.output.log).remark(&format!("Created the study {}", root.display()));
         self.geometry.clear();
         self.forget_model_preview();

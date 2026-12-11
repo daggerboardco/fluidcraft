@@ -386,3 +386,114 @@ fn a_mesh_warning_for_a_wall_that_misses_the_aims_links_to_wall_layers() {
         assert_eq!(app.status, "Wall layers opened from Messages", "{size:?}");
     }
 }
+
+/// Opening another case after a run leaves none of the last case's
+/// residuals, messages or plot view in the Output bar (#217): the
+/// Convergence plot is empty, Messages hold nothing of the last run,
+/// and the Results source line names the new case's results, not the
+/// last one's.
+#[test]
+fn opening_another_case_after_a_run_clears_the_last_cases_plot() -> anyhow::Result<()> {
+    let ctx = context();
+    let size = SIZES[0];
+    let place = crate::test_dirs::tempdir()?;
+    // The first case, solved: residuals in the plot, messages about the
+    // run, and a retained result whose source the Results line names.
+    let case = place
+        .path()
+        .join("first-case")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(&case)?;
+    let mut app = Workspace {
+        case: case.clone(),
+        ..Default::default()
+    };
+    app.output.history = history(30, |i| 10f64.powf(-(i as f64) / 10.0));
+    app.output.push(
+        Kind::Info,
+        "Solving: Water, laminar, steady, on 1 rank.",
+        None,
+    );
+    app.output.push(
+        Kind::Info,
+        "Solve finished: converged by the case's own criterion.",
+        None,
+    );
+    app.output.quantity = Some("Ux".into());
+    app.output.start = 5;
+    app.simulations.source = "first-case retained result".into();
+    // The second case: a study's document, opened as File -> Open does.
+    let (second, second_root) = fluidcraft::study::Study::create(place.path(), "Second")?;
+    let case2 = second.case_folder(&second_root);
+    std::fs::create_dir_all(case2)?;
+    let path = second_root.join("Second.flc");
+    let mut document = fluidcraft::document::Document::new("Second", Default::default())?;
+    document.set_study(Some(second.located(&path, &second_root)?));
+    document.save(&path)?;
+    // On the Plot tab, the last case's curves are on screen: the plot's
+    // description names its quantities.
+    app.navigate(Route::Setup(GEOMETRY));
+    app.output.tab = Tab::Plot;
+    frame_at(&mut app, &ctx, size, vec![]);
+    let tree = frame_at(&mut app, &ctx, size, vec![])
+        .platform_output
+        .accesskit_update
+        .unwrap();
+    let described = tree.nodes.iter().find_map(|(_, n)| {
+        (n.label() == Some("Convergence plot"))
+            .then(|| n.description().unwrap_or_default().to_owned())
+    });
+    let described = described.expect("the plot is drawn with its description");
+    assert!(
+        described.contains("Ux"),
+        "the first case's series is not on screen: {described}"
+    );
+    // Opening the second case: the plot holds no series from the first.
+    app.open_document(path, false)?;
+    assert!(
+        app.output.history.is_empty(),
+        "the first case's residuals stayed: {}",
+        app.output.history.len()
+    );
+    assert!(
+        app.output.messages.is_empty(),
+        "the first case's messages stayed: {:?}",
+        app.output.messages
+    );
+    assert_eq!(app.output.quantity, None);
+    assert_eq!((app.output.start, app.output.end), (0, 0));
+    assert!(
+        app.output.series().is_empty(),
+        "the plot still holds a series: {:?}",
+        app.output.series()
+    );
+    // Drawn: the plot says there are no residuals, and the quantity
+    // combo is back to All.
+    app.output.tab = Tab::Plot;
+    frame_at(&mut app, &ctx, size, vec![]);
+    let names = labels(frame_at(&mut app, &ctx, size, vec![]));
+    assert!(
+        names
+            .iter()
+            .any(|n| n == "No residuals yet. Solve to see them here, live."),
+        "the plot is not empty: {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n == "Ux" || n == "p"),
+        "the first case's series stayed on screen: {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "Quantity: All"),
+        "the plot still shows the last case's quantity: {names:?}"
+    );
+    // The Results source line names the new case's results, not the
+    // last one's.
+    assert!(
+        app.results_source_label()
+            .starts_with("Results source: current unsnapshotted case"),
+        "{}",
+        app.results_source_label()
+    );
+    Ok(())
+}
