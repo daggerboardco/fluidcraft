@@ -1638,10 +1638,15 @@ mod lock_tests {
         )
         .unwrap();
         let lock = case.path().join(LOCK_FILE);
+        let (clearing_started, start_clearing) = std::sync::mpsc::channel();
         let finisher = {
             let (lock, clearing) = (lock.clone(), clearing.clone());
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(150));
+                // Wait until acquiring has judged the lock and started
+                // waiting for this process's clear, then clear it: an
+                // event, not a fixed sleep a busy machine can outlast
+                // (#188).
+                start_clearing.recv().unwrap();
                 std::fs::remove_file(&lock).unwrap();
                 std::fs::remove_file(&clearing).unwrap();
             })
@@ -1650,11 +1655,19 @@ mod lock_tests {
             // The record names a live thread of this process (#104):
             // acquiring waits for it instead of removing it.
             let _registration = ClearingRegistration::new(case.path());
+            // Once acquiring judges the lock and waits, tell the
+            // finisher to clear it; until then the lock stays (#188).
+            CLEAR_JUDGED.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    clearing_started.send(()).unwrap();
+                }))
+            });
             let acquired = RunLock::acquire(case.path());
             finisher.join().unwrap();
             acquired
         };
         assert!(acquired.is_ok(), "{:?}", acquired.err());
+        assert!(CLEAR_JUDGED.with(|h| h.borrow().is_none()), "hook ran");
         // Another process's clearing is not waited for.
         drop(acquired);
         write_lock(case.path(), &dead_owner(LockPurpose::Mutation));
