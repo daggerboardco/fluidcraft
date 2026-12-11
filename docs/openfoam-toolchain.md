@@ -14,6 +14,12 @@ It accepts only successful probes and reads both output streams.
 - One rank uses the serial path. Zero ranks fail. Two or more ranks use
   mpirun -np N with the solver's -parallel flag, then reconstructPar over every
   saved time.
+- `solve` chooses its rank count for this computer when `--parallel` is not
+  given (#289): every physical core but one, so the computer stays responsive —
+  the same rule as the app's Preferences → Hardware → "Cores to use for solving"
+  on Automatic — and at least one. `--parallel auto` says the same explicitly;
+  a number fixes the count and `--parallel 1` runs serially. The `parallel`
+  command keeps its own default of two ranks.
 - Reconstruction failure is fatal. Existing processor directories are not forcibly
   deleted; use a fresh case or manage prior decomposition explicitly.
 - Standard solver residual lines and legacy diagnostic blocks are parsed. Residual

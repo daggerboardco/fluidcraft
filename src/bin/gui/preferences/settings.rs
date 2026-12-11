@@ -306,13 +306,9 @@ pub(in crate::preferences) struct Cpu {
 pub(in crate::preferences) fn cpu() -> &'static Cpu {
     static CPU: std::sync::OnceLock<Cpu> = std::sync::OnceLock::new();
     CPU.get_or_init(|| {
-        let (_, cores, processors) = std::fs::read_to_string("/proc/cpuinfo")
-            .map(|text| fluidcraft::hardware::parse_cpuinfo(&text))
-            .unwrap_or((None, None, 0));
-        let threads = std::thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(processors.max(1));
-        let cores = cores.map(|cores| cores.min(threads));
+        // The one read every solve-rank rule shares (#289): the Automatic
+        // rule here and the command line's solve default cannot drift apart.
+        let (cores, threads) = fluidcraft::hardware::system_core_counts();
         Cpu {
             recommended: fluidcraft::hardware::recommended_cores(cores, threads),
             threads,

@@ -64,6 +64,33 @@ pub fn recommended_cores(cores: Option<usize>, threads: usize) -> usize {
     }
 }
 
+/// The core counts every solve-rank rule works from (#289): the physical
+/// cores, capped at the hardware threads a process may use — a process
+/// limited to fewer threads than the machine has (a VM or container
+/// orchestrator's quota) cannot use every core either — and the threads
+/// themselves. Threads stand in for cores where the core count cannot be
+/// read. One read for every rule that needs it, so the command line and
+/// the app never drift apart.
+pub fn system_core_counts() -> (Option<usize>, usize) {
+    let (_, cores, processors) = std::fs::read_to_string("/proc/cpuinfo")
+        .map(|text| parse_cpuinfo(&text))
+        .unwrap_or((None, None, 0));
+    let threads = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(processors.max(1));
+    (cores.map(|cores| cores.min(threads)), threads)
+}
+
+/// The rank count a solve runs on when none is chosen (#289): this
+/// computer's recommended solver cores ([`system_core_counts`]), the same
+/// rule as Preferences → Hardware → "Cores to use for solving" on
+/// Automatic — every physical core but one, so the computer stays
+/// responsive, and at least one.
+pub fn auto_solver_cores() -> usize {
+    let (cores, threads) = system_core_counts();
+    recommended_cores(cores, threads)
+}
+
 /// The maker's name for a PCI vendor id.
 pub fn vendor_name(vendor: u32) -> &'static str {
     match vendor {
@@ -394,6 +421,9 @@ mod tests {
         assert_eq!(recommended_cores(Some(1), 1), 1);
         assert_eq!(recommended_cores(None, 8), 7);
         assert_eq!(recommended_cores(None, 0), 1);
+        // The count a solve autosizes to is this computer's (#289); whatever
+        // the computer has, it is never fewer than one rank.
+        assert!(auto_solver_cores() >= 1);
         let hw = Hardware {
             cores: Some(4),
             threads: 8,

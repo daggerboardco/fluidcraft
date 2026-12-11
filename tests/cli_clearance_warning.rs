@@ -124,11 +124,16 @@ fn fake_solver(dir: &Path, fail: bool) -> PathBuf {
 }
 
 fn solve(case: &Path, solver: &Path) -> Output {
+    // The rank count is pinned: the default now chooses this computer's
+    // cores (#289), and these tests are about the clearance warning — the
+    // test environment has no OpenFOAM to decompose with.
     fluidcraft(&[
         "solve",
         case.to_str().unwrap(),
         "--solver",
         solver.to_str().unwrap(),
+        "--parallel",
+        "1",
     ])
 }
 

@@ -153,8 +153,11 @@ pub enum Command {
         #[arg(long, value_parser = of::parse_backend, default_value = "cpu")]
         backend: of::Backend,
         /// Run in parallel across this many ranks (decomposePar + -parallel).
-        /// 1 (the default) means a single-process solve.
-        #[arg(long, default_value_t = 1)]
+        /// A rank is one solver process working on its part of the mesh.
+        /// The default, `auto`, is chosen for this computer: every physical
+        /// core but one, so it stays responsive, and at least 1. A number
+        /// fixes the count; 1 runs serially (#289).
+        #[arg(long, default_value = "auto", value_parser = parse_parallel)]
         parallel: usize,
     },
 
@@ -434,6 +437,18 @@ fn parse_environment_pressure(text: &str) -> std::result::Result<f64, String> {
             "the Environment pressure must be above 0 Pa and at most {:e} Pa",
             crate::material_library::MAX_PRESSURE_PA
         ))
+    }
+}
+
+/// The `--parallel` value (#289): `auto` for the rank count chosen for this
+/// computer ([`crate::hardware::auto_solver_cores`]), or a number. The
+/// count itself is checked by [`solve`].
+fn parse_parallel(text: &str) -> std::result::Result<usize, String> {
+    if text == "auto" {
+        Ok(crate::hardware::auto_solver_cores())
+    } else {
+        text.parse::<usize>()
+            .map_err(|e| format!("the rank count must be a number or `auto`: {e}"))
     }
 }
 
@@ -1613,6 +1628,22 @@ mod setup_solver_tests {
             .unwrap_err()
             .context("while testing");
         assert_eq!(exit_code(&error), EXIT_TRY_AGAIN);
+    }
+}
+
+#[cfg(test)]
+mod parse_parallel_tests {
+    use super::parse_parallel;
+
+    /// #289: `auto` resolves to this computer's rank count (never below
+    /// one); a number passes through; anything else is refused.
+    #[test]
+    fn auto_resolves_to_at_least_one_rank_and_numbers_pass_through() {
+        assert!(parse_parallel("auto").unwrap() >= 1);
+        assert_eq!(parse_parallel("4").unwrap(), 4);
+        assert_eq!(parse_parallel("1").unwrap(), 1);
+        let err = parse_parallel("many").unwrap_err();
+        assert!(err.contains("auto"), "{err}");
     }
 }
 
