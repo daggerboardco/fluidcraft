@@ -196,12 +196,111 @@ where
     Err(FluidcraftError::OpenfoamMissing.into())
 }
 
+/// A `checkMesh` check that failed, named so the failure can be explained (#219).
+///
+/// `Other` keeps any `***` failure line checkMesh prints that Fluidcraft does
+/// not name yet, so a check added by a later OpenFOAM is still surfaced rather
+/// than dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeshCheck {
+    /// `***Zero or negative cell volume detected.`
+    NegativeVolume,
+    /// `***Number of non-orthogonality errors:`
+    NonOrthogonality,
+    /// `***Max skewness = ..., N highly skew faces detected`
+    Skewness,
+    /// `***Error in face pyramids: N faces are incorrectly oriented.`
+    FacePyramids,
+    /// `***Open cells found, ...`
+    OpenCells,
+    /// `***High aspect ratio cells found, ...`
+    HighAspectRatio,
+    /// `***Zero or negative face area detected.`
+    ZeroFaceArea,
+    /// Any other `***` failure line, kept verbatim in `MeshFailure::line`.
+    Other,
+}
+
+/// One `checkMesh` check that failed, with what it measured (#219).
+///
+/// `measured` is the value the failing line reports (for example the maximum
+/// skewness), `limit` the threshold it crossed where OpenFOAM has a standard
+/// one, and `count` the number of cells or faces that failed. `line` keeps the
+/// checkMesh line verbatim, so nothing is lost even if a field fails to parse.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshFailure {
+    /// Which check failed.
+    pub check: MeshCheck,
+    /// The measured value the line reports, when it reports one.
+    pub measured: Option<f64>,
+    /// The threshold the measurement crossed, where OpenFOAM has a standard
+    /// one; `None` when the limit is a case setting rather than a default.
+    pub limit: Option<f64>,
+    /// The number of cells or faces that failed, when the line counts them.
+    pub count: Option<usize>,
+    /// The checkMesh line as printed (trimmed).
+    pub line: String,
+}
+
+impl MeshFailure {
+    /// A short plain-language description of this failure, with its measured
+    /// value and count where the line carries them (#219).
+    fn describe(&self) -> String {
+        let count = self.count.map(|c| c.to_string());
+        let measured = self.measured.map(|v| v.to_string());
+        match self.check {
+            MeshCheck::NegativeVolume => match (count, measured) {
+                (Some(c), Some(v)) => {
+                    format!("{c} cells with zero or negative volume (minimum {v})")
+                }
+                (Some(c), None) => format!("{c} cells with zero or negative volume"),
+                (None, Some(v)) => format!("cells with zero or negative volume (minimum {v})"),
+                (None, None) => "cells with zero or negative volume".into(),
+            },
+            MeshCheck::NonOrthogonality => match count {
+                Some(c) => format!("{c} non-orthogonality errors"),
+                None => "non-orthogonality errors".into(),
+            },
+            MeshCheck::Skewness => match (measured, count) {
+                (Some(v), Some(c)) => format!("max skewness {v} on {c} highly-skewed faces"),
+                (Some(v), None) => format!("max skewness {v}"),
+                (None, Some(c)) => format!("{c} highly-skewed faces"),
+                (None, None) => "highly-skewed faces".into(),
+            },
+            MeshCheck::FacePyramids => match count {
+                Some(c) => format!("{c} faces are incorrectly oriented (face pyramids)"),
+                None => "faces are incorrectly oriented (face pyramids)".into(),
+            },
+            MeshCheck::OpenCells => match (count, measured) {
+                (Some(c), Some(v)) => format!("{c} open cells (maximum openness {v})"),
+                (Some(c), None) => format!("{c} open cells"),
+                (None, Some(v)) => format!("open cells (maximum openness {v})"),
+                (None, None) => "open cells".into(),
+            },
+            MeshCheck::HighAspectRatio => match (count, measured) {
+                (Some(c), Some(v)) => format!("{c} cells with a high aspect ratio (maximum {v})"),
+                (Some(c), None) => format!("{c} cells with a high aspect ratio"),
+                (None, Some(v)) => format!("cells with a high aspect ratio (maximum {v})"),
+                (None, None) => "cells with a high aspect ratio".into(),
+            },
+            MeshCheck::ZeroFaceArea => match measured {
+                Some(v) => format!("zero or negative face area (minimum {v})"),
+                None => "zero or negative face area".into(),
+            },
+            // An unnamed check: the checkMesh line itself is the description.
+            MeshCheck::Other => self.line.clone(),
+        }
+    }
+}
+
 /// Result of parsing a `checkMesh` report.
 ///
 /// `valid` is `true` only when checkMesh reported the mesh as OK ("Mesh ok")
-/// and no `ERROR`/invalid markers were found. The numeric fields are best-effort
-/// extractions of the standard checkMesh summary lines; they are `None` when the
-/// corresponding line is absent.
+/// and no `ERROR`/invalid markers or `***` failure lines were found. The
+/// numeric fields are best-effort extractions of the standard checkMesh
+/// summary lines; they are `None` when the corresponding line is absent.
+/// `failures` holds one entry per `***` line checkMesh printed, naming the
+/// failed check and what it measured (#219).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeshQuality {
     pub valid: bool,
@@ -210,6 +309,8 @@ pub struct MeshQuality {
     pub max_skewness: Option<f64>,
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
+    /// The failed checks, in the order checkMesh printed them (#219).
+    pub failures: Vec<MeshFailure>,
 }
 
 impl Default for MeshQuality {
@@ -221,7 +322,70 @@ impl Default for MeshQuality {
             max_skewness: None,
             warnings: Vec::new(),
             errors: Vec::new(),
+            failures: Vec::new(),
         }
+    }
+}
+
+impl MeshQuality {
+    /// A plain-language report of the failed checks, for the error shown when
+    /// the mesh is invalid (#219).
+    ///
+    /// It names each failed check with its measured value and count, gives a
+    /// next step in plain words, and points at the Log for the full checkMesh
+    /// output, so the user is not left with a generic "mesh reported invalid".
+    pub fn failure_report(&self) -> String {
+        if self.failures.is_empty() {
+            // Nothing structured was parsed: keep the first recorded error or a
+            // generic line, but still point at the full output.
+            let detail = self
+                .errors
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "checkMesh reported the mesh invalid".to_string());
+            return format!("{detail} The full checkMesh output is in the Log.");
+        }
+
+        let parts: Vec<String> = self.failures.iter().map(|f| f.describe()).collect();
+        let mut report = format!(
+            "checkMesh found {} problem{}: {}.",
+            self.failures.len(),
+            if self.failures.len() == 1 { "" } else { "s" },
+            parts.join("; ")
+        );
+
+        // Next steps, chosen by what actually failed (#219).
+        let mut geometry = false;
+        let mut quality = false;
+        let mut orientation = false;
+        for f in &self.failures {
+            match f.check {
+                MeshCheck::NegativeVolume | MeshCheck::ZeroFaceArea | MeshCheck::OpenCells => {
+                    geometry = true
+                }
+                MeshCheck::NonOrthogonality | MeshCheck::Skewness | MeshCheck::HighAspectRatio => {
+                    quality = true
+                }
+                MeshCheck::FacePyramids => orientation = true,
+                MeshCheck::Other => {}
+            }
+        }
+        let mut advice: Vec<&str> = Vec::new();
+        if geometry {
+            advice.push("check the geometry for gaps or overlaps and try a finer cell size");
+        }
+        if quality {
+            advice
+                .push("try a finer cell size, fewer coarsening steps, or turning wall layers off");
+        }
+        if orientation {
+            advice.push("the surface orientation may be inconsistent; check the imported geometry");
+        }
+        if !advice.is_empty() {
+            report.push_str(&format!(" Next: {}.", advice.join("; ")));
+        }
+        report.push_str(" The full checkMesh output is in the Log.");
+        report
     }
 }
 
@@ -257,6 +421,20 @@ pub fn parse_check_mesh(output: &str) -> MeshQuality {
         }
         if low.contains("mesh ok") {
             saw_ok = true;
+        }
+
+        // A `***` line is a failed check: name it and keep what it measured
+        // (#219). These only appear when the mesh is invalid, so a failure also
+        // keeps the mesh invalid (see the validity computation at the end).
+        if let Some(failure) = classify_failure(line) {
+            if failure.check == MeshCheck::Skewness {
+                // Keep the summary metric in step with the failure line.
+                if let Some(v) = failure.measured {
+                    q.max_skewness = Some(v);
+                }
+            }
+            q.failures.push(failure);
+            continue;
         }
 
         // Cell count (accept both "Number of cells" and "#of cells").
@@ -298,10 +476,96 @@ pub fn parse_check_mesh(output: &str) -> MeshQuality {
             q.warnings.push(line.to_string());
         }
     }
-    // Enforce "Mesh ok AND no errors": a bare/absent verdict is not OK, and any
-    // recorded error keeps the mesh invalid even if a "Mesh ok" line follows.
-    q.valid = saw_ok && q.errors.is_empty();
+    // Enforce "Mesh ok AND no errors AND no failed checks": a bare/absent
+    // verdict is not OK, any recorded error keeps the mesh invalid even if a
+    // "Mesh ok" line follows, and a parsed `***` failure does too (#219).
+    q.valid = saw_ok && q.errors.is_empty() && q.failures.is_empty();
     q
+}
+
+/// Classify a `checkMesh` failure line (one starting `***`) into a
+/// [`MeshFailure`], naming the failed check and keeping its measured value and
+/// count where the line carries them (#219).
+///
+/// Returns `None` for a line that is not a `***` failure. Any `***` line that
+/// does not match a named check becomes [`MeshCheck::Other`], keeping the line
+/// verbatim so a check added by a later OpenFOAM is still surfaced.
+///
+/// The `limit` is OpenFOAM's default `meshQualityDict` threshold where one
+/// applies (a physical bound for volume/area, `maxNonOrtho` for
+/// non-orthogonality); it is `None` where the limit is a case setting rather
+/// than a default.
+fn classify_failure(line: &str) -> Option<MeshFailure> {
+    if !line.starts_with("***") {
+        return None;
+    }
+    let low = line.to_ascii_lowercase();
+    let (check, measured, limit, count) = if low.contains("zero or negative cell volume") {
+        // "***Zero or negative cell volume detected.  Minimum negative volume:
+        // -0.000875, Number of negative volume cells: 2"
+        let measured = after_label(&low, "minimum negative volume:").and_then(parse_f64);
+        let count = after_label(&low, "number of negative volume cells:").and_then(parse_count);
+        (MeshCheck::NegativeVolume, measured, Some(0.0), count)
+    } else if low.contains("number of non-orthogonality errors") {
+        // "***Number of non-orthogonality errors: 1."
+        let count = after_label(&low, "number of non-orthogonality errors:").and_then(parse_count);
+        // checkMesh's default non-orthogonality threshold is 70 degrees
+        // (checkMesh.C degToRad(70.0)); the case's own setting may differ.
+        (MeshCheck::NonOrthogonality, None, Some(70.0), count)
+    } else if low.contains("max skewness") {
+        // "***Max skewness = 4.96591, 4 highly skew faces detected ..."
+        let measured = after_label(&low, "max skewness =").and_then(parse_f64);
+        let count = low.split(',').nth(1).and_then(parse_count);
+        (MeshCheck::Skewness, measured, None, count)
+    } else if low.contains("error in face pyramids") {
+        // "***Error in face pyramids: 8 faces are incorrectly oriented."
+        let count = after_label(&low, "error in face pyramids:").and_then(parse_count);
+        (MeshCheck::FacePyramids, None, None, count)
+    } else if low.contains("open cells found") {
+        // "***Open cells found, max cell openness: 1, number of open cells 2"
+        // or the zipUpMesh spelling "***Open cells found, number of cells: N."
+        let measured = after_label(&low, "max cell openness:").and_then(parse_f64);
+        let count = after_label(&low, "number of open cells")
+            .and_then(parse_count)
+            .or_else(|| after_label(&low, "number of cells:").and_then(parse_count));
+        (MeshCheck::OpenCells, measured, None, count)
+    } else if low.contains("high aspect ratio cells") {
+        // "***High aspect ratio cells found, Max aspect ratio: 7.7e+100, number of cells 2"
+        let measured = after_label(&low, "max aspect ratio:").and_then(parse_f64);
+        let count = after_label(&low, "number of cells").and_then(parse_count);
+        (MeshCheck::HighAspectRatio, measured, None, count)
+    } else if low.contains("zero or negative face area") {
+        // "***Zero or negative face area detected.  Minimum area: 0"
+        let measured = after_label(&low, "minimum area:").and_then(parse_f64);
+        (MeshCheck::ZeroFaceArea, measured, Some(0.0), None)
+    } else {
+        (MeshCheck::Other, None, None, None)
+    };
+    Some(MeshFailure {
+        check,
+        measured,
+        limit,
+        count,
+        line: line.to_string(),
+    })
+}
+
+/// The text after the first occurrence of `label` in `s`, trimmed. `s` is
+/// expected to be already lowercased and `label` lowercased.
+fn after_label<'a>(s: &'a str, label: &str) -> Option<&'a str> {
+    s.find(label).map(|i| s[i + label.len()..].trim())
+}
+
+/// The first integer in `s`, tolerating the trailing period or comma
+/// OpenFOAM sometimes appends to a count ("1." or "1,").
+fn parse_count(s: &str) -> Option<usize> {
+    for tok in s.split_whitespace() {
+        let clean = tok.trim_end_matches(['.', ',', ';']);
+        if let Ok(n) = clean.parse::<usize>() {
+            return Some(n);
+        }
+    }
+    None
 }
 
 /// Run `checkMesh` over a case and enforce the mesh-quality gate.
@@ -321,11 +585,12 @@ pub async fn check_mesh(case: &Path) -> Result<MeshQuality> {
 
     let quality = parse_check_mesh(&combined_stream(&output));
     if !quality.valid {
-        let reason = quality
-            .errors
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "mesh reported invalid by checkMesh".to_string());
+        // #219: name the specific failed checks and give a plain-language next
+        // step, instead of a generic "mesh reported invalid". The report always
+        // points at the Log for the full output, even when nothing structured
+        // was parsed (truncated output), so the generic text is never shown
+        // alone.
+        let reason = quality.failure_report();
         return Err(FluidcraftError::MeshQuality { reason, quality }.into());
     }
     Ok(quality)
@@ -2614,6 +2879,204 @@ mod tests {
         let q = parse_check_mesh(out);
         assert!(q.valid);
         assert!(q.errors.is_empty());
+        assert!(q.failures.is_empty(), "a valid mesh has no failures (#219)");
+    }
+
+    // #219: the failure detail parser, driven by real OpenFOAM 14 checkMesh
+    // output captured from corrupted cases (the same text as the files under
+    // tests/fixtures/checkmesh/). Each test pins the named check, the measured
+    // value and the failing cell/face count the parser must extract.
+
+    /// The negvol case: five `***` failures in the order checkMesh printed
+    /// them. Real output, verbatim failure lines.
+    #[test]
+    fn checkmesh_failure_detail_names_each_failed_check() {
+        let out = concat!(
+            "Checking geometry...\n",
+            "    Overall domain bounding box (0 0 -0.5) (0.2 0.1 0.05)\n",
+            " ***High aspect ratio cells found, Max aspect ratio: 7.70331e+100, number of cells 2\n",
+            "    Minimum face area = 0.005. Maximum face area = 0.0401559.  Face area magnitudes OK.\n",
+            " ***Zero or negative cell volume detected.  Minimum negative volume: -0.000875, Number of negative volume cells: 2\n",
+            "    Mesh non-orthogonality Max: 180 average: 180\n",
+            " ***Number of non-orthogonality errors: 1.\n",
+            " ***Error in face pyramids: 8 faces are incorrectly oriented.\n",
+            " ***Max skewness = 4.96591, 4 highly skew faces detected which may impair the quality of the results\n",
+            "    Coupled point location match (average 0) OK.\n\n",
+            "Failed 5 mesh checks.\n\nEnd\n",
+        );
+        let q = parse_check_mesh(out);
+        assert!(!q.valid, "failed checks must make the mesh invalid");
+        assert_eq!(q.failures.len(), 5, "every *** line is one failure");
+
+        // Order is preserved as checkMesh printed it.
+        assert_eq!(q.failures[0].check, MeshCheck::HighAspectRatio);
+        assert_eq!(q.failures[0].count, Some(2));
+        assert!(
+            q.failures[0].measured.unwrap() > 1e99,
+            "aspect ratio is huge"
+        );
+
+        assert_eq!(q.failures[1].check, MeshCheck::NegativeVolume);
+        assert_eq!(q.failures[1].count, Some(2));
+        assert!((q.failures[1].measured.unwrap() - (-0.000875)).abs() < 1e-9);
+        assert_eq!(q.failures[1].limit, Some(0.0), "volume must be positive");
+
+        assert_eq!(q.failures[2].check, MeshCheck::NonOrthogonality);
+        assert_eq!(q.failures[2].count, Some(1));
+        assert_eq!(
+            q.failures[2].limit,
+            Some(70.0),
+            "checkMesh's default non-orthogonality threshold"
+        );
+
+        assert_eq!(q.failures[3].check, MeshCheck::FacePyramids);
+        assert_eq!(q.failures[3].count, Some(8), "8 wrongly-oriented faces");
+
+        assert_eq!(q.failures[4].check, MeshCheck::Skewness);
+        assert!((q.failures[4].measured.unwrap() - 4.96591).abs() < 1e-5);
+        assert_eq!(q.failures[4].count, Some(4));
+
+        // The skewness failure also feeds the summary metric, and the
+        // non-orthogonality summary line is still read.
+        assert!((q.max_skewness.unwrap() - 4.96591).abs() < 1e-5);
+        assert_eq!(q.max_non_orthogonality, Some(180.0));
+
+        // The report names the problems, gives a next step, points at the Log.
+        let report = q.failure_report();
+        assert!(report.contains("5 problems"), "{report}");
+        assert!(report.contains("zero or negative volume"), "{report}");
+        assert!(report.contains("non-orthogonality"), "{report}");
+        assert!(report.contains("incorrectly oriented"), "{report}");
+        assert!(report.contains("skewness"), "{report}");
+        assert!(report.contains("aspect ratio"), "{report}");
+        assert!(report.contains("Next:"), "{report}");
+        assert!(report.contains("in the Log"), "{report}");
+    }
+
+    /// The skewfar case: a single skewness failure, with its measured value
+    /// and face count. Real output.
+    #[test]
+    fn checkmesh_failure_detail_skewness() {
+        let out = concat!(
+            "Checking geometry...\n",
+            " ***Max skewness = 21.8552, 2 highly skew faces detected which may impair the quality of the results\n\n",
+            "Failed 1 mesh checks.\n\nEnd\n",
+        );
+        let q = parse_check_mesh(out);
+        assert!(!q.valid);
+        assert_eq!(q.failures.len(), 1);
+        assert_eq!(q.failures[0].check, MeshCheck::Skewness);
+        assert!((q.failures[0].measured.unwrap() - 21.8552).abs() < 1e-4);
+        assert_eq!(q.failures[0].count, Some(2));
+        assert!((q.max_skewness.unwrap() - 21.8552).abs() < 1e-4);
+        let report = q.failure_report();
+        assert!(
+            report.contains("1 problem:"),
+            "singular for one problem: {report}"
+        );
+        assert!(report.contains("skewness"), "{report}");
+    }
+
+    /// The opencell case: open cells with their openness and count. Real
+    /// output.
+    #[test]
+    fn checkmesh_failure_detail_open_cells() {
+        let out = concat!(
+            "Checking geometry...\n",
+            " ***Open cells found, max cell openness: 1, number of open cells 2\n",
+            "    Minimum face area = 0.005. Maximum face area = 0.01.  Face area magnitudes OK.\n\n",
+            "Failed 1 mesh checks.\n\nEnd\n",
+        );
+        let q = parse_check_mesh(out);
+        assert!(!q.valid);
+        assert_eq!(q.failures.len(), 1);
+        assert_eq!(q.failures[0].check, MeshCheck::OpenCells);
+        assert!((q.failures[0].measured.unwrap() - 1.0).abs() < 1e-12);
+        assert_eq!(q.failures[0].count, Some(2));
+        let report = q.failure_report();
+        assert!(report.contains("open cells"), "{report}");
+        // Open cells are a geometry problem: the next step mentions geometry.
+        assert!(report.contains("geometry"), "{report}");
+    }
+
+    /// The zipUpMesh spelling of the open-cells failure carries only a count.
+    #[test]
+    fn checkmesh_failure_detail_open_cells_zipup_spelling() {
+        let out = " ***Open cells found, number of cells: 3. This problem may be fixable using the zipUpMesh utility.\n\nFailed 1 mesh checks.\n\nEnd\n";
+        let q = parse_check_mesh(out);
+        assert!(!q.valid);
+        assert_eq!(q.failures.len(), 1);
+        assert_eq!(q.failures[0].check, MeshCheck::OpenCells);
+        assert_eq!(q.failures[0].count, Some(3));
+        assert!(q.failures[0].measured.is_none());
+    }
+
+    /// A valid mesh (the base case) has no failures and stays valid. Real
+    /// output.
+    #[test]
+    fn checkmesh_failure_detail_valid_mesh_has_no_failures() {
+        let out = concat!(
+            "Checking geometry...\n",
+            "    Mesh non-orthogonality Max: 0 average: 0\n",
+            "    Non-orthogonality check OK.\n",
+            "    Face pyramids OK.\n",
+            "    Max skewness = 3.88578e-16 OK.\n\n",
+            "Mesh OK.\n\nEnd\n",
+        );
+        let q = parse_check_mesh(out);
+        assert!(q.valid);
+        assert!(q.failures.is_empty());
+    }
+
+    /// An unnamed `***` check from a future OpenFOAM is kept as `Other` with
+    /// its line verbatim, so no failure is silently dropped.
+    #[test]
+    fn checkmesh_failure_detail_unknown_check_is_kept() {
+        let out = " ***Some brand new check added by a later OpenFOAM, number of cells 3\n\nFailed 1 mesh checks.\n\nEnd\n";
+        let q = parse_check_mesh(out);
+        assert!(!q.valid);
+        assert_eq!(q.failures.len(), 1);
+        assert_eq!(q.failures[0].check, MeshCheck::Other);
+        assert_eq!(
+            q.failures[0].line,
+            "***Some brand new check added by a later OpenFOAM, number of cells 3"
+        );
+        // The report still surfaces it (via the verbatim line) and the Log.
+        let report = q.failure_report();
+        assert!(report.contains("brand new check"), "{report}");
+        assert!(report.contains("in the Log"), "{report}");
+    }
+
+    /// A zero-or-negative face area failure is named with its measured
+    /// minimum area and the limit it broke (#219).
+    #[test]
+    fn checkmesh_failure_detail_zero_face_area() {
+        let out = " ***Zero or negative face area detected.  Minimum area: 0\n\nFailed 1 mesh checks.\n\nEnd\n";
+        let q = parse_check_mesh(out);
+        assert!(!q.valid);
+        assert_eq!(q.failures.len(), 1);
+        assert_eq!(q.failures[0].check, MeshCheck::ZeroFaceArea);
+        assert_eq!(q.failures[0].measured, Some(0.0));
+        assert_eq!(q.failures[0].limit, Some(0.0), "area must be positive");
+        let report = q.failure_report();
+        assert!(report.contains("zero or negative face area"), "{report}");
+        assert!(report.contains("in the Log"), "{report}");
+    }
+
+    /// When nothing structured was parsed but an error was recorded, the
+    /// report still points at the Log instead of a bare generic line.
+    #[test]
+    fn checkmesh_failure_report_falls_back_and_points_at_log() {
+        let out = "ERROR: non-orthogonality error exceeds limit\nMesh is invalid.\n";
+        let q = parse_check_mesh(out);
+        assert!(!q.valid);
+        assert!(q.failures.is_empty());
+        let report = q.failure_report();
+        assert!(
+            report.contains("non-orthogonality error exceeds limit"),
+            "{report}"
+        );
+        assert!(report.contains("in the Log"), "{report}");
     }
 
     #[test]

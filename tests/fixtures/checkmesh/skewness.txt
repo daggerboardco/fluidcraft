@@ -1,0 +1,30 @@
+Checking topology...
+    Boundary definition OK.
+    Cell to face addressing OK.
+    Point usage OK.
+    Upper triangular ordering OK.
+    Face vertices OK.
+    Number of regions: 1 (OK).
+
+Checking patch topology for multiply connected surfaces...
+    Patch               Faces    Points   Surface topology                  
+    walls               10       12       ok (closed singly connected)      
+
+Checking geometry...
+    Overall domain bounding box (0 0 0) (5 0.1 0.05)
+    Mesh has 3 geometric (non-empty/wedge) directions (1 1 1)
+    Mesh has 3 solution (non-empty) directions (1 1 1)
+    Max cell openness = 1.249e-16 OK.
+    Max aspect ratio = 50 OK.
+    Minimum face area = 0.005. Maximum face area = 0.268375.  Face area magnitudes OK.
+    Min volume = 0.0005. Max volume = 0.0065.  Total volume = 0.007.  Cell volumes OK.
+    Mesh non-orthogonality Max: 0.88523 average: 0.88523
+    Non-orthogonality check OK.
+    Face pyramids OK.
+ ***Max skewness = 21.8552, 2 highly skew faces detected which may impair the quality of the results
+    Coupled point location match (average 0) OK.
+
+    Failed 1 mesh checks.
+
+End
+
