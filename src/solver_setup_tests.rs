@@ -628,3 +628,29 @@ fn quitting_during_the_installation_lets_it_finish_and_hold() {
     assert!(fake.held(), "the hold was not set");
     assert_eq!(fake.log().last().map(String::as_str), Some(HOLD));
 }
+
+/// The elevation is pkexec unless Fluidcraft already runs as root: the
+/// answer follows this process's real user id, whichever that is.
+#[test]
+fn the_elevation_is_pkexec_unless_already_root() {
+    let expected = if unsafe { libc::geteuid() } == 0 {
+        Elevation::AlreadyRoot
+    } else {
+        Elevation::Pkexec
+    };
+    assert_eq!(Elevation::for_this_process(), expected);
+}
+
+/// Only two 8-digit dates are compared as packs: anything else is not
+/// compared, whatever its order, so a non-date pack is never "older".
+#[test]
+fn only_two_eight_digit_dates_are_compared() {
+    assert!(is_older("20261007", PACK));
+    assert!(!is_older(PACK, PACK));
+    assert!(!is_older("20261009", PACK));
+    // Not dates: not compared, whatever their order.
+    assert!(!is_older("123", PACK));
+    assert!(!is_older("2026100", PACK));
+    assert!(!is_older("20261008", "2026100"));
+    assert!(!is_older("abc", "xyz"));
+}
