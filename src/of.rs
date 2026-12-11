@@ -509,7 +509,9 @@ fn classify_failure(line: &str) -> Option<MeshFailure> {
     } else if low.contains("number of non-orthogonality errors") {
         // "***Number of non-orthogonality errors: 1."
         let count = after_label(&low, "number of non-orthogonality errors:").and_then(parse_count);
-        (MeshCheck::NonOrthogonality, None, Some(65.0), count)
+        // checkMesh's default non-orthogonality threshold is 70 degrees
+        // (checkMesh.C degToRad(70.0)); the case's own setting may differ.
+        (MeshCheck::NonOrthogonality, None, Some(70.0), count)
     } else if low.contains("max skewness") {
         // "***Max skewness = 4.96591, 4 highly skew faces detected ..."
         let measured = after_label(&low, "max skewness =").and_then(parse_f64);
@@ -584,18 +586,11 @@ pub async fn check_mesh(case: &Path) -> Result<MeshQuality> {
     let quality = parse_check_mesh(&combined_stream(&output));
     if !quality.valid {
         // #219: name the specific failed checks and give a plain-language next
-        // step, instead of a generic "mesh reported invalid". Falls back to the
-        // first recorded error, or the generic line, when no `***` failure was
-        // parsed; either way the full output stays in the Log.
-        let reason = if quality.failures.is_empty() {
-            quality
-                .errors
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "mesh reported invalid by checkMesh".to_string())
-        } else {
-            quality.failure_report()
-        };
+        // step, instead of a generic "mesh reported invalid". The report always
+        // points at the Log for the full output, even when nothing structured
+        // was parsed (truncated output), so the generic text is never shown
+        // alone.
+        let reason = quality.failure_report();
         return Err(FluidcraftError::MeshQuality { reason, quality }.into());
     }
     Ok(quality)
@@ -2928,7 +2923,11 @@ mod tests {
 
         assert_eq!(q.failures[2].check, MeshCheck::NonOrthogonality);
         assert_eq!(q.failures[2].count, Some(1));
-        assert_eq!(q.failures[2].limit, Some(65.0), "maxNonOrtho default");
+        assert_eq!(
+            q.failures[2].limit,
+            Some(70.0),
+            "checkMesh's default non-orthogonality threshold"
+        );
 
         assert_eq!(q.failures[3].check, MeshCheck::FacePyramids);
         assert_eq!(q.failures[3].count, Some(8), "8 wrongly-oriented faces");
@@ -3045,6 +3044,22 @@ mod tests {
         // The report still surfaces it (via the verbatim line) and the Log.
         let report = q.failure_report();
         assert!(report.contains("brand new check"), "{report}");
+        assert!(report.contains("in the Log"), "{report}");
+    }
+
+    /// A zero-or-negative face area failure is named with its measured
+    /// minimum area and the limit it broke (#219).
+    #[test]
+    fn checkmesh_failure_detail_zero_face_area() {
+        let out = " ***Zero or negative face area detected.  Minimum area: 0\n\nFailed 1 mesh checks.\n\nEnd\n";
+        let q = parse_check_mesh(out);
+        assert!(!q.valid);
+        assert_eq!(q.failures.len(), 1);
+        assert_eq!(q.failures[0].check, MeshCheck::ZeroFaceArea);
+        assert_eq!(q.failures[0].measured, Some(0.0));
+        assert_eq!(q.failures[0].limit, Some(0.0), "area must be positive");
+        let report = q.failure_report();
+        assert!(report.contains("zero or negative face area"), "{report}");
         assert!(report.contains("in the Log"), "{report}");
     }
 

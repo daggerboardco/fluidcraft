@@ -8,8 +8,8 @@ Checking topology...
     The mesh has multiple regions which are not connected by any face.
 
 Checking patch topology for multiply connected surfaces...
-                   Patch    Faces   Points                  Surface topology
-                   walls       10       12      ok (closed singly connected)
+    Patch               Faces    Points   Surface topology                  
+    walls               10       12       ok (closed singly connected)      
 
 Checking geometry...
     Overall domain bounding box (0 0 0) (0.2 0.1 0.05)
@@ -23,7 +23,7 @@ Checking geometry...
     Max skewness = 0.175 OK.
     Coupled point location match (average 0) OK.
 
-Failed 1 mesh checks.
+    Failed 1 mesh checks.
 
 End
 

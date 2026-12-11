@@ -24,7 +24,7 @@ Checking geometry...
     Max skewness = 3.88578e-16 OK.
     Coupled point location match (average 0) OK.
 
-Mesh OK.
+    Mesh OK.
 
 End
 
