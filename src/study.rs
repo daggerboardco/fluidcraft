@@ -1737,6 +1737,24 @@ mod tests {
         Ok(())
     }
 
+    /// The active Scenario's Case folder is named by reference, and only
+    /// that reference resolves: another reference names no Case folder.
+    #[test]
+    fn the_case_reference_names_the_active_scenario_only() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (study, root) = Study::create(place.path(), "Ref")?;
+        assert_eq!(
+            study.case_reference().as_deref(),
+            Some("Design 1/Scenario 1")
+        );
+        assert_eq!(
+            study.referenced_case(&root, "Design 1/Scenario 1"),
+            Some(root.join(FIRST_DESIGN).join(FIRST_SCENARIO))
+        );
+        assert_eq!(study.referenced_case(&root, "Design 9/Scenario 9"), None);
+        Ok(())
+    }
+
     /// A document name of dots only before `.flc` is refused, and so are
     /// bidirectional control characters in study, Design and Scenario names.
     #[test]
