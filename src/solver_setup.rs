@@ -380,8 +380,12 @@ if apt-mark showhold | grep -qx {PACKAGE}; then
 fi
 run {install} --download-only
 
-begin 4
+# Installing cannot be stopped: from the start of this step a cancel
+# takes no effect until the install and the hold are done. Setting busy
+# before the step is announced closes the window where a quit asked for
+# as step 4 begins would still abort after the install had run.
 busy=1
+begin 4
 run {install}
 
 begin 5
