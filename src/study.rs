@@ -1737,6 +1737,38 @@ mod tests {
         Ok(())
     }
 
+    /// Opening a document other than the one the marker records: refused
+    /// while the recorded document is there and is this study's, and while
+    /// the record was never saved; accepted as a rename only when the
+    /// record was saved, its document is gone, and the names match.
+    #[test]
+    fn check_opened_refuses_unless_a_saved_record_gave_way() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (_, root) = Study::create(place.path(), "Main")?;
+        let other = root.join("Other.flc");
+        let marker = |saved: bool| {
+            serde_json::json!({"format": 1, "name": "Main", "document": "Main.flc", "saved": saved})
+                .to_string()
+        };
+
+        // The recorded document is there: another document is refused.
+        fs::write(root.join("Main.flc"), "x")?;
+        fs::write(root.join(MARKER), marker(true))?;
+        assert!(check_opened(&root, &other, "Main").is_err());
+
+        // The record was never saved: another document is refused even
+        // when its recorded document is gone.
+        fs::remove_file(root.join("Main.flc"))?;
+        fs::write(root.join(MARKER), marker(false))?;
+        assert!(check_opened(&root, &other, "Main").is_err());
+
+        // Saved, recorded document gone, same name: the new document is
+        // the renamed study's, accepted.
+        fs::write(root.join(MARKER), marker(true))?;
+        assert!(check_opened(&root, &other, "Main").is_ok());
+        Ok(())
+    }
+
     /// The document Open Recent opens for a Study folder is the recorded
     /// one only when it is there and is this study's: a document beside
     /// the folder counts only while its own record points back to the
