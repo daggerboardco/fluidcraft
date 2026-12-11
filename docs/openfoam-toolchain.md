@@ -17,9 +17,13 @@ It accepts only successful probes and reads both output streams.
 - `solve` chooses its rank count for this computer when `--parallel` is not
   given (#289): every physical core but one, so the computer stays responsive —
   the same rule as the app's Preferences → Hardware → "Cores to use for solving"
-  on Automatic — and at least one. `--parallel auto` says the same explicitly;
-  a number fixes the count and `--parallel 1` runs serially. The `parallel`
-  command keeps its own default of two ranks.
+  on Automatic — and at least one. The count is also capped by the case's domain
+  size (#290): a mesh too small to split efficiently gets fewer ranks, read from
+  the cell count OpenFOAM writes into the mesh header, so an unmeshed or
+  unreadable case falls back to the hardware default rather than guess. A mesh
+  below the cells-per-rank floor runs serially. `--parallel auto` says the same
+  explicitly; a number fixes the count and `--parallel 1` runs serially. The
+  `parallel` command keeps its own default of two ranks.
 - Reconstruction failure is fatal. Existing processor directories are not forcibly
   deleted; use a fresh case or manage prior decomposition explicitly.
 - Standard solver residual lines and legacy diagnostic blocks are parsed. Residual

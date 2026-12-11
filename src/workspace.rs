@@ -432,7 +432,7 @@ mod tests {
             path: case.clone(),
             solver: "foamRun".into(),
             backend: crate::of::Backend::Cpu,
-            parallel,
+            parallel: crate::cli::ParallelSpec::Count(parallel),
         };
         assert_eq!(
             run(crate::cli::Command::Mesh { path: case.clone() }),
@@ -523,7 +523,7 @@ mod tests {
             path: case.clone(),
             solver: "foamRun".into(),
             backend: crate::of::Backend::Cpu,
-            parallel: 2,
+            parallel: crate::cli::ParallelSpec::Count(2),
         });
         assert_eq!(outcome, Ok(()));
         assert_eq!(
