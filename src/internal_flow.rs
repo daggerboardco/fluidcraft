@@ -3491,4 +3491,156 @@ mod review_tests {
         let err = turbulence_fields(&surface, &flow, None).unwrap_err();
         assert!(err.to_string().contains("flow coming in"), "{err}");
     }
+
+    /// skip_serializing_if must drop only the defaults: a boundary whose
+    /// non-default fields (profile, reverse) are written and read back.
+    #[test]
+    fn a_non_default_boundary_field_is_written() {
+        let boundary = Boundary::VelocityInlet {
+            speed: 1.5,
+            profile: Profile::FullyDeveloped,
+            reverse: true,
+        };
+        let json = serde_json::to_string(&boundary).unwrap();
+        assert!(json.contains("\"profile\":\"fully_developed\""), "{json}");
+        assert!(json.contains("\"reverse\":true"), "{json}");
+        let back: Boundary = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, boundary);
+        // The defaults themselves are still skipped.
+        let plain = serde_json::to_string(&Boundary::velocity(1.5)).unwrap();
+        assert!(
+            !plain.contains("profile") && !plain.contains("reverse"),
+            "{plain}"
+        );
+    }
+
+    /// The flow-through time of a prism is its length over the inlet speed
+    /// (V = A L, Q = v A): a constant return value cannot pass for it.
+    #[test]
+    fn flow_through_time_is_the_prism_length_over_the_inlet_speed() {
+        let surface = cylinder(5., 20., 16);
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            ..Default::default()
+        };
+        flow.boundaries
+            .insert("inlet".into(), Boundary::velocity(2.));
+        let t = flow_through_time(&surface, &flow);
+        // T = L / v = 20 / 2.
+        assert!((t - 10.).abs() < 1e-9, "{t}");
+    }
+
+    /// A zero-area patch is not flat: the flatness guard must refuse
+    /// area == 0 for a constant velocity, not pass it as flat.
+    #[test]
+    fn a_zero_area_patch_is_not_flat_for_a_constant_velocity() {
+        let res = boundary_entries(
+            "inlet",
+            &Boundary::velocity(1.),
+            0.,
+            [0., 0., -1.],
+            "laminarBL",
+            &crate::initial::FieldInputs::default(),
+        );
+        let err = res.unwrap_err().to_string();
+        assert!(err.contains("must be flat"), "{err}");
+    }
+
+    /// A volume-flow-rate inlet's speed is its rate over the patch area, and
+    /// the area is the sum of triangle areas (0.5 * |cross|): k and omega
+    /// follow that speed, so a wrong area term shows up in both.
+    #[test]
+    fn a_volume_flow_rate_inlet_sets_the_turbulence_from_its_area() {
+        let surface = cylinder(5., 20., 16);
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            momentum: Momentum::KOmegaSst {
+                turbulence_intensity: 0.05,
+                mixing_length: Some(0.7),
+            },
+            ..Default::default()
+        };
+        flow.boundaries.insert(
+            "inlet".into(),
+            Boundary::VolumeFlowRate {
+                volume_flow_m3_s: 100.,
+                profile: Profile::Constant,
+                reverse: false,
+            },
+        );
+        flow.boundaries
+            .insert("outlet".into(), Boundary::pressure(0.));
+        flow.boundaries
+            .insert("wall".into(), Boundary::Wall {});
+        let t = turbulence_fields(&surface, &flow, None).unwrap().unwrap();
+        // The inlet cap is an inscribed 16-gon of radius 5.
+        let area = 0.5 * 16. * 25. * (std::f64::consts::TAU / 16.).sin();
+        let speed = 100. / area;
+        let k0 = 1.5 * (0.05 * speed).powi(2);
+        let omega0 = k0.sqrt() / (0.09_f64.powf(0.25) * 0.7);
+        let internal = |field: &str| -> f64 {
+            let key = "internalField uniform ";
+            let rest = &field[field.find(key).unwrap() + key.len()..];
+            rest[..rest.find(';').unwrap()].trim().parse().unwrap()
+        };
+        assert!((internal(&t.k) / k0 - 1.).abs() < 1e-9, "{}", t.k);
+        assert!(
+            (internal(&t.omega) / omega0 - 1.).abs() < 1e-9,
+            "{}",
+            t.omega
+        );
+    }
+
+    /// A zero-area region has no speed (q / 0 is infinite) and must not be
+    /// admitted as the inlet: with no other inflow the turbulence is refused.
+    #[test]
+    fn a_zero_area_region_is_not_an_inlet() {
+        let surface = FluidRegion {
+            regions: vec![Region {
+                name: "inlet".into(),
+                triangles: vec![[[0.; 3], [1., 0., 0.], [2., 0., 0.]]],
+            }],
+        };
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            momentum: Momentum::KOmegaSst {
+                turbulence_intensity: 0.05,
+                mixing_length: Some(0.7),
+            },
+            ..Default::default()
+        };
+        flow.boundaries.insert(
+            "inlet".into(),
+            Boundary::VolumeFlowRate {
+                volume_flow_m3_s: 100.,
+                profile: Profile::Constant,
+                reverse: false,
+            },
+        );
+        let err = turbulence_fields(&surface, &flow, None).unwrap_err();
+        assert!(err.to_string().contains("flow coming in"), "{err}");
+    }
+
+    /// A zero flow rate is not "flow coming in": the inflow guard must
+    /// refuse speed == 0 instead of writing k = 0 and omega = 0.
+    #[test]
+    fn a_zero_flow_rate_inlet_is_refused_for_turbulence() {
+        let surface = cylinder(5., 20., 16);
+        let mut flow = InternalFlow {
+            cell_size: 1.,
+            momentum: Momentum::KOmegaSst {
+                turbulence_intensity: 0.05,
+                mixing_length: Some(0.7),
+            },
+            ..Default::default()
+        };
+        flow.boundaries
+            .insert("inlet".into(), Boundary::velocity(0.));
+        flow.boundaries
+            .insert("outlet".into(), Boundary::pressure(0.));
+        flow.boundaries
+            .insert("wall".into(), Boundary::Wall {});
+        let err = turbulence_fields(&surface, &flow, None).unwrap_err();
+        assert!(err.to_string().contains("flow coming in"), "{err}");
+    }
 }
