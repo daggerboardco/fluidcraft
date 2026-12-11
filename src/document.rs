@@ -914,7 +914,9 @@ mod tests {
             let during = path.clone();
             AFTER_READ.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
-                    fs::write(&during, "after!").unwrap();
+                    // A different size than "before": detection must not
+                    // rest on the two writes landing in different clock ticks.
+                    fs::write(&during, "after!!").unwrap();
                 }))
             });
             doc.add_file("case/U", AssetKind::Output, &path)?;
@@ -922,7 +924,7 @@ mod tests {
             assert!(doc.add_file_if_changed("case/U", AssetKind::Output, &path)?);
             Ok(())
         })?;
-        assert_eq!(content(&doc, "case/U"), b"after!");
+        assert_eq!(content(&doc, "case/U"), b"after!!");
         Ok(())
     }
     #[test]
