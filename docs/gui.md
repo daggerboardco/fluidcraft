@@ -221,8 +221,8 @@ view's roll. Preferences → 3D mouse turns it off and sets its sensitivity.
 It moves the view only while the window is active (#259): spacenavd sends every
 event to every program, so what arrives while another is in use is dropped.
 View →
-Camera and surface names every camera action (Show surface, Fit view, the six axis
-views, orbit, zoom, pan) and acts on the view shown.
+Camera and surface names every camera action (Show surface, Fit view, on Results
+Look at plane, the six axis views, orbit, zoom, pan) and acts on the view shown.
 Home preserves the active setup and camera; Fit only resets the camera. There is no
 route history: Home, the menu bar, the New and Templates pages' Back to Home link,
 the Design study tree and the Ribbon each name their destination. Navigation is blocked while a picker,

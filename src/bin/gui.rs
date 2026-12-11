@@ -261,6 +261,14 @@ fn orbit_on_screen((yaw, pitch): (&mut f64, &mut f64), roll: f64, right: f64, do
 /// below.
 const PITCH_LIMIT: f64 = 1.55;
 
+/// The one Home orientation every 3D view shares (#240): the Geometry
+/// view's, level, with fit zoom and zero pan. Home — the compass's fit
+/// chip, the Home key and View → Fit view — puts every 3D view here
+/// whatever plane is selected; facing the selected plane is the separate
+/// "Look at plane" action on Results.
+const HOME_YAW: f64 = 0.65;
+const HOME_PITCH: f64 = 0.45;
+
 /// A drag on the compass orbits a camera (#131), as the right-drag does;
 /// with Shift it snaps to the nearest axis view. A press that does not
 /// move stays a click: the compass snaps to a tip or fits on Home.
@@ -953,8 +961,8 @@ impl Default for Workspace {
             mesh: None,
             mesh_for: None,
             visible: true,
-            yaw: 0.65,
-            pitch: 0.45,
+            yaw: HOME_YAW,
+            pitch: HOME_PITCH,
             roll: 0.0,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
@@ -1614,9 +1622,11 @@ impl Workspace {
     fn orbit(&mut self, right: f64, down: f64) {
         orbit_on_screen((&mut self.yaw, &mut self.pitch), self.roll, right, down);
     }
+    /// Home on the surface view: the one orientation every 3D view
+    /// shares (#240), with fit zoom and zero pan.
     fn fit(&mut self) {
-        self.yaw = 0.65;
-        self.pitch = 0.45;
+        self.yaw = HOME_YAW;
+        self.pitch = HOME_PITCH;
         self.roll = 0.0;
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;

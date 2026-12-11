@@ -1563,8 +1563,8 @@ impl Workspace {
             self.opened_preview = Some(stored);
         }
         self.apply_setup_value(&setup, false);
-        self.yaw = view["yaw"].as_f64().unwrap_or(0.65);
-        self.pitch = view["pitch"].as_f64().unwrap_or(0.45);
+        self.yaw = view["yaw"].as_f64().unwrap_or(super::HOME_YAW);
+        self.pitch = view["pitch"].as_f64().unwrap_or(super::HOME_PITCH);
         // A study from before the view could roll (#258) opens level.
         self.roll = view["roll"].as_f64().unwrap_or(0.0);
         self.zoom = view["zoom"].as_f64().unwrap_or(1.0) as f32;

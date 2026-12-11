@@ -1460,10 +1460,11 @@ fn results_view_is_navigated_by_its_keys_and_the_view_menu_not_buttons() {
             "the arrows stay on the view"
         );
         press(&mut app, &ctx, size, egui::Key::Home, none);
-        // As on Geometry: orientation, zoom and pan all reset (facing the section).
+        // As on Geometry: the one shared orientation (#240), whatever plane
+        // is selected, and zoom and pan reset.
         assert_eq!(app.fields.zoom, 1.0);
         assert_eq!(app.fields.pan, egui::Vec2::ZERO);
-        let facing = orientation(app.fields.plane().unwrap().0);
+        let facing = (crate::HOME_YAW, crate::HOME_PITCH);
         assert_eq!((app.fields.yaw, app.fields.pitch), facing);
         // The View menu, on the field view's camera.
         let click = |app: &mut crate::Workspace, name| {
@@ -1486,6 +1487,73 @@ fn results_view_is_navigated_by_its_keys_and_the_view_menu_not_buttons() {
         assert_eq!(app.fields.pan, egui::Vec2::ZERO);
         // The surface camera is left alone on Results.
         assert_eq!((app.yaw, app.pitch, app.zoom), geometry, "{size:?}");
+    }
+}
+
+/// #240: Home gives every 3D view the one shared orientation — the
+/// Geometry view's — whatever plane Results has selected; facing the
+/// selected plane stays available as the separate "Look at plane" action.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn home_is_the_one_shared_orientation_in_every_view() {
+    use crate::stage_layout_tests::{camera_menu_click, context, SIZES};
+    let home = (crate::HOME_YAW, crate::HOME_PITCH, 0.0, 1.0, vec2(0.0, 0.0));
+    // The Geometry view and every setup branch share the one surface
+    // camera: Home puts it at the shared orientation from any turn.
+    for stage in 0..=crate::SOLVE {
+        let mut app = crate::Workspace {
+            stage,
+            ..Default::default()
+        };
+        app.yaw = 2.0;
+        app.pitch = 1.0;
+        app.roll = 0.7;
+        app.zoom = 4.0;
+        app.pan = vec2(30.0, -10.0);
+        app.camera_key(egui::Key::Home, false);
+        assert_eq!(
+            (app.yaw, app.pitch, app.roll, app.zoom, app.pan),
+            home,
+            "stage {stage}"
+        );
+    }
+    for size in SIZES {
+        let ctx = context();
+        // The Results view: the same orientation whatever plane is selected.
+        let mut app = slices_app(&ctx, size);
+        for axis in Axis::ALL {
+            app.fields.set_plane(axis, 0.5);
+            app.fields.yaw = 2.0;
+            app.fields.pitch = 1.0;
+            app.fields.roll = 0.7;
+            app.fields.zoom = 4.0;
+            app.fields.pan = vec2(30.0, -10.0);
+            app.camera_key(egui::Key::Home, false);
+            assert_eq!(
+                (
+                    app.fields.yaw,
+                    app.fields.pitch,
+                    app.fields.roll,
+                    app.fields.zoom,
+                    app.fields.pan
+                ),
+                home,
+                "{size:?}: a {} plane is selected",
+                axis.name()
+            );
+        }
+        // "Look at plane" faces the selected plane, as its own action.
+        app.fields.set_plane(Axis::X, 0.5);
+        let facing = orientation(Axis::X);
+        assert!(
+            camera_menu_click(&mut app, &ctx, size, "Look at plane"),
+            "{size:?}: Look at plane"
+        );
+        assert_eq!(
+            (app.fields.yaw, app.fields.pitch, app.fields.roll),
+            (facing.0, facing.1, 0.0),
+            "{size:?}: Look at plane faces the selected plane"
+        );
     }
 }
 
@@ -2339,7 +2407,8 @@ fn results_has_the_named_compass_top_right_clear_of_the_legend() {
 }
 
 /// A click on a tip looks along it on the field view's camera; the Home
-/// chip fits it, facing the selected slice. The surface camera stays.
+/// chip fits it at the one shared orientation (#240). The surface camera
+/// stays.
 #[cfg(feature = "gui-tests")]
 #[test]
 fn results_compass_tip_snaps_and_home_fits_the_field_view() {
@@ -2368,7 +2437,8 @@ fn results_compass_tip_snaps_and_home_fits_the_field_view() {
         app.fields.pan = vec2(20.0, 0.0);
         app.fields.roll = 0.8;
         click_at(&mut app, &ctx, size, centre + vec2(-37.0, -37.0));
-        let facing = orientation(app.fields.plane().unwrap().0);
+        // The one shared orientation (#240), whatever plane is selected.
+        let facing = (crate::HOME_YAW, crate::HOME_PITCH);
         assert_eq!((app.fields.yaw, app.fields.pitch), facing, "{size:?}");
         assert_eq!(app.fields.roll, 0.0, "{size:?}: Home is level");
         assert_eq!(
