@@ -1683,6 +1683,11 @@ impl Workspace {
         self.restore_commands_focus = 2;
         match action {
             Action::Selection => {
+                // Reset the document view here as well as in start_new_study
+                // (#217): accept_selection can return early when the selection
+                // is no longer ready, and a reset document must not sit beside
+                // the previous case's plot view.
+                self.restart_document_view();
                 self.documents = Documents::default();
                 self.fields = Default::default();
                 self.geometry_tree = Default::default();
