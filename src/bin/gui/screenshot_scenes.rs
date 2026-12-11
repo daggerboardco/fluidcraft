@@ -2628,6 +2628,39 @@ fn home_orientation_240_scenes() {
     shot.snap(&mut app, &dir, "home-orientation-results");
 }
 
+/// The thin-model cell warning (#224), as `fit-thin-sheet-warning*.png` at
+/// 1280×800: a 2 × 200 × 300 mm sheet study, the External volume selected
+/// and Fit to model run. The sheet's thickness can't be resolved within
+/// the mesher's 500,000-cell limit, so the status line and the External
+/// volume's settings name the thickness, the cell it needs and the finest
+/// cell the mesher can make near it; the same warning in Messages after
+/// Solve's checks.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn thin_model_cell_warning_224_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    let fixtures = SceneFolder::new("thin-model-cell-warning");
+    let mut app = box_study(fixtures.path(), GEOMETRY, "fit-sheet", [2., 200., 300.]);
+    app.select_volume();
+    app.fit_volume();
+    // The scene fails loudly if the wording regresses, as the test in
+    // volume_view_tests checks the same.
+    let said = "the model's thinnest part is 2 mm thick and needs cells of 1 mm or finer to be resolved, but within the mesher's 500,000-cell limit it can make only cells of 8 mm near it";
+    assert!(app.status.contains(said), "{}", app.status);
+    let mut shot = Shot::new();
+    shot.frame(&mut app, vec![egui::Event::PointerGone]);
+    shot.snap(&mut app, &dir, "fit-thin-sheet-warning");
+
+    // The same warning in Messages, after Solve's checks.
+    app.output_started(Some(Operation::Solve));
+    shot.frame(&mut app, vec![egui::Event::PointerGone]);
+    shot.snap(&mut app, &dir, "fit-thin-sheet-warning-messages");
+}
+
 /// A Plane's handle in the Results view (#195), as `plane-handle-*.png` at
 /// 1280×800 and 900×600: Plane 1 selected by a click on it in the view,
 /// with its handle; a drag of the handle in progress, its offset shown as a
