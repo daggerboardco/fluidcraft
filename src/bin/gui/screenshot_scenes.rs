@@ -2834,3 +2834,116 @@ fn flow_type_command_scenes() {
     shot.click(&mut app, "Edit");
     shot.save(&mut app, &dir, name);
 }
+/// Opening another document after a solved case clears the last case's
+/// residuals and plot view (#217), as `document-switch-*.png`: the first
+/// case, solved, with its residuals on the Output bar's Plot tab; then the
+/// Output bar after File -> Open opens a second study's document. On the
+/// fixed branch the plot is empty; before the fix the last case's curves
+/// stay on screen, which is the bug this scene shows. The scene uses only
+/// APIs that exist on main, so it draws the bug there and the fix here.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn document_switch_clears_plot_217_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    // The cases and the study live under the shots root, never in the
+    // user's home: the views show these paths.
+    let folder = SceneFolder::new("document-switch-clears-plot");
+    let fixtures = folder.path();
+    use output_bar::{Kind, Tab};
+    // The first case, solved: residuals in the plot, messages about the run.
+    let mut app = pipe_on(fixtures, SOLVE, "document-switch-first");
+    app.output.history = (1..=60)
+        .flat_map(|i: usize| {
+            let x = i as f64;
+            [
+                (i, "Ux".to_owned(), 10f64.powf(-x / 12.0)),
+                (i, "p".to_owned(), 0.5 * 10f64.powf(-x / 15.0)),
+            ]
+        })
+        .collect();
+    app.output.push(
+        Kind::Info,
+        "Solving: Water, laminar, steady, on 1 rank.",
+        None,
+    );
+    app.output.push(
+        Kind::Info,
+        "Solve finished: converged by the case's own criterion.",
+        None,
+    );
+    app.output.tab = Tab::Plot;
+    let mut shot = Shot::new();
+    let output = shot.frame(&mut app, vec![]);
+    let described = plot_descriptions(&output);
+    assert!(
+        described.iter().any(|d| d.contains("Ux")),
+        "the solved case's plot is not on screen: {described:?}"
+    );
+    shot.snap(&mut app, &dir, "document-switch-first-case-plot");
+
+    // The second document, opened as File -> Open does.
+    let mut shot = Shot::new();
+    let (second, second_root) = fluidcraft::study::Study::create(fixtures, "Second").unwrap();
+    let case2 = second.case_folder(&second_root);
+    std::fs::create_dir_all(case2).unwrap();
+    let path = second_root.join("Second.flc");
+    let mut document = fluidcraft::document::Document::new("Second", Default::default()).unwrap();
+    document.set_study(Some(second.located(&path, &second_root).unwrap()));
+    document.save(&path).unwrap();
+    app.open_document(path, false).unwrap();
+
+    // The Output bar after the switch: on the fixed branch the plot is
+    // empty and nothing of the last case's run is left; before the fix the
+    // last case's curves stay on screen.
+    app.output.tab = Tab::Plot;
+    let output = shot.frame(&mut app, vec![]);
+    let described = plot_descriptions(&output);
+    let shown = crate::stage_layout_tests::labels(output);
+    if app.output.history.is_empty() {
+        // Fixed (#217): the plot says there are no residuals, and the
+        // messages and the plot's view state are the new document's.
+        assert_eq!(app.output.quantity, None, "{}", app.status);
+        assert!(
+            app.output.messages.is_empty(),
+            "the first case's messages stayed: {:?}",
+            app.output.messages
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|name| name == "No residuals yet. Solve to see them here, live."),
+            "the plot is not empty: {shown:?}"
+        );
+        assert!(
+            described.iter().all(|d| !d.contains("Ux")),
+            "the last case's series stayed on screen: {described:?}"
+        );
+    } else {
+        // Before the fix: the last case's curves stay beside the new
+        // document, named by the plot's description (the bug).
+        assert!(
+            described.iter().any(|d| d.contains("Ux")),
+            "the last case's curves are not on screen: {described:?}"
+        );
+    }
+    shot.snap(&mut app, &dir, "document-switch-plot-after");
+}
+
+/// What each drawn plot node says it shows, for a screen reader: the
+/// Output bar's Plot tab names the series in the node's description.
+fn plot_descriptions(output: &egui::FullOutput) -> Vec<String> {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .expect("accesskit")
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some("Convergence plot"))
+        .map(|(_, n)| n.description().unwrap_or_default().to_owned())
+        .collect()
+}
