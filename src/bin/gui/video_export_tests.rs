@@ -335,6 +335,11 @@ fn export(
     click(app, ctx, size, format.label());
     click(app, ctx, size, size_choice);
     click(app, ctx, size, EXPORT);
+    // The export reports it started on a later frame; reading its
+    // pictures before that can find no export at all (#156). Wait
+    // until the Save chooser's answer is settled — the export running
+    // (its pictures exist) or a refusal — then read.
+    frame_until(app, ctx, size, |app| !app.fields.export.choosing());
     let written = app.fields.export.written_rgba();
     let said = finish(app, ctx, size);
     let pictures = written
