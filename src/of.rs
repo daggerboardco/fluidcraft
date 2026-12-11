@@ -1142,6 +1142,14 @@ fn mpi_argv(program: &str, args: &[&str], num_domains: usize) -> Vec<String> {
     argv
 }
 
+/// The `reconstructPar` argv a parallel solve ends with (#291). Kept as a
+/// pure helper so the exact arguments are unit-testable without OpenFOAM:
+/// every saved time is reconstructed — no `-latestTime` — so the case root
+/// holds the same time history a serial solve would have written.
+fn reconstruct_argv(case: &str) -> Vec<String> {
+    vec!["-case".to_string(), case.to_string()]
+}
+
 /// Run a solver under the MPI launcher so `num_domains` ranks are actually
 /// spawned (`mpirun -np N <solver> <args>`). Returns the launcher's output so
 /// callers can parse residuals exactly as they do for the serial path.
@@ -1828,8 +1836,9 @@ pub async fn snappy_hex_mesh(case: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Reconstruct one saved time of a decomposed case (a parallel solve
-/// reconstructs only the latest).
+/// Reconstruct one saved time of a decomposed case. A parallel solve
+/// reconstructs every saved time (#291); this reconstructs a single one on
+/// demand.
 pub async fn reconstruct_time(case: &Path, time: &str) -> Result<()> {
     let case = resolve_case(case);
     run_tool(
@@ -1961,10 +1970,15 @@ pub async fn solve_parallel(case: &Path, solver: &str, num_domains: usize) -> Re
     )
     .await
     .with_context(|| format!("{solver} -parallel failed"))?;
-    // Reconstruction is required for successful completion.
+    // Reconstruction is required for successful completion. Every saved time
+    // is reconstructed, not just the latest: a serial solve writes every saved
+    // time to the case root, so the parallel path must leave the same history
+    // behind or the app's saved times, Animate and later inspection see only
+    // the last one (#291).
+    let reconstruct = reconstruct_argv(&out);
     run_tool(
         "reconstructPar",
-        &["-case", &out, "-latestTime"],
+        &reconstruct.iter().map(String::as_str).collect::<Vec<_>>(),
         Some(&case),
     )
     .await
@@ -3354,6 +3368,27 @@ mod tests {
         assert!(!num_domains_is_valid(0), "zero is not a valid rank count");
         assert!(num_domains_is_valid(1), "one rank is valid");
         assert!(num_domains_is_valid(8), "eight ranks are valid");
+    }
+
+    // The parallel path must reconstruct every saved time, not just the latest
+    // (#291): a serial solve writes every saved time to the case root, so the
+    // parallel path must leave the same history behind or the app's saved
+    // times and Animate see only the last one. This pins the exact argv
+    // without needing OpenFOAM.
+    #[test]
+    fn reconstruct_argv_covers_the_full_time_history() {
+        let argv = reconstruct_argv("/cases/My Study/Scenario 1");
+        assert_eq!(
+            argv,
+            vec![
+                "-case".to_string(),
+                "/cases/My Study/Scenario 1".to_string()
+            ]
+        );
+        assert!(
+            !argv.iter().any(|a| a == "-latestTime" || a == "-time"),
+            "reconstruction must not restrict the times: {argv:?}"
+        );
     }
 
     // --- CFD acceptance-gate correctness (audit ISSUE-11) ----------------
