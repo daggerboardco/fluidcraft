@@ -166,7 +166,8 @@ the `maxGlobalCells` of 500,000 the case's `system/snappyHexMeshDict` holds: sna
 stops refining once the mesh would pass it, so a larger region would be cut short. When
 cells of half the smallest extent would pass it, the region takes the finest level that
 fits, and Fit's status, the Mesh settings and Solve's warning say the model can't be
-resolved within the limit, naming the cells near it and half its smallest extent. A 2 ×
+resolved within the limit, naming the thickness, the cell size it needs and the finest
+cell reachable near the model (#224). A 2 ×
 200 × 300 mm sheet gets 64 mm cells and a level-3 region with 8 mm cells, against the
 1 mm it needs.
 

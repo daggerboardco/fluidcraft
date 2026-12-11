@@ -340,17 +340,25 @@ fn cells_text(setup: &Setup, unit: Unit) -> String {
 /// (#169, #190): the background cells, unless a refinement region around
 /// the model makes them finer ([`cell_near_model`], #192); and, when Fit
 /// can't make them fine enough within the mesher's limit
-/// ([`resolvable`]), that the model can't be resolved. Lengths in
-/// `unit`. A warning, never a refusal.
+/// ([`resolvable`]), that the model's thickness can't be resolved, naming
+/// the thickness, the cell it needs and the finest cell the mesher can
+/// make near it (#224). Lengths in `unit`. A warning, never a refusal.
 pub fn cell_warning(setup: &Setup, model: &BoundingBox, unit: Unit) -> Option<String> {
     let near = cell_near_model(setup, model);
     let (cell, limit) = cell_too_coarse(near, model)?;
     if !resolvable(&setup.envelope(), model) {
+        // #224: say plainly what the thickness is, the finest cell the
+        // mesher can make near the model, and what to change, instead of
+        // only "can't be resolved". `limit` is half the smallest extent
+        // (the cell the thickness needs); `cell` is the finest near-model
+        // cell the mesher's limit allows, so `cell > limit` is the gap.
+        let thickness = smallest(model);
         return Some(format!(
-            "Mesh: the model can't be resolved within the mesher's limit of {} cells: the cells near it are {}, larger than half its smallest extent ({}). Make the External volume smaller to give it finer cells.",
+            "Mesh: the model's thinnest part is {} thick and needs cells of {} or finer to be resolved, but within the mesher's {}-cell limit it can make only cells of {} near it, so the thickness can't be resolved. Make the External volume smaller to give it finer cells.",
+            length_text(unit, thickness),
+            length_text(unit, limit),
             count_text(mesher_cell_limit()),
-            length_text(unit, cell),
-            length_text(unit, limit)
+            length_text(unit, cell)
         ));
     }
     Some(format!(
@@ -1273,7 +1281,7 @@ mod tests {
         fit(&mut setup, &sheet);
         assert_eq!(
             cell_warning(&setup, &sheet, Unit::Millimetre).as_deref(),
-            Some("Mesh: the model can't be resolved within the mesher's limit of 500,000 cells: the cells near it are 8 mm, larger than half its smallest extent (1 mm). Make the External volume smaller to give it finer cells.")
+            Some("Mesh: the model's thinnest part is 2 mm thick and needs cells of 1 mm or finer to be resolved, but within the mesher's 500,000-cell limit it can make only cells of 8 mm near it, so the thickness can't be resolved. Make the External volume smaller to give it finer cells.")
         );
         assert_eq!(count_text(9876.), "9,876");
         assert_eq!(count_text(224_640.), "225,000");
@@ -1288,6 +1296,99 @@ mod tests {
             (0.5, 0.5),
         ] {
             assert!(close(round_up(value), want), "{value}: {}", round_up(value));
+        }
+    }
+
+    /// #224: the cell sizes Fit chooses, as a table. A compact model is
+    /// resolved by the background alone; the plate and the sheet get a
+    /// refinement region; and the thin plates the issue names can't have
+    /// their thickness resolved under the mesher's limit, so Fit says so
+    /// plainly (thickness, the cell it needs, the finest cell reachable).
+    #[test]
+    fn the_chosen_cell_sizes_are_a_table() {
+        // name, model, background cell, near-model cell, resolvable,
+        // and (for the unresolvable rows) the thickness, the cell it needs
+        // and the finest cell reachable, as the warning must name them
+        let cube = BoundingBox {
+            min: [0.; 3],
+            max: [0.01, 0.01, 0.01],
+        };
+        // The issue's 1000 × 1000 × 5 mm plate, edge-on (thickness in z)
+        // and face-on (thickness in x, so the 1 m height drives a 20 m box).
+        let plate_edgeon = BoundingBox {
+            min: [0.; 3],
+            max: [1.0, 1.0, 0.005],
+        };
+        let plate_faceon = BoundingBox {
+            min: [0.; 3],
+            max: [0.005, 1.0, 1.0],
+        };
+        let sheet = BoundingBox {
+            min: [0.; 3],
+            max: [0.002, 0.2, 0.3],
+        };
+        let table = [
+            ("cube", cube, 0.0018, 0.0018, true, None),
+            ("plate", plate(), 0.032, 0.002, true, None),
+            (
+                "sheet",
+                sheet,
+                0.064,
+                0.008,
+                false,
+                Some(("2 mm", "1 mm", "8 mm")),
+            ),
+            (
+                "plate-edgeon",
+                plate_edgeon,
+                0.01,
+                0.005,
+                false,
+                Some(("5 mm", "2.5 mm", "5 mm")),
+            ),
+            (
+                "plate-faceon",
+                plate_faceon,
+                0.32,
+                0.02,
+                false,
+                Some(("5 mm", "2.5 mm", "20 mm")),
+            ),
+        ];
+        for (name, model, cell, near, want_resolvable, warn) in table {
+            let mut setup = Setup::default();
+            fit(&mut setup, &model);
+            assert!(
+                close(setup.cell_size, cell),
+                "{name}: cell {}",
+                setup.cell_size
+            );
+            let got_near = cell_near_model(&setup, &model);
+            assert!(close(got_near, near), "{name}: near {got_near}");
+            assert_eq!(
+                resolvable(&setup.envelope(), &model),
+                want_resolvable,
+                "{name}: resolvable"
+            );
+            // A model whose thickness can't be resolved is said so plainly,
+            // naming the thickness, the cell it needs and the finest cell
+            // reachable; a resolved one is not warned of.
+            let warning = cell_warning(&setup, &model, Unit::Millimetre);
+            assert_eq!(warning.is_some(), !want_resolvable, "{name}: warning");
+            if let (Some(said), Some((thickness, needed, finest))) = (warning.as_deref(), warn) {
+                assert!(
+                    said.contains(&format!("thinnest part is {thickness} thick")),
+                    "{name}: {said}"
+                );
+                assert!(
+                    said.contains(&format!("needs cells of {needed} or finer")),
+                    "{name}: {said}"
+                );
+                assert!(
+                    said.contains(&format!("only cells of {finest} near it")),
+                    "{name}: {said}"
+                );
+            }
         }
     }
 }

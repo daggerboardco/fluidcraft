@@ -287,7 +287,7 @@ async fn fit_warns_when_the_meshers_limit_keeps_the_cells_coarse() {
         .unwrap();
     assert_eq!(
         fitted.warning.as_deref(),
-        Some("Mesh: the model can't be resolved within the mesher's limit of 500,000 cells: the cells near it are 0.008 m, larger than half its smallest extent (0.001 m). Make the External volume smaller to give it finer cells.")
+        Some("Mesh: the model's thinnest part is 0.002 m thick and needs cells of 0.001 m or finer to be resolved, but within the mesher's 500,000-cell limit it can make only cells of 0.008 m near it, so the thickness can't be resolved. Make the External volume smaller to give it finer cells.")
     );
     assert!(case.join("system/snappyHexMeshDict").exists());
     // On the command line it is a warning: the case is written.
