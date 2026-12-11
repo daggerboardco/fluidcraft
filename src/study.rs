@@ -1737,6 +1737,38 @@ mod tests {
         Ok(())
     }
 
+    /// The file cap counts every file visited into a study, from wherever
+    /// the count starts: one file short of the cap, the next file is
+    /// refused.
+    #[test]
+    fn the_file_cap_counts_from_wherever_the_count_starts() -> Result<()> {
+        let case = crate::test_dirs::tempdir()?;
+        fs::write(case.path().join("a.txt"), "a")?;
+        fs::write(case.path().join("b.txt"), "b")?;
+        let target = crate::test_dirs::tempdir()?;
+        let mut copied = COPY_FILES - 1;
+        let error = copy_files(case.path(), case.path(), target.path(), &mut copied).unwrap_err();
+        assert!(error.to_string().contains("more than"), "{error}");
+        Ok(())
+    }
+
+    /// A Case folder holding a link is refused by the check Open and
+    /// recovery run, and that check must not pass silently.
+    #[cfg(unix)]
+    #[test]
+    fn a_case_folder_holding_a_link_is_refused() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let case = place.path().join("case");
+        fs::create_dir(&case)?;
+        let target = place.path().join("target.txt");
+        fs::write(&target, "x")?;
+        std::os::unix::fs::symlink(&target, case.join("link"))?;
+        let error = check_case_folder(&case).unwrap_err().to_string();
+        assert!(error.contains("was not used"), "{error}");
+        assert!(error.contains("link"), "{error}");
+        Ok(())
+    }
+
     /// Opening a document other than the one the marker records: refused
     /// while the recorded document is there and is this study's, and while
     /// the record was never saved; accepted as a rename only when the
