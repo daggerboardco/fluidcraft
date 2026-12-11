@@ -1,6 +1,10 @@
 """Strict numeric validation for generated Foundation ASCII U/p/phi fields.
 
 Not a general OpenFOAM reader: unsupported encodings/directives fail closed.
+The accepted boundary types and entry forms are those the case generator
+writes (docs/adr/0010, #182/#186) and the OpenFOAM 14 solver writes back
+into saved fields (#292, verified against the Foundation 14 source and real
+saved files).
 """
 import math
 import re
@@ -35,6 +39,132 @@ def numeric_values(expression, vector, count):
     numbers = re.findall(token, payload)
     if any(not math.isfinite(float(n)) for n in numbers):
         raise ValueError('nonfinite numeric field')
+
+
+# The boundary types the generator writes for U/p/phi, plus the
+# solver-written `calculated` phi and the standard `empty`/`symmetryPlane`
+# patches. Anything else fails closed (#292).
+BOUNDARY_TYPES = frozenset({
+    'fixedValue', 'calculated', 'zeroGradient', 'noSlip', 'slip',
+    'empty', 'symmetryPlane', 'pressureInletOutletVelocity',
+    'totalPressure', 'flowRateInletVelocity',
+})
+# The developed-profile Function1 types the generator can name.
+PROFILE_TYPES = ('laminarBL', 'turbulentBL')
+# The rate entries the generator writes (a MassFlowRate is converted to a
+# volumetricFlowRate before writing, so massFlowRate never appears).
+FLOW_RATE_ENTRIES = ('meanVelocity', 'volumetricFlowRate')
+
+
+def _finite_scalar(text):
+    number = r'[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?'
+    if not re.fullmatch(number, text.strip()) or not math.isfinite(float(text)):
+        raise ValueError('nonfinite or unsupported scalar entry')
+
+
+def extract_patch(text):
+    """One `name { ... }` patch with brace matching; saved bodies nest."""
+    m = re.match(r'\s*(\w+)\s*\{', text)
+    if not m:
+        return None
+    depth = 0
+    for i in range(m.end() - 1, len(text)):
+        if text[i] == '{':
+            depth += 1
+        elif text[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return m[1], text[m.end():i], text[i + 1:]
+    return None
+
+
+def validate_patch_entries(body, field, nfaces):
+    """One patch body: its type and the entries the solver writes for it.
+
+    Returns True if the patch carries a `value` entry. Every entry must be
+    one the type legitimately writes (the OpenFOAM 14 write() grammars);
+    unknown, duplicate or nonfinite entries fail closed.
+    """
+    typ = re.match(r'\s*type\s+(\w+)\s*;', body)
+    if not typ:
+        raise ValueError('missing boundary type')
+    btype = typ[1]
+    if btype not in BOUNDARY_TYPES:
+        raise ValueError('unsupported boundary type')
+    rest = body[typ.end():]
+    seen = set()
+    has_value = False
+
+    def consume(name, rest, check):
+        if name in seen:
+            raise ValueError('duplicate boundary entry')
+        seen.add(name)
+        check()
+        return rest
+
+    while rest.strip():
+        # The common numeric value entry.
+        m = re.match(r'\s*value\s+([^;]+);', rest)
+        if m:
+            def check(m=m):
+                numeric_values(m[1], field == 'U', nfaces)
+            rest = consume('value', rest[m.end():], check)
+            has_value = True
+            continue
+        # flowRateInletVelocity writes its rate as a nested constant
+        # Function1 and, for a developed profile, the profile itself.
+        m = re.match(
+            r'\s*(meanVelocity|volumetricFlowRate)\s*\{\s*type\s+constant\s*;'
+            r'\s*value\s+([^;]+);\s*\}', rest)
+        if m:
+            if btype != 'flowRateInletVelocity' or m[1] not in FLOW_RATE_ENTRIES:
+                raise ValueError('unsupported boundary entries')
+            def check(m=m):
+                _finite_scalar(m[2])
+            rest = consume(m[1], rest[m.end():], check)
+            continue
+        m = re.match(r'\s*profile\s*\{\s*type\s+(\w+)\s*;\s*\}', rest)
+        if m:
+            if btype != 'flowRateInletVelocity' or m[1] not in PROFILE_TYPES:
+                raise ValueError('unsupported boundary entries')
+            rest = consume('profile', rest[m.end():], lambda: None)
+            continue
+        # pressureInletOutletVelocity writes the tangential velocity.
+        m = re.match(r'\s*tangentialVelocity\s+([^;]+);', rest)
+        if m:
+            if btype != 'pressureInletOutletVelocity':
+                raise ValueError('unsupported boundary entries')
+            def check(m=m):
+                numeric_values(m[1], True, nfaces)
+            rest = consume('tangentialVelocity', rest[m.end():], check)
+            continue
+        # totalPressure writes its model words and scalars.
+        m = re.match(r'\s*(rho|psi)\s+(\w+)\s*;', rest)
+        if m:
+            if btype != 'totalPressure':
+                raise ValueError('unsupported boundary entries')
+            rest = consume(m[1], rest[m.end():], lambda: None)
+            continue
+        m = re.match(r'\s*p0\s+([^;]+);', rest)
+        if m:
+            if btype != 'totalPressure':
+                raise ValueError('unsupported boundary entries')
+            def check(m=m):
+                numeric_values(m[1], False, nfaces)
+            rest = consume('p0', rest[m.end():], check)
+            continue
+        m = re.match(r'\s*gamma\s+([^;]+);', rest)
+        if m:
+            if btype != 'totalPressure':
+                raise ValueError('unsupported boundary entries')
+            def check(m=m):
+                _finite_scalar(m[1])
+            rest = consume('gamma', rest[m.end():], check)
+            continue
+        raise ValueError('unsupported boundary entries')
+    if not has_value and nfaces and (field == 'phi' or btype in ('fixedValue', 'calculated')):
+        raise ValueError('missing boundary flux values')
+    return has_value
 
 
 def label_list(path):
@@ -105,25 +235,13 @@ def validate_text(text, field, count, patches):
     remaining = boundary[1]
     seen = set()
     while remaining.strip():
-        patch = re.match(r'\s*(\w+)\s*\{([^{}]*)\}', remaining, re.S)
-        if not patch or patch[1] not in patches or patch[1] in seen:
+        found = extract_patch(remaining)
+        if found is None:
             raise ValueError('unsupported or duplicate boundary patch')
-        seen.add(patch[1])
-        entries = patch[2]
-        # Generated fields may contain type and numeric value entries only.
-        typ = re.match(r'\s*type\s+(\w+)\s*;', entries)
-        if not typ:
-            raise ValueError('missing boundary type')
-        if typ[1] not in {'fixedValue', 'calculated', 'zeroGradient', 'noSlip', 'empty', 'symmetryPlane'}:
-            raise ValueError('unsupported boundary type')
-        entries = entries[typ.end():]
-        if entries.strip():
-            value = re.fullmatch(r'\s*value\s+([^;]+);\s*', entries, re.S)
-            if not value:
-                raise ValueError('unsupported boundary entries')
-            numeric_values(value[1], field == 'U', patches[patch[1]])
-        elif patches[patch[1]] and (field == 'phi' or typ[1] in {'fixedValue', 'calculated'}):
-            raise ValueError('missing boundary flux values')
-        remaining = remaining[patch.end():]
+        name, body, remaining = found
+        if name not in patches or name in seen:
+            raise ValueError('unsupported or duplicate boundary patch')
+        seen.add(name)
+        validate_patch_entries(body, field, patches[name])
     if seen != set(patches):
         raise ValueError('missing boundary patches')
