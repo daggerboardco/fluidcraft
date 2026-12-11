@@ -1737,6 +1737,28 @@ mod tests {
         Ok(())
     }
 
+    /// A save is refused when it would write over a document another
+    /// study records: the check reads the marker of every folder beside
+    /// the new one, so a record in a sibling folder is enough.
+    #[test]
+    fn a_save_over_another_studies_recorded_document_is_refused() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (_, other) = Study::create(place.path(), "Other")?;
+        // The sibling study records ../Pick.flc: the document Pick.flc
+        // beside its Study folder.
+        fs::write(
+            other.join(MARKER),
+            serde_json::json!({"format": 1, "name": "Other", "document": "../Pick.flc", "saved": true})
+                .to_string(),
+        )?;
+        let error = adoption_problem(place.path(), "Pick.flc").unwrap_err();
+        assert!(
+            error.to_string().contains("document of the study"),
+            "{error}"
+        );
+        Ok(())
+    }
+
     /// The file cap counts every file visited into a study, from wherever
     /// the count starts: one file short of the cap, the next file is
     /// refused.
