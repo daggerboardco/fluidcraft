@@ -637,19 +637,13 @@ fn assign_keeps_its_key_bounds() {
     assert!(study.material_of("").is_none(), "an empty key");
     let longest = "k".repeat(MAX_KEY);
     study.assign(&keys(&[&longest]), &water);
-    assert!(
-        study.material_of(&longest).is_some(),
-        "the longest key"
-    );
+    assert!(study.material_of(&longest).is_some(), "the longest key");
     let mut full = StudyMaterials::default();
     let many: Vec<String> = (0..MAX_ASSIGNMENTS).map(|i| format!("k{i}")).collect();
     full.assign(&many, &water);
     assert_eq!(full.material_of("k0").unwrap().reference, water.reference);
     full.assign(&keys(&["one too many"]), &water);
-    assert!(
-        full.material_of("one too many").is_none(),
-        "a full study"
-    );
+    assert!(full.material_of("one too many").is_none(), "a full study");
 }
 
 /// take_version says whether the study had a Local copy that differed

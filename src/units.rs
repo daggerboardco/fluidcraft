@@ -1317,8 +1317,14 @@ mod system_tests {
         assert!(close(si(Unit::SquareInch, 1.0), 0.00064516));
         assert!(close(si(Unit::CubicFoot, 1.0), 0.028316846592000004));
         assert!(close(si(Unit::CubicInch, 1.0), 1.6387064e-5));
-        assert!(close(si(Unit::BtuPerHourSquareFoot, 1.0), 3.1545907450630484));
-        assert!(close(si(Unit::BtuPerSecondSquareInch, 1.0), 1635339.8422406844));
+        assert!(close(
+            si(Unit::BtuPerHourSquareFoot, 1.0),
+            3.1545907450630484
+        ));
+        assert!(close(
+            si(Unit::BtuPerSecondSquareInch, 1.0),
+            1635339.8422406844
+        ));
         assert!(close(si(Unit::WattPerSquareInch, 1.0), 1550.0031000062002));
         assert!(close(si(Unit::BtuPerHour, 1.0), 0.2930710701722222));
         assert!(close(

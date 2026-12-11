@@ -3570,8 +3570,7 @@ mod review_tests {
         );
         flow.boundaries
             .insert("outlet".into(), Boundary::pressure(0.));
-        flow.boundaries
-            .insert("wall".into(), Boundary::Wall {});
+        flow.boundaries.insert("wall".into(), Boundary::Wall {});
         let t = turbulence_fields(&surface, &flow, None).unwrap().unwrap();
         // The inlet cap is an inscribed 16-gon of radius 5.
         let area = 0.5 * 16. * 25. * (std::f64::consts::TAU / 16.).sin();
@@ -3638,8 +3637,7 @@ mod review_tests {
             .insert("inlet".into(), Boundary::velocity(0.));
         flow.boundaries
             .insert("outlet".into(), Boundary::pressure(0.));
-        flow.boundaries
-            .insert("wall".into(), Boundary::Wall {});
+        flow.boundaries.insert("wall".into(), Boundary::Wall {});
         let err = turbulence_fields(&surface, &flow, None).unwrap_err();
         assert!(err.to_string().contains("flow coming in"), "{err}");
     }

@@ -1456,9 +1456,8 @@ mod lock_tests {
         write_lock(case.path(), &dead_owner(LockPurpose::Capture));
         let judged = std::rc::Rc::new(std::cell::RefCell::new(false));
         let flag = judged.clone();
-        CLEAR_JUDGED.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move || *flag.borrow_mut() = true))
-        });
+        CLEAR_JUDGED
+            .with(|hook| *hook.borrow_mut() = Some(Box::new(move || *flag.borrow_mut() = true)));
         let lock = RunLock::acquire(case.path()).expect("stale lock cleared");
         drop(lock);
         assert!(
