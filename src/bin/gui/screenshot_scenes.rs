@@ -1889,9 +1889,13 @@ fn log_after_close_scenes() {
         let mut shot = Shot::at(size);
         let mut app = Workspace::default();
         app.navigate(Route::Setup(MESH));
-        app.status =
-            "Operation failed: mesh failed quality check: mesh reported invalid by checkMesh"
-                .into();
+        let checkmesh_output =
+            " ***Max skewness = 6.2, 3 highly skew faces detected which may impair the quality of the results\nFailed 1 mesh checks.\n";
+        let quality = fluidcraft::of::parse_check_mesh(checkmesh_output);
+        app.status = format!(
+            "Operation failed: mesh failed quality check: {}",
+            quality.failure_report()
+        );
         shot.frame(&mut app, vec![]);
         // A study is open, with nothing unsaved to ask about.
         app.geometry = "model.step".into();
@@ -1925,15 +1929,24 @@ fn log_a_failed_mesh(app: &mut Workspace) {
         "Finished meshing without any errors\nFinished meshing in = 0.11 s.\nEnd\n",
         "exit status 0",
     );
+    let checkmesh_output =
+        " ***Max skewness = 6.2, 3 highly skew faces detected which may impair the quality of the results\nFailed 1 mesh checks.\n";
     tool(
         &["checkMesh", "-case", case, "-latestTime"],
-        " ***Max skewness = 6.2, 3 highly skew faces detected which may impair the quality of the results\nFailed 1 mesh checks.\n",
+        checkmesh_output,
         "exit status 0",
     );
     log.remark("Case lock released");
+    // The message a real run shows for this failure (#219): the parser names
+    // the failed check, its measured value and the next step, instead of a
+    // generic "mesh reported invalid".
+    let quality = fluidcraft::of::parse_check_mesh(checkmesh_output);
     app.output.push(
         output_bar::Kind::Error,
-        "Failed: mesh failed quality check: mesh reported invalid by checkMesh",
+        format!(
+            "Failed: mesh failed quality check: {}",
+            quality.failure_report()
+        ),
         None,
     );
 }
