@@ -1737,6 +1737,31 @@ mod tests {
         Ok(())
     }
 
+    /// A document whose folder is a regular file cannot reach a Study
+    /// folder: the walk to it either reports the folder missing or fails
+    /// on the way, and a step that is only `.` or `..` is never stat'ed.
+    #[test]
+    fn a_document_inside_a_regular_file_never_reaches_a_study_folder() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let blocker = place.path().join("notes.txt");
+        fs::write(&blocker, "x")?;
+        let document = blocker.join("doc.flc");
+        // A `..` step is skipped, so the Study folder is reported missing
+        // rather than as an error from the walk.
+        let mut ghost = Study::new("Ghost");
+        ghost.folder = "..".into();
+        assert!(matches!(
+            ghost.open_root(&document)?,
+            StudyFolder::Missing(_)
+        ));
+        // A step that is not `.` or `..` is checked, and a path that
+        // cannot be walked is an error, not a missing folder.
+        let mut walker = Study::new("Walker");
+        walker.folder = "Real".into();
+        assert!(walker.open_root(&document).is_err());
+        Ok(())
+    }
+
     /// The active Scenario's Case folder is named by reference, and only
     /// that reference resolves: another reference names no Case folder.
     #[test]
