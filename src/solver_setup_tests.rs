@@ -759,3 +759,83 @@ fn the_report_needs_done_and_a_cancellable_step_to_name_the_source() {
         "{outcome:?}"
     );
 }
+
+/// A setup cancelled before it starts reports itself cancelled, not
+/// failed: the thread's own error path maps the cancellation error to
+/// Outcome::Cancelled. The cancel is sent right after the start, so it
+/// lands before the setup begins; the spawn races the cancel, so try
+/// until one lands before the start.
+#[test]
+fn a_setup_cancelled_before_it_starts_is_not_a_failure() {
+    let fake = Arc::new(Fake::new());
+    // The setup never completes on its own: a trial can only end
+    // cancelled, never installed.
+    fake.set("block", "update");
+    for _ in 0..20 {
+        let running = Running::start(fake.clone()).unwrap();
+        running.cancel();
+        let started = std::time::Instant::now();
+        let outcome = loop {
+            if let Some(outcome) = running.poll() {
+                break outcome;
+            }
+            assert!(started.elapsed().as_secs() < 20, "the setup never ended");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(outcome, Outcome::Cancelled, "{outcome:?}");
+    }
+}
+
+/// Cancelling a running setup stops it: the outcome arrives as cancelled
+/// while the setup is blocked, instead of the setup running on.
+#[test]
+fn cancelling_a_running_setup_stops_it() {
+    let fake = Fake::new();
+    // The download blocks until the setup is cancelled.
+    fake.set("block", "download");
+    let fake = Arc::new(fake);
+    let running = Running::start(fake.clone()).unwrap();
+    let started = std::time::Instant::now();
+    while !fake.file("blocked").exists() {
+        assert!(
+            started.elapsed().as_secs() < 20,
+            "the setup never reached the download"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    running.cancel();
+    let started = std::time::Instant::now();
+    let outcome = loop {
+        if let Some(outcome) = running.poll() {
+            break outcome;
+        }
+        assert!(
+            started.elapsed().as_secs() < 10,
+            "the cancel did not stop the setup"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(outcome, Outcome::Cancelled, "{outcome:?}");
+}
+
+/// Dropping the running setup cancels it: a setup dropped before it
+/// installs never reaches the hold.
+#[test]
+fn dropping_a_running_setup_cancels_it() {
+    let fake = Fake::new();
+    // The first step pauses briefly, then the setup would run on to the
+    // hold.
+    fake.set("block", "update-briefly");
+    let fake = Arc::new(fake);
+    let running = Running::start(fake.clone()).unwrap();
+    let started = std::time::Instant::now();
+    while !fake.file("blocked").exists() {
+        assert!(started.elapsed().as_secs() < 20, "the setup never started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(running);
+    // A setup that was not cancelled finishes in about a second and holds
+    // the package; one that was cancelled never gets there.
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    assert!(!fake.held(), "the dropped setup installed anyway");
+}
