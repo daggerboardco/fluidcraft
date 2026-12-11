@@ -42,5 +42,9 @@ exclude_re = [
     # Equivalent: the buffer size only changes how many bytes are read at
     # once; the scan is byte-driven and its result does not depend on the
     # chunk size (#201).
-    "^src/step_units.rs:258:35: replace \* with \+ in Scan::feed$",
+    '^src/step_units.rs:258:35: replace \* with \+ in Scan::feed$',
+    # Equivalent: the filter only drops flow rates that do not come in; a
+    # boundary at exactly 0 m³/s would add 0.0 to the sum, so the total
+    # rate and the branch taken are unchanged (#201).
+    "^src/internal_flow.rs:1203:24: replace > with >= in flow_through_time_with$",
 ]
