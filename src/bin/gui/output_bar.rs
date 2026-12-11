@@ -135,6 +135,25 @@ impl State {
         }
     }
 
+    /// Another document is open (opened, new or closed): the residuals of
+    /// the last one's run and the messages about it are not the new
+    /// document's (#217). The Log restarts beside this, where the open
+    /// paths call [`Workspace::restart_document_view`].
+    pub(super) fn restart_for_document(&mut self) {
+        self.history.clear();
+        self.messages.clear();
+        // What the plot was showing belonged to the last document's run.
+        self.quantity = None;
+        self.log_scale = false;
+        self.start = 0;
+        self.end = 0;
+        // A Save (CSV) waiting for the chooser was of the last document's
+        // residuals; writing them now would save what the plot no longer shows.
+        self.save = None;
+        // warnings and step are not per-document state: the next operation's
+        // output_started resets them, and nothing shows them in between.
+    }
+
     /// Messages as plain text, for Copy.
     pub(super) fn text(&self) -> String {
         self.messages
@@ -174,6 +193,15 @@ impl State {
 }
 
 impl Workspace {
+    /// Another document is open, or none: every per-document view state
+    /// starts afresh (#217) — the Log, the Messages and the convergence
+    /// plot's residuals and view. The Results source line goes with the new
+    /// document's Simulations, which each open path replaces or clears.
+    pub(super) fn restart_document_view(&mut self) {
+        self.restart_log();
+        self.output.restart_for_document();
+    }
+
     /// An operation starts: say so, and for a solve what it solves.
     pub(super) fn output_started(&mut self, operation: Option<Operation>) {
         let state = &mut self.output;
