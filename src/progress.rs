@@ -581,4 +581,16 @@ Time = 2
         );
         assert_eq!(t.iterations, 4);
     }
+
+    /// The history stops at its cap: with MAX_HISTORY points already kept,
+    /// the next residual is dropped, not appended past the cap.
+    #[test]
+    fn the_residual_history_stops_at_its_cap() {
+        let mut p = Progress {
+            history: vec![(0, String::new(), 0.0); MAX_HISTORY],
+            ..Default::default()
+        };
+        p.feed(b"smoothSolver:  Solving for Ux, Initial residual = 0.1, Final residual = 1e-3, No Iterations 2\n");
+        assert_eq!(p.history.len(), MAX_HISTORY, "the cap holds");
+    }
 }

@@ -596,4 +596,15 @@ mod tests {
             .to_string();
         assert!(error.contains("not found"), "{error}");
     }
+
+    /// host_defaults are the host distro's environment defaults, read once:
+    /// the system workaround reaches the tools on the system that needs it,
+    /// and nothing else does.
+    #[test]
+    fn host_defaults_are_the_distro_environment_defaults() {
+        assert_eq!(
+            host_defaults(),
+            crate::solver_setup::Distro::host().environment_defaults()
+        );
+    }
 }
