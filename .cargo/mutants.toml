@@ -47,4 +47,12 @@ exclude_re = [
     # boundary at exactly 0 m³/s would add 0.0 to the sum, so the total
     # rate and the branch taken are unchanged (#201).
     "^src/internal_flow.rs:1203:24: replace > with >= in flow_through_time_with$",
+    # Equivalent: size is never negative, so >= differs from > only at
+    # size == 0, where every vertex coincides and both steps (0 and 1)
+    # group the vertices identically; only NaN or infinite coordinates,
+    # which no valid model carries, could tell them apart (#201).
+    "^src/step_faces.rs:305:24: replace > with >= in bodies_of$",
+    # Equivalent: || differs from && only at size == 0 (the same coincident
+    # vertices, grouped identically by either step) or at an infinite size,
+    '^src/step_faces.rs:305:29: replace && with \|\| in bodies_of$',
 ]
