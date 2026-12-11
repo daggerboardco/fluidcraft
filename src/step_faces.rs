@@ -910,6 +910,28 @@ pub(crate) mod tests {
         assert_eq!(body_count(&bodies_of(&one)), 1);
     }
 
+    /// The rounding step is one millionth of the model's extent — the
+    /// largest hi - lo across the axes. In a model centred on the origin
+    /// (hi + lo is 0 on every axis, hi / lo is -1) two faces 0.1 apart are
+    /// still two bodies: the extent is 20, the step 2e-5, and 0.1 is five
+    /// thousand steps from 0.2. A step that forgets the extent rounds both
+    /// faces to the same integer keys and merges them into one body.
+    #[test]
+    fn the_rounding_step_is_the_extent_so_apart_faces_stay_apart() {
+        let face = |tri: Triangle| FaceGroup {
+            triangles: vec![tri],
+        };
+        // Two big corner triangles span the model from -10 to 10 on every
+        // axis; the two small faces sit 0.1 apart near the origin.
+        let faces = vec![
+            face([[0.1, 0., 0.], [0.1001, 0., 0.], [0.1, 0.0001, 0.]]),
+            face([[0.2, 0., 0.], [0.2001, 0., 0.], [0.2, 0.0001, 0.]]),
+            face([[-10., -10., -10.], [10., -10., -10.], [-10., 10., -10.]]),
+            face([[10., 10., 10.], [-10., 10., 10.], [10., -10., 10.]]),
+        ];
+        assert_eq!(bodies_of(&faces), [0, 1, 2, 3]);
+    }
+
     #[test]
     fn a_ray_picks_the_nearest_face_cap_or_wall() {
         let faces = cylinder_faces();
