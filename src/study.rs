@@ -1682,6 +1682,61 @@ mod tests {
         Ok(())
     }
 
+    /// The document a study saves to is the one its marker records while
+    /// that record is unsaved, even when the recorded document is not
+    /// there: an unsaved record gives way only to a claim, never to
+    /// absence.
+    #[test]
+    fn an_unsaved_record_names_its_document_even_when_it_is_not_there() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (study, root) = Study::create(place.path(), "One")?;
+        fs::write(
+            root.join(MARKER),
+            serde_json::json!({"format": 1, "name": "One", "document": "Other.flc", "saved": false})
+                .to_string(),
+        )?;
+        let canonical = fs::canonicalize(&root)?;
+        assert_eq!(study.document(&root)?, canonical.join("Other.flc"));
+        assert_ne!(study.document(&root)?, root.join("One.flc"));
+        Ok(())
+    }
+
+    /// Recording a document over a record of another document rewrites the
+    /// marker, saved or not: a study has one document, and the new record
+    /// replaces the old one while the old document is not there.
+    #[test]
+    fn recording_a_document_replaces_a_record_of_another() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (_, root) = Study::create(place.path(), "Rew")?;
+        // The old record names a document that is not there, and was saved.
+        fs::write(
+            root.join(MARKER),
+            serde_json::json!({"format": 1, "name": "Rew", "document": "Old.flc", "saved": true})
+                .to_string(),
+        )?;
+        Study::record_document(&root, &root.join("New.flc"))?;
+        let marker: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(root.join(MARKER))?)?;
+        assert_eq!(marker["document"], serde_json::json!("New.flc"));
+        assert_eq!(marker["saved"], serde_json::json!(true));
+        Ok(())
+    }
+
+    /// Recording the same document again changes nothing: the marker is not
+    /// rewritten, down to its bytes.
+    #[test]
+    fn recording_the_same_document_again_changes_nothing() -> Result<()> {
+        let place = crate::test_dirs::tempdir()?;
+        let (_, root) = Study::create(place.path(), "Same")?;
+        let marker =
+            serde_json::json!({"format": 1, "name": "Same", "document": "Same.flc", "saved": true});
+        let pretty = format!("{}\n", serde_json::to_string_pretty(&marker)?);
+        fs::write(root.join(MARKER), &pretty)?;
+        Study::record_document(&root, &root.join("Same.flc"))?;
+        assert_eq!(fs::read_to_string(root.join(MARKER))?, pretty);
+        Ok(())
+    }
+
     /// A document name of dots only before `.flc` is refused, and so are
     /// bidirectional control characters in study, Design and Scenario names.
     #[test]
