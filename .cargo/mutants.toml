@@ -33,4 +33,14 @@ exclude_re = [
     # decreases the parent distance for a non-root i. A test cannot kill it
     # except by not finishing, so it is excluded (#201).
     "^src/step_faces.rs:315:25: replace != with == in bodies_of::root$",
+    # Equivalent in practice: the two comparisons differ only at the exact
+    # instant of the deadline, where the mutant sleeps one more 10 ms and
+    # may then read the child's status instead of killing it. No test can
+    # reach that instant on purpose, and the loop ends the same way within
+    # one sleep either way (#201).
+    "^src/step_units.rs:127:51: replace < with <= in converter_version$",
+    # Equivalent: the buffer size only changes how many bytes are read at
+    # once; the scan is byte-driven and its result does not depend on the
+    # chunk size (#201).
+    "^src/step_units.rs:258:35: replace \* with \+ in Scan::feed$",
 ]

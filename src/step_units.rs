@@ -1327,4 +1327,197 @@ mod tests {
         assert!(text.len() > KEPT_LIMIT);
         assert_eq!(unit_of(&text), stated(LengthUnit::Centimetre, MILLIMETRES));
     }
+
+    /// A reader that fails with the queued errors before reading its data
+    /// (#201).
+    struct FlakyRead {
+        fails: std::collections::VecDeque<std::io::Error>,
+        data: std::io::Cursor<Vec<u8>>,
+    }
+
+    impl Read for FlakyRead {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.fails.pop_front() {
+                Some(error) => Err(error),
+                None => self.data.read(buf),
+            }
+        }
+    }
+
+    /// The unit a file states is the unit itself: Stated says it, and the
+    /// other variants say none (#201).
+    #[test]
+    fn the_unit_a_file_states_is_the_unit_itself() {
+        assert_eq!(
+            StepUnit::Stated {
+                unit: LengthUnit::Foot,
+                scale: Some(0.3048)
+            }
+            .unit(),
+            Some(LengthUnit::Foot)
+        );
+        assert_eq!(
+            StepUnit::NotUsable {
+                reason: "r".into(),
+                scale: None
+            }
+            .unit(),
+            None
+        );
+        assert_eq!(StepUnit::Unstated("r".into()).unit(), None);
+        assert_eq!(
+            unit_of(&with_length(
+                "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));"
+            ))
+            .unit(),
+            Some(LengthUnit::Millimetre)
+        );
+    }
+
+    /// A read that fails once: an interrupted read is tried again, and any
+    /// other error is said, not swallowed (#201).
+    #[test]
+    fn a_read_that_fails_once_is_retried_or_reported() {
+        let text = with_length("#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));");
+        let interrupted = FlakyRead {
+            fails: [std::io::ErrorKind::Interrupted.into()].into(),
+            data: std::io::Cursor::new(text.as_bytes().to_vec()),
+        };
+        assert_eq!(
+            stated_length_unit_in(interrupted, HEAD_LIMIT),
+            stated(LengthUnit::Millimetre, MILLIMETRES)
+        );
+        let other = FlakyRead {
+            fails: [std::io::Error::other("boom")].into(),
+            data: std::io::Cursor::new(text.as_bytes().to_vec()),
+        };
+        assert_eq!(
+            stated_length_unit_in(other, HEAD_LIMIT).reason(),
+            Some("cannot be read (boom)")
+        );
+    }
+
+    /// A directory is not a regular file: it states no unit, and says why,
+    /// instead of being read as one (#201).
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_is_not_a_regular_file() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        assert_eq!(
+            stated_length_unit(dir.path()).reason(),
+            Some("is not a regular file")
+        );
+    }
+
+    /// A file no larger than the start and end reads together is read
+    /// whole: a unit instance straddling the start read's edge is still
+    /// found, because the whole file was read (#201).
+    #[test]
+    fn a_unit_straddling_the_read_edge_is_found_when_the_file_is_small() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let path = dir.path().join("edge.step");
+        let (head, tail) = (2000u64, 800u64);
+        let unit = "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+        let mut text = String::from("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n");
+        while text.len() + 30 < head as usize - 10 {
+            text.push_str("#100=PRODUCT('pad','','',());\n");
+        }
+        while text.len() < head as usize - 10 {
+            text.push(' ');
+        }
+        text.push_str(unit);
+        text.push('\n');
+        text.push_str(CONTEXT);
+        while text.len() < (head + tail) as usize {
+            text.push(' ');
+        }
+        assert_eq!(text.len(), (head + tail) as usize);
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(
+            read_path(&path, head, tail),
+            stated(LengthUnit::Millimetre, MILLIMETRES)
+        );
+    }
+
+    /// A unit instance as long as the instance limit allows is kept and
+    /// read; only one past the limit is skipped (#201).
+    #[test]
+    fn a_unit_instance_near_the_instance_limit_is_read() {
+        let pad = "p".repeat(2000);
+        let text = with_length(&format!(
+            "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.),'{pad}');"
+        ));
+        assert_eq!(unit_of(&text), stated(LengthUnit::Millimetre, MILLIMETRES));
+    }
+
+    /// Measures alone, more than a megabyte of kept bytes but far below the
+    /// four megabytes kept: they state no unit, and mark no gap (#201).
+    #[test]
+    fn measures_alone_state_no_unit_without_marking_a_gap() {
+        let measures: String = (1000..1000 + 13000)
+            .map(|id| {
+                format!("#{id}=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#1,'distance_accuracy_value','x');\n")
+            })
+            .collect();
+        let text = step(&measures);
+        assert!(text.len() > 1024 * 1024);
+        assert!(text.len() < 4 * 1024 * 1024);
+        assert_eq!(
+            unit_of(&text),
+            StepUnit::Unstated("states no length unit".into())
+        );
+    }
+
+    /// The converter's version is asked once per converter path in a
+    /// session: the second answer comes from the cache (#201).
+    #[cfg(unix)]
+    #[test]
+    fn the_converter_version_is_asked_once_per_converter_path() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let path = dir.path().join("good-cached");
+        crate::test_scripts::write(
+            &path,
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'solidcraft-cli 9.8.7'\n",
+        );
+        assert_eq!(converter_version_cached(&path).as_deref(), Some("9.8.7"));
+        assert_eq!(converter_version_cached(&path).as_deref(), Some("9.8.7"));
+        assert_eq!(
+            converter_version_cached(&dir.path().join("missing-cached")),
+            None
+        );
+    }
+
+    /// A file within the start and end reads is read whole, so its unit is
+    /// found wherever it lies: the end read covers the whole of
+    /// TAIL_LIMIT, not a corner of it (#201).
+    #[test]
+    fn a_unit_beyond_the_start_read_is_found_within_the_end_read() {
+        use std::io::Write;
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let path = dir.path().join("big.step");
+        // Larger than the start read, smaller than start plus end: read
+        // whole. The unit lies a megabyte past the start read's end, in no
+        // corner the end read could miss.
+        let len = 68 * 1024 * 1024;
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(len as u64).unwrap();
+        file.seek(std::io::SeekFrom::Start(0)).unwrap();
+        file.write_all(b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n")
+            .unwrap();
+        let at = (64 * 1024 * 1024 + 1024 * 1024) as u64;
+        file.seek(std::io::SeekFrom::Start(at)).unwrap();
+        // The leading ";" ends the run of unread zeros before the unit:
+        // the scanner keeps at most INSTANCE_LIMIT bytes of one statement,
+        // and a stray ";" is no instance.
+        file.write_all(
+            format!(";\n#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n{CONTEXT}\n")
+                .as_bytes(),
+        )
+        .unwrap();
+        drop(file);
+        assert_eq!(
+            stated_length_unit(&path),
+            stated(LengthUnit::Millimetre, MILLIMETRES)
+        );
+    }
 }
