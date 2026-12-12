@@ -1056,7 +1056,12 @@ async fn parallel(
     let run = crate::reports::execute(&path, solver, ranks).await?;
     print_residual_report(&path, solver, &run, threshold);
     if run.converged(threshold) {
-        println!("RESIDUAL CHECK PASSED: max final residual <= {threshold:e} ({ranks} ranks)");
+        // #295: a single-rank run says "1 rank", not "1 ranks".
+        let count = match ranks {
+            1 => "1 rank".to_owned(),
+            n => format!("{n} ranks"),
+        };
+        println!("RESIDUAL CHECK PASSED: max final residual <= {threshold:e} ({count})");
         Ok(())
     } else {
         Err(anyhow::anyhow!(
