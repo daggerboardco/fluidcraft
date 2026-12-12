@@ -757,11 +757,16 @@ impl Workspace {
             super::solve_settings::SavedSolveSettings::load(&setup["solve_settings"]);
         self.solve_settings = stored_solve;
         self.solve_dialog = None;
-        // A setup saved without a rank count (before the key was written)
-        // starts from the app-wide default like a new case (#289): the
-        // computer's cores, not 1.
-        let default_ranks = self.prefs.solver_cores() as u64;
-        self.ranks = setup["ranks"].as_u64().unwrap_or(default_ranks).max(1) as usize;
+        // A saved count seeds the Solve stage (#289: before the key was
+        // written the app-wide default, the computer's cores, stands in).
+        // It is not yet an edit of this session (#296): the next mesh
+        // re-resolves it against the case's domain size unless the user
+        // edits it.
+        self.ranks_chosen = false;
+        self.ranks = match setup["ranks"].as_u64() {
+            Some(saved) => saved.max(1) as usize,
+            None => self.prefs.solver_cores().max(1),
+        };
         // A STEP model's face names; they apply when its preview has as many faces.
         self.face_names = setup["face_names"]
             .as_array()
@@ -2181,6 +2186,39 @@ pub(super) fn give_study(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #296: the automatic rank count follows the case's domain size once
+    /// it is known (a new mesh re-resolves it), and a count the user
+    /// edited stays fixed.
+    #[test]
+    fn the_auto_rank_count_follows_the_case_mesh() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let mut app = Workspace::default();
+        // A setup saved before the "ranks" key: the app-wide default seeds
+        // the Solve stage, and nothing is marked chosen.
+        app.apply_setup_value(&serde_json::json!({}), false);
+        assert!(!app.ranks_chosen);
+        // The document's own case: a 50,000-cell mesh supports at most 5
+        // ranks at the 10,000-cell floor.
+        let case = dir.path().join("case");
+        let mesh = case.join("constant").join("polyMesh");
+        std::fs::create_dir_all(&mesh).unwrap();
+        std::fs::write(
+            mesh.join("owner"),
+            "FoamFile\n{\n    note \"nCells:50000\";\n}\n",
+        )
+        .unwrap();
+        app.case = case.to_string_lossy().into_owned();
+        app.refresh_auto_ranks();
+        assert_eq!(app.ranks, app.prefs.solver_cores().min(5));
+        // A count the user edited stays fixed through the next re-resolution.
+        app.execute(
+            super::super::commands::EDIT_SOLVE_SETTINGS,
+            super::super::commands::Change::Ranks(2),
+        );
+        app.refresh_auto_ranks();
+        assert_eq!(app.ranks, 2);
+    }
 
     #[test]
     fn stage_indices_map_both_ways_between_the_old_and_the_study_order() {

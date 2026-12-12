@@ -778,6 +778,9 @@ struct Workspace {
     /// The Mesh sizes dialog, while open (#29).
     mesh_dialog: Option<mesh_sizes::MeshDialog>,
     ranks: usize,
+    /// Whether the rank count is one the user edited (#296): the automatic
+    /// default follows the case's domain size, an edited count stays fixed.
+    ranks_chosen: bool,
     status: String,
     detail: String,
     mesh: Option<fluidcraft::geometry::StlMesh>,
@@ -955,6 +958,7 @@ impl Default for Workspace {
             selected_face: None,
             mesh_dialog: None,
             ranks: 1,
+            ranks_chosen: false,
             job: None,
             status: NO_STUDY_STATUS.into(),
             detail: String::new(),

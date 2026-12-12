@@ -139,7 +139,7 @@ const COLLIDING_READS: [(&str, &str); 2] = [
 /// COMMAND entry names one. Field `*` is any setting, for the command
 /// layer itself and document replacement. Every entry must still match a
 /// write (a stale entry fails the test).
-pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 29] = [
+pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 30] = [
     // The command layer: these functions are what a command runs.
     ("commands.rs", "write", "*", "", "the command layer: a command's value written"),
     ("commands.rs", "put_model", "*", "", "the command layer: Undo and Redo of Import geometry"),
@@ -195,6 +195,14 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 29] = [
     ("geometry_import.rs", "import_model", "face_fingerprints", "", "run by the Import geometry command, which records them"),
     // Document replacement (Open, New, Close, recovery, a scenario switch).
     ("documents.rs", "apply_setup_value", "*", "", "document replacement: the setup read from the document"),
+    // What the case's mesh says of it, not a user's change (#296).
+    (
+        "stages.rs",
+        "refresh_auto_ranks",
+        "ranks",
+        "",
+        "the automatic rank default, re-resolved when the domain size changes: not a user setup change, so not an Undo command (#296)",
+    ),
     ("documents.rs", "settle_legacy_units", "unit_system", "", "document loading: a study saved before #148 gets its model's unit"),
     ("home.rs", "start_new_study", "unit_system", "", "creation: a new study's Unit system from its STEP model (#173)"),
     ("home.rs", "start_new_study", "domain", "", "creation: the flow type chosen for the new study"),
