@@ -1258,10 +1258,15 @@ fn disagreeing_times_reason() -> &'static str {
 
 fn message_from(resume: &ContinueFrom) -> Option<String> {
     if let Some((found, requested)) = resume.rank_mismatch {
+        // #295: a single-process solve asks for "1 rank", not "1 ranks".
+        let requested = match requested {
+            1 => "1 rank".to_owned(),
+            n => format!("{n} ranks"),
+        };
         return Some(format!(
             "The run cannot continue from the saved times: the case holds \
              leftover processor folders from a {found}-rank run, but this \
-             solve asks for {requested} ranks. Remove the leftover processor \
+             solve asks for {requested}. Remove the leftover processor \
              folders before solving, or decomposing the case will fail."
         ));
     }
@@ -1287,7 +1292,10 @@ fn message_from(resume: &ContinueFrom) -> Option<String> {
             // "the same ranks", which had no antecedent (#213 review).
             let ranks = resume
                 .saved_ranks
-                .map(|n| format!("{n} ranks"))
+                .map(|n| match n {
+                    1 => "1 rank".to_owned(),
+                    n => format!("{n} ranks"),
+                })
                 .unwrap_or_else(|| "the ranks that saved them".to_owned());
             format!(
                 "The run starts at 0 s and does not use the saved results in {} \
@@ -2125,6 +2133,30 @@ mod continue_from_tests {
         // not "the same ranks", which had no antecedent (#213 review).
         assert!(message.contains("processor0, processor1"), "{message}");
         assert!(message.contains("Solve with 2 ranks"), "{message}");
+    }
+
+    #[test]
+    fn one_saved_rank_is_not_pluralized() {
+        // #295: a message about a single rank said "1 ranks".
+        let resume = ContinueFrom {
+            start: None,
+            unused: vec![("processor0".to_owned(), 0.008)],
+            disagreeing: false,
+            rank_mismatch: None,
+            saved_ranks: Some(1),
+        };
+        let message = message_from(&resume).unwrap();
+        assert!(message.contains("Solve with 1 rank"), "{message}");
+        assert!(!message.contains("1 ranks"), "{message}");
+        // The rank-mismatch message, too: a single-process solve asked for
+        // "1 ranks".
+        let mismatch = ContinueFrom {
+            rank_mismatch: Some((2, 1)),
+            ..resume.clone()
+        };
+        let message = message_from(&mismatch).unwrap();
+        assert!(message.contains("asks for 1 rank"), "{message}");
+        assert!(!message.contains("1 ranks"), "{message}");
     }
 
     #[test]
