@@ -4,7 +4,7 @@
 use super::*;
 use crate::{Command, Route, MESH};
 use fluidcraft::run_control::{RunControl, SaveInterval};
-use fluidcraft::solve_settings::{Advection, SolveSettings};
+use fluidcraft::solve_settings::{Advection, RunMode, SolveSettings};
 use serde_json::json;
 
 const SHEDDING: RunControl = RunControl {
@@ -25,6 +25,7 @@ fn edit_solve_settings_is_a_named_command_saved_only_off_the_default() {
     let first = SolveSettings {
         advection: Advection::FirstOrder,
         run_control: Some(SHEDDING),
+        ..Default::default()
     };
     assert!(app.apply_solve_settings(first));
     assert!(!app.apply_solve_settings(first), "nothing changes");
@@ -34,7 +35,7 @@ fn edit_solve_settings_is_a_named_command_saved_only_off_the_default() {
     );
     assert_eq!(
         app.status,
-        "Solve settings: First order advection; time step 0.0005 s, stop time 2.5 s, at most 4000 time steps, saved every 0.005 s."
+        "Solve settings: First order advection; transient run; time step 0.0005 s, stop time 2.5 s, at most 4000 time steps, saved every 0.005 s."
     );
     assert_eq!(
         app.setup_value()["solve_settings"],
@@ -44,7 +45,7 @@ fn edit_solve_settings_is_a_named_command_saved_only_off_the_default() {
     assert_eq!(app.solve_settings.settings, SolveSettings::default());
     assert_eq!(
         app.status,
-        "Undo Edit solve settings. Solve settings: Second order advection; the time step follows the flow, for the default run length."
+        "Undo Edit solve settings. Solve settings: Second order advection; transient run; the time step follows the flow, for the default run length."
     );
     assert_eq!(app.setup_value(), older, "the defaults save nothing");
     app.redo();
@@ -80,7 +81,7 @@ fn edit_solve_settings_is_a_named_command_saved_only_off_the_default() {
     assert!(app.apply_solve_settings(steps));
     assert_eq!(
         app.status,
-        "Solve settings: Second order advection; time step 0.0005 s, stop time 2.5 s, saved every 10 time steps."
+        "Solve settings: Second order advection; transient run; time step 0.0005 s, stop time 2.5 s, saved every 10 time steps."
     );
 }
 
@@ -94,6 +95,7 @@ fn an_unread_setting_stays_through_edit_solve_settings() {
     assert!(app.apply_solve_settings(SolveSettings {
         advection: Advection::FirstOrder,
         run_control: None,
+        ..Default::default()
     }));
     assert_eq!(
         app.setup_value()["solve_settings"],
@@ -343,6 +345,7 @@ fn the_solve_row_its_menu_and_the_ribbon_open_the_dialog() {
     assert!(app.apply_solve_settings(SolveSettings {
         advection: Advection::FirstOrder,
         run_control: Some(SHEDDING),
+        ..Default::default()
     }));
     // Enter on the row.
     assert!(tree_row_to(&mut app, &ctx, size, "Solve"));
@@ -437,7 +440,8 @@ fn solve_in_the_dialog_runs_with_its_settings() {
         app.solve_settings.settings,
         SolveSettings {
             advection: Advection::FirstOrder,
-            run_control: Some(SHEDDING)
+            run_control: Some(SHEDDING),
+            ..Default::default()
         }
     );
     assert!(
@@ -488,6 +492,7 @@ fn the_dialog_writes_what_the_command_line_writes() {
     let settings = SolveSettings {
         advection: dialog.advection,
         run_control: dialog.fields.parse().unwrap(),
+        ..Default::default()
     };
     assert!(app.apply_solve_settings(settings));
     let window = dir.path().join("window");
@@ -570,6 +575,7 @@ fn every_way_to_ask_for_a_solve_opens_the_solve_dialog() {
             assert!(app.apply_solve_settings(SolveSettings {
                 advection: Advection::FirstOrder,
                 run_control: Some(SHEDDING),
+                ..Default::default()
             }));
             for _ in 0..2 {
                 frame_at(&mut app, &ctx, size, vec![]);
@@ -651,6 +657,9 @@ fn the_dialog_warns_of_a_courant_number_above_the_limit() {
         tab: Tab::Control,
         fields: ControlFields::of(Some(run)),
         advection: Advection::default(),
+        mode: RunMode::default(),
+        iterations: String::new(),
+        convergence: 0.0,
         report: None,
         first: false,
         back: None,

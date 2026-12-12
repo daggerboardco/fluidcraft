@@ -838,6 +838,9 @@ struct Workspace {
     disk: stages::Disk,
     sync: stages::CaseSync,
     operation: Option<Operation>,
+    /// #48: Solve started a mesh first; when that mesh finishes, the solve
+    /// starts by itself.
+    solve_after_mesh: bool,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -993,6 +996,7 @@ impl Default for Workspace {
             disk: Default::default(),
             sync: Default::default(),
             operation: None,
+            solve_after_mesh: false,
         }
     }
 }
@@ -2312,6 +2316,8 @@ impl Workspace {
         }
         let solved = std::mem::take(&mut self.solving);
         let failed = result.is_err();
+        // #48: whether the job ended well, kept before `result` is matched.
+        let job_ok = result.is_ok();
         self.progress_step = None;
         // Steps too quick to have their own announcement are named here.
         let unannounced = self.announcer.finish();
@@ -2333,6 +2339,11 @@ impl Workspace {
         // system came from is still said (#173).
         if failed {
             self.say_after_preview();
+        }
+        // #48: a solve that meshed first starts by itself once the mesh is
+        // done; a failed or cancelled mesh starts nothing.
+        if std::mem::take(&mut self.solve_after_mesh) && job_ok {
+            self.start_solve();
         }
     }
     fn render(&mut self, root: &mut egui::Ui) {

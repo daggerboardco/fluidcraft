@@ -279,6 +279,23 @@ impl Workspace {
             self.start(self.solve_command());
             return;
         }
+        // Solve meshes first (#48): when the only thing Solve needs is the
+        // mesh — missing or out of date — the mesh is generated, and the
+        // solve starts by itself when it finishes (CONTEXT.md **Solve**).
+        // Anything else still lists what is needed.
+        if needs.iter().all(|need| need.stage == Some(MESH)) {
+            self.toolbar.readiness_open = false;
+            self.start(self.mesh_command());
+            // The mesh runs behind the document capture: say what happens
+            // next only once it is really queued, replacing the capture
+            // notice as the continue message does. A refused start keeps
+            // its own status and starts nothing later.
+            if matches!(self.capture_dispatch(), Some(Command::Mesh { .. })) {
+                self.solve_after_mesh = true;
+                self.announce(MESH_THEN_SOLVE);
+            }
+            return;
+        }
         self.toolbar.readiness_open = true;
         self.toolbar.focus_readiness = true;
         self.announce(&readiness_announcement(&needs));
@@ -535,6 +552,8 @@ pub(super) const NOTHING_TO_BUILD: &str = "Nothing to build for this branch";
 
 /// What the Solve dialog's Solve says while another operation holds the case.
 pub(super) const BUSY: &str = "Solve is unavailable: wait for the current operation to finish.";
+/// What Solve says while it generates the mesh before the run (#48).
+pub(super) const MESH_THEN_SOLVE: &str = "Meshing first, then solving.";
 
 /// The readiness list, spoken through the status area.
 pub(super) fn readiness_announcement(needs: &[Need]) -> String {
@@ -865,21 +884,54 @@ mod tests {
         );
     }
 
+    /// #48: Solve meshes first when the mesh is out of date: the mesh is
+    /// generated first, and the solve waits for it. Driven through
+    /// `start_solve` without a frame: the document capture worker finishes
+    /// on its own thread, and a frame in between would let the queued mesh
+    /// start before the assertion reads it (the race CI caught).
     #[test]
-    fn a_mesh_setting_changed_after_meshing_blocks_solve_until_the_mesh_is_generated_again() {
+    fn a_mesh_setting_changed_after_meshing_meshes_first() {
         let dir = crate::test_dirs::tempdir().unwrap();
-        let (mut app, _case, ctx) = ready_case(dir.path());
+        let (mut app, _case, _ctx) = ready_case(dir.path());
         // Not yet written to the case: Solve writes it, then sees the mesh is stale.
         app.domain.setup.internal.as_mut().unwrap().wall_layers = 2;
-        solve_through_dialog(&mut app, &ctx, SIZES[0], "F8");
-        assert!(app.capture_dispatch().is_none(), "{}", app.status);
-        assert!(app.toolbar.readiness_open);
-        let again = "Mesh: The mesh settings or geometry changed: generate the mesh again.";
-        assert!(app.status.contains(again), "{}", app.status);
-        assert!(app
-            .solve_needs()
-            .iter()
-            .any(|n| n.text == again && n.stage == Some(MESH)));
+        app.start_solve();
+        // The mesh is generated first, and the solve waits for it.
+        assert!(
+            matches!(app.capture_dispatch(), Some(Command::Mesh { .. })),
+            "{}",
+            app.status
+        );
+        assert!(app.solve_after_mesh);
+        assert!(!app.toolbar.readiness_open);
+        assert_eq!(app.status, MESH_THEN_SOLVE);
+    }
+
+    /// #48: the solve that waited for the mesh starts by itself once the
+    /// mesh finishes well. Driven from the finished-mesh state directly:
+    /// simulating completion through the capture worker above would need
+    /// the worker joined first, which is the capture's own concern.
+    #[test]
+    fn a_finished_mesh_starts_the_waiting_solve() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case, ctx) = ready_case(dir.path());
+        // The mesh has finished and the solve is waiting for it. A fresh
+        // mesh clears the marks the old results would otherwise carry
+        // (#202), so the solve starts without the delete confirmation;
+        // the fixture's fake saved result is removed to match.
+        std::fs::remove_dir_all(case.join("0.5")).unwrap();
+        app.disk.results = false;
+        app.solve_after_mesh = true;
+        app.disk.mesh = true;
+        app.marks.mesh_stale = false;
+        app.marks.results_stale = false;
+        app.finish_terminal(&ctx, Ok(()));
+        assert!(
+            matches!(app.capture_dispatch(), Some(Command::Solve { .. })),
+            "{}",
+            app.status
+        );
+        assert!(!app.solve_after_mesh);
     }
 
     /// #221: the Solve branch's pane lists what Solve needs, and none of its
@@ -963,7 +1015,12 @@ mod tests {
     fn solve_start_checks_refuse_a_case_without_its_dictionaries() {
         let dir = crate::test_dirs::tempdir().unwrap();
         let (mut app, case, ctx) = ready_case(dir.path());
-        std::fs::remove_file(case.join("system/fvSolution")).unwrap();
+        // fvSolution is a generated dictionary (#48): the pre-solve flush
+        // writes it again, so deleting it would be repaired and Solve would
+        // start. momentumTransport is read by the configuration summary but
+        // never written by the case update, so deleting it is what makes the
+        // summary unavailable.
+        std::fs::remove_file(case.join("constant/momentumTransport")).unwrap();
         solve_through_dialog(&mut app, &ctx, SIZES[0], "F8");
         assert!(app.capture_dispatch().is_none());
         assert!(

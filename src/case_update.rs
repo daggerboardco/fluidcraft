@@ -314,6 +314,10 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
                     "system/fvSchemes".into(),
                     settings.solve.fv_schemes(&prepared.fv_schemes),
                 ),
+                (
+                    "system/fvSolution".into(),
+                    settings.solve.fv_solution(&prepared.fv_solution),
+                ),
                 ("0/U".into(), prepared.u),
                 ("0/p".into(), prepared.p),
                 (
@@ -367,13 +371,23 @@ fn generate(case: &Path, settings: &CaseSettings) -> Result<Vec<(String, String)
                     "system/fvSchemes".into(),
                     crate::of::external_fv_schemes(&settings.solve),
                 ),
+                // Run mode (#48): fvSolution depends on it (SIMPLE with
+                // the residual controls for steady runs), so it is
+                // regenerated like the other solver-control dictionaries.
+                (
+                    "system/fvSolution".into(),
+                    settings.solve.fv_solution(crate::of::FV_SOLUTION),
+                ),
             ]);
             // Run control (#160): written when set, and the generated
             // controlDict again when it was set before; otherwise left as
             // it is, as before.
             let run_control_before = std::fs::read_to_string(case.join("system/controlDict"))
                 .is_ok_and(|dict| dict.starts_with(crate::run_control::MARKER));
-            if settings.solve.run_control.is_some() || run_control_before {
+            if settings.solve.run_control.is_some()
+                || settings.solve.is_steady()
+                || run_control_before
+            {
                 files.push((
                     "system/controlDict".into(),
                     crate::of::external_control_dict(&settings.solve),

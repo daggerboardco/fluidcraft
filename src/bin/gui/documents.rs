@@ -989,7 +989,7 @@ impl Workspace {
         Ok(())
     }
     /// The operation a document capture will dispatch, if one is pending.
-    #[cfg(all(test, feature = "gui-tests"))]
+    /// Solve reads it to tell a queued mesh from a refused start (#48).
     pub(super) fn capture_dispatch(&self) -> Option<&Command> {
         match &self.documents.capture_next {
             Some(CaptureNext::Dispatch(command)) => Some(command),
