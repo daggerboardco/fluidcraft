@@ -140,6 +140,54 @@ pub fn pieces(mesh: &StlMesh) -> Vec<usize> {
     }
 }
 
+/// The Euler characteristic χ = V − E + F of the largest closed shell of a
+/// triangulated surface, with vertices matched to a millionth of the
+/// surface's size ([`edges`]). `None` when no shell is closed — an open or
+/// non-manifold surface has no χ — or when the surface has no triangles.
+///
+/// For a closed orientable surface χ = 2 − 2g, so χ < 2 means genus ≥ 1:
+/// a through-hole or a handle. A single-body fluid volume is a sphere
+/// (χ = 2); a body of genus ≥ 1 can be a solid part rather than a fluid
+/// region (#297). χ is a heuristic, not a verdict: a toroidal fluid domain
+/// is legitimate, and a wall solid without a through-hole has χ = 2.
+pub fn euler_characteristic(mesh: &StlMesh) -> Option<i64> {
+    let shell_of = shells(mesh);
+    // Faces (triangles) per shell, the distinct edges of each, and how many
+    // triangles use each edge (a closed shell uses every edge exactly twice).
+    let mut faces = std::collections::HashMap::<usize, i64>::new();
+    for (i, _) in shell_of.iter().enumerate() {
+        *faces.entry(shell_of[i]).or_insert(0) += 1;
+    }
+    let mut edge_uses = std::collections::HashMap::<(VertexKey, VertexKey), i64>::new();
+    let mut verts_by_shell =
+        std::collections::HashMap::<usize, std::collections::HashSet<VertexKey>>::new();
+    for (i, edge) in edges(mesh) {
+        *edge_uses.entry(edge).or_insert(0) += 1;
+        verts_by_shell
+            .entry(shell_of[i])
+            .or_default()
+            .insert(edge.0);
+        verts_by_shell
+            .entry(shell_of[i])
+            .or_default()
+            .insert(edge.1);
+    }
+    // The largest shell by face count decides χ, and only a closed shell
+    // (every edge used exactly twice) has one.
+    let shell = faces.iter().max_by_key(|(_, n)| *n).map(|(s, _)| *s)?;
+    let f = *faces.get(&shell)?;
+    let shell_edges: std::collections::HashSet<(VertexKey, VertexKey)> = edges(mesh)
+        .filter(|(i, _)| shell_of[*i] == shell)
+        .map(|(_, e)| e)
+        .collect();
+    if shell_edges.is_empty() || !shell_edges.iter().all(|e| edge_uses.get(e) == Some(&2)) {
+        return None;
+    }
+    let e = shell_edges.len() as i64;
+    let v = verts_by_shell.get(&shell).map_or(0, |s| s.len()) as i64;
+    Some(v - e + f)
+}
+
 /// Read an STL file, auto-detecting binary vs ASCII.
 ///
 /// Handles three real-world layouts:
@@ -661,6 +709,109 @@ pub fn step_to_stl_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A triangulated closed surface from indexed triangles.
+    fn mesh_of(verts: &[[f32; 3]], tris: &[[usize; 3]]) -> StlMesh {
+        StlMesh {
+            triangles: tris
+                .iter()
+                .map(|t| StlTriangle {
+                    normal: [0.0, 0.0, 1.0],
+                    v0: verts[t[0]],
+                    v1: verts[t[1]],
+                    v2: verts[t[2]],
+                })
+                .collect(),
+        }
+    }
+
+    /// The four vertices of one square face, wound CCW seen from +Z.
+    fn square(z: f32) -> Vec<[f32; 3]> {
+        vec![[0.0, 0.0, z], [1.0, 0.0, z], [1.0, 1.0, z], [0.0, 1.0, z]]
+    }
+
+    /// A closed unit cube: two opposite square faces, four side quads.
+    fn cube() -> StlMesh {
+        let bottom = square(0.0);
+        let top = square(1.0);
+        let mut verts = bottom.clone();
+        verts.extend_from_slice(&top);
+        let tris = [
+            // bottom (z = 0), wound down
+            [0, 2, 1],
+            [0, 3, 2],
+            // top (z = 1), wound up
+            [4, 5, 6],
+            [4, 6, 7],
+            // sides
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        mesh_of(&verts, &tris)
+    }
+
+    #[test]
+    fn euler_characteristic_of_a_cube_is_two() {
+        // V = 8, E = 12, F = 12 → χ = 2.
+        assert_eq!(euler_characteristic(&cube()), Some(2));
+    }
+
+    #[test]
+    fn euler_characteristic_of_a_torus_is_zero() {
+        // A square torus: 8×8 grid of quads wrapped both ways.
+        // V = 64, E = 128, F = 64 → χ = 0 (genus 1).
+        let n = 8usize;
+        let mut verts = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                let a = std::f32::consts::TAU * i as f32 / n as f32;
+                let b = std::f32::consts::TAU * j as f32 / n as f32;
+                let r = 2.0_f32;
+                verts.push([
+                    (r + 0.5 * b.cos()) * a.cos(),
+                    (r + 0.5 * b.cos()) * a.sin(),
+                    0.5 * b.sin(),
+                ]);
+            }
+        }
+        let at = |i: usize, j: usize| (i % n) * n + (j % n);
+        let mut tris = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                tris.push([at(i, j), at(i + 1, j), at(i + 1, j + 1)]);
+                tris.push([at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+            }
+        }
+        assert_eq!(euler_characteristic(&mesh_of(&verts, &tris)), Some(0));
+    }
+
+    #[test]
+    fn euler_characteristic_of_an_open_surface_is_none() {
+        // One triangle is not closed: no χ.
+        assert_eq!(euler_characteristic(&sample_mesh()), None);
+        // An empty surface has no χ either.
+        assert_eq!(euler_characteristic(&StlMesh::default()), None);
+    }
+
+    #[test]
+    fn euler_characteristic_of_two_cubes_counts_the_largest_shell() {
+        // A disjoint second cube does not change the largest shell's χ.
+        let mut mesh = cube();
+        let mut second = cube();
+        for t in &mut second.triangles {
+            for v in [&mut t.v0, &mut t.v1, &mut t.v2] {
+                v[0] += 10.0;
+            }
+        }
+        mesh.triangles.extend(second.triangles);
+        assert_eq!(euler_characteristic(&mesh), Some(2));
+    }
 
     #[test]
     fn named_region_stl_keeps_regions_and_scales_millimetres() {

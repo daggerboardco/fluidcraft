@@ -403,6 +403,38 @@ impl Workspace {
             _ => Some("Internal flow needs named boundary regions, and this geometry has none. Import a STEP model and name its faces, or an ASCII STL with one solid per region.".into()),
         }
     }
+
+    /// A hint that the Internal flow fluid region looks like a solid part
+    /// rather than a fluid volume (#297). Its closed preview surface has a
+    /// through-hole or a handle — Euler characteristic χ < 2, genus ≥ 1 —
+    /// while one fluid body is a sphere (χ = 2). Internal flow meshes the
+    /// body's interior as fluid, so importing a solid part would fill its
+    /// walls. A heuristic, not a verdict: a toroidal fluid domain is
+    /// legitimate, and a wall solid without a through-hole (χ = 2) is not
+    /// caught. None unless Internal flow has a previewed surface with χ < 2.
+    pub(super) fn solid_part_warning(&self) -> Option<String> {
+        if !self.domain.internal() {
+            return None;
+        }
+        let mesh = self.preview_mesh.as_ref()?;
+        let chi = fluidcraft::geometry::euler_characteristic(mesh)?;
+        if chi >= 2 {
+            return None;
+        }
+        let genus = (2 - chi) / 2;
+        Some(format!(
+            "The fluid region's surface has a through-hole (genus {genus}), so it looks like a solid part rather than a fluid volume. Internal flow meshes its interior as fluid — if this is a part, import the fluid volume instead."
+        ))
+    }
+
+    /// Hints that the previewed Internal flow fluid region looks like a
+    /// solid part (#297): a warning in the Messages bar, not a block.
+    pub(super) fn hint_solid_part(&mut self) {
+        if let Some(warning) = self.solid_part_warning() {
+            self.output
+                .push(crate::output_bar::Kind::Warning, warning, Some(GEOMETRY));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -495,6 +527,93 @@ pub(super) mod gui_tests {
     fn size(app: &Workspace) -> [f32; 3] {
         let (lo, hi) = app.preview_mesh.as_ref().unwrap().bounding_box();
         std::array::from_fn(|i| hi[i] - lo[i])
+    }
+
+    /// A closed genus-1 surface (a square torus), triangulated: χ = 0. It
+    /// stands in for a solid part with a through-hole, which Internal flow
+    /// would otherwise mesh as a fluid volume (#297).
+    pub(in super::super) fn torus_mesh() -> fluidcraft::geometry::StlMesh {
+        use fluidcraft::geometry::{StlMesh, StlTriangle};
+        let n = 8usize;
+        let r = 2.0_f32;
+        let at = |i: usize, j: usize| -> [f32; 3] {
+            let a = std::f32::consts::TAU * (i % n) as f32 / n as f32;
+            let b = std::f32::consts::TAU * (j % n) as f32 / n as f32;
+            [
+                (r + 0.5 * b.cos()) * a.cos(),
+                (r + 0.5 * b.cos()) * a.sin(),
+                0.5 * b.sin(),
+            ]
+        };
+        let mut triangles = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                let (v00, v10, v11, v01) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+                for [v0, v1, v2] in [[v00, v10, v11], [v00, v11, v01]] {
+                    triangles.push(StlTriangle {
+                        normal: [0.0, 0.0, 1.0],
+                        v0,
+                        v1,
+                        v2,
+                    });
+                }
+            }
+        }
+        StlMesh { triangles }
+    }
+
+    /// A tetrahedron: the simplest closed surface, χ = 2 (a sphere), as a
+    /// fluid volume is.
+    fn tetra_mesh() -> fluidcraft::geometry::StlMesh {
+        use fluidcraft::geometry::{StlMesh, StlTriangle};
+        let v = [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [-1.0, -1.0, -1.0],
+        ];
+        let triangles = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]]
+            .into_iter()
+            .map(|[a, b, c]| StlTriangle {
+                normal: [0.0, 0.0, 1.0],
+                v0: v[a],
+                v1: v[b],
+                v2: v[c],
+            })
+            .collect();
+        StlMesh { triangles }
+    }
+
+    #[test]
+    fn solid_part_warning_flags_a_region_with_a_through_hole() {
+        let mut app = Workspace::default();
+        app.domain.enabled = true;
+        app.domain.set_internal(true);
+        app.preview_mesh = Some(torus_mesh());
+        let warning = app.solid_part_warning().expect("warned");
+        assert!(warning.contains("through-hole"), "{warning}");
+        assert!(warning.contains("genus 1"), "{warning}");
+        assert!(warning.contains("solid part"), "{warning}");
+    }
+
+    #[test]
+    fn solid_part_warning_is_silent_for_a_fluid_volume() {
+        let mut app = Workspace::default();
+        app.domain.enabled = true;
+        app.domain.set_internal(true);
+        // A capped cylinder / tetrahedron is a sphere topologically: χ = 2.
+        app.preview_mesh = Some(tetra_mesh());
+        assert!(app.solid_part_warning().is_none());
+    }
+
+    #[test]
+    fn solid_part_warning_is_silent_for_external_flow() {
+        // External flow meshes around the model, so a through-hole is fine.
+        let app = Workspace {
+            preview_mesh: Some(torus_mesh()),
+            ..Workspace::default()
+        };
+        assert!(app.solid_part_warning().is_none());
     }
 
     #[test]

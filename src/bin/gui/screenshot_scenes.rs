@@ -1004,6 +1004,16 @@ fn screenshot_scenes() {
     assert_eq!(app.ranks, app.prefs.solver_cores().min(5));
     shot.save(&mut app, &dir, "auto-ranks-after-mesh");
 
+    // The solid-part hint (#297): an Internal flow preview whose surface
+    // has a through-hole (χ = 0, as `examples/pipe/pipe.step` does) is
+    // warned about in the Messages bar, not blocked. The view is set to the
+    // torus itself (no STEP faces) so the picture matches the message.
+    let mut app = pipe_on(fixtures, GEOMETRY, "solid-part-warning");
+    app.step_faces = None;
+    app.preview_mesh = Some(crate::geometry_import::gui_tests::torus_mesh());
+    app.hint_solid_part();
+    Shot::new().save(&mut app, &dir, "solid-part-warning");
+
     let shot = Shot::new();
     let mut app = pipe_on(fixtures, GEOMETRY, "keyboard-shortcuts");
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);
