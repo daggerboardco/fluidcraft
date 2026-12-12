@@ -986,6 +986,24 @@ fn screenshot_scenes() {
     assert_eq!(app.ranks, 1, "the fixture solves on one rank");
     Shot::new().save(&mut app, &dir, "ranks-single");
 
+    // The Solve panel after a new mesh (#296): the automatic Ranks count
+    // follows the case's domain size — a 50,000-cell mesh at the
+    // 10,000-cell floor caps this computer's core count.
+    let shot = Shot::new();
+    let mut app = pipe_on(fixtures, SOLVE, "auto-ranks-after-mesh");
+    let mesh = std::path::Path::new(&app.case)
+        .join("constant")
+        .join("polyMesh");
+    std::fs::create_dir_all(&mesh).unwrap();
+    std::fs::write(
+        mesh.join("owner"),
+        "FoamFile\n{\n    note \"nCells:50000\";\n}\n",
+    )
+    .unwrap();
+    app.operation_succeeded(Some(Operation::Mesh));
+    assert_eq!(app.ranks, app.prefs.solver_cores().min(5));
+    shot.save(&mut app, &dir, "auto-ranks-after-mesh");
+
     let shot = Shot::new();
     let mut app = pipe_on(fixtures, GEOMETRY, "keyboard-shortcuts");
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);

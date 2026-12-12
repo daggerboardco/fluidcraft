@@ -972,6 +972,11 @@ impl Workspace {
             return false;
         }
         self.write(&before, &change);
+        if matches!(change, Change::Ranks(_)) {
+            // A count the user edited stays fixed (#296): the automatic
+            // default no longer follows the case's domain size.
+            self.ranks_chosen = true;
+        }
         let after = self.current(&change);
         self.record(name, before, after);
         true

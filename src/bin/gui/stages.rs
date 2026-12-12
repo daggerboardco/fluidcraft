@@ -559,7 +559,12 @@ impl Workspace {
                 self.marks = Default::default();
                 self.settle_case_files();
             }
-            Some(super::Operation::Mesh) => self.marks.mesh_stale = false,
+            Some(super::Operation::Mesh) => {
+                self.marks.mesh_stale = false;
+                // The domain's size is known now (#296): the automatic
+                // rank count follows the case's cells.
+                self.refresh_auto_ranks();
+            }
             Some(super::Operation::Solve) => {
                 self.marks.mesh_stale = false;
                 self.marks.results_stale = false;
@@ -567,6 +572,26 @@ impl Workspace {
             None => {}
         }
         self.recheck_disk();
+    }
+
+    /// The automatic rank count (#296): this computer's cores, capped by
+    /// the case's domain size with the CLI's rule ([`fluidcraft::hardware::auto_ranks_for`],
+    /// #290). An unmeshed case keeps the hardware default: the rule never
+    /// guesses a size it cannot see.
+    pub(super) fn auto_ranks(&self) -> usize {
+        fluidcraft::hardware::auto_ranks_for(
+            self.prefs.solver_cores(),
+            fluidcraft::hardware::case_cell_count(std::path::Path::new(&self.case)),
+        )
+    }
+
+    /// Re-resolve the automatic rank count once the domain size is known
+    /// (#296): after a new mesh the count follows the case's cells, unless
+    /// the user edited it.
+    pub(super) fn refresh_auto_ranks(&mut self) {
+        if !self.ranks_chosen {
+            self.ranks = self.auto_ranks();
+        }
     }
 }
 
@@ -930,6 +955,32 @@ pub(super) mod tests {
         let snappy = std::fs::read_to_string(case.join("system/snappyHexMeshDict")).unwrap();
         assert!(snappy.contains("nSurfaceLayers 2"), "{snappy}");
         assert!(app.marks.mesh_stale);
+    }
+
+    /// #296: the automatic rank count follows the case's domain size once
+    /// the mesh is known, and a count the user edited stays fixed.
+    #[test]
+    fn the_auto_rank_count_follows_the_mesh_and_an_edit_stays() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let (mut app, case) = open_case(dir.path());
+        let hardware = app.prefs.solver_cores();
+        // A mesh of 50,000 cells: at most 5 ranks at the 10,000-cell floor.
+        let mesh = case.join("constant").join("polyMesh");
+        std::fs::create_dir_all(&mesh).unwrap();
+        std::fs::write(
+            mesh.join("owner"),
+            "FoamFile\n{\n    note \"nCells:50000\";\n}\n",
+        )
+        .unwrap();
+        app.operation_succeeded(Some(Operation::Mesh));
+        assert_eq!(app.ranks, hardware.min(5));
+        // A count the user edited stays fixed through the next mesh.
+        app.execute(
+            super::super::commands::EDIT_SOLVE_SETTINGS,
+            super::super::commands::Change::Ranks(2),
+        );
+        app.operation_succeeded(Some(Operation::Mesh));
+        assert_eq!(app.ranks, 2);
     }
 
     /// Every file under `dir`, by path, with its bytes.
