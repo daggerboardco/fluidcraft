@@ -980,6 +980,12 @@ fn screenshot_scenes() {
     assert_eq!(app.ranks, 3, "Up twice steps Ranks to 3");
     shot.save(&mut app, &dir, "ranks-stepped");
 
+    // The Solve panel's rank count in the singular (#295): a case that
+    // solves on one rank says "1 rank", not "1 ranks".
+    let mut app = pipe_on(fixtures, SOLVE, "ranks-single");
+    assert_eq!(app.ranks, 1, "the fixture solves on one rank");
+    Shot::new().save(&mut app, &dir, "ranks-single");
+
     let shot = Shot::new();
     let mut app = pipe_on(fixtures, GEOMETRY, "keyboard-shortcuts");
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);

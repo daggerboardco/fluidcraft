@@ -1759,10 +1759,11 @@ impl Workspace {
                     && std::path::Path::new(&self.case)
                         .join("system/controlDict")
                         .is_file();
-                ui.label(format!(
-                    "foamRun on CPU (OpenFOAM Foundation 14) · {} ranks",
-                    self.ranks
-                ));
+                let ranks = match self.ranks {
+                    1 => "1 rank".to_owned(),
+                    n => format!("{n} ranks"),
+                };
+                ui.label(format!("foamRun on CPU (OpenFOAM Foundation 14) · {ranks}"));
                 ui.label(format!("OpenFOAM: {}", self.openfoam_install().describe()));
                 if let Some(ran) = self.last_solve_openfoam() {
                     ui.label(ran);
