@@ -34,16 +34,17 @@ def main():
     # Require exterior retention; this is not a mesh-convergence threshold.
     assert 0.95 * 2.5e-8 < volume < 2.5e-8
     assert 'Mesh OK' in quality
-    # Short tool-contract solve; do not change physics or acceptance thresholds.
+    # Short tool-contract solve, pinned to one rank: the default now chooses
+    # this computer's cores (#289); do not change physics or acceptance thresholds.
     run(['foamDictionary', a.case/'system/controlDict', '-entry', 'endTime', '-set', '0.0002'])
     run(['foamDictionary', a.case/'system/controlDict', '-entry', 'writeInterval', '-set', '0.0001'])
-    run([binary, 'solve', a.case])
+    run([binary, 'solve', a.case, '--parallel', '1'])
     for field in ['U', 'p', 'phi']:
         validate_saved_field(a.case, '0.0002', field)
     report = a.case/'fluidcraft-run.json'
     saved = report.read_bytes()
     assert json.loads(saved)['state'] == 'completed'
-    assert 'already at or beyond endTime' in run([binary, 'solve', a.case], success=False)
+    assert 'already at or beyond endTime' in run([binary, 'solve', a.case, '--parallel', '1'], success=False)
     assert report.read_bytes() == saved
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == before
     print('PASS retained cylinder: exterior volume, flow patches, Mesh OK, finite saved fields, no-op preservation')

@@ -669,7 +669,8 @@ impl Workspace {
         view
     }
     /// `new_case`: an empty setup for a new or closed document starts from the
-    /// app-wide rank default; a stored setup without ranks keeps 1.
+    /// app-wide rank default; a stored setup without ranks starts from it too
+    /// (#289: the computer's cores, not 1).
     pub(super) fn apply_setup_value(&mut self, setup: &serde_json::Value, new_case: bool) {
         // A setup saved before #171 has kinematic outlet pressures: they are
         // read in Pa, with the density of the fluid they were written for,
@@ -756,11 +757,10 @@ impl Workspace {
             super::solve_settings::SavedSolveSettings::load(&setup["solve_settings"]);
         self.solve_settings = stored_solve;
         self.solve_dialog = None;
-        let default_ranks = if new_case {
-            self.prefs.solver_cores() as u64
-        } else {
-            1
-        };
+        // A setup saved without a rank count (before the key was written)
+        // starts from the app-wide default like a new case (#289): the
+        // computer's cores, not 1.
+        let default_ranks = self.prefs.solver_cores() as u64;
         self.ranks = setup["ranks"].as_u64().unwrap_or(default_ranks).max(1) as usize;
         // A STEP model's face names; they apply when its preview has as many faces.
         self.face_names = setup["face_names"]

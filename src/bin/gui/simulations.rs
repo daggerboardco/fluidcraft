@@ -1300,7 +1300,7 @@ mod tests {
                 path: "unused".into(),
                 solver: "foamRun".into(),
                 backend: fluidcraft::of::Backend::Cpu,
-                parallel: 1,
+                parallel: fluidcraft::cli::ParallelSpec::Count(1),
             };
             app.dispatch_command(solve);
             assert!(app.job.is_none() && app.simulations.captured.is_none());

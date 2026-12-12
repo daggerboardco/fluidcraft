@@ -64,6 +64,105 @@ pub fn recommended_cores(cores: Option<usize>, threads: usize) -> usize {
     }
 }
 
+/// The core counts every solve-rank rule works from (#289): the physical
+/// cores, capped at the hardware threads a process may use — a process
+/// limited to fewer threads than the machine has (a VM or container
+/// orchestrator's quota) cannot use every core either — and the threads
+/// themselves. Threads stand in for cores where the core count cannot be
+/// read. One read for every rule that needs it, so the command line and
+/// the app never drift apart.
+pub fn system_core_counts() -> (Option<usize>, usize) {
+    let (_, cores, processors) = std::fs::read_to_string("/proc/cpuinfo")
+        .map(|text| parse_cpuinfo(&text))
+        .unwrap_or((None, None, 0));
+    let threads = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(processors.max(1));
+    (cores.map(|cores| cores.min(threads)), threads)
+}
+
+/// The rank count a solve runs on when none is chosen (#289): this
+/// computer's recommended solver cores ([`system_core_counts`]), the same
+/// rule as Preferences → Hardware → "Cores to use for solving" on
+/// Automatic — every physical core but one, so the computer stays
+/// responsive, and at least one.
+pub fn auto_solver_cores() -> usize {
+    let (cores, threads) = system_core_counts();
+    recommended_cores(cores, threads)
+}
+
+/// The fewest cells one rank should own for splitting to pay off (#290).
+///
+/// Splitting a mesh costs halo exchange across every rank boundary, a
+/// decomposition pass, and (after a parallel solve) a serial reconstruction;
+/// below roughly this many cells per rank those fixed costs outweigh the solve
+/// itself, so fewer ranks — or the serial path — run faster. A published
+/// OpenFOAM scaling study (doi:10.5281/zenodo.807481) measured its efficiency
+/// regressions at about 10^4 cells per task; a desktop's cheaper inter-rank
+/// communication means this is a conservative starting value, kept here as the
+/// one place to tune it.
+pub const CELLS_PER_RANK_FLOOR: usize = 10_000;
+
+/// The auto rank count (#290): the hardware default ([`auto_solver_cores`]),
+/// but never more ranks than the case's mesh can use efficiently. A mesh of
+/// `n_cells` supports at most `n_cells / CELLS_PER_RANK_FLOOR` ranks (at least
+/// one), and the result is the smaller of that and the hardware default, never
+/// below one. When the cell count is unknown — the case is not meshed, or its
+/// mesh carries no readable count — the hardware default stands; the rule
+/// never guesses a size it cannot see.
+pub fn auto_ranks_for(hardware: usize, n_cells: Option<usize>) -> usize {
+    match n_cells {
+        Some(cells) if cells > 0 => {
+            let by_size = (cells / CELLS_PER_RANK_FLOOR).max(1);
+            hardware.min(by_size).max(1)
+        }
+        _ => hardware.max(1),
+    }
+}
+
+/// The cell count OpenFOAM recorded in a mesh file's header, if present.
+///
+/// `polyMesh` writes `nCells:N` — the mesh's own cell count — into the `note`
+/// field of the owner/neighbour file headers, so reading just the header is
+/// cheap and authoritative; no full-mesh scan. Pure, so it is unit-testable
+/// without a mesh on disk.
+fn parse_n_cells_note(text: &str) -> Option<usize> {
+    let start = text.find("nCells:")? + "nCells:".len();
+    let digits: String = text[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Read the head of a mesh file — the FoamFile header, where OpenFOAM writes
+/// the `nCells:` note — without reading the whole mesh. Bounded to 8 KiB.
+fn read_mesh_header(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.by_ref().take(8192).read_to_end(&mut buf)?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The number of cells in a meshed case (#290), read from the mesh header
+/// OpenFOAM wrote. `None` when the case is not meshed or carries no readable
+/// count, so callers fall back to the hardware default rather than guess.
+pub fn case_cell_count(case: &std::path::Path) -> Option<usize> {
+    for name in ["owner", "neighbour"] {
+        let path = case.join("constant").join("polyMesh").join(name);
+        if let Ok(head) = read_mesh_header(&path) {
+            if let Some(n) = parse_n_cells_note(&head) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
 /// The maker's name for a PCI vendor id.
 pub fn vendor_name(vendor: u32) -> &'static str {
     match vendor {
@@ -394,6 +493,9 @@ mod tests {
         assert_eq!(recommended_cores(Some(1), 1), 1);
         assert_eq!(recommended_cores(None, 8), 7);
         assert_eq!(recommended_cores(None, 0), 1);
+        // The count a solve autosizes to is this computer's (#289); whatever
+        // the computer has, it is never fewer than one rank.
+        assert!(auto_solver_cores() >= 1);
         let hw = Hardware {
             cores: Some(4),
             threads: 8,
@@ -403,6 +505,56 @@ mod tests {
             (hw.recommended_solver_cores(), hw.max_solver_cores()),
             (3, 8)
         );
+    }
+
+    /// #290: the auto rank count respects the domain size as well as the
+    /// hardware — it is the smaller of the two, never below one, and falls
+    /// back to the hardware default when the cell count is unknown.
+    #[test]
+    fn auto_ranks_cap_by_domain_size_and_hardware() {
+        // A mesh too small to split efficiently: the size cap wins.
+        assert_eq!(auto_ranks_for(7, Some(21_056)), 2);
+        // Below one floor's worth of cells: serial, never zero.
+        assert_eq!(auto_ranks_for(7, Some(5_000)), 1);
+        // A mesh large enough for every hardware rank: hardware wins.
+        assert_eq!(auto_ranks_for(7, Some(10_000_000)), 7);
+        // The cap is exactly cells / floor, floored at one.
+        assert_eq!(auto_ranks_for(100, Some(35_000)), 3);
+        // An unknown — or degenerate zero — cell count means "no usable
+        // mesh": the hardware default stands rather than a guess.
+        assert_eq!(auto_ranks_for(7, None), 7);
+        assert_eq!(auto_ranks_for(7, Some(0)), 7);
+        // Hardware is never exceeded, and the result is never below one.
+        assert_eq!(auto_ranks_for(0, Some(1_000_000)), 1);
+    }
+
+    /// #290: the cell count is read from the mesh header note OpenFOAM writes.
+    #[test]
+    fn n_cells_note_is_parsed_from_the_mesh_header() {
+        let header = "FoamFile\n{\n    note \"nPoints:26471  nCells:21056  nFaces:68488\";\n}\n";
+        assert_eq!(parse_n_cells_note(header), Some(21_056));
+        // A header without the note yields no count (caller falls back).
+        assert_eq!(parse_n_cells_note("FoamFile\n{\n}\n"), None);
+        // A malformed note yields no count rather than a wrong one.
+        assert_eq!(parse_n_cells_note("nCells:abc"), None);
+    }
+
+    /// #290: a meshed case reports its cell count from disk; an unmeshed one
+    /// reports none, so the auto rule falls back to the hardware default.
+    #[test]
+    fn case_cell_count_reads_a_meshed_case_and_none_otherwise() {
+        let dir = crate::test_dirs::tempdir().unwrap();
+        // Unmeshed: no polyMesh at all.
+        assert_eq!(case_cell_count(dir.path()), None);
+        // Meshed: the owner header carries the note.
+        let mesh = dir.path().join("constant").join("polyMesh");
+        std::fs::create_dir_all(&mesh).unwrap();
+        std::fs::write(
+            mesh.join("owner"),
+            "FoamFile\n{\n    note \"nCells:1234\";\n}\n",
+        )
+        .unwrap();
+        assert_eq!(case_cell_count(dir.path()), Some(1234));
     }
 
     /// The query and what it answered, or why it failed, are in the log (#251).

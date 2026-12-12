@@ -110,13 +110,13 @@ def main():
     run([binary, 'new', default])
     run(['foamDictionary', default/'system/controlDict', '-entry', 'endTime', '-set', '0.0002'])
     run([binary, 'mesh', default])
-    run([binary, 'solve', default])
+    run([binary, 'solve', default, '--parallel', '1'])
     print('PASS default foamRun selection')
     run([binary, 'solve', root/'serial', '--parallel', 0], success=False)
     missing = root/'missing-solver'
     run([binary, 'new', missing])
     run([binary, 'mesh', missing])
-    text = run([binary, 'solve', missing, '--solver', 'fluidcraft-missing-solver'], success=False)
+    text = run([binary, 'solve', missing, '--solver', 'fluidcraft-missing-solver', '--parallel', '1'], success=False)
     assert 'fluidcraft-missing-solver' in text
     assert json.loads((missing/'fluidcraft-run.json').read_text())['state'] == 'failed'
     run([binary, 'mesh', root/'missing-case'], success=False)

@@ -1,4 +1,8 @@
-"""Linux CLI cancellation regressions, isolated from the test runner's signals."""
+"""Linux CLI cancellation regressions, isolated from the test runner's signals.
+
+Solve runs pin one rank (#289): the default now chooses this computer's cores;
+these regressions are about the serial run's cleanup.
+"""
 import json
 import os
 from pathlib import Path
@@ -17,7 +21,7 @@ class Cancellation(unittest.TestCase):
                 solver = case/'solver'
                 solver.write_text('#!/bin/sh\necho $$ > solver.pid\nexec sleep 60\n')
                 solver.chmod(0o755)
-                child = subprocess.Popen([os.environ['FLUIDCRAFT_TEST_BINARY'], 'solve', str(case), '--solver', str(solver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                child = subprocess.Popen([os.environ['FLUIDCRAFT_TEST_BINARY'], 'solve', str(case), '--solver', str(solver), '--parallel', '1'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
                 pid = None
                 try:
                     for _ in range(250):
@@ -46,7 +50,7 @@ class Cancellation(unittest.TestCase):
                 solver.write_text('#!'+sys.executable+'\nimport os,signal,time\npid=os.fork()\nif pid==0:\n signal.signal(signal.SIGTERM,signal.SIG_IGN)\n open("descendant.pid","w").write(str(os.getpid()))\n'+(' os.close(1);os.close(2)\n' if close_pipes else '')+' while True: time.sleep(.02)\nelse:\n while not os.path.exists("descendant.pid"): time.sleep(.01)\n print("Solving for p, Initial residual = 1, Final residual = 0.000001",flush=True)\n')
                 solver.chmod(0o755)
                 try:
-                    result = subprocess.run([os.environ['FLUIDCRAFT_TEST_BINARY'],'solve',str(case),'--solver',str(solver)],capture_output=True,timeout=10)
+                    result = subprocess.run([os.environ['FLUIDCRAFT_TEST_BINARY'],'solve',str(case),'--solver',str(solver),'--parallel','1'],capture_output=True,timeout=10)
                     self.assertEqual(result.returncode,0,result.stderr)
                     pid=int((case/'descendant.pid').read_text())
                     stat=Path('/proc')/str(pid)/'stat'

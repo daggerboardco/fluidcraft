@@ -153,9 +153,13 @@ pub enum Command {
         #[arg(long, value_parser = of::parse_backend, default_value = "cpu")]
         backend: of::Backend,
         /// Run in parallel across this many ranks (decomposePar + -parallel).
-        /// 1 (the default) means a single-process solve.
-        #[arg(long, default_value_t = 1)]
-        parallel: usize,
+        /// A rank is one solver process working on its part of the mesh.
+        /// The default, `auto`, is chosen for this computer and this case: no
+        /// more than every physical core but one (so it stays responsive), and
+        /// no more than the mesh can use efficiently — a small mesh gets fewer
+        /// ranks. A number fixes the count; 1 runs serially (#289).
+        #[arg(long, default_value = "auto", value_parser = parse_parallel)]
+        parallel: ParallelSpec,
     },
 
     /// Inspect saved residuals without launching tools or modifying the case.
@@ -434,6 +438,47 @@ fn parse_environment_pressure(text: &str) -> std::result::Result<f64, String> {
             "the Environment pressure must be above 0 Pa and at most {:e} Pa",
             crate::material_library::MAX_PRESSURE_PA
         ))
+    }
+}
+
+/// The `--parallel` value (#289/#290): `auto` picks the rank count for this
+/// computer and this case when the solve starts, or a number fixes it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParallelSpec {
+    /// Resolve from the hardware and the case's domain size at solve time.
+    Auto,
+    /// An explicit rank count.
+    Count(usize),
+}
+
+impl ParallelSpec {
+    /// The rank count this spec resolves to for a case (#289/#290): an
+    /// explicit count as given, or `auto` from this computer's hardware
+    /// capped by the case's domain size. The `auto` resolution reads the
+    /// case's mesh, so it is done once the case is known — at solve time,
+    /// not at parse time.
+    pub fn resolve(&self, case: &std::path::Path) -> usize {
+        match self {
+            ParallelSpec::Count(n) => *n,
+            ParallelSpec::Auto => {
+                let hardware = crate::hardware::auto_solver_cores();
+                let cells = crate::hardware::case_cell_count(case);
+                crate::hardware::auto_ranks_for(hardware, cells)
+            }
+        }
+    }
+}
+
+/// The `--parallel` value (#289): `auto` for the rank count resolved at solve
+/// time from this computer and the case's domain size ([`solve`]), or a
+/// number. The count itself is checked by [`solve`].
+fn parse_parallel(text: &str) -> std::result::Result<ParallelSpec, String> {
+    if text == "auto" {
+        Ok(ParallelSpec::Auto)
+    } else {
+        text.parse::<usize>()
+            .map(ParallelSpec::Count)
+            .map_err(|e| format!("the rank count must be a number or `auto`: {e}"))
     }
 }
 
@@ -949,12 +994,18 @@ async fn solve(
     path: std::path::PathBuf,
     solver: &str,
     backend: of::Backend,
-    parallel: usize,
+    parallel: ParallelSpec,
 ) -> Result<()> {
-    anyhow::ensure!(parallel >= 1, "parallel rank count must be at least one");
+    // `auto` is resolved here, once the case is known: the hardware default,
+    // capped by the domain size so a small mesh does not pay parallel overhead
+    // it cannot recover (#290). An explicit count is used as given.
+    if let ParallelSpec::Count(n) = &parallel {
+        anyhow::ensure!(*n >= 1, "parallel rank count must be at least one");
+    }
+    let ranks = parallel.resolve(&path);
     let solver = of::solver_for_backend(solver, backend);
     warn_of_short_clearances(&path);
-    crate::reports::execute(&path, &solver, parallel).await?;
+    crate::reports::execute(&path, &solver, ranks).await?;
     println!(
         "Solve complete for {} (backend={}, ranks={})",
         path.display(),
@@ -962,7 +1013,7 @@ async fn solve(
             of::Backend::Cpu => "cpu",
             of::Backend::Gpu => "gpu",
         },
-        parallel
+        ranks
     );
     Ok(())
 }
@@ -1613,6 +1664,22 @@ mod setup_solver_tests {
             .unwrap_err()
             .context("while testing");
         assert_eq!(exit_code(&error), EXIT_TRY_AGAIN);
+    }
+}
+
+#[cfg(test)]
+mod parse_parallel_tests {
+    use super::{parse_parallel, ParallelSpec};
+
+    /// #289: `auto` resolves to a rank count at solve time; a number passes
+    /// through; anything else is refused.
+    #[test]
+    fn auto_resolves_to_at_least_one_rank_and_numbers_pass_through() {
+        assert_eq!(parse_parallel("auto").unwrap(), ParallelSpec::Auto);
+        assert_eq!(parse_parallel("4").unwrap(), ParallelSpec::Count(4));
+        assert_eq!(parse_parallel("1").unwrap(), ParallelSpec::Count(1));
+        let err = parse_parallel("many").unwrap_err();
+        assert!(err.contains("auto"), "{err}");
     }
 }
 

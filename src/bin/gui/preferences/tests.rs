@@ -326,19 +326,20 @@ mod unit {
     }
 
     #[test]
-    fn default_ranks_seed_new_cases_but_not_documents() {
+    fn default_ranks_seed_new_cases_and_documents_without_a_count() {
         let mut app = Workspace::default();
         app.prefs.default_ranks = 6;
         app.apply_setup_value(&serde_json::Value::Null, true);
         assert_eq!(app.ranks, 6);
         app.apply_setup_value(&serde_json::json!({"ranks": 2}), false);
         assert_eq!(app.ranks, 2);
-        // An older document without a rank count keeps the previous meaning,
-        // even when its stored setup is empty.
+        // An older document without a rank count starts from the app-wide
+        // default like a new case (#289: the computer's cores, not 1), even
+        // when its stored setup is empty.
         app.apply_setup_value(&serde_json::json!({"scale": 1.0}), false);
-        assert_eq!(app.ranks, 1);
+        assert_eq!(app.ranks, 6);
         app.apply_setup_value(&serde_json::Value::Null, false);
-        assert_eq!(app.ranks, 1);
+        assert_eq!(app.ranks, 6);
     }
 
     #[test]

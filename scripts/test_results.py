@@ -1,4 +1,9 @@
-"""CLI read-only contract tests. Set FLUIDCRAFT_TEST_BINARY to enable execution."""
+"""CLI read-only contract tests. Set FLUIDCRAFT_TEST_BINARY to enable execution.
+
+Solve runs pin `--parallel 1`: the default now chooses this computer's cores
+(#289), and these tests are about the report and lock contract, not the rank
+count.
+"""
 import hashlib
 import json
 import os
@@ -35,7 +40,7 @@ class Results(unittest.TestCase):
                 for p in self.case.rglob('*') if p.is_file()}
 
     def test_saved_inspection_is_read_only_without_tools(self):
-        self.run_cli('solve', self.case, '--solver', self.solver)
+        self.run_cli('solve', self.case, '--solver', self.solver, '--parallel', '1')
         before = self.snapshot()
         for cmd in ['results', 'monitor']:
             self.run_cli(cmd, self.case, empty_path=True)
@@ -43,9 +48,9 @@ class Results(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
     def test_failed_run_replaces_previous_success(self):
-        self.run_cli('solve', self.case, '--solver', self.solver)
+        self.run_cli('solve', self.case, '--solver', self.solver, '--parallel', '1')
         self.solver.write_text('#!/bin/sh\nexit 23\n')
-        self.run_cli('solve', self.case, '--solver', self.solver, success=False)
+        self.run_cli('solve', self.case, '--solver', self.solver, '--parallel', '1', success=False)
         self.assertEqual(json.loads((self.case/'fluidcraft-run.json').read_text())['state'], 'failed')
         self.run_cli('results', self.case, success=False, empty_path=True)
 
@@ -78,7 +83,7 @@ class Results(unittest.TestCase):
             log.write_text(text)
             self.run_cli('results', self.case, '--log', log, success=False)
         self.solver.write_text('#!/bin/sh\nprintf ' + repr(good + broken) + '\n')
-        self.run_cli('solve', self.case, '--solver', self.solver, success=False)
+        self.run_cli('solve', self.case, '--solver', self.solver, '--parallel', '1', success=False)
         self.run_cli('results', self.case, success=False)
 
     def test_singular_solver_outcome_is_not_dropped(self):
@@ -91,7 +96,7 @@ class Results(unittest.TestCase):
             result = self.run_cli(command, self.case, '--log', log, success=False, empty_path=True)
             self.assertIn(b'singularity', result.stderr)
         self.solver.write_text('#!/bin/sh' + chr(10) + "cat <<'EOF'" + chr(10) + text + 'EOF' + chr(10))
-        result = self.run_cli('solve', self.case, '--solver', self.solver, success=False)
+        result = self.run_cli('solve', self.case, '--solver', self.solver, '--parallel', '1', success=False)
         self.assertIn(b'singularity', result.stderr)
         self.assertEqual(json.loads((self.case/'fluidcraft-run.json').read_text())['state'], 'failed')
         self.run_cli('results', self.case, success=False, empty_path=True)
@@ -99,7 +104,7 @@ class Results(unittest.TestCase):
     def test_lock_blocks_execution_and_inspection(self):
         (self.case/'.fluidcraft-run.lock').write_text('')
         before = self.snapshot()
-        self.run_cli('solve', self.case, '--solver', self.solver, success=False)
+        self.run_cli('solve', self.case, '--solver', self.solver, '--parallel', '1', success=False)
         self.run_cli('results', self.case, success=False)
         self.run_cli('mesh', self.case, success=False)
         self.run_cli('new', self.case, '--overwrite', success=False)
@@ -117,7 +122,7 @@ class Results(unittest.TestCase):
             'echo "Solving for p, Initial residual = 1, Final residual = 0.000001"',
             '',
         ]))
-        first = subprocess.Popen([self.binary, 'solve', str(self.case), '--solver', str(self.solver)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        first = subprocess.Popen([self.binary, 'solve', str(self.case), '--solver', str(self.solver), '--parallel', '1'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             for _ in range(100):
                 if ready.exists():
@@ -125,7 +130,7 @@ class Results(unittest.TestCase):
                 time.sleep(0.01)
             self.assertTrue(ready.exists(), 'solver did not reach ready barrier')
             self.assertTrue((self.case/'.fluidcraft-run.lock').exists())
-            self.run_cli('solve', self.case, '--solver', self.solver, success=False)
+            self.run_cli('solve', self.case, '--solver', self.solver, '--parallel', '1', success=False)
             before = self.snapshot()
             self.run_cli('mesh', self.case, success=False)
             self.run_cli('new', self.case, '--overwrite', success=False)
@@ -143,7 +148,7 @@ class Results(unittest.TestCase):
 
     def test_nonfinite_solver_output_fails(self):
         self.solver.write_text('#!/bin/sh\necho "Solving for p, Initial residual = 1, Final residual = inf"\n')
-        self.run_cli('solve', self.case, '--solver', self.solver, success=False)
+        self.run_cli('solve', self.case, '--solver', self.solver, '--parallel', '1', success=False)
         self.run_cli('monitor', self.case, success=False)
 
 

@@ -8,7 +8,12 @@ mod common;
 #[path = "../src/test_dirs.rs"]
 mod test_dirs;
 
-use fluidcraft::{cli::Command, of::Backend, run_log, workspace::Job};
+use fluidcraft::{
+    cli::{Command, ParallelSpec},
+    of::Backend,
+    run_log,
+    workspace::Job,
+};
 
 #[test]
 #[ignore = "requires OpenFOAM 14 tools on PATH"]
@@ -54,7 +59,7 @@ fn a_real_mesh_and_solve_are_logged_in_full() {
         path: case.clone(),
         solver: "foamRun".into(),
         backend: Backend::Cpu,
-        parallel: 2,
+        parallel: ParallelSpec::Count(2),
     });
 
     let saved = std::fs::read_to_string(case.join(run_log::LOG_FILE)).unwrap();

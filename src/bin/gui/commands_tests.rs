@@ -386,7 +386,10 @@ fn typed_ranks_are_committed_before_a_solve_starts() {
         assert!(
             matches!(
                 app.capture_dispatch(),
-                Some(Command::Solve { parallel: 8, .. })
+                Some(Command::Solve {
+                    parallel: fluidcraft::cli::ParallelSpec::Count(8),
+                    ..
+                })
             ),
             "{size:?}: the run uses 8: {}",
             app.status

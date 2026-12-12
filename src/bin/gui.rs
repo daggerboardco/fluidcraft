@@ -1415,7 +1415,7 @@ impl Workspace {
             // capture notice; the run log keeps it once the job runs.
             let continues = match &command {
                 Command::Solve { path, parallel, .. } => {
-                    fluidcraft::reports::continue_from_message(path, *parallel)
+                    fluidcraft::reports::continue_from_message(path, parallel.resolve(path))
                         .ok()
                         .flatten()
                 }
@@ -1599,7 +1599,7 @@ impl Workspace {
             path: self.case.clone().into(),
             solver: "foamRun".into(),
             backend: fluidcraft::of::Backend::Cpu,
-            parallel: self.ranks,
+            parallel: fluidcraft::cli::ParallelSpec::Count(self.ranks),
         }
     }
     /// A drag on the compass orbits the view (#131); see [`compass_orbit`].
