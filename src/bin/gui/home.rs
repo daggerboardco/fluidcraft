@@ -891,6 +891,9 @@ impl Workspace {
                 if let Some(note) = self.body_note.take() {
                     self.status = format!("{} {note}", self.status.trim_end());
                 }
+                // A fluid region that looks like a solid part is hinted, not
+                // blocked (#297): Internal flow would mesh its interior.
+                self.hint_solid_part();
                 self.say_after_preview();
                 self.refresh_preview();
                 self.settle_import_setup();
