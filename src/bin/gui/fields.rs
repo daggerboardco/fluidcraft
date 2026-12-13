@@ -581,7 +581,16 @@ impl View {
             Some(unit) => unit.to_si(v),
             None => v,
         };
-        self.user_range = Some([si(min), si(max)]);
+        // The range is kept in SI, so a change of the legend's unit keeps
+        // the same physical range.
+        let range = [si(min), si(max)];
+        if self.user_range == Some(range) {
+            // Already applied: leave the scene alone, so a repeated Enter
+            // or a focus change neither rebuilds nor clears it.
+            self.legend_options.error = None;
+            return;
+        }
+        self.user_range = Some(range);
         self.legend_options.error = None;
         self.scene = None;
         let symbol = match unit {
@@ -599,6 +608,22 @@ impl View {
     fn clear_user_range(&mut self) {
         self.user_range = None;
         self.legend_options = options::Options::default();
+    }
+    /// Restores the automatic colour range (#309): the checkbox off, the
+    /// scene rebuilt from the data, the dialog's inputs refilled from it,
+    /// and the outcome said.
+    fn reset_user_range(&mut self) {
+        self.user_range = None;
+        if let (Some(mesh), Some(field)) = (self.mesh.clone(), self.data.clone()) {
+            self.ensure_scene(&mesh, &field);
+            if let Some(range) = self.scene.as_ref().map(|s| s.range) {
+                self.legend_options.min_text = number(self.shown(&field, range[0]));
+                self.legend_options.max_text = number(self.shown(&field, range[1]));
+            }
+        }
+        self.legend_options.enabled = false;
+        self.legend_options.error = None;
+        self.say("Colour range: automatic");
     }
     fn refresh_summaries(&mut self) {
         let ids: Vec<u32> = self.cuts.keys().copied().collect();
@@ -1226,6 +1251,11 @@ impl View {
             }
         }
         self.focus_legend_unit = false;
+        // The legend's Options dialog (#309): its keyboard route, beside
+        // the legend's unit selector that Shift+F10 focuses.
+        if ui.button("Legend options…").clicked() {
+            self.open_legend_options();
+        }
         let labels = Range::ALL.map(|r| r.label().to_owned());
         let mut range = self.slices.range.label().to_owned();
         let (changed, first) =
@@ -1605,11 +1635,17 @@ impl View {
         if let Some(legend) = legend_response {
             legend.context_menu(|ui| self.legend_menu(ui));
         }
+        // The legend's Options dialog (#309), wherever it was opened from.
+        self.options_window(&d, ui);
     }
 
-    /// The legend's Units menu: the units its quantity offers, the current
-    /// one checked.
+    /// The legend's menu: Options (the range dialog, #309), then Units —
+    /// the units its quantity offers, the current one checked.
     pub(super) fn legend_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Options").clicked() {
+            self.open_legend_options();
+            ui.close();
+        }
         ui.label("Units");
         let Some((quantity, current)) = self.legend_unit() else {
             ui.label("This result has no other units.");

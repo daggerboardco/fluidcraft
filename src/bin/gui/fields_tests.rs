@@ -1285,6 +1285,183 @@ fn the_user_range_is_validated_in_display_units_and_dropped_on_reload() {
     assert!(!view.legend_options.open);
 }
 
+/// The legend's Options dialog (#309), opened from the legend's
+/// right-click menu: its "User specified range" checkbox and min/max
+/// inputs (in the legend's display units) set the colour scale and the
+/// legend's labels; an invalid range is rejected on screen and the last
+/// valid one stays applied; Reset restores the automatic range.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_legend_options_dialog_sets_the_range_at_both_sizes() {
+    use crate::stage_layout_tests::{click_named, frame_at, key};
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        let ctx = crate::stage_layout_tests::context();
+        let (mut app, draw) = results_app(&ctx, size);
+        draw(&mut app, vec![]);
+        let auto = app.fields.scene_range().expect("an automatic range");
+        assert_eq!(auto.1, "visible planes range", "{size:?}");
+        // Right-click on the legend: the menu offers Options next to Units.
+        let legend = app.fields.legend.expect("a legend").center();
+        click_with(&mut app, &ctx, size, legend, egui::PointerButton::Secondary);
+        let tree = draw(&mut app, vec![]);
+        tree_node(&tree, "Units");
+        assert_eq!(
+            tree_node(&tree, "Options").role(),
+            egui::accesskit::Role::Button,
+            "{size:?}"
+        );
+        assert!(click_named(&mut app, &ctx, size, "Options"), "{size:?}");
+        // The dialog: its group, inputs in the legend's units, and Reset.
+        let tree = draw(&mut app, vec![]);
+        tree_node(&tree, "User specified range");
+        tree_node(&tree, "Min (m/s)");
+        tree_node(&tree, "Max (m/s)");
+        tree_node(&tree, "Reset");
+        // Tick the checkbox: the range it shows becomes user-specified.
+        assert!(
+            click_named(&mut app, &ctx, size, "User specified range"),
+            "{size:?}"
+        );
+        draw(&mut app, vec![]);
+        let (range, label) = app.fields.scene_range().expect("a range");
+        assert_eq!(label, "user-specified range", "{size:?}");
+        assert_eq!(range, auto.0, "{size:?}: the automatic range frozen");
+        assert!(app.fields.user_range.is_some(), "{size:?}");
+        // Type an invalid max (not greater than the min): rejected on
+        // screen; the applied range stays.
+        assert!(
+            crate::stage_layout_tests::tab_to_at(&mut app, &ctx, size, "Max (m/s)"),
+            "{size:?}"
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::Text("0".into())],
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        let tree = draw(&mut app, vec![]);
+        tree_node(
+            &tree,
+            "The range must be two numbers with a maximum greater than its minimum.",
+        );
+        assert_eq!(
+            app.fields.user_range,
+            Some(auto.0),
+            "{size:?}: the last valid range stays applied"
+        );
+        // Type a valid range: 1 to 2 m/s, applied with Enter in Max.
+        assert!(
+            crate::stage_layout_tests::tab_to_at(&mut app, &ctx, size, "Min (m/s)"),
+            "{size:?}"
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::Text("1".into())],
+        );
+        assert!(
+            crate::stage_layout_tests::tab_to_at(&mut app, &ctx, size, "Max (m/s)"),
+            "{size:?}"
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::Text("2".into())],
+        );
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        draw(&mut app, vec![]);
+        assert_eq!(
+            app.fields.scene_range(),
+            Some(([1.0, 2.0], "user-specified range".into())),
+            "{size:?}"
+        );
+        assert!(
+            app.fields.status.contains("Colour range: 1 to 2 m/s."),
+            "{size:?}: {}",
+            app.fields.status
+        );
+        // Reset restores the automatic range.
+        assert!(click_named(&mut app, &ctx, size, "Reset"), "{size:?}");
+        draw(&mut app, vec![]);
+        assert_eq!(app.fields.user_range, None, "{size:?}");
+        assert_eq!(
+            app.fields.scene_range(),
+            Some(auto),
+            "{size:?}: the automatic range is back"
+        );
+        assert!(
+            app.fields.status.contains("Colour range: automatic"),
+            "{size:?}: {}",
+            app.fields.status
+        );
+    }
+}
+
+/// The Options dialog's keyboard route (#309): Shift+F10 on the focused
+/// view goes to the legend's unit selector as before, and Tab from it
+/// reaches "Legend options…", which opens the dialog.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_legend_options_dialog_has_a_keyboard_route() {
+    use crate::stage_layout_tests::{focus_label, frame_at, press, tab_to_at};
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        let ctx = crate::stage_layout_tests::context();
+        let (mut app, draw) = results_app(&ctx, size);
+        draw(&mut app, vec![]);
+        assert!(tab_to_at(&mut app, &ctx, size, "Field section view"), "{size:?}");
+        press(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::F10,
+            egui::Modifiers::SHIFT,
+        );
+        let focused = (0..4)
+            .map(|_| focus_label(frame_at(&mut app, &ctx, size, vec![])))
+            .last()
+            .flatten();
+        assert_eq!(focused.as_deref(), Some("Legend unit: m/s"), "{size:?}");
+        assert!(tab_to_at(&mut app, &ctx, size, "Legend options…"), "{size:?}");
+        press(&mut app, &ctx, size, egui::Key::Space, egui::Modifiers::NONE);
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(app.fields.legend_options.open, "{size:?}");
+        let tree = draw(&mut app, vec![]);
+        tree_node(&tree, "User specified range");
+    }
+}
+
 /// A user-specified colour range (#309): while set it replaces the
 /// automatic range of the colour scale, and the legend says so.
 #[cfg(feature = "gui-tests")]
