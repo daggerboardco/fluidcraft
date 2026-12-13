@@ -175,6 +175,31 @@ fn named_dimension_sets_are_read() {
         &Progress::default(),
     ));
     assert!(e.contains("notADimensionSet"), "{e}");
+    // A quoted name is read the same way an unquoted one is.
+    fs::write(
+        dir.path().join("1/nuTilda"),
+        h("volScalarField", "nuTilda")
+            + "dimensions [\"turbulentViscosity\"]; internalField uniform 0; boundaryField {}",
+    )
+    .unwrap();
+    let f = field(&mesh, "nuTilda").unwrap();
+    assert_eq!(f.dimensions, [0.0, 2.0, -1.0, 0.0, 0.0, 0.0, 0.0]);
+    // A malformed entry that starts with a digit is a bad number, not an
+    // unknown set name; the parse error is what gets reported.
+    fs::write(
+        dir.path().join("1/badNums"),
+        h("volScalarField", "badNums")
+            + "dimensions [0.5abc 2 -1 0 0 0 0]; internalField uniform 1; boundaryField {}",
+    )
+    .unwrap();
+    let e = err(load_field(
+        &mesh,
+        "1",
+        "badNums",
+        &Limits::default(),
+        &Progress::default(),
+    ));
+    assert!(e.contains("invalid number"), "{e}");
 }
 
 #[test]

@@ -2839,4 +2839,3 @@ fn the_field_view_shows_its_focus_ring_after_tab_but_not_after_a_click_or_drag()
         assert!(app.fields.yaw != yaw, "{size:?}: arrows orbit after a drag");
     }
 }
-

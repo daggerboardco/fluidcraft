@@ -679,12 +679,25 @@ impl<R: BufRead> Lexer<R> {
                         self.expect(b']')?;
                         Ok(d)
                     }
-                    Err(_) => {
+                    Err(err) => {
+                        // A named set never contains a digit; a token that
+                        // does was meant to be a number, so its own parse
+                        // error is the honest one to report.
+                        if word.bytes().any(|b| b.is_ascii_digit()) {
+                            return Err(err);
+                        }
                         let d = named_dimensions(word)?;
                         self.expect(b']')?;
                         Ok(d)
                     }
                 }
+            }
+            // A quoted name, as OpenFOAM's own reader accepts.
+            Kind::Text => {
+                let name = std::str::from_utf8(&self.word).context("text input required")?;
+                let d = named_dimensions(name)?;
+                self.expect(b']')?;
+                Ok(d)
             }
             _ => bail!("unsupported dimensions entry"),
         }
