@@ -1019,6 +1019,15 @@ fn screenshot_scenes() {
     app.run_menu_command(menu_bar::MenuCommand::Shortcuts, &shot.ctx);
     shot.save(&mut app, &dir, "keyboard-shortcuts");
 
+    // Preferences → Shortcuts (#317): the description on its own line and
+    // one chip per alternative combination, at both supported sizes.
+    for (size, words) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let name = format!("preferences-shortcuts-{words}");
+        let mut app = pipe_on(fixtures, GEOMETRY, &name);
+        app.open_preferences_at(preferences::PAGE_SHORTCUTS_FOR_TESTS);
+        Shot::at(size).save(&mut app, &dir, &name);
+    }
+
     // Help → User guide, on its second section (#75).
     let mut shot = Shot::new();
     let mut app = pipe_on(fixtures, GEOMETRY, "user-guide");

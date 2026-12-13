@@ -64,6 +64,9 @@ pub(super) const PAGE_UNITS_FOR_TESTS: usize = PAGE_UNITS;
 /// The 3D mouse page, for the calibration wizard tests (#228).
 #[cfg(test)]
 pub(super) const PAGE_MOUSE3D_FOR_TESTS: usize = PAGE_MOUSE3D;
+/// The Shortcuts page, for the shortcut chip scenes (#317).
+#[cfg(test)]
+pub(super) const PAGE_SHORTCUTS_FOR_TESTS: usize = PAGE_SHORTCUTS;
 pub(super) const PAGE_OPENFOAM: usize = 6;
 const PAGE_HARDWARE: usize = 7;
 const PAGE_SECURITY: usize = 8;
