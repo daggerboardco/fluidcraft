@@ -1557,6 +1557,168 @@ fn home_is_the_one_shared_orientation_in_every_view() {
     }
 }
 
+/// #306: Changing a plane must not move the view. Choosing another
+/// normal in the Plane normal combo leaves the camera — orientation,
+/// zoom and pan — where the user left it; "Look at plane" stays the
+/// explicit action for facing a plane.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn changing_the_plane_normal_does_not_move_the_view() {
+    use crate::stage_layout_tests::{context, focus_label, frame_at, key, press, SIZES};
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        // The camera the user left somewhere of their own.
+        app.fields.yaw = 2.0;
+        app.fields.pitch = 1.0;
+        app.fields.roll = 0.7;
+        app.fields.zoom = 4.0;
+        app.fields.pan = vec2(30.0, -10.0);
+        let before = (
+            app.fields.yaw,
+            app.fields.pitch,
+            app.fields.roll,
+            app.fields.zoom,
+            app.fields.pan,
+        );
+        // Tab to the Plane normal combo, whose name carries its value.
+        let mut on_combo = false;
+        for _ in 0..150 {
+            frame_at(
+                &mut app,
+                &ctx,
+                size,
+                vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+            );
+            if focus_label(frame_at(&mut app, &ctx, size, vec![]))
+                .as_deref()
+                .is_some_and(|f| f.starts_with("Plane normal"))
+            {
+                on_combo = true;
+                break;
+            }
+        }
+        assert!(on_combo, "{size:?}: the Plane normal combo is a Tab stop");
+        // Open it, walk to another axis and choose it, as a keyboard
+        // user does: Enter opens, ArrowDown moves, Enter chooses.
+        press(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::Enter,
+            egui::Modifiers::NONE,
+        );
+        let mut chosen = None;
+        for _ in 0..4 {
+            let focused = focus_label(frame_at(&mut app, &ctx, size, vec![]));
+            if focused.as_deref().is_some_and(|f| f == "X" || f == "Z") {
+                press(
+                    &mut app,
+                    &ctx,
+                    size,
+                    egui::Key::Enter,
+                    egui::Modifiers::NONE,
+                );
+                chosen = focused;
+                break;
+            }
+            press(
+                &mut app,
+                &ctx,
+                size,
+                egui::Key::ArrowDown,
+                egui::Modifiers::NONE,
+            );
+        }
+        let chosen = chosen.unwrap_or_else(|| panic!("{size:?}: no axis chosen in the combo"));
+        // The plane changed its normal; the camera stayed put.
+        let after = (
+            app.fields.yaw,
+            app.fields.pitch,
+            app.fields.roll,
+            app.fields.zoom,
+            app.fields.pan,
+        );
+        assert_eq!(before, after, "{size:?}: the camera moved with the plane");
+        let (axis, offset) = app.fields.plane().expect("a plane");
+        assert_eq!(axis.name(), chosen, "{size:?}: the combo's choice");
+        let bounds = app.fields.mesh.clone().expect("a mesh").bounds;
+        assert!(
+            (offset - section::centre(&bounds, axis)).abs() < 1e-9,
+            "{size:?}: the offset follows the new normal"
+        );
+    }
+}
+
+/// #306: The Default plane button puts the plane back on the default
+/// plane without moving the view.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_default_plane_button_does_not_move_the_view() {
+    use crate::stage_layout_tests::{context, frame_at, SIZES};
+    for size in SIZES {
+        let ctx = context();
+        let mut app = slices_app(&ctx, size);
+        // The plane away from the default, the camera somewhere of its own.
+        app.fields.set_plane(Axis::X, 1.0);
+        app.fields.yaw = 2.0;
+        app.fields.pitch = 1.0;
+        app.fields.roll = 0.7;
+        app.fields.zoom = 4.0;
+        app.fields.pan = vec2(30.0, -10.0);
+        let before = (
+            app.fields.yaw,
+            app.fields.pitch,
+            app.fields.roll,
+            app.fields.zoom,
+            app.fields.pan,
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        // Press it as assistive technology does: its Click action, so a
+        // button scrolled out of the task pane's view still works.
+        let tree = frame_at(&mut app, &ctx, size, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let target = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| {
+                n.label() == Some("Default plane")
+                    && n.supports_action(egui::accesskit::Action::Click)
+            })
+            .map(|(id, _)| *id)
+            .next()
+            .unwrap_or_else(|| panic!("{size:?}: no Default plane button"));
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: target,
+                    data: None,
+                },
+            )],
+        );
+        frame_at(&mut app, &ctx, size, vec![]);
+        // The plane is back on the default plane; the camera stayed put.
+        let after = (
+            app.fields.yaw,
+            app.fields.pitch,
+            app.fields.roll,
+            app.fields.zoom,
+            app.fields.pan,
+        );
+        assert_eq!(before, after, "{size:?}: the camera moved with the plane");
+        let (axis, offset) = app.fields.plane().expect("a plane");
+        assert_eq!(axis, Axis::Y, "{size:?}: the default plane");
+        assert!((offset - 0.5).abs() < 1e-9, "{size:?}: offset {offset}");
+    }
+}
+
 #[cfg(feature = "gui-tests")]
 #[test]
 fn slice_adds_a_selected_slice_and_says_so_when_nothing_is_loaded() {
