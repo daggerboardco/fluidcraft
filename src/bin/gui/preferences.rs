@@ -58,6 +58,9 @@ const PAGE_UNITS: usize = 5;
 /// The General page, for the screenshot scenes.
 #[cfg(test)]
 pub(super) const PAGE_GENERAL_FOR_TESTS: usize = PAGE_GENERAL;
+/// The Setup page, for the screenshot scenes (#313).
+#[cfg(test)]
+pub(super) const PAGE_SETUP_FOR_TESTS: usize = PAGE_SETUP;
 /// The Units page, for the units tests outside this module.
 #[cfg(test)]
 pub(super) const PAGE_UNITS_FOR_TESTS: usize = PAGE_UNITS;

@@ -370,6 +370,16 @@ pub(super) fn setup(ui: &mut egui::Ui, app: &mut Workspace) {
                 "Where the case and document choosers start when no case is open.",
                 |ui| {
                     ui.horizontal(|ui| {
+                        // #313: the field stays editable for power users; the
+                        // button opens the platform's folder chooser. The
+                        // button goes first: the field takes the row's whole
+                        // remaining width, so a button after it would be
+                        // clipped away.
+                        let browse = kit::button(ui, "Browse…", kit::Button::Normal);
+                        named(ui, &browse, "Browse for the default case folder");
+                        if browse.clicked() {
+                            app.browse_case_folder(ui.ctx());
+                        }
                         let (_, response) = kit::text_field_reserving(
                             ui,
                             &mut app.prefs.default_case_folder,
@@ -377,13 +387,6 @@ pub(super) fn setup(ui: &mut egui::Ui, app: &mut Workspace) {
                             0.0,
                         );
                         named(ui, &response, "Default case folder");
-                        // #313: the field stays editable for power users; the
-                        // button opens the platform's folder chooser.
-                        let browse = kit::button(ui, "Browse…", kit::Button::Normal);
-                        named(ui, &browse, "Browse for the default case folder");
-                        if browse.clicked() {
-                            app.browse_case_folder(ui.ctx());
-                        }
                         response
                     })
                     .response

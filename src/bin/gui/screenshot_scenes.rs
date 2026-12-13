@@ -1059,6 +1059,15 @@ fn screenshot_scenes() {
     ]);
     shot.save(&mut app, &dir, "preferences-openfoam-versions");
 
+    // Preferences → Setup: the default case folder with its Browse… button (#313).
+    {
+        let mut app = pipe_on(fixtures, GEOMETRY, "preferences-setup-folder");
+        app.prefs.default_case_folder = "/srv/cases".into();
+        app.open_preferences_at(preferences::PAGE_SETUP_FOR_TESTS);
+        let shot = Shot::new();
+        shot.save(&mut app, &dir, "preferences-setup-folder");
+    }
+
     // Boundary conditions (#150): the conditions striped on their faces
     // with a legend and listed in the tree, then a new condition for a
     // selected wall face in its dialog, and the face's right-click menu.
