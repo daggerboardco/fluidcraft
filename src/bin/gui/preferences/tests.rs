@@ -2189,13 +2189,7 @@ mod gui_tests {
             app.prefs_dialog.case_folder_pick.is_some(),
             "Browse… started the chooser"
         );
-        for _ in 0..2000 {
-            app.poll_case_folder_pick();
-            if app.prefs_dialog.case_folder_pick.is_none() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        wait_for_case_folder_pick(&mut app);
         assert!(
             app.prefs_dialog.case_folder_pick.is_none(),
             "the chooser answered"
@@ -2228,13 +2222,7 @@ mod gui_tests {
             &ctx,
             vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
         );
-        for _ in 0..2000 {
-            app.poll_case_folder_pick();
-            if app.prefs_dialog.case_folder_pick.is_none() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        wait_for_case_folder_pick(&mut app);
         let asked = asked.lock().unwrap();
         let [ask] = asked.as_slice() else {
             panic!("one question: {asked:?}")
@@ -2267,13 +2255,7 @@ mod gui_tests {
             &ctx,
             vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
         );
-        for _ in 0..2000 {
-            app.poll_case_folder_pick();
-            if app.prefs_dialog.case_folder_pick.is_none() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        wait_for_case_folder_pick(&mut app);
         let note = app
             .prefs_dialog
             .case_folder_note
@@ -2281,6 +2263,50 @@ mod gui_tests {
             .unwrap_or_default()
             .to_owned();
         assert!(note.contains("no portal"), "{note}");
+        assert_eq!(app.prefs.default_case_folder, "");
+    }
+
+    /// #313: waits for the Setup page's folder chooser to answer.
+    fn wait_for_case_folder_pick(app: &mut Workspace) {
+        for _ in 0..2000 {
+            app.poll_case_folder_pick();
+            if app.prefs_dialog.case_folder_pick.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("the folder chooser did not answer");
+    }
+
+    /// #313: a path that is not valid UTF-8 is refused by name, and the
+    /// setting stays as it was.
+    #[test]
+    fn a_non_utf8_setup_page_folder_is_refused() {
+        let ctx = context();
+        let bad_os =
+            <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(vec![0x66u8, 0xff]);
+        let bad = std::path::PathBuf::from(bad_os);
+        let mut app = Workspace {
+            files: crate::file_chooser::Chooser::answering(move |_| Ok(Some(bad.clone()))),
+            ..Default::default()
+        };
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_SETUP;
+        frame(&mut app, &ctx, vec![]);
+        tab_to(&mut app, &ctx, "Browse for the default case folder");
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        wait_for_case_folder_pick(&mut app);
+        let note = app
+            .prefs_dialog
+            .case_folder_note
+            .as_deref()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(note.contains("not valid UTF-8"), "{note}");
         assert_eq!(app.prefs.default_case_folder, "");
     }
 
@@ -2313,13 +2339,7 @@ mod gui_tests {
         // Cancel closes the window; the chooser answers afterwards.
         app.prefs_dialog.state.open = false;
         let _ = gate_send.send(());
-        for _ in 0..2000 {
-            app.poll_case_folder_pick();
-            if app.prefs_dialog.case_folder_pick.is_none() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        wait_for_case_folder_pick(&mut app);
         assert!(app.prefs_dialog.case_folder_pick.is_none());
         assert_eq!(app.prefs.default_case_folder, "");
         assert_eq!(app.prefs_dialog.case_folder_note, None);
