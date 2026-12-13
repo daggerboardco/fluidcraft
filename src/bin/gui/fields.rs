@@ -66,6 +66,9 @@ pub(super) const MISSES: &str = "Doesn't cut the fluid at this offset";
 const OFFSET_MARGIN: f64 = 0.05;
 /// The colour bar's label when a user-specified range sets the scale (#309).
 const USER_RANGE_LABEL: &str = "user-specified range";
+/// Why the Options dialog rejects a range (#309).
+const RANGE_ERROR: &str =
+    "The range must be two numbers with a maximum greater than its minimum.";
 /// The colour bar's label when no drawn slice has values to scale by.
 const FIELD_RANGE: &str = "field range";
 /// Slices cut on worker threads at once; the others wait their turn.
@@ -183,6 +186,9 @@ pub struct View {
     /// scale and of the legend's labels. Dropped when a new result, time
     /// or field is loaded.
     user_range: Option<[f64; 2]>,
+    /// The legend's Options dialog (#309), opened from the legend's
+    /// right-click menu or its keyboard route in the task pane.
+    legend_options: options::Options,
     /// A drag on the compass, between frames (#131).
     compass_drag: solidcraft_ui_kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
@@ -328,6 +334,7 @@ impl View {
     fn drop_results(&mut self) {
         // Frees the frames and cancels a read and an export.
         self.animation = Default::default();
+        self.clear_user_range();
         self.export.close();
         self.export.cancel();
         self.loading = None;
@@ -533,6 +540,65 @@ impl View {
             Some((_, unit)) => unit.symbol().to_owned(),
             None => field.units(),
         }
+    }
+    /// The range the colour scale shows now, in SI values: the scene's,
+    /// or the field's when no scene is built yet.
+    fn current_range(&self) -> Option<[f64; 2]> {
+        self.scene
+            .as_ref()
+            .map(|s| s.range)
+            .or_else(|| Some(self.data.as_ref()?.range))
+    }
+    /// Opens the legend's Options dialog (#309), filling its inputs from
+    /// what is applied now: the user-specified range, or the automatic
+    /// range the checkbox would freeze.
+    pub(super) fn open_legend_options(&mut self) {
+        self.legend_options.open = true;
+        self.legend_options.error = None;
+        self.legend_options.enabled = self.user_range.is_some();
+        if let (Some(field), Some(range)) = (self.data.as_ref(), self.current_range()) {
+            self.legend_options.min_text = number(self.shown(field, range[0]));
+            self.legend_options.max_text = number(self.shown(field, range[1]));
+        }
+    }
+    /// Applies the dialog's min and max (#309), as typed in the legend's
+    /// display units: an invalid range is rejected with a visible message
+    /// and the last valid one stays applied.
+    fn try_apply_user_range(&mut self, field: &Field) {
+        let parsed = |text: &str| text.trim().parse::<f64>().ok();
+        let (min, max) =
+            match (parsed(&self.legend_options.min_text), parsed(&self.legend_options.max_text)) {
+                (Some(min), Some(max)) if min.is_finite() && max.is_finite() && max > min => {
+                    (min, max)
+                }
+                _ => {
+                    self.legend_options.error = Some(RANGE_ERROR.to_owned());
+                    return;
+                }
+            };
+        let unit = self.legend_unit().map(|(_, u)| u);
+        let si = |v| match unit {
+            Some(unit) => unit.to_si(v),
+            None => v,
+        };
+        self.user_range = Some([si(min), si(max)]);
+        self.legend_options.error = None;
+        self.scene = None;
+        let symbol = match unit {
+            Some(unit) => unit.symbol().to_owned(),
+            None => field.units(),
+        };
+        self.say(format!(
+            "Colour range: {} to {} {symbol}.",
+            self.legend_options.min_text.trim(),
+            self.legend_options.max_text.trim()
+        ));
+    }
+    /// Drops a user-specified range (#309): a new result, time or field
+    /// restores the automatic range and resets the dialog.
+    fn clear_user_range(&mut self) {
+        self.user_range = None;
+        self.legend_options = options::Options::default();
     }
     fn refresh_summaries(&mut self) {
         let ids: Vec<u32> = self.cuts.keys().copied().collect();
@@ -809,6 +875,8 @@ impl View {
     pub(super) fn load(&mut self, ctx: &egui::Context, case: &str) {
         // Another result replaces the Animation's frames.
         self.animation = Default::default();
+        // A new result invalidates a user-specified colour range (#309).
+        self.clear_user_range();
         self.data = None;
         self.scene = None;
         let progress = Arc::new(Progress::default());
@@ -925,6 +993,8 @@ impl View {
             }
             if super::accessibility::combo(ui, "Saved time", &mut self.time, &self.times) {
                 let note = self.end_animation_because("another saved time was chosen");
+                // A new time invalidates a user-specified range (#309).
+                self.clear_user_range();
                 self.data = None;
                 self.status.clear();
                 self.discover_fields(case);
@@ -933,6 +1003,8 @@ impl View {
             let items = self.fields.clone();
             if super::accessibility::combo(ui, "Field", &mut self.field, &items) {
                 let note = self.end_animation_because("another result was chosen");
+                // A new result invalidates a user-specified range (#309).
+                self.clear_user_range();
                 self.data = None;
                 self.status.clear();
                 self.say_after(note);
@@ -1747,6 +1819,8 @@ fn number(v: f64) -> String {
 
 #[path = "fields/animation_control.rs"]
 mod animation_control;
+#[path = "fields/options.rs"]
+mod options;
 #[path = "fields/picture.rs"]
 mod picture;
 #[path = "fields/plane_handle.rs"]

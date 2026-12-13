@@ -1240,6 +1240,51 @@ fn a_repeated_outcome_is_announced_again() {
 
 /// Results in the full workspace with a loaded field, at `size`.
 #[cfg(feature = "gui-tests")]
+/// The Options dialog's range logic (#309): min and max are typed in the
+/// legend's display units, an invalid range is rejected with a visible
+/// message and the last valid one stays applied, and dropping the loaded
+/// results (a new result, time or field) drops the override.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_user_range_is_validated_in_display_units_and_dropped_on_reload() {
+    use fluidcraft::units::{Quantity, Unit};
+    let mut view = loaded("saved-case");
+    let field = view.data.clone().expect("a field");
+    assert_eq!(view.user_range, None, "the automatic range by default");
+    // Invalid: max not greater than min.
+    view.legend_options.enabled = true;
+    view.legend_options.min_text = "5".into();
+    view.legend_options.max_text = "1".into();
+    view.try_apply_user_range(&field);
+    assert!(
+        view.legend_options.error.is_some(),
+        "a visible message on the rejection"
+    );
+    assert_eq!(view.user_range, None, "the invalid range was not applied");
+    // Unparseable numbers are rejected too.
+    view.legend_options.min_text = "abc".into();
+    view.legend_options.max_text = "2".into();
+    view.try_apply_user_range(&field);
+    assert!(view.legend_options.error.is_some());
+    // Valid, in the legend's display units (m/s for |U| here): kept as SI.
+    view.legend_options.min_text = "1".into();
+    view.legend_options.max_text = "2.5".into();
+    view.try_apply_user_range(&field);
+    assert_eq!(view.user_range, Some([1.0, 2.5]));
+    assert!(view.legend_options.error.is_none());
+    // The legend's unit converts what is typed: 100 to 200 mm/s is 0.1..0.2.
+    view.set_legend_unit(Quantity::Velocity, Unit::MillimetrePerSecond);
+    view.legend_options.min_text = "100".into();
+    view.legend_options.max_text = "200".into();
+    view.try_apply_user_range(&field);
+    assert_eq!(view.user_range, Some([0.1, 0.2]), "typed in mm/s, kept as SI");
+    // Dropping the results (a new result, time or field) drops the override.
+    view.drop_results();
+    assert_eq!(view.user_range, None);
+    assert!(!view.legend_options.enabled);
+    assert!(!view.legend_options.open);
+}
+
 /// A user-specified colour range (#309): while set it replaces the
 /// automatic range of the colour scale, and the legend says so.
 #[cfg(feature = "gui-tests")]
