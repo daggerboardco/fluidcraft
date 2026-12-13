@@ -711,6 +711,11 @@ fn each_picture_is_the_view_as_it_shows_that_frame_with_colour_bar_and_time() {
         click(&mut app, &ctx, size, Format::Gif.label());
         click(&mut app, &ctx, size, &Size::View.label(px, Format::Gif));
         click(&mut app, &ctx, size, EXPORT);
+        // The export reports it started on a later frame; reading its
+        // pictures before that can find no export at all (#156, #303).
+        frame_until(&mut app, &ctx, size, |app| {
+            app.fields.export.written_rgba().is_some()
+        });
         let written = app.fields.export.written_rgba().expect("exporting");
         drop(open);
         let said = finish(&mut app, &ctx, size);
@@ -1039,6 +1044,13 @@ fn export_progress_stays_on_the_toolbar_after_the_animation_controls_at_every_si
         frame_at(&mut app, &ctx, size, vec![]);
         click(&mut app, &ctx, size, EXPORT);
         open.send(()).unwrap();
+        // The export reports it started on a later frame; reading its
+        // pictures before that can find no export at all (#156, #303).
+        // Wait until the Save chooser's answer is settled and the export
+        // is running, then read.
+        frame_until(&mut app, &ctx, size, |app| {
+            app.fields.export.written_rgba().is_some()
+        });
         let written = app.fields.export.written_rgba().expect("exporting");
         for _ in 0..2000 {
             frame_at(&mut app, &ctx, size, vec![]);
