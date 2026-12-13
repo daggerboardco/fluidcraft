@@ -2662,6 +2662,83 @@ fn home_orientation_240_scenes() {
     shot.snap(&mut app, &dir, "home-orientation-results");
 }
 
+/// #306: Changing a plane keeps the view where it was, as
+/// `plane-change-keeps-view.png` at 1280×800: the Results view turned
+/// away from the default plane and zoomed in, then the Plane normal
+/// combo changed to another axis by keyboard — the camera stays where
+/// the user left it (orientation, zoom and pan); "Look at plane" is
+/// the action that faces a plane.
+#[test]
+#[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
+fn plane_change_keeps_view_306_scenes() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("FLUIDCRAFT_SHOTS_DIR").expect("set FLUIDCRAFT_SHOTS_DIR"),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    WRITTEN.with(|written| written.borrow_mut().clear());
+    // The Results status line changes at most every 0.3 s.
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(350));
+    let tmp = SceneFolder::new("plane-change-keeps-view");
+
+    let mut shot = Shot::new();
+    let mut app = results(&mut shot, tmp.path());
+    // The camera the user left somewhere of their own: turned away from
+    // the default Y plane, zoomed in and panned.
+    (app.fields.yaw, app.fields.pitch, app.fields.roll) = (2.0, 1.0, 0.7);
+    app.fields.zoom = 4.0;
+    settle();
+    // The normal changes by keyboard, as the regression test does: Tab
+    // to the combo, Enter opens it, ArrowDown walks the axes, Enter
+    // chooses.
+    shot.tab_to(&mut app, "Plane normal: Y");
+    let press = |shot: &mut Shot, app: &mut Workspace, key| {
+        shot.frame(
+            app,
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    };
+    press(&mut shot, &mut app, egui::Key::Enter);
+    let mut chosen = None;
+    for _ in 0..4 {
+        let focused = crate::stage_layout_tests::focus_label(shot.frame(&mut app, vec![]));
+        if focused.as_deref().is_some_and(|f| f == "X" || f == "Z") {
+            press(&mut shot, &mut app, egui::Key::Enter);
+            chosen = focused;
+            break;
+        }
+        press(&mut shot, &mut app, egui::Key::ArrowDown);
+    }
+    let chosen = chosen.expect("an axis chosen in the combo");
+    // The self-check: the plane changed its normal; the camera did not
+    // (#306).
+    assert_eq!(
+        (
+            app.fields.yaw,
+            app.fields.pitch,
+            app.fields.roll,
+            app.fields.zoom
+        ),
+        (2.0, 1.0, 0.7, 4.0),
+        "the camera stays where the user left it (#306)"
+    );
+    assert_eq!(
+        app.fields
+            .slices
+            .selected_slice()
+            .map(|s| s.axis.name().to_owned()),
+        Some(chosen),
+        "the combo's choice"
+    );
+    settle();
+    shot.snap(&mut app, &dir, "plane-change-keeps-view");
+}
+
 /// The thin-model cell warning (#224), as `fit-thin-sheet-warning*.png` at
 /// 1280×800: a 2 × 200 × 300 mm sheet study, the External volume selected
 /// and Fit to model run. The sheet's thickness can't be resolved within
