@@ -813,11 +813,17 @@ const NAMED_DIMENSIONS: [(&str, [f64; 7]); 54] = [
     ("kinematicStress", [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
     ("kinematicViscosity", [0.0, 2.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
     ("kineticEnergy", [1.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
-    ("kineticEnergyDensity", [1.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    (
+        "kineticEnergyDensity",
+        [1.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0],
+    ),
     ("length", [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
     ("luminousIntensity", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
     ("magneticFluxDensity", [1.0, 0.0, -2.0, 0.0, 0.0, -1.0, 0.0]),
-    ("magneticFluxPressure", [1.0, 1.0, -3.0, 0.0, 0.0, -1.0, 0.0]),
+    (
+        "magneticFluxPressure",
+        [1.0, 1.0, -3.0, 0.0, 0.0, -1.0, 0.0],
+    ),
     ("mass", [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
     ("massFlux", [1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
     ("massFluxDensity", [1.0, -2.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
@@ -831,19 +837,28 @@ const NAMED_DIMENSIONS: [(&str, [f64; 7]); 54] = [
     ("ReynoldsStress", [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
     ("specificEnergy", [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
     ("specificEntropy", [0.0, 2.0, -2.0, -1.0, 0.0, 0.0, 0.0]),
-    ("specificHeatCapacity", [0.0, 2.0, -2.0, -1.0, 0.0, 0.0, 0.0]),
+    (
+        "specificHeatCapacity",
+        [0.0, 2.0, -2.0, -1.0, 0.0, 0.0, 0.0],
+    ),
     ("specificPower", [0.0, 2.0, -3.0, 0.0, 0.0, 0.0, 0.0]),
     ("temperature", [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
     ("thermalConductivity", [1.0, 1.0, -3.0, -1.0, 0.0, 0.0, 0.0]),
     ("time", [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
     ("turbulentEpsilon", [0.0, 2.0, -3.0, 0.0, 0.0, 0.0, 0.0]),
-    ("turbulentKineticEnergy", [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    (
+        "turbulentKineticEnergy",
+        [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0],
+    ),
     ("turbulentOmega", [0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
     ("turbulentViscosity", [0.0, 2.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
     ("velocity", [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
     ("volume", [0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
     ("volumetricFlux", [0.0, 3.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
-    ("volumetricFluxDensity", [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    (
+        "volumetricFluxDensity",
+        [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0],
+    ),
 ];
 
 /// The exponents a named dimension set has (#307), or an error naming the

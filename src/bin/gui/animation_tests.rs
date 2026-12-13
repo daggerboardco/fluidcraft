@@ -1807,7 +1807,12 @@ fn named_dimension_initial_fields_animate() {
         click(&mut app, &ctx, size, ANIMATE);
         ok(&mut app, &ctx, size);
         settle(&mut app, &ctx, size);
-        assert_eq!(app.fields.animation.state(), State::Ready, "{}", app.fields.status);
+        assert_eq!(
+            app.fields.animation.state(),
+            State::Ready,
+            "{}",
+            app.fields.status
+        );
         assert_eq!(app.fields.animation.frame_times(), ["0", "1"]);
         // Paused at the first frame: the named-dimension 0/nut, every value 0.
         let shown = app.fields.data.clone().unwrap();

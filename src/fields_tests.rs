@@ -154,8 +154,7 @@ fn named_dimension_sets_are_read() {
     assert_eq!(f.range, [5.0, 5.0]);
     fs::write(
         dir.path().join("1/yPlus"),
-        h("volScalarField", "yPlus")
-            + "dimensions []; internalField uniform 1; boundaryField {}",
+        h("volScalarField", "yPlus") + "dimensions []; internalField uniform 1; boundaryField {}",
     )
     .unwrap();
     let f = field(&mesh, "yPlus").unwrap();
