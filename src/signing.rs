@@ -184,8 +184,10 @@ pub fn parse_manifest(text: &[u8]) -> Option<(Stamp, &[u8])> {
 }
 
 /// Whether `relative` (from the case folder) is one of the signature's own
-/// files, which the manifest can't include.
-fn own_file(relative: &Path) -> bool {
+/// files, which the manifest can't include. The case scan skips them too
+/// (#302): they are GnuPG's bytes, not OpenFOAM text, and OpenFOAM never
+/// reads them.
+pub fn own_file(relative: &Path) -> bool {
     let name = relative.to_string_lossy();
     [MANIFEST, SIGNATURE, PUBLIC_KEY]
         .iter()

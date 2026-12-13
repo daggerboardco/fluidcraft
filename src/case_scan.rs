@@ -298,6 +298,13 @@ fn collect(case: &Path, dir: &Path, depth: usize, walk: &mut Walk, out: &mut Sca
                 collect(case, &path, depth + 1, walk, out);
             }
         } else if kind.is_file() {
+            // #302: the signature's own files are GnuPG's bytes, not
+            // OpenFOAM text, and OpenFOAM never reads them: their random
+            // bytes can lex as references leaving the case and refuse a
+            // case a trusted key signed.
+            if crate::signing::own_file(&relative) {
+                continue;
+            }
             if name.starts_with("log.") {
                 walk.if_included.push(path);
             } else {

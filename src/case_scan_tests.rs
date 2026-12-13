@@ -659,3 +659,19 @@ fn a_solved_case_s_own_files_stay_clean() {
     let found = scan(case.path()).unwrap();
     assert!(found.is_clean(), "{found:?}");
 }
+
+#[test]
+fn the_signature_s_own_files_are_never_read() {
+    // #302: GnuPG's key, signature and manifest sit in the case folder
+    // and are not OpenFOAM text: their bytes can lex as strings that
+    // look like references leaving the case, which would refuse a case
+    // a trusted key signed. The scan skips them, as the manifest does.
+    let case = case_with(&[
+        ("system/controlDict", HEADER),
+        (crate::signing::PUBLIC_KEY, "\"~/x\"\n"),
+        (crate::signing::SIGNATURE, "\"../y\"\n"),
+        (crate::signing::MANIFEST, "\"$HOME/z\"\n"),
+    ]);
+    let found = scan(case.path()).unwrap();
+    assert!(found.is_clean(), "{found:?}");
+}
