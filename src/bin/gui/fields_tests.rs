@@ -1238,8 +1238,6 @@ fn a_repeated_outcome_is_announced_again() {
     assert_eq!(shown(&mut view), summary);
 }
 
-/// Results in the full workspace with a loaded field, at `size`.
-#[cfg(feature = "gui-tests")]
 /// The Options dialog's range logic (#309): min and max are typed in the
 /// legend's display units, an invalid range is rejected with a visible
 /// message and the last valid one stays applied, and dropping the loaded
@@ -1433,6 +1431,13 @@ fn the_legend_options_dialog_has_a_keyboard_route() {
             tab_to_at(&mut app, &ctx, size, "Field section view"),
             "{size:?}"
         );
+        // The Menu key takes the same route as Shift+F10.
+        press(&mut app, &ctx, size, egui::Key::Menu, egui::Modifiers::NONE);
+        let focused = (0..4)
+            .map(|_| focus_label(frame_at(&mut app, &ctx, size, vec![])))
+            .last()
+            .flatten();
+        assert_eq!(focused.as_deref(), Some("Legend unit: m/s"), "{size:?}");
         press(&mut app, &ctx, size, egui::Key::F10, egui::Modifiers::SHIFT);
         let focused = (0..4)
             .map(|_| focus_label(frame_at(&mut app, &ctx, size, vec![])))
@@ -1487,6 +1492,8 @@ fn a_user_range_replaces_the_automatic_colour_range() {
     assert_eq!(view.scene_range(), Some(auto));
 }
 
+/// Results in the full workspace with a loaded field, at `size`.
+#[cfg(feature = "gui-tests")]
 /// A legend shows one unit, changed with right-click → Units on it, or by
 /// keyboard with Shift+F10 on the focused view, which goes to the Legend
 /// unit selector (#148); the summaries follow.

@@ -23,15 +23,12 @@ impl super::View {
                 if ui.checkbox(&mut enabled, "User specified range").changed() {
                     self.legend_options.enabled = enabled;
                     if enabled {
-                        self.try_apply_user_range(field);
+                        self.enable_user_range(field);
                     } else {
                         self.reset_user_range();
                     }
                 }
-                let symbol = match self.legend_unit() {
-                    Some((_, unit)) => unit.symbol().to_owned(),
-                    None => field.units(),
-                };
+                let symbol = self.shown_symbol(field);
                 ui.add_enabled_ui(self.legend_options.enabled, |ui| {
                     ui.horizontal(|ui| {
                         let min_label = ui.label("Min");
@@ -84,7 +81,7 @@ impl super::View {
 /// The dialog's state: whether it is open, the "User specified range"
 /// group, and why the last input was rejected.
 #[derive(Default)]
-pub(super) struct Options {
+pub(super) struct LegendOptions {
     /// The dialog window is open.
     pub(super) open: bool,
     /// The "User specified range" checkbox.

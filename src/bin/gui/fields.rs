@@ -100,7 +100,7 @@ struct SceneKey {
     field: usize,
     boundary: Boundary,
     range: Option<usize>,
-    user_range: Option<[u64; 2]>,
+    user_range: Option<[f64; 2]>,
 }
 
 /// World-space triangles, centred on the mesh and scaled to unit extent.
@@ -187,7 +187,7 @@ pub struct View {
     user_range: Option<[f64; 2]>,
     /// The legend's Options dialog (#309), opened from the legend's
     /// right-click menu or its keyboard route in the task pane.
-    legend_options: options::Options,
+    legend_options: options::LegendOptions,
     /// A drag on the compass, between frames (#131).
     compass_drag: solidcraft_ui_kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
@@ -518,6 +518,12 @@ impl View {
             return;
         }
         self.legend_units.insert(quantity, unit);
+        // The dialog's inputs follow the legend's new units (#309).
+        if self.legend_options.open {
+            if let (Some(field), Some(range)) = (self.data.clone(), self.current_range()) {
+                self.fill_range_inputs(&field, range);
+            }
+        }
         self.scene = None;
         self.refresh_summaries();
         let name = self.data.as_ref().map(|d| d.label()).unwrap_or_default();
@@ -555,10 +561,33 @@ impl View {
         self.legend_options.open = true;
         self.legend_options.error = None;
         self.legend_options.enabled = self.user_range.is_some();
-        if let (Some(field), Some(range)) = (self.data.as_ref(), self.current_range()) {
-            self.legend_options.min_text = number(self.shown(field, range[0]));
-            self.legend_options.max_text = number(self.shown(field, range[1]));
+        if let (Some(field), Some(range)) = (self.data.clone(), self.current_range()) {
+            self.fill_range_inputs(&field, range);
         }
+    }
+    /// Fills the dialog's min and max inputs from `range`, in the
+    /// legend's display units (#309).
+    fn fill_range_inputs(&mut self, field: &Field, range: [f64; 2]) {
+        self.legend_options.min_text = number(self.shown(field, range[0]));
+        self.legend_options.max_text = number(self.shown(field, range[1]));
+    }
+    /// The "User specified range" checkbox ticks on (#309): the range the
+    /// scale shows now becomes the user-specified one, exactly, without
+    /// the rounding the inputs show.
+    fn enable_user_range(&mut self, field: &Field) {
+        let Some(range) = self.current_range() else {
+            return;
+        };
+        self.user_range = Some(range);
+        self.legend_options.error = None;
+        self.fill_range_inputs(field, range);
+        self.scene = None;
+        let symbol = self.shown_symbol(field);
+        self.say(format!(
+            "Colour range: {} to {} {symbol}.",
+            number(self.shown(field, range[0])),
+            number(self.shown(field, range[1]))
+        ));
     }
     /// Applies the dialog's min and max (#309), as typed in the legend's
     /// display units: an invalid range is rejected with a visible message
@@ -592,10 +621,7 @@ impl View {
         self.user_range = Some(range);
         self.legend_options.error = None;
         self.scene = None;
-        let symbol = match unit {
-            Some(unit) => unit.symbol().to_owned(),
-            None => field.units(),
-        };
+        let symbol = self.shown_symbol(field);
         self.say(format!(
             "Colour range: {} to {} {symbol}.",
             self.legend_options.min_text.trim(),
@@ -606,7 +632,7 @@ impl View {
     /// restores the automatic range and resets the dialog.
     fn clear_user_range(&mut self) {
         self.user_range = None;
-        self.legend_options = options::Options::default();
+        self.legend_options = options::LegendOptions::default();
     }
     /// Restores the automatic colour range (#309): the checkbox off, the
     /// scene rebuilt from the data, the dialog's inputs refilled from it,
@@ -616,8 +642,7 @@ impl View {
         if let (Some(mesh), Some(field)) = (self.mesh.clone(), self.data.clone()) {
             self.ensure_scene(&mesh, &field);
             if let Some(range) = self.scene.as_ref().map(|s| s.range) {
-                self.legend_options.min_text = number(self.shown(&field, range[0]));
-                self.legend_options.max_text = number(self.shown(&field, range[1]));
+                self.fill_range_inputs(&field, range);
             }
         }
         self.legend_options.enabled = false;
@@ -1735,7 +1760,7 @@ impl View {
             field: Arc::as_ptr(field) as usize,
             boundary,
             range: range_from.as_ref().map(|(_, s)| Arc::as_ptr(s) as usize),
-            user_range: self.user_range.map(|r| [r[0].to_bits(), r[1].to_bits()]),
+            user_range: self.user_range,
         };
         if self.scene.as_ref().is_none_or(|s| s.key != key) {
             let sections: Vec<(u32, &Section)> =
