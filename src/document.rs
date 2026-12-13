@@ -115,6 +115,9 @@ pub struct Document {
     manifest: Manifest,
     limits: Limits,
     dirty: bool,
+    // Session-only: how many times the document changed. Recovery snapshots
+    // fire only when it moves since the last snapshot (#308).
+    revision: u64,
     // Session-only: the stamp of each file an asset was read from, so a
     // recovery capture can keep an asset whose file is unchanged.
     // Also when the stamp was taken: a file changed within RACY_WINDOW of
@@ -205,6 +208,7 @@ impl Document {
             },
             limits,
             dirty: true,
+            revision: 0,
             stamps: Default::default(),
             last_snapshot: None,
         })
@@ -226,7 +230,7 @@ impl Document {
             self.verify_asset(asset)?;
         }
         self.manifest.retained = retained;
-        self.dirty = true;
+        self.mark_dirty();
         Ok(())
     }
     pub fn history(&self) -> &serde_json::Value {
@@ -234,7 +238,7 @@ impl Document {
     }
     pub(crate) fn set_history(&mut self, history: serde_json::Value) {
         self.manifest.history = history;
-        self.dirty = true;
+        self.mark_dirty();
     }
     pub fn verify_asset(&self, asset: &Asset) -> Result<()> {
         self.read_retained_asset(asset, std::io::sink())
@@ -260,18 +264,26 @@ impl Document {
     pub fn dirty(&self) -> bool {
         self.dirty
     }
+    /// How many times the document has changed this session (#308).
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.revision += 1;
+    }
     pub fn set_setup(&mut self, setup: serde_json::Value) {
         self.manifest.setup = setup;
-        self.dirty = true;
+        self.mark_dirty();
     }
     pub fn set_view(&mut self, view: serde_json::Value) {
         self.manifest.view = view;
-        self.dirty = true;
+        self.mark_dirty();
     }
     pub fn set_study(&mut self, study: Option<crate::study::Study>) {
         if self.manifest.study != study {
             self.manifest.study = study;
-            self.dirty = true;
+            self.mark_dirty();
         }
     }
     /// [`save_snapshot`](Self::save_snapshot) with `study` in place of the
@@ -290,7 +302,7 @@ impl Document {
     }
     pub fn set_interrupted(&mut self, interrupted: bool) {
         self.manifest.interrupted = interrupted;
-        self.dirty = true;
+        self.mark_dirty();
     }
     /// Import only an already-frozen regular file. Live solver directories must be
     /// snapshotted at a completed-output boundary by the caller, never raced here.
@@ -423,19 +435,20 @@ impl Document {
                 chunks,
             },
         );
-        self.dirty = true;
+        self.mark_dirty();
         Ok(())
     }
     /// Roll back manifest visibility if a multi-file import fails. Orphan chunks
     /// are unreachable and removed by the next successful publication.
     pub fn update_assets<T>(&mut self, update: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let manifest = self.manifest.clone();
-        let dirty = self.dirty;
+        let (dirty, revision) = (self.dirty, self.revision);
         match update(self) {
             Ok(value) => Ok(value),
             Err(error) => {
                 self.manifest = manifest;
                 self.dirty = dirty;
+                self.revision = revision;
                 Err(error)
             }
         }
@@ -471,12 +484,14 @@ impl Document {
                     .insert(format!("attachments/{generation}/{name}"), asset);
             }
         }
-        self.dirty = true;
+        self.mark_dirty();
     }
     /// Deletion requires an explicit caller action; no automatic time-step pruning.
     pub fn delete_asset(&mut self, name: &str) -> bool {
         let removed = self.manifest.assets.remove(name).is_some();
-        self.dirty |= removed;
+        if removed {
+            self.mark_dirty();
+        }
         removed
     }
     /// Logical expanded bytes across current and retained mappings. Shared mappings
@@ -787,6 +802,7 @@ impl Document {
             manifest: Manifest::default(),
             limits,
             dirty: false,
+            revision: 0,
             stamps: Default::default(),
             last_snapshot: None,
         };
