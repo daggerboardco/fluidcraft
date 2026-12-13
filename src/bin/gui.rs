@@ -2322,13 +2322,22 @@ impl Workspace {
         // Steps too quick to have their own announcement are named here.
         let unannounced = self.announcer.finish();
         self.status = match result {
-            Ok(()) if solved => "Solve completed — choose Results in the Design study tree to inspect it (a completed run is not verified)".into(),
+            Ok(()) if solved => "Solve completed — Results shows the latest saved field (a completed run is not verified)".into(),
             Ok(()) => "Operation completed — inspect diagnostics separately".into(),
             Err(JobFailure::Cancelled) => "Operation cancelled; cleanup completed".into(),
             Err(e) => format!("Operation failed: {e}"),
         };
         if let Some(steps) = unannounced {
             self.status = format!("{} ({steps})", self.status);
+        }
+        // #311: a completed solve lands on Results and loads the saved
+        // field, so no extra click is needed. The load runs through the
+        // same guards as an opened document: it waits while the case is
+        // held, and leaving Results first drops it.
+        if solved && job_ok && !self.documents.capture_failed {
+            self.set_stage(RESULTS);
+            self.home_page = false;
+            self.auto_results = true;
         }
         if failed {
             // The log has it from Messages.
