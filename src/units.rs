@@ -460,7 +460,15 @@ impl Quantity {
                 LitrePerSecond,
                 CubicMetrePerHour,
             ],
-            Self::MassFlow => vec![GramPerSecond, KilogramPerSecond, PoundPerSecond],
+            Self::MassFlow => vec![
+                GramPerSecond,
+                KilogramPerSecond,
+                PoundPerSecond,
+                KilogramPerMinute,
+                KilogramPerHour,
+                PoundPerMinute,
+                PoundPerHour,
+            ],
             // Kelvin stays selectable, as it was before #148.
             Self::Temperature => vec![Celsius, Fahrenheit, Kelvin],
             Self::TemperatureDifference => vec![KelvinDifference, FahrenheitDifference],
@@ -648,6 +656,10 @@ pub enum Unit {
     GramPerSecond,
     KilogramPerSecond,
     PoundPerSecond,
+    KilogramPerMinute,
+    KilogramPerHour,
+    PoundPerMinute,
+    PoundPerHour,
     Celsius,
     Kelvin,
     Fahrenheit,
@@ -731,6 +743,10 @@ impl Unit {
             GramPerSecond => "g/s",
             KilogramPerSecond => "kg/s",
             PoundPerSecond => "lb/s",
+            KilogramPerMinute => "kg/min",
+            KilogramPerHour => "kg/hr",
+            PoundPerMinute => "lb/min",
+            PoundPerHour => "lb/hr",
             Celsius => "°C",
             Kelvin | KelvinDifference => "K",
             Fahrenheit | FahrenheitDifference => "°F",
@@ -822,6 +838,10 @@ impl Unit {
             GallonPerMinute => GALLON / 60.0,
             GramPerSecond => 1e-3,
             PoundPerSecond => POUND,
+            KilogramPerMinute => 1.0 / 60.0,
+            KilogramPerHour => 1.0 / 3600.0,
+            PoundPerMinute => POUND / 60.0,
+            PoundPerHour => POUND / 3600.0,
             Celsius => return (1.0, 273.15),
             Kelvin | KelvinDifference => 1.0,
             Fahrenheit => return (RANKINE, 273.15 - 32.0 * RANKINE),
@@ -1068,6 +1088,41 @@ mod tests {
     }
 
     #[test]
+    fn mass_flow_per_minute_and_per_hour_convert_against_kg_per_second() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // 60 kg/min and 3600 kg/hr are 1 kg/s; the pound ones carry the pound.
+        assert!(close(Unit::KilogramPerMinute.to_si(60.0), 1.0));
+        assert!(close(Unit::KilogramPerHour.to_si(3600.0), 1.0));
+        assert!(close(Unit::PoundPerMinute.to_si(60.0), POUND));
+        assert!(close(Unit::PoundPerHour.to_si(3600.0), POUND));
+        for unit in [
+            Unit::GramPerSecond,
+            Unit::KilogramPerSecond,
+            Unit::PoundPerSecond,
+            Unit::KilogramPerMinute,
+            Unit::KilogramPerHour,
+            Unit::PoundPerMinute,
+            Unit::PoundPerHour,
+        ] {
+            assert!(close(unit.from_si(unit.to_si(2.5)), 2.5), "{unit:?}");
+        }
+        assert_eq!(Unit::KilogramPerMinute.symbol(), "kg/min");
+        assert_eq!(Unit::KilogramPerHour.symbol(), "kg/hr");
+        assert_eq!(Unit::PoundPerMinute.symbol(), "lb/min");
+        assert_eq!(Unit::PoundPerHour.symbol(), "lb/hr");
+        assert_eq!(Unit::KilogramPerMinute.format(1.0 / 60.0, 3), "1.00 kg/min");
+        // The per-system defaults stay the per-second ones.
+        assert_eq!(
+            Quantity::MassFlow.default_unit(UnitSystem::Metre, Phase::Liquid),
+            Unit::KilogramPerSecond
+        );
+        assert_eq!(
+            Quantity::MassFlow.default_unit(UnitSystem::Foot, Phase::Liquid),
+            Unit::PoundPerSecond
+        );
+    }
+
+    #[test]
     fn celsius_is_the_default_and_names_are_stable() {
         assert_eq!(TemperatureUnit::default(), TemperatureUnit::Celsius);
         assert_eq!(
@@ -1245,6 +1300,15 @@ mod system_tests {
             .contains(&Unit::RadianPerSecond));
         for unit in [Unit::Kilopascal, Unit::Bar] {
             assert!(Quantity::Pressure.units().contains(&unit));
+        }
+        // #314: per-minute and per-hour mass flow join the per-second ones.
+        for unit in [
+            Unit::KilogramPerMinute,
+            Unit::KilogramPerHour,
+            Unit::PoundPerMinute,
+            Unit::PoundPerHour,
+        ] {
+            assert!(Quantity::MassFlow.units().contains(&unit));
         }
         for unit in [
             Unit::LitrePerSecond,

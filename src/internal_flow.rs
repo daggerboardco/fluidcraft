@@ -3641,4 +3641,26 @@ mod review_tests {
         let err = turbulence_fields(&surface, &flow, None).unwrap_err();
         assert!(err.to_string().contains("flow coming in"), "{err}");
     }
+
+    /// #314: a mass flow typed in a per-minute or per-hour unit becomes
+    /// the same condition as its kg/s value: the boundary dialog converts
+    /// with `Unit::to_si`, and validation sees only the SI value.
+    #[test]
+    fn mass_flow_typed_in_per_minute_units_is_the_same_condition() {
+        use crate::units::Unit;
+        let inlet = |mass_flow_kg_s: f64| Boundary::MassFlowRate {
+            mass_flow_kg_s,
+            reverse: false,
+        };
+        let typed = inlet(Unit::KilogramPerMinute.to_si(180.0));
+        assert_eq!(typed, inlet(3.0));
+        assert!(typed.validate("inlet").is_ok());
+        let typed = inlet(Unit::PoundPerHour.to_si(3600.0 / 0.453_592_37));
+        assert_eq!(typed, inlet(1.0));
+        assert!(typed.validate("inlet").is_ok());
+        // A per-hour unit cannot hide a non-positive value either.
+        assert!(inlet(Unit::KilogramPerHour.to_si(0.0))
+            .validate("inlet")
+            .is_err());
+    }
 }

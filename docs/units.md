@@ -34,7 +34,7 @@ In the foot and inch systems, pressure and volume flow follow the fluid: gases s
 | Specific heat | J/(kg·K) | J/(kg·K) | J/(kg·K) | Btu/(lb·°F) | Btu/(lb·°F) | J/(kg·K) |
 | y+, Reynolds number | no unit | no unit | no unit | no unit | no unit | no unit |
 
-Also offered in the unit selectors: rad/s for rotational speed; kPa and bar for pressure; L/s, m³/h and m³/s for volume flow; Pa·s for dynamic viscosity; litres for volume.
+Also offered in the unit selectors: rad/s for rotational speed; kPa and bar for pressure; L/s, m³/h and m³/s for volume flow; kg/min, kg/hr, lb/min and lb/hr for mass flow rate; Pa·s for dynamic viscosity; litres for volume.
 
 ## A STEP file's length unit
 
