@@ -773,6 +773,9 @@ pub(super) struct Dialog {
         std::cell::RefCell<Option<(PathBuf, Option<fluidcraft::of::install::InstallInfo>)>>,
     pick: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pick_note: Option<String>,
+    /// #313: the Setup page's folder chooser for Default case folder.
+    case_folder_pick: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
+    case_folder_note: Option<String>,
     profile_pick: Option<profiles::FilePick>,
     /// The first frame has been drawn (the graphics card started).
     started: bool,
@@ -815,6 +818,8 @@ impl Default for Dialog {
             install_info: Default::default(),
             pick: None,
             pick_note: None,
+            case_folder_pick: None,
+            case_folder_note: None,
             profile_pick: None,
             started: false,
             profile_note: None,
@@ -1056,6 +1061,7 @@ impl Workspace {
         dialog.scale = self.prefs.ui_scale;
         dialog.focus_search = true;
         dialog.pick_note = None;
+        dialog.case_folder_note = None;
         dialog.profile_note = None;
         // Look at the hardware and the installations again on each opening.
         dialog.hardware = Pending::Idle;
@@ -1114,6 +1120,7 @@ impl Workspace {
             self.solver_setup.take_escape(ctx);
         }
         self.poll_openfoam_pick();
+        self.poll_case_folder_pick();
         self.poll_profile_pick();
         space_activates_focus(ctx);
         let options = kit::prefs_window::Options {
