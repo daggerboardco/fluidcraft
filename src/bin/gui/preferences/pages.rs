@@ -369,22 +369,91 @@ pub(super) fn setup(ui: &mut egui::Ui, app: &mut Workspace) {
                 "Default case folder",
                 "Where the case and document choosers start when no case is open.",
                 |ui| {
-                    let (_, response) = kit::text_field_reserving(
-                        ui,
-                        &mut app.prefs.default_case_folder,
-                        "Folder choosers start here",
-                        0.0,
-                    );
-                    named(ui, &response, "Default case folder");
-                    response
+                    ui.horizontal(|ui| {
+                        // #313: the field stays editable for power users; the
+                        // button opens the platform's folder chooser. The
+                        // button goes first: the field takes the row's whole
+                        // remaining width, so a button after it would be
+                        // clipped away.
+                        let browse = kit::button(ui, "Browse…", kit::Button::Normal);
+                        named(ui, &browse, "Browse for the default case folder");
+                        if browse.clicked() {
+                            app.browse_case_folder(ui.ctx());
+                        }
+                        let (_, response) = kit::text_field_reserving(
+                            ui,
+                            &mut app.prefs.default_case_folder,
+                            "Folder choosers start here",
+                            0.0,
+                        );
+                        named(ui, &response, "Default case folder");
+                        response
+                    })
+                    .response
                 },
             );
+            if let Some(note) = &app.prefs_dialog.case_folder_note {
+                kit::text(ui, note, kit::Text::Error("case_folder_pick"));
+            }
             note(
                 ui,
                 "The number of cores a new case solves on is under Hardware.",
             );
         });
     });
+}
+
+impl Workspace {
+    /// #313: Browse… for the Default case folder, on the platform's folder
+    /// chooser; it starts where the setting points.
+    fn browse_case_folder(&mut self, ctx: &egui::Context) {
+        if self.prefs_dialog.case_folder_pick.is_some() {
+            return;
+        }
+        let start = (!self.prefs.default_case_folder.is_empty())
+            .then(|| self.prefs.default_case_folder.clone());
+        let ask = crate::file_chooser::Ask::new(crate::file_chooser::Kind::Folder)
+            .title("Choose the default case folder")
+            .directory(start);
+        let pick = self
+            .files
+            .ask(ask, "case-folder-preferences-picker", ctx, |answer| answer);
+        self.prefs_dialog.case_folder_pick = Some(pick);
+    }
+
+    pub(in crate::preferences) fn poll_case_folder_pick(&mut self) {
+        let Some(receiver) = &self.prefs_dialog.case_folder_pick else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("worker disconnected".into()),
+        };
+        self.prefs_dialog.case_folder_pick = None;
+        self.finish_case_folder_pick(result);
+    }
+
+    /// Take up the chosen folder as the default case folder; a cancelled
+    /// chooser changes nothing, and a refusal says so. A late answer after
+    /// the window closed is discarded: Cancel put the snapshot back, and a
+    /// write here would persist a pick the cancelled dialog never confirmed.
+    pub(super) fn finish_case_folder_pick(&mut self, result: Result<Option<PathBuf>, String>) {
+        if !self.prefs_dialog.state.open {
+            return;
+        }
+        self.prefs_dialog.case_folder_note = match result {
+            Ok(None) => None,
+            Err(error) => Some(format!("The folder chooser is not available: {error}")),
+            Ok(Some(folder)) => match folder.into_os_string().into_string() {
+                Ok(folder) => {
+                    self.prefs.default_case_folder = folder;
+                    None
+                }
+                Err(_) => Some("This path is not valid UTF-8; the setting was not changed.".into()),
+            },
+        };
+    }
 }
 
 pub(super) fn tools(ui: &mut egui::Ui, _app: &mut Workspace) {

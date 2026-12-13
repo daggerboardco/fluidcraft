@@ -2164,6 +2164,187 @@ mod gui_tests {
         assert_eq!(ask.directory, start);
     }
 
+    /// #313: the Setup page's Default case folder has a Browse… button that
+    /// opens the platform's folder chooser and fills the field with what it
+    /// chose.
+    #[test]
+    fn browse_on_the_setup_page_chooses_the_default_case_folder() {
+        let ctx = context();
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let chosen = dir.path().join("chosen-folder");
+        let mut app = Workspace {
+            files: crate::file_chooser::Chooser::choosing(chosen.clone()),
+            ..Default::default()
+        };
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_SETUP;
+        frame(&mut app, &ctx, vec![]);
+        tab_to(&mut app, &ctx, "Browse for the default case folder");
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert!(
+            app.prefs_dialog.case_folder_pick.is_some(),
+            "Browse… started the chooser"
+        );
+        wait_for_case_folder_pick(&mut app);
+        assert!(
+            app.prefs_dialog.case_folder_pick.is_none(),
+            "the chooser answered"
+        );
+        assert_eq!(
+            app.prefs.default_case_folder,
+            chosen.to_string_lossy(),
+            "the chosen folder filled the field"
+        );
+        assert_eq!(app.prefs_dialog.case_folder_note, None);
+    }
+
+    /// #313: the chooser starts where the setting points, and cancelling
+    /// leaves the setting as it was.
+    #[test]
+    fn the_setup_page_chooser_starts_where_the_setting_points() {
+        let ctx = context();
+        let (chooser, asked) = crate::file_chooser::Chooser::recording();
+        let mut app = Workspace {
+            files: chooser,
+            ..Default::default()
+        };
+        app.prefs.default_case_folder = "/start/here".into();
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_SETUP;
+        frame(&mut app, &ctx, vec![]);
+        tab_to(&mut app, &ctx, "Browse for the default case folder");
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        wait_for_case_folder_pick(&mut app);
+        let asked = asked.lock().unwrap();
+        let [ask] = asked.as_slice() else {
+            panic!("one question: {asked:?}")
+        };
+        assert_eq!(ask.kind, crate::file_chooser::Kind::Folder);
+        assert_eq!(
+            ask.directory.as_deref(),
+            Some(std::path::Path::new("/start/here"))
+        );
+        assert_eq!(
+            app.prefs.default_case_folder, "/start/here",
+            "cancelling changes nothing"
+        );
+    }
+
+    /// #313: a chooser that cannot open says so and keeps the setting.
+    #[test]
+    fn a_failed_setup_page_chooser_says_so_and_keeps_the_setting() {
+        let ctx = context();
+        let mut app = Workspace {
+            files: crate::file_chooser::Chooser::answering(|_| Err("no portal".into())),
+            ..Default::default()
+        };
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_SETUP;
+        frame(&mut app, &ctx, vec![]);
+        tab_to(&mut app, &ctx, "Browse for the default case folder");
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        wait_for_case_folder_pick(&mut app);
+        let note = app
+            .prefs_dialog
+            .case_folder_note
+            .as_deref()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(note.contains("no portal"), "{note}");
+        assert_eq!(app.prefs.default_case_folder, "");
+    }
+
+    /// #313: waits for the Setup page's folder chooser to answer.
+    fn wait_for_case_folder_pick(app: &mut Workspace) {
+        for _ in 0..2000 {
+            app.poll_case_folder_pick();
+            if app.prefs_dialog.case_folder_pick.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("the folder chooser did not answer");
+    }
+
+    /// #313: a path that is not valid UTF-8 is refused by name, and the
+    /// setting stays as it was.
+    #[test]
+    fn a_non_utf8_setup_page_folder_is_refused() {
+        let ctx = context();
+        let bad_os =
+            <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(vec![0x66u8, 0xff]);
+        let bad = std::path::PathBuf::from(bad_os);
+        let mut app = Workspace {
+            files: crate::file_chooser::Chooser::answering(move |_| Ok(Some(bad.clone()))),
+            ..Default::default()
+        };
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_SETUP;
+        frame(&mut app, &ctx, vec![]);
+        tab_to(&mut app, &ctx, "Browse for the default case folder");
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        wait_for_case_folder_pick(&mut app);
+        let note = app
+            .prefs_dialog
+            .case_folder_note
+            .as_deref()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(note.contains("not valid UTF-8"), "{note}");
+        assert_eq!(app.prefs.default_case_folder, "");
+    }
+
+    /// #313: an answer arriving after the window closed is discarded: Cancel
+    /// put the snapshot back, and a late write would persist a pick the
+    /// cancelled dialog never confirmed.
+    #[test]
+    fn a_late_setup_page_pick_after_cancel_changes_nothing() {
+        let ctx = context();
+        let (gate_send, gate) = std::sync::mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate);
+        let dir = crate::test_dirs::tempdir().unwrap();
+        let chosen = dir.path().join("late-folder");
+        let mut app = Workspace {
+            files: crate::file_chooser::Chooser::answering(move |_| {
+                let _ = gate.lock().unwrap().recv();
+                Ok(Some(chosen.clone()))
+            }),
+            ..Default::default()
+        };
+        open(&mut app, &ctx);
+        app.prefs_dialog.state.section = PAGE_SETUP;
+        frame(&mut app, &ctx, vec![]);
+        tab_to(&mut app, &ctx, "Browse for the default case folder");
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        // Cancel closes the window; the chooser answers afterwards.
+        app.prefs_dialog.state.open = false;
+        let _ = gate_send.send(());
+        wait_for_case_folder_pick(&mut app);
+        assert!(app.prefs_dialog.case_folder_pick.is_none());
+        assert_eq!(app.prefs.default_case_folder, "");
+        assert_eq!(app.prefs_dialog.case_folder_note, None);
+    }
+
     /// The Security page claims only what this build does.
     #[test]
     fn security_page_says_what_is_checked_and_what_is_planned() {
