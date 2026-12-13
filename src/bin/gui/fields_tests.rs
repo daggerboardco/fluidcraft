@@ -2839,3 +2839,75 @@ fn the_field_view_shows_its_focus_ring_after_tab_but_not_after_a_click_or_drag()
         assert!(app.fields.yaw != yaw, "{size:?}: arrows orbit after a drag");
     }
 }
+
+/// #311: a completed solve lands on Results and loads the saved field
+/// without an extra click: U by default, at the latest saved time.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn solve_completion_loads_the_saved_field() {
+    use crate::animation::tests::{saved_case, settle, TIMES};
+    let ctx = crate::stage_layout_tests::context();
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let mut app = crate::Workspace {
+        stage: crate::RESULTS,
+        home_page: false,
+        case: case.clone(),
+        ..Default::default()
+    };
+    for _ in 0..3 {
+        crate::stage_layout_tests::frame_at(
+            &mut app,
+            &ctx,
+            crate::stage_layout_tests::SIZES[0],
+            vec![],
+        );
+    }
+    assert!(app.fields.data.is_none(), "{}", app.fields.status);
+    // The solve finishes outside a frame, as the job's poll does.
+    app.solving = true;
+    app.finish_terminal(&ctx, Ok(()));
+    settle(&mut app, &ctx, crate::stage_layout_tests::SIZES[0]);
+    assert!(app.fields.data.is_some(), "{}", app.fields.status);
+    assert_eq!(app.fields.field, "U");
+    assert_eq!(app.fields.time, *TIMES.last().unwrap());
+    assert!(app.status.starts_with("Solve completed"), "{}", app.status);
+}
+
+/// #311: the field the user last selected wins when the results have it.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn solve_completion_keeps_the_last_selected_field() {
+    use crate::animation::tests::{saved_case, settle, TIMES};
+    let ctx = crate::stage_layout_tests::context();
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    // A saved pressure beside the velocity: the user's last pick wins.
+    let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]);
+    let pressure: Vec<f64> = (0..mesh.cells).map(|c| c as f64).collect();
+    for time in &TIMES {
+        test_mesh::write_field(dir.path(), time, "p", Style::Ascii, false, &pressure, &[]);
+    }
+    let mut app = crate::Workspace {
+        stage: crate::RESULTS,
+        home_page: false,
+        case: case.clone(),
+        ..Default::default()
+    };
+    for _ in 0..3 {
+        crate::stage_layout_tests::frame_at(
+            &mut app,
+            &ctx,
+            crate::stage_layout_tests::SIZES[0],
+            vec![],
+        );
+    }
+    // The first frame synchronised the View to the case; the pick comes
+    // after that, as selecting the field in the Results view does.
+    app.fields.field = "p".into();
+    app.solving = true;
+    app.finish_terminal(&ctx, Ok(()));
+    settle(&mut app, &ctx, crate::stage_layout_tests::SIZES[0]);
+    assert!(app.fields.data.is_some(), "{}", app.fields.status);
+    assert_eq!(app.fields.field, "p");
+}
