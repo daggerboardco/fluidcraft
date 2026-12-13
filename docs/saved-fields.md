@@ -80,7 +80,9 @@ field and cancel a running load; a document write alone keeps them.
    (wheel, or Zoom view in/out), pans (middle drag) and fits (Fit view, at the one
    orientation every 3D view shares — the Geometry view's — whatever plane is
    selected, #240). Look at plane (View → Camera and surface) faces the selected
-   plane and fits it. Changing a plane's normal turns the view to face it.
+   plane and fits it. Changing a plane — its normal, offset or selection — does not
+   move the view (#306): the camera stays where it was, and **Look at plane** is the
+   action that faces and fits the selected plane.
 
 ## Animation
 

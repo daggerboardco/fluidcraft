@@ -1057,7 +1057,8 @@ impl View {
         if changed {
             axis = Axis::ALL[axes.iter().position(|a| *a == axis_name).unwrap_or(1)];
             offset = section::centre(&mesh.bounds, axis);
-            self.face(axis);
+            // #306: the view stays where the user left it; "Look at
+            // plane" is the action that faces a plane.
             self.announce_section = true;
         }
         let i = axis.index();
@@ -1103,8 +1104,8 @@ impl View {
             offset = length.to_metres(shown);
         }
         if ui.button("Default plane").clicked() {
+            // #306: the view stays where it is, as on any plane change.
             (axis, offset) = section::default_plane(&mesh.bounds);
-            self.face(axis);
             self.announce_section = true;
         }
         if let Some(s) = self.slices.get_mut(id) {
