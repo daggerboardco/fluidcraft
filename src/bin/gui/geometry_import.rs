@@ -708,49 +708,64 @@ pub(super) mod gui_tests {
     /// says where the unit system came from.
     #[test]
     fn a_new_study_takes_the_unit_system_its_step_file_states() {
-        use fluidcraft::units::UnitSystem as S;
-        for (unit, startup, system, scale, said) in [
+        use fluidcraft::units::{TemperatureUnit as T, UnitSystem as S};
+        // (#315) The length system is length only; the temperature is the
+        // Startup temperature when chosen, else the length's companion:
+        // foot and inch °F, the metric systems °C.
+        for (unit, startup, startup_temp, system, temperature, scale, said) in [
             (
                 INCH,
                 S::Millimetre,
-                S::InchFahrenheit,
+                None,
+                S::Inch,
+                T::Fahrenheit,
                 0.001,
-                "Unit system: inch, °F, from the length unit part.step states (in).",
+                "Unit system: inch, from the length unit part.step states (in).",
             ),
             (
                 INCH,
-                S::InchCelsius,
-                S::InchCelsius,
+                S::Inch,
+                Some(T::Celsius),
+                S::Inch,
+                T::Celsius,
                 0.001,
-                "Unit system: inch, °C, from the length unit part.step states (in).",
+                "Unit system: inch, from the length unit part.step states (in).",
             ),
             // The converter writes these files' numbers as they are, in
             // inches.
             (
                 "fixture:inch-complex",
                 S::Millimetre,
-                S::InchFahrenheit,
+                None,
+                S::Inch,
+                T::Fahrenheit,
                 0.0254,
-                "Unit system: inch, °F, from the length unit part.step states (in).",
+                "Unit system: inch, from the length unit part.step states (in).",
             ),
             (
                 "fixture:inch-name-only",
                 S::Millimetre,
-                S::InchFahrenheit,
+                None,
+                S::Inch,
+                T::Fahrenheit,
                 0.0254,
-                "Unit system: inch, °F, from the length unit part.step states (in).",
+                "Unit system: inch, from the length unit part.step states (in).",
             ),
             (
                 METRE,
                 S::Foot,
+                None,
                 S::Metre,
+                T::Celsius,
                 0.001,
                 "Unit system: metre, from the length unit part.step states (m).",
             ),
             (
                 MM,
-                S::InchFahrenheit,
+                S::Inch,
+                None,
                 S::Millimetre,
+                T::Celsius,
                 0.001,
                 "Unit system: mm, from the length unit part.step states (mm).",
             ),
@@ -758,22 +773,28 @@ pub(super) mod gui_tests {
             // units, the model at its true size all the same.
             (
                 "fixture:micrometre",
-                S::InchFahrenheit,
-                S::InchFahrenheit,
+                S::Inch,
+                None,
+                S::Inch,
+                T::Fahrenheit,
                 0.001,
-                "Unit system: inch, °F, the Startup length units: part.step states its length unit as micrometre, which Fluidcraft does not offer.",
+                "Unit system: inch, the Startup length units: part.step states its length unit as micrometre, which Fluidcraft does not offer.",
             ),
             (
                 "fixture:two-contexts",
                 S::Foot,
+                None,
                 S::Foot,
+                T::Fahrenheit,
                 0.001,
                 "Unit system: foot, the Startup length units: part.step states several length units (mm, in).",
             ),
             (
                 "",
                 S::Foot,
+                None,
                 S::Foot,
+                T::Fahrenheit,
                 0.3048,
                 "Unit system: foot, the Startup length units: part.step states no length unit.",
             ),
@@ -785,6 +806,7 @@ pub(super) mod gui_tests {
                 ..Default::default()
             };
             app.prefs.startup_length_units = startup;
+            app.prefs.startup_temperature_units = startup_temp;
             app.start_new_study(super::super::home::NewStudy {
                 model: model.to_string_lossy().into_owned(),
                 name: "Study 1".into(),
@@ -793,6 +815,7 @@ pub(super) mod gui_tests {
             });
             assert_eq!(app.geometry, model.to_string_lossy(), "{said}");
             assert_eq!(app.unit_system, system, "{said}");
+            assert_eq!(app.temperature, temperature, "{said}");
             assert_eq!(app.scale, scale, "{said}");
             assert!(app.status.starts_with(said), "{said} in {}", app.status);
             assert_eq!(
@@ -800,9 +823,15 @@ pub(super) mod gui_tests {
                 serde_json::json!(system),
                 "saved with the study"
             );
+            assert_eq!(
+                app.setup_value()["temperature_unit"],
+                serde_json::json!(temperature),
+                "saved with the study"
+            );
             drain(&mut app);
             assert!(app.preview_ready(), "{said}: {} {}", app.status, app.detail);
             assert_eq!(app.unit_system, system, "{said}: the preview keeps it");
+            assert_eq!(app.temperature, temperature, "{said}: the preview keeps it");
             // Said again after what the preview read, once.
             assert!(
                 app.status.ends_with(&format!(". {said}")),
@@ -837,19 +866,19 @@ pub(super) mod gui_tests {
             let model = step_in_unit(dir.path(), "first.step", unit);
             let mut app = Workspace {
                 case: dir.path().join("case").to_string_lossy().into_owned(),
-                unit_system: UnitSystem::InchFahrenheit,
+                unit_system: UnitSystem::Inch,
                 converter: Some(fake_converter(dir.path())),
                 ..Default::default()
             };
             app.finish_geometry_pick(Ok(Some(model.clone())));
             assert_eq!(app.geometry, model.to_string_lossy(), "{unit}");
-            assert_eq!(app.unit_system, UnitSystem::InchFahrenheit, "{unit}");
+            assert_eq!(app.unit_system, UnitSystem::Inch, "{unit}");
             assert_eq!(app.scale, scale, "{unit}");
             drain(&mut app);
         }
         let mut app = Workspace {
             case: dir.path().join("case").to_string_lossy().into_owned(),
-            unit_system: UnitSystem::InchFahrenheit,
+            unit_system: UnitSystem::Inch,
             converter: Some(fake_converter(dir.path())),
             ..Default::default()
         };
@@ -916,7 +945,7 @@ pub(super) mod gui_tests {
         let new = step_in_unit(dir.path(), "part.step", MM);
         let mut app = Workspace {
             case: dir.path().join("case").to_string_lossy().into_owned(),
-            unit_system: UnitSystem::InchFahrenheit,
+            unit_system: UnitSystem::Inch,
             // The checked converter, whatever is installed: no caution.
             converter: Some(fake_converter(dir.path())),
             ..Default::default()
@@ -930,7 +959,7 @@ pub(super) mod gui_tests {
         assert!(app.status.starts_with(said), "{}", app.status);
         drain(&mut app);
         assert!(app.status.ends_with(said), "{}", app.status);
-        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
+        assert_eq!(app.unit_system, UnitSystem::Inch);
         app.undo();
         drain(&mut app);
         assert_eq!(app.geometry, old.to_string_lossy());
@@ -973,14 +1002,10 @@ pub(super) mod gui_tests {
             });
             drain(&mut app);
             assert!(app.preview_ready(), "{} {}", app.status, app.detail);
-            assert_eq!(
-                app.unit_system,
-                fluidcraft::units::UnitSystem::InchFahrenheit
-            );
+            assert_eq!(app.unit_system, fluidcraft::units::UnitSystem::Inch);
             assert!(
-                app.status.ends_with(
-                    "Unit system: inch, °F, from the length unit inch.step states (in)."
-                ),
+                app.status
+                    .ends_with("Unit system: inch, from the length unit inch.step states (in)."),
                 "{}",
                 app.status
             );

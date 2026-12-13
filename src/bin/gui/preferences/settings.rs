@@ -114,8 +114,13 @@ preference_settings! {
     // Units
     /// Startup length units: the **Unit system** a new study starts in.
     /// A file without it takes version 2's `unit_system`: "si" is mm, "us"
-    /// is inch, °F.
+    /// is inch. Length only (#315): the temperature is a choice of its
+    /// own, below.
     startup_length_units: UnitSystem = UnitSystem::Millimetre, PAGE_UNITS;
+    /// Startup temperature units (#315): the temperature a new study's
+    /// values start in, chosen apart from the length. None follows the
+    /// length: foot and inch take °F, the metric systems °C.
+    startup_temperature_units: Option<fluidcraft::units::TemperatureUnit> = None, PAGE_UNITS;
     /// Default setup units: the unit an input quantity starts in. A
     /// quantity not listed is "Default": it follows the study's system.
     setup_units: BTreeMap<Quantity, Unit> = BTreeMap::new(), PAGE_UNITS;
@@ -280,20 +285,35 @@ impl Preferences {
             n => n,
         }
     }
-    /// The units of a study in `system` whose fluid is of `phase`, with the
-    /// defaults chosen in Preferences → Units. Values are stored and
-    /// computed in SI; convert only what is shown or typed.
+    /// The units of a study in `system` whose fluid is of `phase` and whose
+    /// temperature is `temperature` (#315: the temperature is a choice of
+    /// its own), with the defaults chosen in Preferences → Units. Values are
+    /// stored and computed in SI; convert only what is shown or typed.
     pub(crate) fn units(
         &self,
         system: UnitSystem,
         phase: fluidcraft::units::Phase,
+        temperature: fluidcraft::units::TemperatureUnit,
     ) -> fluidcraft::units::Units {
         fluidcraft::units::Units {
             system,
             phase,
+            temperature,
             setup_defaults: self.setup_units.clone(),
             result_defaults: self.result_units.clone(),
         }
+    }
+    /// The temperature a new study in `system` starts in (#315): the
+    /// Startup temperature when chosen, else the length's historical
+    /// companion — foot and inch °F, the metric systems °C.
+    pub(crate) fn startup_temperature(
+        &self,
+        system: UnitSystem,
+    ) -> fluidcraft::units::TemperatureUnit {
+        self.startup_temperature_units.unwrap_or(match system {
+            UnitSystem::Foot | UnitSystem::Inch => fluidcraft::units::TemperatureUnit::Fahrenheit,
+            _ => fluidcraft::units::TemperatureUnit::Celsius,
+        })
     }
 }
 
@@ -325,7 +345,7 @@ pub(in crate::preferences) const LEGACY_UNIT_SYSTEM: &str = "unit_system";
 /// foot and inch systems, "si" for the others.
 pub(in crate::preferences) fn legacy_unit_system(system: UnitSystem) -> &'static str {
     match system {
-        UnitSystem::Foot | UnitSystem::InchFahrenheit | UnitSystem::InchCelsius => "us",
+        UnitSystem::Foot | UnitSystem::Inch => "us",
         UnitSystem::Millimetre | UnitSystem::Centimetre | UnitSystem::Metre => "si",
     }
 }
@@ -336,6 +356,12 @@ pub(in crate::preferences) fn legacy_unit_system(system: UnitSystem) -> &'static
 pub(in crate::preferences) fn migrate(bytes: &[u8]) -> serde_json::Result<Preferences> {
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
     let has_startup = value.get(STARTUP_LENGTH_UNITS).is_some();
+    // The raw startup value, before the file is parsed into it (#315).
+    let raw_startup = value
+        .get(STARTUP_LENGTH_UNITS)
+        .or_else(|| value.get(LEGACY_UNIT_SYSTEM))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
     let mut prefs: Preferences = serde_json::from_value(value)?;
     // Only the file needs to say who wrote it; saving writes it afresh.
     prefs.written_by.clear();
@@ -346,27 +372,27 @@ pub(in crate::preferences) fn migrate(bytes: &[u8]) -> serde_json::Result<Prefer
             prefs.startup_length_units = system;
         }
     }
+    // #315: the old "in_f"/"in_c"/"us" length values bundled a temperature
+    // with the length; the value is now the inch system alone. The bundled
+    // temperature becomes the Startup temperature, unless the file already
+    // chose one.
+    if prefs.startup_temperature_units.is_none() {
+        prefs.startup_temperature_units = match raw_startup.as_deref() {
+            Some("in_c") => Some(fluidcraft::units::TemperatureUnit::Celsius),
+            Some("in_f") | Some("us") => Some(fluidcraft::units::TemperatureUnit::Fahrenheit),
+            _ => None,
+        };
+    }
     if prefs.version < 3 {
         // Version 2 had one temperature unit for setup and results alike.
-        // A choice its system would not have made becomes both defaults;
-        // the key itself stays, for an older Fluidcraft reading the file.
-        let old = prefs.other.get("temperature_unit").and_then(|v| {
-            serde_json::from_value::<fluidcraft::units::TemperatureUnit>(v.clone()).ok()
-        });
-        if let Some(old) = old {
-            let unit = Unit::from(old);
-            let system =
-                fluidcraft::units::Units::of(prefs.startup_length_units, Default::default());
-            if system.setup(Quantity::Temperature) != unit {
-                prefs
-                    .setup_units
-                    .entry(Quantity::Temperature)
-                    .or_insert(unit);
-                prefs
-                    .result_units
-                    .entry(Quantity::Temperature)
-                    .or_insert(unit);
-            }
+        // It is the Startup temperature now (#315), chosen apart from the
+        // length; the key itself stays, for an older Fluidcraft reading the
+        // file.
+        if prefs.startup_temperature_units.is_none() {
+            let old = prefs.other.get("temperature_unit").and_then(|v| {
+                serde_json::from_value::<fluidcraft::units::TemperatureUnit>(v.clone()).ok()
+            });
+            prefs.startup_temperature_units = old;
         }
     }
     Ok(prefs.sanitized())

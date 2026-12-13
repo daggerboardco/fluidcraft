@@ -674,8 +674,10 @@ fn assert_preferences_common(value: &serde_json::Value) {
 fn preferences_version_2_open_and_save() {
     let saved = preferences("before-148-units", |value| {
         assert_preferences_common(value);
-        // Version 2's "us" system: a new study starts in inches.
-        assert_eq!(value["startup_length_units"], "in_f");
+        // Version 2's "us" system: a new study starts in inches (#315:
+        // length only), with the bundled °F as the Startup temperature.
+        assert_eq!(value["startup_length_units"], "in");
+        assert_eq!(value["startup_temperature_units"], "fahrenheit");
     });
     // A version 2 reader still finds its system.
     assert_eq!(saved["unit_system"], "us");

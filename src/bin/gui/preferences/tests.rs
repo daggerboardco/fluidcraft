@@ -566,15 +566,40 @@ mod table {
             setup_units: [(Quantity::Temperature, Unit::Fahrenheit)].into(),
             ..Default::default()
         };
-        let units = prefs.units(UnitSystem::Millimetre, Phase::Liquid);
+        use fluidcraft::units::TemperatureUnit;
+        let units = prefs.units(
+            UnitSystem::Millimetre,
+            Phase::Liquid,
+            TemperatureUnit::Celsius,
+        );
         assert_eq!(units.setup(Quantity::Temperature), Unit::Fahrenheit);
         assert_eq!(units.result(Quantity::Temperature), Unit::Celsius);
-        let units = Preferences::default().units(UnitSystem::Foot, Phase::Gas);
+        let units =
+            Preferences::default().units(UnitSystem::Foot, Phase::Gas, TemperatureUnit::Fahrenheit);
         assert_eq!(units.setup(Quantity::Pressure), Unit::InchOfWater);
         assert_eq!(
             Preferences::default().startup_length_units,
             UnitSystem::Millimetre,
             "mm is the startup length unit"
+        );
+        // #315: the temperature is a choice of its own; with none chosen it
+        // follows the length's companion.
+        assert_eq!(
+            Preferences::default().startup_temperature(UnitSystem::Inch),
+            TemperatureUnit::Fahrenheit
+        );
+        assert_eq!(
+            Preferences::default().startup_temperature(UnitSystem::Metre),
+            TemperatureUnit::Celsius
+        );
+        let chosen = Preferences {
+            startup_temperature_units: Some(TemperatureUnit::Kelvin),
+            ..Default::default()
+        };
+        assert_eq!(
+            chosen.startup_temperature(UnitSystem::Inch),
+            TemperatureUnit::Kelvin,
+            "a chosen Startup temperature wins over the companion"
         );
     }
 
@@ -591,8 +616,8 @@ mod table {
             (UnitSystem::Centimetre, "cm", "si"),
             (UnitSystem::Metre, "m", "si"),
             (UnitSystem::Foot, "ft", "us"),
-            (UnitSystem::InchFahrenheit, "in_f", "us"),
-            (UnitSystem::InchCelsius, "in_c", "us"),
+            // #315: the inch system is length only; it is written "in".
+            (UnitSystem::Inch, "in", "us"),
         ] {
             let prefs = Preferences {
                 startup_length_units: system,
@@ -615,11 +640,11 @@ mod table {
 
     #[test]
     fn version_2_units_still_load() -> anyhow::Result<()> {
-        use fluidcraft::units::{Quantity, Unit, UnitSystem};
+        use fluidcraft::units::{Quantity, TemperatureUnit, Unit, UnitSystem};
         let root = crate::test_dirs::tempdir()?;
         let path = root.path().join(FILE_NAME);
-        // SI with kelvin: the startup system is mm, and kelvin, which mm
-        // would not choose, becomes the setup and result default.
+        // SI with kelvin: the startup system is mm, and the temperature
+        // unit (#315: temperature is a choice of its own) is kelvin.
         std::fs::write(
             &path,
             r#"{"version": 2, "unit_system": "si", "temperature_unit": "kelvin"}"#,
@@ -627,16 +652,36 @@ mod table {
         let (prefs, notice, _) = load(&path);
         assert_eq!(notice, None);
         assert_eq!(prefs.startup_length_units, UnitSystem::Millimetre);
-        assert_eq!(prefs.setup_units[&Quantity::Temperature], Unit::Kelvin);
-        assert_eq!(prefs.result_units[&Quantity::Temperature], Unit::Kelvin);
-        // US customary with °F: inch, °F, whose temperatures are °F already.
+        assert_eq!(
+            prefs.startup_temperature_units,
+            Some(TemperatureUnit::Kelvin),
+            "version 2's one temperature unit is the Startup temperature now"
+        );
+        assert!(prefs.setup_units.is_empty() && prefs.result_units.is_empty());
+        // US customary with °F: the old "us" is the inch system now, and
+        // its bundled °F is the Startup temperature.
         std::fs::write(
             &path,
             r#"{"version": 2, "unit_system": "us", "temperature_unit": "fahrenheit"}"#,
         )?;
         let (prefs, _, _) = load(&path);
-        assert_eq!(prefs.startup_length_units, UnitSystem::InchFahrenheit);
+        assert_eq!(prefs.startup_length_units, UnitSystem::Inch);
+        assert_eq!(
+            prefs.startup_temperature_units,
+            Some(TemperatureUnit::Fahrenheit)
+        );
         assert!(prefs.setup_units.is_empty() && prefs.result_units.is_empty());
+        // A version 3 file with an old bundled-inch value: the length is
+        // the inch system, the bundled temperature the Startup temperature.
+        std::fs::write(&path, r#"{"version": 3, "startup_length_units": "in_c"}"#)?;
+        let (prefs, notice, _) = load(&path);
+        assert_eq!(notice, None);
+        assert_eq!(prefs.startup_length_units, UnitSystem::Inch);
+        assert_eq!(
+            prefs.startup_temperature_units,
+            Some(TemperatureUnit::Celsius),
+            "inch °C keeps its °C"
+        );
         // A unit that does not measure its quantity is dropped.
         std::fs::write(
             &path,
@@ -654,7 +699,7 @@ mod table {
         let laptop = Preferences {
             theme: Theme::Dark,
             ui_scale: 1.25,
-            startup_length_units: UnitSystem::InchFahrenheit,
+            startup_length_units: UnitSystem::Inch,
             setup_units: [(Quantity::Pressure, Unit::Psi)].into(),
             default_ranks: 6,
             ..Default::default()
@@ -670,6 +715,7 @@ mod table {
                 "result_units",
                 "setup_units",
                 "startup_length_units",
+                "startup_temperature_units",
                 "theme",
                 "ui_scale",
             ]
@@ -683,7 +729,7 @@ mod table {
         let applied = profiles::apply(&other, &profile);
         assert_eq!(applied.theme, Theme::Dark);
         assert_eq!(applied.ui_scale, 1.25);
-        assert_eq!(applied.startup_length_units, UnitSystem::InchFahrenheit);
+        assert_eq!(applied.startup_length_units, UnitSystem::Inch);
         assert_eq!(applied.setup_units[&Quantity::Pressure], Unit::Psi);
         assert_eq!(applied.default_ranks, 2, "this computer's settings stay");
         assert_eq!(applied.recent, other.recent);
@@ -701,7 +747,7 @@ mod table {
                 .clone(),
         };
         let applied = profiles::apply(&other, &older);
-        assert_eq!(applied.startup_length_units, UnitSystem::InchFahrenheit);
+        assert_eq!(applied.startup_length_units, UnitSystem::Inch);
     }
 
     #[test]
@@ -2028,9 +2074,9 @@ mod gui_tests {
         settled(&mut app, &ctx);
         tab_to(&mut app, &ctx, "Startup length units: mm");
         press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-        tab_to(&mut app, &ctx, "inch, °F");
+        tab_to(&mut app, &ctx, "inch");
         press(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
-        assert_eq!(app.prefs.startup_length_units, UnitSystem::InchFahrenheit);
+        assert_eq!(app.prefs.startup_length_units, UnitSystem::Inch);
         kit::prefs_window::press(&mut app, PAGES, B::Defaults).unwrap();
         assert_eq!(app.prefs.startup_length_units, UnitSystem::Millimetre);
     }

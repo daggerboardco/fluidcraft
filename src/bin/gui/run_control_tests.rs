@@ -88,7 +88,7 @@ fn changing_length_units_leaves_run_control_alone() {
         if resize {
             assert!(app.resize_model_with_setup(app.scale * 10.0));
         } else {
-            assert!(app.change_length_units(UnitSystem::InchFahrenheit));
+            assert!(app.change_length_units(UnitSystem::Inch));
         }
         assert_eq!(app.solve_settings.settings.run_control, Some(SHEDDING));
         assert_eq!(

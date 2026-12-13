@@ -790,7 +790,7 @@ mod tests {
                 case: dir.path().join("case").to_string_lossy().into_owned(),
                 geometry: model.to_string_lossy().into_owned(),
                 scale: 0.001,
-                unit_system: fluidcraft::units::UnitSystem::InchFahrenheit,
+                unit_system: fluidcraft::units::UnitSystem::Inch,
                 ..Default::default()
             };
             app.navigate(Route::Setup(GEOMETRY));
@@ -807,7 +807,7 @@ mod tests {
                 focus = focus_label(output.clone());
                 shown = labels(output);
             }
-            let said = "part.step states its length unit (in), and its model is read at that size. Another unit resizes the model; the study's length unit stays inch, °F.";
+            let said = "part.step states its length unit (in), and its model is read at that size. Another unit resizes the model; the study's length unit stays inch.";
             assert!(shown.iter().any(|l| l == said), "{size:?}: {shown:?}");
             assert_eq!(
                 focus.as_deref(),
@@ -832,7 +832,7 @@ mod tests {
             for _ in 0..3 {
                 shown = labels(frame_at(&mut app, &ctx, size, vec![]));
             }
-            let said = "part.step states its length unit (in), but its model is not read at that size: its numbers are read as inches (in). Choose Millimetres (mm) to read it at that size; the study's length unit stays inch, °F.";
+            let said = "part.step states its length unit (in), but its model is not read at that size: its numbers are read as inches (in). Choose Millimetres (mm) to read it at that size; the study's length unit stays inch.";
             assert!(shown.iter().any(|l| l == said), "{size:?}: {shown:?}");
             press(
                 &mut app,
@@ -860,7 +860,7 @@ mod tests {
             for _ in 0..3 {
                 shown = labels(frame_at(&mut app, &ctx, size, vec![]));
             }
-            let said = "complex.step states its length unit (in), and its model is read at that size. Another unit resizes the model; the study's length unit stays inch, °F.";
+            let said = "complex.step states its length unit (in), and its model is read at that size. Another unit resizes the model; the study's length unit stays inch.";
             assert!(shown.iter().any(|l| l == said), "{size:?}: {shown:?}");
             app.unit_dialog = None;
             // An STL says the unit of its numbers, as before.
@@ -875,7 +875,7 @@ mod tests {
     #[test]
     fn the_unit_starts_at_the_study_length_unit() {
         let (_dir, path, mut app) = stl();
-        app.unit_system = fluidcraft::units::UnitSystem::InchCelsius;
+        app.unit_system = fluidcraft::units::UnitSystem::Inch;
         app.finish_geometry_pick(Ok(Some(path)));
         assert_eq!(app.unit_dialog.as_ref().map(|d| d.scale), Some(0.0254));
         app.unit_dialog.as_mut().unwrap().wait();

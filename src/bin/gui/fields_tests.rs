@@ -291,7 +291,7 @@ fn files_load_off_the_ui_thread_with_progress_and_announcement() {
 #[cfg(feature = "gui-tests")]
 #[test]
 fn the_solvers_pressure_is_shown_as_gage_pressure_in_a_pressure_unit() {
-    use fluidcraft::units::{Phase, Quantity, Unit, UnitSystem, Units};
+    use fluidcraft::units::{Phase, Quantity, TemperatureUnit, Unit, UnitSystem, Units};
     let root = crate::test_dirs::tempdir().unwrap();
     let mesh = test_mesh::grid([2, 2, 2], [0.0; 3], [1.0; 3]);
     test_mesh::write_mesh(root.path(), &mesh, Style::Ascii, false);
@@ -364,7 +364,11 @@ fn the_solvers_pressure_is_shown_as_gage_pressure_in_a_pressure_unit() {
     view.set_legend_unit(Quantity::Pressure, Unit::Psi);
     assert_eq!(view.legend_unit(), Some((Quantity::Pressure, Unit::Psi)));
     let mut foot = View::default();
-    foot.set_units(&Units::of(UnitSystem::Foot, Phase::Liquid));
+    foot.set_units(&Units::of(
+        UnitSystem::Foot,
+        Phase::Liquid,
+        TemperatureUnit::Fahrenheit,
+    ));
     load(&mut foot);
     assert_eq!(foot.legend_unit(), Some((Quantity::Pressure, Unit::Psi)));
 }

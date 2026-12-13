@@ -743,8 +743,12 @@ struct Workspace {
     unsettled_import: Option<u64>,
     scale: f32,
     /// The study's Unit system (#148): changed only by Change length units,
-    /// from Preferences → Units (#172).
+    /// from Preferences → Units (#172). Length only (#315).
     unit_system: fluidcraft::units::UnitSystem,
+    /// The study's temperature unit (#315): what the temperature rows and
+    /// the inch Btu-versus-Watt rows default to, chosen apart from the
+    /// length. Changed only by Change temperature units.
+    temperature: fluidcraft::units::TemperatureUnit,
     /// Each value field's own unit, by field key; changed only by Change unit.
     field_units: std::collections::BTreeMap<String, fluidcraft::units::Unit>,
     layers: bool,
@@ -945,6 +949,7 @@ impl Default for Workspace {
             unsettled_import: None,
             scale: 1.0,
             unit_system: Default::default(),
+            temperature: Default::default(),
             field_units: Default::default(),
             layers: false,
             materials: Default::default(),

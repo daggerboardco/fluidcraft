@@ -619,6 +619,7 @@ impl Workspace {
                 "solve_settings": self.solve_settings.value(),
                 "ranks":self.ranks,
                 "unit_system": self.unit_system,
+                "temperature_unit": self.temperature,
                 "field_units": self.field_units,
                 "domain_enabled": self.domain.enabled,
                 "unplaced_conditions": self.domain.unplaced,
@@ -722,6 +723,19 @@ impl Workspace {
             ),
         };
         self.unit_system = stored_system;
+        // The study's temperature unit (#315): saved with the study, apart
+        // from the length. A file without it takes the temperature the old
+        // "in_f"/"in_c"/"us" value bundled with the length, else the Startup
+        // temperature for the study's system.
+        let saved_temperature = serde_json::from_value(setup["temperature_unit"].clone()).ok();
+        let bundled_temperature = setup["unit_system"].as_str().and_then(|name| match name {
+            "in_c" => Some(fluidcraft::units::TemperatureUnit::Celsius),
+            "in_f" | "us" => Some(fluidcraft::units::TemperatureUnit::Fahrenheit),
+            _ => None,
+        });
+        self.temperature = saved_temperature
+            .or(bundled_temperature)
+            .unwrap_or_else(|| self.prefs.startup_temperature(stored_system));
         self.documents.legacy_units = saved_system.is_none() && !new_case;
         let stored_units = serde_json::from_value(setup["field_units"].clone()).unwrap_or_default();
         self.field_units = stored_units;
@@ -835,9 +849,11 @@ impl Workspace {
         self.documents.domain_baseline = self.domain.metadata_value();
         self.documents.setup_baseline = self.merged_setup_value();
         if new_case && saved_system.is_none() {
-            // A new study writes its Unit system with its first save.
+            // A new study writes its Unit system and temperature with its
+            // first save.
             if let Some(baseline) = self.documents.setup_baseline.as_object_mut() {
                 baseline.remove("unit_system");
+                baseline.remove("temperature_unit");
             }
         }
         // The loaded setup is what the case files were written with.
@@ -854,6 +870,9 @@ impl Workspace {
             super::geometry_import::length_unit_for(&self.geometry, self.scale),
         );
         self.unit_system = stored_system;
+        // A study saved before #148 has no temperature unit either: it takes
+        // the Startup temperature for the system it settles in (#315).
+        self.temperature = self.prefs.startup_temperature(stored_system);
         if let Some(baseline) = self.documents.setup_baseline.as_object_mut() {
             baseline.insert("unit_system".into(), serde_json::json!(stored_system));
         }
@@ -4248,7 +4267,7 @@ mod tests {
         let mut app = Workspace {
             geometry: source.to_string_lossy().into_owned(),
             scale: 0.0254,
-            unit_system: fluidcraft::units::UnitSystem::InchFahrenheit,
+            unit_system: fluidcraft::units::UnitSystem::Inch,
             ..Default::default()
         };
         app.sync_document(true)?;
@@ -4261,9 +4280,11 @@ mod tests {
         finish(&mut app);
         assert!(!app.geometry.is_empty());
         assert_eq!(app.scale, 0.0254);
+        assert_eq!(app.unit_system, fluidcraft::units::UnitSystem::Inch);
         assert_eq!(
-            app.unit_system,
-            fluidcraft::units::UnitSystem::InchFahrenheit
+            app.temperature,
+            fluidcraft::units::TemperatureUnit::Celsius,
+            "the study's temperature is saved and read back apart from the length"
         );
         Ok(())
     }

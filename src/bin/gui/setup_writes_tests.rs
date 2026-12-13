@@ -139,7 +139,7 @@ const COLLIDING_READS: [(&str, &str); 2] = [
 /// COMMAND entry names one. Field `*` is any setting, for the command
 /// layer itself and document replacement. Every entry must still match a
 /// write (a stale entry fails the test).
-pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 30] = [
+pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 32] = [
     // The command layer: these functions are what a command runs.
     ("commands.rs", "write", "*", "", "the command layer: a command's value written"),
     ("commands.rs", "put_model", "*", "", "the command layer: Undo and Redo of Import geometry"),
@@ -204,7 +204,9 @@ pub(super) const ALLOWED: [(&str, &str, &str, &str, &str); 30] = [
         "the automatic rank default, re-resolved when the domain size changes: not a user setup change, so not an Undo command (#296)",
     ),
     ("documents.rs", "settle_legacy_units", "unit_system", "", "document loading: a study saved before #148 gets its model's unit"),
+    ("documents.rs", "settle_legacy_units", "temperature", "", "document loading: a study saved before #148 gets the Startup temperature for its system (#315)"),
     ("home.rs", "start_new_study", "unit_system", "", "creation: a new study's Unit system from its STEP model (#173)"),
+    ("home.rs", "start_new_study", "temperature", "", "creation: a new study's temperature from the system its STEP model states (#315)"),
     ("home.rs", "start_new_study", "domain", "", "creation: the flow type chosen for the new study"),
     // What the model's preview says of it, not a user's change.
     ("home.rs", "poll_preview", "face_names", "", "a new model's first preview gives its faces the guessed names"),
@@ -977,6 +979,7 @@ fn the_settings_are_the_saved_setup() {
     let fields = setup_fields(include_str!("documents.rs"));
     for field in [
         "unit_system",
+        "temperature",
         "field_units",
         "materials",
         "initial_conditions",
