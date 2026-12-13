@@ -1461,6 +1461,7 @@ async fn create_internal_case(
     .context("internal-flow preparation stopped")??;
     let fv_schemes = solve.fv_schemes(&prepared.fv_schemes);
     let control_dict = solve.control_dict(&prepared.control_dict);
+    let fv_solution = solve.fv_solution(&prepared.fv_solution);
     crate::cancellation::check()?;
     for sub in ["0", "system", "constant/geometry"] {
         tokio::fs::create_dir_all(case.join(sub))
@@ -1480,7 +1481,7 @@ async fn create_internal_case(
         ("system/controlDict".into(), &control_dict),
         ("system/decomposeParDict".into(), DECOMPOSE_DICT),
         ("system/fvSchemes".into(), &fv_schemes),
-        ("system/fvSolution".into(), &prepared.fv_solution),
+        ("system/fvSolution".into(), &fv_solution),
         ("0/U".into(), &prepared.u),
         ("0/p".into(), &prepared.p),
         ("constant/transportProperties".into(), TRANSPORT_PROPERTIES),
@@ -1575,7 +1576,7 @@ async fn write_files(
     crate::cancellation::check()?;
     write_file(system.join("fvSchemes"), external_fv_schemes(solve)).await?;
     crate::cancellation::check()?;
-    write_file(system.join("fvSolution"), FV_SOLUTION).await?;
+    write_file(system.join("fvSolution"), &solve.fv_solution(FV_SOLUTION)).await?;
 
     // Initial + boundary-condition fields. When geometry is imported, the
     // snappy generator creates a wall patch for the imported triSurface, so the

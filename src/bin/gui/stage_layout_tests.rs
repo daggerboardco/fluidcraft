@@ -2272,15 +2272,24 @@ fn no_visible_text_says_stage() {
         seen.extend(hovered);
         seen.extend(menu_texts(&mut app, &ctx, size));
         // Solve's readiness list, when Solve has needs (a ready Solve
-        // would start the solver).
+        // would start the solver). A solve whose only need is the mesh
+        // meshes first instead (#48): no list, and the mesh is queued
+        // before the solve. The queued mesh is cancelled here: this test
+        // reads text, it must not run the mesher.
         if !app.solve_needs().is_empty() {
+            let mesh_only = app.solve_needs().iter().all(|n| n.stage == Some(MESH));
             app.start_solve();
-            assert!(app.toolbar.readiness_open, "{state}");
-            for _ in 0..2 {
-                frame_at(&mut app, &ctx, size, vec![]);
+            if mesh_only {
+                assert_eq!(app.status, toolbar::MESH_THEN_SOLVE, "{state}");
+                app.cancel_pending_dispatch();
+            } else {
+                assert!(app.toolbar.readiness_open, "{state}");
+                for _ in 0..2 {
+                    frame_at(&mut app, &ctx, size, vec![]);
+                }
+                let output = frame_at(&mut app, &ctx, size, vec![]);
+                seen.extend(shown_texts(&app, output));
             }
-            let output = frame_at(&mut app, &ctx, size, vec![]);
-            seen.extend(shown_texts(&app, output));
         }
         let bad: Vec<&String> = seen.iter().filter(|t| says_stage(t)).collect();
         assert!(bad.is_empty(), "{state}: {bad:?}");
