@@ -122,6 +122,61 @@ fn uniform_fields_and_uniform_lists() {
     assert_eq!(f.units(), "Pa");
 }
 
+/// #307: a field file can give its `dimensions` entry as one name
+/// (`dimensions [turbulentViscosity];`, as OpenFOAM 14's tutorials and
+/// templates ship the turbulence fields); the name is read as the
+/// exponents OpenFOAM's own `dimensions::table` gives it.
+#[test]
+fn named_dimension_sets_are_read() {
+    let (dir, ..) = fixture(Style::Ascii, false);
+    let mesh = load(dir.path()).unwrap();
+    let h = |class: &str, name: &str| test_mesh::header(Style::Ascii, class, name);
+    // A turbulent viscosity field as OpenFOAM 14 writes it in 0/.
+    fs::write(
+        dir.path().join("1/nut"),
+        h("volScalarField", "nut")
+            + "dimensions [turbulentViscosity]; internalField uniform 0; boundaryField {}",
+    )
+    .unwrap();
+    let f = field(&mesh, "nut").unwrap();
+    assert_eq!(f.dimensions, [0.0, 2.0, -1.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(f.units(), "m²/s");
+    assert_eq!(f.values, vec![0.0; 12]);
+    // A velocity field as a vector, and a dimensionless one.
+    fs::write(
+        dir.path().join("1/U2"),
+        h("volVectorField", "U2")
+            + "dimensions [velocity]; internalField uniform (3 4 0); boundaryField {}",
+    )
+    .unwrap();
+    let f = field(&mesh, "U2").unwrap();
+    assert_eq!(f.dimensions, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(f.range, [5.0, 5.0]);
+    fs::write(
+        dir.path().join("1/yPlus"),
+        h("volScalarField", "yPlus")
+            + "dimensions []; internalField uniform 1; boundaryField {}",
+    )
+    .unwrap();
+    let f = field(&mesh, "yPlus").unwrap();
+    assert_eq!(f.dimensions, [0.0; 7]);
+    // An unknown name is refused by name.
+    fs::write(
+        dir.path().join("1/bogus"),
+        h("volScalarField", "bogus")
+            + "dimensions [notADimensionSet]; internalField uniform 1; boundaryField {}",
+    )
+    .unwrap();
+    let e = err(load_field(
+        &mesh,
+        "1",
+        "bogus",
+        &Limits::default(),
+        &Progress::default(),
+    ));
+    assert!(e.contains("notADimensionSet"), "{e}");
+}
+
 #[test]
 fn field_reading_stops_before_boundary_entries() {
     let (dir, ..) = fixture(Style::Ascii, false);

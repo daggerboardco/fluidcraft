@@ -1777,3 +1777,42 @@ fn the_loop_and_bounce_icons_are_the_owners_masters() {
         assert!(!solidcraft_look::icons::SET.has_master(icon), "{icon}");
     }
 }
+
+/// #307: a case whose 0/ directory gives the turbulence fields' dimensions
+/// as names (`dimensions [turbulentViscosity];`, as OpenFOAM 14's
+/// tutorials and templates do): Animate reads every frame, t = 0 included,
+/// and reads the named sets as their exponents.
+#[test]
+fn named_dimension_initial_fields_animate() {
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]);
+    test_mesh::write_mesh(dir.path(), &mesh, Style::Ascii, false);
+    // 0/nut as OpenFOAM 14 writes it: a named dimension set, uniform 0.
+    std::fs::create_dir_all(dir.path().join("0")).unwrap();
+    std::fs::write(
+        dir.path().join("0/nut"),
+        test_mesh::header(Style::Ascii, "volScalarField", "nut")
+            + "dimensions [turbulentViscosity]; internalField uniform 0; boundaryField {}",
+    )
+    .unwrap();
+    // 1/nut: solved values in the seven-exponent form.
+    let v: Vec<f64> = (0..mesh.cells).map(|c| 1e-4 * (c as f64 + 1.0)).collect();
+    test_mesh::write_field(dir.path(), "1", "nut", Style::Ascii, false, &v, &[]);
+    let case = dir.path().to_string_lossy().into_owned();
+    for size in SIZES {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        // The latest time is selected; nut is the case's only field.
+        assert_eq!(app.fields.data.as_ref().unwrap().name, "nut");
+        click(&mut app, &ctx, size, ANIMATE);
+        ok(&mut app, &ctx, size);
+        settle(&mut app, &ctx, size);
+        assert_eq!(app.fields.animation.state(), State::Ready, "{}", app.fields.status);
+        assert_eq!(app.fields.animation.frame_times(), ["0", "1"]);
+        // Paused at the first frame: the named-dimension 0/nut, every value 0.
+        let shown = app.fields.data.clone().unwrap();
+        assert_eq!(shown.time, "0");
+        assert_eq!(shown.values, vec![0.0; mesh.cells]);
+        assert_eq!(shown.dimensions, [0.0, 2.0, -1.0, 0.0, 0.0, 0.0, 0.0]);
+    }
+}

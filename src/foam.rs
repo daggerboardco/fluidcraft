@@ -650,13 +650,8 @@ impl<R: BufRead> Lexer<R> {
                 "dimensions" => {
                     ensure!(dimensions.is_none(), "repeated dimensions");
                     self.expect(b'[')?;
-                    let mut d = [0.0; 7];
-                    for v in &mut d {
-                        *v = self.scalar()?;
-                    }
-                    self.expect(b']')?;
+                    dimensions = Some(self.dimensions_body()?);
                     self.expect(b';')?;
-                    dimensions = Some(d);
                 }
                 "internalField" => break,
                 "boundaryField" => bail!("internalField missing"),
@@ -664,6 +659,35 @@ impl<R: BufRead> Lexer<R> {
             }
         }
         dimensions.context("dimensions missing")
+    }
+
+    /// The exponents inside a `dimensions` entry's brackets: seven numbers,
+    /// a named dimension set (#307), or nothing when dimensionless.
+    fn dimensions_body(&mut self) -> Result<[f64; 7]> {
+        match self.token()? {
+            // `dimensions [];` — dimensionless.
+            Kind::Punct(b']') => Ok([0.0; 7]),
+            Kind::Word => {
+                let word = std::str::from_utf8(&self.word).context("text input required")?;
+                match parse_scalar(word.as_bytes()) {
+                    Ok(first) => {
+                        let mut d = [0.0; 7];
+                        d[0] = first;
+                        for v in &mut d[1..] {
+                            *v = self.scalar()?;
+                        }
+                        self.expect(b']')?;
+                        Ok(d)
+                    }
+                    Err(_) => {
+                        let d = named_dimensions(word)?;
+                        self.expect(b']')?;
+                        Ok(d)
+                    }
+                }
+            }
+            _ => bail!("unsupported dimensions entry"),
+        }
     }
 
     /// A volVectorField's internal values with their components kept.
@@ -744,6 +768,79 @@ fn parse_scalar(word: &[u8]) -> Result<f64> {
         "invalid number"
     );
     finite(s.parse().context("invalid number")?)
+}
+
+/// Field files can give a `dimensions` entry as one name instead of the
+/// seven exponents (`[velocity]`, `[turbulentViscosity]`, …; #307): OpenFOAM
+/// 14's tutorials and templates ship them that way, and its own reader
+/// resolves the names through `dimensions::table`
+/// (src/OpenFOAM/dimensionSet/dimensions.C). This table is that registry,
+/// dumped from OpenFOAM 14; the exponents are kg m s K mol A cd.
+const NAMED_DIMENSIONS: [(&str, [f64; 7]); 54] = [
+    ("acceleration", [0.0, 1.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("area", [0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("charge", [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]),
+    ("chargeDensity", [0.0, -3.0, 1.0, 0.0, 0.0, 1.0, 0.0]),
+    ("compressibility", [0.0, -2.0, 2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("current", [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+    ("density", [1.0, -3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("dynamicDiffusivity", [1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("dynamicViscosity", [1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("electricPotential", [1.0, 2.0, -3.0, 0.0, 0.0, -1.0, 0.0]),
+    ("energy", [1.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("energyDensity", [1.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("entropy", [1.0, 2.0, -2.0, -1.0, 0.0, 0.0, 0.0]),
+    ("force", [1.0, 1.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("gasConstant", [0.0, 2.0, -2.0, -1.0, 0.0, 0.0, 0.0]),
+    ("heatCapacity", [1.0, 2.0, -2.0, -1.0, 0.0, 0.0, 0.0]),
+    ("heatFlux", [1.0, 2.0, -3.0, 0.0, 0.0, 0.0, 0.0]),
+    ("heatFluxDensity", [1.0, 0.0, -3.0, 0.0, 0.0, 0.0, 0.0]),
+    ("kinematicDiffusivity", [0.0, 2.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("kinematicPressure", [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("kinematicStress", [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("kinematicViscosity", [0.0, 2.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("kineticEnergy", [1.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("kineticEnergyDensity", [1.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("length", [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("luminousIntensity", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+    ("magneticFluxDensity", [1.0, 0.0, -2.0, 0.0, 0.0, -1.0, 0.0]),
+    ("magneticFluxPressure", [1.0, 1.0, -3.0, 0.0, 0.0, -1.0, 0.0]),
+    ("mass", [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("massFlux", [1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("massFluxDensity", [1.0, -2.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("momentum", [1.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("momentumDensity", [1.0, -2.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("moles", [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+    ("power", [1.0, 2.0, -3.0, 0.0, 0.0, 0.0, 0.0]),
+    ("powerDensity", [1.0, -1.0, -3.0, 0.0, 0.0, 0.0, 0.0]),
+    ("pressure", [1.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("rate", [0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("ReynoldsStress", [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("specificEnergy", [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("specificEntropy", [0.0, 2.0, -2.0, -1.0, 0.0, 0.0, 0.0]),
+    ("specificHeatCapacity", [0.0, 2.0, -2.0, -1.0, 0.0, 0.0, 0.0]),
+    ("specificPower", [0.0, 2.0, -3.0, 0.0, 0.0, 0.0, 0.0]),
+    ("temperature", [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
+    ("thermalConductivity", [1.0, 1.0, -3.0, -1.0, 0.0, 0.0, 0.0]),
+    ("time", [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("turbulentEpsilon", [0.0, 2.0, -3.0, 0.0, 0.0, 0.0, 0.0]),
+    ("turbulentKineticEnergy", [0.0, 2.0, -2.0, 0.0, 0.0, 0.0, 0.0]),
+    ("turbulentOmega", [0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("turbulentViscosity", [0.0, 2.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("velocity", [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("volume", [0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("volumetricFlux", [0.0, 3.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+    ("volumetricFluxDensity", [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0]),
+];
+
+/// The exponents a named dimension set has (#307), or an error naming the
+/// set when this table has no such name.
+fn named_dimensions(name: &str) -> Result<[f64; 7]> {
+    NAMED_DIMENSIONS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, d)| *d)
+        .with_context(|| format!("unknown named dimension set `{name}`"))
 }
 
 /// Faces as compact offsets into a point-label array.
