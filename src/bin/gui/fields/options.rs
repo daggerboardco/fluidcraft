@@ -20,10 +20,7 @@ impl super::View {
             .show(ui.ctx(), |ui| {
                 ui.set_width(300.0);
                 let mut enabled = self.legend_options.enabled;
-                if ui
-                    .checkbox(&mut enabled, "User specified range")
-                    .changed()
-                {
+                if ui.checkbox(&mut enabled, "User specified range").changed() {
                     self.legend_options.enabled = enabled;
                     if enabled {
                         self.try_apply_user_range(field);
@@ -43,10 +40,9 @@ impl super::View {
                                 .desired_width(80.0),
                         );
                         let min = min.labelled_by(min_label.id);
-                        ui.ctx()
-                            .accesskit_node_builder(min.id, |node| {
-                                node.set_label(format!("Min ({symbol})"))
-                            });
+                        ui.ctx().accesskit_node_builder(min.id, |node| {
+                            node.set_label(format!("Min ({symbol})"))
+                        });
                         ui.label("to");
                         let max_label = ui.label("Max");
                         let max = ui.add(
@@ -54,10 +50,9 @@ impl super::View {
                                 .desired_width(80.0),
                         );
                         let max = max.labelled_by(max_label.id);
-                        ui.ctx()
-                            .accesskit_node_builder(max.id, |node| {
-                                node.set_label(format!("Max ({symbol})"))
-                            });
+                        ui.ctx().accesskit_node_builder(max.id, |node| {
+                            node.set_label(format!("Max ({symbol})"))
+                        });
                         // What is typed applies with Enter or when it leaves
                         // the inputs, so Tabbing on reaches Reset applied.
                         if (min.lost_focus() || max.lost_focus())

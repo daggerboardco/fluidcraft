@@ -67,8 +67,7 @@ const OFFSET_MARGIN: f64 = 0.05;
 /// The colour bar's label when a user-specified range sets the scale (#309).
 const USER_RANGE_LABEL: &str = "user-specified range";
 /// Why the Options dialog rejects a range (#309).
-const RANGE_ERROR: &str =
-    "The range must be two numbers with a maximum greater than its minimum.";
+const RANGE_ERROR: &str = "The range must be two numbers with a maximum greater than its minimum.";
 /// The colour bar's label when no drawn slice has values to scale by.
 const FIELD_RANGE: &str = "field range";
 /// Slices cut on worker threads at once; the others wait their turn.
@@ -566,16 +565,16 @@ impl View {
     /// and the last valid one stays applied.
     fn try_apply_user_range(&mut self, field: &Field) {
         let parsed = |text: &str| text.trim().parse::<f64>().ok();
-        let (min, max) =
-            match (parsed(&self.legend_options.min_text), parsed(&self.legend_options.max_text)) {
-                (Some(min), Some(max)) if min.is_finite() && max.is_finite() && max > min => {
-                    (min, max)
-                }
-                _ => {
-                    self.legend_options.error = Some(RANGE_ERROR.to_owned());
-                    return;
-                }
-            };
+        let (min, max) = match (
+            parsed(&self.legend_options.min_text),
+            parsed(&self.legend_options.max_text),
+        ) {
+            (Some(min), Some(max)) if min.is_finite() && max.is_finite() && max > min => (min, max),
+            _ => {
+                self.legend_options.error = Some(RANGE_ERROR.to_owned());
+                return;
+            }
+        };
         let unit = self.legend_unit().map(|(_, u)| u);
         let si = |v| match unit {
             Some(unit) => unit.to_si(v),
@@ -1736,9 +1735,7 @@ impl View {
             field: Arc::as_ptr(field) as usize,
             boundary,
             range: range_from.as_ref().map(|(_, s)| Arc::as_ptr(s) as usize),
-            user_range: self
-                .user_range
-                .map(|r| [r[0].to_bits(), r[1].to_bits()]),
+            user_range: self.user_range.map(|r| [r[0].to_bits(), r[1].to_bits()]),
         };
         if self.scene.as_ref().is_none_or(|s| s.key != key) {
             let sections: Vec<(u32, &Section)> =

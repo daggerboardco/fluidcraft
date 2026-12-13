@@ -1277,7 +1277,11 @@ fn the_user_range_is_validated_in_display_units_and_dropped_on_reload() {
     view.legend_options.min_text = "100".into();
     view.legend_options.max_text = "200".into();
     view.try_apply_user_range(&field);
-    assert_eq!(view.user_range, Some([0.1, 0.2]), "typed in mm/s, kept as SI");
+    assert_eq!(
+        view.user_range,
+        Some([0.1, 0.2]),
+        "typed in mm/s, kept as SI"
+    );
     // Dropping the results (a new result, time or field) drops the override.
     view.drop_results();
     assert_eq!(view.user_range, None);
@@ -1339,12 +1343,7 @@ fn the_legend_options_dialog_sets_the_range_at_both_sizes() {
             size,
             vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
         );
-        frame_at(
-            &mut app,
-            &ctx,
-            size,
-            vec![egui::Event::Text("0".into())],
-        );
+        frame_at(&mut app, &ctx, size, vec![egui::Event::Text("0".into())]);
         frame_at(
             &mut app,
             &ctx,
@@ -1373,12 +1372,7 @@ fn the_legend_options_dialog_sets_the_range_at_both_sizes() {
             size,
             vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
         );
-        frame_at(
-            &mut app,
-            &ctx,
-            size,
-            vec![egui::Event::Text("1".into())],
-        );
+        frame_at(&mut app, &ctx, size, vec![egui::Event::Text("1".into())]);
         assert!(
             crate::stage_layout_tests::tab_to_at(&mut app, &ctx, size, "Max (m/s)"),
             "{size:?}"
@@ -1389,12 +1383,7 @@ fn the_legend_options_dialog_sets_the_range_at_both_sizes() {
             size,
             vec![key(egui::Key::A, egui::Modifiers::COMMAND)],
         );
-        frame_at(
-            &mut app,
-            &ctx,
-            size,
-            vec![egui::Event::Text("2".into())],
-        );
+        frame_at(&mut app, &ctx, size, vec![egui::Event::Text("2".into())]);
         frame_at(
             &mut app,
             &ctx,
@@ -1440,21 +1429,27 @@ fn the_legend_options_dialog_has_a_keyboard_route() {
         let ctx = crate::stage_layout_tests::context();
         let (mut app, draw) = results_app(&ctx, size);
         draw(&mut app, vec![]);
-        assert!(tab_to_at(&mut app, &ctx, size, "Field section view"), "{size:?}");
-        press(
-            &mut app,
-            &ctx,
-            size,
-            egui::Key::F10,
-            egui::Modifiers::SHIFT,
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Field section view"),
+            "{size:?}"
         );
+        press(&mut app, &ctx, size, egui::Key::F10, egui::Modifiers::SHIFT);
         let focused = (0..4)
             .map(|_| focus_label(frame_at(&mut app, &ctx, size, vec![])))
             .last()
             .flatten();
         assert_eq!(focused.as_deref(), Some("Legend unit: m/s"), "{size:?}");
-        assert!(tab_to_at(&mut app, &ctx, size, "Legend options…"), "{size:?}");
-        press(&mut app, &ctx, size, egui::Key::Space, egui::Modifiers::NONE);
+        assert!(
+            tab_to_at(&mut app, &ctx, size, "Legend options…"),
+            "{size:?}"
+        );
+        press(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::Space,
+            egui::Modifiers::NONE,
+        );
         frame_at(&mut app, &ctx, size, vec![]);
         assert!(app.fields.legend_options.open, "{size:?}");
         let tree = draw(&mut app, vec![]);
