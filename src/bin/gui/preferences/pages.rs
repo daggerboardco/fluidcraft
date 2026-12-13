@@ -435,8 +435,13 @@ impl Workspace {
     }
 
     /// Take up the chosen folder as the default case folder; a cancelled
-    /// chooser changes nothing, and a refusal says so.
+    /// chooser changes nothing, and a refusal says so. A late answer after
+    /// the window closed is discarded: Cancel put the snapshot back, and a
+    /// write here would persist a pick the cancelled dialog never confirmed.
     pub(super) fn finish_case_folder_pick(&mut self, result: Result<Option<PathBuf>, String>) {
+        if !self.prefs_dialog.state.open {
+            return;
+        }
         self.prefs_dialog.case_folder_note = match result {
             Ok(None) => None,
             Err(error) => Some(format!("The folder chooser is not available: {error}")),
