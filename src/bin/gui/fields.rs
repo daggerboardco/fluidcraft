@@ -64,6 +64,8 @@ pub(super) const MISSES: &str = "Doesn't cut the fluid at this offset";
 /// How far past the mesh extent, as a fraction of it, a slice's offset
 /// slider reaches on each side.
 const OFFSET_MARGIN: f64 = 0.05;
+/// The colour bar's label when a user-specified range sets the scale (#309).
+const USER_RANGE_LABEL: &str = "user-specified range";
 /// The colour bar's label when no drawn slice has values to scale by.
 const FIELD_RANGE: &str = "field range";
 /// Slices cut on worker threads at once; the others wait their turn.
@@ -88,13 +90,15 @@ enum Boundary {
 }
 
 /// What a scene was built from: the drawn sections, the field, the boundary
-/// mode and the section the range comes from (none: every drawn one).
+/// mode, the section the range comes from (none: every drawn one) and the
+/// user-specified colour range's bits (none: the automatic one, #309).
 #[derive(Clone, Debug, PartialEq)]
 struct SceneKey {
     sections: Vec<usize>,
     field: usize,
     boundary: Boundary,
     range: Option<usize>,
+    user_range: Option<[u64; 2]>,
 }
 
 /// World-space triangles, centred on the mesh and scaled to unit extent.
@@ -174,6 +178,11 @@ pub struct View {
     pub(super) legend_units: BTreeMap<fluidcraft::units::Quantity, fluidcraft::units::Unit>,
     /// Shift+F10 on the view: focus the Legend unit selector next frame.
     focus_legend_unit: bool,
+    /// A user-specified colour range (#309), in SI values of the loaded
+    /// result: while set it replaces the automatic range of the colour
+    /// scale and of the legend's labels. Dropped when a new result, time
+    /// or field is loaded.
+    user_range: Option<[f64; 2]>,
     /// A drag on the compass, between frames (#131).
     compass_drag: solidcraft_ui_kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
@@ -1619,22 +1628,31 @@ impl View {
             field: Arc::as_ptr(field) as usize,
             boundary,
             range: range_from.as_ref().map(|(_, s)| Arc::as_ptr(s) as usize),
+            user_range: self
+                .user_range
+                .map(|r| [r[0].to_bits(), r[1].to_bits()]),
         };
         if self.scene.as_ref().is_none_or(|s| s.key != key) {
             let sections: Vec<(u32, &Section)> =
                 drawn.iter().map(|(id, s)| (*id, s.as_ref())).collect();
             let from = range_from.as_ref().map(|(n, s)| (n.as_str(), s.as_ref()));
-            // An Animation's range is over all its frames, computed again
-            // only when the Planes drawn or the choice change, never per
-            // frame.
-            let mut over = key.sections.clone();
-            over.extend([key.boundary as usize, key.range.unwrap_or(0)]);
-            let range = self
-                .animation
-                .range_over_frames(over, |frames| {
-                    frames_range(mesh, &sections, from, frames, boundary)
-                })
-                .unwrap_or_else(|| scene_range(mesh, &sections, from, field, boundary));
+            // A user-specified range (#309) replaces the automatic one:
+            // the same scale on every frame of an Animation too.
+            let range = match self.user_range {
+                Some(user) => (user, USER_RANGE_LABEL.to_owned()),
+                None => {
+                    // An Animation's range is over all its frames, computed
+                    // again only when the Planes drawn or the choice change,
+                    // never per frame.
+                    let mut over = key.sections.clone();
+                    over.extend([key.boundary as usize, key.range.unwrap_or(0)]);
+                    self.animation
+                        .range_over_frames(over, |frames| {
+                            frames_range(mesh, &sections, from, frames, boundary)
+                        })
+                        .unwrap_or_else(|| scene_range(mesh, &sections, from, field, boundary))
+                }
+            };
             self.scene = Some(build_scene(mesh, &sections, range, field, boundary, key));
             self.projected = None;
         }

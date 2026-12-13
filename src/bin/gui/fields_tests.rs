@@ -143,6 +143,7 @@ fn one_slice_scene(mesh: &Mesh, section: &Section, field: &Field, boundary: Boun
         field: 0,
         boundary,
         range: None,
+        user_range: None,
     };
     let range = scene_range(mesh, &[(0, section)], None, field, boundary);
     build_scene(mesh, &[(0, section)], range, field, boundary, key)
@@ -1239,6 +1240,36 @@ fn a_repeated_outcome_is_announced_again() {
 
 /// Results in the full workspace with a loaded field, at `size`.
 #[cfg(feature = "gui-tests")]
+/// A user-specified colour range (#309): while set it replaces the
+/// automatic range of the colour scale, and the legend says so.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn a_user_range_replaces_the_automatic_colour_range() {
+    let mut view = loaded("saved-case");
+    let mesh = view.mesh.clone().expect("a mesh");
+    let field = view.data.clone().expect("a field");
+    view.ensure_scene(&mesh, &field);
+    let auto = view.scene_range().expect("an automatic range");
+    assert_eq!(auto.1, "visible planes range", "{auto:?}");
+    view.user_range = Some([1.0, 2.0]);
+    view.ensure_scene(&mesh, &field);
+    assert_eq!(
+        view.scene_range(),
+        Some(([1.0, 2.0], "user-specified range".into()))
+    );
+    // Changing it rebuilds the scene: the cache key carries the range.
+    view.user_range = Some([1.0, 3.0]);
+    view.ensure_scene(&mesh, &field);
+    assert_eq!(
+        view.scene_range(),
+        Some(([1.0, 3.0], "user-specified range".into()))
+    );
+    // Dropped: the automatic range is back.
+    view.user_range = None;
+    view.ensure_scene(&mesh, &field);
+    assert_eq!(view.scene_range(), Some(auto));
+}
+
 /// A legend shows one unit, changed with right-click → Units on it, or by
 /// keyboard with Shift+F10 on the focused view, which goes to the Legend
 /// unit selector (#148); the summaries follow.
