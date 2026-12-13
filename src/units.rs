@@ -1142,13 +1142,22 @@ mod tests {
         assert_eq!(Unit::PoundPerMinute.symbol(), "lb/min");
         assert_eq!(Unit::PoundPerHour.symbol(), "lb/hr");
         assert_eq!(Unit::KilogramPerMinute.format(1.0 / 60.0, 3), "1.00 kg/min");
-        // The per-system defaults stay the per-second ones.
+        // The per-system defaults stay the per-second ones; the temperature
+        // choice does not matter for mass flow, so the default stands (#315).
         assert_eq!(
-            Quantity::MassFlow.default_unit(UnitSystem::Metre, Phase::Liquid),
+            Quantity::MassFlow.default_unit(
+                UnitSystem::Metre,
+                Phase::Liquid,
+                TemperatureUnit::default()
+            ),
             Unit::KilogramPerSecond
         );
         assert_eq!(
-            Quantity::MassFlow.default_unit(UnitSystem::Foot, Phase::Liquid),
+            Quantity::MassFlow.default_unit(
+                UnitSystem::Foot,
+                Phase::Liquid,
+                TemperatureUnit::default()
+            ),
             Unit::PoundPerSecond
         );
     }
