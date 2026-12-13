@@ -211,35 +211,33 @@ pub enum UnitSystem {
     Metre,
     #[serde(rename = "ft")]
     Foot,
-    /// Inches with °F, psi and Btu. Preferences from before #148 said "us".
-    #[serde(rename = "in_f", alias = "us")]
-    InchFahrenheit,
-    /// Inches with °C, psi and W.
-    #[serde(rename = "in_c")]
-    InchCelsius,
+    /// Inches. The bundled temperatures of the old "in_f"/"in_c" variants
+    /// (#315) are not carried by the value: the load boundaries migrate
+    /// them to the study's or the preference's separate temperature.
+    /// Preferences from before #148 said "us".
+    #[serde(rename = "in", alias = "in_f", alias = "in_c", alias = "us")]
+    Inch,
 }
 
 impl UnitSystem {
     /// Every system, in the order menus and Preferences list them.
-    pub const ALL: [UnitSystem; 6] = [
+    pub const ALL: [UnitSystem; 5] = [
         Self::Millimetre,
         Self::Centimetre,
         Self::Metre,
         Self::Foot,
-        Self::InchFahrenheit,
-        Self::InchCelsius,
+        Self::Inch,
     ];
 
-    /// The name shown in menus: "mm", "cm", "metre", "foot", "inch, °F",
-    /// "inch, °C".
+    /// The name shown in menus: "mm", "cm", "metre", "foot", "inch".
+    /// Temperature is no part of it (#315).
     pub fn label(self) -> &'static str {
         match self {
             Self::Millimetre => "mm",
             Self::Centimetre => "cm",
             Self::Metre => "metre",
             Self::Foot => "foot",
-            Self::InchFahrenheit => "inch, °F",
-            Self::InchCelsius => "inch, °C",
+            Self::Inch => "inch",
         }
     }
 
@@ -250,25 +248,27 @@ impl UnitSystem {
             Self::Centimetre => LengthUnit::Centimetre,
             Self::Metre => LengthUnit::Metre,
             Self::Foot => LengthUnit::Foot,
-            Self::InchFahrenheit | Self::InchCelsius => LengthUnit::Inch,
+            Self::Inch => LengthUnit::Inch,
         }
     }
 
-    /// The system a length unit names; inches take °F, as a file stating
-    /// inches usually comes with US customary units.
+    /// The system a length unit names. Temperature is separate (#315):
+    /// the caller that knows it (a study or a preference) keeps it beside
+    /// the system.
     pub fn from_length(length: LengthUnit) -> Self {
         match length {
             LengthUnit::Millimetre => Self::Millimetre,
             LengthUnit::Centimetre => Self::Centimetre,
             LengthUnit::Metre => Self::Metre,
             LengthUnit::Foot => Self::Foot,
-            LengthUnit::Inch => Self::InchFahrenheit,
+            LengthUnit::Inch => Self::Inch,
         }
     }
 
     /// A new study's system for a model file that states `length`
     /// (ADR 0007): the user's Startup length units `startup` when they have
-    /// that length unit (so inch, °C stays), else the system `length` names.
+    /// that length unit (so inch stays inch), else the system `length`
+    /// names. Temperature is not part of it (#315).
     pub fn for_stated_length(length: LengthUnit, startup: Self) -> Self {
         if startup.length() == length {
             startup
@@ -279,7 +279,7 @@ impl UnitSystem {
 
     /// Whether the system uses US customary units (foot and inch).
     pub fn customary(self) -> bool {
-        matches!(self, Self::Foot | Self::InchFahrenheit | Self::InchCelsius)
+        matches!(self, Self::Foot | Self::Inch)
     }
 }
 
@@ -528,7 +528,15 @@ impl Quantity {
 
     /// The unit this quantity starts in, for `system` and a fluid of
     /// `phase`: the table in docs/units.md.
-    pub fn default_unit(self, system: UnitSystem, phase: Phase) -> Unit {
+    /// The system's default unit for `self`. Temperature is separate
+    /// (#315): the temperature rows and the inch Btu-versus-Watt rows read
+    /// `temperature`, the study's or the preference's independent choice.
+    pub fn default_unit(
+        self,
+        system: UnitSystem,
+        phase: Phase,
+        temperature: TemperatureUnit,
+    ) -> Unit {
         use Unit::*;
         use UnitSystem as S;
         let gas = phase == Phase::Gas;
@@ -555,12 +563,20 @@ impl Quantity {
             (Self::MassFlow, S::Millimetre | S::Centimetre) => GramPerSecond,
             (Self::MassFlow, S::Metre) => KilogramPerSecond,
             (Self::MassFlow, _) => PoundPerSecond,
-            (Self::Temperature, S::Foot | S::InchFahrenheit) => Fahrenheit,
-            (Self::Temperature, _) => Celsius,
-            (Self::TemperatureDifference, S::Foot | S::InchFahrenheit) => FahrenheitDifference,
-            (Self::TemperatureDifference, _) => KelvinDifference,
+            (Self::Temperature, _) => match temperature {
+                TemperatureUnit::Fahrenheit => Fahrenheit,
+                TemperatureUnit::Kelvin => Kelvin,
+                TemperatureUnit::Celsius => Celsius,
+            },
+            (Self::TemperatureDifference, _) => {
+                if temperature == TemperatureUnit::Fahrenheit {
+                    FahrenheitDifference
+                } else {
+                    KelvinDifference
+                }
+            }
             (Self::Density, S::Foot) => PoundPerCubicFoot,
-            (Self::Density, S::InchFahrenheit | S::InchCelsius) => PoundPerCubicInch,
+            (Self::Density, S::Inch) => PoundPerCubicInch,
             (Self::Density, _) => KilogramPerCubicMetre,
             (Self::DynamicViscosity, s) if s.customary() => Centipoise,
             (Self::DynamicViscosity, _) => MillipascalSecond,
@@ -574,7 +590,7 @@ impl Quantity {
             (Self::Force, s) if s.customary() => PoundForce,
             (Self::Force, _) => Newton,
             (Self::Moment, S::Foot) => PoundForceFoot,
-            (Self::Moment, S::InchFahrenheit | S::InchCelsius) => PoundForceInch,
+            (Self::Moment, S::Inch) => PoundForceInch,
             (Self::Moment, _) => NewtonMetre,
             (Self::Area, S::Millimetre) => SquareMillimetre,
             (Self::Area, S::Centimetre) => SquareCentimetre,
@@ -589,20 +605,31 @@ impl Quantity {
             (Self::RotationalSpeed, _) => RevolutionPerMinute,
             (Self::Gravity, _) => MetrePerSecondSquared,
             (Self::HeatFlux, S::Foot) => BtuPerHourSquareFoot,
-            (Self::HeatFlux, S::InchFahrenheit) => BtuPerSecondSquareInch,
-            (Self::HeatFlux, S::InchCelsius) => WattPerSquareInch,
+            (Self::HeatFlux, S::Inch) if temperature == TemperatureUnit::Fahrenheit => {
+                BtuPerSecondSquareInch
+            }
+            (Self::HeatFlux, S::Inch) => WattPerSquareInch,
             (Self::HeatFlux, _) => WattPerSquareMetre,
             (Self::TotalHeat, S::Foot) => BtuPerHour,
-            (Self::TotalHeat, S::InchFahrenheit) => BtuPerSecond,
+            (Self::TotalHeat, S::Inch) if temperature == TemperatureUnit::Fahrenheit => {
+                BtuPerSecond
+            }
             (Self::TotalHeat, _) => Watt,
             (Self::FilmCoefficient, S::Foot) => BtuPerHourSquareFootFahrenheit,
-            (Self::FilmCoefficient, S::InchFahrenheit) => BtuPerSecondSquareInchFahrenheit,
-            (Self::FilmCoefficient, S::InchCelsius) => WattPerSquareInchKelvin,
+            (Self::FilmCoefficient, S::Inch) if temperature == TemperatureUnit::Fahrenheit => {
+                BtuPerSecondSquareInchFahrenheit
+            }
+            (Self::FilmCoefficient, S::Inch) => WattPerSquareInchKelvin,
             (Self::FilmCoefficient, _) => WattPerSquareMetreKelvin,
             (Self::ThermalConductivity, S::Foot) => BtuPerHourFootFahrenheit,
-            (Self::ThermalConductivity, S::InchFahrenheit) => BtuPerSecondInchFahrenheit,
+            (Self::ThermalConductivity, S::Inch) if temperature == TemperatureUnit::Fahrenheit => {
+                BtuPerSecondInchFahrenheit
+            }
             (Self::ThermalConductivity, _) => WattPerMetreKelvin,
-            (Self::SpecificHeat, S::Foot | S::InchFahrenheit) => BtuPerPoundFahrenheit,
+            (Self::SpecificHeat, S::Foot) => BtuPerPoundFahrenheit,
+            (Self::SpecificHeat, S::Inch) if temperature == TemperatureUnit::Fahrenheit => {
+                BtuPerPoundFahrenheit
+            }
             (Self::SpecificHeat, _) => JoulePerKilogramKelvin,
             (Self::Dimensionless, _) => NoUnit,
             (Self::TurbulenceLengthScale | Self::WallShearStress, _) => {
@@ -1011,16 +1038,20 @@ pub fn trim_zeros(text: String) -> String {
 pub struct Units {
     pub system: UnitSystem,
     pub phase: Phase,
+    /// The study's or the preference's temperature (#315): what the
+    /// temperature rows and the inch Btu-versus-Watt rows default to.
+    pub temperature: TemperatureUnit,
     pub setup_defaults: std::collections::BTreeMap<Quantity, Unit>,
     pub result_defaults: std::collections::BTreeMap<Quantity, Unit>,
 }
 
 impl Units {
     /// The system's own units, with no defaults chosen in Preferences.
-    pub fn of(system: UnitSystem, phase: Phase) -> Self {
+    pub fn of(system: UnitSystem, phase: Phase, temperature: TemperatureUnit) -> Self {
         Self {
             system,
             phase,
+            temperature,
             ..Default::default()
         }
     }
@@ -1030,7 +1061,7 @@ impl Units {
             .get(&q)
             .copied()
             .filter(|unit| unit.measures(q))
-            .unwrap_or_else(|| q.default_unit(self.system, self.phase))
+            .unwrap_or_else(|| q.default_unit(self.system, self.phase, self.temperature))
     }
 
     /// The unit a setup field of `quantity` starts in.
@@ -1245,6 +1276,13 @@ mod system_tests {
             .map(|l| l.trim_matches('|').split('|').map(str::trim).collect())
             .collect();
         assert!(rows.len() >= 25, "table rows read");
+        // The table shows each system at its historical companion
+        // temperature (foot and inch °F, metric °C); #315 made the
+        // temperature an independent choice.
+        let companion = |system: S| match system {
+            S::Foot | S::Inch => TemperatureUnit::Fahrenheit,
+            _ => TemperatureUnit::Celsius,
+        };
         for quantity in Q::ALL {
             let row = rows
                 .iter()
@@ -1256,11 +1294,11 @@ mod system_tests {
             for (cell, system) in row[1..].iter().zip(S::ALL) {
                 let expected: Vec<String> = match *cell {
                     "as pressure" => vec![
-                        Units::of(system, Phase::Gas)
+                        Units::of(system, Phase::Gas, companion(system))
                             .setup(Q::Pressure)
                             .symbol()
                             .into(),
-                        Units::of(system, Phase::Liquid)
+                        Units::of(system, Phase::Liquid, companion(system))
                             .setup(Q::Pressure)
                             .symbol()
                             .into(),
@@ -1277,18 +1315,23 @@ mod system_tests {
                 };
                 let got: Vec<String> = [Phase::Gas, Phase::Liquid]
                     .into_iter()
-                    .map(|p| Units::of(system, p).setup(quantity).symbol().to_string())
+                    .map(|p| {
+                        Units::of(system, p, companion(system))
+                            .setup(quantity)
+                            .symbol()
+                            .to_string()
+                    })
                     .collect();
                 assert_eq!(got, expected, "{quantity:?} in {system:?}");
             }
         }
         // And a spot check of the variants themselves.
         assert_eq!(
-            Units::of(S::Foot, Phase::Gas).setup(Q::Pressure),
+            Units::of(S::Foot, Phase::Gas, TemperatureUnit::Fahrenheit).setup(Q::Pressure),
             U::InchOfWater
         );
         assert_eq!(
-            Units::of(S::InchCelsius, Phase::Liquid).setup(Q::VolumeFlow),
+            Units::of(S::Inch, Phase::Liquid, TemperatureUnit::Celsius).setup(Q::VolumeFlow),
             U::GallonPerMinute
         );
     }
@@ -1333,7 +1376,9 @@ mod system_tests {
             }
             for system in UnitSystem::ALL {
                 for phase in [Phase::Gas, Phase::Liquid] {
-                    assert!(units.contains(&Units::of(system, phase).setup(quantity)));
+                    assert!(units.contains(
+                        &Units::of(system, phase, TemperatureUnit::Celsius).setup(quantity)
+                    ));
                 }
             }
         }
@@ -1443,6 +1488,7 @@ mod system_tests {
         let units = Units {
             system: UnitSystem::Metre,
             phase: Phase::Liquid,
+            temperature: TemperatureUnit::Celsius,
             setup_defaults: setup,
             result_defaults: results,
         };
@@ -1462,20 +1508,20 @@ mod system_tests {
     }
 
     /// ADR 0007: a STEP file's stated unit names a new study's system;
-    /// inches keep the Startup system's temperature when it is an inch one.
+    /// inches name the inch system whatever the Startup system was (#315:
+    /// temperature is no part of the system).
     #[test]
     fn a_stated_length_unit_names_the_new_study_system() {
         use LengthUnit as L;
         use UnitSystem as S;
         for (length, startup, expected) in [
-            (L::Millimetre, S::InchCelsius, S::Millimetre),
+            (L::Millimetre, S::Inch, S::Millimetre),
             (L::Centimetre, S::Millimetre, S::Centimetre),
             (L::Metre, S::Foot, S::Metre),
             (L::Foot, S::Millimetre, S::Foot),
-            (L::Inch, S::Millimetre, S::InchFahrenheit),
-            (L::Inch, S::Metre, S::InchFahrenheit),
-            (L::Inch, S::InchCelsius, S::InchCelsius),
-            (L::Inch, S::InchFahrenheit, S::InchFahrenheit),
+            (L::Inch, S::Millimetre, S::Inch),
+            (L::Inch, S::Metre, S::Inch),
+            (L::Inch, S::Inch, S::Inch),
             (L::Millimetre, S::Millimetre, S::Millimetre),
         ] {
             assert_eq!(
@@ -1491,23 +1537,29 @@ mod system_tests {
         assert_eq!(UnitSystem::default(), UnitSystem::Millimetre);
         assert_eq!(
             UnitSystem::ALL.map(UnitSystem::label),
-            ["mm", "cm", "metre", "foot", "inch, °F", "inch, °C"]
+            ["mm", "cm", "metre", "foot", "inch"]
         );
         for system in UnitSystem::ALL {
             let text = serde_json::to_string(&system).unwrap();
             assert_eq!(serde_json::from_str::<UnitSystem>(&text).unwrap(), system);
         }
-        // Before #148 the preference was "si" or "us".
+        // Before #148 the preference was "si" or "us"; before #315 the
+        // inch systems said "in_f" or "in_c". The old values still load as
+        // the length-only inch system; the load boundaries migrate their
+        // bundled temperature to the separate setting (#315).
         assert_eq!(
             serde_json::from_str::<UnitSystem>("\"si\"").unwrap(),
             UnitSystem::Millimetre
         );
-        assert_eq!(
-            serde_json::from_str::<UnitSystem>("\"us\"").unwrap(),
-            UnitSystem::InchFahrenheit
-        );
+        for old in ["\"us\"", "\"in_f\"", "\"in_c\""] {
+            assert_eq!(
+                serde_json::from_str::<UnitSystem>(old).unwrap(),
+                UnitSystem::Inch,
+                "{old}"
+            );
+        }
         assert_eq!(UnitSystem::Foot.length(), LengthUnit::Foot);
-        assert_eq!(UnitSystem::InchCelsius.length(), LengthUnit::Inch);
+        assert_eq!(UnitSystem::Inch.length(), LengthUnit::Inch);
         assert_eq!(
             UnitSystem::from_length(LengthUnit::Centimetre),
             UnitSystem::Centimetre

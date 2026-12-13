@@ -28,6 +28,7 @@ pub(in crate::preferences) const HELD: &[&str] = &[
     "ui_scale",
     "reduce_motion",
     "startup_length_units",
+    "startup_temperature_units",
     "setup_units",
     "result_units",
 ];

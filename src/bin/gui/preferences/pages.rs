@@ -1,7 +1,7 @@
 //! The smaller Preferences pages. A page without settings yet says what
 //! Fluidcraft does today rather than offering controls that would do nothing.
 use super::*;
-use fluidcraft::units::{Quantity, Unit, UnitSystem};
+use fluidcraft::units::{Quantity, TemperatureUnit, Unit, UnitSystem};
 
 /// A labelled dropdown whose accessible name carries its value
 /// ("Theme: System"), as the app's other dropdowns do.
@@ -80,6 +80,11 @@ pub(in crate::preferences) const NEW_STUDIES: &str = "New studies and defaults";
 /// The Units page's study unit system row, and its accessible name.
 pub(in crate::preferences) const STUDY_UNIT_SYSTEM: &str = "Unit system";
 pub(in crate::preferences) const STUDY_UNIT_SYSTEM_NAME: &str = "This study's unit system";
+/// The Units page's study temperature row (#315), and its accessible name.
+pub(in crate::preferences) const STUDY_TEMPERATURE: &str = "Temperature";
+pub(in crate::preferences) const STUDY_TEMPERATURE_NAME: &str = "This study's temperature units";
+/// What This study's temperature does (#315).
+pub(in crate::preferences) const STUDY_TEMPERATURE_NOTE: &str = "The temperature the study's temperature values are shown and typed in, saved with the study, not on this computer. Values are stored in SI, so changing it never changes a case, and Edit → Undo puts it back.";
 /// Said in This study when no study is open.
 pub(in crate::preferences) const NO_STUDY_OPEN: &str =
     "No study is open. A new study starts in the Startup length units below.";
@@ -119,7 +124,31 @@ pub(super) fn units(ui: &mut egui::Ui, app: &mut Workspace) {
             }
             note(
                 ui,
-                "The unit system a new study starts in, kept on this computer. The open study's own unit system is under This study above.",
+                "The unit system a new study starts in, kept on this computer. The open study's own unit system is under This study above. The temperature is a choice of its own (#315): the Startup temperature below.",
+            );
+            let temp_labels: Vec<&str> = std::iter::once(DEFAULT_UNIT)
+                .chain(TemperatureUnit::ALL.iter().map(|t| t.symbol()))
+                .collect();
+            let mut selected_temp = match app.prefs.startup_temperature_units {
+                None => 0,
+                Some(unit) => TemperatureUnit::ALL
+                    .iter()
+                    .position(|t| *t == unit)
+                    .map_or(0, |i| i + 1),
+            };
+            choice(
+                ui,
+                "Startup temperature units",
+                "prefs_startup_temperature",
+                &mut selected_temp,
+                &temp_labels,
+            );
+            app.prefs.startup_temperature_units = selected_temp
+                .checked_sub(1)
+                .and_then(|i| TemperatureUnit::ALL.get(i).copied());
+            note(
+                ui,
+                "The temperature a new study's values start in, kept on this computer. \"Default\" follows the length: foot and inch take °F, the metric systems °C. The open study's own temperature is under This study above.",
             );
         });
         kit::settings_section(ui, "setup_units", "Default setup units", |ui| {
@@ -169,10 +198,33 @@ fn this_study(ui: &mut egui::Ui, app: &mut Workspace) {
             app.change_length_units(*system);
         }
     }
+    // The temperature is a choice of its own (#315): the length system no
+    // longer carries it.
+    let temp_labels: Vec<&str> = TemperatureUnit::ALL.iter().map(|t| t.symbol()).collect();
+    let current_temp = TemperatureUnit::ALL
+        .iter()
+        .position(|t| *t == app.temperature)
+        .unwrap_or(0);
+    let mut selected_temp = current_temp;
+    choice_enabled(
+        ui,
+        STUDY_TEMPERATURE,
+        STUDY_TEMPERATURE_NAME,
+        "prefs_study_temperature",
+        &mut selected_temp,
+        &temp_labels,
+        why.is_none(),
+    );
+    if selected_temp != current_temp {
+        if let Some(unit) = TemperatureUnit::ALL.get(selected_temp) {
+            app.change_temperature(*unit);
+        }
+    }
     if let Some(why) = why {
         note(ui, why);
     }
     note(ui, STUDY_UNITS_NOTE);
+    note(ui, STUDY_TEMPERATURE_NOTE);
 }
 
 /// One quantity's default unit: "Default" (no entry) or a unit it offers.

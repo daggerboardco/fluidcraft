@@ -55,6 +55,8 @@ pub(super) const CLEAR_RENUMBERED_BODIES: &str = "Clear settings of renumbered b
 pub(super) const EDIT_SOLVE_SETTINGS: &str = "Edit solve settings";
 /// The name of a change of the study's Unit system.
 pub(super) const CHANGE_LENGTH_UNITS: &str = "Change length units";
+/// The name of a change of the study's temperature units (#315).
+pub(super) const CHANGE_TEMPERATURE_UNITS: &str = "Change temperature units";
 /// The name of a change of one value field's unit.
 pub(super) const CHANGE_UNIT: &str = "Change unit";
 /// The name of Model unit…'s change of the model's unit (#147).
@@ -118,6 +120,9 @@ pub(super) enum Change {
     Solve(fluidcraft::solve_settings::SolveSettings),
     /// The study's Unit system: display only, no physical value changes.
     LengthUnits(UnitSystem),
+    /// The study's temperature unit (#315): display only, no physical value
+    /// changes; the length system does not carry it.
+    Temperature(fluidcraft::units::TemperatureUnit),
     /// One value field's own unit, or `None` for its default.
     FieldUnit { key: String, unit: Option<Unit> },
     /// The model's metres per file unit (Model unit…).
@@ -508,6 +513,7 @@ impl Workspace {
             Change::Solve(_) => Change::Solve(self.solve_settings.settings),
             Change::Initial(_) => Change::Initial(Box::new(self.initial_conditions.clone())),
             Change::LengthUnits(_) => Change::LengthUnits(self.unit_system),
+            Change::Temperature(_) => Change::Temperature(self.temperature),
             Change::Resize(_) => Change::Resize(Box::new(Resized {
                 factor: 1.0,
                 lengths: self.study_lengths(),
@@ -897,6 +903,7 @@ impl Workspace {
             Change::Initial(conditions) => self.initial_conditions = (**conditions).clone(),
             // Display only: no length changes.
             Change::LengthUnits(system) => self.unit_system = *system,
+            Change::Temperature(unit) => self.temperature = *unit,
             Change::Resize(resized) => {
                 let Change::Resize(from) = from else {
                     unreachable!("both ends of a command are the same kind")
@@ -1085,6 +1092,7 @@ impl Workspace {
             Change::Solve(settings) => super::solve_dialog::describe(settings),
             Change::Initial(conditions) => self.describe_initial(conditions),
             Change::LengthUnits(system) => format!("Length units: {}.", system.label()),
+            Change::Temperature(unit) => format!("Temperature units: {}.", unit.symbol()),
             Change::FieldUnit { key, unit } => {
                 let unit = unit.or_else(|| self.field_units.get(key).copied());
                 match unit {
@@ -1190,6 +1198,25 @@ impl Workspace {
             "Length units: {}. The model keeps its size: 1 m is shown as {}.",
             to.label(),
             unit.format(1.0, unit.decimals_for(0))
+        );
+        true
+    }
+
+    /// Change the study's temperature units to `to` (Preferences → Units,
+    /// #315): the temperature a value is shown and typed in, chosen apart
+    /// from the length. Values are stored in SI (ADR 0007), so no physical
+    /// value changes and nothing the case files or results are written from:
+    /// it is a display change, like Change length units. Returns false,
+    /// recording nothing, when `to` is already the temperature unit.
+    pub(super) fn change_temperature(&mut self, to: fluidcraft::units::TemperatureUnit) -> bool {
+        // A value being typed is applied in the units it was typed in.
+        self.commit_drafts();
+        if !self.execute(CHANGE_TEMPERATURE_UNITS, Change::Temperature(to)) {
+            return false;
+        }
+        self.status = format!(
+            "Temperature units: {}. Values are stored in SI; only what is shown or typed changes.",
+            to.symbol()
         );
         true
     }
@@ -1346,6 +1373,9 @@ mod tests {
         use fluidcraft::internal_flow::Boundary;
         let mut app = Workspace {
             unit_system: UnitSystem::Foot,
+            // The foot system's historical companion temperature (#315:
+            // the temperature is a choice of its own).
+            temperature: fluidcraft::units::TemperatureUnit::Fahrenheit,
             ..Default::default()
         };
         app.domain.set_internal(true);
@@ -1414,7 +1444,7 @@ mod tests {
     #[test]
     fn an_entered_environment_pressure_keeps_its_unit() {
         let mut app = Workspace {
-            unit_system: UnitSystem::InchFahrenheit,
+            unit_system: UnitSystem::Inch,
             ..Default::default()
         };
         assert!(app.apply_material(&flow_box(), WATER));
@@ -1792,7 +1822,12 @@ mod tests {
         // A study saved before #148 is in its model's length unit.
         app.geometry = "pipe.stl".into();
         app.apply_setup_value(&serde_json::json!({"scale": 0.0254}), false);
-        assert_eq!(app.unit_system, UnitSystem::InchFahrenheit);
+        assert_eq!(app.unit_system, UnitSystem::Inch);
+        assert_eq!(
+            app.temperature,
+            fluidcraft::units::TemperatureUnit::Fahrenheit,
+            "a study saved before #148 takes the Startup temperature for the system it settles in (#315)"
+        );
         assert!(
             app.setup_value().get("unit_system").is_none(),
             "an older document is not changed by opening it"

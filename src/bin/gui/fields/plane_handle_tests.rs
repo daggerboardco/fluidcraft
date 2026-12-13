@@ -196,7 +196,7 @@ fn dragging_the_handle_moves_the_plane_in_round_steps_of_the_study_unit() {
     use fluidcraft::units::UnitSystem;
     for (system, per_metre, step) in [
         (UnitSystem::Millimetre, 1000., 10.),
-        (UnitSystem::InchFahrenheit, 1. / 0.0254, 1.),
+        (UnitSystem::Inch, 1. / 0.0254, 1.),
     ] {
         for size in SIZES {
             let ctx = context();

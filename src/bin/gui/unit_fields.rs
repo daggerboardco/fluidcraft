@@ -301,9 +301,12 @@ impl Workspace {
         next: &fluidcraft::material_library::StudyMaterials,
     ) -> Vec<super::commands::Change> {
         let now = self.units();
-        let then = self
-            .prefs
-            .units(self.unit_system, super::material_dialogs::phase_of(next));
+        // The temperature is unchanged by the fluid (#315); only the phase.
+        let then = self.prefs.units(
+            self.unit_system,
+            super::material_dialogs::phase_of(next),
+            self.temperature,
+        );
         self.phase_fields()
             .into_iter()
             .filter(|f| f.value != f.start && !self.field_units.contains_key(&f.key))
@@ -315,10 +318,11 @@ impl Workspace {
             .collect()
     }
 
-    /// The study's units: its Unit system, its fluid's phase and the
-    /// Default units of Preferences → Units.
+    /// The study's units: its Unit system, its temperature (#315), its
+    /// fluid's phase and the Default units of Preferences → Units.
     pub(super) fn units(&self) -> Units {
-        self.prefs.units(self.unit_system, self.fluid_phase())
+        self.prefs
+            .units(self.unit_system, self.fluid_phase(), self.temperature)
     }
 
     /// Hand the study's units to the parts of the window that draw values

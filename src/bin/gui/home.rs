@@ -1218,6 +1218,10 @@ impl Workspace {
             );
             if let Some((system, _, _)) = &unit {
                 self.unit_system = *system;
+                // The study's temperature follows the system the file
+                // states it in, unless the Startup temperature is chosen
+                // (#315).
+                self.temperature = self.prefs.startup_temperature(*system);
             }
             let model = new.model.clone();
             let said = match unit {

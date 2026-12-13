@@ -4,35 +4,37 @@ The unit each quantity starts in, for each **Unit system** (see CONTEXT.md and A
 
 In the foot and inch systems, pressure and volume flow follow the fluid: gases start in in H₂O and cfm, liquids in psi and gpm. Changing the fluid can change that default (ADR 0016); a field that holds a value keeps the unit it is shown in, as part of the same Edit material command (Undo puts both back), and a field with no value entered (an outlet still at 0 Pa, a new outlet, the Environment pressure at 101 325 Pa) follows the new default.
 
-| Quantity | mm | cm | metre | foot | inch, °F | inch, °C |
-|---|---|---|---|---|---|---|
-| Length | mm | cm | m | ft | in | in |
-| Velocity | m/s | m/s | m/s | m/s | m/s | m/s |
-| Pressure (gage or absolute, stated in the field's label) | Pa | Pa | Pa | in H₂O (gas), psi (liquid) | in H₂O (gas), psi (liquid) | in H₂O (gas), psi (liquid) |
-| Volume flow rate | L/min | L/min | m³/s | cfm (gas), gpm (liquid) | cfm (gas), gpm (liquid) | cfm (gas), gpm (liquid) |
-| Mass flow rate | g/s | g/s | kg/s | lb/s | lb/s | lb/s |
-| Temperature | °C | °C | °C | °F | °F | °C |
-| Temperature difference | K | K | K | °F | °F | K |
-| Density | kg/m³ | kg/m³ | kg/m³ | lb/ft³ | lb/in³ | lb/in³ |
-| Dynamic viscosity | mPa·s | mPa·s | mPa·s | cP | cP | cP |
-| Kinematic viscosity | mm²/s | mm²/s | m²/s | ft²/s | in²/s | in²/s |
-| Turbulent kinetic energy | m²/s² | m²/s² | m²/s² | m²/s² | m²/s² | m²/s² |
-| Specific dissipation rate (ω) | 1/s | 1/s | 1/s | 1/s | 1/s | 1/s |
-| Turbulence intensity | % | % | % | % | % | % |
-| Turbulence length scale | mm | cm | m | ft | in | in |
-| Force | N | N | N | lbf | lbf | lbf |
-| Moment | N·m | N·m | N·m | lbf·ft | lbf·in | lbf·in |
-| Area | mm² | cm² | m² | ft² | in² | in² |
-| Volume | mm³ | cm³ | m³ | ft³ | in³ | in³ |
-| Rotational speed | rpm | rpm | rpm | rpm | rpm | rpm |
-| Gravity | m/s² | m/s² | m/s² | m/s² | m/s² | m/s² |
-| Wall shear stress | as pressure | as pressure | as pressure | as pressure | as pressure | as pressure |
-| Heat flux | W/m² | W/m² | W/m² | Btu/(h·ft²) | Btu/(s·in²) | W/in² |
-| Total heat | W | W | W | Btu/h | Btu/s | W |
-| Film coefficient | W/(m²·K) | W/(m²·K) | W/(m²·K) | Btu/(h·ft²·°F) | Btu/(s·in²·°F) | W/(in²·K) |
-| Thermal conductivity | W/(m·K) | W/(m·K) | W/(m·K) | Btu/(h·ft·°F) | Btu/(s·in·°F) | W/(m·K) |
-| Specific heat | J/(kg·K) | J/(kg·K) | J/(kg·K) | Btu/(lb·°F) | Btu/(lb·°F) | J/(kg·K) |
-| y+, Reynolds number | no unit | no unit | no unit | no unit | no unit | no unit |
+| Quantity | mm | cm | metre | foot | inch |
+|---|---|---|---|---|---|
+| Length | mm | cm | m | ft | in |
+| Velocity | m/s | m/s | m/s | m/s | m/s |
+| Pressure (gage or absolute, stated in the field's label) | Pa | Pa | Pa | in H₂O (gas), psi (liquid) | in H₂O (gas), psi (liquid) |
+| Volume flow rate | L/min | L/min | m³/s | cfm (gas), gpm (liquid) | cfm (gas), gpm (liquid) |
+| Mass flow rate | g/s | g/s | kg/s | lb/s | lb/s |
+| Temperature | °C | °C | °C | °F | °F |
+| Temperature difference | K | K | K | °F | °F |
+| Density | kg/m³ | kg/m³ | kg/m³ | lb/ft³ | lb/in³ |
+| Dynamic viscosity | mPa·s | mPa·s | mPa·s | cP | cP |
+| Kinematic viscosity | mm²/s | mm²/s | m²/s | ft²/s | in²/s |
+| Turbulent kinetic energy | m²/s² | m²/s² | m²/s² | m²/s² | m²/s² |
+| Specific dissipation rate (ω) | 1/s | 1/s | 1/s | 1/s | 1/s |
+| Turbulence intensity | % | % | % | % | % |
+| Turbulence length scale | mm | cm | m | ft | in |
+| Force | N | N | N | lbf | lbf |
+| Moment | N·m | N·m | N·m | lbf·ft | lbf·in |
+| Area | mm² | cm² | m² | ft² | in² |
+| Volume | mm³ | cm³ | m³ | ft³ | in³ |
+| Rotational speed | rpm | rpm | rpm | rpm | rpm |
+| Gravity | m/s² | m/s² | m/s² | m/s² | m/s² |
+| Wall shear stress | as pressure | as pressure | as pressure | as pressure | as pressure |
+| Heat flux | W/m² | W/m² | W/m² | Btu/(h·ft²) | Btu/(s·in²) |
+| Total heat | W | W | W | Btu/h | Btu/s |
+| Film coefficient | W/(m²·K) | W/(m²·K) | W/(m²·K) | Btu/(h·ft²·°F) | Btu/(s·in²·°F) |
+| Thermal conductivity | W/(m·K) | W/(m·K) | W/(m·K) | Btu/(h·ft·°F) | Btu/(s·in·°F) |
+| Specific heat | J/(kg·K) | J/(kg·K) | J/(kg·K) | Btu/(lb·°F) | Btu/(lb·°F) |
+| y+, Reynolds number | no unit | no unit | no unit | no unit | no unit |
+
+Temperature is a choice of its own (#315): the length system no longer carries it. The table shows each system at its historical companion temperature (foot and inch with °F, metric with °C); the Temperature, Temperature difference and the inch column's Btu-versus-Watt rows follow the temperature unit chosen with the length, so an inch study in °C shows °C, K, W/in², W, W/(in²·K), W/(m·K) and J/(kg·K) in those rows.
 
 Also offered in the unit selectors: rad/s for rotational speed; kPa and bar for pressure; L/s, m³/h and m³/s for volume flow; kg/min, kg/hr, lb/min and lb/hr for mass flow rate; Pa·s for dynamic viscosity; litres for volume.
 
@@ -46,10 +48,10 @@ A STEP file that states its length unit sets the **Unit system** of a new study 
 | `SI_UNIT(.CENTI.,.METRE.)` | cm |
 | `SI_UNIT($,.METRE.)` | metre |
 | `CONVERSION_BASED_UNIT('FOOT', …)` (0.3048 m) | foot |
-| `CONVERSION_BASED_UNIT('INCH', …)` (25.4 mm) | inch, °F; inch, °C when that is the Startup length units |
+| `CONVERSION_BASED_UNIT('INCH', …)` (25.4 mm) | inch |
 | another unit (micrometre, mil), contexts with different units, or none | the Startup length units |
 
-A converted unit is known by its conversion factor when it leads to a metre (written as a simple `LENGTH_MEASURE_WITH_UNIT` or `MEASURE_WITH_UNIT`, or as the complex `(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(…))`), else by its name. Inches give inch, °F, as a file in inches usually comes with US customary units (the system the older "us" preference named), unless the user's Startup length units are already inch, °C; this choice awaits the owner's confirmation. The status area says where a new study's system came from ("Unit system: inch, °F, from the length unit part.step states (in).").
+A converted unit is known by its conversion factor when it leads to a metre (written as a simple `LENGTH_MEASURE_WITH_UNIT` or `MEASURE_WITH_UNIT`, or as the complex `(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(…))`), else by its name. Inches give the inch system (#315: length only; the temperature is the Startup temperature, chosen separately). The status area says where a new study's system came from ("Unit system: inch, from the length unit part.step states (in).").
 
 Only a study made with its model in the New case dialog counts as new: a study created blank keeps its Unit system when its first model, a STEP file, is imported later (as does any study that imports a STEP model; ADR 0007 sets the system of a new study only). Whether a study with no model yet should count as new awaits the owner's decision.
 

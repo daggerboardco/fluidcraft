@@ -616,7 +616,8 @@ fn screenshot_scenes() {
     shot.save(&mut app, &dir, "stl-import-unit");
 
     // A new study from a STEP file that states inches (#173): the study
-    // starts in inch, °F and the status says why once the model is read
+    // starts in inch (#315: length only) and the status says why once
+    // the model is read
     // (with the STEP converter, if it is installed); then Model unit… for
     // that model, drawn in the same context so the 3D view keeps its
     // texture.
