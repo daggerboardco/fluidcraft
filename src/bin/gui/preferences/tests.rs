@@ -2862,4 +2862,88 @@ mod gui_tests {
                 .any(|n| n == "Forget key 45B85402DC2ED2FE65894AA6A9591F8A065C19A8")
         });
     }
+
+    /// The y of the node with this accessible name, if it is in the tree.
+    fn node_y(tree: &egui::accesskit::TreeUpdate, name: &str) -> Option<f64> {
+        tree.nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some(name) || n.value() == Some(name))
+            .filter_map(|(_, n)| n.bounds())
+            .map(|b| b.y0)
+            .next()
+    }
+
+    /// #318: the mouse wheel must scroll the Preferences page body.
+    #[test]
+    fn the_wheel_scrolls_the_preferences_page() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.open_preferences_at(PAGE_UNITS_FOR_TESTS);
+        settled(&mut app, &ctx);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let body = solidcraft_ui_registry::rect_of("dialog:page_body")
+            .expect("the page body publishes its rect");
+        let over = body.center();
+        let tree = frame(&mut app, &ctx, vec![egui::Event::PointerMoved(over)]);
+        let before =
+            node_y(&tree, "Startup length units: mm").expect("a row near the top of the page");
+        // The wheel over the body, as a user would: repeated notches.
+        for _ in 0..10 {
+            frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -200.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Unknown,
+                }],
+            );
+        }
+        // Let the smooth scroll settle.
+        for _ in 0..10 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let tree = frame(&mut app, &ctx, vec![]);
+        let after = node_y(&tree, "Startup length units: mm");
+        match after {
+            None => {} // scrolled out of sight: the page moved
+            Some(y) => assert!(
+                y < before - 50.0,
+                "the wheel did not scroll the page: the row stayed at y {before} (now {y})"
+            ),
+        }
+    }
+
+    /// Control for #318: without the wheel, the page must not move. Proves the
+    /// measurement above is sensitive: the same code path, minus the wheel.
+    #[test]
+    fn the_page_does_not_move_without_the_wheel() {
+        let ctx = context();
+        let mut app = Workspace::default();
+        app.open_preferences_at(PAGE_UNITS_FOR_TESTS);
+        settled(&mut app, &ctx);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let body = solidcraft_ui_registry::rect_of("dialog:page_body")
+            .expect("the page body publishes its rect");
+        let over = body.center();
+        let tree = frame(&mut app, &ctx, vec![egui::Event::PointerMoved(over)]);
+        let before =
+            node_y(&tree, "Startup length units: mm").expect("a row near the top of the page");
+        for _ in 0..20 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let tree = frame(&mut app, &ctx, vec![]);
+        let after = node_y(&tree, "Startup length units: mm");
+        assert_eq!(
+            after,
+            Some(before),
+            "the page moved without a wheel: {before} -> {after:?}"
+        );
+    }
 }
