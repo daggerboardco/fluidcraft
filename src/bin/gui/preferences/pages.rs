@@ -639,15 +639,48 @@ pub(super) fn shortcuts(ui: &mut egui::Ui, _app: &mut Workspace) {
             "The keyboard shortcuts. They cannot be changed yet.",
         );
         kit::settings_section(ui, "keys", "Keys", |ui| {
-            let rows: Vec<([&str; 1], &str)> = crate::menu_bar::SHORTCUTS
-                .iter()
-                .map(|(action, keys)| ([*keys], *action))
-                .collect();
-            let bindings: Vec<(&[&str], &str)> = rows
-                .iter()
-                .map(|(keys, action)| (&keys[..], *action))
-                .collect();
-            kit::settings_bindings(ui, &bindings);
+            for (action, keys) in crate::menu_bar::SHORTCUTS {
+                // The search gating the kit's binding table used: a row
+                // shows when its action or its keys match the query.
+                if kit::settings_search::querying(ui) && !kit::settings_search::shows_all(ui) {
+                    if !kit::settings_search::texts_hit(ui, &[action, keys]) {
+                        continue;
+                    }
+                    kit::settings_search::reveal(ui);
+                }
+                // #317: the description gets its own line, and every
+                // alternative combination gets its own chip below it,
+                // instead of one row with the keys crammed into a chip
+                // beside the description.
+                ui.label(action);
+                for alternative in shortcut_alternatives(keys) {
+                    kit::settings_chip(
+                        ui,
+                        alternative,
+                        kit::SettingsChip {
+                            monospace: true,
+                            ..Default::default()
+                        },
+                    );
+                }
+                ui.add_space(8.0);
+            }
         });
     });
+}
+
+/// Splits a SHORTCUTS key string into its alternative combinations
+/// (#317): the table separates alternatives with ";" and " or ". A key
+/// string without alternatives yields one entry.
+fn shortcut_alternatives(keys: &str) -> Vec<&str> {
+    let mut alternatives = Vec::new();
+    for group in keys.split(';') {
+        for alternative in group.split(" or ") {
+            let trimmed = alternative.trim();
+            if !trimmed.is_empty() {
+                alternatives.push(trimmed);
+            }
+        }
+    }
+    alternatives
 }

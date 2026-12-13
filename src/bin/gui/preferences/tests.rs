@@ -1177,6 +1177,42 @@ mod gui_tests {
             .flatten()
             .collect()
     }
+    /// Frames until `want` is a node's text at `size`; returns every
+    /// (text, bounds) pair the tree published.
+    fn shown_with_bounds(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        want: &str,
+    ) -> Vec<(String, egui::Rect)> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let tree = frame_at(app, ctx, vec![], size);
+            let shown: Vec<(String, egui::Rect)> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let text = node.label().or_else(|| node.value()).map(str::to_owned)?;
+                    let bounds = node.bounds()?;
+                    Some((
+                        text,
+                        egui::Rect::from_min_max(
+                            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                        ),
+                    ))
+                })
+                .collect();
+            if shown.iter().any(|(text, _)| text.contains(want)) {
+                return shown;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{want} never appeared: {shown:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     /// Frames until `want` holds for the tree, or panic.
     fn until(
         app: &mut Workspace,
@@ -1207,6 +1243,39 @@ mod gui_tests {
         let ctx = crate::text::test_context();
         ctx.enable_accesskit();
         ctx
+    }
+
+    /// #317: on the Shortcuts page each description holds its own line and
+    /// every alternative combination gets its own chip, at both window sizes.
+    #[test]
+    fn shortcut_rows_put_descriptions_and_each_alternative_on_their_own_lines() {
+        for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+            let ctx = context();
+            let mut app = Workspace::default();
+            frame_at(&mut app, &ctx, vec![], size);
+            app.open_preferences_at(PAGE_SHORTCUTS);
+            let shown = shown_with_bounds(&mut app, &ctx, size, "Undo, Redo a setup change");
+            let description = shown
+                .iter()
+                .find(|(text, _)| text == "Undo, Redo a setup change")
+                .expect("the description node");
+            for chip in ["Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z"] {
+                let (_, chip_rect) = shown
+                    .iter()
+                    .find(|(text, _)| text == chip)
+                    .unwrap_or_else(|| panic!("{chip} is not its own chip at {size:?}: {shown:?}"));
+                assert!(
+                    chip_rect.top() >= description.1.bottom() - 1.0,
+                    "{size:?}: the {chip} chip shares a line with the description"
+                );
+            }
+            assert!(
+                !shown
+                    .iter()
+                    .any(|(text, _)| text.contains("Ctrl+Z; Ctrl+Y")),
+                "{size:?}: the alternatives are crammed into one chip"
+            );
+        }
     }
 
     #[test]
