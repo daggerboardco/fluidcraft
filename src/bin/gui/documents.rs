@@ -466,6 +466,10 @@ pub(super) struct Documents {
     pub(super) selection_prompt_focused: bool,
     pub(super) picker: Option<std::sync::mpsc::Receiver<(bool, crate::file_chooser::Answer)>>,
     pub(super) last_recovery: Option<Instant>,
+    // The document's revision when the last recovery snapshot started.
+    // A snapshot fires only when the revision has moved since (#308);
+    // None means "not yet written", which always counts as changed.
+    recovery_revision: Option<u64>,
     recovery_keyboard_activity: Option<Instant>,
     recovery_keyboard_deferred: Option<Instant>,
     // Folder the last document picker started in.
@@ -1442,6 +1446,14 @@ impl Workspace {
                         false
                     }
                 };
+                // #308: a completed write captures the document as it is
+                // now (metadata included); changes after this point trigger
+                // the next recovery snapshot, and an idle document is not
+                // rewritten while the interval above passes.
+                if result.is_ok() {
+                    self.documents.recovery_revision =
+                        self.documents.document.as_ref().map(Document::revision);
+                }
                 match result {
                     Ok(()) => {
                         self.documents.capture_failed = false;
@@ -2048,6 +2060,12 @@ impl Workspace {
                 .document
                 .as_ref()
                 .is_some_and(Document::dirty)
+            && self.documents.document.as_ref().is_some_and(|doc| {
+                // #308: the interval above is the cadence and upper
+                // bound of the check; the snapshot itself waits for a
+                // real change, so an idle document is never rewritten.
+                doc.revision() != self.documents.recovery_revision.unwrap_or(u64::MAX)
+            })
         {
             let result = (|| -> anyhow::Result<()> {
                 let dir = self.recovery_folder.create()?;
@@ -2381,6 +2399,47 @@ mod tests {
         finish(&mut app);
         assert!(app.documents.document.as_ref().unwrap().dirty());
         assert!(root.path().join("recovery.flc").exists());
+        Ok(())
+    }
+    /// #308: an idle document is not rewritten; a real change is
+    /// snapshotted again. The interval stays the cadence and upper bound
+    /// of the check (the debounce), the revision is the trigger.
+    #[cfg(feature = "gui-tests")]
+    #[test]
+    fn recovery_snapshots_only_when_the_document_changed() -> anyhow::Result<()> {
+        let ctx = crate::text::test_context();
+        ctx.enable_accesskit();
+        let mut app = Workspace::default();
+        app.sync_document(false)?;
+        let root = crate::test_dirs::tempdir()?;
+        app.documents.recovery_path = Some(root.path().join("changed.flc"));
+        // The first snapshot: the document is dirty from birth.
+        app.documents
+            .last_recovery
+            .replace(Instant::now() - Duration::from_secs(31));
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(app.documents.persisting(), "the first snapshot started");
+        finish(&mut app);
+        assert!(root.path().join("changed.flc").exists());
+
+        // Idle: the interval has passed again, but nothing changed.
+        app.documents
+            .last_recovery
+            .replace(Instant::now() - Duration::from_secs(31));
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(
+            !app.documents.persisting(),
+            "an idle document was rewritten"
+        );
+        // A real change snapshots again.
+        app.documents
+            .document
+            .as_mut()
+            .unwrap()
+            .set_setup(serde_json::json!({ "changed": true }));
+        gui_frame(&mut app, &ctx, vec![]);
+        assert!(app.documents.persisting(), "the change was not snapshotted");
+        finish(&mut app);
         Ok(())
     }
     #[cfg(feature = "gui-tests")]
