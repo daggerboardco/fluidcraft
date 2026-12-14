@@ -3585,3 +3585,377 @@ fn solve_completion_keeps_the_last_selected_field() {
     assert!(app.fields.data.is_some(), "{}", app.fields.status);
     assert_eq!(app.fields.field, "p");
 }
+
+/// #333: the saved-time and result-quantity controls have two homes — the
+/// Results controls in the task pane and the Global tool's strip under
+/// the Ribbon — and the contract (owner decision, 2026-12-14) makes them
+/// one: one state, one handler (`choose_global_time` /
+/// `choose_global_field`), and choosing reloads the results at once
+/// everywhere. There is no "Load saved field" button and no staging step:
+/// a pick in either home is the other's next frame.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_synced_result_selection_reloads_at_once_from_both_homes() {
+    use crate::animation::tests::{results, saved_case, settle, tree, TIMES};
+    use crate::stage_layout_tests::{click_named, context};
+    use egui::accesskit::Role;
+
+    // A saved case with U and p at every saved time: two result quantities
+    // to choose between, as both homes offer.
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let cells = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]).cells;
+    for time in TIMES {
+        test_mesh::write_field(
+            dir.path(),
+            time,
+            "p",
+            Style::Ascii,
+            false,
+            &vec![1.0; cells],
+            &[],
+        );
+    }
+    let latest = *TIMES.last().unwrap();
+    // The choices list both time combos offer (#327): "Last" first, then
+    // the saved times.
+    let mut choices = vec!["Last".to_owned()];
+    choices.extend(TIMES.iter().map(|&time| time.to_owned()));
+
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        // The latest saved time and the default quantity are loaded.
+        assert_eq!(app.fields.time, latest, "{size:?}");
+        assert_eq!(app.fields.field, "U", "{size:?}");
+
+        // --- The Results controls: choosing is the load. ---
+        // No staging step: the old "Load saved field" button is gone from
+        // the window, and no button of any Load name takes its place.
+        let has_load_button = |app: &mut crate::Workspace, ctx: &egui::Context| {
+            let t = tree(app, ctx, size);
+            t.nodes.iter().any(|(_, n)| {
+                n.label().is_some_and(|l| l.starts_with("Load saved"))
+                    || (n.role() == Role::Button
+                        && n.label().is_some_and(|l| l.starts_with("Load")))
+            })
+        };
+        assert!(
+            !has_load_button(&mut app, &ctx),
+            "{size:?}: no Load button is present"
+        );
+        let t = tree(&mut app, &ctx, size);
+        for name in ["Discover saved times", "Saved time: Last", "Field: U"] {
+            assert!(
+                t.nodes.iter().any(|(_, n)| n.label() == Some(name)),
+                "{size:?}: {name} is there"
+            );
+        }
+        // The Results controls' time combo offers the choices list.
+        assert_eq!(
+            combo_choices(&mut app, &ctx, size, "Saved time", Home::Pane),
+            choices,
+            "{size:?}: the Results controls' time choices"
+        );
+
+        // Choosing a saved time reloads at once: on the pick's own frame
+        // the read is either in flight or already collected into the new
+        // result — there is no staging step between choosing and loading,
+        // and the old result is never what stands after the pick.
+        pick(&mut app, &ctx, size, "Saved time", "1.5", Home::Pane);
+        assert!(
+            app.fields.loading.is_some()
+                || app.fields.data.as_ref().is_some_and(|d| d.time == "1.5"),
+            "{size:?}: the chosen time reloads at once"
+        );
+        settle(&mut app, &ctx, size);
+        assert_eq!(app.fields.time, "1.5", "{size:?}");
+        assert!(
+            app.fields.summary_text().contains("|U| at time 1.5"),
+            "{size:?}: {}",
+            app.fields.summary_text()
+        );
+
+        // Choosing the result quantity reloads at once too.
+        pick(&mut app, &ctx, size, "Field", "p", Home::Pane);
+        assert!(
+            app.fields.loading.is_some() || app.fields.data.as_ref().is_some_and(|d| d.name == "p"),
+            "{size:?}: the chosen quantity reloads at once"
+        );
+        settle(&mut app, &ctx, size);
+        assert_eq!(app.fields.data.as_ref().unwrap().name, "p", "{size:?}");
+        assert_eq!(app.fields.data.as_ref().unwrap().time, "1.5", "{size:?}");
+
+        // --- The Global tool's strip: one state, one handler. ---
+        assert!(click_named(&mut app, &ctx, size, "Global"), "{size:?}");
+        assert!(app.fields.global.open, "{size:?}");
+        assert!(
+            !has_load_button(&mut app, &ctx),
+            "{size:?}: no Load button is present with the strip open"
+        );
+        // The picks made in the Results controls are the strip's next
+        // frame: the shared state, visible in the other home.
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(
+            combo_value(&t, "Saved time", Home::Strip).as_deref(),
+            Some("1.5"),
+            "{size:?}: the strip shows the Results controls' time"
+        );
+        assert_eq!(
+            combo_value(&t, "Result quantity", Home::Strip).as_deref(),
+            Some("p"),
+            "{size:?}: the strip shows the Results controls' quantity"
+        );
+        // The strip's time combo offers the same choices list.
+        assert_eq!(
+            combo_choices(&mut app, &ctx, size, "Saved time", Home::Strip),
+            choices,
+            "{size:?}: the Global tool's time choices"
+        );
+
+        // A pick in the strip behaves identically: the read is in flight
+        // on the pick's own frame, and "Last" resolves to the latest
+        // saved time.
+        pick(&mut app, &ctx, size, "Saved time", "Last", Home::Strip);
+        assert!(
+            app.fields.loading.is_some()
+                || app.fields.data.as_ref().is_some_and(|d| d.time == latest),
+            "{size:?}: the strip's pick reloads at once"
+        );
+        settle(&mut app, &ctx, size);
+        assert_eq!(
+            app.fields.time, latest,
+            "{size:?}: Last resolves to the latest saved time"
+        );
+        // ... and the Results controls show the strip's pick.
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(
+            combo_value(&t, "Saved time", Home::Pane).as_deref(),
+            Some("Last"),
+            "{size:?}: the Results controls show the strip's time"
+        );
+
+        // "Last" resolves to the latest in the Results controls too: move
+        // the time away from it with the strip, then choose "Last" there.
+        pick(&mut app, &ctx, size, "Saved time", "1.5", Home::Strip);
+        settle(&mut app, &ctx, size);
+        assert_eq!(app.fields.time, "1.5", "{size:?}");
+        pick(&mut app, &ctx, size, "Saved time", "Last", Home::Pane);
+        assert!(
+            app.fields.loading.is_some()
+                || app.fields.data.as_ref().is_some_and(|d| d.time == latest),
+            "{size:?}: the Results controls' Last reloads at once"
+        );
+        settle(&mut app, &ctx, size);
+        assert_eq!(
+            app.fields.time, latest,
+            "{size:?}: Last resolves to the latest saved time in the Results controls too"
+        );
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(
+            combo_value(&t, "Saved time", Home::Strip).as_deref(),
+            Some("Last"),
+            "{size:?}: the strip shows the Results controls' Last"
+        );
+
+        // The quantity crosses back the same way.
+        pick(&mut app, &ctx, size, "Result quantity", "U", Home::Strip);
+        settle(&mut app, &ctx, size);
+        assert_eq!(app.fields.data.as_ref().unwrap().name, "U", "{size:?}");
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(
+            combo_value(&t, "Field", Home::Pane).as_deref(),
+            Some("U"),
+            "{size:?}: the Results controls show the strip's quantity"
+        );
+    }
+}
+
+// #333 helpers: the two homes' combos, driven by pointer as a user
+// drives them.
+
+/// The home a combo lives in: the Global tool's strip under the Ribbon,
+/// or the Results controls in the task pane. With the Global tool open
+/// both homes have a "Saved time" combo; the home selects which one a
+/// helper drives. The strip is docked under the Ribbon: its combo is the
+/// topmost, the task pane's the lowest.
+#[cfg(feature = "gui-tests")]
+#[derive(Clone, Copy)]
+enum Home {
+    /// The Global tool's strip under the Ribbon.
+    Strip,
+    /// The Results controls in the task pane.
+    Pane,
+}
+
+/// The centre of an accesskit rect, as a pointer position.
+#[cfg(feature = "gui-tests")]
+fn combo_centre(b: egui::accesskit::Rect) -> egui::Pos2 {
+    egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+}
+
+/// The `combo_label` combos in `tree`, ordered by the home `home`
+/// selects: [`Home::Strip`] first (the strip docks under the Ribbon),
+/// else [`Home::Pane`].
+#[cfg(feature = "gui-tests")]
+fn combo_candidates<'a>(
+    tree: &'a egui::accesskit::TreeUpdate,
+    combo_label: &str,
+    home: Home,
+) -> Vec<(f64, &'a egui::accesskit::Node)> {
+    use egui::accesskit::Role;
+    let named = format!("{combo_label}: ");
+    let mut candidates: Vec<(f64, &egui::accesskit::Node)> = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| {
+            n.role() == Role::ComboBox
+                && n.label()
+                    .is_some_and(|l| l == combo_label || l.starts_with(&named))
+        })
+        .filter_map(|n| Some((n.bounds()?.y0, n)))
+        .collect();
+    candidates.sort_by(|a, b| match home {
+        Home::Strip => a.0.total_cmp(&b.0),
+        Home::Pane => b.0.total_cmp(&a.0),
+    });
+    candidates
+}
+
+/// The bounds of the `combo_label` combo, by the home `home` selects.
+#[cfg(feature = "gui-tests")]
+fn combo_bounds(
+    app: &mut crate::Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    combo_label: &str,
+    home: Home,
+) -> egui::accesskit::Rect {
+    let tree = crate::animation::tests::tree(app, ctx, size);
+    let candidates = combo_candidates(&tree, combo_label, home);
+    let (_, n) = candidates
+        .first()
+        .unwrap_or_else(|| panic!("no {combo_label} combo"));
+    n.bounds().expect("the combo has bounds")
+}
+
+/// The value the `combo_label` combo shows in `tree`, by the home `home`
+/// selects: its accessible value ("Last" for the latest saved time).
+#[cfg(feature = "gui-tests")]
+fn combo_value(
+    tree: &egui::accesskit::TreeUpdate,
+    combo_label: &str,
+    home: Home,
+) -> Option<String> {
+    let candidates = combo_candidates(tree, combo_label, home);
+    let (_, n) = candidates.first()?;
+    Some(n.value()?.to_owned())
+}
+
+/// The Button nodes in `tree` as (label, rect), in tree order: the
+/// popup's items are among them while a combo is open.
+#[cfg(feature = "gui-tests")]
+fn buttons(tree: &egui::accesskit::TreeUpdate) -> Vec<(&str, egui::accesskit::Rect)> {
+    use egui::accesskit::Role;
+    tree.nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| n.role() == Role::Button)
+        .filter_map(|n| Some((n.label()?, n.bounds()?)))
+        .collect()
+}
+
+/// The choices the `combo_label` combo offers while open, top to bottom:
+/// open it with a click, and the popup's items are the Button labels the
+/// window did not have before, in y order. Escape closes it again without
+/// choosing.
+#[cfg(feature = "gui-tests")]
+fn combo_choices(
+    app: &mut crate::Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    combo_label: &str,
+    home: Home,
+) -> Vec<String> {
+    use crate::stage_layout_tests::press;
+    let tree = crate::animation::tests::tree(app, ctx, size);
+    let before: Vec<String> = buttons(&tree)
+        .into_iter()
+        .map(|(label, _)| label.to_owned())
+        .collect();
+    let at = combo_centre(combo_bounds(app, ctx, size, combo_label, home));
+    click_with(app, ctx, size, at, egui::PointerButton::Primary);
+    // A frame for the popup to lay out.
+    frame_at_size(app, ctx, size);
+    let tree = crate::animation::tests::tree(app, ctx, size);
+    let after = buttons(&tree);
+    let mut items: Vec<(f64, String)> = after
+        .into_iter()
+        .filter(|(label, _)| !before.iter().any(|b| b == *label))
+        .map(|(label, b)| (b.y0, label.to_owned()))
+        .collect();
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+    press(app, ctx, size, egui::Key::Escape, egui::Modifiers::NONE);
+    frame_at_size(app, ctx, size);
+    items.into_iter().map(|(_, label)| label).collect()
+}
+
+/// Presses and releases the primary button at `at`, one frame each, and
+/// stops: no frame follows the release, so a combo item's choice handler
+/// has run but nothing has collected its result yet.
+#[cfg(feature = "gui-tests")]
+fn press_release_at(
+    app: &mut crate::Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    at: egui::Pos2,
+) {
+    for pressed in [true, false] {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events: vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+    }
+}
+
+/// Picks `item` in the `combo_label` combo, by pointer: the combo opens
+/// and the item is clicked, stopping at the release frame — the pick's
+/// handler has run by then, so the caller can see the reload it started
+/// still in flight.
+#[cfg(feature = "gui-tests")]
+fn pick(
+    app: &mut crate::Workspace,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    combo_label: &str,
+    item: &str,
+    home: Home,
+) {
+    let combo = combo_bounds(app, ctx, size, combo_label, home);
+    let at = combo_centre(combo);
+    click_with(app, ctx, size, at, egui::PointerButton::Primary);
+    // A frame for the popup to lay out.
+    frame_at_size(app, ctx, size);
+    let tree = crate::animation::tests::tree(app, ctx, size);
+    let item_at = buttons(&tree)
+        .into_iter()
+        .find(|(label, b)| *label == item && b.y0 > combo.y1)
+        .map(|(_, b)| combo_centre(b))
+        .unwrap_or_else(|| panic!("no {item} in the {combo_label} popup"));
+    press_release_at(app, ctx, size, item_at);
+}
