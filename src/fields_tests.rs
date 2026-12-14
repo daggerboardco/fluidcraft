@@ -625,3 +625,130 @@ fn progress_total_covers_mesh_and_field_up_front() {
         "{after_field}"
     );
 }
+
+
+/// #334: the whole-model vector arrows. One arrow per cell whose vector is
+/// non-zero, drawn as three strokes `((start, end), normalised magnitude)`:
+/// the shaft from the cell's centre along the vector, and two arrowhead
+/// strokes that meet the shaft's tip. The shaft's length grows with the
+/// magnitude; the normalised magnitude spans 0 at the smallest to 1 at the
+/// largest, 0.5 when every magnitude is equal. A cell whose vector is zero
+/// draws no arrow.
+#[test]
+fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
+    let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
+    // Cell c sits at (0.5 + i, 0.5 + j, 0.25 + 0.5 k), c = i + 3 j + 6 k.
+    let centre = |c: usize| {
+        [
+            0.5 + (c % 3) as f64,
+            0.5 + (c / 3 % 2) as f64,
+            0.25 + 0.5 * (c / 6) as f64,
+        ]
+    };
+    let near = |a: &[f64; 3], b: &[f64; 3]| {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    };
+    // +x arrows with magnitudes c + 1, except cell 3's zero vector.
+    let u: Vec<[f64; 3]> = (0..mesh.cells)
+        .map(|c| {
+            if c == 3 {
+                [0.0; 3]
+            } else {
+                [c as f64 + 1.0, 0.0, 0.0]
+            }
+        })
+        .collect();
+    let arrows = vector_arrows(&mesh, &u);
+
+    // Three strokes per non-zero cell: the shaft and two arrowheads.
+    assert_eq!(arrows.len(), 11 * 3, "one arrow per non-zero cell");
+
+    // The zero-vector cell draws nothing: no stroke starts or ends there.
+    let z = centre(3);
+    assert!(
+        !arrows
+            .iter()
+            .any(|((a, b), _)| near(a, &z) || near(b, &z)),
+        "the zero-vector cell draws no arrow"
+    );
+
+    let spacing = (3.0 * 2.0 * 1.0 / mesh.cells as f64).cbrt();
+    let mut norms: Vec<(f64, f64)> = Vec::new(); // (magnitude, normalised)
+    for c in 0..mesh.cells {
+        if c == 3 {
+            continue;
+        }
+        let z = centre(c);
+        let m = u[c][0];
+        // The shaft: the one stroke starting at the cell's centre.
+        let shafts: Vec<&((([f64; 3], [f64; 3]), f64))> = arrows
+            .iter()
+            .filter(|((a, _), _)| near(a, &z))
+            .collect();
+        assert_eq!(shafts.len(), 1, "cell {c}: one shaft starts at its centre");
+        let ((a, b), t) = shafts[0];
+        assert!(near(a, &z), "cell {c}: the shaft starts at its centre");
+        assert!(b[0] > a[0], "cell {c}: the shaft points along +x");
+        assert!(
+            (b[1] - a[1]).abs() < 1e-9 && (b[2] - a[2]).abs() < 1e-9,
+            "cell {c}: the shaft points along the vector"
+        );
+        let len = (b[0] - a[0]).abs();
+        assert!(
+            (0.05..3.0).contains(&(len / spacing)),
+            "cell {c}: the shaft length {len} is a sensible few spacings"
+        );
+        // The arrowheads: two strokes ending at the shaft's tip and starting
+        // elsewhere, each shorter than the shaft.
+        let heads: Vec<&((([f64; 3], [f64; 3]), f64))> = arrows
+            .iter()
+            .filter(|((s, e), _)| near(e, b) && !near(s, &z))
+            .collect();
+        assert_eq!(heads.len(), 2, "cell {c}: two arrowheads meet the tip");
+        for ((s, e), ht) in heads {
+            assert!(
+                (ht - t).abs() < 1e-12,
+                "cell {c}: the arrowhead carries the shaft's magnitude"
+            );
+            let head_len = ((s[0] - e[0]).powi(2)
+                + (s[1] - e[1]).powi(2)
+                + (s[2] - e[2]).powi(2))
+            .sqrt();
+            assert!(
+                head_len < len && head_len > 0.0,
+                "cell {c}: the arrowhead is a sensible stroke"
+            );
+        }
+        norms.push((m, *t));
+    }
+    // The normalised magnitude spans 0..1 and grows with the magnitude.
+    norms.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(norms[0].1.abs() < 1e-12, "the smallest magnitude is 0");
+    assert!(
+        (norms.last().unwrap().1 - 1.0).abs() < 1e-12,
+        "the largest magnitude is 1"
+    );
+    for w in norms.windows(2) {
+        assert!(w[0].1 < w[1].1, "the normalised magnitude grows");
+    }
+}
+
+/// #334: when every magnitude is equal, every arrow's normalised magnitude
+/// is 0.5; a zero field draws no arrows.
+#[test]
+fn vector_arrows_normalise_a_uniform_field_to_half() {
+    let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
+    let uniform: Vec<[f64; 3]> = vec![[2.0, 0.0, 0.0]; mesh.cells];
+    let arrows = vector_arrows(&mesh, &uniform);
+    assert_eq!(arrows.len(), mesh.cells * 3);
+    assert!(
+        arrows.iter().all(|(_, t)| (*t - 0.5).abs() < 1e-12),
+        "a uniform field is halfway up its own range"
+    );
+    let zero: Vec<[f64; 3]> = vec![[0.0; 3]; mesh.cells];
+    assert!(
+        vector_arrows(&mesh, &zero).is_empty(),
+        "a zero field draws no arrows"
+    );
+}
+

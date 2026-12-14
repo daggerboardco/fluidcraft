@@ -670,6 +670,123 @@ fn load_vectors_inner(
     Ok(values)
 }
 
+/// The cell centres of a mesh: the mean of every face's points, attributed
+/// to the face's owner cell. For hexahedral cells this is the cell centre:
+/// each corner is shared by three of the cell's faces, so the mean of the
+/// face points is the mean of the corners.
+fn cell_centres(mesh: &Mesh) -> Vec<[f64; 3]> {
+    // The cell's corners are the union of its faces' points, and their mean
+    // is the cell centre for a hex cell. An internal face is attributed to
+    // both its owner and its neighbour (the neighbour array covers the
+    // internal faces, which come first), so every face of every cell is
+    // seen by that cell.
+    let mut corners: Vec<std::collections::BTreeSet<u32>> =
+        (0..mesh.cells).map(|_| Default::default()).collect();
+    for f in 0..mesh.faces.len() {
+        let o = mesh.owner[f] as usize;
+        if o >= mesh.cells {
+            continue;
+        }
+        corners[o].extend(mesh.faces.face(f).iter().copied());
+        if let Some(&n) = mesh.neighbour.get(f) {
+            if (n as usize) < mesh.cells {
+                corners[n as usize].extend(mesh.faces.face(f).iter().copied());
+            }
+        }
+    }
+    corners
+        .iter()
+        .map(|set| {
+            let mut sum = [0.0; 3];
+            let mut n = 0;
+            for &p in set {
+                let pt = mesh.points[p as usize];
+                for a in 0..3 {
+                    sum[a] += pt[a];
+                }
+                n += 1;
+            }
+            let n = n as f64;
+            [sum[0] / n, sum[1] / n, sum[2] / n]
+        })
+        .collect()
+}
+
+/// #334: the whole-model vector arrows — one arrow per cell whose vector is
+/// non-zero, as three strokes `((start, end), normalised magnitude)`: the
+/// shaft from the cell's centre along the vector, and two arrowhead strokes
+/// meeting the shaft's tip. The shaft's length grows with the magnitude;
+/// the normalised magnitude spans 0 at the smallest to 1 at the largest,
+/// 0.5 when every magnitude is equal. A cell whose vector is zero draws no
+/// arrow.
+pub fn vector_arrows(
+    mesh: &Mesh,
+    vectors: &[[f64; 3]],
+) -> Vec<(([f64; 3], [f64; 3]), f64)> {
+    let centres = cell_centres(mesh);
+    let mags: Vec<f64> = vectors
+        .iter()
+        .map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
+        .collect();
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    for &m in &mags {
+        if m > 0.0 {
+            min = min.min(m);
+            max = max.max(m);
+        }
+    }
+    if min > max {
+        return Vec::new(); // every vector is zero: nothing to draw
+    }
+    let uniform = (max - min).abs() < 1e-12;
+    let size: f64 = (0..3)
+        .map(|a| mesh.bounds[1][a] - mesh.bounds[0][a])
+        .product();
+    let spacing = (size / mesh.cells.max(1) as f64).cbrt();
+    let mut arrows = Vec::new();
+    for (c, v) in vectors.iter().enumerate() {
+        let m = mags[c];
+        if m <= 0.0 {
+            continue;
+        }
+        let t = if uniform {
+            0.5
+        } else {
+            (m - min) / (max - min)
+        };
+        let d = [v[0] / m, v[1] / m, v[2] / m];
+        // Any direction across the vector: cross with z, or with x when the
+        // vector is along z.
+        let axis = if d[2].abs() < 0.9 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let mut perp = [
+            d[1] * axis[2] - d[2] * axis[1],
+            d[2] * axis[0] - d[0] * axis[2],
+            d[0] * axis[1] - d[1] * axis[0],
+        ];
+        let pn = (perp[0] * perp[0] + perp[1] * perp[1] + perp[2] * perp[2]).sqrt();
+        perp = [perp[0] / pn, perp[1] / pn, perp[2] / pn];
+        let centre = centres[c];
+        let len = spacing * (0.5 + 0.7 * t);
+        let tip = [centre[0] + d[0] * len, centre[1] + d[1] * len, centre[2] + d[2] * len];
+        arrows.push(((centre, tip), t));
+        let (hl, hw) = (0.35 * len, 0.25 * len);
+        for sign in [1.0, -1.0] {
+            let start = [
+                tip[0] - d[0] * hl + sign * perp[0] * hw,
+                tip[1] - d[1] * hl + sign * perp[1] * hw,
+                tip[2] - d[2] * hl + sign * perp[2] * hw,
+            ];
+            arrows.push(((start, tip), t));
+        }
+    }
+    arrows
+}
+
 #[cfg(test)]
 #[path = "fields_tests.rs"]
 mod tests;
