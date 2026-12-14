@@ -121,8 +121,10 @@ impl View {
                 title: format!("{} [{}]", data.label(), self.shown_symbol(data)),
                 range: scene.range.map(|v| self.shown(data, v)),
                 label: scene.range_label.clone(),
+                colouring: self.legend_options.colouring(),
             },
             camera: (self.orientation(), self.zoom, self.pan),
+            colouring: self.legend_options.colouring(),
         })
     }
 

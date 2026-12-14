@@ -138,15 +138,35 @@ fn wait(view: &mut View, ctx: &egui::Context, case: &str) {
 
 /// The scene of one slice, its range its own.
 fn one_slice_scene(mesh: &Mesh, section: &Section, field: &Field, boundary: Boundary) -> Scene {
+    scene_with(mesh, section, field, boundary, &Colouring::default())
+}
+
+/// [`one_slice_scene`], coloured and labelled by `colouring` (#328, #329).
+fn scene_with(
+    mesh: &Mesh,
+    section: &Section,
+    field: &Field,
+    boundary: Boundary,
+    colouring: &Colouring,
+) -> Scene {
     let key = SceneKey {
         sections: vec![],
         field: 0,
         boundary,
         range: None,
         user_range: None,
+        colouring: *colouring,
     };
     let range = scene_range(mesh, &[(0, section)], None, field, boundary);
-    build_scene(mesh, &[(0, section)], range, field, boundary, key)
+    build_scene(
+        mesh,
+        &[(0, section)],
+        range,
+        field,
+        boundary,
+        key,
+        colouring,
+    )
 }
 
 #[test]
@@ -223,6 +243,210 @@ fn scene_colours_the_section_and_shows_boundary_patches() {
         vec2(400.0, 300.0)
     )
     .contains(v.pos)));
+}
+
+/// #328: Levels colours the applied range in discrete gradations — the
+/// values of one band share a colour, values of different bands differ —
+/// where Continuous colours every value its own step of the spectrum.
+#[test]
+fn levels_colour_the_range_in_discrete_gradations() {
+    let view = loaded("saved-case");
+    let (mesh, section, field) = (
+        view.mesh.clone().unwrap(),
+        view.section().unwrap(),
+        view.data.clone().unwrap(),
+    );
+    // Four bands over the range 0..7: the cell values 0..7 fall in bands
+    // 0,0,1,1,2,2,3,3.
+    let levels = Colouring {
+        levels: true,
+        max_labels: 4,
+        ..Default::default()
+    };
+    let scene = scene_with(&mesh, &section, &field, Boundary::Off, &levels);
+    // One colour per drawn cell polygon: its centroid vertex.
+    let cells: Vec<Color32> = scene.colors.iter().step_by(5).copied().collect();
+    assert_eq!(cells.len(), 8, "eight cells, one colour each");
+    assert_eq!(cells[0], cells[1], "one band, one colour");
+    assert_eq!(cells[2], cells[3]);
+    assert_ne!(cells[0], cells[2], "different bands, different colours");
+    // Continuous: every value its own step.
+    let smooth = one_slice_scene(&mesh, &section, &field, Boundary::Off);
+    let cells: Vec<Color32> = smooth.colors.iter().step_by(5).copied().collect();
+    for pair in cells.windows(2) {
+        assert_ne!(pair[0], pair[1], "Continuous keeps the gradations apart");
+    }
+}
+
+/// #328: the colour options recolour the scene: Inverted reverses the
+/// spectrum, the grey ramps go black to white and back.
+#[test]
+fn colour_options_change_the_scene_colours() {
+    let view = loaded("saved-case");
+    let (mesh, section, field) = (
+        view.mesh.clone().unwrap(),
+        view.section().unwrap(),
+        view.data.clone().unwrap(),
+    );
+    let normal = one_slice_scene(&mesh, &section, &field, Boundary::Off);
+    assert_eq!(
+        normal.colors[0],
+        color(0.0),
+        "the lowest value is the dark end"
+    );
+    let inverted = scene_with(
+        &mesh,
+        &section,
+        &field,
+        Boundary::Off,
+        &Colouring {
+            color: ColorOption::Inverted,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        inverted.colors[0],
+        color(1.0),
+        "Inverted reverses the spectrum"
+    );
+    let grey = scene_with(
+        &mesh,
+        &section,
+        &field,
+        Boundary::Off,
+        &Colouring {
+            color: ColorOption::BlackToWhite,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        grey.colors[0],
+        Color32::from_gray(0),
+        "black at the low end"
+    );
+    assert_eq!(
+        *grey.colors.last().unwrap(),
+        Color32::from_gray(255),
+        "white at the high end"
+    );
+}
+
+/// #328: the Contours toggle draws a line on each edge shared by cells of
+/// differing gradations, and nothing without it.
+#[test]
+fn contours_line_the_edges_between_differing_gradations() {
+    let view = loaded("saved-case");
+    let (mesh, section, field) = (
+        view.mesh.clone().unwrap(),
+        view.section().unwrap(),
+        view.data.clone().unwrap(),
+    );
+    let on = scene_with(
+        &mesh,
+        &section,
+        &field,
+        Boundary::Off,
+        &Colouring {
+            levels: true,
+            max_labels: 4,
+            contours: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        !on.contours.is_empty(),
+        "the gradation boundaries are lined"
+    );
+    assert!(
+        on.contours.iter().all(|[a, b]| a != b),
+        "every contour line has length"
+    );
+    let off = scene_with(
+        &mesh,
+        &section,
+        &field,
+        Boundary::Off,
+        &Colouring {
+            levels: true,
+            max_labels: 4,
+            ..Default::default()
+        },
+    );
+    assert!(off.contours.is_empty(), "no lines without the toggle");
+}
+
+/// #328, #329: the legend's labels auto-adjust to the bar's height at the
+/// setting's pixel spacing and never exceed Max labels; Levels labels the
+/// gradation boundaries; the decimal-places setting formats them.
+#[test]
+fn legend_labels_auto_adjust_and_respect_the_settings() {
+    let plain = Colouring::default();
+    // A 200 px bar at 24 px spacing fits eight labels.
+    let ts = plain.label_ts(200.0);
+    assert_eq!(ts.len(), 8);
+    assert_eq!(*ts.first().unwrap(), 0.0);
+    assert_eq!(*ts.last().unwrap(), 1.0);
+    // A tighter spacing asks for more; Max labels caps it.
+    let tight = Colouring {
+        min_pixels: 8,
+        ..Default::default()
+    };
+    assert_eq!(tight.label_ts(200.0).len(), 8);
+    // A coarse spacing asks for fewer; both ends stay.
+    let loose = Colouring {
+        min_pixels: 100,
+        ..Default::default()
+    };
+    assert_eq!(loose.label_ts(200.0), vec![0.0, 1.0]);
+    // Levels labels the gradation boundaries, both ends kept.
+    let levels = Colouring {
+        levels: true,
+        max_labels: 4,
+        ..Default::default()
+    };
+    assert_eq!(levels.label_ts(200.0), vec![0.0, 0.25, 0.75, 1.0]);
+    // The decimal places format a label in the legend's unit.
+    assert_eq!(levels.format_label([0.0, 10.0], 0.5), "5.00");
+    let whole = Colouring {
+        decimals: 0,
+        ..Default::default()
+    };
+    assert_eq!(whole.format_label([0.0, 10.0], 0.3), "3");
+}
+
+/// #328, #329: the groups' Reset buttons restore the default colouring
+/// and the default label settings, each leaving the other group alone.
+#[test]
+fn the_group_resets_restore_the_defaults() {
+    let mut opts = options::LegendOptions::default();
+    opts.colouring.levels = true;
+    opts.colouring.max_labels = 20;
+    opts.colouring.color = ColorOption::WhiteToBlack;
+    opts.colouring.contours = true;
+    opts.colouring.min_pixels = 80;
+    opts.colouring.decimals = 7;
+    opts.reset_colours();
+    assert!(
+        !opts.colouring.levels
+            && opts.colouring.max_labels == Colouring::default().max_labels
+            && opts.colouring.color == ColorOption::Normal
+            && !opts.colouring.contours,
+        "the colouring group is back to its defaults"
+    );
+    assert_eq!(
+        (opts.colouring.min_pixels, opts.colouring.decimals),
+        (80, 7),
+        "the label format group is left alone"
+    );
+    opts.reset_labels();
+    assert_eq!(
+        (opts.colouring.min_pixels, opts.colouring.decimals),
+        (
+            Colouring::default().min_pixels,
+            Colouring::default().decimals
+        ),
+        "the label format group is back to its defaults"
+    );
 }
 
 #[test]
@@ -1543,6 +1767,53 @@ fn the_global_tool_strip_offers_quantity_and_time_at_both_sizes() {
         );
         let tree = draw(&mut app, vec![]);
         assert!(!tree_node(&tree, "Plane").is_disabled(), "{size:?}");
+    }
+}
+
+/// The legend's Options dialog (#328, #329): the "Levels and coloring"
+/// and "Label format" groups — Continuous/Levels, Max labels, Colour
+/// options, Contours, Min pixels between labels and Number of decimal
+/// places — each with its Reset; choosing Levels rebuilds the scene in
+/// discrete gradations.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_options_dialog_offers_levels_and_label_format_at_both_sizes() {
+    use crate::stage_layout_tests::click_named;
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        let ctx = crate::stage_layout_tests::context();
+        let (mut app, draw) = results_app(&ctx, size);
+        draw(&mut app, vec![]);
+        // Open as the #309 route does: the legend's right-click menu. The
+        // task pane's button is below the fold at 900×600.
+        let legend = app.fields.legend.expect("a legend").center();
+        click_with(&mut app, &ctx, size, legend, egui::PointerButton::Secondary);
+        let tree = draw(&mut app, vec![]);
+        tree_node(&tree, "Options");
+        assert!(click_named(&mut app, &ctx, size, "Options"), "{size:?}");
+        let tree = draw(&mut app, vec![]);
+        tree_node(&tree, "Continuous");
+        tree_node(&tree, "Levels");
+        tree_node(&tree, "Max labels");
+        tree_node(&tree, "Colour options");
+        tree_node(&tree, "Contours");
+        tree_node(&tree, "Min pixels between labels");
+        tree_node(&tree, "Number of decimal places");
+        // Levels: the scene is rebuilt in discrete gradations (#328).
+        assert!(click_named(&mut app, &ctx, size, "Levels"), "{size:?}");
+        draw(&mut app, vec![]);
+        assert!(
+            app.fields.legend_options.colouring.levels,
+            "{size:?}: Levels is chosen"
+        );
+        let scene = app.fields.scene.as_ref().expect("a scene");
+        assert!(scene.key.colouring.levels, "{size:?}: the scene follows");
+        // The Contours toggle (#328).
+        assert!(click_named(&mut app, &ctx, size, "Contours"), "{size:?}");
+        draw(&mut app, vec![]);
+        assert!(
+            app.fields.legend_options.colouring.contours,
+            "{size:?}: Contours is ticked"
+        );
     }
 }
 
