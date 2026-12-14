@@ -337,6 +337,18 @@ impl Animation {
         self.phase = Phase::Configuring(Box::new(Dialog::new(source, times)));
     }
 
+    /// Close the Animation's dialog while it configures, if it is open
+    /// (#326): opening the Global panel closes the other open results
+    /// dialogs. Returns whether a dialog was closed.
+    pub(super) fn cancel_configuring(&mut self) -> bool {
+        if matches!(self.phase, Phase::Configuring(_)) {
+            self.phase = Phase::Inactive;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Ends the Animation from any state, freeing its frames: `shown` gets
     /// back the result shown before. Returns what to say, if anything was
     /// active.

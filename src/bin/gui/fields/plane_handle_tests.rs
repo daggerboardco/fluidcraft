@@ -129,12 +129,15 @@ fn clicking_a_plane_selects_it_and_its_row_and_the_row_selects_it_in_the_view() 
             "{}",
             app.fields.status
         );
-        // A long tree scrolls (#182): the Results rows as shown.
+        // A long tree scrolls (#182): the Results rows as shown. The
+        // strip under the Ribbon leaves the tree shorter, so the last
+        // slice row is revealed; Results and the rows above it follow.
+        let last = app.fields.slices.items().last().unwrap().id;
         let t = crate::stage_layout_tests::reveal_row(
             &mut app,
             &ctx,
             size,
-            crate::study_tree::Branch::Results.id(),
+            crate::study_tree::slice_row_id(last),
         )
         .platform_output
         .accesskit_update

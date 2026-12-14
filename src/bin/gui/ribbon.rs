@@ -29,9 +29,18 @@ impl Tab {
     }
 }
 
+/// A Ribbon button that opens a tool strip docked under the Ribbon instead
+/// of a study-tree row (#326: the Results tab's Global).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Panel {
+    /// The Global tool: the whole-model result quantity and saved time.
+    Global,
+}
+
 /// One Ribbon button: the tree row it opens, or None while its tool is not
 /// built (greyed out), with what the tooltip says then; or the tree row
-/// whose menu action it runs (`action`).
+/// whose menu action it runs (`action`); or the tool strip it opens
+/// (`panel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Tool {
     pub(super) label: &'static str,
@@ -40,6 +49,9 @@ pub(super) struct Tool {
     /// The action of `opens`'s right-click menu the button runs, if it
     /// runs one rather than selecting the row.
     pub(super) action: Option<&'static str>,
+    /// The tool strip the button opens, if it opens one rather than a
+    /// tree row (#326).
+    pub(super) panel: Option<Panel>,
 }
 
 const fn tool(label: &'static str, opens: Branch) -> Tool {
@@ -48,6 +60,7 @@ const fn tool(label: &'static str, opens: Branch) -> Tool {
         opens: Some(opens),
         later: "",
         action: None,
+        panel: None,
     }
 }
 
@@ -57,6 +70,7 @@ const fn action(label: &'static str, row: Branch, action: &'static str) -> Tool 
         opens: Some(row),
         later: "",
         action: Some(action),
+        panel: None,
     }
 }
 
@@ -66,6 +80,17 @@ const fn later(label: &'static str, later: &'static str) -> Tool {
         opens: None,
         later,
         action: None,
+        panel: None,
+    }
+}
+
+const fn panel_tool(label: &'static str, panel: Panel) -> Tool {
+    Tool {
+        label,
+        opens: None,
+        later: "",
+        action: None,
+        panel: Some(panel),
     }
 }
 
@@ -94,7 +119,7 @@ pub(super) const SETUP: [Tool; 8] = [
 
 /// The Results tab.
 pub(super) const RESULTS_TOOLS: [Tool; 6] = [
-    later("Global", LATER),
+    panel_tool("Global", Panel::Global),
     tool("Planes", Branch::Results),
     later("Iso Surfaces", LATER),
     later("Traces", LATER),
@@ -129,6 +154,7 @@ impl Workspace {
         let selected = self.selected_branch();
         let mut chosen = None;
         let mut run: Option<(Branch, &str)> = None;
+        let mut panel = None;
         ui.horizontal(|ui| {
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -157,12 +183,15 @@ impl Workspace {
             );
             ui.separator();
             for tool in tools(self.ribbon.tab) {
-                let on = tool.action.is_none() && tool.opens.is_some_and(|b| b == selected);
+                let on = match tool.panel {
+                    Some(Panel::Global) => self.fields.global.open,
+                    None => tool.action.is_none() && tool.opens.is_some_and(|b| b == selected),
+                };
                 // Internal flow has no External volume.
                 let applies = tool.action != Some(super::geometry_dialogs::action::EXTERNAL_VOLUME)
                     || !self.domain.internal();
                 let response = ui.add_enabled(
-                    enabled && applies && tool.opens.is_some(),
+                    enabled && applies && (tool.opens.is_some() || tool.panel.is_some()),
                     egui::Button::selectable(on, tool.label),
                 );
                 let response = if applies {
@@ -172,27 +201,40 @@ impl Workspace {
                         "External flow only: Internal flow has no External volume.",
                     )
                 };
-                let response = match (tool.opens, tool.action) {
-                    (Some(branch), Some(_)) => response.on_hover_text(format!(
+                let response = match (tool.opens, tool.panel, tool.action) {
+                    (Some(branch), None, Some(_)) => response.on_hover_text(format!(
                         "{}… (also right-click {})",
                         tool.label,
                         branch.title()
                     )),
-                    (Some(branch), None) => {
+                    (Some(branch), None, None) => {
                         response.on_hover_text(format!("Open {}", branch.title()))
                     }
-                    (None, _) => response.on_disabled_hover_text(tool.later),
+                    (None, Some(_), _) => response.on_hover_text("Open the Global tool"),
+                    // A tool opens a tree row or a panel, never both.
+                    (Some(_), Some(_), _) => response,
+                    (None, None, _) => response.on_disabled_hover_text(tool.later),
                 };
-                let description = match (tool.opens, tool.action) {
-                    (Some(branch), Some(_)) => format!(
+                let description = match (tool.opens, tool.panel, tool.action) {
+                    (Some(branch), None, Some(_)) => format!(
                         "The same as right-click {} → {}…",
                         branch.title(),
                         tool.label
                     ),
-                    (Some(branch), None) => {
+                    (Some(branch), None, None) => {
                         format!("Opens {} in the Design study tree", branch.title())
                     }
-                    (None, _) => tool.later.to_owned(),
+                    (None, Some(_), _) => {
+                        if self.fields.global.open {
+                            "The Global tool is open: saved results cannot be modified".to_owned()
+                        } else {
+                            "Opens the Global tool: the whole-model result quantity and saved time"
+                                .to_owned()
+                        }
+                    }
+                    // A tool opens a tree row or a panel, never both.
+                    (Some(_), Some(_), _) => String::new(),
+                    (None, None, _) => tool.later.to_owned(),
                 };
                 ui.ctx().accesskit_node_builder(response.id, |n| {
                     n.set_description(description);
@@ -200,11 +242,17 @@ impl Workspace {
                 if response.clicked() {
                     match tool.action {
                         Some(action) => run = tool.opens.map(|branch| (branch, action)),
-                        None => chosen = tool.opens.map(|branch| (branch, response.id)),
+                        None => match tool.opens {
+                            Some(branch) => chosen = Some((branch, response.id)),
+                            None => panel = tool.panel,
+                        },
                     }
                 }
             }
         });
+        if let Some(Panel::Global) = panel {
+            self.open_global_tool();
+        }
         if let Some((branch, button)) = chosen {
             self.select_branch(branch);
             // Materials opens its dialog, as right-click → Edit material…
@@ -244,6 +292,20 @@ impl Workspace {
             None => {}
         }
     }
+
+    /// The Global tool (#326): toggle its strip under the Ribbon on the
+    /// Results stage, closing the other open results dialogs when it opens,
+    /// and announce that saved results cannot be modified while it is open.
+    fn open_global_tool(&mut self) {
+        if self.fields.global.open {
+            // The tool is a toggle: clicking it again closes the strip.
+            self.fields.close_global();
+            return;
+        }
+        // The strip lives on the Results stage: go there, as Planes does.
+        self.select_branch(Branch::Results);
+        self.fields.open_global();
+    }
 }
 
 #[cfg(test)]
@@ -277,9 +339,14 @@ mod tests {
                 "Summary"
             ]
         );
-        // Every tool not built yet says so.
+        // Every tool not built yet says so; a built tool opens a tree row or
+        // a panel (#326).
         for tool in SETUP.iter().chain(&RESULTS_TOOLS) {
-            assert_eq!(tool.opens.is_none(), !tool.later.is_empty(), "{tool:?}");
+            assert_eq!(
+                tool.opens.is_some() || tool.panel.is_some(),
+                tool.later.is_empty(),
+                "{tool:?}"
+            );
         }
     }
 }

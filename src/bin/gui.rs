@@ -1179,7 +1179,7 @@ impl Workspace {
     // user has chosen another control in the meantime.
     fn operation_focus(&mut self, ctx: &egui::Context) {
         // A native STEP/folder chooser also disables its activating control.
-        // A saved-field read disables Load saved field until it ends.
+        // A saved-field read disables the results controls until it ends.
         let working = self.job.is_some()
             || self.fields.reading()
             || (self.documents.persisting() && !self.documents.recovering())
@@ -2481,6 +2481,17 @@ impl Workspace {
         // between and a status area below. Branches are chosen in the tree or
         // with the Ribbon's buttons (#146).
         egui::Panel::top("ribbon").show(root, |ui| self.ribbon(ui));
+        // The Results tools' strip docked directly under the Ribbon
+        // (#326, #327): the Global tool's whole-model picks, or the
+        // Planes tool's slice controls.
+        if self.stage == RESULTS && self.fields.strip_active() {
+            egui::Panel::top("results_tools").show(root, |ui| {
+                let case = self.result_case().to_owned();
+                let locked = !self.case_editable() || case.is_empty();
+                let discard = self.discard_saved_field(&case);
+                self.fields.results_strip(ui, &case, locked, discard);
+            });
+        }
         egui::Panel::bottom("run")
             .resizable(true)
             // Room for the Output bar's messages or plot (#32).

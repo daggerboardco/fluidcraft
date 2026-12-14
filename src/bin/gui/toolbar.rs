@@ -419,9 +419,18 @@ impl Workspace {
             if self.stage == RESULTS {
                 ui.separator();
                 let (rect, _) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::hover());
-                if kit::icon_button_at(ui, rect, "section", "Plane").clicked() {
-                    self.toolbar_slice();
-                }
+                // While the Global panel is open, the saved results cannot be
+                // modified (#326): no new Plane.
+                let read_only = self.fields.global_active();
+                ui.add_enabled_ui(!read_only, |ui| {
+                    let response = kit::icon_button_at(ui, rect, "section", "Plane");
+                    if response.clicked() {
+                        self.toolbar_slice();
+                    }
+                    if read_only {
+                        response.on_disabled_hover_text(fields::GLOBAL_MODE_ON);
+                    }
+                });
                 // The Animation controls, led by Animate, at the right end
                 // (#139, #137).
                 let locked = !self.case_editable();

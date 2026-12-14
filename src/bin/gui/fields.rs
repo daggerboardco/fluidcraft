@@ -61,6 +61,12 @@ pub(super) struct SliceRow {
 /// What the row says when a slice's plane misses the fluid.
 pub(super) const MISSES: &str = "Doesn't cut the fluid at this offset";
 
+/// While the Global panel (#326) is open, the saved results cannot be
+/// modified: the status says so, and the Plane tool is greyed out with it.
+pub(super) const GLOBAL_MODE_ON: &str = "Global mode active; saved results cannot be modified";
+/// What the status says when the Global panel closes (#326).
+pub(super) const GLOBAL_MODE_OFF: &str = "Global mode ended; saved results can be modified";
+
 /// How far past the mesh extent, as a fraction of it, a slice's offset
 /// slider reaches on each side.
 const OFFSET_MARGIN: f64 = 0.05;
@@ -156,10 +162,17 @@ pub struct View {
     pub(super) boundary_by_field: bool,
     // The offset slider is being dragged: announce when it is released.
     adjusting: bool,
+    // The Planes strip's controls-row height, measured while the controls
+    // are shown: the empty strip reserves the same space, so the view below
+    // never resizes as planes come and go (#195).
+    strip_row_height: Option<f32>,
     // Announce the selected slice's summary once it settles.
     announce_section: bool,
     // Polite live-region announcement of the last outcome.
     pub(super) status: String,
+    // A note that preceded a load (an ended Animation, #326/#327): the
+    // load's announcements follow it until the sequence's last one keeps it.
+    pending_note: Option<String>,
     // Outcomes said so far; a repeat of the same text counts as new.
     said: u64,
     // What the live region shows, which outcome, and since when (STATUS_GAP).
@@ -193,6 +206,10 @@ pub struct View {
     /// The legend's Options dialog (#309), opened from the legend's
     /// right-click menu or its keyboard route in the task pane.
     legend_options: options::LegendOptions,
+    /// The Global panel (#326, #327): the whole-model result quantity and
+    /// saved time, opened from the Results tab's Global tool. While it is
+    /// open the saved results cannot be modified and the mode is announced.
+    pub global: global::Global,
     /// A drag on the compass, between frames (#131).
     compass_drag: solidcraft_ui_kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
@@ -331,6 +348,27 @@ impl View {
         self.status = text.into();
         self.said += 1;
     }
+    /// Says `text` while a load's announcements are running: a note that
+    /// preceded the load (an ended Animation) leads it, and is kept for the
+    /// sequence's last announcement.
+    fn say_during_load(&mut self, text: String) {
+        let prefix = self
+            .pending_note
+            .as_deref()
+            .map(|note| format!("{note} "))
+            .unwrap_or_default();
+        self.say(format!("{prefix}{text}"));
+    }
+    /// Says a load sequence's last announcement: the note that preceded the
+    /// load, if any, leads it and is kept no more.
+    fn say_after_load(&mut self, text: String) {
+        let prefix = self
+            .pending_note
+            .take()
+            .map(|note| format!("{note} "))
+            .unwrap_or_default();
+        self.say(format!("{prefix}{text}"));
+    }
     /// Collects a finished load or cut. Runs every frame on any stage.
     pub(super) fn collect(&mut self, ctx: &egui::Context) {
         self.poll(ctx);
@@ -341,6 +379,7 @@ impl View {
         self.clear_user_range();
         self.export.close();
         self.export.cancel();
+        self.pending_note = None;
         self.loading = None;
         self.cuts.clear();
         self.data = None;
@@ -361,7 +400,7 @@ impl View {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.loading = None;
                     self.error = "Loading stopped unexpectedly".into();
-                    self.say("Saved field unavailable — see error");
+                    self.say_after_load("Saved field unavailable — see error".into());
                 }
             }
         }
@@ -435,7 +474,15 @@ impl View {
                     mesh.cells
                 );
                 if !self.status.starts_with("Loading") {
-                    self.say(loaded);
+                    // A note that preceded this load leads the load's
+                    // announcements; the section's summary is the last one
+                    // and keeps it. With no plane there is no summary to
+                    // follow, so this is the last announcement.
+                    if self.slices.items().is_empty() {
+                        self.say_after_load(loaded);
+                    } else {
+                        self.say_during_load(loaded);
+                    }
                 }
                 self.mesh = Some(mesh);
                 self.data = Some(field);
@@ -448,17 +495,17 @@ impl View {
                         self.announce_section = false;
                         let summary = self.summary(id);
                         if !summary.is_empty() {
-                            self.say(summary);
+                            self.say_after_load(summary);
                         }
                     }
                 }
             }
             Err(e) if e.is::<fields::Cancelled>() => {
-                self.say("Loading cancelled");
+                self.say_after_load("Loading cancelled".into());
             }
             Err(e) => {
                 self.error = format!("{e:#}");
-                self.say("Saved field unavailable — see error");
+                self.say_after_load("Saved field unavailable — see error".into());
             }
         }
     }
@@ -738,7 +785,7 @@ impl View {
         {
             self.announce_section = false;
             if self.data.is_some() && !summary.is_empty() {
-                self.say(summary);
+                self.say_after_load(summary);
             }
         }
     }
@@ -1004,9 +1051,15 @@ impl View {
         }
     }
 
-    /// Says `note` before whatever the status says now.
+    /// Says `note` before whatever the status says now. A note that
+    /// precedes a load (an ended Animation, #326/#327) is kept for the
+    /// load's announcements: they follow it, and the sequence's last one
+    /// keeps it, so the outcome is not lost under the load's own notices.
     fn say_after(&mut self, note: Option<String>) {
         if let Some(note) = note {
+            if self.loading.is_some() {
+                self.pending_note = Some(note.clone());
+            }
             let now = std::mem::take(&mut self.status);
             self.say(if now.is_empty() {
                 note
@@ -1043,33 +1096,37 @@ impl View {
             if ui.button("Discover saved times").clicked() {
                 let note = self.end_animation_because("the saved times were found again");
                 self.discover(case);
+                // Choosing a time or field reloads at once, so Discover
+                // loads what it found: the latest saved time and the
+                // default field. The discovery's outcome leads the load's
+                // announcements, after the ended Animation's note.
+                let found = std::mem::take(&mut self.status);
+                if !self.time.is_empty() && self.fields.contains(&self.field) {
+                    let note = match (note, found.is_empty()) {
+                        (Some(note), false) => Some(format!("{note} {found}.")),
+                        (Some(note), true) => Some(note),
+                        (None, false) => Some(format!("{found}.")),
+                        (None, true) => None,
+                    };
+                    self.load(ui.ctx(), case);
+                    self.say_after(note);
+                } else {
+                    self.say(found);
+                }
+            }
+            // The saved time (#327), with a "Last" entry that selects the
+            // latest saved time: choosing one reloads the results for it
+            // at once, as the Global tool's strip does (#326).
+            let mut current = self.current_time_entry();
+            if super::accessibility::combo(ui, "Saved time", &mut current, &self.time_choices()) {
+                let note = self.choose_global_time(ui.ctx(), case, &current);
                 self.say_after(note);
             }
-            if super::accessibility::combo(ui, "Saved time", &mut self.time, &self.times) {
-                let note = self.end_animation_because("another saved time was chosen");
-                // A new time invalidates a user-specified range (#309).
-                self.clear_user_range();
-                self.data = None;
-                self.status.clear();
-                self.discover_fields(case);
-                self.say_after(note);
-            }
+            // The result quantity (#326): choosing one reloads and
+            // recolours it, as in the Global tool's strip.
             let items = self.fields.clone();
             if super::accessibility::combo(ui, "Field", &mut self.field, &items) {
-                let note = self.end_animation_because("another result was chosen");
-                // A new result invalidates a user-specified range (#309).
-                self.clear_user_range();
-                self.data = None;
-                self.status.clear();
-                self.say_after(note);
-            }
-            let ready = !self.time.is_empty() && !self.field.is_empty();
-            if ui
-                .add_enabled(ready, egui::Button::new("Load saved field"))
-                .clicked()
-            {
-                let note = self.end_animation_because("a saved field was loaded");
-                self.load(ui.ctx(), case);
+                let note = self.choose_global_field(ui.ctx(), case);
                 self.say_after(note);
             }
         });
@@ -1085,10 +1142,12 @@ impl View {
                 self.cancel_loading();
             }
         }
-        if let Some(mesh) = self.mesh.clone() {
+        if self.mesh.is_some() {
             ui.separator();
+            // The colour range and boundary settings, shared by every
+            // slice. The planes' own controls are in the Planes tool's
+            // strip under the Ribbon.
             ui.add_enabled_ui(!locked, |ui| {
-                self.slice_controls(ui, &mesh);
                 self.shared_controls(ui);
             });
             if self.announce_section && !self.adjusting {
@@ -1138,16 +1197,66 @@ impl View {
             // and re-adding the node would announce it again.
             |ui| super::accessibility::status(ui, &self.shown),
         );
+        // The Global tool's picks (#326, #327) live in the strip under the
+        // Ribbon; the task pane's Saved time and Field controls are the
+        // same state, reloading at once.
         if locked {
             ui.label("Inspection unavailable during case operations.");
         }
         ui.colored_label(Color32::LIGHT_RED, &self.error);
     }
 
+    /// The Results tools' strip under the Ribbon (#326, #327): the Global
+    /// tool's whole-model picks while it is open, else the Planes tool's
+    /// slice controls. `locked` disables the controls; `discard` drops the
+    /// loaded results when an operation that may change the saved case is
+    /// running.
+    pub fn results_strip(&mut self, ui: &mut egui::Ui, case: &str, locked: bool, discard: bool) {
+        self.synchronize(ui.ctx(), case, discard);
+        if self.global.open {
+            self.global_strip(ui, case, locked);
+        } else {
+            self.planes_strip(ui, locked);
+        }
+    }
+
+    /// The strip under the Ribbon has something to show: the Global tool is
+    /// open, or a saved field is loaded for the Planes tool's controls.
+    pub fn strip_active(&self) -> bool {
+        self.global.open || self.mesh.is_some()
+    }
+
+    /// The Planes tool's strip under the Ribbon: the slice chooser and the
+    /// selected slice's controls, out of the task pane. While the Global
+    /// tool is open the saved results cannot be modified (#326): the strip
+    /// then shows the Global tool, and the Plane tool stays disabled
+    /// wherever it is reachable.
+    fn planes_strip(&mut self, ui: &mut egui::Ui, locked: bool) {
+        let Some(mesh) = self.mesh.clone() else {
+            return;
+        };
+        if self.slices.items().is_empty() {
+            // Reserve the controls row's height so the strip — and the
+            // view below it — never changes size as planes come and go
+            // (#195).
+            ui.set_min_height(self.strip_row_height.unwrap_or(24.5));
+        }
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                self.slice_controls(ui, &mesh);
+            });
+        });
+        // Remember the controls row's height for the empty strip (#195).
+        if !self.slices.items().is_empty() {
+            self.strip_row_height = Some(ui.min_rect().height());
+        }
+    }
+
     /// The slice chooser and the selected slice's own controls.
     fn slice_controls(&mut self, ui: &mut egui::Ui, mesh: &Mesh) {
-        ui.strong("Planes");
         if self.slices.items().is_empty() {
+            // The notice stands in the controls row's place; the strip
+            // reserves the row's height around it (#195).
             ui.label("No planes. Plane on the View toolbar adds one.");
             return;
         }
@@ -1174,10 +1283,8 @@ impl View {
         };
         let slice = self.slices.get(id).cloned().unwrap();
         let mut visible = slice.visible;
-        if ui
-            .checkbox(&mut visible, format!("Show {}", slice.name))
-            .changed()
-        {
+        let cb = ui.checkbox(&mut visible, format!("Show {}", slice.name));
+        if cb.changed() {
             self.set_slice_visible(id, visible);
         }
         let (mut axis, mut offset) = (slice.axis, slice.offset);
@@ -1238,7 +1345,8 @@ impl View {
         if shown.to_bits() != exact.to_bits() {
             offset = length.to_metres(shown);
         }
-        if ui.button("Default plane").clicked() {
+        let dflt = ui.button("Default plane");
+        if dflt.clicked() {
             // #306: the view stays where it is, as on any plane change.
             (axis, offset) = section::default_plane(&mesh.bounds);
             self.announce_section = true;
@@ -1249,11 +1357,11 @@ impl View {
         if self.misses(id) {
             ui.label(MISSES);
         }
-        let summary = self.summary(id);
-        if !summary.is_empty() {
-            ui.label(summary);
-        }
-        if ui.button(format!("Remove {}", slice.name)).clicked() {
+        // The slice's summary stays out of the strip: it is said in the
+        // task pane's live region, and a strip that grows with it would
+        // resize the view (#195).
+        let rm = ui.button(format!("Remove {}", slice.name));
+        if rm.clicked() {
             self.remove_slice(id);
         }
     }
@@ -1448,7 +1556,7 @@ impl View {
             ui.label(if self.loading.is_some() {
                 "Loading saved results…"
             } else {
-                "Choose a saved time and field, then Load saved field."
+                "Choose a saved time and field to load it."
             });
             return;
         };
@@ -1482,10 +1590,14 @@ impl View {
         ui.label(FIELD_VIEW_HINT);
         // A named image described by every visible slice's summary. It is a
         // Tab stop: with focus, its keys orbit, pan, zoom and fit (#131).
-        let (rect, response) = ui.allocate_exact_size(
+        let (allocated, response) = ui.allocate_exact_size(
             ui.available_size().max(vec2(0.0, 0.0)),
             Sense::click_and_drag(),
         );
+        // Pixel-aligned: Export video rasterises the view at integer
+        // pixels, so a fractional rect would project its vertices to
+        // different places than the file that must match it (#143).
+        let rect = egui::Rect::from_min_max(allocated.min.round(), allocated.max.round());
         // The legend's unit, and its keyboard route, before the keys.
         let legend = match self.legend_unit() {
             Some((_, unit)) => format!("Legend in {}; Shift+F10 for its Units. ", unit.symbol()),
@@ -1541,7 +1653,10 @@ impl View {
             && ui
                 .input(|i| i.pointer.press_origin())
                 .is_some_and(|p| response.rect.contains(p) && near_handle(p));
-        if on_handle && response.drag_started_by(egui::PointerButton::Primary) {
+        // While the Global panel is open, the saved results cannot be modified
+        // (#326): the Plane's handle is not draggable.
+        if on_handle && !self.global.open && response.drag_started_by(egui::PointerButton::Primary)
+        {
             if let (Some(h), Some(at)) = (handle, ui.input(|i| i.pointer.press_origin())) {
                 self.start_plane_drag(&h, at);
             }
@@ -1894,6 +2009,8 @@ fn number(v: f64) -> String {
 
 #[path = "fields/animation_control.rs"]
 mod animation_control;
+#[path = "fields/global.rs"]
+mod global;
 #[path = "fields/options.rs"]
 mod options;
 #[path = "fields/picture.rs"]

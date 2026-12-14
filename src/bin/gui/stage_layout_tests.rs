@@ -2370,7 +2370,12 @@ fn every_ribbon_button_opens_the_same_panel_as_its_tree_row() {
                     .unwrap_or_else(|| panic!("{size:?}: no {} button", tool.label))
                     .1
                     .clone();
-                assert_eq!(button.is_disabled(), tool.opens.is_none(), "{}", tool.label);
+                assert_eq!(
+                    button.is_disabled(),
+                    tool.opens.is_none() && tool.panel.is_none(),
+                    "{}",
+                    tool.label
+                );
                 // On screen, on the Ribbon's one row, at both sizes.
                 let bounds = button.bounds().expect("bounds");
                 assert!(
