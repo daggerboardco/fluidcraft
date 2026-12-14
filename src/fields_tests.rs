@@ -674,14 +674,14 @@ fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
 
     let spacing = (3.0 * 2.0 * 1.0 / mesh.cells as f64).cbrt();
     let mut norms: Vec<(f64, f64)> = Vec::new(); // (magnitude, normalised)
-    for c in 0..mesh.cells {
+    for (c, ucell) in u.iter().enumerate() {
         if c == 3 {
             continue;
         }
         let z = centre(c);
-        let m = u[c][0];
+        let m = ucell[0];
         // The shaft: the one stroke starting at the cell's centre.
-        let shafts: Vec<&((([f64; 3], [f64; 3]), f64))> = arrows
+        let shafts: Vec<&VectorStroke> = arrows
             .iter()
             .filter(|((a, _), _)| near(a, &z))
             .collect();
@@ -700,7 +700,7 @@ fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
         );
         // The arrowheads: two strokes ending at the shaft's tip and starting
         // elsewhere, each shorter than the shaft.
-        let heads: Vec<&((([f64; 3], [f64; 3]), f64))> = arrows
+        let heads: Vec<&VectorStroke> = arrows
             .iter()
             .filter(|((s, e), _)| near(e, b) && !near(s, &z))
             .collect();

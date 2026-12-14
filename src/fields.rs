@@ -719,10 +719,9 @@ fn cell_centres(mesh: &Mesh) -> Vec<[f64; 3]> {
 /// the normalised magnitude spans 0 at the smallest to 1 at the largest,
 /// 0.5 when every magnitude is equal. A cell whose vector is zero draws no
 /// arrow.
-pub fn vector_arrows(
-    mesh: &Mesh,
-    vectors: &[[f64; 3]],
-) -> Vec<(([f64; 3], [f64; 3]), f64)> {
+pub type VectorStroke = (([f64; 3], [f64; 3]), f64);
+
+pub fn vector_arrows(mesh: &Mesh, vectors: &[[f64; 3]]) -> Vec<VectorStroke> {
     let centres = cell_centres(mesh);
     let mags: Vec<f64> = vectors
         .iter()
