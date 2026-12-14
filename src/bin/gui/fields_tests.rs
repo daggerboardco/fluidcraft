@@ -1416,6 +1416,55 @@ fn the_legend_options_dialog_sets_the_range_at_both_sizes() {
     }
 }
 
+/// The Global panel (#326, #327), opened from the Results tab's Global
+/// tool: its Result quantity and Saved time combos (the saved-time combo's
+/// first entry is "Last"), the read-only mode announced while it is open
+/// with the Plane tool disabled, and Close ending the panel and the mode.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_global_panel_offers_quantity_and_time_at_both_sizes() {
+    use crate::stage_layout_tests::click_named;
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        let ctx = crate::stage_layout_tests::context();
+        let (mut app, draw) = results_app(&ctx, size);
+        // The case folder holds no results on disk, so the tab does not
+        // switch on its own: show the Results tab, as a case with results
+        // would.
+        app.ribbon.tab = crate::ribbon::Tab::Results;
+        draw(&mut app, vec![]);
+        // The Plane tool is enabled before the panel opens.
+        let tree = draw(&mut app, vec![]);
+        assert!(!tree_node(&tree, "Plane").is_disabled(), "{size:?}");
+        // The Results tab's Global tool opens the panel.
+        assert!(click_named(&mut app, &ctx, size, "Global"), "{size:?}");
+        let tree = draw(&mut app, vec![]);
+        tree_node(&tree, "Whole-model result selection.");
+        tree_node(&tree, "Result quantity");
+        tree_node(&tree, "Saved time");
+        tree_node(&tree, "Close");
+        assert!(app.fields.global.open, "{size:?}");
+        // The mode is announced and the Plane tool is read-only (#326).
+        assert!(
+            app.fields.status.contains("cannot be modified"),
+            "{size:?}: {}",
+            app.fields.status
+        );
+        let tree = draw(&mut app, vec![]);
+        assert!(tree_node(&tree, "Plane").is_disabled(), "{size:?}");
+        // Close ends the panel and announces the end of the mode.
+        assert!(click_named(&mut app, &ctx, size, "Close"), "{size:?}");
+        draw(&mut app, vec![]);
+        assert!(!app.fields.global.open, "{size:?}");
+        assert!(
+            app.fields.status.contains("can be modified"),
+            "{size:?}: {}",
+            app.fields.status
+        );
+        let tree = draw(&mut app, vec![]);
+        assert!(!tree_node(&tree, "Plane").is_disabled(), "{size:?}");
+    }
+}
+
 /// The Options dialog's keyboard route (#309): Shift+F10 on the focused
 /// view goes to the legend's unit selector as before, and Tab from it
 /// reaches "Legend options…", which opens the dialog.

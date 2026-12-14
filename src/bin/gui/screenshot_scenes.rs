@@ -771,6 +771,18 @@ fn screenshot_scenes() {
     std::thread::sleep(std::time::Duration::from_millis(350));
     shot.save(&mut app, &dir, "results-legend-options");
 
+    // #326, #327: the Global panel opened from the Results tab's Global
+    // tool: the whole-model result quantity and the saved time, its "Last"
+    // entry selecting the latest saved time.
+    let case = saved_case(fixtures, &["0", "0.5", "1"]);
+    let mut shot = Shot::new();
+    let mut app = results_read(&mut shot, &case);
+    shot.click(&mut app, "Global");
+    for _ in 0..3 {
+        shot.frame(&mut app, vec![]);
+    }
+    shot.save(&mut app, &dir, "results-global-panel");
+
     for (menu, name) in [("Edit", "edit-menu"), ("View", "view-menu")] {
         let mut shot = Shot::new();
         let mut app = pipe_on(fixtures, GEOMETRY, name);

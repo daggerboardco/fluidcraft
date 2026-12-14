@@ -61,6 +61,12 @@ pub(super) struct SliceRow {
 /// What the row says when a slice's plane misses the fluid.
 pub(super) const MISSES: &str = "Doesn't cut the fluid at this offset";
 
+/// While the Global panel (#326) is open, the saved results cannot be
+/// modified: the status says so, and the Plane tool is greyed out with it.
+pub(super) const GLOBAL_MODE_ON: &str = "Global mode active; saved results cannot be modified";
+/// What the status says when the Global panel closes (#326).
+pub(super) const GLOBAL_MODE_OFF: &str = "Global mode ended; saved results can be modified";
+
 /// How far past the mesh extent, as a fraction of it, a slice's offset
 /// slider reaches on each side.
 const OFFSET_MARGIN: f64 = 0.05;
@@ -188,6 +194,10 @@ pub struct View {
     /// The legend's Options dialog (#309), opened from the legend's
     /// right-click menu or its keyboard route in the task pane.
     legend_options: options::LegendOptions,
+    /// The Global panel (#326, #327): the whole-model result quantity and
+    /// saved time, opened from the Results tab's Global tool. While it is
+    /// open the saved results cannot be modified and the mode is announced.
+    pub global: global::Global,
     /// A drag on the compass, between frames (#131).
     compass_drag: solidcraft_ui_kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
@@ -1082,8 +1092,12 @@ impl View {
         }
         if let Some(mesh) = self.mesh.clone() {
             ui.separator();
-            ui.add_enabled_ui(!locked, |ui| {
+            // While the Global panel is open, the saved results cannot be
+            // modified (#326): the planes' controls are read-only.
+            ui.add_enabled_ui(!locked && !self.global.open, |ui| {
                 self.slice_controls(ui, &mesh);
+            });
+            ui.add_enabled_ui(!locked, |ui| {
                 self.shared_controls(ui);
             });
             if self.announce_section && !self.adjusting {
@@ -1133,6 +1147,8 @@ impl View {
             // and re-adding the node would announce it again.
             |ui| super::accessibility::status(ui, &self.shown),
         );
+        // The Global panel (#326, #327), wherever it was opened from.
+        self.global_window(ui, case, locked);
         if locked {
             ui.label("Inspection unavailable during case operations.");
         }
@@ -1536,7 +1552,10 @@ impl View {
             && ui
                 .input(|i| i.pointer.press_origin())
                 .is_some_and(|p| response.rect.contains(p) && near_handle(p));
-        if on_handle && response.drag_started_by(egui::PointerButton::Primary) {
+        // While the Global panel is open, the saved results cannot be modified
+        // (#326): the Plane's handle is not draggable.
+        if on_handle && !self.global.open && response.drag_started_by(egui::PointerButton::Primary)
+        {
             if let (Some(h), Some(at)) = (handle, ui.input(|i| i.pointer.press_origin())) {
                 self.start_plane_drag(&h, at);
             }
@@ -1877,6 +1896,8 @@ fn number(v: f64) -> String {
 
 #[path = "fields/animation_control.rs"]
 mod animation_control;
+#[path = "fields/global.rs"]
+mod global;
 #[path = "fields/options.rs"]
 mod options;
 #[path = "fields/picture.rs"]
