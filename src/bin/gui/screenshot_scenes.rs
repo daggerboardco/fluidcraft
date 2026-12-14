@@ -732,6 +732,45 @@ fn screenshot_scenes() {
     let mut app = results(&mut shot, fixtures);
     shot.save(&mut app, &dir, "results-slice");
 
+    // #309: the legend's Options dialog with a user-specified range
+    // applied: the dialog holds the range in the legend's units, and the
+    // legend's label says it is user-specified.
+    let mut shot = Shot::new();
+    let mut app = results(&mut shot, fixtures);
+    shot.click(&mut app, "Legend options…");
+    for _ in 0..3 {
+        shot.frame(&mut app, vec![]);
+    }
+    shot.click(&mut app, "User specified range");
+    shot.tab_to(&mut app, "Min (m/s)");
+    shot.frame(
+        &mut app,
+        vec![crate::stage_layout_tests::key(
+            egui::Key::A,
+            egui::Modifiers::COMMAND,
+        )],
+    );
+    shot.frame(&mut app, vec![egui::Event::Text("0.2".into())]);
+    shot.tab_to(&mut app, "Max (m/s)");
+    shot.frame(
+        &mut app,
+        vec![crate::stage_layout_tests::key(
+            egui::Key::A,
+            egui::Modifiers::COMMAND,
+        )],
+    );
+    shot.frame(&mut app, vec![egui::Event::Text("0.9".into())]);
+    shot.frame(
+        &mut app,
+        vec![crate::stage_layout_tests::key(
+            egui::Key::Enter,
+            egui::Modifiers::NONE,
+        )],
+    );
+    // The status line says the range was applied; let it stand a moment.
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    shot.save(&mut app, &dir, "results-legend-options");
+
     for (menu, name) in [("Edit", "edit-menu"), ("View", "view-menu")] {
         let mut shot = Shot::new();
         let mut app = pipe_on(fixtures, GEOMETRY, name);

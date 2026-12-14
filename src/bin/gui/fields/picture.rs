@@ -379,6 +379,7 @@ impl Still {
             field: 0,
             boundary: self.boundary,
             range: None,
+            user_range: None,
         };
         let scene = build_scene(
             &self.mesh,
