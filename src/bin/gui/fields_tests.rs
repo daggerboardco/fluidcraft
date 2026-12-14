@@ -466,10 +466,6 @@ fn results_controls_expose_accessible_names_and_summary() {
             "Discover saved times",
             "Saved time",
             "Field",
-            "Load saved field",
-            "Plane normal",
-            "Plane offset [m]",
-            "Default plane",
             "Show boundary surfaces",
         ] {
             assert!(
@@ -483,16 +479,10 @@ fn results_controls_expose_accessible_names_and_summary() {
         assert!(tree.nodes.iter().any(|(_, n)| named(&tree, n, "Field")
             && n.role() == Role::ComboBox
             && n.value() == Some("U")));
-        assert!(tree
-            .nodes
-            .iter()
-            .any(|(_, n)| named(&tree, n, "Plane normal") && n.value() == Some("Y")));
-        assert!(tree
-            .nodes
-            .iter()
-            .any(|(_, n)| named(&tree, n, "Plane offset [m]")
-                && n.role() == Role::Slider
-                && n.numeric_value() == Some(0.5)));
+        // The saved time (#327): the latest saved time shows as "Last".
+        assert!(tree.nodes.iter().any(|(_, n)| named(&tree, n, "Saved time")
+            && n.role() == Role::ComboBox
+            && n.value() == Some("Last")));
         // The text summary is in the tree, and announced politely.
         let summary = view.summary_text().clone();
         assert!(summary.contains("area-weighted mean"));
@@ -500,6 +490,89 @@ fn results_controls_expose_accessible_names_and_summary() {
             && n.live() == Some(egui::accesskit::Live::Polite)
             && n.label() == Some(summary.as_str())));
     }
+}
+
+/// The Results tools' strip under the Ribbon (#326, #327): the Planes
+/// tool's slice controls, and while the Global tool is open its
+/// whole-model picks. The task pane holds neither.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_results_strip_holds_the_tool_controls() {
+    use egui::accesskit::{Action, Role};
+    let ctx = crate::text::test_context();
+    ctx.enable_accesskit();
+    let screen = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(1280.0, 800.0),
+        )),
+        ..Default::default()
+    };
+    // The Planes tool: the slice chooser and the selected slice's controls.
+    let mut view = loaded("saved-case");
+    let mut output = ctx.run_ui(screen(), |ui| view.planes_strip(ui, false));
+    output.textures_delta.clear();
+    let tree = output.platform_output.accesskit_update.unwrap();
+    for name in [
+        "Selected plane",
+        "Show Plane 1",
+        "Plane normal",
+        "Plane offset [m]",
+        "Default plane",
+        "Remove Plane 1",
+    ] {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| named(&tree, node, name) && node.supports_action(Action::Focus)),
+            "missing focusable {name}: {:?}",
+            tree.nodes
+        );
+    }
+    assert!(tree
+        .nodes
+        .iter()
+        .any(|(_, n)| named(&tree, n, "Plane normal") && n.value() == Some("Y")));
+    assert!(tree
+        .nodes
+        .iter()
+        .any(|(_, n)| named(&tree, n, "Plane offset [m]")
+            && n.role() == Role::Slider
+            && n.numeric_value() == Some(0.5)));
+    // While the Global tool is open, its whole-model picks take the strip.
+    let mut view = loaded("saved-case");
+    view.open_global();
+    let mut output = ctx.run_ui(screen(), |ui| {
+        view.results_strip(ui, "saved-case", false, false)
+    });
+    output.textures_delta.clear();
+    let tree = output.platform_output.accesskit_update.unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Whole-model result selection.")
+                || n.value() == Some("Whole-model result selection.")),
+        "the strip says what it selects: {:?}",
+        tree.nodes
+    );
+    for name in ["Result quantity", "Saved time"] {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| named(&tree, node, name) && node.supports_action(Action::Focus)),
+            "missing focusable {name}: {:?}",
+            tree.nodes
+        );
+    }
+    assert!(tree
+        .nodes
+        .iter()
+        .any(|(_, n)| named(&tree, n, "Result quantity")
+            && n.role() == Role::ComboBox
+            && n.value() == Some("U")));
+    assert!(tree.nodes.iter().any(|(_, n)| named(&tree, n, "Saved time")
+        && n.role() == Role::ComboBox
+        && n.value() == Some("Last")));
 }
 
 #[cfg(feature = "gui-tests")]
@@ -891,81 +964,86 @@ fn a_worker_cut_announces_only_the_summary_after_loading() {
     assert_eq!(view.status, view.summary_text());
 }
 
-/// Load saved field is disabled while it loads, which drops keyboard focus;
-/// it gets focus back when the load ends.
+/// Choosing a saved time reloads the results for it at once; the combos
+/// are disabled while the read runs, which drops keyboard focus, and the
+/// activating combo gets focus back when the load ends.
 #[cfg(feature = "gui-tests")]
 #[test]
-fn keyboard_load_returns_focus_to_load_saved_field() {
+fn keyboard_choice_returns_focus_after_the_load_it_starts() {
+    use crate::stage_layout_tests::{context, focus_label, frame_at, press, tab_to_at};
     let root = crate::test_dirs::tempdir().unwrap();
     let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 0.5, 1.0]);
     test_mesh::write_mesh(root.path(), &mesh, Style::Ascii, false);
     let u: Vec<[f64; 3]> = (0..mesh.cells).map(|c| [c as f64, 0.0, 0.0]).collect();
-    test_mesh::write_field(root.path(), "1", "U", Style::Ascii, false, &[], &u);
+    for time in ["0", "1"] {
+        test_mesh::write_field(root.path(), time, "U", Style::Ascii, false, &[], &u);
+    }
     let case = root.path().to_string_lossy().into_owned();
-    let ctx = crate::text::test_context();
+    let ctx = context();
     ctx.enable_accesskit();
+    let size = vec2(1280.0, 800.0);
     let mut app = crate::Workspace {
         stage: 5,
         home_page: false,
         case: case.clone(),
         ..Default::default()
     };
-    let draw = |app: &mut crate::Workspace, events| {
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(1280.0, 800.0),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ui| app.render(ui),
-        );
-        output.textures_delta.clear();
-        output.platform_output.accesskit_update.unwrap()
-    };
-    let key = |key, pressed| egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    let focus = |tree: &egui::accesskit::TreeUpdate| {
-        tree.nodes
-            .iter()
-            .find(|(id, _)| *id == tree.focus)
-            .and_then(|(_, n)| n.label().map(str::to_owned))
-    };
-    draw(&mut app, vec![]);
+    frame_at(&mut app, &ctx, size, vec![]);
     app.fields.discover(&case);
-    draw(&mut app, vec![]);
-    let mut found = false;
-    for _ in 0..140 {
-        draw(&mut app, vec![key(egui::Key::Tab, true)]);
-        if focus(&draw(&mut app, vec![key(egui::Key::Tab, false)])).as_deref()
-            == Some("Load saved field")
-        {
-            found = true;
+    frame_at(&mut app, &ctx, size, vec![]);
+    // The Saved time combo is reachable by Tab and shows "Last" for the
+    // latest saved time.
+    assert!(
+        tab_to_at(&mut app, &ctx, size, "Saved time: Last"),
+        "Saved time is reachable by Tab"
+    );
+    // Open it and choose "0", as a keyboard user does: Enter opens,
+    // ArrowDown moves, Enter chooses. The choice reloads at once.
+    press(
+        &mut app,
+        &ctx,
+        size,
+        egui::Key::Enter,
+        egui::Modifiers::NONE,
+    );
+    let mut chosen = false;
+    for _ in 0..4 {
+        if focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref() == Some("0") {
+            chosen = true;
             break;
         }
+        press(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::ArrowDown,
+            egui::Modifiers::NONE,
+        );
     }
-    assert!(found, "Load saved field is reachable by Tab");
-    draw(&mut app, vec![key(egui::Key::Enter, true)]);
+    assert!(chosen, "0 is in the saved-time list");
+    press(
+        &mut app,
+        &ctx,
+        size,
+        egui::Key::Enter,
+        egui::Modifiers::NONE,
+    );
     // Hold the read open across frames, as a real mesh load does.
     let hold = app.fields.start_test_reading();
-    let mut tree = draw(&mut app, vec![key(egui::Key::Enter, false)]);
     for _ in 0..5 {
-        tree = draw(&mut app, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
     }
-    assert!(app.fields.reading());
+    assert!(app.fields.reading(), "the chosen time reloads at once");
+    assert_eq!(app.fields.time, "0", "the chosen time was selected");
     drop(hold);
     app.fields.cancel_loading();
     for _ in 0..3 {
-        tree = draw(&mut app, vec![]);
+        frame_at(&mut app, &ctx, size, vec![]);
     }
-    assert_eq!(focus(&tree).as_deref(), Some("Load saved field"));
+    assert_eq!(
+        focus_label(frame_at(&mut app, &ctx, size, vec![])).as_deref(),
+        Some("Saved time: 0")
+    );
 }
 
 /// The section canvas is a named image that describes what it shows and
@@ -990,6 +1068,8 @@ fn section_canvas_is_a_named_image_and_a_named_tab_stop() {
                 ..Default::default()
             },
             |ui| {
+                egui::Panel::top("results_tools")
+                    .show(ui, |ui| view.results_strip(ui, "saved-case", false, false));
                 egui::Panel::right("task")
                     .show(ui, |ui| view.controls(ui, "saved-case", false, false));
                 egui::CentralPanel::default().show(ui, |ui| view.show(ui, "saved-case"));
@@ -1416,13 +1496,14 @@ fn the_legend_options_dialog_sets_the_range_at_both_sizes() {
     }
 }
 
-/// The Global panel (#326, #327), opened from the Results tab's Global
-/// tool: its Result quantity and Saved time combos (the saved-time combo's
-/// first entry is "Last"), the read-only mode announced while it is open
-/// with the Plane tool disabled, and Close ending the panel and the mode.
+/// The Global tool (#326, #327), opened from the Results tab's Global
+/// tool: its strip under the Ribbon holds the Result quantity and Saved
+/// time combos (the saved-time combo's first entry is "Last"), the
+/// read-only mode is announced while it is open with the Plane tool
+/// disabled, and the toggle ends the strip and the mode.
 #[cfg(feature = "gui-tests")]
 #[test]
-fn the_global_panel_offers_quantity_and_time_at_both_sizes() {
+fn the_global_tool_strip_offers_quantity_and_time_at_both_sizes() {
     use crate::stage_layout_tests::click_named;
     for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
         let ctx = crate::stage_layout_tests::context();
@@ -1432,16 +1513,15 @@ fn the_global_panel_offers_quantity_and_time_at_both_sizes() {
         // would.
         app.ribbon.tab = crate::ribbon::Tab::Results;
         draw(&mut app, vec![]);
-        // The Plane tool is enabled before the panel opens.
+        // The Plane tool is enabled before the tool opens.
         let tree = draw(&mut app, vec![]);
         assert!(!tree_node(&tree, "Plane").is_disabled(), "{size:?}");
-        // The Results tab's Global tool opens the panel.
+        // The Results tab's Global tool opens the strip under the Ribbon.
         assert!(click_named(&mut app, &ctx, size, "Global"), "{size:?}");
         let tree = draw(&mut app, vec![]);
         tree_node(&tree, "Whole-model result selection.");
         tree_node(&tree, "Result quantity");
         tree_node(&tree, "Saved time");
-        tree_node(&tree, "Close");
         assert!(app.fields.global.open, "{size:?}");
         // The mode is announced and the Plane tool is read-only (#326).
         assert!(
@@ -1451,8 +1531,9 @@ fn the_global_panel_offers_quantity_and_time_at_both_sizes() {
         );
         let tree = draw(&mut app, vec![]);
         assert!(tree_node(&tree, "Plane").is_disabled(), "{size:?}");
-        // Close ends the panel and announces the end of the mode.
-        assert!(click_named(&mut app, &ctx, size, "Close"), "{size:?}");
+        // The toggle closes the strip again and announces the end of the
+        // mode.
+        assert!(click_named(&mut app, &ctx, size, "Global"), "{size:?}");
         draw(&mut app, vec![]);
         assert!(!app.fields.global.open, "{size:?}");
         assert!(
@@ -1983,7 +2064,7 @@ fn the_default_plane_button_does_not_move_the_view() {
         );
         frame_at(&mut app, &ctx, size, vec![]);
         // Press it as assistive technology does: its Click action, so a
-        // button scrolled out of the task pane's view still works.
+        // button scrolled out of view still works.
         let tree = frame_at(&mut app, &ctx, size, vec![])
             .platform_output
             .accesskit_update
@@ -2167,12 +2248,15 @@ fn the_tree_nests_slices_under_results_with_eye_toggles() {
         let ctx = context();
         let mut app = slices_app(&ctx, size);
         app.toolbar_slice();
-        // A long tree scrolls (#182): the Results rows as shown.
+        // A long tree scrolls (#182): the Results rows as shown. The
+        // strip under the Ribbon leaves the tree shorter, so the last
+        // slice row is revealed; Results and the rows above it follow.
+        let last = app.fields.slices.items().last().unwrap().id;
         let out = crate::stage_layout_tests::reveal_row(
             &mut app,
             &ctx,
             size,
-            crate::study_tree::Branch::Results.id(),
+            crate::study_tree::slice_row_id(last),
         );
         let names: Vec<&str> = app.slice_rows.iter().map(|(_, _, n)| n.as_str()).collect();
         assert_eq!(names, ["Plane 1", "Plane 2"], "{size:?}");
@@ -2657,6 +2741,14 @@ fn rows_with_one_name_keep_their_own_descriptions() {
         app.fields.slices.get_mut(*id).unwrap().name = "Same".into();
     }
     app.fields.set_slice_visible(ids[1], false);
+    // The strip under the Ribbon leaves the tree shorter: reveal the
+    // last slice row so both rows are drawn (#182).
+    crate::stage_layout_tests::reveal_row(
+        &mut app,
+        &ctx,
+        size,
+        crate::study_tree::slice_row_id(*ids.last().unwrap()),
+    );
     let tree = (0..3)
         .map(|_| frame_at(&mut app, &ctx, size, vec![]))
         .last()
@@ -2726,6 +2818,9 @@ fn the_slice_offset_shows_and_takes_the_model_unit() {
                     ..Default::default()
                 },
                 |ui| {
+                    // The planes' controls live in the strip under the
+                    // Ribbon (#326): the offset slider is there.
+                    view.results_strip(ui, "saved-case", false, false);
                     view.controls(ui, "saved-case", false, false);
                     view.show(ui, "saved-case");
                 },

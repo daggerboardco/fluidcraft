@@ -159,6 +159,12 @@ pub(super) fn child_id(stage: usize, id: u32) -> u64 {
     CHILD + ((stage as u64) << 32) + id as u64
 }
 
+/// The Design study tree row id of slice `id` under Results.
+#[cfg(test)]
+pub(super) fn slice_row_id(id: u32) -> u64 {
+    child_id(RESULTS, id)
+}
+
 pub(super) fn target(id: u64) -> Option<Target> {
     if id < CHILD {
         Branch::ALL.get(id as usize).copied().map(Target::Branch)

@@ -771,9 +771,9 @@ fn screenshot_scenes() {
     std::thread::sleep(std::time::Duration::from_millis(350));
     shot.save(&mut app, &dir, "results-legend-options");
 
-    // #326, #327: the Global panel opened from the Results tab's Global
-    // tool: the whole-model result quantity and the saved time, its "Last"
-    // entry selecting the latest saved time.
+    // #326, #327: the Global tool's strip under the Ribbon, opened from
+    // the Results tab's Global tool: the whole-model result quantity and
+    // the saved time, its "Last" entry selecting the latest saved time.
     let case = saved_case(fixtures, &["0", "0.5", "1"]);
     let mut shot = Shot::new();
     let mut app = results_read(&mut shot, &case);

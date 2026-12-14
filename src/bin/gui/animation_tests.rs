@@ -683,9 +683,13 @@ fn finding_the_saved_times_again_ends_the_animation_and_says_why() {
     click(&mut app, &ctx, size, "Discover saved times");
     assert_eq!(app.fields.animation.state(), State::Inactive);
     assert!(frame.upgrade().is_none(), "the frames are freed");
+    // Discover loads what it found: the load's summary is the last
+    // announcement, led by the ended Animation's note and the
+    // discovery's outcome.
+    settle(&mut app, &ctx, size);
     assert_eq!(
         app.fields.status,
-        "Animation ended: the saved times were found again. Found 5 saved times; selected 2"
+        "Animation ended: the saved times were found again. Found 5 saved times; selected 2. Plane 1: Y = 500.0 mm, |U| at time 2: min 200.0 m/s, max 211.0 m/s, area-weighted mean 205.5 m/s, over 8 cells"
     );
     let t = tree(&mut app, &ctx, size);
     assert_eq!(animate(&t).unwrap().toggled(), Some(Toggled::False));

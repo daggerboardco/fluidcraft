@@ -20,9 +20,10 @@ field and cancel a running load; a document write alone keeps them.
 
 1. **Discover saved times** lists the numeric time directories and, for the selected
    time, the volume fields saved there (only each file's header is read).
-2. Choose **Saved time** and **Field**, then **Load saved field**. The mesh and field
-   load on a worker thread with a named progress bar and **Cancel loading**; the UI
-   stays responsive. Loading another field or time at the same case reuses the mesh.
+2. Choose **Saved time** and **Field**; the results load for the choice at once. The
+   mesh and field load on a worker thread with a named progress bar and
+   **Cancel loading**; the UI stays responsive. Loading another field or time at
+   the same case reuses the mesh.
 3. **Planes.** The first load of a document's results adds **Plane 1** on the default
    plane: through the centre of the mesh bounding box, normal to its smallest extent
    (the first axis on a tie). For a pipe bent in the x–z plane this is the y-normal
@@ -181,7 +182,8 @@ refused, saying so. The dialog closes if the Animation ends; a running export ca
 with its own frames, and stops when the study closes or the results are dropped.
 
 Pressing Animate again ends the Animation, frees the frames and shows the result loaded
-before. Discover saved times, another Saved time or Field, and Load saved field also
+before. Discover saved times, and another Saved time or Field (which reload the
+results for the choice at once) also
 end it, saying why ("Animation ended: another saved time was chosen."); so do leaving
 Results (the result loaded before is shown on return), closing the study and an
 operation that may change the case, which free the frames too.

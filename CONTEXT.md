@@ -202,7 +202,7 @@ Playing the active **Scenario**'s saved times in time order on the visible **Pla
 _Avoid_: movie, playback, time stepping
 
 **Global result**:
-The result chosen to colour every surface of the model, picked on the Results tab of the **Ribbon**: the Global tool opens the Global panel, with the whole-model result quantity and the saved time (a "Last" entry picks the latest, #326, #327). While the panel is open the saved results cannot be modified, and the status says so.
+The result chosen to colour every surface of the model, picked on the Results tab of the **Ribbon**: the Global tool opens a tool strip docked directly under the Ribbon, with the whole-model result quantity and the saved time (a "Last" entry picks the latest, #326, #327). While the Global tool is open the saved results cannot be modified, and the status says so.
 _Avoid_: surface colour, field selector
 
 **Summary**:

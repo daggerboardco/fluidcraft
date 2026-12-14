@@ -201,10 +201,11 @@ yet and say what they hold, and Initial conditions lists what is set with an
 with the arrow keys; Enter opens a row. The Ribbon has a Setup tab (Geometry, Import
 geometry, External volume, Materials, Boundary Conditions, Initial Conditions, Mesh, Solve) and a Results tab (Global, Planes,
 Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its tree row,
-except Global, which opens the Global panel — the whole-model result quantity and saved
-time, with "Last" for the latest time (#326, #327) — while the panel is open the saved
-results cannot be modified; tools not built yet are greyed out, and the tab switches to
-Results once results exist.
+except Global, which opens a tool strip docked directly under the Ribbon — the
+whole-model result quantity and saved time, with "Last" for the latest time (#326,
+#327) — and, once a saved field is loaded, the Planes tool shows its plane controls in
+the same strip; while the Global tool is open the saved results cannot be modified;
+tools not built yet are greyed out, and the tab switches to Results once results exist.
 There is no Stage list, Case → stage, stage tab row, app bar or Previous/Next button.
 The toolbar over the viewport (the View toolbar) holds Solve (it opens the Solve dialog,
 as F8 and the Solve row's Solve… do; the dialog's own Solve starts the run, #221) and, on

@@ -1,25 +1,27 @@
-//! The Global panel (#326, #327): the whole-model result quantity and the
-//! saved time, opened from the Results tab's Global tool. While it is open
-//! the saved results cannot be modified (#326) and the mode is announced;
-//! choosing a quantity or a saved time reloads the results for it, ending
-//! any running Animation.
+//! The Global tool (#326, #327): the whole-model result quantity and the
+//! saved time, in a strip docked under the Ribbon from the Results tab's
+//! Global tool. While it is open the saved results cannot be modified
+//! (#326) and the mode is announced; choosing a quantity or a saved time
+//! reloads the results for it, ending any running Animation. The task
+//! pane holds the same two controls on the same state: a choice made in
+//! either place is the other's next frame.
 
 use super::*;
 
 /// The saved-time entry that selects the latest saved time (#327).
 const LAST_TIME: &str = "Last";
 
-/// The Global panel's state: whether its window is open.
+/// The Global tool's state: whether its strip under the Ribbon is open.
 #[derive(Default)]
 pub struct Global {
-    /// The panel window is open.
+    /// The strip is open.
     pub open: bool,
 }
 
 impl View {
-    /// Open the Global panel (#326): close the other open results dialogs,
-    /// open the panel, and announce that the saved results cannot be
-    /// modified while it is open.
+    /// Open the Global tool (#326): close the other open results dialogs,
+    /// open its strip under the Ribbon, and announce that the saved results
+    /// cannot be modified while it is open.
     pub fn open_global(&mut self) {
         // Opening Global closes the other open results dialogs (#326).
         self.legend_options.open = false;
@@ -29,7 +31,7 @@ impl View {
         self.say(GLOBAL_MODE_ON);
     }
 
-    /// Close the Global panel (#326), announcing that the saved results can
+    /// Close the Global tool (#326), announcing that the saved results can
     /// be modified again.
     pub fn close_global(&mut self) {
         if self.global.open {
@@ -38,15 +40,15 @@ impl View {
         }
     }
 
-    /// While the Global panel is open, the saved results cannot be modified
+    /// While the Global tool is open, the saved results cannot be modified
     /// (#326): the Plane tool and the planes' controls are read-only.
     pub fn global_active(&self) -> bool {
         self.global.open
     }
 
-    /// The saved-time choices of the Global panel (#327): a "Last" entry
-    /// that selects the latest saved time, then the saved times.
-    fn time_choices(&self) -> Vec<String> {
+    /// The saved-time choices (#327): a "Last" entry that selects the
+    /// latest saved time, then the saved times.
+    pub(super) fn time_choices(&self) -> Vec<String> {
         let mut times = vec![LAST_TIME.to_owned()];
         times.extend(self.times.iter().cloned());
         times
@@ -55,7 +57,7 @@ impl View {
     /// The entry of the saved-time combo (#327) that shows the current
     /// time: "Last" when the current time is the latest saved time, else
     /// the time itself.
-    fn current_time_entry(&self) -> String {
+    pub(super) fn current_time_entry(&self) -> String {
         if !self.times.is_empty() && self.time == *self.times.last().unwrap() {
             LAST_TIME.to_owned()
         } else {
@@ -63,10 +65,10 @@ impl View {
         }
     }
 
-    /// The result quantity chosen in the Global panel (#326): ending any
-    /// Animation, dropping a user-specified range (#309), and reloading the
-    /// results for the new quantity. Returns what the Animation says it was
-    /// ended by, if it was running.
+    /// The result quantity chosen (#326): ending any Animation, dropping a
+    /// user-specified range (#309), and reloading the results for the new
+    /// quantity. Returns what the Animation says it was ended by, if it was
+    /// running.
     pub(super) fn choose_global_field(
         &mut self,
         ctx: &egui::Context,
@@ -77,7 +79,7 @@ impl View {
         self.clear_user_range();
         self.data = None;
         self.status.clear();
-        if !self.time.is_empty() {
+        if !self.time.is_empty() && !self.field.is_empty() {
             self.load(ctx, case);
         }
         note
@@ -113,64 +115,41 @@ impl View {
         note
     }
 
-    /// The Global panel window (#326, #327), drawn while it is open from the
-    /// task pane's controls: the whole-model result quantity and the saved
-    /// time, each reloading the results when chosen.
-    pub(super) fn global_window(&mut self, ui: &mut egui::Ui, case: &str, locked: bool) {
-        let mut open = self.global.open;
-        let mut close_clicked = false;
+    /// The Global tool's strip under the Ribbon (#326, #327): the
+    /// whole-model result quantity and the saved time, each reloading the
+    /// results when chosen. The Ribbon's Global tool closes the strip again;
+    /// the task pane holds the same two controls on the same state.
+    pub(super) fn global_strip(&mut self, ui: &mut egui::Ui, case: &str, locked: bool) {
         let mut field_note = None;
         let mut time_note = None;
-        egui::Window::new("Global")
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .show(ui.ctx(), |ui| {
-                ui.set_width(340.0);
-                ui.label("Whole-model result selection.");
-                // While a read is in flight, or the case is held, the choice
-                // is read-only too.
-                let readonly = locked || self.loading.is_some();
-                ui.add_enabled_ui(!readonly, |ui| {
-                    // The scalar result quantity shown on the whole model
-                    // (#326): choosing one loads and recolours it.
-                    let items = self.fields.clone();
-                    if items.is_empty() {
-                        ui.label("No result quantities found; discover saved times first.");
-                    } else if crate::accessibility::combo(
-                        ui,
-                        "Result quantity",
-                        &mut self.field,
-                        &items,
-                    ) {
-                        field_note = self.choose_global_field(ui.ctx(), case);
-                    }
-                    // The saved time shown (#327), with a "Last" entry that
-                    // selects the latest saved time.
-                    let mut current = self.current_time_entry();
-                    if crate::accessibility::combo(
-                        ui,
-                        "Saved time",
-                        &mut current,
-                        &self.time_choices(),
-                    ) {
-                        time_note = self.choose_global_time(ui.ctx(), case, &current);
-                    }
-                });
-                ui.separator();
-                if ui.button("Close").clicked() {
-                    close_clicked = true;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Whole-model result selection.");
+            // While a read is in flight, or the case is held, the choice
+            // is read-only too.
+            let readonly = locked || self.loading.is_some();
+            ui.add_enabled_ui(!readonly, |ui| {
+                // The scalar result quantity shown on the whole model
+                // (#326): choosing one loads and recolours it.
+                let items = self.fields.clone();
+                if items.is_empty() {
+                    ui.label("No result quantities found; discover saved times first.");
+                } else if crate::accessibility::combo(
+                    ui,
+                    "Result quantity",
+                    &mut self.field,
+                    &items,
+                ) {
+                    field_note = self.choose_global_field(ui.ctx(), case);
+                }
+                // The saved time shown (#327), with a "Last" entry that
+                // selects the latest saved time.
+                let mut current = self.current_time_entry();
+                if crate::accessibility::combo(ui, "Saved time", &mut current, &self.time_choices())
+                {
+                    time_note = self.choose_global_time(ui.ctx(), case, &current);
                 }
             });
-        if close_clicked {
-            open = false;
-        }
-        if open != self.global.open {
-            self.global.open = open;
-            if !open {
-                self.say(GLOBAL_MODE_OFF);
-            }
-        }
+        });
         self.say_after(field_note);
         self.say_after(time_note);
     }
@@ -193,14 +172,14 @@ mod tests {
         }
     }
 
-    /// #326: opening the Global panel closes the other open results dialogs
+    /// #326: opening the Global tool closes the other open results dialogs
     /// and announces the mode; closing it announces the end of the mode.
     #[test]
     fn opening_global_closes_the_other_results_dialogs_and_announces() {
         let mut view = View::default();
         view.legend_options.open = true;
         view.open_global();
-        assert!(view.global.open, "the Global panel is open");
+        assert!(view.global.open, "the Global tool is open");
         assert!(!view.legend_options.open, "Legend Options was closed");
         assert!(
             view.status.contains("cannot be modified"),
@@ -216,7 +195,7 @@ mod tests {
         );
     }
 
-    /// #326: opening the Global panel closes an open Animation dialog.
+    /// #326: opening the Global tool closes an open Animation dialog.
     #[cfg(feature = "gui-tests")]
     #[test]
     fn opening_global_closes_an_open_animation_dialog() {

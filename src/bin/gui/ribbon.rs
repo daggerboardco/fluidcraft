@@ -29,17 +29,17 @@ impl Tab {
     }
 }
 
-/// A Ribbon button that opens a floating panel instead of a study-tree row
-/// (#326: the Results tab's Global).
+/// A Ribbon button that opens a tool strip docked under the Ribbon instead
+/// of a study-tree row (#326: the Results tab's Global).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Panel {
-    /// The Global panel: the whole-model result quantity and saved time.
+    /// The Global tool: the whole-model result quantity and saved time.
     Global,
 }
 
 /// One Ribbon button: the tree row it opens, or None while its tool is not
 /// built (greyed out), with what the tooltip says then; or the tree row
-/// whose menu action it runs (`action`); or the floating panel it opens
+/// whose menu action it runs (`action`); or the tool strip it opens
 /// (`panel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Tool {
@@ -49,7 +49,7 @@ pub(super) struct Tool {
     /// The action of `opens`'s right-click menu the button runs, if it
     /// runs one rather than selecting the row.
     pub(super) action: Option<&'static str>,
-    /// The floating panel the button opens, if it opens one rather than a
+    /// The tool strip the button opens, if it opens one rather than a
     /// tree row (#326).
     pub(super) panel: Option<Panel>,
 }
@@ -210,7 +210,7 @@ impl Workspace {
                     (Some(branch), None, None) => {
                         response.on_hover_text(format!("Open {}", branch.title()))
                     }
-                    (None, Some(_), _) => response.on_hover_text("Open the Global panel"),
+                    (None, Some(_), _) => response.on_hover_text("Open the Global tool"),
                     // A tool opens a tree row or a panel, never both.
                     (Some(_), Some(_), _) => response,
                     (None, None, _) => response.on_disabled_hover_text(tool.later),
@@ -226,9 +226,9 @@ impl Workspace {
                     }
                     (None, Some(_), _) => {
                         if self.fields.global.open {
-                            "The Global panel is open: saved results cannot be modified".to_owned()
+                            "The Global tool is open: saved results cannot be modified".to_owned()
                         } else {
-                            "Opens the Global panel: the whole-model result quantity and saved time"
+                            "Opens the Global tool: the whole-model result quantity and saved time"
                                 .to_owned()
                         }
                     }
@@ -251,7 +251,7 @@ impl Workspace {
             }
         });
         if let Some(Panel::Global) = panel {
-            self.open_global_panel();
+            self.open_global_tool();
         }
         if let Some((branch, button)) = chosen {
             self.select_branch(branch);
@@ -293,16 +293,16 @@ impl Workspace {
         }
     }
 
-    /// The Global tool (#326): toggle the Global panel on the Results stage,
-    /// closing the other open results dialogs when it opens, and announce
-    /// that saved results cannot be modified while it is open.
-    fn open_global_panel(&mut self) {
+    /// The Global tool (#326): toggle its strip under the Ribbon on the
+    /// Results stage, closing the other open results dialogs when it opens,
+    /// and announce that saved results cannot be modified while it is open.
+    fn open_global_tool(&mut self) {
         if self.fields.global.open {
-            // The tool is a toggle: clicking it again closes the panel.
+            // The tool is a toggle: clicking it again closes the strip.
             self.fields.close_global();
             return;
         }
-        // The panel lives on the Results stage: go there, as Planes does.
+        // The strip lives on the Results stage: go there, as Planes does.
         self.select_branch(Branch::Results);
         self.fields.open_global();
     }
