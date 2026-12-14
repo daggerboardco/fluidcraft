@@ -101,6 +101,9 @@ struct SceneKey {
     boundary: Boundary,
     range: Option<usize>,
     user_range: Option<[f64; 2]>,
+    /// The colouring and label settings (#328, #329): a change rebuilds
+    /// the scene and its contour lines.
+    colouring: Colouring,
 }
 
 /// World-space triangles, centred on the mesh and scaled to unit extent.
@@ -117,6 +120,8 @@ struct Scene {
     boundary_thinned: bool,
     range: [f64; 2],
     range_label: String,
+    /// The contour lines (#328): pairs of scene positions, in local space.
+    contours: Vec<[[f32; 3]; 2]>,
     /// Tests: the value drawn on each slice polygon, in draw order.
     #[cfg(test)]
     values: Vec<f64>,
@@ -1597,6 +1602,7 @@ impl View {
                 })
                 .flatten();
         // The picture, painted as Export video paints each frame (#143).
+        let contours = project_contours(scene, rect, self.orientation(), self.zoom, self.pan);
         let legend = paint_picture(
             &painter,
             rect,
@@ -1605,9 +1611,11 @@ impl View {
                 title: format!("{} [{}]", d.label(), self.shown_symbol(&d)),
                 range: scene.range.map(|v| self.shown(&d, v)),
                 label: scene.range_label.clone(),
+                colouring: self.legend_options.colouring(),
             },
             self.animation.time_label().as_deref(),
             scene.boundary_thinned,
+            &contours,
         );
         // A slice that misses the fluid says so in its row and the task
         // pane, not over the view.
@@ -1761,6 +1769,7 @@ impl View {
             boundary,
             range: range_from.as_ref().map(|(_, s)| Arc::as_ptr(s) as usize),
             user_range: self.user_range,
+            colouring: self.legend_options.colouring(),
         };
         if self.scene.as_ref().is_none_or(|s| s.key != key) {
             let sections: Vec<(u32, &Section)> =
@@ -1783,7 +1792,15 @@ impl View {
                         .unwrap_or_else(|| scene_range(mesh, &sections, from, field, boundary))
                 }
             };
-            self.scene = Some(build_scene(mesh, &sections, range, field, boundary, key));
+            self.scene = Some(build_scene(
+                mesh,
+                &sections,
+                range,
+                field,
+                boundary,
+                key,
+                &self.legend_options.colouring(),
+            ));
             self.projected = None;
         }
     }
@@ -1887,7 +1904,10 @@ mod plane_handle;
 pub(super) use picture::color;
 #[cfg(test)]
 use picture::{boundary_tint, patch_color};
-use picture::{build_scene, frames_range, paint_picture, project, scene_range, Legend, Still};
+use picture::{
+    build_scene, frames_range, paint_picture, project, project_contours, scene_range, ColorOption,
+    Colouring, Legend, Still,
+};
 
 #[cfg(test)]
 #[path = "fields_tests.rs"]

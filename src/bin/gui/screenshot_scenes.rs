@@ -771,6 +771,33 @@ fn screenshot_scenes() {
     std::thread::sleep(std::time::Duration::from_millis(350));
     shot.save(&mut app, &dir, "results-legend-options");
 
+    // #328: the legend in both colourings of the Options dialog's
+    // "Levels and coloring" group: Continuous (the default), then Levels
+    // with contour lines between the gradations.
+    let mut shot = Shot::new();
+    let mut app = results(&mut shot, fixtures);
+    shot.click(&mut app, "Legend options…");
+    for _ in 0..3 {
+        shot.frame(&mut app, vec![]);
+    }
+    shot.click(&mut app, "Close");
+    for _ in 0..3 {
+        shot.frame(&mut app, vec![]);
+    }
+    shot.save(&mut app, &dir, "results-legend-continuous");
+    let mut shot = Shot::new();
+    shot.click(&mut app, "Legend options…");
+    for _ in 0..3 {
+        shot.frame(&mut app, vec![]);
+    }
+    shot.click(&mut app, "Levels");
+    shot.click(&mut app, "Contours");
+    shot.click(&mut app, "Close");
+    for _ in 0..3 {
+        shot.frame(&mut app, vec![]);
+    }
+    shot.save(&mut app, &dir, "results-legend-levels");
+
     for (menu, name) in [("Edit", "edit-menu"), ("View", "view-menu")] {
         let mut shot = Shot::new();
         let mut app = pipe_on(fixtures, GEOMETRY, name);

@@ -67,6 +67,87 @@ impl super::View {
                     ui.colored_label(Color32::LIGHT_RED, error);
                 }
                 ui.separator();
+                // The "Levels and coloring" group (#328): Continuous or
+                // Levels colouring, Max labels, the colour scheme, the
+                // contour lines, and Reset.
+                ui.label("Levels and coloring");
+                ui.horizontal(|ui| {
+                    ui.radio_value(
+                        &mut self.legend_options.colouring.levels,
+                        false,
+                        "Continuous",
+                    );
+                    ui.radio_value(&mut self.legend_options.colouring.levels, true, "Levels");
+                });
+                ui.horizontal(|ui| {
+                    let max_labels = ui.label("Max labels");
+                    let spin = ui.add(
+                        egui::DragValue::new(&mut self.legend_options.colouring.max_labels)
+                            .range(2..=64)
+                            .prefix(" "),
+                    );
+                    let id = spin.id;
+                    spin.labelled_by(max_labels.id);
+                    ui.ctx().accesskit_node_builder(id, |node| {
+                        node.set_label("Max labels");
+                    });
+                });
+                ui.horizontal(|ui| {
+                    // The colour scheme (#328), as the results controls'
+                    // combos: an accessible name and the choice.
+                    let names: Vec<String> =
+                        ColorOption::ENTRIES.iter().map(|n| n.to_string()).collect();
+                    let mut current =
+                        ColorOption::from_index(self.legend_options.colouring.color as usize)
+                            .name()
+                            .to_string();
+                    if crate::accessibility::combo(ui, "Colour options", &mut current, &names) {
+                        self.legend_options.colouring.color = ColorOption::from_index(
+                            names.iter().position(|n| n == &current).unwrap_or(0),
+                        );
+                    }
+                });
+                ui.checkbox(&mut self.legend_options.colouring.contours, "Contours");
+                if ui.button("Reset").clicked() {
+                    // Reset restores the default colouring and label
+                    // settings (#328).
+                    self.legend_options.reset_colours();
+                }
+                ui.separator();
+                // The "Label format" group (#329): the minimum pixels
+                // between labels and the number of decimal places, with
+                // Reset.
+                ui.label("Label format");
+                ui.horizontal(|ui| {
+                    let min_pixels = ui.label("Min pixels between labels");
+                    let spin = ui.add(
+                        egui::DragValue::new(&mut self.legend_options.colouring.min_pixels)
+                            .range(4..=200)
+                            .prefix(" "),
+                    );
+                    let id = spin.id;
+                    spin.labelled_by(min_pixels.id);
+                    ui.ctx().accesskit_node_builder(id, |node| {
+                        node.set_label("Min pixels between labels");
+                    });
+                });
+                ui.horizontal(|ui| {
+                    let decimals = ui.label("Number of decimal places");
+                    let spin = ui.add(
+                        egui::DragValue::new(&mut self.legend_options.colouring.decimals)
+                            .range(0..=9)
+                            .prefix(" "),
+                    );
+                    let id = spin.id;
+                    spin.labelled_by(decimals.id);
+                    ui.ctx().accesskit_node_builder(id, |node| {
+                        node.set_label("Number of decimal places");
+                    });
+                });
+                if ui.button("Reset").clicked() {
+                    self.legend_options.reset_labels();
+                }
+                ui.separator();
                 if ui.button("Close").clicked() {
                     close_clicked = true;
                 }
@@ -92,4 +173,33 @@ pub(super) struct LegendOptions {
     pub(super) max_text: String,
     /// Why the last input was rejected; None when it was not.
     pub(super) error: Option<String>,
+    /// The "Levels and coloring" and "Label format" settings (#328, #329).
+    pub(super) colouring: Colouring,
+}
+
+impl LegendOptions {
+    /// The colouring and label settings, as the scene and the legend take
+    /// them (#328, #329).
+    pub(super) fn colouring(&self) -> Colouring {
+        self.colouring
+    }
+
+    /// The "Levels and coloring" group's Reset (#328): the default
+    /// colouring — Continuous, the default Max labels and scheme, no
+    /// contour lines.
+    pub(super) fn reset_colours(&mut self) {
+        let d = Colouring::default();
+        self.colouring.levels = d.levels;
+        self.colouring.max_labels = d.max_labels;
+        self.colouring.color = d.color;
+        self.colouring.contours = d.contours;
+    }
+
+    /// The "Label format" group's Reset (#329): the default pixel spacing
+    /// and decimal places.
+    pub(super) fn reset_labels(&mut self) {
+        let d = Colouring::default();
+        self.colouring.min_pixels = d.min_pixels;
+        self.colouring.decimals = d.decimals;
+    }
 }
