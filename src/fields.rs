@@ -670,65 +670,71 @@ fn load_vectors_inner(
     Ok(values)
 }
 
-/// The cell centres of a mesh: the mean of every face's points, attributed
-/// to the face's owner cell. For hexahedral cells this is the cell centre:
-/// each corner is shared by three of the cell's faces, so the mean of the
-/// face points is the mean of the corners.
-fn cell_centres(mesh: &Mesh) -> Vec<[f64; 3]> {
-    // The cell's corners are the union of its faces' points, and their mean
-    // is the cell centre for a hex cell. An internal face is attributed to
-    // both its owner and its neighbour (the neighbour array covers the
-    // internal faces, which come first), so every face of every cell is
-    // seen by that cell.
-    let mut corners: Vec<std::collections::BTreeSet<u32>> =
-        (0..mesh.cells).map(|_| Default::default()).collect();
-    for f in 0..mesh.faces.len() {
-        let o = mesh.owner[f] as usize;
-        if o >= mesh.cells {
-            continue;
-        }
-        corners[o].extend(mesh.faces.face(f).iter().copied());
-        if let Some(&n) = mesh.neighbour.get(f) {
-            if (n as usize) < mesh.cells {
-                corners[n as usize].extend(mesh.faces.face(f).iter().copied());
-            }
-        }
-    }
-    corners
-        .iter()
-        .map(|set| {
-            let mut sum = [0.0; 3];
-            let mut n = 0;
-            for &p in set {
-                let pt = mesh.points[p as usize];
-                for a in 0..3 {
-                    sum[a] += pt[a];
-                }
-                n += 1;
-            }
-            let n = n as f64;
-            [sum[0] / n, sum[1] / n, sum[2] / n]
-        })
-        .collect()
+/// #345: the vector display settings: the lattice spacing the arrows are
+/// sampled at, in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VectorDisplay {
+    /// The lattice spacing `s` in metres: lattice points sit at the
+    /// bounding-box min corner plus whole multiples of `s`.
+    pub lattice_spacing: f64,
 }
 
-/// #334: the whole-model vector arrows — one stroke per cell whose vector
-/// is non-zero, `((centre, tip), magnitude fraction)`: the shaft from the
-/// cell's centre along the vector, its length proportional to the
-/// magnitude and normalised by the field's largest magnitude — the
-/// VTK/ParaView convention (`scale = ScaleFactor·|v|`, the auto factor
-/// being `extent/max|v|`), capped at 0.8 cell spacings for the largest.
-/// The fraction is `|v|/max|v|`: 1 for the largest, 1.0 for every arrow
-/// of a uniform field. The arrowhead is not a stroke here: the painter
+/// #345: the grid spacing bounds `[base × 0.005, base × 0.25]`, `base` the
+/// smallest bounding-box extent (#340): fine enough to approach every
+/// cell, coarse enough to stay readable.
+pub fn spacing_bounds(bounds: [[f64; 3]; 2]) -> [f64; 2] {
+    let base = (0..3)
+        .map(|a| bounds[1][a] - bounds[0][a])
+        .fold(f64::INFINITY, f64::min);
+    [base * 0.005, base * 0.25]
+}
+
+/// #345: the spacing a fresh vector view opens at: the cube root of the
+/// bounding-box volume over 100,000, clamped into [`spacing_bounds`] —
+/// about 100,000 lattice points over the model, readable without touching
+/// the control.
+pub fn default_spacing(bounds: [[f64; 3]; 2]) -> f64 {
+    let volume: f64 = (0..3).map(|a| bounds[1][a] - bounds[0][a]).product();
+    let s = (volume / 100_000.0).cbrt();
+    let [lo, hi] = spacing_bounds(bounds);
+    s.clamp(lo, hi)
+}
+
+/// The lattice points that fit in `extent` at spacing `s`, counting the
+/// far end: `floor(extent/s) + 1`, with a hair of slack so a corner that
+/// sits exactly `k·s` away counts.
+fn lattice_steps(extent: f64, s: f64) -> usize {
+    if !(extent.is_finite() && extent > 0.0) {
+        return 0;
+    }
+    let q = extent / s;
+    (q + 1e-9 * q.max(1.0)).floor() as usize + 1
+}
+
+/// #345: the whole-model vector arrows, sampled on a lattice — one stroke
+/// per lattice point whose containing cell has a non-zero vector,
+/// `((point, tip), magnitude fraction)`: the shaft from the lattice point
+/// along the vector, its length proportional to the magnitude and
+/// normalised by the field's largest magnitude — the VTK/ParaView
+/// convention (`scale = ScaleFactor·|v|`, the auto factor being
+/// `s/max|v|`), capped at 0.8 lattice spacings for the largest (#334).
+/// The lattice origin is the bounding-box min corner and its points are
+/// `min + k·s` at the display settings' spacing `s`. A lattice point whose
+/// containing cell's vector is zero, or that lies outside the geometry,
+/// draws nothing; there is no per-cell mode. The fraction is `|v|/max|v|`:
+/// 1 for the largest. The arrowhead is not a stroke here: the painter
 /// builds a filled triangle in screen space from the projected shaft, so
-/// it never collapses edge-on. A cell whose vector is zero draws no arrow.
+/// it never collapses edge-on.
 pub type VectorStroke = (([f64; 3], [f64; 3]), f64);
 
-/// The largest arrow spans this many mean cell spacings (#334).
+/// The largest arrow spans this many lattice spacings (#334, #345).
 const ARROW_MAX_SPAN: f64 = 0.8;
 
-pub fn vector_arrows(mesh: &Mesh, vectors: &[[f64; 3]]) -> Vec<VectorStroke> {
-    let centres = cell_centres(mesh);
+pub fn vector_arrows(
+    mesh: &Mesh,
+    vectors: &[[f64; 3]],
+    display: &VectorDisplay,
+) -> Vec<VectorStroke> {
     let mags: Vec<f64> = vectors
         .iter()
         .map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
@@ -739,25 +745,155 @@ pub fn vector_arrows(mesh: &Mesh, vectors: &[[f64; 3]]) -> Vec<VectorStroke> {
     if max <= 0.0 {
         return Vec::new(); // every vector is zero: nothing to draw
     }
-    let size: f64 = (0..3)
-        .map(|a| mesh.bounds[1][a] - mesh.bounds[0][a])
-        .product();
-    let spacing = (size / mesh.cells.max(1) as f64).cbrt();
+    let s = display.lattice_spacing;
+    if !(s.is_finite() && s > 0.0) {
+        return Vec::new(); // no lattice without a spacing
+    }
+    let (lo, hi) = (mesh.bounds[0], mesh.bounds[1]);
+    // The lattice's point count per axis, inclusive of the far corner.
+    let steps: [usize; 3] = std::array::from_fn(|a| lattice_steps(hi[a] - lo[a], s));
+    if steps.iter().any(|&n| n == 0) {
+        return Vec::new(); // a degenerate model has no lattice
+    }
+    // Each cell's faces, for the containing-cell lookup: a CSR of face
+    // labels over cells. An internal face belongs to both its owner and
+    // its neighbour, so every face of every cell is seen by that cell.
+    let mut starts = vec![0u32; mesh.cells + 1];
+    for f in 0..mesh.faces.len() {
+        let o = mesh.owner[f] as usize;
+        if o < mesh.cells {
+            starts[o + 1] += 1;
+        }
+        if let Some(&n) = mesh.neighbour.get(f) {
+            let n = n as usize;
+            if n < mesh.cells {
+                starts[n + 1] += 1;
+            }
+        }
+    }
+    for c in 0..mesh.cells {
+        starts[c + 1] += starts[c];
+    }
+    let mut face_ids = vec![0u32; starts[mesh.cells] as usize];
+    let mut at = starts.clone();
+    for f in 0..mesh.faces.len() {
+        let o = mesh.owner[f] as usize;
+        if o < mesh.cells {
+            face_ids[at[o] as usize] = f as u32;
+            at[o] += 1;
+        }
+        if let Some(&n) = mesh.neighbour.get(f) {
+            let n = n as usize;
+            if n < mesh.cells {
+                face_ids[at[n] as usize] = f as u32;
+                at[n] += 1;
+            }
+        }
+    }
+    // A point exactly on a face belongs to the cell: the hair of slack
+    // keeps floating-point noise from dropping boundary lattice points.
+    let diag = (0..3).map(|a| (hi[a] - lo[a]).powi(2)).sum::<f64>().sqrt();
+    let eps = 1e-9 * diag.max(1.0);
     let mut arrows = Vec::new();
-    for (c, v) in vectors.iter().enumerate() {
+    let mut drawn = std::collections::HashSet::new();
+    // One cell's geometry at a time: its centre and bounding box, and each
+    // face's plane with the normal oriented away from the centre. Every
+    // mesh this reads is convex per cell, so a point is inside exactly
+    // when it is on the inner side of every face plane. Cells are visited
+    // in order, so a point on a shared face belongs to the lowest-indexed
+    // cell containing it and is drawn once.
+    let mut planes: Vec<([f64; 3], [f64; 3])> = Vec::new();
+    for c in 0..mesh.cells.min(vectors.len()) {
         let m = mags[c];
-        if m <= 0.0 {
+        if !m.is_finite() || m <= 0.0 {
+            // A zero (or not-a-number) vector draws no arrow (#334).
             continue;
         }
-        let d = [v[0] / m, v[1] / m, v[2] / m];
-        let centre = centres[c];
-        let len = spacing * ARROW_MAX_SPAN * (m / max);
-        let tip = [
-            centre[0] + d[0] * len,
-            centre[1] + d[1] * len,
-            centre[2] + d[2] * len,
+        let ids = &face_ids[starts[c] as usize..starts[c + 1] as usize];
+        if ids.is_empty() {
+            continue;
+        }
+        planes.clear();
+        let mut sum = [0.0; 3];
+        let mut npts = 0usize;
+        let mut bbox = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for &f in ids {
+            let pts = mesh.faces.face(f as usize);
+            let mut q0 = [0.0; 3];
+            for (i, &p) in pts.iter().enumerate() {
+                let pt = mesh.points[p as usize];
+                for a in 0..3 {
+                    sum[a] += pt[a];
+                    bbox.0[a] = bbox.0[a].min(pt[a]);
+                    bbox.1[a] = bbox.1[a].max(pt[a]);
+                }
+                npts += 1;
+                if i == 0 {
+                    q0 = pt;
+                }
+            }
+            // Newell's normal over the face's points.
+            let mut n = [0.0; 3];
+            for i in 0..pts.len() {
+                let a = mesh.points[pts[i] as usize];
+                let b = mesh.points[pts[(i + 1) % pts.len()] as usize];
+                n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+                n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+                n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+            }
+            planes.push((q0, n));
+        }
+        if npts == 0 {
+            continue;
+        }
+        let centre = [
+            sum[0] / npts as f64,
+            sum[1] / npts as f64,
+            sum[2] / npts as f64,
         ];
-        arrows.push(((centre, tip), m / max));
+        // Orient each face's normal away from the cell's centre.
+        for (q0, n) in planes.iter_mut() {
+            let towards = [centre[0] - q0[0], centre[1] - q0[1], centre[2] - q0[2]];
+            if n[0] * towards[0] + n[1] * towards[1] + n[2] * towards[2] > 0.0 {
+                *n = [-n[0], -n[1], -n[2]];
+            }
+        }
+        // The lattice points inside the cell's bounding box.
+        let k_lo: [usize; 3] = std::array::from_fn(|a| {
+            let q = (bbox.0[a] - lo[a]) / s;
+            (q.ceil().max(0.0) as usize).min(steps[a] - 1)
+        });
+        let k_hi: [usize; 3] = std::array::from_fn(|a| {
+            let q = (bbox.1[a] - lo[a]) / s;
+            ((q + 1e-9 * q.max(1.0)).floor().max(0.0) as usize).min(steps[a] - 1)
+        });
+        let v = vectors[c];
+        let d = [v[0] / m, v[1] / m, v[2] / m];
+        let len = s * ARROW_MAX_SPAN * (m / max);
+        for kz in k_lo[2]..=k_hi[2] {
+            for ky in k_lo[1]..=k_hi[1] {
+                for kx in k_lo[0]..=k_hi[0] {
+                    let key = [kx as u32, ky as u32, kz as u32];
+                    if drawn.contains(&key) {
+                        continue; // a boundary point already drawn
+                    }
+                    let p = [
+                        lo[0] + kx as f64 * s,
+                        lo[1] + ky as f64 * s,
+                        lo[2] + kz as f64 * s,
+                    ];
+                    let inside = planes.iter().all(|(q, n)| {
+                        (p[0] - q[0]) * n[0] + (p[1] - q[1]) * n[1] + (p[2] - q[2]) * n[2] <= eps
+                    });
+                    if !inside {
+                        continue; // outside this cell: the gap or another cell
+                    }
+                    drawn.insert(key);
+                    let tip = [p[0] + d[0] * len, p[1] + d[1] * len, p[2] + d[2] * len];
+                    arrows.push(((p, tip), m / max));
+                }
+            }
+        }
     }
     arrows
 }

@@ -626,113 +626,225 @@ fn progress_total_covers_mesh_and_field_up_front() {
     );
 }
 
-/// #334: the whole-model vector arrows. One stroke per cell whose vector is
-/// non-zero, `((centre, tip), magnitude fraction)`: the shaft from the cell's
-/// centre along the vector, its length proportional to the magnitude and
-/// normalised by the field's largest magnitude (the VTK/ParaView convention:
-/// scale = factor·|v| with factor = extent/max|v|). The arrowhead is not a
-/// stroke here: the painter builds it in screen space from the projected
-/// shaft. A cell whose vector is zero draws no arrow.
-#[test]
-fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
-    let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
-    // Cell c sits at (0.5 + i, 0.5 + j, 0.25 + 0.5 k), c = i + 3 j + 6 k.
-    let centre = |c: usize| {
-        [
-            0.5 + (c % 3) as f64,
-            0.5 + (c / 3 % 2) as f64,
-            0.25 + 0.5 * (c / 6) as f64,
-        ]
-    };
-    let near = |a: &[f64; 3], b: &[f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
-    // +x arrows with magnitudes c + 1, except cell 3's zero vector.
-    let u: Vec<[f64; 3]> = (0..mesh.cells)
-        .map(|c| {
-            if c == 3 {
-                [0.0; 3]
-            } else {
-                [c as f64 + 1.0, 0.0, 0.0]
+/// #345 test mesh: two unit cubes with a gap — cell 0 on [0,1]³, cell 1
+/// on [2,3]×[0,1]×[0,1]. The bounding box spans [0,3]×[0,1]×[0,1]; the
+/// gap between the cubes holds no geometry. Boundary faces only: the two
+/// cubes share no face.
+fn gap_mesh() -> Mesh {
+    let mut points = Vec::new();
+    let mut faces = Vec::new();
+    let mut owner = Vec::new();
+    for (lo, hi, cell) in [
+        ([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 0u32),
+        ([2.0, 0.0, 0.0], [3.0, 1.0, 1.0], 1u32),
+    ] {
+        let base = points.len() as u32;
+        for k in 0..2 {
+            for j in 0..2 {
+                for i in 0..2 {
+                    points.push([
+                        lo[0] + i as f64 * (hi[0] - lo[0]),
+                        lo[1] + j as f64 * (hi[1] - lo[1]),
+                        lo[2] + k as f64 * (hi[2] - lo[2]),
+                    ]);
+                }
             }
-        })
-        .collect();
-    let arrows = vector_arrows(&mesh, &u);
-
-    // One stroke per non-zero cell: the shaft. The head is the painter's.
-    assert_eq!(arrows.len(), 11, "one shaft per non-zero cell");
-
-    // The zero-vector cell draws nothing: no stroke starts or ends there.
-    let z = centre(3);
-    assert!(
-        !arrows.iter().any(|((a, b), _)| near(a, &z) || near(b, &z)),
-        "the zero-vector cell draws no arrow"
-    );
-
-    let spacing = (3.0 * 2.0 * 1.0 / mesh.cells as f64).cbrt();
-    let max = u.iter().map(|v| v[0]).fold(0.0, f64::max);
-    let mut norms: Vec<(f64, f64)> = Vec::new(); // (magnitude, fraction)
-    for (c, ucell) in u.iter().enumerate() {
-        if c == 3 {
-            continue;
         }
-        let z = centre(c);
-        let m = ucell[0];
-        // The shaft: the one stroke starting at the cell's centre.
-        let shafts: Vec<&VectorStroke> = arrows.iter().filter(|((a, _), _)| near(a, &z)).collect();
-        assert_eq!(shafts.len(), 1, "cell {c}: one shaft starts at its centre");
-        let ((a, b), t) = shafts[0];
-        assert!(near(a, &z), "cell {c}: the shaft starts at its centre");
-        assert!(b[0] > a[0], "cell {c}: the shaft points along +x");
-        assert!(
-            (b[1] - a[1]).abs() < 1e-9 && (b[2] - a[2]).abs() < 1e-9,
-            "cell {c}: the shaft points along the vector"
-        );
-        // The length is proportional to the magnitude, capped at 0.8
-        // spacings for the largest: len = spacing · 0.8 · m/max.
-        let len = (b[0] - a[0]).abs();
-        assert!(
-            (len - spacing * 0.8 * m / max).abs() < 1e-9,
-            "cell {c}: the shaft length {len} is proportional to the magnitude, not min–max"
-        );
-        assert!(
-            (t - m / max).abs() < 1e-12,
-            "cell {c}: the stroke carries m/max, not a min–max rescale"
-        );
-        norms.push((m, *t));
+        // The cube's six quad faces; point order i + 2 j + 4 k. Windings
+        // do not matter: the lookup orients each face by the cell's centre.
+        let q = |a: u32, b: u32, c: u32, d: u32| vec![base + a, base + b, base + c, base + d];
+        faces.extend([
+            q(0, 1, 3, 2),
+            q(4, 5, 7, 6),
+            q(0, 1, 5, 4),
+            q(2, 3, 7, 6),
+            q(0, 2, 6, 4),
+            q(1, 3, 7, 5),
+        ]);
+        owner.extend(std::iter::repeat_n(cell, 6));
     }
-    // The fraction is proportional to the magnitude: the largest is 1, the
-    // smallest keeps its share of the largest, and it grows with m.
-    norms.sort_by(|a, b| a.0.total_cmp(&b.0));
-    assert!(
-        (norms[0].1 - norms[0].0 / max).abs() < 1e-12,
-        "the smallest magnitude keeps its share of the largest"
+    test_mesh::from_parts(points, faces, owner, Vec::new(), Vec::new())
+}
+
+/// #345: the whole-model vector arrows, sampled on a lattice. One stroke
+/// per lattice point whose containing cell has a non-zero vector,
+/// `((point, tip), magnitude fraction)`: the shaft from the lattice point
+/// along the vector, its length proportional to the magnitude and
+/// normalised by the field's largest magnitude, the base being the lattice
+/// spacing. The spacing decides the count: a coarser lattice draws fewer
+/// arrows.
+#[test]
+fn vector_arrows_sample_the_lattice_at_the_chosen_spacing() {
+    let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]);
+    // Cell size 0.5 m. A 0.25 m spacing puts a lattice point every 0.25 m
+    // over the 2 × 1 × 1 m box: 9 × 5 × 5 = 225 points, all inside the
+    // geometry (a point on a face belongs to the cell below it).
+    let display = VectorDisplay {
+        lattice_spacing: 0.25,
+    };
+    let u: Vec<[f64; 3]> = vec![[1.0, 0.0, 0.0]; mesh.cells];
+    let arrows = vector_arrows(&mesh, &u, &display);
+    assert_eq!(arrows.len(), 225, "one arrow per lattice point");
+    for ((p, tip), t) in &arrows {
+        for a in 0..3 {
+            let q = p[a] / 0.25;
+            assert!(
+                (q - q.round()).abs() < 1e-9,
+                "the shaft at {p:?} is off the lattice"
+            );
+            assert!(
+                (0.0..=[2.0, 1.0, 1.0][a]).contains(&p[a]),
+                "the shaft at {p:?} is outside the box"
+            );
+        }
+        assert!((t - 1.0).abs() < 1e-12, "the uniform field's fraction is 1");
+        let len =
+            ((tip[0] - p[0]).powi(2) + (tip[1] - p[1]).powi(2) + (tip[2] - p[2]).powi(2)).sqrt();
+        assert!(
+            (len - 0.8 * 0.25).abs() < 1e-9,
+            "the largest arrow spans 0.8 lattice spacings: {len}"
+        );
+    }
+    // A coarser lattice draws fewer arrows: 5 × 3 × 3 = 45 points.
+    let coarse = vector_arrows(
+        &mesh,
+        &u,
+        &VectorDisplay {
+            lattice_spacing: 0.5,
+        },
     );
-    assert!(
-        (norms.last().unwrap().1 - 1.0).abs() < 1e-12,
-        "the largest magnitude is 1"
-    );
-    for w in norms.windows(2) {
-        assert!(w[0].1 < w[1].1, "the fraction grows with the magnitude");
+    assert_eq!(coarse.len(), 45, "a coarser spacing draws fewer arrows");
+}
+
+/// #345: a lattice point outside the geometry draws nothing, and a
+/// zero-vector cell draws no arrow: the two cubes of [`gap_mesh`] leave a
+/// gap inside the bounding box, and cell 0 can be zeroed.
+#[test]
+fn vector_arrows_skip_zero_vectors_and_points_outside() {
+    let mesh = gap_mesh();
+    let display = VectorDisplay {
+        lattice_spacing: 0.25,
+    };
+    let u: Vec<[f64; 3]> = vec![[1.0, 0.0, 0.0]; mesh.cells];
+    let arrows = vector_arrows(&mesh, &u, &display);
+    // 13 × 5 × 5 = 325 lattice points over the 3 × 1 × 1 m bounding box;
+    // the points with x in (1, 2) lie in the gap and draw nothing.
+    assert_eq!(arrows.len(), 250, "the gap draws nothing");
+    for ((p, _), _) in &arrows {
+        assert!(
+            p[0] <= 1.0 + 1e-9 || p[0] >= 2.0 - 1e-9,
+            "an arrow starts in the gap: {p:?}"
+        );
+    }
+    // A zero-vector cell draws nothing either: cell 0 holds the points
+    // with x in [0,1], 5 × 5 × 5 = 125 of them.
+    let mut zeroed = u.clone();
+    zeroed[0] = [0.0; 3];
+    let arrows = vector_arrows(&mesh, &zeroed, &display);
+    assert_eq!(arrows.len(), 125, "the zero cell's points draw nothing");
+    for ((p, _), _) in &arrows {
+        assert!(p[0] >= 2.0 - 1e-9, "the zero cell still draws: {p:?}");
     }
 }
 
-/// #334: a uniform field's every magnitude equals the maximum, so every
+/// #345: the shaft length stays proportional to the magnitude, normalised
+/// by the field's maximum: the largest arrow spans 0.8 spacings, every
+/// other keeps its share, and the stroke carries m/max.
+#[test]
+fn vector_arrows_length_is_proportional_to_the_magnitude() {
+    let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]);
+    let display = VectorDisplay {
+        lattice_spacing: 0.25,
+    };
+    // +x arrows with magnitudes c + 1.
+    let u: Vec<[f64; 3]> = (0..mesh.cells)
+        .map(|c| [c as f64 + 1.0, 0.0, 0.0])
+        .collect();
+    let max = u.iter().map(|v| v[0]).fold(0.0, f64::max);
+    let arrows = vector_arrows(&mesh, &u, &display);
+    assert_eq!(arrows.len(), 225);
+    let mut norms: Vec<(f64, f64)> = Vec::new(); // (magnitude, fraction)
+    for ((p, tip), t) in &arrows {
+        let len = (tip[0] - p[0]).abs();
+        // The containing cell's magnitude: len = 0.8 s m/max.
+        let m = len / (0.8 * 0.25) * max;
+        assert!(
+            (1.0..=16.0).contains(&m.round()) && (m - m.round()).abs() < 1e-6,
+            "the shaft's magnitude {m} is not one of the cells'"
+        );
+        assert!(
+            (len - 0.8 * 0.25 * m / max).abs() < 1e-9,
+            "the length is proportional to the magnitude, not min–max"
+        );
+        assert!(
+            (t - m / max).abs() < 1e-12,
+            "the stroke carries m/max, not a min–max rescale"
+        );
+        norms.push((m, *t));
+    }
+    // The fraction is proportional to the magnitude: the largest is 1 and
+    // it grows with m.
+    norms.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(norms.last().unwrap().1 == 1.0, "the largest magnitude is 1");
+    for w in norms.windows(2) {
+        assert!(w[0].1 <= w[1].1, "the fraction grows with the magnitude");
+    }
+}
+
+/// #345: the spacing bounds and the fresh-view default, derived from the
+/// model's bounding box: the bounds are [base × 0.005, base × 0.25] with
+/// base the smallest extent, and the default is (bbox volume / 100,000)^(1/3)
+/// clamped into them.
+#[test]
+fn spacing_bounds_and_default_come_from_the_bounds() {
+    let bounds = [[0.0, 0.0, 0.0], [4.0, 2.0, 1.0]];
+    // base = the smallest extent, 1 m.
+    assert_eq!(spacing_bounds(bounds), [0.005, 0.25]);
+    // The default: (8 m³ / 100,000)^(1/3) ≈ 0.0431 m, inside the bounds.
+    let d = default_spacing(bounds);
+    assert!((d - (8.0f64 / 100_000.0).cbrt()).abs() < 1e-12, "{d}");
+    // A flat slab: the default would exceed the coarse bound and clamps to it.
+    let slab = [[0.0, 0.0, 0.0], [10.0, 10.0, 0.001]];
+    assert_eq!(spacing_bounds(slab), [5e-6, 2.5e-4]);
+    assert!(
+        (default_spacing(slab) - 2.5e-4).abs() < 1e-15,
+        "the default clamps into the bounds: {}",
+        default_spacing(slab)
+    );
+}
+
+/// #345: a uniform field's every magnitude equals the maximum, so every
 /// arrow's fraction is 1 and every shaft spans the full 0.8 spacings; a
-/// zero field draws no arrows.
+/// zero field draws no arrows, and a non-positive spacing draws none.
 #[test]
 fn vector_arrows_scale_a_uniform_field_to_full_length() {
     let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
+    let display = VectorDisplay {
+        lattice_spacing: 0.5,
+    };
     let uniform: Vec<[f64; 3]> = vec![[2.0, 0.0, 0.0]; mesh.cells];
-    let arrows = vector_arrows(&mesh, &uniform);
-    assert_eq!(arrows.len(), mesh.cells);
-    let spacing = (3.0 * 2.0 * 1.0 / mesh.cells as f64).cbrt();
+    let arrows = vector_arrows(&mesh, &uniform, &display);
+    // 7 × 5 × 3 = 105 lattice points over the 3 × 2 × 1 m box.
+    assert_eq!(arrows.len(), 105);
+    let len = |((a, b), _): &VectorStroke| {
+        ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()
+    };
     assert!(
-        arrows.iter().all(|((a, b), t)| (*t - 1.0).abs() < 1e-12
-            && ((b[0] - a[0]).abs() - spacing * 0.8).abs() < 1e-9),
+        arrows
+            .iter()
+            .all(|st| (len(st) - 0.8 * 0.5).abs() < 1e-9 && (st.1 - 1.0).abs() < 1e-12),
         "a uniform field draws every arrow at the full 0.8-spacing span"
     );
     let zero: Vec<[f64; 3]> = vec![[0.0; 3]; mesh.cells];
     assert!(
-        vector_arrows(&mesh, &zero).is_empty(),
+        vector_arrows(&mesh, &zero, &display).is_empty(),
         "a zero field draws no arrows"
+    );
+    let none = VectorDisplay {
+        lattice_spacing: 0.0,
+    };
+    assert!(
+        vector_arrows(&mesh, &uniform, &none).is_empty(),
+        "a non-positive spacing draws no arrows"
     );
 }
