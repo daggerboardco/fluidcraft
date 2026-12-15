@@ -626,7 +626,6 @@ fn progress_total_covers_mesh_and_field_up_front() {
     );
 }
 
-
 /// #334: the whole-model vector arrows. One arrow per cell whose vector is
 /// non-zero, drawn as three strokes `((start, end), normalised magnitude)`:
 /// the shaft from the cell's centre along the vector, and two arrowhead
@@ -645,9 +644,7 @@ fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
             0.25 + 0.5 * (c / 6) as f64,
         ]
     };
-    let near = |a: &[f64; 3], b: &[f64; 3]| {
-        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
-    };
+    let near = |a: &[f64; 3], b: &[f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
     // +x arrows with magnitudes c + 1, except cell 3's zero vector.
     let u: Vec<[f64; 3]> = (0..mesh.cells)
         .map(|c| {
@@ -666,9 +663,7 @@ fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
     // The zero-vector cell draws nothing: no stroke starts or ends there.
     let z = centre(3);
     assert!(
-        !arrows
-            .iter()
-            .any(|((a, b), _)| near(a, &z) || near(b, &z)),
+        !arrows.iter().any(|((a, b), _)| near(a, &z) || near(b, &z)),
         "the zero-vector cell draws no arrow"
     );
 
@@ -681,10 +676,7 @@ fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
         let z = centre(c);
         let m = ucell[0];
         // The shaft: the one stroke starting at the cell's centre.
-        let shafts: Vec<&VectorStroke> = arrows
-            .iter()
-            .filter(|((a, _), _)| near(a, &z))
-            .collect();
+        let shafts: Vec<&VectorStroke> = arrows.iter().filter(|((a, _), _)| near(a, &z)).collect();
         assert_eq!(shafts.len(), 1, "cell {c}: one shaft starts at its centre");
         let ((a, b), t) = shafts[0];
         assert!(near(a, &z), "cell {c}: the shaft starts at its centre");
@@ -710,10 +702,8 @@ fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
                 (ht - t).abs() < 1e-12,
                 "cell {c}: the arrowhead carries the shaft's magnitude"
             );
-            let head_len = ((s[0] - e[0]).powi(2)
-                + (s[1] - e[1]).powi(2)
-                + (s[2] - e[2]).powi(2))
-            .sqrt();
+            let head_len =
+                ((s[0] - e[0]).powi(2) + (s[1] - e[1]).powi(2) + (s[2] - e[2]).powi(2)).sqrt();
             assert!(
                 head_len < len && head_len > 0.0,
                 "cell {c}: the arrowhead is a sensible stroke"
@@ -751,4 +741,3 @@ fn vector_arrows_normalise_a_uniform_field_to_half() {
         "a zero field draws no arrows"
     );
 }
-

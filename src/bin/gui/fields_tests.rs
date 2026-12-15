@@ -4022,7 +4022,8 @@ fn the_global_vector_quantity_draws_arrows_over_the_model() {
         pick(&mut app, &ctx, size, "Vector quantity", "None", Home::Strip);
         settle(&mut app, &ctx, size);
         assert_eq!(
-            app.fields.arrows.len(), 0,
+            app.fields.arrows.len(),
+            0,
             "{size:?}: None clears the arrows"
         );
         assert!(

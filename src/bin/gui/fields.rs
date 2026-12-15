@@ -1010,9 +1010,7 @@ impl View {
                 .filter(|(_, vector)| *vector)
                 .map(|(name, _)| name.clone())
                 .collect();
-            if self.vector_field != NO_VECTOR
-                && !self.vector_fields.contains(&self.vector_field)
-            {
+            if self.vector_field != NO_VECTOR && !self.vector_fields.contains(&self.vector_field) {
                 // The chosen quantity is gone: the arrows go with it.
                 self.vector_field = NO_VECTOR.to_owned();
                 self.vectors = None;
@@ -1145,9 +1143,7 @@ impl View {
     /// A saved-field read is in flight. Case operations that take the case
     /// lock (such as a recovery capture) wait for it, or the read fails.
     pub(super) fn reading(&self) -> bool {
-        self.loading.is_some()
-            || self.animation.reading()
-            || self.vector_loading.is_some()
+        self.loading.is_some() || self.animation.reading() || self.vector_loading.is_some()
     }
 
     /// The result shown changed (a frame, or the result before it): the
@@ -1634,11 +1630,7 @@ impl View {
         let camera = Projection::new(rect, self.orientation(), self.zoom, self.pan);
         let stroke = egui::Stroke::new(1.25, Color32::from_rgb(255, 214, 10));
         for ((start, end), _) in &self.arrows {
-            let a = camera.screen(&[
-                start[0] as f32,
-                start[1] as f32,
-                start[2] as f32,
-            ]);
+            let a = camera.screen(&[start[0] as f32, start[1] as f32, start[2] as f32]);
             let b = camera.screen(&[end[0] as f32, end[1] as f32, end[2] as f32]);
             painter.line_segment([a, b], stroke);
         }

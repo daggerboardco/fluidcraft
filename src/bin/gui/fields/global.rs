@@ -168,12 +168,8 @@ impl View {
                 if current_vector.is_empty() {
                     current_vector = NO_VECTOR.to_owned();
                 }
-                if crate::accessibility::combo(
-                    ui,
-                    "Vector quantity",
-                    &mut current_vector,
-                    &vitems,
-                ) {
+                if crate::accessibility::combo(ui, "Vector quantity", &mut current_vector, &vitems)
+                {
                     self.vector_field = current_vector;
                     self.choose_global_vector(ui.ctx(), case);
                 }
