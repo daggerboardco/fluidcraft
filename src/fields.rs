@@ -752,7 +752,7 @@ pub fn vector_arrows(
     let (lo, hi) = (mesh.bounds[0], mesh.bounds[1]);
     // The lattice's point count per axis, inclusive of the far corner.
     let steps: [usize; 3] = std::array::from_fn(|a| lattice_steps(hi[a] - lo[a], s));
-    if steps.iter().any(|&n| n == 0) {
+    if steps.contains(&0) {
         return Vec::new(); // a degenerate model has no lattice
     }
     // Each cell's faces, for the containing-cell lookup: a CSR of face
