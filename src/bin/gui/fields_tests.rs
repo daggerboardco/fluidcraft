@@ -3959,3 +3959,109 @@ fn pick(
         .unwrap_or_else(|| panic!("no {item} in the {combo_label} popup"));
     press_release_at(app, ctx, size, item_at);
 }
+
+/// #334: the Global tool's strip offers a vector result quantity choice
+/// alongside the scalar one. Choosing a vector quantity loads its
+/// components off-thread and draws arrows over the whole model — one
+/// arrow per cell whose vector is non-zero; a new saved time reloads the
+/// arrows at that time; "None" clears them. The scalar quantity choices
+/// are unchanged (#326, #333): the vector quantity is added alongside,
+/// not instead of them.
+/// #334: the arrows are drawn on the model, not off it: every endpoint
+/// goes through the scene's own frame (`picture::local` — centred on the
+/// bounds, unit extent), so no endpoint leaves the model's extent. In raw
+/// metres the arrows drew as a lattice spilling outside the boundary.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_global_vector_arrows_land_on_the_model() {
+    use crate::animation::tests::{results, saved_case, settle, TIMES};
+    use crate::stage_layout_tests::{click_named, context};
+
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = vec2(1280.0, 800.0);
+    let ctx = context();
+    let mut app = results(&ctx, size, &case);
+    assert!(click_named(&mut app, &ctx, size, "Global"));
+    pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
+    settle(&mut app, &ctx, size);
+    assert!(!app.fields.arrows.is_empty(), "{}", app.fields.status);
+
+    let limit = 0.75; // the unit-extent model plus one arrow's reach
+    for ((a, b), _) in app.fields.scene_arrows() {
+        for p in [a, b] {
+            for c in p {
+                assert!(
+                    c.abs() <= limit,
+                    "an arrow endpoint is off the model: {p:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_global_vector_quantity_draws_arrows_over_the_model() {
+    use crate::animation::tests::{results, saved_case, settle, TIMES};
+    use crate::stage_layout_tests::{click_named, context};
+
+    // A saved case with only the vector quantity U at every saved time.
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let cells = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]).cells;
+
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        // The Global tool's strip is open and offers both quantities: the
+        // scalar choices are unchanged, the vector choices are new.
+        assert!(click_named(&mut app, &ctx, size, "Global"), "{size:?}");
+        assert_eq!(
+            combo_choices(&mut app, &ctx, size, "Result quantity", Home::Strip),
+            ["U".to_owned()],
+            "{size:?}: the scalar quantity choices are unchanged"
+        );
+        assert_eq!(
+            combo_choices(&mut app, &ctx, size, "Vector quantity", Home::Strip),
+            ["None".to_owned(), "U".to_owned()],
+            "{size:?}: the vector quantity choices"
+        );
+
+        // Choosing the vector quantity draws one arrow per cell: at the
+        // latest saved time every cell's velocity is non-zero.
+        pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
+        settle(&mut app, &ctx, size);
+        assert_eq!(
+            app.fields.arrows.len(),
+            cells,
+            "{size:?}: one shaft per non-zero cell: {}",
+            app.fields.status
+        );
+
+        // A new saved time reloads the arrows at that time: at time 0 the
+        // first cell's velocity is zero (speed 100·t + c), and it draws no
+        // arrow.
+        pick(&mut app, &ctx, size, "Saved time", "0", Home::Strip);
+        settle(&mut app, &ctx, size);
+        assert_eq!(
+            app.fields.arrows.len(),
+            cells - 1,
+            "{size:?}: the zero cell draws no arrow at the new time: {}",
+            app.fields.status
+        );
+
+        // "None" clears the arrows and the loaded components.
+        pick(&mut app, &ctx, size, "Vector quantity", "None", Home::Strip);
+        settle(&mut app, &ctx, size);
+        assert_eq!(
+            app.fields.arrows.len(),
+            0,
+            "{size:?}: None clears the arrows"
+        );
+        assert!(
+            app.fields.vectors.is_none(),
+            "{size:?}: None drops the loaded components"
+        );
+    }
+}

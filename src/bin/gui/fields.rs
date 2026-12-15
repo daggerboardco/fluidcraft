@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 use std::sync::{atomic::AtomicBool, mpsc, Arc};
 
 type Loaded = anyhow::Result<(Arc<Mesh>, Arc<Field>)>;
+/// #334: a vector quantity's component read: the mesh and its cell vectors.
+type LoadedVectors = anyhow::Result<(Arc<Mesh>, Vec<[f64; 3]>)>;
 
 /// A mesh/field load on a worker thread; dropping it cancels the load.
 struct Loading {
@@ -25,6 +27,16 @@ impl Drop for Loading {
         self.progress.cancel();
     }
 }
+/// #334: a vector quantity's component read on a worker thread; dropping
+/// it cancels the read.
+struct VectorLoading {
+    receiver: mpsc::Receiver<LoadedVectors>,
+}
+/// #334: the "Vector quantity" combo's entry that draws no arrows.
+pub(super) const NO_VECTOR: &str = "None";
+/// An arrow in the scene's frame: its shaft's ends, and the magnitude
+/// fraction it was drawn at.
+type SceneArrow = (([f32; 3], [f32; 3]), f32);
 /// A section cut on a worker thread; dropping it cancels the cut.
 struct Cutting {
     cancel: Arc<AtomicBool>,
@@ -154,6 +166,14 @@ pub struct View {
     mesh: Option<Arc<Mesh>>,
     pub(super) data: Option<Arc<Field>>,
     loading: Option<Loading>,
+    /// #334: the vector quantities discovery found, the chosen vector
+    /// quantity (`NO_VECTOR` when no arrows are drawn), its loaded
+    /// components, and the arrows drawn over the whole model from them.
+    vector_fields: Vec<String>,
+    pub(super) vector_field: String,
+    pub(super) vectors: Option<Arc<Vec<[f64; 3]>>>,
+    pub(super) arrows: Vec<fields::VectorStroke>,
+    vector_loading: Option<VectorLoading>,
     /// The document's slices; kept when the loaded results are dropped.
     pub(super) slices: Slices,
     cuts: BTreeMap<u32, Cut>,
@@ -386,6 +406,11 @@ impl View {
         self.mesh = None;
         self.scene = None;
         self.projected = None;
+        // #334: the arrows and their components go with the results; the
+        // choice itself survives, and discovery re-checks it.
+        self.vector_loading = None;
+        self.vectors = None;
+        self.arrows = Vec::new();
     }
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(loading) = &self.loading {
@@ -402,6 +427,42 @@ impl View {
                     self.error = "Loading stopped unexpectedly".into();
                     self.say_after_load("Saved field unavailable — see error".into());
                 }
+            }
+        }
+        // #334: the vector quantity's components, when their read lands.
+        if let Some(vector_loading) = self.vector_loading.take() {
+            let pending = match vector_loading.receiver.try_recv() {
+                Ok(Ok((mesh, vectors))) => {
+                    let arrows = fields::vector_arrows(&mesh, &vectors);
+                    let drawn = arrows.len();
+                    self.arrows = arrows;
+                    self.vectors = Some(Arc::new(vectors));
+                    self.mesh = Some(mesh);
+                    self.say(format!(
+                        "Drew {drawn} {} arrow{} at time {}",
+                        self.vector_field,
+                        if drawn == 1 { "" } else { "s" },
+                        self.time
+                    ));
+                    None
+                }
+                Ok(Err(e)) => {
+                    self.arrows = Vec::new();
+                    self.vectors = None;
+                    self.error = format!("{e:#}");
+                    self.say("Vector quantity unavailable — see error");
+                    None
+                }
+                Err(mpsc::TryRecvError::Empty) => Some(vector_loading),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.error = "Vector load stopped unexpectedly".into();
+                    self.say("Vector quantity unavailable — see error");
+                    None
+                }
+            };
+            if pending.is_some() {
+                self.vector_loading = pending;
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
         let mut finished = Vec::new();
@@ -944,9 +1005,23 @@ impl View {
         }
     }
     fn discover_fields(&mut self, case: &str) {
-        self.fields = fields::field_names(std::path::Path::new(case), &self.time)
-            .map(|v| v.into_iter().map(|(name, _)| name).collect())
-            .unwrap_or_default();
+        if let Ok(found) = fields::field_names(std::path::Path::new(case), &self.time) {
+            self.fields = found.iter().map(|(name, _)| name.clone()).collect();
+            // #334: the vector quantities, for the Vector quantity combo.
+            self.vector_fields = found
+                .iter()
+                .filter(|(_, vector)| *vector)
+                .map(|(name, _)| name.clone())
+                .collect();
+            if self.vector_field != NO_VECTOR && !self.vector_fields.contains(&self.vector_field) {
+                // The chosen quantity is gone: the arrows go with it.
+                self.vector_field = NO_VECTOR.to_owned();
+                self.vectors = None;
+                self.arrows = Vec::new();
+            }
+        } else {
+            self.fields = Vec::new();
+        }
         if !self.fields.contains(&self.field) {
             self.field = ["U", "p"]
                 .into_iter()
@@ -971,6 +1046,10 @@ impl View {
         self.discover(case);
         if !self.time.is_empty() && self.fields.contains(&self.field) {
             self.load(ctx, case);
+        }
+        // #334: a chosen vector quantity's arrows follow the discovery.
+        if !self.vector_field.is_empty() && self.vector_field != NO_VECTOR {
+            self.load_vectors(ctx, case);
         }
     }
     pub(super) fn load(&mut self, ctx: &egui::Context, case: &str) {
@@ -1018,10 +1097,56 @@ impl View {
         });
     }
 
+    /// #334: loads the vector quantity's components off-thread and draws
+    /// them as arrows over the whole model at the current saved time.
+    /// `NO_VECTOR` (or no choice) clears the arrows instead.
+    pub(super) fn load_vectors(&mut self, ctx: &egui::Context, case: &str) {
+        if self.vector_field.is_empty() || self.vector_field == NO_VECTOR {
+            self.vectors = None;
+            self.arrows = Vec::new();
+            return;
+        }
+        let mesh = self.mesh.clone().filter(|m| {
+            m.source
+                == std::path::Path::new(case)
+                    .canonicalize()
+                    .unwrap_or_default()
+        });
+        let (case_path, time, name) = (
+            std::path::PathBuf::from(case),
+            self.time.clone(),
+            self.vector_field.clone(),
+        );
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let limits = Limits::default();
+            let result = (|| {
+                let mesh = match mesh {
+                    Some(m) => m,
+                    None => Arc::new(fields::load_mesh(
+                        &case_path,
+                        &limits,
+                        &Progress::default(),
+                    )?),
+                };
+                let vectors =
+                    fields::load_vectors(&mesh, &time, &name, &limits, &Progress::default())?;
+                Ok((mesh, vectors))
+            })();
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.say(format!(
+            "Loading {} at time {}…",
+            self.vector_field, self.time
+        ));
+        self.vector_loading = Some(VectorLoading { receiver });
+    }
     /// A saved-field read is in flight. Case operations that take the case
     /// lock (such as a recovery capture) wait for it, or the read fails.
     pub(super) fn reading(&self) -> bool {
-        self.loading.is_some() || self.animation.reading()
+        self.loading.is_some() || self.animation.reading() || self.vector_loading.is_some()
     }
 
     /// The result shown changed (a frame, or the result before it): the
@@ -1112,6 +1237,11 @@ impl View {
                     self.say_after(note);
                 } else {
                     self.say(found);
+                }
+                // #334: a chosen vector quantity's arrows follow the
+                // discovery.
+                if !self.vector_field.is_empty() && self.vector_field != NO_VECTOR {
+                    self.load_vectors(ui.ctx(), case);
                 }
             }
             // The saved time (#327), with a "Last" entry that selects the
@@ -1496,6 +1626,81 @@ impl View {
     }
 
     /// The camera's yaw, pitch and roll.
+    /// #334: draws the vector quantity's arrows over the view. Each arrow
+    /// is its projected shaft plus a filled arrowhead built in screen space
+    /// from that shaft, in vtkArrowSource's proportions (head length
+    /// 0.35·L, head width 0.20·L on the unit arrow), so the head never
+    /// collapses edge-on the way a world-space perpendicular did. Every
+    /// stroke rides a wider dark halo so it reads on any colour-map region,
+    /// and the arrows are painted far-to-near like the mesh itself, so
+    /// overlapping arrows stack correctly.
+    fn paint_arrows(&self, painter: &egui::Painter, rect: Rect) {
+        let camera = Projection::new(rect, self.orientation(), self.zoom, self.pan);
+        let bright = Color32::from_rgb(255, 214, 10);
+        let halo = Color32::from_black_alpha(190);
+        let arrows = self.scene_arrows();
+        // Far to near, the mesh's painter's order: nearer arrows paint last.
+        let mut order: Vec<usize> = (0..arrows.len()).collect();
+        let depth = |i: usize| {
+            let (a, b) = arrows[i].0;
+            camera.depth(&[
+                (a[0] + b[0]) / 2.0,
+                (a[1] + b[1]) / 2.0,
+                (a[2] + b[2]) / 2.0,
+            ])
+        };
+        order.sort_by(|&i, &j| depth(i).total_cmp(&depth(j)));
+        for &i in &order {
+            let (start, end) = arrows[i].0;
+            let a = camera.screen(&start);
+            let b = camera.screen(&end);
+            // The shaft on its halo: a wider dark stroke under the bright one.
+            painter.line_segment([a, b], egui::Stroke::new(3.0, halo));
+            painter.line_segment([a, b], egui::Stroke::new(1.25, bright));
+            // The head: a filled triangle in screen space, built from the
+            // projected shaft. VTK's unit arrow: head length 0.35·L, head
+            // width 0.20·L (TipLength 0.35, TipRadius 0.1).
+            let dir = b - a;
+            let len = dir.length();
+            if len > 1e-3 {
+                let u = dir / len;
+                let p = vec2(-u.y, u.x);
+                let base = b - u * (0.35 * len);
+                let hw = 0.10 * len; // half of the 0.20·L head width
+                painter.add(egui::Shape::convex_polygon(
+                    vec![b, base + p * hw, base - p * hw],
+                    bright,
+                    egui::Stroke::new(1.0, halo),
+                ));
+            }
+        }
+    }
+
+    /// The arrows in the frame the scene is projected in: `Projection`
+    /// draws the mesh centred on its bounds and scaled to unit extent
+    /// (`picture::local`), so the arrows go through the same transform or
+    /// they land off the model — in raw metres they drew as a lattice
+    /// spilling outside the boundary.
+    /// An arrow in the scene's frame: its shaft's ends, and the magnitude
+    /// fraction it was drawn at.
+    fn scene_arrows(&self) -> Vec<SceneArrow> {
+        let Some(mesh) = self.mesh.as_ref() else {
+            return Vec::new();
+        };
+        self.arrows
+            .iter()
+            .map(|((a, b), f)| {
+                (
+                    (
+                        picture::local(&mesh.bounds, a),
+                        picture::local(&mesh.bounds, b),
+                    ),
+                    *f as f32,
+                )
+            })
+            .collect()
+    }
+
     pub(super) fn orientation(&self) -> (f64, f64, f64) {
         (self.yaw, self.pitch, self.roll)
     }
@@ -1732,6 +1937,10 @@ impl View {
             scene.boundary_thinned,
             &contours,
         );
+        // #334: the vector quantity's arrows, over the whole model.
+        if !self.arrows.is_empty() {
+            self.paint_arrows(&painter, rect);
+        }
         // A slice that misses the fluid says so in its row and the task
         // pane, not over the view.
         #[cfg(test)]
@@ -2023,7 +2232,7 @@ pub(super) use picture::color;
 use picture::{boundary_tint, patch_color};
 use picture::{
     build_scene, frames_range, paint_picture, project, project_contours, scene_range, ColorOption,
-    Colouring, Legend, Still,
+    Colouring, Legend, Projection, Still,
 };
 
 #[cfg(test)]

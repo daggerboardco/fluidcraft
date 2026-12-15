@@ -670,6 +670,98 @@ fn load_vectors_inner(
     Ok(values)
 }
 
+/// The cell centres of a mesh: the mean of every face's points, attributed
+/// to the face's owner cell. For hexahedral cells this is the cell centre:
+/// each corner is shared by three of the cell's faces, so the mean of the
+/// face points is the mean of the corners.
+fn cell_centres(mesh: &Mesh) -> Vec<[f64; 3]> {
+    // The cell's corners are the union of its faces' points, and their mean
+    // is the cell centre for a hex cell. An internal face is attributed to
+    // both its owner and its neighbour (the neighbour array covers the
+    // internal faces, which come first), so every face of every cell is
+    // seen by that cell.
+    let mut corners: Vec<std::collections::BTreeSet<u32>> =
+        (0..mesh.cells).map(|_| Default::default()).collect();
+    for f in 0..mesh.faces.len() {
+        let o = mesh.owner[f] as usize;
+        if o >= mesh.cells {
+            continue;
+        }
+        corners[o].extend(mesh.faces.face(f).iter().copied());
+        if let Some(&n) = mesh.neighbour.get(f) {
+            if (n as usize) < mesh.cells {
+                corners[n as usize].extend(mesh.faces.face(f).iter().copied());
+            }
+        }
+    }
+    corners
+        .iter()
+        .map(|set| {
+            let mut sum = [0.0; 3];
+            let mut n = 0;
+            for &p in set {
+                let pt = mesh.points[p as usize];
+                for a in 0..3 {
+                    sum[a] += pt[a];
+                }
+                n += 1;
+            }
+            let n = n as f64;
+            [sum[0] / n, sum[1] / n, sum[2] / n]
+        })
+        .collect()
+}
+
+/// #334: the whole-model vector arrows — one stroke per cell whose vector
+/// is non-zero, `((centre, tip), magnitude fraction)`: the shaft from the
+/// cell's centre along the vector, its length proportional to the
+/// magnitude and normalised by the field's largest magnitude — the
+/// VTK/ParaView convention (`scale = ScaleFactor·|v|`, the auto factor
+/// being `extent/max|v|`), capped at 0.8 cell spacings for the largest.
+/// The fraction is `|v|/max|v|`: 1 for the largest, 1.0 for every arrow
+/// of a uniform field. The arrowhead is not a stroke here: the painter
+/// builds a filled triangle in screen space from the projected shaft, so
+/// it never collapses edge-on. A cell whose vector is zero draws no arrow.
+pub type VectorStroke = (([f64; 3], [f64; 3]), f64);
+
+/// The largest arrow spans this many mean cell spacings (#334).
+const ARROW_MAX_SPAN: f64 = 0.8;
+
+pub fn vector_arrows(mesh: &Mesh, vectors: &[[f64; 3]]) -> Vec<VectorStroke> {
+    let centres = cell_centres(mesh);
+    let mags: Vec<f64> = vectors
+        .iter()
+        .map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
+        .collect();
+    // Normalise by the maximum, not min–max: the length stays proportional
+    // to the magnitude (VTK ScaleByVector, ParaView's auto ScaleFactor).
+    let max = mags.iter().fold(0.0f64, |m, &v| m.max(v));
+    if max <= 0.0 {
+        return Vec::new(); // every vector is zero: nothing to draw
+    }
+    let size: f64 = (0..3)
+        .map(|a| mesh.bounds[1][a] - mesh.bounds[0][a])
+        .product();
+    let spacing = (size / mesh.cells.max(1) as f64).cbrt();
+    let mut arrows = Vec::new();
+    for (c, v) in vectors.iter().enumerate() {
+        let m = mags[c];
+        if m <= 0.0 {
+            continue;
+        }
+        let d = [v[0] / m, v[1] / m, v[2] / m];
+        let centre = centres[c];
+        let len = spacing * ARROW_MAX_SPAN * (m / max);
+        let tip = [
+            centre[0] + d[0] * len,
+            centre[1] + d[1] * len,
+            centre[2] + d[2] * len,
+        ];
+        arrows.push(((centre, tip), m / max));
+    }
+    arrows
+}
+
 #[cfg(test)]
 #[path = "fields_tests.rs"]
 mod tests;

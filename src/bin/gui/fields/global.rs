@@ -112,7 +112,24 @@ impl View {
         if !self.time.is_empty() && self.fields.contains(&self.field) {
             self.load(ctx, case);
         }
+        // #334: the vector quantity's arrows are redrawn at the new time.
+        if !self.vector_field.is_empty() && self.vector_field != NO_VECTOR {
+            self.load_vectors(ctx, case);
+        }
         note
+    }
+
+    /// #334: the Vector quantity choice: `NO_VECTOR` clears the arrows;
+    /// any vector quantity loads its components off-thread and draws the
+    /// arrows over the whole model at the current saved time.
+    pub(super) fn choose_global_vector(&mut self, ctx: &egui::Context, case: &str) {
+        if self.vector_field == NO_VECTOR {
+            self.vectors = None;
+            self.arrows = Vec::new();
+            self.say("Vector arrows cleared");
+        } else {
+            self.load_vectors(ctx, case);
+        }
     }
 
     /// The Global tool's strip under the Ribbon (#326, #327): the
@@ -126,7 +143,7 @@ impl View {
             ui.label("Whole-model result selection.");
             // While a read is in flight, or the case is held, the choice
             // is read-only too.
-            let readonly = locked || self.loading.is_some();
+            let readonly = locked || self.loading.is_some() || self.vector_loading.is_some();
             ui.add_enabled_ui(!readonly, |ui| {
                 // The scalar result quantity shown on the whole model
                 // (#326): choosing one loads and recolours it.
@@ -140,6 +157,21 @@ impl View {
                     &items,
                 ) {
                     field_note = self.choose_global_field(ui.ctx(), case);
+                }
+                // The vector result quantity drawn as arrows over the
+                // whole model (#334): choosing one loads its components
+                // and draws the arrows; "None" clears them. It is added
+                // alongside the scalar quantity (#326), not instead of it.
+                let mut vitems = vec![NO_VECTOR.to_owned()];
+                vitems.extend(self.vector_fields.clone());
+                let mut current_vector = self.vector_field.clone();
+                if current_vector.is_empty() {
+                    current_vector = NO_VECTOR.to_owned();
+                }
+                if crate::accessibility::combo(ui, "Vector quantity", &mut current_vector, &vitems)
+                {
+                    self.vector_field = current_vector;
+                    self.choose_global_vector(ui.ctx(), case);
                 }
                 // The saved time shown (#327), with a "Last" entry that
                 // selects the latest saved time.

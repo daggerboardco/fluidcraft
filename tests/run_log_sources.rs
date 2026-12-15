@@ -12,7 +12,7 @@ const OTHER_THREADS: &[(&str, usize, &str)] = &[
         1,
         "reads the document being opened, with a new log",
     ),
-    ("fields.rs", 2, "read saved fields"),
+    ("fields.rs", 3, "read saved fields"),
     ("file_chooser.rs", 1, "the platform's chooser"),
     ("geometry_dialogs.rs", 1, "reads a model's size"),
     ("home.rs", 2, "read and compare surfaces"),

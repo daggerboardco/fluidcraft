@@ -625,3 +625,114 @@ fn progress_total_covers_mesh_and_field_up_front() {
         "{after_field}"
     );
 }
+
+/// #334: the whole-model vector arrows. One stroke per cell whose vector is
+/// non-zero, `((centre, tip), magnitude fraction)`: the shaft from the cell's
+/// centre along the vector, its length proportional to the magnitude and
+/// normalised by the field's largest magnitude (the VTK/ParaView convention:
+/// scale = factor·|v| with factor = extent/max|v|). The arrowhead is not a
+/// stroke here: the painter builds it in screen space from the projected
+/// shaft. A cell whose vector is zero draws no arrow.
+#[test]
+fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
+    let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
+    // Cell c sits at (0.5 + i, 0.5 + j, 0.25 + 0.5 k), c = i + 3 j + 6 k.
+    let centre = |c: usize| {
+        [
+            0.5 + (c % 3) as f64,
+            0.5 + (c / 3 % 2) as f64,
+            0.25 + 0.5 * (c / 6) as f64,
+        ]
+    };
+    let near = |a: &[f64; 3], b: &[f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+    // +x arrows with magnitudes c + 1, except cell 3's zero vector.
+    let u: Vec<[f64; 3]> = (0..mesh.cells)
+        .map(|c| {
+            if c == 3 {
+                [0.0; 3]
+            } else {
+                [c as f64 + 1.0, 0.0, 0.0]
+            }
+        })
+        .collect();
+    let arrows = vector_arrows(&mesh, &u);
+
+    // One stroke per non-zero cell: the shaft. The head is the painter's.
+    assert_eq!(arrows.len(), 11, "one shaft per non-zero cell");
+
+    // The zero-vector cell draws nothing: no stroke starts or ends there.
+    let z = centre(3);
+    assert!(
+        !arrows.iter().any(|((a, b), _)| near(a, &z) || near(b, &z)),
+        "the zero-vector cell draws no arrow"
+    );
+
+    let spacing = (3.0 * 2.0 * 1.0 / mesh.cells as f64).cbrt();
+    let max = u.iter().map(|v| v[0]).fold(0.0, f64::max);
+    let mut norms: Vec<(f64, f64)> = Vec::new(); // (magnitude, fraction)
+    for (c, ucell) in u.iter().enumerate() {
+        if c == 3 {
+            continue;
+        }
+        let z = centre(c);
+        let m = ucell[0];
+        // The shaft: the one stroke starting at the cell's centre.
+        let shafts: Vec<&VectorStroke> = arrows.iter().filter(|((a, _), _)| near(a, &z)).collect();
+        assert_eq!(shafts.len(), 1, "cell {c}: one shaft starts at its centre");
+        let ((a, b), t) = shafts[0];
+        assert!(near(a, &z), "cell {c}: the shaft starts at its centre");
+        assert!(b[0] > a[0], "cell {c}: the shaft points along +x");
+        assert!(
+            (b[1] - a[1]).abs() < 1e-9 && (b[2] - a[2]).abs() < 1e-9,
+            "cell {c}: the shaft points along the vector"
+        );
+        // The length is proportional to the magnitude, capped at 0.8
+        // spacings for the largest: len = spacing · 0.8 · m/max.
+        let len = (b[0] - a[0]).abs();
+        assert!(
+            (len - spacing * 0.8 * m / max).abs() < 1e-9,
+            "cell {c}: the shaft length {len} is proportional to the magnitude, not min–max"
+        );
+        assert!(
+            (t - m / max).abs() < 1e-12,
+            "cell {c}: the stroke carries m/max, not a min–max rescale"
+        );
+        norms.push((m, *t));
+    }
+    // The fraction is proportional to the magnitude: the largest is 1, the
+    // smallest keeps its share of the largest, and it grows with m.
+    norms.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(
+        (norms[0].1 - norms[0].0 / max).abs() < 1e-12,
+        "the smallest magnitude keeps its share of the largest"
+    );
+    assert!(
+        (norms.last().unwrap().1 - 1.0).abs() < 1e-12,
+        "the largest magnitude is 1"
+    );
+    for w in norms.windows(2) {
+        assert!(w[0].1 < w[1].1, "the fraction grows with the magnitude");
+    }
+}
+
+/// #334: a uniform field's every magnitude equals the maximum, so every
+/// arrow's fraction is 1 and every shaft spans the full 0.8 spacings; a
+/// zero field draws no arrows.
+#[test]
+fn vector_arrows_scale_a_uniform_field_to_full_length() {
+    let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
+    let uniform: Vec<[f64; 3]> = vec![[2.0, 0.0, 0.0]; mesh.cells];
+    let arrows = vector_arrows(&mesh, &uniform);
+    assert_eq!(arrows.len(), mesh.cells);
+    let spacing = (3.0 * 2.0 * 1.0 / mesh.cells as f64).cbrt();
+    assert!(
+        arrows.iter().all(|((a, b), t)| (*t - 1.0).abs() < 1e-12
+            && ((b[0] - a[0]).abs() - spacing * 0.8).abs() < 1e-9),
+        "a uniform field draws every arrow at the full 0.8-spacing span"
+    );
+    let zero: Vec<[f64; 3]> = vec![[0.0; 3]; mesh.cells];
+    assert!(
+        vector_arrows(&mesh, &zero).is_empty(),
+        "a zero field draws no arrows"
+    );
+}
