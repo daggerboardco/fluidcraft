@@ -1632,7 +1632,7 @@ impl View {
     /// vector, in a fixed bright colour that stands out on the colour map.
     fn paint_arrows(&self, painter: &egui::Painter, rect: Rect) {
         let camera = Projection::new(rect, self.orientation(), self.zoom, self.pan);
-        let stroke = egui::Stroke::new(1.5, Color32::from_rgb(255, 214, 10));
+        let stroke = egui::Stroke::new(1.25, Color32::from_rgb(255, 214, 10));
         for ((start, end), _) in &self.arrows {
             let a = camera.screen(&[
                 start[0] as f32,

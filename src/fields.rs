@@ -770,10 +770,10 @@ pub fn vector_arrows(mesh: &Mesh, vectors: &[[f64; 3]]) -> Vec<VectorStroke> {
         let pn = (perp[0] * perp[0] + perp[1] * perp[1] + perp[2] * perp[2]).sqrt();
         perp = [perp[0] / pn, perp[1] / pn, perp[2] / pn];
         let centre = centres[c];
-        let len = spacing * (0.5 + 0.7 * t);
+        let len = spacing * (0.35 + 0.45 * t);
         let tip = [centre[0] + d[0] * len, centre[1] + d[1] * len, centre[2] + d[2] * len];
         arrows.push(((centre, tip), t));
-        let (hl, hw) = (0.35 * len, 0.25 * len);
+        let (hl, hw) = (0.4 * len, 0.3 * len);
         for sign in [1.0, -1.0] {
             let start = [
                 tip[0] - d[0] * hl + sign * perp[0] * hw,
