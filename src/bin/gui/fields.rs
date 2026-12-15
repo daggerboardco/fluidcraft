@@ -431,7 +431,7 @@ impl View {
             let pending = match vector_loading.receiver.try_recv() {
                 Ok(Ok((mesh, vectors))) => {
                     let arrows = fields::vector_arrows(&mesh, &vectors);
-                    let drawn = arrows.len() / 3;
+                    let drawn = arrows.len();
                     self.arrows = arrows;
                     self.vectors = Some(Arc::new(vectors));
                     self.mesh = Some(mesh);
@@ -1623,16 +1623,52 @@ impl View {
     }
 
     /// The camera's yaw, pitch and roll.
-    /// #334: draws the vector quantity's arrows over the view: one shaft
-    /// and two arrowhead strokes per cell, from the cell centre along the
-    /// vector, in a fixed bright colour that stands out on the colour map.
+    /// #334: draws the vector quantity's arrows over the view. Each arrow
+    /// is its projected shaft plus a filled arrowhead built in screen space
+    /// from that shaft, in vtkArrowSource's proportions (head length
+    /// 0.35·L, head width 0.20·L on the unit arrow), so the head never
+    /// collapses edge-on the way a world-space perpendicular did. Every
+    /// stroke rides a wider dark halo so it reads on any colour-map region,
+    /// and the arrows are painted far-to-near like the mesh itself, so
+    /// overlapping arrows stack correctly.
     fn paint_arrows(&self, painter: &egui::Painter, rect: Rect) {
         let camera = Projection::new(rect, self.orientation(), self.zoom, self.pan);
-        let stroke = egui::Stroke::new(1.25, Color32::from_rgb(255, 214, 10));
-        for ((start, end), _) in &self.arrows {
+        let bright = Color32::from_rgb(255, 214, 10);
+        let halo = Color32::from_black_alpha(190);
+        // Far to near, the mesh's painter's order: nearer arrows paint last.
+        let mut order: Vec<usize> = (0..self.arrows.len()).collect();
+        let depth = |i: usize| {
+            let ((a, b), _) = &self.arrows[i];
+            camera.depth(&[
+                ((a[0] + b[0]) / 2.0) as f32,
+                ((a[1] + b[1]) / 2.0) as f32,
+                ((a[2] + b[2]) / 2.0) as f32,
+            ])
+        };
+        order.sort_by(|&i, &j| depth(i).total_cmp(&depth(j)));
+        for &i in &order {
+            let ((start, end), _) = &self.arrows[i];
             let a = camera.screen(&[start[0] as f32, start[1] as f32, start[2] as f32]);
             let b = camera.screen(&[end[0] as f32, end[1] as f32, end[2] as f32]);
-            painter.line_segment([a, b], stroke);
+            // The shaft on its halo: a wider dark stroke under the bright one.
+            painter.line_segment([a, b], egui::Stroke::new(3.0, halo));
+            painter.line_segment([a, b], egui::Stroke::new(1.25, bright));
+            // The head: a filled triangle in screen space, built from the
+            // projected shaft. VTK's unit arrow: head length 0.35·L, head
+            // width 0.20·L (TipLength 0.35, TipRadius 0.1).
+            let dir = b - a;
+            let len = dir.length();
+            if len > 1e-3 {
+                let u = dir / len;
+                let p = vec2(-u.y, u.x);
+                let base = b - u * (0.35 * len);
+                let hw = 0.10 * len; // half of the 0.20·L head width
+                painter.add(egui::Shape::convex_polygon(
+                    vec![b, base + p * hw, base - p * hw],
+                    bright,
+                    egui::Stroke::new(1.0, halo),
+                ));
+            }
         }
     }
 

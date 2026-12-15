@@ -4001,8 +4001,8 @@ fn the_global_vector_quantity_draws_arrows_over_the_model() {
         settle(&mut app, &ctx, size);
         assert_eq!(
             app.fields.arrows.len(),
-            cells * 3,
-            "{size:?}: an arrow per cell, three strokes each: {}",
+            cells,
+            "{size:?}: one shaft per non-zero cell: {}",
             app.fields.status
         );
 
@@ -4013,7 +4013,7 @@ fn the_global_vector_quantity_draws_arrows_over_the_model() {
         settle(&mut app, &ctx, size);
         assert_eq!(
             app.fields.arrows.len(),
-            (cells - 1) * 3,
+            cells - 1,
             "{size:?}: the zero cell draws no arrow at the new time: {}",
             app.fields.status
         );

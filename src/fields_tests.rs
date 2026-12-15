@@ -626,13 +626,13 @@ fn progress_total_covers_mesh_and_field_up_front() {
     );
 }
 
-/// #334: the whole-model vector arrows. One arrow per cell whose vector is
-/// non-zero, drawn as three strokes `((start, end), normalised magnitude)`:
-/// the shaft from the cell's centre along the vector, and two arrowhead
-/// strokes that meet the shaft's tip. The shaft's length grows with the
-/// magnitude; the normalised magnitude spans 0 at the smallest to 1 at the
-/// largest, 0.5 when every magnitude is equal. A cell whose vector is zero
-/// draws no arrow.
+/// #334: the whole-model vector arrows. One stroke per cell whose vector is
+/// non-zero, `((centre, tip), magnitude fraction)`: the shaft from the cell's
+/// centre along the vector, its length proportional to the magnitude and
+/// normalised by the field's largest magnitude (the VTK/ParaView convention:
+/// scale = factor·|v| with factor = extent/max|v|). The arrowhead is not a
+/// stroke here: the painter builds it in screen space from the projected
+/// shaft. A cell whose vector is zero draws no arrow.
 #[test]
 fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
     let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
@@ -657,8 +657,8 @@ fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
         .collect();
     let arrows = vector_arrows(&mesh, &u);
 
-    // Three strokes per non-zero cell: the shaft and two arrowheads.
-    assert_eq!(arrows.len(), 11 * 3, "one arrow per non-zero cell");
+    // One stroke per non-zero cell: the shaft. The head is the painter's.
+    assert_eq!(arrows.len(), 11, "one shaft per non-zero cell");
 
     // The zero-vector cell draws nothing: no stroke starts or ends there.
     let z = centre(3);
@@ -668,7 +668,8 @@ fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
     );
 
     let spacing = (3.0 * 2.0 * 1.0 / mesh.cells as f64).cbrt();
-    let mut norms: Vec<(f64, f64)> = Vec::new(); // (magnitude, normalised)
+    let max = u.iter().map(|v| v[0]).fold(0.0, f64::max);
+    let mut norms: Vec<(f64, f64)> = Vec::new(); // (magnitude, fraction)
     for (c, ucell) in u.iter().enumerate() {
         if c == 3 {
             continue;
@@ -685,55 +686,49 @@ fn vector_arrows_draw_one_arrow_per_nonzero_cell() {
             (b[1] - a[1]).abs() < 1e-9 && (b[2] - a[2]).abs() < 1e-9,
             "cell {c}: the shaft points along the vector"
         );
+        // The length is proportional to the magnitude, capped at 0.8
+        // spacings for the largest: len = spacing · 0.8 · m/max.
         let len = (b[0] - a[0]).abs();
         assert!(
-            (0.05..3.0).contains(&(len / spacing)),
-            "cell {c}: the shaft length {len} is a sensible few spacings"
+            (len - spacing * 0.8 * m / max).abs() < 1e-9,
+            "cell {c}: the shaft length {len} is proportional to the magnitude, not min–max"
         );
-        // The arrowheads: two strokes ending at the shaft's tip and starting
-        // elsewhere, each shorter than the shaft.
-        let heads: Vec<&VectorStroke> = arrows
-            .iter()
-            .filter(|((s, e), _)| near(e, b) && !near(s, &z))
-            .collect();
-        assert_eq!(heads.len(), 2, "cell {c}: two arrowheads meet the tip");
-        for ((s, e), ht) in heads {
-            assert!(
-                (ht - t).abs() < 1e-12,
-                "cell {c}: the arrowhead carries the shaft's magnitude"
-            );
-            let head_len =
-                ((s[0] - e[0]).powi(2) + (s[1] - e[1]).powi(2) + (s[2] - e[2]).powi(2)).sqrt();
-            assert!(
-                head_len < len && head_len > 0.0,
-                "cell {c}: the arrowhead is a sensible stroke"
-            );
-        }
+        assert!(
+            (t - m / max).abs() < 1e-12,
+            "cell {c}: the stroke carries m/max, not a min–max rescale"
+        );
         norms.push((m, *t));
     }
-    // The normalised magnitude spans 0..1 and grows with the magnitude.
+    // The fraction is proportional to the magnitude: the largest is 1, the
+    // smallest keeps its share of the largest, and it grows with m.
     norms.sort_by(|a, b| a.0.total_cmp(&b.0));
-    assert!(norms[0].1.abs() < 1e-12, "the smallest magnitude is 0");
+    assert!(
+        (norms[0].1 - norms[0].0 / max).abs() < 1e-12,
+        "the smallest magnitude keeps its share of the largest"
+    );
     assert!(
         (norms.last().unwrap().1 - 1.0).abs() < 1e-12,
         "the largest magnitude is 1"
     );
     for w in norms.windows(2) {
-        assert!(w[0].1 < w[1].1, "the normalised magnitude grows");
+        assert!(w[0].1 < w[1].1, "the fraction grows with the magnitude");
     }
 }
 
-/// #334: when every magnitude is equal, every arrow's normalised magnitude
-/// is 0.5; a zero field draws no arrows.
+/// #334: a uniform field's every magnitude equals the maximum, so every
+/// arrow's fraction is 1 and every shaft spans the full 0.8 spacings; a
+/// zero field draws no arrows.
 #[test]
-fn vector_arrows_normalise_a_uniform_field_to_half() {
+fn vector_arrows_scale_a_uniform_field_to_full_length() {
     let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
     let uniform: Vec<[f64; 3]> = vec![[2.0, 0.0, 0.0]; mesh.cells];
     let arrows = vector_arrows(&mesh, &uniform);
-    assert_eq!(arrows.len(), mesh.cells * 3);
+    assert_eq!(arrows.len(), mesh.cells);
+    let spacing = (3.0 * 2.0 * 1.0 / mesh.cells as f64).cbrt();
     assert!(
-        arrows.iter().all(|(_, t)| (*t - 0.5).abs() < 1e-12),
-        "a uniform field is halfway up its own range"
+        arrows.iter().all(|((a, b), t)| (*t - 1.0).abs() < 1e-12
+            && ((b[0] - a[0]).abs() - spacing * 0.8).abs() < 1e-9),
+        "a uniform field draws every arrow at the full 0.8-spacing span"
     );
     let zero: Vec<[f64; 3]> = vec![[0.0; 3]; mesh.cells];
     assert!(

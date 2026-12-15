@@ -712,14 +712,20 @@ fn cell_centres(mesh: &Mesh) -> Vec<[f64; 3]> {
         .collect()
 }
 
-/// #334: the whole-model vector arrows — one arrow per cell whose vector is
-/// non-zero, as three strokes `((start, end), normalised magnitude)`: the
-/// shaft from the cell's centre along the vector, and two arrowhead strokes
-/// meeting the shaft's tip. The shaft's length grows with the magnitude;
-/// the normalised magnitude spans 0 at the smallest to 1 at the largest,
-/// 0.5 when every magnitude is equal. A cell whose vector is zero draws no
-/// arrow.
+/// #334: the whole-model vector arrows — one stroke per cell whose vector
+/// is non-zero, `((centre, tip), magnitude fraction)`: the shaft from the
+/// cell's centre along the vector, its length proportional to the
+/// magnitude and normalised by the field's largest magnitude — the
+/// VTK/ParaView convention (`scale = ScaleFactor·|v|`, the auto factor
+/// being `extent/max|v|`), capped at 0.8 cell spacings for the largest.
+/// The fraction is `|v|/max|v|`: 1 for the largest, 1.0 for every arrow
+/// of a uniform field. The arrowhead is not a stroke here: the painter
+/// builds a filled triangle in screen space from the projected shaft, so
+/// it never collapses edge-on. A cell whose vector is zero draws no arrow.
 pub type VectorStroke = (([f64; 3], [f64; 3]), f64);
+
+/// The largest arrow spans this many mean cell spacings (#334).
+const ARROW_MAX_SPAN: f64 = 0.8;
 
 pub fn vector_arrows(mesh: &Mesh, vectors: &[[f64; 3]]) -> Vec<VectorStroke> {
     let centres = cell_centres(mesh);
@@ -727,18 +733,12 @@ pub fn vector_arrows(mesh: &Mesh, vectors: &[[f64; 3]]) -> Vec<VectorStroke> {
         .iter()
         .map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
         .collect();
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    for &m in &mags {
-        if m > 0.0 {
-            min = min.min(m);
-            max = max.max(m);
-        }
-    }
-    if min > max {
+    // Normalise by the maximum, not min–max: the length stays proportional
+    // to the magnitude (VTK ScaleByVector, ParaView's auto ScaleFactor).
+    let max = mags.iter().fold(0.0f64, |m, &v| m.max(v));
+    if max <= 0.0 {
         return Vec::new(); // every vector is zero: nothing to draw
     }
-    let uniform = (max - min).abs() < 1e-12;
     let size: f64 = (0..3)
         .map(|a| mesh.bounds[1][a] - mesh.bounds[0][a])
         .product();
@@ -749,43 +749,15 @@ pub fn vector_arrows(mesh: &Mesh, vectors: &[[f64; 3]]) -> Vec<VectorStroke> {
         if m <= 0.0 {
             continue;
         }
-        let t = if uniform {
-            0.5
-        } else {
-            (m - min) / (max - min)
-        };
         let d = [v[0] / m, v[1] / m, v[2] / m];
-        // Any direction across the vector: cross with z, or with x when the
-        // vector is along z.
-        let axis = if d[2].abs() < 0.9 {
-            [0.0, 0.0, 1.0]
-        } else {
-            [1.0, 0.0, 0.0]
-        };
-        let mut perp = [
-            d[1] * axis[2] - d[2] * axis[1],
-            d[2] * axis[0] - d[0] * axis[2],
-            d[0] * axis[1] - d[1] * axis[0],
-        ];
-        let pn = (perp[0] * perp[0] + perp[1] * perp[1] + perp[2] * perp[2]).sqrt();
-        perp = [perp[0] / pn, perp[1] / pn, perp[2] / pn];
         let centre = centres[c];
-        let len = spacing * (0.35 + 0.45 * t);
+        let len = spacing * ARROW_MAX_SPAN * (m / max);
         let tip = [
             centre[0] + d[0] * len,
             centre[1] + d[1] * len,
             centre[2] + d[2] * len,
         ];
-        arrows.push(((centre, tip), t));
-        let (hl, hw) = (0.4 * len, 0.3 * len);
-        for sign in [1.0, -1.0] {
-            let start = [
-                tip[0] - d[0] * hl + sign * perp[0] * hw,
-                tip[1] - d[1] * hl + sign * perp[1] * hw,
-                tip[2] - d[2] * hl + sign * perp[2] * hw,
-            ];
-            arrows.push(((start, tip), t));
-        }
+        arrows.push(((centre, tip), m / max));
     }
     arrows
 }
