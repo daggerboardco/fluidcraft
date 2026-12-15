@@ -3967,6 +3967,39 @@ fn pick(
 /// arrows at that time; "None" clears them. The scalar quantity choices
 /// are unchanged (#326, #333): the vector quantity is added alongside,
 /// not instead of them.
+/// #334: the arrows are drawn on the model, not off it: every endpoint
+/// goes through the scene's own frame (`picture::local` — centred on the
+/// bounds, unit extent), so no endpoint leaves the model's extent. In raw
+/// metres the arrows drew as a lattice spilling outside the boundary.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_global_vector_arrows_land_on_the_model() {
+    use crate::animation::tests::{results, saved_case, settle, TIMES};
+    use crate::stage_layout_tests::{click_named, context};
+
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = vec2(1280.0, 800.0);
+    let ctx = context();
+    let mut app = results(&ctx, size, &case);
+    assert!(click_named(&mut app, &ctx, size, "Global"));
+    pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
+    settle(&mut app, &ctx, size);
+    assert!(!app.fields.arrows.is_empty(), "{}", app.fields.status);
+
+    let limit = 0.75; // the unit-extent model plus one arrow's reach
+    for ((a, b), _) in app.fields.scene_arrows() {
+        for p in [a, b] {
+            for c in p {
+                assert!(
+                    c.abs() <= limit,
+                    "an arrow endpoint is off the model: {p:?}"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(feature = "gui-tests")]
 #[test]
 fn the_global_vector_quantity_draws_arrows_over_the_model() {

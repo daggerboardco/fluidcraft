@@ -34,6 +34,9 @@ struct VectorLoading {
 }
 /// #334: the "Vector quantity" combo's entry that draws no arrows.
 pub(super) const NO_VECTOR: &str = "None";
+/// An arrow in the scene's frame: its shaft's ends, and the magnitude
+/// fraction it was drawn at.
+type SceneArrow = (([f32; 3], [f32; 3]), f32);
 /// A section cut on a worker thread; dropping it cancels the cut.
 struct Cutting {
     cancel: Arc<AtomicBool>,
@@ -1635,21 +1638,22 @@ impl View {
         let camera = Projection::new(rect, self.orientation(), self.zoom, self.pan);
         let bright = Color32::from_rgb(255, 214, 10);
         let halo = Color32::from_black_alpha(190);
+        let arrows = self.scene_arrows();
         // Far to near, the mesh's painter's order: nearer arrows paint last.
-        let mut order: Vec<usize> = (0..self.arrows.len()).collect();
+        let mut order: Vec<usize> = (0..arrows.len()).collect();
         let depth = |i: usize| {
-            let ((a, b), _) = &self.arrows[i];
+            let (a, b) = arrows[i].0;
             camera.depth(&[
-                ((a[0] + b[0]) / 2.0) as f32,
-                ((a[1] + b[1]) / 2.0) as f32,
-                ((a[2] + b[2]) / 2.0) as f32,
+                (a[0] + b[0]) / 2.0,
+                (a[1] + b[1]) / 2.0,
+                (a[2] + b[2]) / 2.0,
             ])
         };
         order.sort_by(|&i, &j| depth(i).total_cmp(&depth(j)));
         for &i in &order {
-            let ((start, end), _) = &self.arrows[i];
-            let a = camera.screen(&[start[0] as f32, start[1] as f32, start[2] as f32]);
-            let b = camera.screen(&[end[0] as f32, end[1] as f32, end[2] as f32]);
+            let (start, end) = arrows[i].0;
+            let a = camera.screen(&start);
+            let b = camera.screen(&end);
             // The shaft on its halo: a wider dark stroke under the bright one.
             painter.line_segment([a, b], egui::Stroke::new(3.0, halo));
             painter.line_segment([a, b], egui::Stroke::new(1.25, bright));
@@ -1670,6 +1674,31 @@ impl View {
                 ));
             }
         }
+    }
+
+    /// The arrows in the frame the scene is projected in: `Projection`
+    /// draws the mesh centred on its bounds and scaled to unit extent
+    /// (`picture::local`), so the arrows go through the same transform or
+    /// they land off the model — in raw metres they drew as a lattice
+    /// spilling outside the boundary.
+    /// An arrow in the scene's frame: its shaft's ends, and the magnitude
+    /// fraction it was drawn at.
+    fn scene_arrows(&self) -> Vec<SceneArrow> {
+        let Some(mesh) = self.mesh.as_ref() else {
+            return Vec::new();
+        };
+        self.arrows
+            .iter()
+            .map(|((a, b), f)| {
+                (
+                    (
+                        picture::local(&mesh.bounds, a),
+                        picture::local(&mesh.bounds, b),
+                    ),
+                    *f as f32,
+                )
+            })
+            .collect()
     }
 
     pub(super) fn orientation(&self) -> (f64, f64, f64) {
