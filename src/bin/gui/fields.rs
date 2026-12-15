@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 use std::sync::{atomic::AtomicBool, mpsc, Arc};
 
 type Loaded = anyhow::Result<(Arc<Mesh>, Arc<Field>)>;
+/// #334: a vector quantity's component read: the mesh and its cell vectors.
+type LoadedVectors = anyhow::Result<(Arc<Mesh>, Vec<[f64; 3]>)>;
 
 /// A mesh/field load on a worker thread; dropping it cancels the load.
 struct Loading {
@@ -25,6 +27,13 @@ impl Drop for Loading {
         self.progress.cancel();
     }
 }
+/// #334: a vector quantity's component read on a worker thread; dropping
+/// it cancels the read.
+struct VectorLoading {
+    receiver: mpsc::Receiver<LoadedVectors>,
+}
+/// #334: the "Vector quantity" combo's entry that draws no arrows.
+pub(super) const NO_VECTOR: &str = "None";
 /// A section cut on a worker thread; dropping it cancels the cut.
 struct Cutting {
     cancel: Arc<AtomicBool>,
@@ -154,6 +163,14 @@ pub struct View {
     mesh: Option<Arc<Mesh>>,
     pub(super) data: Option<Arc<Field>>,
     loading: Option<Loading>,
+    /// #334: the vector quantities discovery found, the chosen vector
+    /// quantity (`NO_VECTOR` when no arrows are drawn), its loaded
+    /// components, and the arrows drawn over the whole model from them.
+    vector_fields: Vec<String>,
+    pub(super) vector_field: String,
+    pub(super) vectors: Option<Arc<Vec<[f64; 3]>>>,
+    pub(super) arrows: Vec<fields::VectorStroke>,
+    vector_loading: Option<VectorLoading>,
     /// The document's slices; kept when the loaded results are dropped.
     pub(super) slices: Slices,
     cuts: BTreeMap<u32, Cut>,
@@ -386,6 +403,11 @@ impl View {
         self.mesh = None;
         self.scene = None;
         self.projected = None;
+        // #334: the arrows and their components go with the results; the
+        // choice itself survives, and discovery re-checks it.
+        self.vector_loading = None;
+        self.vectors = None;
+        self.arrows = Vec::new();
     }
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(loading) = &self.loading {
@@ -402,6 +424,42 @@ impl View {
                     self.error = "Loading stopped unexpectedly".into();
                     self.say_after_load("Saved field unavailable — see error".into());
                 }
+            }
+        }
+        // #334: the vector quantity's components, when their read lands.
+        if let Some(vector_loading) = self.vector_loading.take() {
+            let pending = match vector_loading.receiver.try_recv() {
+                Ok(Ok((mesh, vectors))) => {
+                    let arrows = fields::vector_arrows(&mesh, &vectors);
+                    let drawn = arrows.len() / 3;
+                    self.arrows = arrows;
+                    self.vectors = Some(Arc::new(vectors));
+                    self.mesh = Some(mesh);
+                    self.say(format!(
+                        "Drew {drawn} {} arrow{} at time {}",
+                        self.vector_field,
+                        if drawn == 1 { "" } else { "s" },
+                        self.time
+                    ));
+                    None
+                }
+                Ok(Err(e)) => {
+                    self.arrows = Vec::new();
+                    self.vectors = None;
+                    self.error = format!("{e:#}");
+                    self.say("Vector quantity unavailable — see error");
+                    None
+                }
+                Err(mpsc::TryRecvError::Empty) => Some(vector_loading),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.error = "Vector load stopped unexpectedly".into();
+                    self.say("Vector quantity unavailable — see error");
+                    None
+                }
+            };
+            if pending.is_some() {
+                self.vector_loading = pending;
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
         let mut finished = Vec::new();
@@ -944,9 +1002,25 @@ impl View {
         }
     }
     fn discover_fields(&mut self, case: &str) {
-        self.fields = fields::field_names(std::path::Path::new(case), &self.time)
-            .map(|v| v.into_iter().map(|(name, _)| name).collect())
-            .unwrap_or_default();
+        if let Ok(found) = fields::field_names(std::path::Path::new(case), &self.time) {
+            self.fields = found.iter().map(|(name, _)| name.clone()).collect();
+            // #334: the vector quantities, for the Vector quantity combo.
+            self.vector_fields = found
+                .iter()
+                .filter(|(_, vector)| *vector)
+                .map(|(name, _)| name.clone())
+                .collect();
+            if self.vector_field != NO_VECTOR
+                && !self.vector_fields.contains(&self.vector_field)
+            {
+                // The chosen quantity is gone: the arrows go with it.
+                self.vector_field = NO_VECTOR.to_owned();
+                self.vectors = None;
+                self.arrows = Vec::new();
+            }
+        } else {
+            self.fields = Vec::new();
+        }
         if !self.fields.contains(&self.field) {
             self.field = ["U", "p"]
                 .into_iter()
@@ -971,6 +1045,10 @@ impl View {
         self.discover(case);
         if !self.time.is_empty() && self.fields.contains(&self.field) {
             self.load(ctx, case);
+        }
+        // #334: a chosen vector quantity's arrows follow the discovery.
+        if !self.vector_field.is_empty() && self.vector_field != NO_VECTOR {
+            self.load_vectors(ctx, case);
         }
     }
     pub(super) fn load(&mut self, ctx: &egui::Context, case: &str) {
@@ -1018,10 +1096,58 @@ impl View {
         });
     }
 
+    /// #334: loads the vector quantity's components off-thread and draws
+    /// them as arrows over the whole model at the current saved time.
+    /// `NO_VECTOR` (or no choice) clears the arrows instead.
+    pub(super) fn load_vectors(&mut self, ctx: &egui::Context, case: &str) {
+        if self.vector_field.is_empty() || self.vector_field == NO_VECTOR {
+            self.vectors = None;
+            self.arrows = Vec::new();
+            return;
+        }
+        let mesh = self.mesh.clone().filter(|m| {
+            m.source
+                == std::path::Path::new(case)
+                    .canonicalize()
+                    .unwrap_or_default()
+        });
+        let (case_path, time, name) = (
+            std::path::PathBuf::from(case),
+            self.time.clone(),
+            self.vector_field.clone(),
+        );
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let limits = Limits::default();
+            let result = (|| {
+                let mesh = match mesh {
+                    Some(m) => m,
+                    None => Arc::new(fields::load_mesh(
+                        &case_path,
+                        &limits,
+                        &Progress::default(),
+                    )?),
+                };
+                let vectors =
+                    fields::load_vectors(&mesh, &time, &name, &limits, &Progress::default())?;
+                Ok((mesh, vectors))
+            })();
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.say(format!(
+            "Loading {} at time {}…",
+            self.vector_field, self.time
+        ));
+        self.vector_loading = Some(VectorLoading { receiver });
+    }
     /// A saved-field read is in flight. Case operations that take the case
     /// lock (such as a recovery capture) wait for it, or the read fails.
     pub(super) fn reading(&self) -> bool {
-        self.loading.is_some() || self.animation.reading()
+        self.loading.is_some()
+            || self.animation.reading()
+            || self.vector_loading.is_some()
     }
 
     /// The result shown changed (a frame, or the result before it): the
@@ -1112,6 +1238,11 @@ impl View {
                     self.say_after(note);
                 } else {
                     self.say(found);
+                }
+                // #334: a chosen vector quantity's arrows follow the
+                // discovery.
+                if !self.vector_field.is_empty() && self.vector_field != NO_VECTOR {
+                    self.load_vectors(ui.ctx(), case);
                 }
             }
             // The saved time (#327), with a "Last" entry that selects the
@@ -1496,6 +1627,23 @@ impl View {
     }
 
     /// The camera's yaw, pitch and roll.
+    /// #334: draws the vector quantity's arrows over the view: one shaft
+    /// and two arrowhead strokes per cell, from the cell centre along the
+    /// vector, in a fixed bright colour that stands out on the colour map.
+    fn paint_arrows(&self, painter: &egui::Painter, rect: Rect) {
+        let camera = Projection::new(rect, self.orientation(), self.zoom, self.pan);
+        let stroke = egui::Stroke::new(1.5, Color32::from_rgb(255, 214, 10));
+        for ((start, end), _) in &self.arrows {
+            let a = camera.screen(&[
+                start[0] as f32,
+                start[1] as f32,
+                start[2] as f32,
+            ]);
+            let b = camera.screen(&[end[0] as f32, end[1] as f32, end[2] as f32]);
+            painter.line_segment([a, b], stroke);
+        }
+    }
+
     pub(super) fn orientation(&self) -> (f64, f64, f64) {
         (self.yaw, self.pitch, self.roll)
     }
@@ -1732,6 +1880,10 @@ impl View {
             scene.boundary_thinned,
             &contours,
         );
+        // #334: the vector quantity's arrows, over the whole model.
+        if !self.arrows.is_empty() {
+            self.paint_arrows(&painter, rect);
+        }
         // A slice that misses the fluid says so in its row and the task
         // pane, not over the view.
         #[cfg(test)]
@@ -2023,7 +2175,7 @@ pub(super) use picture::color;
 use picture::{boundary_tint, patch_color};
 use picture::{
     build_scene, frames_range, paint_picture, project, project_contours, scene_range, ColorOption,
-    Colouring, Legend, Still,
+    Colouring, Legend, Projection, Still,
 };
 
 #[cfg(test)]
