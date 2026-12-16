@@ -348,8 +348,10 @@ impl View {
     }
 
     /// #348: the unit the filter's Min and Max entries show and take: the
-    /// study's velocity result unit — the active quantity's display unit.
-    /// The legend's per-quantity unit choice is deliberately not used:
+    /// study's velocity result unit. Every vector field a study can load
+    /// today is a velocity field, so this is the filtered quantity's
+    /// display unit; a non-velocity vector quantity would need its own
+    /// unit here. The legend's per-quantity unit choice is deliberately not used:
     /// the filter is not the colour range and must not be conflated with
     /// it (#348).
     pub(super) fn filter_unit(&self) -> fluidcraft::units::Unit {
