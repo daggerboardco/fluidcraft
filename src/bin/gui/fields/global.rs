@@ -232,12 +232,14 @@ impl View {
             return false;
         };
         let length = self.length;
-        let bounds_text = format!(
-            "between {} and {} {}",
-            number(length.from_metres(bounds[0])),
-            number(length.from_metres(bounds[1])),
-            length.symbol(),
-        );
+        // The bounds as shown (four significant figures), in the message
+        // and as what the entry accepts: a bound shown rounded, typed back
+        // or left in the entry, is accepted and snapped onto the bound
+        // (#346: the clamp's coarse end is rarely a round number).
+        let shown = bounds.map(|b| number(length.from_metres(b)));
+        let bounds_text = format!("between {} and {} {}", shown[0], shown[1], length.symbol(),);
+        let shown_m = shown.map(|t| t.parse::<f64>().map_or(f64::NAN, |v| length.to_metres(v)));
+        let accept = [bounds[0].min(shown_m[0]), bounds[1].max(shown_m[1])];
         let Ok(value) = self.vector_spacing_text.trim().parse::<f64>() else {
             self.vector_spacing_error =
                 Some(format!("Grid spacing must be a number {bounds_text}."));
@@ -250,11 +252,11 @@ impl View {
             return false;
         }
         let metres = length.to_metres(value);
-        if !(bounds[0]..=bounds[1]).contains(&metres) {
+        if !(accept[0]..=accept[1]).contains(&metres) {
             self.vector_spacing_error = Some(format!("Grid spacing must be {bounds_text}."));
             return false;
         }
-        self.vector_spacing = Some(metres);
+        self.vector_spacing = Some(metres.clamp(bounds[0], bounds[1]));
         self.vector_spacing_error = None;
         true
     }

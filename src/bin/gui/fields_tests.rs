@@ -4567,6 +4567,22 @@ fn the_density_clamp_holds_across_reloads_on_a_flat_model() {
         "the default is the safe spacing: {default}"
     );
 
+    // The entry shows the coarse end rounded (5.066 mm, the end itself
+    // 5.0658 mm); applying what it shows, as tabbing through it does, is
+    // accepted and snaps onto the end, with no error and no clamp.
+    app.fields.vector_spacing_text = "5.066".into();
+    assert!(
+        app.fields.apply_spacing_entry(),
+        "the displayed coarse end is accepted: {:?}",
+        app.fields.vector_spacing_error
+    );
+    assert_eq!(
+        app.fields.vector_spacing,
+        Some(default),
+        "snapped onto the end"
+    );
+    assert!(app.fields.vector_spacing_warning.is_none(), "no clamp");
+
     // The finest spacing is clamped to the same safe spacing.
     app.fields.vector_spacing_text = "0.006".into();
     assert!(app.fields.apply_spacing_entry(), "{}", app.fields.status);
