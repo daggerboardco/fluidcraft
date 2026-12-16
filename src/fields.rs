@@ -400,13 +400,14 @@ pub fn presize(
     presize_times(progress, case, &[time.to_owned()], field, with_mesh)
 }
 
-/// As [`presize`], for `field` at each of `times` (the frames of an
-/// Animation, read one after another with one progress).
-pub fn presize_times(
+/// As [`presize`], for each of `fields` at each of `times`: the total
+/// covers every named file, so the bar never goes back while a custom
+/// result quantity reads its operands (#336).
+pub fn presize_fields(
     progress: &Progress,
     case: &Path,
     times: &[String],
-    field: &str,
+    fields: &[String],
     with_mesh: bool,
 ) -> Result<()> {
     let root = case.canonicalize().context("saved case unavailable")?;
@@ -425,10 +426,24 @@ pub fn presize_times(
     }
     for time in times {
         component(time)?;
-        total += size(root.join(time).join(field));
+        for field in fields {
+            total += size(root.join(time).join(field));
+        }
     }
     progress.set_total(total);
     Ok(())
+}
+
+/// As [`presize`], for `field` at each of `times` (the frames of an
+/// Animation, read one after another with one progress).
+pub fn presize_times(
+    progress: &Progress,
+    case: &Path,
+    times: &[String],
+    field: &str,
+    with_mesh: bool,
+) -> Result<()> {
+    presize_fields(progress, case, times, &[field.to_owned()], with_mesh)
 }
 
 /// Loads `constant/polyMesh`. Moving or time-local meshes are refused.

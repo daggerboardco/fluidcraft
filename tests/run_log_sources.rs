@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 /// file, how many, and why they need none.
 const OTHER_THREADS: &[(&str, usize, &str)] = &[
     ("animation.rs", 1, "reads saved fields"),
+    ("custom_quantity.rs", 1, "reads saved fields"),
     (
         "documents.rs",
         1,

@@ -85,6 +85,28 @@ field and cancel a running load; a document write alone keeps them.
    move the view (#306): the camera stays where it was, and **Look at plane** is the
    action that faces and fits the selected plane.
 
+## Custom result quantities
+
+The quantity choices (the Global tool's strip and the synced task-pane controls)
+hold any **custom result quantity** the study defines (#336). **Custom
+quantity…** opens a dialog taking a name and an expression over the quantities
+saved at the current time: numbers, `+`, `-`, `*`, `/`, whole-number `^` and
+parentheses, with unary minus. A quantity an expression reads is the one the
+view shows it as — a vector reads as its magnitude, the solver's kinematic
+pressure as static gage pressure — and added or subtracted quantities must
+have the same dimensions, so the result carries its own SI dimensions like a
+built-in field. The name is free of the built-in and the study's other custom
+quantities, and every quantity in the expression is one saved at the current
+time; a rejected definition says what is wrong and keeps the dialog open.
+
+A defined quantity joins the quantity choices after the built-in ones and
+displays like one: choosing it reads its operands off-thread, evaluates the
+expression per cell, and colours the model with the result under the same
+legend and the same semantics as a built-in quantity (#326). The definitions
+are saved with the document and come back when it is reopened; a document
+saved before the feature defines none. A custom quantity that is removed
+falls back to a discovered quantity when it was the one displayed.
+
 ## Animation
 
 **Animate**, a labelled button like Solve that leads the Animation controls at the right end of
