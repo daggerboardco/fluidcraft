@@ -670,9 +670,9 @@ fn load_vectors_inner(
     Ok(values)
 }
 
-/// #345, #347: the vector display settings: the lattice spacing the
-/// arrows are sampled at, in metres, and the uniform scale factor on
-/// their drawn lengths.
+/// #345, #347, #348: the vector display settings: the lattice spacing
+/// the arrows are sampled at, in metres, the uniform scale factor on
+/// their drawn lengths, and the magnitude filter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VectorDisplay {
     /// The lattice spacing `s` in metres: lattice points sit at the
@@ -682,6 +682,14 @@ pub struct VectorDisplay {
     /// default is 1. It changes nothing else: directions, ordering and
     /// magnitude fractions are untouched.
     pub scale_factor: f64,
+    /// #348: the magnitude filter: the inclusive range `[min, max]` of
+    /// vector magnitudes (in the vectors' own units) whose arrows draw;
+    /// `None` filters nothing. It hides geometry only: the length
+    /// normalisation still uses the whole field's largest magnitude, so
+    /// the arrows that stay keep their fractions. An inverted range, a
+    /// range under every magnitude, or a non-finite end draws nothing,
+    /// as an unusable spacing or scale factor does.
+    pub filter: Option<[f64; 2]>,
 }
 
 /// #345: the grid spacing bounds `[base × 0.005, base × 0.25]`, `base` the
@@ -791,7 +799,10 @@ fn lattice_steps(extent: f64, s: f64) -> usize {
 /// normalised by the field's largest magnitude — the VTK/ParaView
 /// convention (`scale = ScaleFactor·|v|`, the auto factor being
 /// `s/max|v|`), the largest arrow spanning 0.8 lattice spacings times
-/// the display settings' scale factor (#334, #345, #347).
+/// the display settings' scale factor (#334, #345, #347). A cell whose
+/// magnitude falls outside the display settings' filter range (#348,
+/// bounds inclusive) draws nothing; the normalisation is over the whole
+/// field, so filtering rescales no arrow that stays.
 /// The lattice origin is the bounding-box min corner and its points are
 /// `min + k·s` at the display settings' spacing `s`. A lattice point whose
 /// containing cell's vector is zero, or that lies outside the geometry,
@@ -893,6 +904,14 @@ pub fn vector_arrows(
         if !m.is_finite() || m <= 0.0 {
             // A zero (or not-a-number) vector draws no arrow (#334).
             continue;
+        }
+        // #348: the magnitude filter hides a cell outside the inclusive
+        // range; an inverted or non-finite range hides every cell, as an
+        // unusable spacing or scale factor hides every arrow.
+        if let Some([flo, fhi]) = display.filter {
+            if !(flo.is_finite() && fhi.is_finite() && flo <= m && m <= fhi) {
+                continue;
+            }
         }
         let ids = &face_ids[starts[c] as usize..starts[c + 1] as usize];
         if ids.is_empty() {
