@@ -815,6 +815,21 @@ fn screenshot_scenes() {
     }
     shot.snap(&mut app, &dir, "results-global-vector-size");
 
+    // #348: the magnitude filter at work: the same arrows filtered to
+    // 1.0 to 1.2 m/s — the wave's crest band — so only the arrows whose
+    // magnitude falls inside the inclusive range draw, and the strip's
+    // toggle and Min/Max entries show the applied range.
+    app.fields.vector_scale = None;
+    app.fields.vector_filter_min_text = "1".into();
+    app.fields.vector_filter_max_text = "1.2".into();
+    app.fields.set_filtering(true);
+    for _ in 0..3 {
+        shot.frame(&mut app, vec![]);
+    }
+    // The status line says the filter was applied; let it stand a moment.
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    shot.snap(&mut app, &dir, "results-global-vector-filter");
+
     // #346: the density clamp: the finest grid spacing typed in the
     // entry asks for millions of lattice points; the spacing is raised
     // and the warning under the control names both spacings.
