@@ -174,6 +174,12 @@ pub struct View {
     pub(super) vectors: Option<Arc<Vec<[f64; 3]>>>,
     pub(super) arrows: Vec<fields::VectorStroke>,
     vector_loading: Option<VectorLoading>,
+    /// #345: the grid spacing control: the chosen lattice spacing in
+    /// metres (`None` = the readable default for the loaded model), the
+    /// entry's text in the display unit, and a rejected entry's message.
+    pub(super) vector_spacing: Option<f64>,
+    pub(super) vector_spacing_text: String,
+    pub(super) vector_spacing_error: Option<String>,
     /// The document's slices; kept when the loaded results are dropped.
     pub(super) slices: Slices,
     cuts: BTreeMap<u32, Cut>,
@@ -433,11 +439,18 @@ impl View {
         if let Some(vector_loading) = self.vector_loading.take() {
             let pending = match vector_loading.receiver.try_recv() {
                 Ok(Ok((mesh, vectors))) => {
-                    let arrows = fields::vector_arrows(&mesh, &vectors);
+                    // #345: the arrows are sampled on the lattice at the
+                    // current grid spacing over the new model, whose bounds
+                    // re-derive the spacing limits.
+                    self.mesh = Some(mesh.clone());
+                    self.clamp_spacing();
+                    let display = fields::VectorDisplay {
+                        lattice_spacing: self.spacing_m(),
+                    };
+                    let arrows = fields::vector_arrows(&mesh, &vectors, &display);
                     let drawn = arrows.len();
                     self.arrows = arrows;
                     self.vectors = Some(Arc::new(vectors));
-                    self.mesh = Some(mesh);
                     self.say(format!(
                         "Drew {drawn} {} arrow{} at time {}",
                         self.vector_field,
@@ -546,6 +559,8 @@ impl View {
                     }
                 }
                 self.mesh = Some(mesh);
+                // #345: a new model re-derives the grid spacing bounds.
+                self.clamp_spacing();
                 self.data = Some(field);
                 self.error.clear();
                 self.scene = None;

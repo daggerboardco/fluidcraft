@@ -784,7 +784,10 @@ fn screenshot_scenes() {
     }
     // #334: the vector quantity U, chosen in the strip's Vector quantity
     // combo: its components load and the arrows are drawn over the model.
+    // #345: a coarse grid spacing so the screenshot shows a readable
+    // lattice of arrows instead of the dense default sampling.
     app.fields.vector_field = "U".into();
+    app.fields.vector_spacing = Some(0.25);
     app.fields.load_vectors(&shot.ctx, &case);
     for _ in 0..2000 {
         shot.frame(&mut app, vec![]);

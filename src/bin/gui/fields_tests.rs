@@ -3960,13 +3960,13 @@ fn pick(
     press_release_at(app, ctx, size, item_at);
 }
 
-/// #334: the Global tool's strip offers a vector result quantity choice
-/// alongside the scalar one. Choosing a vector quantity loads its
-/// components off-thread and draws arrows over the whole model — one
-/// arrow per cell whose vector is non-zero; a new saved time reloads the
-/// arrows at that time; "None" clears them. The scalar quantity choices
-/// are unchanged (#326, #333): the vector quantity is added alongside,
-/// not instead of them.
+/// #334, #345: the Global tool's strip offers a vector result quantity
+/// choice alongside the scalar one. Choosing a vector quantity loads its
+/// components off-thread and draws the arrows over the whole model at
+/// the current grid spacing; a new saved time reloads the arrows at that
+/// time; "None" clears them. The scalar quantity choices are unchanged
+/// (#326, #333): the vector quantity is added alongside, not instead of
+/// them.
 /// #334: the arrows are drawn on the model, not off it: every endpoint
 /// goes through the scene's own frame (`picture::local` — centred on the
 /// bounds, unit extent), so no endpoint leaves the model's extent. In raw
@@ -3982,6 +3982,9 @@ fn the_global_vector_arrows_land_on_the_model() {
     let size = vec2(1280.0, 800.0);
     let ctx = context();
     let mut app = results(&ctx, size, &case);
+    // #345: a coarse grid spacing keeps the drawn arrows few: this test
+    // is about where arrows land, not how many.
+    app.fields.vector_spacing = Some(0.25);
     assert!(click_named(&mut app, &ctx, size, "Global"));
     pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
     settle(&mut app, &ctx, size);
@@ -4000,16 +4003,26 @@ fn the_global_vector_arrows_land_on_the_model() {
     }
 }
 
+/// #345: the Global strip's grid spacing control samples the vector
+/// arrows on a lattice. The strip offers the spacing slider, its numeric
+/// entry and Reset; the spacing decides the arrow count (one arrow per
+/// lattice point whose containing cell is non-zero); an out-of-range
+/// entry is rejected with a message naming the bounds while the last
+/// valid spacing stays applied; a valid entry applies in the display
+/// unit and resamples; Reset restores the readable default; and the
+/// changes are announced.
 #[cfg(feature = "gui-tests")]
 #[test]
-fn the_global_vector_quantity_draws_arrows_over_the_model() {
+fn the_grid_spacing_control_samples_the_vector_arrows() {
     use crate::animation::tests::{results, saved_case, settle, TIMES};
     use crate::stage_layout_tests::{click_named, context};
 
-    // A saved case with only the vector quantity U at every saved time.
+    // A saved case with only the vector quantity U at every saved time:
+    // a 4 × 2 × 2 grid on [0,2] × [0,1] × [0,1], cell size 0.5 m. The
+    // spacing bounds are [5, 250] mm (base = the 1 m smallest extent),
+    // and the default is (2 m³ / 100,000)^(1/3) ≈ 27.14 mm.
     let dir = crate::test_dirs::tempdir().unwrap();
     let case = saved_case(dir.path(), &TIMES);
-    let cells = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]).cells;
 
     for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
         let ctx = context();
@@ -4027,27 +4040,131 @@ fn the_global_vector_quantity_draws_arrows_over_the_model() {
             ["None".to_owned(), "U".to_owned()],
             "{size:?}: the vector quantity choices"
         );
+        // #345: the strip offers the grid spacing: the slider, its entry
+        // and Reset.
+        let tree = crate::animation::tests::tree(&mut app, &ctx, size);
+        assert!(
+            tree.nodes.iter().any(|(_, n)| {
+                named(&tree, n, "Grid spacing [mm]") && n.role() == egui::accesskit::Role::Slider
+            }),
+            "{size:?}: the spacing slider is labelled in the length unit"
+        );
+        assert!(
+            buttons(&tree)
+                .iter()
+                .any(|(label, _)| *label == "Reset grid spacing"),
+            "{size:?}: Reset is offered"
+        );
 
-        // Choosing the vector quantity draws one arrow per cell: at the
-        // latest saved time every cell's velocity is non-zero.
+        // A coarse spacing chosen before the load keeps the drawn arrows
+        // few and the counts exact: at 250 mm the lattice is 9 × 5 × 5 =
+        // 225 points over the box, and at the latest saved time every
+        // cell's velocity is non-zero.
+        app.fields.vector_spacing = Some(0.25);
         pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
         settle(&mut app, &ctx, size);
         assert_eq!(
             app.fields.arrows.len(),
-            cells,
-            "{size:?}: one shaft per non-zero cell: {}",
+            225,
+            "{size:?}: one arrow per lattice point: {}",
+            app.fields.status
+        );
+
+        // An out-of-range entry is rejected with a message naming the
+        // bounds; the last valid spacing stays applied and the arrows
+        // stand.
+        app.fields.vector_spacing_text = "300".into();
+        assert!(
+            !app.fields.apply_spacing_entry(),
+            "{size:?}: 300 mm is beyond the coarse bound"
+        );
+        let error = app
+            .fields
+            .vector_spacing_error
+            .clone()
+            .expect("a rejection message");
+        assert!(
+            error.contains("250"),
+            "{size:?}: the message names the bounds: {error}"
+        );
+        assert_eq!(
+            app.fields.vector_spacing,
+            Some(0.25),
+            "{size:?}: the spacing stays"
+        );
+        assert_eq!(app.fields.arrows.len(), 225, "{size:?}: the arrows stand");
+
+        // Below the fine bound and unparseable text are refused too, with
+        // the bounds named and the last valid spacing kept.
+        app.fields.vector_spacing_text = "1".into();
+        assert!(
+            !app.fields.apply_spacing_entry(),
+            "{size:?}: 1 mm is below the fine bound"
+        );
+        let error = app
+            .fields
+            .vector_spacing_error
+            .clone()
+            .expect("a rejection message");
+        assert!(
+            error.contains("5") && error.contains("250"),
+            "{size:?}: the message names the bounds: {error}"
+        );
+        app.fields.vector_spacing_text = "abc".into();
+        assert!(
+            !app.fields.apply_spacing_entry(),
+            "{size:?}: unparseable text is refused"
+        );
+        assert_eq!(
+            app.fields.vector_spacing,
+            Some(0.25),
+            "{size:?}: the spacing stays after a refusal"
+        );
+
+        // A model change re-clamps a chosen spacing into the new bounds.
+        app.fields.vector_spacing = Some(10.0);
+        app.fields.clamp_spacing();
+        assert!(
+            (app.fields.vector_spacing.unwrap() - 0.25).abs() < 1e-12,
+            "{size:?}: the choice is clamped: {:?}",
+            app.fields.vector_spacing
+        );
+        app.fields.vector_spacing = Some(0.25);
+
+        // A valid entry applies in the display unit and resamples: at
+        // 125 mm the lattice is 17 × 9 × 9 = 1377 points.
+        app.fields.vector_spacing_text = "125".into();
+        assert!(
+            app.fields.apply_spacing_entry(),
+            "{size:?}: 125 mm is within the bounds"
+        );
+        assert!(
+            (app.fields.vector_spacing.unwrap() - 0.125).abs() < 1e-12,
+            "{size:?}: typed in mm, kept as SI: {:?}",
+            app.fields.vector_spacing
+        );
+        assert_eq!(
+            app.fields.arrows.len(),
+            1377,
+            "{size:?}: resampled at 125 mm"
+        );
+        assert!(
+            app.fields.status.contains("Grid spacing set to"),
+            "{size:?}: the change is announced: {}",
             app.fields.status
         );
 
         // A new saved time reloads the arrows at that time: at time 0 the
-        // first cell's velocity is zero (speed 100·t + c), and it draws no
-        // arrow.
+        // first cell's velocity is zero (speed 100·t + c). The 64 lattice
+        // points strictly inside it (4 × 4 × 4 at 125 mm) draw no arrow;
+        // points on its faces belong to the non-zero neighbour cell and
+        // are drawn.
         pick(&mut app, &ctx, size, "Saved time", "0", Home::Strip);
         settle(&mut app, &ctx, size);
         assert_eq!(
             app.fields.arrows.len(),
-            cells - 1,
-            "{size:?}: the zero cell draws no arrow at the new time: {}",
+            1313,
+            "{size:?}: the zero cell's interior points draw no arrow: {}",
             app.fields.status
         );
 
@@ -4062,6 +4179,19 @@ fn the_global_vector_quantity_draws_arrows_over_the_model() {
         assert!(
             app.fields.vectors.is_none(),
             "{size:?}: None drops the loaded components"
+        );
+
+        // Reset restores the readable default for the model.
+        app.fields.reset_spacing();
+        assert!(
+            app.fields.vector_spacing.is_none(),
+            "{size:?}: Reset unsets the choice"
+        );
+        let dflt = (2.0f64 / 100_000.0).cbrt();
+        assert!(
+            (app.fields.spacing_m() - dflt).abs() < 1e-9,
+            "{size:?}: the default spacing: {}",
+            app.fields.spacing_m()
         );
     }
 }

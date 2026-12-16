@@ -4,7 +4,8 @@
 //! (#326) and the mode is announced; choosing a quantity or a saved time
 //! reloads the results for it, ending any running Animation. The task
 //! pane holds the same two controls on the same state: a choice made in
-//! either place is the other's next frame.
+//! either place is the other's next frame. #345 adds the vector arrows'
+//! grid spacing to the strip.
 
 use super::*;
 
@@ -132,6 +133,200 @@ impl View {
         }
     }
 
+    /// #345: the grid spacing in metres the arrows are sampled at: the
+    /// chosen spacing, or the readable default for the loaded model's
+    /// bounding box.
+    pub(super) fn spacing_m(&self) -> f64 {
+        self.vector_spacing.unwrap_or_else(|| match &self.mesh {
+            Some(mesh) => fields::default_spacing(mesh.bounds),
+            None => 0.0,
+        })
+    }
+
+    /// #345: the grid spacing bounds in metres for the loaded model, or
+    /// `None` before a model is loaded.
+    pub(super) fn spacing_bounds_m(&self) -> Option<[f64; 2]> {
+        self.mesh
+            .as_ref()
+            .map(|mesh| fields::spacing_bounds(mesh.bounds))
+    }
+
+    /// #345: keeps a chosen grid spacing inside the loaded model's bounds
+    /// when the model changes; an unset spacing stays unset, so the
+    /// readable default applies.
+    pub(super) fn clamp_spacing(&mut self) {
+        if let (Some(s), Some(bounds)) = (self.vector_spacing, self.spacing_bounds_m()) {
+            self.vector_spacing = Some(s.clamp(bounds[0], bounds[1]));
+        }
+    }
+
+    /// #345: redraws the arrows at the current grid spacing from the
+    /// loaded components. No components loaded: nothing to redraw.
+    pub(super) fn resample_arrows(&mut self) {
+        let (Some(mesh), Some(vectors)) = (self.mesh.as_deref(), self.vectors.as_deref()) else {
+            return;
+        };
+        let display = fields::VectorDisplay {
+            lattice_spacing: self.spacing_m(),
+        };
+        self.arrows = fields::vector_arrows(mesh, vectors, &display);
+    }
+
+    /// #345: applies the typed grid spacing entry: the text is a number
+    /// in the model's length unit within the spacing bounds. Anything
+    /// else is rejected with a visible message naming the bounds, and the
+    /// last valid spacing stays applied. Returns whether a spacing was
+    /// applied.
+    pub(super) fn try_apply_spacing_entry(&mut self) -> bool {
+        let Some(bounds) = self.spacing_bounds_m() else {
+            return false;
+        };
+        let length = self.length;
+        let bounds_text = format!(
+            "between {} and {} {}",
+            number(length.from_metres(bounds[0])),
+            number(length.from_metres(bounds[1])),
+            length.symbol(),
+        );
+        let Ok(value) = self.vector_spacing_text.trim().parse::<f64>() else {
+            self.vector_spacing_error =
+                Some(format!("Grid spacing must be a number {bounds_text}."));
+            return false;
+        };
+        if !value.is_finite() || value <= 0.0 {
+            self.vector_spacing_error = Some(format!(
+                "Grid spacing must be a positive number {bounds_text}."
+            ));
+            return false;
+        }
+        let metres = length.to_metres(value);
+        if !(bounds[0]..=bounds[1]).contains(&metres) {
+            self.vector_spacing_error = Some(format!("Grid spacing must be {bounds_text}."));
+            return false;
+        }
+        self.vector_spacing = Some(metres);
+        self.vector_spacing_error = None;
+        true
+    }
+
+    /// #345: applies the typed entry through the UI: a valid spacing
+    /// resamples the arrows and is announced; a rejected one shows its
+    /// message and says it in the live region. Returns whether a spacing
+    /// was applied.
+    pub(super) fn apply_spacing_entry(&mut self) -> bool {
+        if self.try_apply_spacing_entry() {
+            self.resample_arrows();
+            self.announce_spacing();
+            true
+        } else {
+            if let Some(error) = self.vector_spacing_error.clone() {
+                self.say(error);
+            }
+            false
+        }
+    }
+
+    /// #345: Reset: restores the readable default spacing for the model,
+    /// resamples the arrows and announces.
+    pub(super) fn reset_spacing(&mut self) {
+        self.vector_spacing = None;
+        self.vector_spacing_error = None;
+        self.resample_arrows();
+        self.announce_spacing();
+    }
+
+    /// #345: announces the current grid spacing in the live region.
+    fn announce_spacing(&mut self) {
+        let length = self.length;
+        self.say(format!(
+            "Grid spacing set to {}",
+            length.format(self.spacing_m(), length.decimals())
+        ));
+    }
+
+    /// #345: the grid spacing control: the lattice the vector arrows are
+    /// sampled on — a Fine↔Coarse slider and a numeric entry in the
+    /// model's length unit, with Reset. The spacing is kept in metres;
+    /// the controls show and take it in the selected length unit. What is
+    /// typed applies with Enter or when it leaves the entry; an
+    /// out-of-range or unparseable entry is rejected with a message
+    /// naming the bounds. Without a loaded model there is no geometry to
+    /// bound the spacing, and the control is not shown.
+    pub(super) fn spacing_control(&mut self, ui: &mut egui::Ui, readonly: bool) {
+        let Some(bounds) = self.spacing_bounds_m() else {
+            return;
+        };
+        let length = self.length;
+        let (lo, hi) = (length.from_metres(bounds[0]), length.from_metres(bounds[1]));
+        if hi <= lo || lo.is_nan() || hi.is_nan() {
+            // A degenerate model (any zero extent) has no spacing range;
+            // the arrows draw nothing and the control has nothing to say.
+            return;
+        }
+        ui.add_enabled_ui(!readonly, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Vector arrow grid spacing.");
+                // The slider: fine at the left, coarse at the right, its
+                // box showing four significant figures.
+                let mut shown = length.from_metres(self.spacing_m());
+                let label = ui.label(length.label("Grid spacing"));
+                let slider = ui
+                    .add(
+                        egui::Slider::new(&mut shown, lo..=hi)
+                            .custom_formatter(|v, _| number(v))
+                            .clamping(egui::SliderClamping::Always),
+                    )
+                    .labelled_by(label.id);
+                if slider.dragged() {
+                    // A drag tracks live; the arrows resample on release,
+                    // so a fine lattice (the bounds allow some millions of
+                    // points) cannot freeze the GUI mid-drag.
+                    self.vector_spacing = Some(length.to_metres(shown));
+                    self.vector_spacing_error = None;
+                } else if slider.changed() {
+                    // A keyboard or box edit applies at once.
+                    self.vector_spacing = Some(length.to_metres(shown));
+                    self.vector_spacing_error = None;
+                    self.resample_arrows();
+                    self.announce_spacing();
+                }
+                if slider.drag_stopped() {
+                    self.vector_spacing = Some(length.to_metres(shown));
+                    self.resample_arrows();
+                    self.announce_spacing();
+                }
+                // The numeric entry: typed in the length unit, applied
+                // with Enter or when it leaves the entry.
+                let entry = ui.add(
+                    egui::TextEdit::singleline(&mut self.vector_spacing_text).desired_width(80.0),
+                );
+                ui.ctx().accesskit_node_builder(entry.id, |node| {
+                    node.set_label(format!("Grid spacing entry ({})", length.symbol()))
+                });
+                let enter = entry.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if entry.lost_focus() || enter {
+                    self.apply_spacing_entry();
+                }
+                // While the entry is idle it shows the current spacing;
+                // a rejected entry keeps its text until the next apply or
+                // Reset.
+                if !entry.has_focus() && !entry.lost_focus() && self.vector_spacing_error.is_none()
+                {
+                    let want = number(length.from_metres(self.spacing_m()));
+                    if self.vector_spacing_text != want {
+                        self.vector_spacing_text = want;
+                    }
+                }
+                if ui.button("Reset grid spacing").clicked() {
+                    self.reset_spacing();
+                }
+            });
+        });
+        if let Some(error) = &self.vector_spacing_error {
+            ui.colored_label(Color32::LIGHT_RED, error);
+        }
+    }
+
     /// The Global tool's strip under the Ribbon (#326, #327): the
     /// whole-model result quantity and the saved time, each reloading the
     /// results when chosen. The Ribbon's Global tool closes the strip again;
@@ -139,11 +334,11 @@ impl View {
     pub(super) fn global_strip(&mut self, ui: &mut egui::Ui, case: &str, locked: bool) {
         let mut field_note = None;
         let mut time_note = None;
+        // While a read is in flight, or the case is held, the choice is
+        // read-only too.
+        let readonly = locked || self.loading.is_some() || self.vector_loading.is_some();
         ui.horizontal_wrapped(|ui| {
             ui.label("Whole-model result selection.");
-            // While a read is in flight, or the case is held, the choice
-            // is read-only too.
-            let readonly = locked || self.loading.is_some() || self.vector_loading.is_some();
             ui.add_enabled_ui(!readonly, |ui| {
                 // The scalar result quantity shown on the whole model
                 // (#326): choosing one loads and recolours it.
@@ -182,6 +377,9 @@ impl View {
                 }
             });
         });
+        // #345: the grid spacing: the lattice the vector arrows are
+        // sampled on, in the model's length unit.
+        self.spacing_control(ui, readonly);
         self.say_after(field_note);
         self.say_after(time_note);
     }
