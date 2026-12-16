@@ -807,14 +807,12 @@ fn spacing_bounds_and_default_come_from_the_bounds() {
     // The default: (8 m³ / 100,000)^(1/3) ≈ 0.0431 m, inside the bounds.
     let d = default_spacing(bounds);
     assert!((d - (8.0f64 / 100_000.0).cbrt()).abs() < 1e-12, "{d}");
-    // A flat slab: the default would exceed the coarse bound and clamps to it.
+    // A flat slab: the default would exceed the coarse bound; the coarse
+    // bound itself is past the density cap there, so the default clamps
+    // to the clamp's spacing instead (#346).
     let slab = [[0.0, 0.0, 0.0], [10.0, 10.0, 0.001]];
     assert_eq!(spacing_bounds(slab), [5e-6, 2.5e-4]);
-    assert!(
-        (default_spacing(slab) - 2.5e-4).abs() < 1e-15,
-        "the default clamps into the bounds: {}",
-        default_spacing(slab)
-    );
+    assert_eq!(default_spacing(slab), guarded_spacing_bounds(slab)[1]);
 }
 
 /// #346: the density clamp. On a roughly cubic model the finest spacing
@@ -874,10 +872,23 @@ fn the_density_clamp_leaves_a_spacing_under_the_cap_alone() {
 fn the_density_clamp_may_raise_past_the_coarse_bound_on_a_flat_model() {
     let slab = [[0.0, 0.0, 0.0], [10.0, 10.0, 0.001]];
     let coarse = spacing_bounds(slab)[1];
-    assert_eq!(default_spacing(slab), coarse);
     let clamp = guard_spacing(slab, coarse).expect("the slab's coarse bound trips the clamp");
     assert!(clamp.adjusted > coarse, "{clamp:?}");
     assert!(lattice_point_count(slab, clamp.adjusted) < LATTICE_POINT_CAP / 1.3);
+    // The admissible range reaches the clamp's spacing there, so a
+    // clamped spacing lies inside it and a range clamp keeps it; any
+    // request in the range is raised to that same spacing.
+    let [lo, hi] = guarded_spacing_bounds(slab);
+    assert_eq!(lo, spacing_bounds(slab)[0]);
+    assert_eq!(hi, clamp.adjusted);
+    assert_eq!(guard_spacing(slab, hi), None);
+    assert_eq!(guard_spacing(slab, lo).map(|c| c.adjusted), Some(hi));
+    // The fresh-view default stays in that range and so never warns.
+    assert_eq!(default_spacing(slab), hi);
+    assert_eq!(guard_spacing(slab, default_spacing(slab)), None);
+    // Where the coarse bound is not pathological the range is unchanged.
+    let cube = [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
+    assert_eq!(guarded_spacing_bounds(cube), spacing_bounds(cube));
 }
 
 /// #346: a clamped spacing is stable: guarding it again does not fire, so

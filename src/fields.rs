@@ -695,21 +695,40 @@ pub fn spacing_bounds(bounds: [[f64; 3]; 2]) -> [f64; 2] {
 }
 
 /// #345: the spacing a fresh vector view opens at: the cube root of the
-/// bounding-box volume over 100,000, clamped into [`spacing_bounds`] —
-/// about 100,000 lattice points over the model, readable without touching
-/// the control.
+/// bounding-box volume over 100,000, clamped into
+/// [`guarded_spacing_bounds`] — about 100,000 lattice points over the
+/// model, readable without touching the control, and never past the
+/// density cap (#346).
 pub fn default_spacing(bounds: [[f64; 3]; 2]) -> f64 {
-    let volume: f64 = (0..3).map(|a| bounds[1][a] - bounds[0][a]).product();
-    let s = (volume / 100_000.0).cbrt();
-    let [lo, hi] = spacing_bounds(bounds);
+    let s = (bbox_volume(bounds) / 100_000.0).cbrt();
+    let [lo, hi] = guarded_spacing_bounds(bounds);
     s.clamp(lo, hi)
+}
+
+/// The bounding box's volume.
+fn bbox_volume(bounds: [[f64; 3]; 2]) -> f64 {
+    (0..3).map(|a| bounds[1][a] - bounds[0][a]).product()
+}
+
+/// #346: the spacing range the controls admit: [`spacing_bounds`], except
+/// that on a model so flat that even the coarse bound is past the density
+/// cap, the coarse end is the [`guard_spacing`] spacing instead. Every
+/// spacing the clamp produces then lies in the range, so keeping a choice
+/// in range never undoes a clamp (and the clamp never fires again), and
+/// the slider and the entry show and take the spacing in use.
+pub fn guarded_spacing_bounds(bounds: [[f64; 3]; 2]) -> [f64; 2] {
+    let [lo, hi] = spacing_bounds(bounds);
+    [
+        lo,
+        guard_spacing(bounds, hi).map_or(hi, |clamp| clamp.adjusted),
+    ]
 }
 
 /// #346: the most lattice points a spacing may ask for (#341). Beyond it
 /// [`guard_spacing`] raises the spacing.
 pub const LATTICE_POINT_CAP: f64 = 1_000_000.0;
 
-/// #346: the clamp's headroom: a raised spacing lands under
+/// #346: the clamp's headroom (#341): a raised spacing lands under
 /// [`LATTICE_POINT_CAP`] ÷ this, so a value just past the cap is not
 /// raised to one that sits on it.
 const CLAMP_HEADROOM: f64 = 1.3;
@@ -717,8 +736,7 @@ const CLAMP_HEADROOM: f64 = 1.3;
 /// #346: the lattice point count a spacing `s` asks for over the model's
 /// bounding box: its volume over `s³` (#341).
 pub fn lattice_point_count(bounds: [[f64; 3]; 2], s: f64) -> f64 {
-    let volume: f64 = (0..3).map(|a| bounds[1][a] - bounds[0][a]).product();
-    volume / (s * s * s)
+    bbox_volume(bounds) / (s * s * s)
 }
 
 /// #346: a spacing the density clamp raised: the spacing asked for, and
@@ -742,10 +760,10 @@ pub fn guard_spacing(bounds: [[f64; 3]; 2], s: f64) -> Option<SpacingClamp> {
         return None;
     }
     let target = LATTICE_POINT_CAP / CLAMP_HEADROOM;
-    let volume = count * s * s * s;
     // The spacing whose count is the target, then nudged up until the
-    // count is strictly under it despite rounding.
-    let mut adjusted = (volume / target).cbrt();
+    // count is strictly under it despite rounding. It depends on the
+    // model alone, so every pathological request lands on the same value.
+    let mut adjusted = (bbox_volume(bounds) / target).cbrt();
     while lattice_point_count(bounds, adjusted) >= target {
         adjusted *= 1.0 + 1e-12;
     }

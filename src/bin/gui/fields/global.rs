@@ -152,11 +152,13 @@ impl View {
     }
 
     /// #345: the grid spacing bounds in metres for the loaded model, or
-    /// `None` before a model is loaded.
+    /// `None` before a model is loaded. #346: on a model so flat that the
+    /// coarse bound is past the density cap, the coarse end is the clamp's
+    /// spacing, so a clamped spacing stays in range across reloads.
     pub(crate) fn spacing_bounds_m(&self) -> Option<[f64; 2]> {
         self.mesh
             .as_ref()
-            .map(|mesh| fields::spacing_bounds(mesh.bounds))
+            .map(|mesh| fields::guarded_spacing_bounds(mesh.bounds))
     }
 
     /// #345: keeps a chosen grid spacing inside the loaded model's bounds
@@ -353,7 +355,7 @@ impl View {
             return;
         };
         let length = self.length;
-        let (lo, mut hi) = (length.from_metres(bounds[0]), length.from_metres(bounds[1]));
+        let (lo, hi) = (length.from_metres(bounds[0]), length.from_metres(bounds[1]));
         if hi <= lo || lo.is_nan() || hi.is_nan() {
             // A degenerate model (any zero extent) has no spacing range;
             // the arrows draw nothing and the control has nothing to say.
@@ -365,11 +367,6 @@ impl View {
                 // The slider: fine at the left, coarse at the right, its
                 // box showing four significant figures.
                 let mut shown = length.from_metres(self.spacing_m());
-                // #346: on a very flat model the density clamp may raise
-                // the spacing past the coarse bound; the slider's range
-                // reaches it, or the slider would show (and step from) its
-                // coarse end instead of the spacing in use.
-                hi = hi.max(shown);
                 let label = ui.label(length.label("Grid spacing"));
                 let slider = ui
                     .add(

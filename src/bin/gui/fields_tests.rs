@@ -4407,6 +4407,8 @@ fn the_density_clamp_raises_the_finest_spacing_and_warns() {
     let dir = crate::test_dirs::tempdir().unwrap();
     let case = saved_case(dir.path(), &TIMES);
     let adjusted = (2.0f64 * 1.3 / 1_000_000.0).cbrt();
+    // The clamped spacing: the closed form, up to the nudge under the cap.
+    let near = |s: f64| (s / adjusted - 1.0).abs() < 1e-6;
 
     for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
         let ctx = context();
@@ -4429,7 +4431,7 @@ fn the_density_clamp_raises_the_finest_spacing_and_warns() {
         );
         let stored = app.fields.vector_spacing.expect("a stored spacing");
         assert!(
-            stored > adjusted && stored < adjusted * 1.000001,
+            near(stored),
             "{size:?}: the clamped value is stored: {stored}"
         );
         assert!(
@@ -4493,37 +4495,13 @@ fn the_density_clamp_raises_the_finest_spacing_and_warns() {
         );
         let stored = app.fields.vector_spacing.expect("a stored spacing");
         assert!(
-            stored > adjusted && stored < adjusted * 1.000001,
+            near(stored),
             "{size:?}: the slider's finest end is clamped too: {stored}"
         );
         assert!(
             app.fields.status.contains("13.75 mm"),
             "{size:?}: and the clamp is said: {}",
             app.fields.status
-        );
-
-        // A spacing the clamp raised past the coarse bound (as on a very
-        // flat model) stays put, and the slider shows it rather than its
-        // coarse end.
-        app.fields.vector_spacing = Some(0.3);
-        for _ in 0..2 {
-            frame_at(&mut app, &ctx, size, vec![]);
-        }
-        let t = tree(&mut app, &ctx, size);
-        assert_eq!(
-            app.fields.vector_spacing,
-            Some(0.3),
-            "{size:?}: the spacing past the coarse bound stays"
-        );
-        let shown = t
-            .nodes
-            .iter()
-            .find(|(_, n)| named(&t, n, "Grid spacing [mm]") && n.role() == Role::Slider)
-            .and_then(|(_, n)| n.numeric_value());
-        assert_eq!(
-            shown,
-            Some(300.0),
-            "{size:?}: the slider shows the spacing in use"
         );
 
         // A load at a pathological spacing clamps before it samples, and
@@ -4535,7 +4513,7 @@ fn the_density_clamp_raises_the_finest_spacing_and_warns() {
         settle(&mut app, &ctx, size);
         let stored = app.fields.vector_spacing.expect("a stored spacing");
         assert!(
-            stored > adjusted && stored < adjusted * 1.000001,
+            near(stored),
             "{size:?}: the load stores the clamped value: {stored}"
         );
         assert!(
@@ -4547,4 +4525,88 @@ fn the_density_clamp_raises_the_finest_spacing_and_warns() {
             app.fields.status
         );
     }
+}
+
+/// #346: on a model so flat that even the coarse bound is past the density
+/// cap (a 10 m × 10 m × 1 mm slab: 6.4e9 points at 0.25 mm), the fresh
+/// view opens at a safe spacing without a warning; a clamped spacing is
+/// kept across a reload (no re-clamp, the warning not said again); and the
+/// slider shows the spacing in use.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_density_clamp_holds_across_reloads_on_a_flat_model() {
+    use crate::animation::tests::{results, settle, tree, TIMES};
+    use crate::stage_layout_tests::{click_named, context};
+    use egui::accesskit::Role;
+    use fluidcraft::test_mesh::{self, Style};
+
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let mesh = test_mesh::grid([4, 4, 1], [0.0; 3], [10.0, 10.0, 0.001]);
+    test_mesh::write_mesh(dir.path(), &mesh, Style::Ascii, false);
+    for time in TIMES {
+        let u = vec![[1.0, 0.5, 0.0]; mesh.cells];
+        test_mesh::write_field(dir.path(), time, "U", Style::Ascii, false, &[], &u);
+    }
+    let case = dir.path().to_string_lossy().into_owned();
+    let safe = (0.1f64 * 1.3 / 1_000_000.0).cbrt(); // ≈ 5.07 mm
+
+    let size = vec2(1280.0, 800.0);
+    let ctx = context();
+    let mut app = results(&ctx, size, &case);
+    assert!(click_named(&mut app, &ctx, size, "Global"));
+    pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
+    settle(&mut app, &ctx, size);
+    assert!(
+        app.fields.vector_spacing_warning.is_none() && app.fields.status.starts_with("Drew "),
+        "the fresh view's default needs no clamp: {}",
+        app.fields.status
+    );
+    let default = app.fields.spacing_m();
+    assert!(
+        (default - safe).abs() < safe * 1e-6,
+        "the default is the safe spacing: {default}"
+    );
+
+    // The finest spacing is clamped to the same safe spacing.
+    app.fields.vector_spacing_text = "0.006".into();
+    assert!(app.fields.apply_spacing_entry(), "{}", app.fields.status);
+    let stored = app.fields.vector_spacing.expect("a stored spacing");
+    assert_eq!(stored, default, "the clamp lands on the safe spacing");
+    let warning = app
+        .fields
+        .vector_spacing_warning
+        .clone()
+        .expect("a clamp warning");
+    assert!(
+        warning.contains("0.006000 mm") && warning.contains("5.066 mm"),
+        "the warning names what was asked for: {warning}"
+    );
+
+    // A reload at another saved time keeps the stored spacing and does not
+    // clamp or warn again.
+    pick(&mut app, &ctx, size, "Saved time", "1", Home::Strip);
+    settle(&mut app, &ctx, size);
+    assert_eq!(
+        app.fields.vector_spacing,
+        Some(stored),
+        "kept across a reload"
+    );
+    assert!(
+        !app.fields.status.contains("would sample"),
+        "no re-clamp on reload: {}",
+        app.fields.status
+    );
+
+    // The slider shows the spacing in use, not the geometric coarse bound.
+    let t = tree(&mut app, &ctx, size);
+    let shown = t
+        .nodes
+        .iter()
+        .find(|(_, n)| named(&t, n, "Grid spacing [mm]") && n.role() == Role::Slider)
+        .and_then(|(_, n)| n.numeric_value())
+        .expect("the spacing slider");
+    assert!(
+        (shown - stored * 1000.0).abs() < 1e-6,
+        "the slider shows the spacing in use: {shown}"
+    );
 }
