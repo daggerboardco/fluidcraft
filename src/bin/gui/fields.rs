@@ -180,6 +180,13 @@ pub struct View {
     pub(super) vector_spacing: Option<f64>,
     pub(super) vector_spacing_text: String,
     pub(super) vector_spacing_error: Option<String>,
+    /// #347: the vector arrows' size scalers: the uniform scale factor on
+    /// their drawn lengths (`None` = 1), whether the arrowheads show
+    /// (`None` = shown), and the arrowhead size (`None` = 1, the
+    /// proportional VTK-proportion head).
+    pub(super) vector_scale: Option<f64>,
+    pub(super) arrowheads_visible: Option<bool>,
+    pub(super) arrowhead_size: Option<f64>,
     /// The document's slices; kept when the loaded results are dropped.
     pub(super) slices: Slices,
     cuts: BTreeMap<u32, Cut>,
@@ -327,6 +334,30 @@ fn orientation(axis: Axis) -> (f64, f64) {
     }
 }
 
+/// #347: the arrowhead triangle for a projected shaft from `a` to `b`: a
+/// filled triangle with its tip at `b`. At size 1 the head keeps the
+/// merged VTK unit-arrow proportions (head length 0.35·L, head width
+/// 0.20·L, so the base sits 0.35·L back from the tip and the half-width
+/// is 0.10·L); other sizes are a fixed multiplier on the head. A shaft
+/// too short to draw, or a size that is not a positive number, draws no
+/// head.
+fn arrow_head(a: egui::Pos2, b: egui::Pos2, size: f64) -> Option<[egui::Pos2; 3]> {
+    if !(size.is_finite() && size > 0.0) {
+        return None;
+    }
+    let dir = b - a;
+    let len = dir.length();
+    if len <= 1e-3 {
+        return None;
+    }
+    let size = size as f32;
+    let u = dir / len;
+    let p = vec2(-u.y, u.x);
+    let base = b - u * (size * 0.35 * len);
+    let hw = size * 0.10 * len; // half of the 0.20·L head width
+    Some([b, base + p * hw, base - p * hw])
+}
+
 impl View {
     pub fn synchronize(&mut self, ctx: &egui::Context, case: &str, busy: bool) {
         if self.case != case {
@@ -446,6 +477,7 @@ impl View {
                     self.clamp_spacing();
                     let display = fields::VectorDisplay {
                         lattice_spacing: self.spacing_m(),
+                        scale_factor: self.scale_factor(),
                     };
                     let arrows = fields::vector_arrows(&mesh, &vectors, &display);
                     let drawn = arrows.len();
@@ -1645,7 +1677,10 @@ impl View {
     /// is its projected shaft plus a filled arrowhead built in screen space
     /// from that shaft, in vtkArrowSource's proportions (head length
     /// 0.35·L, head width 0.20·L on the unit arrow), so the head never
-    /// collapses edge-on the way a world-space perpendicular did. Every
+    /// collapses edge-on the way a world-space perpendicular did. #347:
+    /// the head is built at the current arrowhead size (size 1 keeps those
+    /// proportions) and draws nothing when the heads are hidden; the shaft
+    /// lengths carry the scale factor from the loaded arrows. Every
     /// stroke rides a wider dark halo so it reads on any colour-map region,
     /// and the arrows are painted far-to-near like the mesh itself, so
     /// overlapping arrows stack correctly.
@@ -1673,22 +1708,26 @@ impl View {
             painter.line_segment([a, b], egui::Stroke::new(3.0, halo));
             painter.line_segment([a, b], egui::Stroke::new(1.25, bright));
             // The head: a filled triangle in screen space, built from the
-            // projected shaft. VTK's unit arrow: head length 0.35·L, head
-            // width 0.20·L (TipLength 0.35, TipRadius 0.1).
-            let dir = b - a;
-            let len = dir.length();
-            if len > 1e-3 {
-                let u = dir / len;
-                let p = vec2(-u.y, u.x);
-                let base = b - u * (0.35 * len);
-                let hw = 0.10 * len; // half of the 0.20·L head width
+            // projected shaft at the current arrowhead size; hidden heads
+            // draw nothing (#347).
+            if let Some(head) = self.arrow_head_for(a, b) {
                 painter.add(egui::Shape::convex_polygon(
-                    vec![b, base + p * hw, base - p * hw],
+                    head.to_vec(),
                     bright,
                     egui::Stroke::new(1.0, halo),
                 ));
             }
         }
+    }
+
+    /// #347: the arrowhead for the projected shaft `a`→`b` under the
+    /// current arrowhead controls: `None` when the heads are hidden, the
+    /// size is not a positive number, or the shaft is too short to draw.
+    fn arrow_head_for(&self, a: egui::Pos2, b: egui::Pos2) -> Option<[egui::Pos2; 3]> {
+        if !self.arrowheads_visible() {
+            return None;
+        }
+        arrow_head(a, b, self.arrowhead_size())
     }
 
     /// The arrows in the frame the scene is projected in: `Projection`

@@ -681,6 +681,7 @@ fn vector_arrows_sample_the_lattice_at_the_chosen_spacing() {
     // geometry (a point on a face belongs to the cell below it).
     let display = VectorDisplay {
         lattice_spacing: 0.25,
+        scale_factor: 1.0,
     };
     let u: Vec<[f64; 3]> = vec![[1.0, 0.0, 0.0]; mesh.cells];
     let arrows = vector_arrows(&mesh, &u, &display);
@@ -711,6 +712,7 @@ fn vector_arrows_sample_the_lattice_at_the_chosen_spacing() {
         &u,
         &VectorDisplay {
             lattice_spacing: 0.5,
+            scale_factor: 1.0,
         },
     );
     assert_eq!(coarse.len(), 45, "a coarser spacing draws fewer arrows");
@@ -724,6 +726,7 @@ fn vector_arrows_skip_zero_vectors_and_points_outside() {
     let mesh = gap_mesh();
     let display = VectorDisplay {
         lattice_spacing: 0.25,
+        scale_factor: 1.0,
     };
     let u: Vec<[f64; 3]> = vec![[1.0, 0.0, 0.0]; mesh.cells];
     let arrows = vector_arrows(&mesh, &u, &display);
@@ -755,6 +758,7 @@ fn vector_arrows_length_is_proportional_to_the_magnitude() {
     let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]);
     let display = VectorDisplay {
         lattice_spacing: 0.25,
+        scale_factor: 1.0,
     };
     // +x arrows with magnitudes c + 1.
     let u: Vec<[f64; 3]> = (0..mesh.cells)
@@ -821,6 +825,7 @@ fn vector_arrows_scale_a_uniform_field_to_full_length() {
     let mesh = test_mesh::grid([3, 2, 2], [0.0; 3], [3.0, 2.0, 1.0]);
     let display = VectorDisplay {
         lattice_spacing: 0.5,
+        scale_factor: 1.0,
     };
     let uniform: Vec<[f64; 3]> = vec![[2.0, 0.0, 0.0]; mesh.cells];
     let arrows = vector_arrows(&mesh, &uniform, &display);
@@ -842,9 +847,63 @@ fn vector_arrows_scale_a_uniform_field_to_full_length() {
     );
     let none = VectorDisplay {
         lattice_spacing: 0.0,
+        scale_factor: 1.0,
     };
     assert!(
         vector_arrows(&mesh, &uniform, &none).is_empty(),
         "a non-positive spacing draws no arrows"
     );
+}
+
+/// #347: the scale factor is a uniform multiplier on every arrow's drawn
+/// length: at 1 the arrows keep the merged length base (the largest spans
+/// 0.8 lattice spacings), at other values every length scales by the
+/// factor while the start points, directions and magnitude fractions stay
+/// put. A non-finite or non-positive factor draws no arrows, as a
+/// non-positive spacing does.
+#[test]
+fn vector_arrows_scale_factor_scales_every_length() {
+    let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]);
+    // +x arrows, one magnitude per cell: the count and the fractions are
+    // the merged behaviour's, untouched by the factor.
+    let u: Vec<[f64; 3]> = vec![[1.0, 0.0, 0.0]; mesh.cells];
+    let display = |scale_factor: f64| VectorDisplay {
+        lattice_spacing: 0.25,
+        scale_factor,
+    };
+    let len = |((p, tip), _): &VectorStroke| {
+        ((tip[0] - p[0]).powi(2) + (tip[1] - p[1]).powi(2) + (tip[2] - p[2]).powi(2)).sqrt()
+    };
+    // The default factor keeps the merged base: the largest arrow spans
+    // 0.8 spacings over the 225-point lattice.
+    let base = vector_arrows(&mesh, &u, &display(1.0));
+    assert_eq!(base.len(), 225, "the lattice is unchanged by the factor");
+    assert!(
+        base.iter().all(|st| (len(st) - 0.8 * 0.25).abs() < 1e-9),
+        "factor 1 keeps the merged 0.8-spacing length base"
+    );
+    // Every factor scales every length uniformly and changes nothing
+    // else: same starts, same directions, same fractions.
+    for &k in &[0.5f64, 2.5, 10.0] {
+        let arrows = vector_arrows(&mesh, &u, &display(k));
+        assert_eq!(arrows.len(), 225, "factor {k} changes no count");
+        for (st, b) in arrows.iter().zip(&base) {
+            assert!(
+                (len(st) - k * 0.8 * 0.25).abs() < 1e-9,
+                "factor {k} scales the length: {st:?}"
+            );
+            assert_eq!(st.0 .0, b.0 .0, "factor {k} moves no start point");
+            assert!(
+                (st.1 - b.1).abs() < 1e-12,
+                "factor {k} changes no magnitude fraction"
+            );
+        }
+    }
+    // A non-finite or non-positive factor draws no arrows.
+    for &bad in &[0.0f64, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            vector_arrows(&mesh, &u, &display(bad)).is_empty(),
+            "factor {bad} draws no arrows"
+        );
+    }
 }

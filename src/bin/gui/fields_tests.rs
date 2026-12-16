@@ -4195,3 +4195,197 @@ fn the_grid_spacing_control_samples_the_vector_arrows() {
         );
     }
 }
+
+/// #347: the painter seam's arrowhead: a filled triangle built from the
+/// projected shaft. At size 1 the head keeps the merged VTK unit-arrow
+/// proportions (head length 0.35·L, head width 0.20·L); other sizes are
+/// a fixed multiplier on the head. A shaft too short to draw, or a size
+/// that is not a positive number, draws no head; hiding the heads removes
+/// the triangle whatever the size.
+#[test]
+fn the_arrowhead_scales_with_its_size_and_hides_when_off() {
+    let a = egui::pos2(10.0, 20.0);
+    let b = egui::pos2(40.0, 60.0); // a 50 px shaft along (0.6, 0.8)
+    let len = 50.0f32;
+    let u = egui::vec2(0.6, 0.8);
+    let p = egui::vec2(-u.y, u.x);
+    let head_at = |size: f64| {
+        let size = size as f32;
+        let base = b - u * (size * 0.35 * len);
+        let hw = size * 0.10 * len;
+        [b, base + p * hw, base - p * hw]
+    };
+    // Size 1: the merged proportions, the tip at the shaft's end.
+    let head = arrow_head(a, b, 1.0).expect("a 50 px shaft draws a head");
+    for (got, want) in head.iter().zip(head_at(1.0)) {
+        assert!(
+            (*got - want).length() < 1e-3,
+            "size 1 keeps the VTK proportions: {got:?} vs {want:?}"
+        );
+    }
+    // Other sizes are a fixed multiplier on the head.
+    for &size in &[0.5f64, 2.0, 4.0] {
+        let head = arrow_head(a, b, size).expect("a 50 px shaft draws a head");
+        for (got, want) in head.iter().zip(head_at(size)) {
+            assert!(
+                (*got - want).length() < 1e-3,
+                "size {size} scales the head: {got:?} vs {want:?}"
+            );
+        }
+    }
+    // A shaft too short to draw, or an unusable size: no head.
+    assert!(arrow_head(a, a + egui::vec2(1e-4, 0.0), 1.0).is_none());
+    for &bad in &[0.0f64, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(arrow_head(a, b, bad).is_none(), "size {bad} draws no head");
+    }
+    // The toggle removes the heads whatever the size.
+    let mut view = View::default();
+    assert!(
+        view.arrow_head_for(a, b).is_some(),
+        "the heads show by default"
+    );
+    view.arrowheads_visible = Some(false);
+    assert!(
+        view.arrow_head_for(a, b).is_none(),
+        "hidden heads draw nothing"
+    );
+    view.arrowheads_visible = None;
+    view.arrowhead_size = Some(3.0);
+    assert!(
+        view.arrow_head_for(a, b).is_some(),
+        "the heads draw at any size"
+    );
+}
+
+/// #347: the size scalers' state: the scale factor defaults to 1, the
+/// arrowheads show at the default size 1, and each Reset restores its
+/// default.
+#[test]
+fn the_size_scalers_default_to_one_and_reset_restores_them() {
+    let mut view = View::default();
+    assert_eq!(view.scale_factor(), 1.0, "the default scale factor is 1");
+    assert!(view.arrowheads_visible(), "the arrowheads show by default");
+    assert_eq!(view.arrowhead_size(), 1.0, "the default head size is 1");
+    view.vector_scale = Some(2.5);
+    view.arrowheads_visible = Some(false);
+    view.arrowhead_size = Some(0.5);
+    assert_eq!(view.scale_factor(), 2.5);
+    assert!(!view.arrowheads_visible());
+    assert_eq!(view.arrowhead_size(), 0.5);
+    view.reset_scale();
+    assert_eq!(view.scale_factor(), 1.0, "Reset restores the factor 1");
+    view.reset_arrowheads();
+    assert!(view.arrowheads_visible(), "Reset shows the heads again");
+    assert_eq!(view.arrowhead_size(), 1.0, "Reset restores the head size 1");
+}
+
+/// #347: the scale factor scales the drawn arrows end to end: with the
+/// vector quantity loaded at a coarse spacing, the arrows keep their
+/// count and their magnitude fractions, and every length grows by the
+/// factor.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_scale_factor_scales_the_drawn_arrows() {
+    use crate::animation::tests::{results, saved_case, settle, TIMES};
+    use crate::stage_layout_tests::{click_named, context};
+
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let size = vec2(1280.0, 800.0);
+    let ctx = context();
+    let mut app = results(&ctx, size, &case);
+    // The coarse spacing keeps the count exact (9 × 5 × 5 = 225), and
+    // the factor is set before the load so the drawn arrows carry it.
+    app.fields.vector_spacing = Some(0.25);
+    app.fields.vector_scale = Some(2.5);
+    assert!(click_named(&mut app, &ctx, size, "Global"));
+    pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
+    settle(&mut app, &ctx, size);
+    assert_eq!(app.fields.arrows.len(), 225, "{}", app.fields.status);
+    for ((p, tip), t) in &app.fields.arrows {
+        let len =
+            ((tip[0] - p[0]).powi(2) + (tip[1] - p[1]).powi(2) + (tip[2] - p[2]).powi(2)).sqrt();
+        assert!(
+            (len - 2.5 * 0.8 * 0.25 * t).abs() < 1e-9,
+            "the arrow is scaled by the factor: {len}"
+        );
+    }
+}
+
+/// #347: the Global strip offers the size scalers: the Scale factor
+/// slider, the Show arrowheads checkbox and the Arrowhead size slider,
+/// each with its Reset; the checkbox and the sliders announce their
+/// changes and the Resets announce the restored defaults.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_size_scaler_controls_are_offered_and_announce() {
+    use crate::animation::tests::{results, saved_case, TIMES};
+    use crate::stage_layout_tests::{click_named, context};
+
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        assert!(click_named(&mut app, &ctx, size, "Global"), "{size:?}");
+        // The strip offers the three controls and their Resets.
+        let tree = crate::animation::tests::tree(&mut app, &ctx, size);
+        assert!(
+            tree.nodes.iter().any(|(_, n)| {
+                named(&tree, n, "Scale factor") && n.role() == egui::accesskit::Role::Slider
+            }),
+            "{size:?}: the scale factor slider is offered"
+        );
+        assert!(
+            tree.nodes.iter().any(|(_, n)| {
+                named(&tree, n, "Arrowhead size") && n.role() == egui::accesskit::Role::Slider
+            }),
+            "{size:?}: the arrowhead size slider is offered"
+        );
+        assert!(
+            tree.nodes.iter().any(|(_, n)| {
+                named(&tree, n, "Show arrowheads") && n.role() == egui::accesskit::Role::CheckBox
+            }),
+            "{size:?}: the Show arrowheads checkbox is offered"
+        );
+        for label in ["Reset scale factor", "Reset arrowheads"] {
+            assert!(
+                buttons(&tree).iter().any(|(l, _)| *l == label),
+                "{size:?}: {label} is offered"
+            );
+        }
+        // The checkbox hides the heads and says so …
+        assert!(click_named(&mut app, &ctx, size, "Show arrowheads"));
+        assert!(
+            !app.fields.arrowheads_visible(),
+            "{size:?}: the checkbox hides the heads"
+        );
+        assert!(
+            app.fields.status.contains("Arrowheads hidden"),
+            "{size:?}: the hiding is announced: {}",
+            app.fields.status
+        );
+        // … and Reset arrowheads shows them at the default size again.
+        app.fields.arrowhead_size = Some(3.0);
+        assert!(click_named(&mut app, &ctx, size, "Reset arrowheads"));
+        assert!(
+            app.fields.arrowheads_visible(),
+            "{size:?}: Reset shows the heads"
+        );
+        assert_eq!(app.fields.arrowhead_size(), 1.0, "{size:?}");
+        assert!(
+            app.fields.status.contains("Arrowheads reset"),
+            "{size:?}: the reset is announced: {}",
+            app.fields.status
+        );
+        // The scale factor's Reset restores the default 1 and announces it.
+        app.fields.vector_scale = Some(4.0);
+        assert!(click_named(&mut app, &ctx, size, "Reset scale factor"));
+        assert_eq!(app.fields.scale_factor(), 1.0, "{size:?}");
+        assert!(
+            app.fields.status.contains("Arrow scale factor set to 1"),
+            "{size:?}: the reset announces the restored factor: {}",
+            app.fields.status
+        );
+    }
+}

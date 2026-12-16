@@ -796,7 +796,24 @@ fn screenshot_scenes() {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    shot.save(&mut app, &dir, "results-global-panel");
+    // The base panel scene, snapped rather than saved: the next scene
+    // draws the same app in the same context, and the 3D view's textures
+    // stay its own.
+    shot.snap(&mut app, &dir, "results-global-panel");
+
+    // #347: the size scalers at work: the same arrows reloaded at a scale
+    // factor of 2 — every drawn length doubled, the strip's Scale factor
+    // slider showing it — with the arrowheads at their default size.
+    app.fields.vector_scale = Some(2.0);
+    app.fields.load_vectors(&shot.ctx, &case);
+    for _ in 0..2000 {
+        shot.frame(&mut app, vec![]);
+        if !app.fields.reading() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    shot.snap(&mut app, &dir, "results-global-vector-size");
 
     // #328: the legend in both colourings of the Options dialog's
     // "Levels and coloring" group: Continuous (the default), then Levels

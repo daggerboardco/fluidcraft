@@ -670,13 +670,18 @@ fn load_vectors_inner(
     Ok(values)
 }
 
-/// #345: the vector display settings: the lattice spacing the arrows are
-/// sampled at, in metres.
+/// #345, #347: the vector display settings: the lattice spacing the
+/// arrows are sampled at, in metres, and the uniform scale factor on
+/// their drawn lengths.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VectorDisplay {
     /// The lattice spacing `s` in metres: lattice points sit at the
     /// bounding-box min corner plus whole multiples of `s`.
     pub lattice_spacing: f64,
+    /// #347: the uniform multiplier on every arrow's drawn length; the
+    /// default is 1. It changes nothing else: directions, ordering and
+    /// magnitude fractions are untouched.
+    pub scale_factor: f64,
 }
 
 /// #345: the grid spacing bounds `[base × 0.005, base × 0.25]`, `base` the
@@ -717,7 +722,8 @@ fn lattice_steps(extent: f64, s: f64) -> usize {
 /// along the vector, its length proportional to the magnitude and
 /// normalised by the field's largest magnitude — the VTK/ParaView
 /// convention (`scale = ScaleFactor·|v|`, the auto factor being
-/// `s/max|v|`), capped at 0.8 lattice spacings for the largest (#334).
+/// `s/max|v|`), the largest arrow spanning 0.8 lattice spacings times
+/// the display settings' scale factor (#334, #345, #347).
 /// The lattice origin is the bounding-box min corner and its points are
 /// `min + k·s` at the display settings' spacing `s`. A lattice point whose
 /// containing cell's vector is zero, or that lies outside the geometry,
@@ -727,7 +733,8 @@ fn lattice_steps(extent: f64, s: f64) -> usize {
 /// it never collapses edge-on.
 pub type VectorStroke = (([f64; 3], [f64; 3]), f64);
 
-/// The largest arrow spans this many lattice spacings (#334, #345).
+/// The largest arrow spans this many lattice spacings at scale factor 1
+/// (#334, #345, #347).
 const ARROW_MAX_SPAN: f64 = 0.8;
 
 pub fn vector_arrows(
@@ -748,6 +755,12 @@ pub fn vector_arrows(
     let s = display.lattice_spacing;
     if !(s.is_finite() && s > 0.0) {
         return Vec::new(); // no lattice without a spacing
+    }
+    // #347: the scale factor scales every drawn length uniformly; an
+    // unusable factor draws no arrows, as an unusable spacing does.
+    let k = display.scale_factor;
+    if !(k.is_finite() && k > 0.0) {
+        return Vec::new();
     }
     let (lo, hi) = (mesh.bounds[0], mesh.bounds[1]);
     // The lattice's point count per axis, inclusive of the far corner.
@@ -869,7 +882,7 @@ pub fn vector_arrows(
         });
         let v = vectors[c];
         let d = [v[0] / m, v[1] / m, v[2] / m];
-        let len = s * ARROW_MAX_SPAN * (m / max);
+        let len = s * ARROW_MAX_SPAN * (m / max) * k;
         for kz in k_lo[2]..=k_hi[2] {
             for ky in k_lo[1]..=k_hi[1] {
                 for kx in k_lo[0]..=k_hi[0] {

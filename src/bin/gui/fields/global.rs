@@ -5,12 +5,20 @@
 //! reloads the results for it, ending any running Animation. The task
 //! pane holds the same two controls on the same state: a choice made in
 //! either place is the other's next frame. #345 adds the vector arrows'
-//! grid spacing to the strip.
+//! grid spacing to the strip, and #347 the arrows' size scalers: the
+//! uniform scale factor, the arrowhead toggle and the arrowhead size.
 
 use super::*;
 
 /// The saved-time entry that selects the latest saved time (#327).
 const LAST_TIME: &str = "Last";
+
+/// #347: the scale factor slider's range, as a multiplier on the drawn
+/// lengths: 0.1× to 4×.
+const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.1..=4.0;
+/// #347: the arrowhead size slider's range, as a multiplier on the
+/// proportional head: 0.1× to 4×.
+const HEAD_RANGE: std::ops::RangeInclusive<f32> = 0.1..=4.0;
 
 /// The Global tool's state: whether its strip under the Ribbon is open.
 #[derive(Default)]
@@ -168,6 +176,7 @@ impl View {
         };
         let display = fields::VectorDisplay {
             lattice_spacing: self.spacing_m(),
+            scale_factor: self.scale_factor(),
         };
         self.arrows = fields::vector_arrows(mesh, vectors, &display);
     }
@@ -241,6 +250,56 @@ impl View {
         self.say(format!(
             "Grid spacing set to {}",
             length.format(self.spacing_m(), length.decimals())
+        ));
+    }
+
+    /// #347: the uniform scale factor on the arrows' drawn lengths: the
+    /// chosen factor, or 1 when unset.
+    pub(super) fn scale_factor(&self) -> f64 {
+        self.vector_scale.unwrap_or(1.0)
+    }
+
+    /// #347: whether the arrowheads show: shown unless turned off.
+    pub(super) fn arrowheads_visible(&self) -> bool {
+        self.arrowheads_visible.unwrap_or(true)
+    }
+
+    /// #347: the arrowhead size: the chosen multiplier on the head, or 1
+    /// — the proportional VTK-proportion head — when unset.
+    pub(super) fn arrowhead_size(&self) -> f64 {
+        self.arrowhead_size.unwrap_or(1.0)
+    }
+
+    /// #347: Reset for the scale factor: restores the default 1,
+    /// resamples the arrows at it and announces the restored factor.
+    pub(super) fn reset_scale(&mut self) {
+        self.vector_scale = None;
+        self.resample_arrows();
+        self.announce_scale();
+    }
+
+    /// #347: Reset for the arrowheads: shows them at the default size 1
+    /// and announces. The heads are built by the painter at draw time,
+    /// so there is nothing to resample.
+    pub(super) fn reset_arrowheads(&mut self) {
+        self.arrowheads_visible = None;
+        self.arrowhead_size = None;
+        self.say("Arrowheads reset");
+    }
+
+    /// #347: announces the current scale factor in the live region.
+    fn announce_scale(&mut self) {
+        self.say(format!(
+            "Arrow scale factor set to {}",
+            number(self.scale_factor())
+        ));
+    }
+
+    /// #347: announces the current arrowhead size in the live region.
+    fn announce_head_size(&mut self) {
+        self.say(format!(
+            "Arrowhead size set to {}",
+            number(self.arrowhead_size())
         ));
     }
 
@@ -327,6 +386,87 @@ impl View {
         }
     }
 
+    /// #347: the vector arrows' size scalers: the uniform **Scale
+    /// factor** on their drawn lengths, the **Show arrowheads** toggle
+    /// and the **Arrowhead size** multiplier, each with its Reset. The
+    /// scale factor is carried by the drawn arrows, so a change resamples
+    /// them (a drag resamples on release, as the grid spacing does);
+    /// the heads are built by the painter at draw time, so their controls
+    /// need no resample. Without a loaded model there are no arrows to
+    /// size, and the controls are not shown.
+    pub(super) fn size_controls(&mut self, ui: &mut egui::Ui, readonly: bool) {
+        if self.mesh.is_none() {
+            return;
+        }
+        ui.add_enabled_ui(!readonly, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                // The scale factor: a uniform multiplier on every arrow's
+                // drawn length; directions, ordering and magnitude
+                // fractions are untouched.
+                let mut shown = self.scale_factor() as f32;
+                let label = ui.label("Scale factor");
+                let slider = ui
+                    .add(
+                        egui::Slider::new(&mut shown, SCALE_RANGE)
+                            .custom_formatter(|v, _| number(v))
+                            .clamping(egui::SliderClamping::Always),
+                    )
+                    .labelled_by(label.id);
+                if slider.dragged() {
+                    // A drag tracks live; the arrows resample on release,
+                    // as with the grid spacing.
+                    self.vector_scale = Some(shown as f64);
+                } else if slider.changed() {
+                    self.vector_scale = Some(shown as f64);
+                    self.resample_arrows();
+                    self.announce_scale();
+                }
+                if slider.drag_stopped() {
+                    self.vector_scale = Some(shown as f64);
+                    self.resample_arrows();
+                    self.announce_scale();
+                }
+                if ui.button("Reset scale factor").clicked() {
+                    self.reset_scale();
+                }
+                // The arrowhead toggle: hidden heads draw nothing.
+                let mut heads = self.arrowheads_visible();
+                if ui.checkbox(&mut heads, "Show arrowheads").changed() {
+                    self.arrowheads_visible = Some(heads);
+                    if heads {
+                        self.say("Arrowheads shown");
+                    } else {
+                        self.say("Arrowheads hidden");
+                    }
+                }
+                // The arrowhead size: 1 keeps the merged VTK-proportion
+                // head; other values are a fixed multiplier on it.
+                let mut head = self.arrowhead_size() as f32;
+                let label = ui.label("Arrowhead size");
+                let slider = ui
+                    .add(
+                        egui::Slider::new(&mut head, HEAD_RANGE)
+                            .custom_formatter(|v, _| number(v))
+                            .clamping(egui::SliderClamping::Always),
+                    )
+                    .labelled_by(label.id);
+                if slider.dragged() {
+                    self.arrowhead_size = Some(head as f64);
+                } else if slider.changed() {
+                    self.arrowhead_size = Some(head as f64);
+                    self.announce_head_size();
+                }
+                if slider.drag_stopped() {
+                    self.arrowhead_size = Some(head as f64);
+                    self.announce_head_size();
+                }
+                if ui.button("Reset arrowheads").clicked() {
+                    self.reset_arrowheads();
+                }
+            });
+        });
+    }
+
     /// The Global tool's strip under the Ribbon (#326, #327): the
     /// whole-model result quantity and the saved time, each reloading the
     /// results when chosen. The Ribbon's Global tool closes the strip again;
@@ -380,6 +520,9 @@ impl View {
         // #345: the grid spacing: the lattice the vector arrows are
         // sampled on, in the model's length unit.
         self.spacing_control(ui, readonly);
+        // #347: the arrows' size scalers: the uniform scale factor, the
+        // arrowhead toggle and the arrowhead size, each with its Reset.
+        self.size_controls(ui, readonly);
         self.say_after(field_note);
         self.say_after(time_note);
     }
