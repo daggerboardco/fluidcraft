@@ -487,6 +487,7 @@ impl View {
                     let display = fields::VectorDisplay {
                         lattice_spacing: self.spacing_m(),
                         scale_factor: self.scale_factor(),
+                        filter: None,
                     };
                     let arrows = fields::vector_arrows(&mesh, &vectors, &display);
                     let drawn = arrows.len();

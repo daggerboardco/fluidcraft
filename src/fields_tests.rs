@@ -682,6 +682,7 @@ fn vector_arrows_sample_the_lattice_at_the_chosen_spacing() {
     let display = VectorDisplay {
         lattice_spacing: 0.25,
         scale_factor: 1.0,
+        filter: None,
     };
     let u: Vec<[f64; 3]> = vec![[1.0, 0.0, 0.0]; mesh.cells];
     let arrows = vector_arrows(&mesh, &u, &display);
@@ -713,6 +714,7 @@ fn vector_arrows_sample_the_lattice_at_the_chosen_spacing() {
         &VectorDisplay {
             lattice_spacing: 0.5,
             scale_factor: 1.0,
+            filter: None,
         },
     );
     assert_eq!(coarse.len(), 45, "a coarser spacing draws fewer arrows");
@@ -727,6 +729,7 @@ fn vector_arrows_skip_zero_vectors_and_points_outside() {
     let display = VectorDisplay {
         lattice_spacing: 0.25,
         scale_factor: 1.0,
+        filter: None,
     };
     let u: Vec<[f64; 3]> = vec![[1.0, 0.0, 0.0]; mesh.cells];
     let arrows = vector_arrows(&mesh, &u, &display);
@@ -759,6 +762,7 @@ fn vector_arrows_length_is_proportional_to_the_magnitude() {
     let display = VectorDisplay {
         lattice_spacing: 0.25,
         scale_factor: 1.0,
+        filter: None,
     };
     // +x arrows with magnitudes c + 1.
     let u: Vec<[f64; 3]> = (0..mesh.cells)
@@ -916,6 +920,7 @@ fn vector_arrows_sample_at_the_clamped_spacing() {
     let display = VectorDisplay {
         lattice_spacing: 0.0097,
         scale_factor: 1.0,
+        filter: None,
     };
     let clamp = guard_spacing(mesh.bounds, 0.0097).expect("fires");
     let arrows = vector_arrows(&mesh, &vectors, &display);
@@ -940,6 +945,7 @@ fn vector_arrows_scale_a_uniform_field_to_full_length() {
     let display = VectorDisplay {
         lattice_spacing: 0.5,
         scale_factor: 1.0,
+        filter: None,
     };
     let uniform: Vec<[f64; 3]> = vec![[2.0, 0.0, 0.0]; mesh.cells];
     let arrows = vector_arrows(&mesh, &uniform, &display);
@@ -962,6 +968,7 @@ fn vector_arrows_scale_a_uniform_field_to_full_length() {
     let none = VectorDisplay {
         lattice_spacing: 0.0,
         scale_factor: 1.0,
+        filter: None,
     };
     assert!(
         vector_arrows(&mesh, &uniform, &none).is_empty(),
@@ -984,6 +991,7 @@ fn vector_arrows_scale_factor_scales_every_length() {
     let display = |scale_factor: f64| VectorDisplay {
         lattice_spacing: 0.25,
         scale_factor,
+        filter: None,
     };
     let len = |((p, tip), _): &VectorStroke| {
         ((tip[0] - p[0]).powi(2) + (tip[1] - p[1]).powi(2) + (tip[2] - p[2]).powi(2)).sqrt()
@@ -1018,6 +1026,89 @@ fn vector_arrows_scale_factor_scales_every_length() {
         assert!(
             vector_arrows(&mesh, &u, &display(bad)).is_empty(),
             "factor {bad} draws no arrows"
+        );
+    }
+}
+
+/// #348: the magnitude filter hides the strokes outside the inclusive
+/// range: a cell draws only while its magnitude lies within `[min, max]`,
+/// bounds included; `None` filters nothing. Filtering hides geometry
+/// only — the length normalisation still uses the whole field's largest
+/// magnitude, so the arrows that stay keep their fractions — and an
+/// inverted, out-of-reach or non-finite range draws nothing.
+#[test]
+fn vector_arrows_filter_hides_strokes_outside_the_range() {
+    let mesh = test_mesh::grid([4, 2, 2], [0.0; 3], [2.0, 1.0, 1.0]);
+    // +x arrows, one magnitude per cell: cell c holds |v| = c + 1, so
+    // the field's maximum is 16.
+    let u: Vec<[f64; 3]> = (0..mesh.cells)
+        .map(|c| [c as f64 + 1.0, 0.0, 0.0])
+        .collect();
+    let display = |filter: Option<[f64; 2]>| VectorDisplay {
+        lattice_spacing: 0.25,
+        scale_factor: 1.0,
+        filter,
+    };
+    // No filter: the whole lattice draws, at the whole field's
+    // normalisation (the fraction is m/max).
+    let all = vector_arrows(&mesh, &u, &display(None));
+    assert_eq!(all.len(), 225, "no filter draws every arrow");
+    assert!(
+        all.iter()
+            .all(|st| (1.0..=16.0).contains(&(st.1 * 16.0).round())),
+        "the fractions are the whole field's normalisation"
+    );
+    // A range covering every magnitude draws the same whole lattice.
+    assert_eq!(
+        vector_arrows(&mesh, &u, &display(Some([0.0, 16.0]))).len(),
+        225,
+        "a range over every magnitude filters nothing"
+    );
+
+    // The range [4, 7] hides the cells outside it: only the magnitudes
+    // 4, 5, 6 and 7 draw, and the bounds 4 and 7 are included.
+    let filtered = vector_arrows(&mesh, &u, &display(Some([4.0, 7.0])));
+    assert!(
+        !filtered.is_empty() && filtered.len() < all.len(),
+        "the range draws the cells inside it and hides the rest: {}",
+        filtered.len()
+    );
+    let shown: std::collections::BTreeSet<i64> = filtered
+        .iter()
+        .map(|st| (st.1 * 16.0).round() as i64)
+        .collect();
+    assert_eq!(
+        shown,
+        [4, 5, 6, 7].into_iter().collect(),
+        "the range's bounds are inclusive"
+    );
+    // Filtering rescales nothing: the fractions keep the whole field's
+    // maximum — the largest drawn arrow is 7/16, not 1.
+    let top = filtered.iter().map(|st| st.1).fold(0.0, f64::max);
+    assert!(
+        (top - 7.0 / 16.0).abs() < 1e-12,
+        "the fractions keep the whole field's maximum: {top}"
+    );
+
+    // A one-magnitude range draws that magnitude alone.
+    let one = vector_arrows(&mesh, &u, &display(Some([5.0, 5.0])));
+    assert!(
+        !one.is_empty() && one.iter().all(|st| (st.1 - 5.0 / 16.0).abs() < 1e-12),
+        "the one-magnitude range draws magnitude 5 alone"
+    );
+
+    // An inverted range, a range under every magnitude and a non-finite
+    // end draw nothing: the range is unusable, as an unusable spacing or
+    // scale factor is.
+    for &bad in &[
+        Some([10.0, 3.0]),
+        Some([0.0, 0.5]),
+        Some([f64::NAN, 7.0]),
+        Some([4.0, f64::INFINITY]),
+    ] {
+        assert!(
+            vector_arrows(&mesh, &u, &display(bad)).is_empty(),
+            "the range {bad:?} draws nothing"
         );
     }
 }
