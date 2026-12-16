@@ -299,7 +299,7 @@ impl View {
 
     /// #347: the uniform scale factor on the arrows' drawn lengths: the
     /// chosen factor, or 1 when unset.
-    pub(super) fn scale_factor(&self) -> f64 {
+    pub(crate) fn scale_factor(&self) -> f64 {
         self.vector_scale.unwrap_or(1.0)
     }
 
@@ -359,7 +359,7 @@ impl View {
     }
 
     /// #348: whether the magnitude filter is on: a range is applied.
-    pub(super) fn filtering(&self) -> bool {
+    pub(crate) fn filtering(&self) -> bool {
         self.vector_filter.is_some()
     }
 
@@ -444,6 +444,44 @@ impl View {
         } else {
             self.say("Filtering off: the whole model is shown");
         }
+    }
+
+    /// #349: the view's `vector_display` entry to save: the applied vector
+    /// display settings, each off its default only, over the entries this
+    /// build could not read (kept as saved so a save gives them back).
+    /// A clamp-adjusted spacing (#346) saves as the value it was adjusted
+    /// to, so it round-trips as the spacing the arrows draw at.
+    pub(crate) fn vector_settings_value(&self) -> serde_json::Value {
+        let settings = crate::vector_settings::VectorDisplaySettings {
+            spacing: self.vector_spacing,
+            scale_factor: self.vector_scale,
+            arrowheads_visible: self.arrowheads_visible,
+            arrowhead_size: self.arrowhead_size,
+            filter: self.vector_filter,
+        };
+        crate::vector_settings::SavedVectorDisplay::new(
+            settings,
+            self.vector_display_unread.clone(),
+        )
+        .value()
+    }
+
+    /// #349: restores the vector display settings from the document's
+    /// `vector_display` entry: every setting the Global strip's vector
+    /// controls change comes back as the document saved it, and a
+    /// document from before the settings takes every default. The entries'
+    /// texts and the status follow in the next frames, and the arrows are
+    /// redrawn when the results load.
+    pub(crate) fn restore_vector_settings(&mut self, value: &serde_json::Value) {
+        let saved = crate::vector_settings::SavedVectorDisplay::load(value);
+        self.vector_spacing = saved.settings.spacing;
+        self.vector_scale = saved.settings.scale_factor;
+        self.arrowheads_visible = saved.settings.arrowheads_visible;
+        self.arrowhead_size = saved.settings.arrowhead_size;
+        self.vector_filter = saved.settings.filter;
+        self.vector_spacing_error = None;
+        self.vector_filter_error = None;
+        self.vector_display_unread = saved.unread().clone();
     }
 
     /// #348: the vector arrows' magnitude filter: a toggle with Min and

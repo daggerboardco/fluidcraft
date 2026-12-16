@@ -15,6 +15,7 @@
   "msaa": 0,
   "graphics_adapter": "",
   "startup_length_units": "cm",
+  "startup_temperature_units": null,
   "setup_units": {
     "pressure": "kilopascal"
   },
@@ -27,6 +28,13 @@
   "default_ranks": 3,
   "confirm_openfoam_environment": true,
   "trusted_environments": [],
+  "run_code_in_cases": "ask",
+  "outside_case_files": "ask",
+  "allowed_case_folders": [],
+  "created_cases": [],
+  "signing_key": "",
+  "sign_on_save": false,
+  "trusted_keys": [],
   "profiles": [],
   "mouse3d_enabled": true,
   "mouse3d_sensitivity": 100,

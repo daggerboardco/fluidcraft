@@ -538,12 +538,34 @@ fn a_study_saved_before_old_recovery_snapshots_went_261_opens_and_saves() {
 }
 
 #[test]
+fn a_study_saved_before_the_vector_settings_349_opens_and_saves() {
+    round_trip("before-349-vector-settings", |app| {
+        assert_saved_by_182(app);
+        assert_not_refined(app);
+        // The view keeps its roll (#258).
+        assert_eq!((app.yaw, app.pitch, app.roll), (0.65, 0.45, 0.5));
+        // No vector display settings then: every default (#349).
+        assert_eq!(app.fields.vector_spacing, None);
+        assert_eq!(app.fields.vector_scale, None);
+        assert_eq!(app.fields.arrowheads_visible, None);
+        assert_eq!(app.fields.arrowhead_size, None);
+        assert_eq!(app.fields.vector_filter, None);
+    });
+}
+
+#[test]
 fn a_study_saved_by_this_release_opens_and_saves() {
     round_trip("current", |app| {
         assert_saved_by_182(app);
         assert_not_refined(app);
         // The view keeps its roll (#258).
         assert_eq!((app.yaw, app.pitch, app.roll), (0.65, 0.45, 0.5));
+        // The vector display settings come back as saved (#349).
+        assert_eq!(app.fields.vector_spacing, Some(0.02));
+        assert_eq!(app.fields.vector_scale, Some(1.5));
+        assert_eq!(app.fields.arrowheads_visible, Some(false));
+        assert_eq!(app.fields.arrowhead_size, Some(2.0));
+        assert_eq!(app.fields.vector_filter, Some([0.5, 1.5]));
     });
 }
 
@@ -574,6 +596,7 @@ fn every_fixture_folder_is_tested() {
             "before-192-refine-near-model",
             "before-258-view-roll",
             "before-261-recovery-snapshots",
+            "before-349-vector-settings",
             "before-58-step-bodies",
             "current",
         ]
@@ -622,6 +645,17 @@ fn every_fixture_has_the_patch_that_regenerates_it() {
             assert_eq!(
                 *roll,
                 document.manifest().view["roll"],
+                "{}",
+                folder.display()
+            );
+        }
+        // From #349, the view's vector display settings where the fixture
+        // sets them.
+        if let Some(display) = patch.get("view_vector_display") {
+            let document = Document::open(&folder.join("study.flc"), Default::default()).unwrap();
+            assert_eq!(
+                *display,
+                document.manifest().view["vector_display"],
                 "{}",
                 folder.display()
             );
@@ -695,6 +729,7 @@ fn preferences_version_3_open_and_save() {
         "before-192-refine-near-model",
         "before-258-view-roll",
         "before-261-recovery-snapshots",
+        "before-349-vector-settings",
         "current",
     ] {
         let saved = preferences(era, |value| {
@@ -705,7 +740,7 @@ fn preferences_version_3_open_and_save() {
             // Old recovery snapshots (#261): as chosen, or the defaults in a
             // file from before they were deleted.
             let chosen = match era {
-                "current" => (false, 90),
+                "before-349-vector-settings" | "current" => (false, 90),
                 _ => (true, 30),
             };
             assert_eq!(value["recovery_delete_old"], chosen.0);

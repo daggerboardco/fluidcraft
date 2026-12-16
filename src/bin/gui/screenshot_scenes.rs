@@ -830,6 +830,39 @@ fn screenshot_scenes() {
     std::thread::sleep(std::time::Duration::from_millis(350));
     shot.snap(&mut app, &dir, "results-global-vector-filter");
 
+    // #349: the settings survive the document. The scene takes the
+    // settings as the document would save them, then reopens the view as
+    // a document from before the settings (every setting unset, arrows at
+    // the readable defaults), and restores the saved settings: the arrows
+    // and the strip come back exactly as they were left.
+    let saved = app.fields.vector_settings_value();
+    app.fields.restore_vector_settings(&serde_json::Value::Null);
+    app.fields.load_vectors(&shot.ctx, &case);
+    for _ in 0..2000 {
+        shot.frame(&mut app, vec![]);
+        if !app.fields.reading() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.fields.vector_spacing, None, "the defaults apply");
+    assert!(!app.fields.filtering(), "the range is cleared");
+    app.fields.restore_vector_settings(&saved);
+    app.fields.load_vectors(&shot.ctx, &case);
+    for _ in 0..2000 {
+        shot.frame(&mut app, vec![]);
+        if !app.fields.reading() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.fields.vector_spacing, Some(0.25), "the spacing returns");
+    assert!(app.fields.filtering(), "the range returns");
+    assert_eq!(app.fields.scale_factor(), 1.0, "the scale was left off");
+    // The status line says the settings were restored; let it stand a moment.
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    shot.snap(&mut app, &dir, "results-global-vector-restored");
+
     // #346: the density clamp: the finest grid spacing typed in the
     // entry asks for millions of lattice points; the spacing is raised
     // and the warning under the control names both spacings.
