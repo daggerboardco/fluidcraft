@@ -4626,3 +4626,213 @@ fn the_density_clamp_holds_across_reloads_on_a_flat_model() {
         "the slider shows the spacing in use: {shown}"
     );
 }
+
+/// #348: the magnitude filter. The Global strip offers the toggle, the
+/// Min/Max entries in the active quantity's display unit and Reset; only
+/// arrows whose magnitude falls inside the inclusive range draw; an empty
+/// or invalid entry is refused with a message and the last valid range
+/// stays applied; unchecking or Reset shows the whole model; and the
+/// changes are announced. Filtering is independent of the colour range:
+/// the arrows keep the whole field's normalisation.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_magnitude_filter_hides_arrows_outside_the_range() {
+    use crate::animation::tests::{results, saved_case, settle, TIMES};
+    use crate::stage_layout_tests::{click_named, context};
+
+    // A saved case with only the vector quantity U at every saved time:
+    // a 4 × 2 × 2 grid on [0,2] × [0,1] × [0,1], cell size 0.5 m. At the
+    // latest saved time (t = 2) every cell's magnitude is 200 + c m/s:
+    // 200 to 215 across the 16 cells, in the velocity display unit.
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        assert!(click_named(&mut app, &ctx, size, "Global"), "{size:?}");
+
+        // The strip offers the filter: the toggle, its entries labelled
+        // in the velocity unit, and Reset.
+        let tree = crate::animation::tests::tree(&mut app, &ctx, size);
+        assert!(
+            tree.nodes.iter().any(|(_, n)| {
+                named(&tree, n, "Filter by magnitude")
+                    && n.role() == egui::accesskit::Role::CheckBox
+            }),
+            "{size:?}: the filter toggle is offered"
+        );
+        for label in ["Filter min (m/s)", "Filter max (m/s)"] {
+            assert!(
+                tree.nodes.iter().any(|(_, n)| named(&tree, n, label)),
+                "{size:?}: the {label} entry is offered"
+            );
+        }
+        assert!(
+            buttons(&tree)
+                .iter()
+                .any(|(label, _)| *label == "Reset filter"),
+            "{size:?}: Reset filter is offered"
+        );
+
+        // The coarse spacing keeps the count exact: 9 × 5 × 5 = 225
+        // arrows at the latest saved time.
+        app.fields.vector_spacing = Some(0.25);
+        pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
+        settle(&mut app, &ctx, size);
+        assert_eq!(
+            app.fields.arrows.len(),
+            225,
+            "{size:?}: one arrow per lattice point: {}",
+            app.fields.status
+        );
+
+        // Toggling on with empty entries is refused with a message; the
+        // arrows stand and filtering stays off.
+        assert!(
+            click_named(&mut app, &ctx, size, "Filter by magnitude"),
+            "{size:?}: the toggle is clickable"
+        );
+        assert!(
+            !app.fields.filtering(),
+            "{size:?}: an empty range is refused"
+        );
+        assert!(
+            app.fields.vector_filter_error.is_some(),
+            "{size:?}: the refusal has a message"
+        );
+        assert!(
+            app.fields.status.contains("must be numbers"),
+            "{size:?}: the refusal is announced: {}",
+            app.fields.status
+        );
+        assert_eq!(app.fields.arrows.len(), 225, "{size:?}: the arrows stand");
+
+        // The range [205, 210] m/s: only the cells whose magnitude falls
+        // inside draw, bounds included, and the fractions keep the whole
+        // field's normalisation (the maximum is 215).
+        app.fields.vector_filter_min_text = "205".into();
+        app.fields.vector_filter_max_text = "210".into();
+        assert!(
+            click_named(&mut app, &ctx, size, "Filter by magnitude"),
+            "{size:?}: the toggle is clickable"
+        );
+        assert!(app.fields.filtering(), "{size:?}: the range applies");
+        assert_eq!(
+            app.fields.vector_filter,
+            Some([205.0, 210.0]),
+            "{size:?}: the range is kept in SI: {:?}",
+            app.fields.vector_filter
+        );
+        assert!(
+            !app.fields.arrows.is_empty() && app.fields.arrows.len() < 225,
+            "{size:?}: the range hides the cells outside it: {}",
+            app.fields.arrows.len()
+        );
+        let shown: std::collections::BTreeSet<i64> = app
+            .fields
+            .arrows
+            .iter()
+            .map(|st| (st.1 * 215.0).round() as i64)
+            .collect();
+        assert_eq!(
+            shown,
+            (205..=210).collect(),
+            "{size:?}: the range's bounds are inclusive"
+        );
+        for ((_, _), t) in &app.fields.arrows {
+            assert!(
+                (205.0 / 215.0 - 1e-9..=210.0 / 215.0 + 1e-9).contains(t),
+                "{size:?}: the fraction {t} is outside the range"
+            );
+        }
+        assert!(
+            app.fields.status.contains("Filtering on"),
+            "{size:?}: the range is announced: {}",
+            app.fields.status
+        );
+
+        // An unparseable entry while filtering is on is refused with a
+        // message; the last valid range stays applied and the arrows stand.
+        let before = app.fields.arrows.len();
+        app.fields.vector_filter_min_text = "abc".into();
+        assert!(
+            !app.fields.apply_filter_entries(),
+            "{size:?}: unparseable text is refused"
+        );
+        assert!(
+            app.fields
+                .vector_filter_error
+                .as_deref()
+                .is_some_and(|e| e.contains("must be numbers")),
+            "{size:?}: the refusal has a message: {:?}",
+            app.fields.vector_filter_error
+        );
+        assert_eq!(
+            app.fields.vector_filter,
+            Some([205.0, 210.0]),
+            "{size:?}: the range stays after a refusal"
+        );
+        assert_eq!(
+            app.fields.arrows.len(),
+            before,
+            "{size:?}: the arrows stand"
+        );
+
+        // An inverted range is refused too, and the range stays.
+        app.fields.vector_filter_min_text = "210".into();
+        app.fields.vector_filter_max_text = "205".into();
+        assert!(
+            !app.fields.apply_filter_entries(),
+            "{size:?}: an inverted range is refused"
+        );
+        assert!(
+            app.fields
+                .vector_filter_error
+                .as_deref()
+                .is_some_and(|e| e.contains("greater than Max")),
+            "{size:?}: the refusal has a message: {:?}",
+            app.fields.vector_filter_error
+        );
+        assert_eq!(
+            app.fields.vector_filter,
+            Some([205.0, 210.0]),
+            "{size:?}: the range stays after a refusal"
+        );
+
+        // Unchecking shows the whole model again, and says so.
+        app.fields.vector_filter_min_text = "205".into();
+        app.fields.vector_filter_max_text = "210".into();
+        assert!(click_named(&mut app, &ctx, size, "Filter by magnitude"));
+        assert!(
+            !app.fields.filtering(),
+            "{size:?}: unchecking clears the range"
+        );
+        assert_eq!(
+            app.fields.arrows.len(),
+            225,
+            "{size:?}: unchecking shows the whole model"
+        );
+        assert!(
+            app.fields.status.contains("Filtering off"),
+            "{size:?}: the end is announced: {}",
+            app.fields.status
+        );
+
+        // Reset shows the whole model again, and says so.
+        app.fields.set_filtering(true);
+        assert!(app.fields.filtering(), "{size:?}: the range applies");
+        assert!(click_named(&mut app, &ctx, size, "Reset filter"));
+        assert!(!app.fields.filtering(), "{size:?}: Reset clears the range");
+        assert_eq!(
+            app.fields.arrows.len(),
+            225,
+            "{size:?}: Reset shows the whole model"
+        );
+        assert!(
+            app.fields.status.contains("Filter reset"),
+            "{size:?}: the reset is announced: {}",
+            app.fields.status
+        );
+    }
+}

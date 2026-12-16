@@ -218,7 +218,9 @@ impl View {
         let display = fields::VectorDisplay {
             lattice_spacing: self.spacing_m(),
             scale_factor: self.scale_factor(),
-            filter: None,
+            // #348: the magnitude filter hides the strokes outside the
+            // applied range; None filters nothing.
+            filter: self.vector_filter,
         };
         self.arrows = fields::vector_arrows(mesh, vectors, &display);
     }
@@ -343,6 +345,187 @@ impl View {
             "Arrowhead size set to {}",
             number(self.arrowhead_size())
         ));
+    }
+
+    /// #348: the unit the filter's Min and Max entries show and take: the
+    /// study's velocity result unit — the active quantity's display unit.
+    /// The legend's per-quantity unit choice is deliberately not used:
+    /// the filter is not the colour range and must not be conflated with
+    /// it (#348).
+    pub(super) fn filter_unit(&self) -> fluidcraft::units::Unit {
+        self.units.result(fluidcraft::units::Quantity::Velocity)
+    }
+
+    /// #348: whether the magnitude filter is on: a range is applied.
+    pub(super) fn filtering(&self) -> bool {
+        self.vector_filter.is_some()
+    }
+
+    /// #348: applies the typed Min and Max entries, in the display unit:
+    /// both parse as finite numbers and Min does not exceed Max. An
+    /// invalid entry is rejected with a visible message and the last valid
+    /// range stays applied. Returns whether a range was applied.
+    pub(super) fn try_apply_filter_entries(&mut self) -> bool {
+        let parsed = |text: &str| text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        let (Some(lo), Some(hi)) = (
+            parsed(&self.vector_filter_min_text),
+            parsed(&self.vector_filter_max_text),
+        ) else {
+            self.vector_filter_error = Some("Filter Min and Max must be numbers.".into());
+            return false;
+        };
+        if lo > hi {
+            self.vector_filter_error = Some("Filter Min must not be greater than Max.".into());
+            return false;
+        }
+        let unit = self.filter_unit();
+        // The range is kept in SI, so a change of the unit keeps the same
+        // physical range.
+        self.vector_filter = Some([unit.to_si(lo), unit.to_si(hi)]);
+        self.vector_filter_error = None;
+        true
+    }
+
+    /// #348: applies the typed entries through the UI: a valid range
+    /// resamples the arrows and is announced; a rejected one shows its
+    /// message and says it, and the last valid range stays applied.
+    /// Returns whether a range was applied.
+    pub(crate) fn apply_filter_entries(&mut self) -> bool {
+        if self.try_apply_filter_entries() {
+            self.resample_arrows();
+            self.announce_filter();
+            true
+        } else {
+            if let Some(error) = self.vector_filter_error.clone() {
+                self.say(error);
+            }
+            false
+        }
+    }
+
+    /// #348: the filter toggle: on applies the entries' range — a
+    /// rejection leaves filtering off and says why; off shows the entire
+    /// model, as Reset does.
+    pub(crate) fn set_filtering(&mut self, on: bool) {
+        if on {
+            if self.try_apply_filter_entries() {
+                self.resample_arrows();
+                self.announce_filter();
+            } else if let Some(error) = self.vector_filter_error.clone() {
+                self.say(error);
+            }
+        } else {
+            self.vector_filter = None;
+            self.vector_filter_error = None;
+            self.resample_arrows();
+            self.say("Filtering off: the whole model is shown");
+        }
+    }
+
+    /// #348: Reset: clears the filter — the entire model shows again —
+    /// resamples the arrows and announces.
+    pub(crate) fn reset_filter(&mut self) {
+        self.vector_filter = None;
+        self.vector_filter_error = None;
+        self.resample_arrows();
+        self.say("Filter reset: the whole model is shown");
+    }
+
+    /// #348: announces the applied filter range in the live region, in
+    /// the display unit.
+    fn announce_filter(&mut self) {
+        let unit = self.filter_unit();
+        if let Some([lo, hi]) = self.vector_filter {
+            self.say(format!(
+                "Filtering on: arrows shown for magnitudes between {} and {}",
+                unit.format(lo, 4),
+                unit.format(hi, 4),
+            ));
+        } else {
+            self.say("Filtering off: the whole model is shown");
+        }
+    }
+
+    /// #348: the vector arrows' magnitude filter: a toggle with Min and
+    /// Max entries in the active quantity's display unit, and Reset.
+    /// Only arrows whose magnitude falls inside the inclusive range draw;
+    /// unchecking or Reset shows the entire model. Filtering hides
+    /// geometry only: the arrows' lengths keep the whole field's
+    /// normalisation, and the colour range and the legend are untouched.
+    /// What is typed applies with Enter or when it leaves the entries
+    /// while filtering is on; an invalid entry is refused with a message
+    /// and the last valid range stays applied. Without a loaded model
+    /// there are no arrows to filter, and the control is not shown.
+    pub(super) fn filter_controls(&mut self, ui: &mut egui::Ui, readonly: bool) {
+        if self.mesh.is_none() {
+            return;
+        }
+        ui.add_enabled_ui(!readonly, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                // The toggle: on applies the entries' range, off shows the
+                // entire model.
+                let mut on = self.filtering();
+                if ui.checkbox(&mut on, "Filter by magnitude").changed() {
+                    self.set_filtering(on);
+                }
+                // The Min and Max entries, typed in the display unit.
+                let unit = self.filter_unit();
+                let min_label = ui.label("Min");
+                let min_entry = ui.add(
+                    egui::TextEdit::singleline(&mut self.vector_filter_min_text)
+                        .desired_width(60.0),
+                );
+                let min_entry = min_entry.labelled_by(min_label.id);
+                ui.ctx().accesskit_node_builder(min_entry.id, |node| {
+                    node.set_label(format!("Filter min ({})", unit.symbol()))
+                });
+                ui.label("to");
+                let max_label = ui.label("Max");
+                let max_entry = ui.add(
+                    egui::TextEdit::singleline(&mut self.vector_filter_max_text)
+                        .desired_width(60.0),
+                );
+                let max_entry = max_entry.labelled_by(max_label.id);
+                ui.ctx().accesskit_node_builder(max_entry.id, |node| {
+                    node.set_label(format!("Filter max ({})", unit.symbol()))
+                });
+                // What is typed applies with Enter or when it leaves the
+                // entries, while filtering is on; the toggle validates the
+                // entries when it turns on.
+                let enter = (min_entry.has_focus() || max_entry.has_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (min_entry.lost_focus() || max_entry.lost_focus() || enter) && self.filtering() {
+                    self.apply_filter_entries();
+                }
+                // While the entries are idle and a range is applied, they
+                // show it; a rejected entry keeps its text until the next
+                // apply or Reset.
+                if self.filtering()
+                    && self.vector_filter_error.is_none()
+                    && !min_entry.has_focus()
+                    && !max_entry.has_focus()
+                    && !min_entry.lost_focus()
+                    && !max_entry.lost_focus()
+                {
+                    if let Some([lo, hi]) = self.vector_filter {
+                        let want_min = number(unit.from_si(lo));
+                        let want_max = number(unit.from_si(hi));
+                        if self.vector_filter_min_text != want_min {
+                            self.vector_filter_min_text = want_min;
+                        }
+                        if self.vector_filter_max_text != want_max {
+                            self.vector_filter_max_text = want_max;
+                        }
+                    }
+                }
+                if ui.button("Reset filter").clicked() {
+                    self.reset_filter();
+                }
+            });
+        });
+        if let Some(error) = &self.vector_filter_error {
+            ui.colored_label(Color32::LIGHT_RED, error);
+        }
     }
 
     /// #345: the grid spacing control: the lattice the vector arrows are
@@ -569,6 +752,9 @@ impl View {
         // #347: the arrows' size scalers: the uniform scale factor, the
         // arrowhead toggle and the arrowhead size, each with its Reset.
         self.size_controls(ui, readonly);
+        // #348: the magnitude filter: a toggle with Min and Max entries in
+        // the active quantity's display unit, and Reset.
+        self.filter_controls(ui, readonly);
         self.say_after(field_note);
         self.say_after(time_note);
     }

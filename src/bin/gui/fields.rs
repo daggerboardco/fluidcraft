@@ -190,6 +190,17 @@ pub struct View {
     /// #346: the density clamp's warning, naming the requested and the
     /// adjusted spacings, while the clamped spacing stands.
     pub(super) vector_spacing_warning: Option<String>,
+    /// #348: the vector arrows' magnitude filter: the applied inclusive
+    /// range `[min, max]` of vector magnitudes in SI (metres per second
+    /// for velocity) — `None` = filtering off — the Min and Max entries'
+    /// text in the active quantity's display unit, and a rejected
+    /// entry's message. The range hides strokes only: the arrows' length
+    /// normalisation still uses the whole field, and the colour range
+    /// and legend are untouched.
+    pub(super) vector_filter: Option<[f64; 2]>,
+    pub(super) vector_filter_min_text: String,
+    pub(super) vector_filter_max_text: String,
+    pub(super) vector_filter_error: Option<String>,
     /// The document's slices; kept when the loaded results are dropped.
     pub(super) slices: Slices,
     cuts: BTreeMap<u32, Cut>,
@@ -487,7 +498,9 @@ impl View {
                     let display = fields::VectorDisplay {
                         lattice_spacing: self.spacing_m(),
                         scale_factor: self.scale_factor(),
-                        filter: None,
+                        // #348: the magnitude filter hides the strokes
+                        // outside the applied range; None filters nothing.
+                        filter: self.vector_filter,
                     };
                     let arrows = fields::vector_arrows(&mesh, &vectors, &display);
                     let drawn = arrows.len();
