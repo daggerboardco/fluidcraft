@@ -4948,5 +4948,32 @@ fn the_vector_view_comes_back_from_the_saved_settings() {
             (205..=210).collect(),
             "{size:?}: the range's bounds are inclusive"
         );
+
+        // A density-clamp-adjusted spacing (#346) rides with the rest:
+        // the clamp raises the spacing it stores, and the saved entry is
+        // the value it was adjusted to, which the reopen gives back.
+        let finest = app.fields.spacing_bounds_m().expect("a model")[0];
+        app.fields.vector_spacing = Some(finest * 1.001);
+        assert!(
+            app.fields.apply_spacing_entry(),
+            "{size:?}: the entry applies: {}",
+            app.fields.status
+        );
+        let adjusted = app.fields.vector_spacing.expect("a spacing");
+        assert!(
+            adjusted > finest * 1.001,
+            "{size:?}: the clamp raised the spacing: {adjusted} vs {}",
+            finest * 1.001
+        );
+        let saved = app.fields.vector_settings_value();
+        assert_eq!(saved["spacing"], adjusted, "{size:?}: the adjusted spacing saves");
+        app.fields.restore_vector_settings(&serde_json::Value::Null);
+        assert_eq!(app.fields.vector_spacing, None, "{size:?}");
+        app.fields.restore_vector_settings(&saved);
+        assert_eq!(
+            app.fields.vector_spacing,
+            Some(adjusted),
+            "{size:?}: the adjusted spacing comes back as it was adjusted"
+        );
     }
 }
