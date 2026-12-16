@@ -46,6 +46,11 @@
             if let Ok(roll) = std::env::var("FIXTURE_VIEW_ROLL") {
                 app.roll = roll.parse().unwrap();
             }
+            // The view's vector display settings (from #349).
+            if let Ok(display) = std::env::var("FIXTURE_VECTOR_DISPLAY") {
+                let display: serde_json::Value = serde_json::from_str(&display).unwrap();
+                app.fields.restore_vector_settings(&display);
+            }
             let path = out.join(std::env::var("FIXTURE_NAME").unwrap());
             let _ = std::fs::remove_file(&path);
             app.save_document(path.clone()).unwrap();

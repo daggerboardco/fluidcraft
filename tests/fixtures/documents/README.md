@@ -27,11 +27,12 @@ version 2's `unit_system`; My Materials reads, saves and reads again.
 | `before-192-refine-near-model` | #182 (`feat/external-faces-182`, from #157's `fecc90b`) | as `before-182-external-volume-faces`, with the External volume's faces in `domain_setup.faces` instead of `inlet_velocity`, `outlet_pressure_pa` and `outer_faces` |
 | `before-258-view-roll` | #192 (`feat/fit-refinement-192`, `3dad134`) | as `before-192-refine-near-model`, with Refine near the model off (`domain_setup.refine_near_model` false, written only when off), and the Internal flow mesh sizes #194's build writes (`manual_sizes`, `sizes`) |
 | `before-261-recovery-snapshots` | #258 (`fix/3d-mouse-axes-roll-258`) | as `before-258-view-roll`, with the view rolled by 0.5 rad (`roll` in the view), and the key renamed bodies are matched by (`body_fingerprints`, #165) |
-| `current` | #261 (`feat/delete-old-recovery-261`) | as `before-261-recovery-snapshots` (the same study and My Materials), and preferences with the 3D mouse's settings (#210) and old recovery snapshots kept (`recovery_delete_old` false, `recovery_keep_days` 90) |
+| `before-349-vector-settings` | #261 (`feat/delete-old-recovery-261`) | as `before-261-recovery-snapshots` (the same study and My Materials), and preferences with the 3D mouse's settings (#210) and old recovery snapshots kept (`recovery_delete_old` false, `recovery_keep_days` 90) |
+| `current` | #349 (`gui/vector-settings-persistence-349`) | as `before-349-vector-settings` (the same study, My Materials and preferences), and the view's vector display settings (#349): `vector_display` with a spacing of 0.02 m, a scale factor of 1.5, arrowheads off at size 2.0, and a magnitude filter of 0.5 to 1.5 |
 
 The numbers in the folder names before `before-123-templates` are pull requests and
 issues of the previous repository ([previous numbers](../../../docs/previous-numbers.md));
-`before-123-templates`, `before-58-step-bodies`, `before-158-advection`, `before-160-run-control`, `before-169-generated-box`, `before-182-external-volume-faces`, `before-192-refine-near-model`, `before-258-view-roll` and `before-261-recovery-snapshots` are this repository's #123, #58, #158, #160, #169, #182, #192, #258 and #261 (not the previous repository's #182 of `before-182-initial-conditions`).
+`before-123-templates`, `before-58-step-bodies`, `before-158-advection`, `before-160-run-control`, `before-169-generated-box`, `before-182-external-volume-faces`, `before-192-refine-near-model`, `before-258-view-roll`, `before-261-recovery-snapshots` and `before-349-vector-settings` are this repository's #123, #58, #158, #160, #169, #182, #192, #258, #261 and #349 (not the previous repository's #182 of `before-182-initial-conditions`).
 
 Every study is the same: internal flow with inlet, outlet and wall regions, 3 ranks, a
 model in mm (`scale` 0.001), wall layers on, water at 300 K on the body, a 0.004 m cell
@@ -46,7 +47,7 @@ from `before-182-external-volume-faces`, run control too: 0.5 ms time steps to 2
 (`"run_control": {"time_step": 0.0005, "stop_time": 2.5, "time_steps": 4000, "save_interval": {"seconds": 0.005}}`);
 from `before-192-refine-near-model`, the External volume's six faces in `domain_setup.faces` (#182): the inlet and outlet as before
 (a Velocity of 0.25 m/s on x-min, a Pressure of 120 Pa on x-max), a wall on y-min and on z-max alone, Slip/Symmetry
-on y-max and z-min, and none of the older keys; from `before-258-view-roll`, Refine near the model off (#192); from `before-261-recovery-snapshots`, the view rolled (#258).
+on y-max and z-min, and none of the older keys; from `before-258-view-roll`, Refine near the model off (#192); from `before-261-recovery-snapshots`, the view rolled (#258); from `before-349-vector-settings`, the vector display settings in the view (#349).
 `before-169-generated-box` is the exception to "every study is the same": External flow (`internal` null),
 3 ranks, a model in mm, wall layers on, `domain_enabled` and `flow_box_fits_model` false and an envelope
 (0 to 2 m, 0.05 m cells) that its case never used, with a Velocity of 0.25 m/s on x-min, a Pressure of 0 Pa
@@ -57,7 +58,8 @@ A file is the study's document (`study.flc`) and its Study folder's marker
 Each folder's `patch.json` holds what regenerates it: `setup`, the study's whole saved
 setup, `preferences`, the saved preferences (where the folder has them), and from #58
 `view_geometry`, the view's hidden pieces and body numbering (`FIXTURE_VIEW_GEOMETRY`),
-and from #258 `view_roll`, the view's roll in radians (`FIXTURE_VIEW_ROLL`).
+from #258 `view_roll`, the view's roll in radians (`FIXTURE_VIEW_ROLL`), and from #349
+`view_vector_display`, the view's vector display settings (`FIXTURE_VECTOR_DISPLAY`).
 `every_fixture_has_the_patch_that_regenerates_it` keeps them equal to the files.
 
 ## Regenerating a fixture
@@ -73,6 +75,7 @@ FIXTURE_DIR=<out> FIXTURE_NAME=study.flc \
   FIXTURE_PREFS_NAME=preferences.json \
   FIXTURE_VIEW_GEOMETRY="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("view_geometry", {})))' <era>/patch.json)" \
   FIXTURE_VIEW_ROLL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("view_roll", 0))' <era>/patch.json)" \
+  FIXTURE_VECTOR_DISPLAY="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("view_vector_display", {})))' <era>/patch.json)" \
   cargo test --features gui-tests --bin fluidcraft-gui fixture_ -- --ignored
 ```
 
