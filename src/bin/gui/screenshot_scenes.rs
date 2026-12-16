@@ -2271,9 +2271,11 @@ fn solve_dialog_scenes() {
 /// The View toolbar's Solve opens the Solve dialog (#221), at 1280×800 and
 /// 900×600, over a meshed Internal flow case: `solve-dialog-from-toolbar`
 /// right after the click (focus on Fixed time step, nothing started), and
-/// `solve-dialog-solve-lists-needs`, the dialog's Solve pressed while the
-/// mesh must be generated again: nothing starts and the list of what Solve
-/// needs opens under the toolbar's Solve.
+/// `solve-dialog-solve-meshes-first`, the dialog's Solve pressed while the
+/// mesh must be generated again: #48 meshes first — the stale mesh is the
+/// only thing Solve needs, so the mesh is queued behind the document
+/// capture and the solve waits for it; no list opens and nothing else
+/// starts.
 #[test]
 #[ignore = "writes screenshots; run with FLUIDCRAFT_SHOTS_DIR set and --ignored"]
 fn solve_dialog_from_toolbar_scenes() {
@@ -2285,7 +2287,7 @@ fn solve_dialog_from_toolbar_scenes() {
     for (size, suffix) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
         for needs in [false, true] {
             let name = if needs {
-                format!("solve-dialog-solve-lists-needs-{suffix}")
+                format!("solve-dialog-solve-meshes-first-{suffix}")
             } else {
                 format!("solve-dialog-from-toolbar-{suffix}")
             };
@@ -2303,9 +2305,32 @@ fn solve_dialog_from_toolbar_scenes() {
                 // A modal's first frame lays it out unseen.
                 shot.frame(&mut app, vec![]);
                 shot.click(&mut app, super::solve_dialog::SOLVE_BUTTON_NAME);
-                assert!(app.toolbar.readiness_open, "{name}: {}", app.status);
+                // #48: the stale mesh is the only thing Solve needs, so it
+                // meshes first: the mesh is queued behind the document
+                // capture and the solve waits for it. No list opens — that
+                // is what the old lists-needs shot showed before #48. The
+                // queued mesh is cancelled here, as in
+                // `stage_layout_tests`: the scene reads state, it must not
+                // run the mesher. The shot shows the mesh-first notice the
+                // user sees; the cancel is test hygiene, not a user action,
+                // so its status is put back.
+                assert_eq!(app.status, toolbar::MESH_THEN_SOLVE, "{name}");
+                assert!(app.solve_after_mesh, "{name}: the solve waits for the mesh");
+                assert!(
+                    !app.toolbar.readiness_open,
+                    "{name}: the mesh is the only need, so no list opens"
+                );
+                assert!(
+                    matches!(app.capture_dispatch(), Some(Command::Mesh { .. })),
+                    "{name}: the mesh is queued behind the capture"
+                );
+                app.cancel_pending_dispatch();
+                app.status = toolbar::MESH_THEN_SOLVE.to_string();
             }
-            assert!(app.capture_dispatch().is_none(), "{name}: nothing starts");
+            assert!(
+                app.capture_dispatch().is_none(),
+                "{name}: nothing is queued to run"
+            );
             shot.snap(&mut app, &dir, &name);
         }
     }
