@@ -815,6 +815,45 @@ fn screenshot_scenes() {
     }
     shot.snap(&mut app, &dir, "results-global-vector-size");
 
+    // #346: the density clamp: the finest grid spacing typed in the
+    // entry asks for millions of lattice points; the spacing is raised
+    // and the warning under the control names both spacings.
+    for (size, words) in [(SIZE, "1280x800"), (SMALL, "900x600")] {
+        let mut shot = Shot::at(size);
+        let mut app = results_read(&mut shot, &case);
+        shot.click(&mut app, "Global");
+        app.fields.vector_field = "U".into();
+        app.fields.vector_spacing = Some(0.25);
+        app.fields.load_vectors(&shot.ctx, &case);
+        for _ in 0..2000 {
+            shot.frame(&mut app, vec![]);
+            if !app.fields.reading() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // The idle entry shows the spacing in the study's unit; a hair
+        // above the fine bound so its rounding stays inside the bounds.
+        let finest = app.fields.spacing_bounds_m().expect("a model")[0];
+        app.fields.vector_spacing = Some(finest * 1.001);
+        shot.frame(&mut app, vec![]);
+        assert!(app.fields.apply_spacing_entry(), "{}", app.fields.status);
+        assert!(
+            app.fields.vector_spacing_warning.is_some(),
+            "the clamp fires"
+        );
+        for _ in 0..3 {
+            shot.frame(&mut app, vec![]);
+        }
+        // The status line changes at most every 0.3 s.
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        shot.save(
+            &mut app,
+            &dir,
+            &format!("results-global-density-clamp-{words}"),
+        );
+    }
+
     // #328: the legend in both colourings of the Options dialog's
     // "Levels and coloring" group: Continuous (the default), then Levels
     // with contour lines between the gradations.

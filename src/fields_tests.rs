@@ -807,13 +807,127 @@ fn spacing_bounds_and_default_come_from_the_bounds() {
     // The default: (8 m³ / 100,000)^(1/3) ≈ 0.0431 m, inside the bounds.
     let d = default_spacing(bounds);
     assert!((d - (8.0f64 / 100_000.0).cbrt()).abs() < 1e-12, "{d}");
-    // A flat slab: the default would exceed the coarse bound and clamps to it.
+    // A flat slab: the default would exceed the coarse bound; the coarse
+    // bound itself is past the density cap there, so the default clamps
+    // to the clamp's spacing instead (#346).
     let slab = [[0.0, 0.0, 0.0], [10.0, 10.0, 0.001]];
     assert_eq!(spacing_bounds(slab), [5e-6, 2.5e-4]);
+    assert_eq!(default_spacing(slab), guarded_spacing_bounds(slab)[1]);
+}
+
+/// #346: the density clamp. On a roughly cubic model the finest spacing
+/// asks for far more than 1,000,000 lattice points (bbox volume / s³), so
+/// the clamp fires: it keeps the requested spacing for the warning and
+/// raises the spacing until the count falls under 1,000,000 ÷ 1.3.
+#[test]
+fn the_density_clamp_raises_a_pathological_spacing_on_a_cubic_model() {
+    let cube = [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
+    let finest = spacing_bounds(cube)[0];
+    // 1 m³ at 5 mm is 8,000,000 lattice points.
+    assert!((lattice_point_count(cube, finest) - 8.0e6).abs() < 1.0);
+    let clamp = guard_spacing(cube, finest).expect("the finest spacing trips the clamp");
+    assert_eq!(
+        clamp.requested, finest,
+        "the warning keeps the requested spacing"
+    );
+    assert!(clamp.adjusted > finest, "the spacing is raised");
+    let count = lattice_point_count(cube, clamp.adjusted);
     assert!(
-        (default_spacing(slab) - 2.5e-4).abs() < 1e-15,
-        "the default clamps into the bounds: {}",
-        default_spacing(slab)
+        count < LATTICE_POINT_CAP / 1.3,
+        "the adjusted count falls under the cap ÷ 1.3: {count}"
+    );
+    // Raised only as far as needed: just under the headroom, not beyond.
+    assert!(
+        count > LATTICE_POINT_CAP / 1.3 * 0.999,
+        "the spacing is raised just far enough: {count}"
+    );
+}
+
+/// #346: the clamp only fires on a pathological spacing: a spacing whose
+/// count is at or under 1,000,000, the readable default and the coarse
+/// bound are left alone, as is a spacing that draws nothing.
+#[test]
+fn the_density_clamp_leaves_a_spacing_under_the_cap_alone() {
+    let cube = [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
+    // 1 m³ at 10 mm is exactly 1,000,000 points: at the cap, not over it.
+    assert_eq!(guard_spacing(cube, 0.01), None);
+    assert!(
+        guard_spacing(cube, 0.0099).is_some(),
+        "just over the cap fires"
+    );
+    assert_eq!(guard_spacing(cube, default_spacing(cube)), None);
+    assert_eq!(guard_spacing(cube, spacing_bounds(cube)[1]), None);
+    assert_eq!(guard_spacing(cube, 0.0), None, "no spacing, no lattice");
+    assert_eq!(guard_spacing(cube, f64::NAN), None);
+    // A degenerate model has no volume and no lattice.
+    let flat = [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+    assert_eq!(guard_spacing(flat, 1e-6), None);
+}
+
+/// #346: on a very flat model even the coarse bound asks for billions of
+/// points (a 10 m × 10 m × 1 mm slab at 0.25 mm is 6.4e9); the clamp
+/// still raises it under the cap, past the coarse bound: a responsive view
+/// wins over the bounds.
+#[test]
+fn the_density_clamp_may_raise_past_the_coarse_bound_on_a_flat_model() {
+    let slab = [[0.0, 0.0, 0.0], [10.0, 10.0, 0.001]];
+    let coarse = spacing_bounds(slab)[1];
+    let clamp = guard_spacing(slab, coarse).expect("the slab's coarse bound trips the clamp");
+    assert!(clamp.adjusted > coarse, "{clamp:?}");
+    assert!(lattice_point_count(slab, clamp.adjusted) < LATTICE_POINT_CAP / 1.3);
+    // The admissible range reaches the clamp's spacing there, so a
+    // clamped spacing lies inside it and a range clamp keeps it; any
+    // request in the range is raised to that same spacing.
+    let [lo, hi] = guarded_spacing_bounds(slab);
+    assert_eq!(lo, spacing_bounds(slab)[0]);
+    assert_eq!(hi, clamp.adjusted);
+    assert_eq!(guard_spacing(slab, hi), None);
+    assert_eq!(guard_spacing(slab, lo).map(|c| c.adjusted), Some(hi));
+    // The fresh-view default stays in that range and so never warns.
+    assert_eq!(default_spacing(slab), hi);
+    assert_eq!(guard_spacing(slab, default_spacing(slab)), None);
+    // Where the coarse bound is not pathological the range is unchanged.
+    let cube = [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
+    assert_eq!(guarded_spacing_bounds(cube), spacing_bounds(cube));
+}
+
+/// #346: a clamped spacing is stable: guarding it again does not fire, so
+/// the stored value never re-clamps.
+#[test]
+fn a_clamped_spacing_does_not_clamp_again() {
+    for bounds in [
+        [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]],
+        [[-3.0, 2.0, 0.5], [4.0, 9.0, 1.7]],
+        [[0.0, 0.0, 0.0], [10.0, 10.0, 0.001]],
+    ] {
+        let clamp = guard_spacing(bounds, spacing_bounds(bounds)[0]).expect("fires");
+        assert_eq!(guard_spacing(bounds, clamp.adjusted), None, "{bounds:?}");
+    }
+}
+
+/// #346: the arrows are sampled at the clamped spacing: a spacing past the
+/// cap never builds more than 1,000,000 ÷ 1.3 arrows, and the arrows' length
+/// follows the spacing actually used.
+#[test]
+fn vector_arrows_sample_at_the_clamped_spacing() {
+    let mesh = test_mesh::grid([1, 1, 1], [0.0; 3], [1.0, 1.0, 1.0]);
+    let vectors = vec![[1.0, 0.0, 0.0]];
+    // 1 m³ at 9.7 mm is about 1,096,000 points: just past the cap.
+    let display = VectorDisplay {
+        lattice_spacing: 0.0097,
+        scale_factor: 1.0,
+    };
+    let clamp = guard_spacing(mesh.bounds, 0.0097).expect("fires");
+    let arrows = vector_arrows(&mesh, &vectors, &display);
+    assert!(
+        (arrows.len() as f64) < LATTICE_POINT_CAP / 1.3 * 1.05,
+        "sampled at the clamped spacing: {} arrows",
+        arrows.len()
+    );
+    let ((a, b), _) = arrows[0];
+    assert!(
+        ((b[0] - a[0]) - 0.8 * clamp.adjusted).abs() < 1e-12,
+        "the arrow length follows the clamped spacing"
     );
 }
 
