@@ -168,6 +168,45 @@ impl View {
         }
     }
 
+    /// #346: the density clamp: a current spacing whose lattice would exceed
+    /// the point cap is raised ([`fields::guard_spacing`]) and the raised
+    /// value stored as the current spacing, so later frames use it and do
+    /// not clamp again. Returns the warning naming both spacings, which
+    /// stays on screen until the next spacing that needs no clamp; the
+    /// caller says it. No model: nothing to guard.
+    pub(super) fn guard_current_spacing(&mut self) -> Option<String> {
+        let mesh = self.mesh.as_deref()?;
+        let Some(clamp) = fields::guard_spacing(mesh.bounds, self.spacing_m()) else {
+            self.vector_spacing_warning = None;
+            return None;
+        };
+        self.vector_spacing = Some(clamp.adjusted);
+        self.vector_spacing_error = None;
+        let length = self.length;
+        let shown = |m: f64| format!("{} {}", number(length.from_metres(m)), length.symbol());
+        // The cap in the text is fields::LATTICE_POINT_CAP.
+        const _: () = assert!(fields::LATTICE_POINT_CAP == 1_000_000.0);
+        let warning = format!(
+            "Grid spacing {} would sample more than 1,000,000 lattice points; adjusted to {}.",
+            shown(clamp.requested),
+            shown(clamp.adjusted),
+        );
+        self.vector_spacing_warning = Some(warning.clone());
+        Some(warning)
+    }
+
+    /// #345, #346: applies a changed spacing: guards it against the density
+    /// cap, resamples the arrows and announces the spacing — or, when the
+    /// clamp fired, its warning.
+    fn respace(&mut self) {
+        let warning = self.guard_current_spacing();
+        self.resample_arrows();
+        match warning {
+            Some(warning) => self.say(warning),
+            None => self.announce_spacing(),
+        }
+    }
+
     /// #345: redraws the arrows at the current grid spacing from the
     /// loaded components. No components loaded: nothing to redraw.
     pub(super) fn resample_arrows(&mut self) {
@@ -224,8 +263,7 @@ impl View {
     /// was applied.
     pub(super) fn apply_spacing_entry(&mut self) -> bool {
         if self.try_apply_spacing_entry() {
-            self.resample_arrows();
-            self.announce_spacing();
+            self.respace();
             true
         } else {
             if let Some(error) = self.vector_spacing_error.clone() {
@@ -240,8 +278,7 @@ impl View {
     pub(super) fn reset_spacing(&mut self) {
         self.vector_spacing = None;
         self.vector_spacing_error = None;
-        self.resample_arrows();
-        self.announce_spacing();
+        self.respace();
     }
 
     /// #345: announces the current grid spacing in the live region.
@@ -316,7 +353,7 @@ impl View {
             return;
         };
         let length = self.length;
-        let (lo, hi) = (length.from_metres(bounds[0]), length.from_metres(bounds[1]));
+        let (lo, mut hi) = (length.from_metres(bounds[0]), length.from_metres(bounds[1]));
         if hi <= lo || lo.is_nan() || hi.is_nan() {
             // A degenerate model (any zero extent) has no spacing range;
             // the arrows draw nothing and the control has nothing to say.
@@ -328,6 +365,11 @@ impl View {
                 // The slider: fine at the left, coarse at the right, its
                 // box showing four significant figures.
                 let mut shown = length.from_metres(self.spacing_m());
+                // #346: on a very flat model the density clamp may raise
+                // the spacing past the coarse bound; the slider's range
+                // reaches it, or the slider would show (and step from) its
+                // coarse end instead of the spacing in use.
+                hi = hi.max(shown);
                 let label = ui.label(length.label("Grid spacing"));
                 let slider = ui
                     .add(
@@ -346,13 +388,11 @@ impl View {
                     // A keyboard or box edit applies at once.
                     self.vector_spacing = Some(length.to_metres(shown));
                     self.vector_spacing_error = None;
-                    self.resample_arrows();
-                    self.announce_spacing();
+                    self.respace();
                 }
                 if slider.drag_stopped() {
                     self.vector_spacing = Some(length.to_metres(shown));
-                    self.resample_arrows();
-                    self.announce_spacing();
+                    self.respace();
                 }
                 // The numeric entry: typed in the length unit, applied
                 // with Enter or when it leaves the entry.
@@ -383,6 +423,12 @@ impl View {
         });
         if let Some(error) = &self.vector_spacing_error {
             ui.colored_label(Color32::LIGHT_RED, error);
+        }
+        // #346: the density clamp's warning, while the raised spacing
+        // stands; it was said in the live region when the clamp fired.
+        if let Some(warning) = &self.vector_spacing_warning {
+            let colour = ui.visuals().warn_fg_color;
+            ui.colored_label(colour, warning);
         }
     }
 

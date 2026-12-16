@@ -187,6 +187,9 @@ pub struct View {
     pub(super) vector_scale: Option<f64>,
     pub(super) arrowheads_visible: Option<bool>,
     pub(super) arrowhead_size: Option<f64>,
+    /// #346: the density clamp's warning, naming the requested and the
+    /// adjusted spacings, while the clamped spacing stands.
+    pub(super) vector_spacing_warning: Option<String>,
     /// The document's slices; kept when the loaded results are dropped.
     pub(super) slices: Slices,
     cuts: BTreeMap<u32, Cut>,
@@ -475,6 +478,12 @@ impl View {
                     // re-derive the spacing limits.
                     self.mesh = Some(mesh.clone());
                     self.clamp_spacing();
+                    // #346: a pathological spacing is raised first; its
+                    // warning leads the load's announcement.
+                    let warning = self
+                        .guard_current_spacing()
+                        .map(|w| format!("{w} "))
+                        .unwrap_or_default();
                     let display = fields::VectorDisplay {
                         lattice_spacing: self.spacing_m(),
                         scale_factor: self.scale_factor(),
@@ -484,7 +493,7 @@ impl View {
                     self.arrows = arrows;
                     self.vectors = Some(Arc::new(vectors));
                     self.say(format!(
-                        "Drew {drawn} {} arrow{} at time {}",
+                        "{warning}Drew {drawn} {} arrow{} at time {}",
                         self.vector_field,
                         if drawn == 1 { "" } else { "s" },
                         self.time

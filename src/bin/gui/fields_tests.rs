@@ -4389,3 +4389,162 @@ fn the_size_scaler_controls_are_offered_and_announce() {
         );
     }
 }
+
+/// #346: the density clamp. On the 2 × 1 × 1 m model the finest spacing,
+/// 5 mm, asks for 16,000,000 lattice points; the spacing is raised to
+/// (2 m³ × 1.3 / 1,000,000)^(1/3) ≈ 13.75 mm, stored as the current
+/// spacing (later frames keep it and do not warn again), and a visible
+/// warning naming both spacings is shown and said in the live region. A
+/// spacing under the cap clears the warning. Through the slider as through
+/// the entry.
+#[cfg(feature = "gui-tests")]
+#[test]
+fn the_density_clamp_raises_the_finest_spacing_and_warns() {
+    use crate::animation::tests::{results, saved_case, settle, tree, TIMES};
+    use crate::stage_layout_tests::{click_named, context, frame_at};
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+    let adjusted = (2.0f64 * 1.3 / 1_000_000.0).cbrt();
+
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        assert!(click_named(&mut app, &ctx, size, "Global"), "{size:?}");
+        app.fields.vector_spacing = Some(0.25);
+        pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
+        settle(&mut app, &ctx, size);
+        assert!(
+            app.fields.vector_spacing_warning.is_none(),
+            "{size:?}: no clamp at a coarse spacing"
+        );
+
+        // The finest spacing typed in the entry: within the bounds, so it
+        // applies, and the clamp raises it.
+        app.fields.vector_spacing_text = "5".into();
+        assert!(
+            app.fields.apply_spacing_entry(),
+            "{size:?}: 5 mm is in range"
+        );
+        let stored = app.fields.vector_spacing.expect("a stored spacing");
+        assert!(
+            stored > adjusted && stored < adjusted * 1.000001,
+            "{size:?}: the clamped value is stored: {stored}"
+        );
+        assert!(
+            (app.fields.arrows.len() as f64) < 1_000_000.0 / 1.3 * 1.05,
+            "{size:?}: sampled at the clamped spacing: {}",
+            app.fields.arrows.len()
+        );
+        let warning = app
+            .fields
+            .vector_spacing_warning
+            .clone()
+            .expect("a clamp warning");
+        assert!(
+            warning.contains("5.000 mm") && warning.contains("13.75 mm"),
+            "{size:?}: the warning names both spacings: {warning}"
+        );
+        assert_eq!(app.fields.status, warning, "{size:?}: and says it");
+
+        // Later frames keep the stored value: no re-clamp, no new warning
+        // said; the warning is on screen for the accessibility tree.
+        let said = app.fields.said;
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        assert_eq!(app.fields.vector_spacing, Some(stored), "{size:?}");
+        assert_eq!(app.fields.said, said, "{size:?}: no re-clamp loop");
+        let t = tree(&mut app, &ctx, size);
+        assert!(
+            t.nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some(warning.as_str())
+                    || n.label() == Some(warning.as_str())),
+            "{size:?}: the warning is visible"
+        );
+
+        // A spacing under the cap clears the warning.
+        app.fields.vector_spacing_text = "125".into();
+        assert!(app.fields.apply_spacing_entry());
+        assert!(
+            app.fields.vector_spacing_warning.is_none(),
+            "{size:?}: a spacing under the cap clears the warning"
+        );
+
+        // The slider at its fine end clamps the same way.
+        let slider = t
+            .nodes
+            .iter()
+            .find(|(_, n)| named(&t, n, "Grid spacing [mm]") && n.role() == Role::Slider)
+            .map(|(id, _)| *id)
+            .expect("the spacing slider");
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: slider,
+                data: Some(ActionData::NumericValue(5.0)),
+            })],
+        );
+        let stored = app.fields.vector_spacing.expect("a stored spacing");
+        assert!(
+            stored > adjusted && stored < adjusted * 1.000001,
+            "{size:?}: the slider's finest end is clamped too: {stored}"
+        );
+        assert!(
+            app.fields.status.contains("13.75 mm"),
+            "{size:?}: and the clamp is said: {}",
+            app.fields.status
+        );
+
+        // A spacing the clamp raised past the coarse bound (as on a very
+        // flat model) stays put, and the slider shows it rather than its
+        // coarse end.
+        app.fields.vector_spacing = Some(0.3);
+        for _ in 0..2 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        let t = tree(&mut app, &ctx, size);
+        assert_eq!(
+            app.fields.vector_spacing,
+            Some(0.3),
+            "{size:?}: the spacing past the coarse bound stays"
+        );
+        let shown = t
+            .nodes
+            .iter()
+            .find(|(_, n)| named(&t, n, "Grid spacing [mm]") && n.role() == Role::Slider)
+            .and_then(|(_, n)| n.numeric_value());
+        assert_eq!(
+            shown,
+            Some(300.0),
+            "{size:?}: the slider shows the spacing in use"
+        );
+
+        // A load at a pathological spacing clamps before it samples, and
+        // the warning leads the load's announcement.
+        pick(&mut app, &ctx, size, "Vector quantity", "None", Home::Strip);
+        settle(&mut app, &ctx, size);
+        app.fields.vector_spacing = Some(0.005);
+        pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
+        settle(&mut app, &ctx, size);
+        let stored = app.fields.vector_spacing.expect("a stored spacing");
+        assert!(
+            stored > adjusted && stored < adjusted * 1.000001,
+            "{size:?}: the load stores the clamped value: {stored}"
+        );
+        assert!(
+            app.fields
+                .status
+                .starts_with("Grid spacing 5.000 mm would sample more than")
+                && app.fields.status.contains("Drew "),
+            "{size:?}: the warning leads the load's announcement: {}",
+            app.fields.status
+        );
+    }
+}
