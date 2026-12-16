@@ -4966,7 +4966,10 @@ fn the_vector_view_comes_back_from_the_saved_settings() {
             finest * 1.001
         );
         let saved = app.fields.vector_settings_value();
-        assert_eq!(saved["spacing"], adjusted, "{size:?}: the adjusted spacing saves");
+        assert_eq!(
+            saved["spacing"], adjusted,
+            "{size:?}: the adjusted spacing saves"
+        );
         app.fields.restore_vector_settings(&serde_json::Value::Null);
         assert_eq!(app.fields.vector_spacing, None, "{size:?}");
         app.fields.restore_vector_settings(&saved);
