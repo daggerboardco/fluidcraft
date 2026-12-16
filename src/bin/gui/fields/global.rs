@@ -408,27 +408,25 @@ impl View {
     /// model, as Reset does.
     pub(crate) fn set_filtering(&mut self, on: bool) {
         if on {
-            if self.try_apply_filter_entries() {
-                self.resample_arrows();
-                self.announce_filter();
-            } else if let Some(error) = self.vector_filter_error.clone() {
-                self.say(error);
-            }
+            self.apply_filter_entries();
         } else {
-            self.vector_filter = None;
-            self.vector_filter_error = None;
-            self.resample_arrows();
-            self.say("Filtering off: the whole model is shown");
+            self.clear_filter("Filtering off: the whole model is shown");
         }
     }
 
     /// #348: Reset: clears the filter — the entire model shows again —
     /// resamples the arrows and announces.
     pub(crate) fn reset_filter(&mut self) {
+        self.clear_filter("Filter reset: the whole model is shown");
+    }
+
+    /// #348: clears the applied filter, resamples the arrows and says
+    /// `announcement` in the polite status.
+    fn clear_filter(&mut self, announcement: &str) {
         self.vector_filter = None;
         self.vector_filter_error = None;
         self.resample_arrows();
-        self.say("Filter reset: the whole model is shown");
+        self.say(announcement);
     }
 
     /// #348: announces the applied filter range in the live region, in
