@@ -153,7 +153,7 @@ impl View {
 
     /// #345: the grid spacing bounds in metres for the loaded model, or
     /// `None` before a model is loaded.
-    pub(super) fn spacing_bounds_m(&self) -> Option<[f64; 2]> {
+    pub(crate) fn spacing_bounds_m(&self) -> Option<[f64; 2]> {
         self.mesh
             .as_ref()
             .map(|mesh| fields::spacing_bounds(mesh.bounds))
@@ -261,7 +261,7 @@ impl View {
     /// resamples the arrows and is announced; a rejected one shows its
     /// message and says it in the live region. Returns whether a spacing
     /// was applied.
-    pub(super) fn apply_spacing_entry(&mut self) -> bool {
+    pub(crate) fn apply_spacing_entry(&mut self) -> bool {
         if self.try_apply_spacing_entry() {
             self.respace();
             true
