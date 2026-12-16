@@ -201,6 +201,11 @@ pub struct View {
     pub(super) vector_filter_min_text: String,
     pub(super) vector_filter_max_text: String,
     pub(super) vector_filter_error: Option<String>,
+    /// #349: the entries of the view's `vector_display` this build could
+    /// not read (a key or a value from a later build), kept as saved so a
+    /// save gives them back; every setting the controls set lives in the
+    /// fields above.
+    pub(super) vector_display_unread: serde_json::Map<String, serde_json::Value>,
     /// The document's slices; kept when the loaded results are dropped.
     pub(super) slices: Slices,
     cuts: BTreeMap<u32, Cut>,

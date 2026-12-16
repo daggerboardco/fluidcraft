@@ -4836,3 +4836,117 @@ fn the_magnitude_filter_hides_arrows_outside_the_range() {
         );
     }
 }
+
+/// #349: the vector view comes back exactly as it was left: the settings
+/// as the document saves them — spacing, scale factor, arrowheads and the
+/// filter — the view reset to what a document from before the settings
+/// opens with, and restored from that saved value; the arrows and the
+/// strip's state come back as they were. At both sizes.
+#[test]
+fn the_vector_view_comes_back_from_the_saved_settings() {
+    use crate::animation::tests::{results, saved_case, settle, TIMES};
+    use crate::stage_layout_tests::{click_named, context};
+
+    // A saved case with only the vector quantity U at every saved time:
+    // a 4 × 2 × 2 grid on [0,2] × [0,1] × [0,1], cell size 0.5 m. At the
+    // latest saved time (t = 2) every cell's magnitude is 200 + c m/s:
+    // 200 to 215 across the 16 cells, in the velocity display unit.
+    let dir = crate::test_dirs::tempdir().unwrap();
+    let case = saved_case(dir.path(), &TIMES);
+
+    for size in [vec2(900.0, 600.0), vec2(1280.0, 800.0)] {
+        let ctx = context();
+        let mut app = results(&ctx, size, &case);
+        assert!(click_named(&mut app, &ctx, size, "Global"), "{size:?}");
+
+        // The coarse spacing keeps the count exact: 9 × 5 × 5 = 225
+        // arrows at the latest saved time.
+        app.fields.vector_spacing = Some(0.25);
+        pick(&mut app, &ctx, size, "Vector quantity", "U", Home::Strip);
+        settle(&mut app, &ctx, size);
+        assert_eq!(
+            app.fields.arrows.len(),
+            225,
+            "{size:?}: one arrow per lattice point: {}",
+            app.fields.status
+        );
+
+        // The settings as the user left them: a scale factor, hidden
+        // arrowheads at a size, and the range [205, 210] m/s.
+        app.fields.vector_scale = Some(2.0);
+        app.fields.arrowheads_visible = Some(false);
+        app.fields.arrowhead_size = Some(1.5);
+        app.fields.vector_filter_min_text = "205".into();
+        app.fields.vector_filter_max_text = "210".into();
+        assert!(
+            click_named(&mut app, &ctx, size, "Filter by magnitude"),
+            "{size:?}: the toggle is clickable"
+        );
+        assert!(app.fields.filtering(), "{size:?}: the range applies");
+        let filtered = app.fields.arrows.len();
+        assert!(
+            (1..225).contains(&filtered),
+            "{size:?}: the range hides some arrows: {filtered}"
+        );
+
+        // What the document saves: every setting, off its default only,
+        // in the units the app keeps them in.
+        let saved = app.fields.vector_settings_value();
+        assert_eq!(saved["spacing"], 0.25, "{size:?}");
+        assert_eq!(saved["scale_factor"], 2.0, "{size:?}");
+        assert_eq!(saved["arrowheads_visible"], false, "{size:?}");
+        assert_eq!(saved["arrowhead_size"], 1.5, "{size:?}");
+        assert_eq!(
+            saved["filter"],
+            serde_json::json!([205.0, 210.0]),
+            "{size:?}"
+        );
+
+        // Reopened as a document from before the settings: every setting
+        // unset, and the arrows at the readable defaults.
+        app.fields.restore_vector_settings(&serde_json::Value::Null);
+        app.fields.load_vectors(&ctx, &case);
+        settle(&mut app, &ctx, size);
+        assert_eq!(app.fields.vector_spacing, None, "{size:?}");
+        assert_eq!(app.fields.scale_factor(), 1.0, "{size:?}");
+        assert!(app.fields.arrowheads_visible(), "{size:?}");
+        assert!(!app.fields.filtering(), "{size:?}");
+        assert!(
+            !app.fields.arrows.is_empty(),
+            "{size:?}: the whole model draws"
+        );
+        let defaults = app.fields.arrows.len();
+        assert_ne!(defaults, filtered, "{size:?}: the defaults differ");
+
+        // Restored from the saved value: the view comes back exactly as
+        // it was left — the same arrows, and the same settings.
+        app.fields.restore_vector_settings(&saved);
+        app.fields.load_vectors(&ctx, &case);
+        settle(&mut app, &ctx, size);
+        assert_eq!(app.fields.vector_spacing, Some(0.25), "{size:?}");
+        assert_eq!(app.fields.scale_factor(), 2.0, "{size:?}");
+        assert!(!app.fields.arrowheads_visible(), "{size:?}");
+        assert_eq!(app.fields.arrowhead_size(), 1.5, "{size:?}");
+        assert_eq!(
+            app.fields.vector_filter,
+            Some([205.0, 210.0]),
+            "{size:?}: the range is kept in SI"
+        );
+        assert_eq!(
+            app.fields.arrows.len(),
+            filtered,
+            "{size:?}: the same arrows draw"
+        );
+        let shown: std::collections::BTreeSet<i64> = app
+            .fields
+            .arrows
+            .iter()
+            .map(|st| (st.1 * 215.0).round() as i64)
+            .collect();
+        assert_eq!(
+            shown,
+            (205..=210).collect(),
+            "{size:?}: the range's bounds are inclusive"
+        );
+    }
+}

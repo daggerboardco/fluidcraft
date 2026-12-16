@@ -654,6 +654,7 @@ impl Workspace {
                 "stage": legacy_stage(self.stage), "study_stage": self.stage, "stage_marks": self.marks.value(),
                 "slices": self.fields.slices.value(),
                 "result_units": self.fields.legend_units,
+                "vector_display": self.fields.vector_settings_value(),
                 "geometry": self.hidden_value()}),
         );
         // The record goes with the preview it describes, and only with it:
@@ -1618,6 +1619,10 @@ impl Workspace {
         self.fields.slices = fluidcraft::slices::Slices::from_value(&view["slices"]);
         self.fields.legend_units =
             serde_json::from_value(view["result_units"].clone()).unwrap_or_default();
+        // A document from before the vector display settings (#349) holds
+        // no `vector_display` entry: the arrows take the readable
+        // defaults. The settings round-trip as the document saved them.
+        self.fields.restore_vector_settings(&view["vector_display"]);
         // A document from before the geometry tree hides nothing, and from
         // before bodies could be renamed holds no names.
         self.geometry_tree = super::geometry_tree::GeometryTree {
@@ -4288,6 +4293,152 @@ mod tests {
         );
         Ok(())
     }
+    /// #349: the vector display settings round-trip through the document:
+    /// every setting the Global strip's vector controls change comes back
+    /// from the saved view as the document saved it — a density-clamp
+    /// adjusted spacing (#346) as the value it was adjusted to — and an
+    /// unchanged save does not rewrite the view.
+    #[test]
+    fn vector_display_settings_round_trip_through_the_document() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        app.sync_document(false)?;
+        // The settings as the controls leave them: a spacing (the value a
+        // clamp adjusted it to, kept in metres), a scale factor, hidden
+        // arrowheads at a size, and a filter range in SI (#348).
+        app.fields.vector_spacing = Some(0.02);
+        app.fields.vector_scale = Some(2.5);
+        app.fields.arrowheads_visible = Some(false);
+        app.fields.arrowhead_size = Some(1.5);
+        app.fields.vector_filter = Some([1.0, 2.0]);
+        let path = root.path().join("study.flc");
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+
+        // The saved view carries every setting, in the units the app
+        // keeps them in.
+        let saved = Document::open(&path, Default::default())?
+            .manifest()
+            .view
+            .clone();
+        assert_eq!(
+            saved["vector_display"],
+            serde_json::json!({
+                "spacing": 0.02,
+                "scale_factor": 2.5,
+                "arrowheads_visible": false,
+                "arrowhead_size": 1.5,
+                "filter": [1.0, 2.0],
+            })
+        );
+
+        // Reopened: every field comes back as saved, and nothing is kept
+        // as unread.
+        let mut reopened = Workspace::default();
+        reopened.open_document(path.clone(), false)?;
+        finish(&mut reopened);
+        assert!(
+            reopened.documents.error.is_empty(),
+            "{}",
+            reopened.documents.error
+        );
+        assert_eq!(reopened.fields.vector_spacing, Some(0.02));
+        assert_eq!(reopened.fields.vector_scale, Some(2.5));
+        assert_eq!(reopened.fields.arrowheads_visible, Some(false));
+        assert_eq!(reopened.fields.arrowhead_size, Some(1.5));
+        assert_eq!(reopened.fields.vector_filter, Some([1.0, 2.0]));
+        assert!(reopened.fields.vector_display_unread.is_empty());
+
+        // An unchanged save does not rewrite the view: the reopened
+        // document is clean, and saving it gives back the same view.
+        assert!(!reopened.documents.document.as_ref().unwrap().dirty());
+        reopened.save_document(path.clone())?;
+        finish(&mut reopened);
+        assert!(
+            reopened.documents.error.is_empty(),
+            "{}",
+            reopened.documents.error
+        );
+        let again = Document::open(&path, Default::default())?
+            .manifest()
+            .view
+            .clone();
+        assert_eq!(again, saved);
+        Ok(())
+    }
+
+    /// #349: a document saved before the vector display settings opens
+    /// with the defaults — no crash, and no alteration of the view beyond
+    /// them — and an unchanged save adds no entry.
+    #[test]
+    fn a_document_from_before_the_vector_settings_opens_with_the_defaults() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        app.sync_document(false)?;
+        let path = root.path().join("old.flc");
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+
+        // The document as a pre-#349 build saved it: no `vector_display`
+        // entry in the view. The document file is a SQLite database with
+        // the manifest as a BLOB, so the entry is removed there.
+        let connection = rusqlite::Connection::open(&path)?;
+        let bytes: Vec<u8> =
+            connection.query_row("SELECT data FROM manifest WHERE id=1", [], |row| row.get(0))?;
+        let mut manifest: serde_json::Value = serde_json::from_slice(&bytes)?;
+        assert!(
+            manifest["view"].get("vector_display").is_some(),
+            "the current build saves the entry"
+        );
+        manifest["view"]
+            .as_object_mut()
+            .unwrap()
+            .remove("vector_display");
+        connection.execute(
+            "UPDATE manifest SET data=?1 WHERE id=1",
+            [serde_json::to_vec(&manifest)?],
+        )?;
+        drop(connection);
+
+        let mut reopened = Workspace::default();
+        reopened.open_document(path.clone(), false)?;
+        finish(&mut reopened);
+        assert!(
+            reopened.documents.error.is_empty(),
+            "{}",
+            reopened.documents.error
+        );
+        assert_eq!(reopened.fields.vector_spacing, None);
+        assert_eq!(reopened.fields.vector_scale, None);
+        assert_eq!(reopened.fields.arrowheads_visible, None);
+        assert_eq!(reopened.fields.arrowhead_size, None);
+        assert_eq!(reopened.fields.vector_filter, None);
+        assert!(reopened.fields.vector_display_unread.is_empty());
+
+        // An unchanged save keeps the view as it was: no entry added.
+        reopened.save_document(path.clone())?;
+        finish(&mut reopened);
+        assert!(
+            reopened.documents.error.is_empty(),
+            "{}",
+            reopened.documents.error
+        );
+        let again = Document::open(&path, Default::default())?
+            .manifest()
+            .view
+            .clone();
+        assert!(again.get("vector_display").is_none(), "{again}");
+        Ok(())
+    }
+
     #[test]
     fn autosave_captures_current_case_and_source_without_clearing_dirty() -> anyhow::Result<()> {
         let root = crate::test_dirs::tempdir()?;

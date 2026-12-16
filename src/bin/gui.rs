@@ -120,6 +120,8 @@ mod unit_fields;
 mod update_check;
 #[path = "gui/user_guide.rs"]
 mod user_guide;
+#[path = "gui/vector_settings.rs"]
+mod vector_settings;
 #[path = "gui/video_export.rs"]
 mod video_export;
 #[path = "gui/video_mp4.rs"]

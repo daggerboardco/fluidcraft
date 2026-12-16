@@ -1,0 +1,3 @@
+### Added
+
+- The vector view's display settings — grid spacing (including a clamp-adjusted value), scale factor, arrowhead show/hide and size, and the magnitude filter's toggle and range — are saved with the project document and come back exactly as they were left when it is reopened (#349). A document saved before this change opens with the defaults, and the settings are saved only when they differ from them.
