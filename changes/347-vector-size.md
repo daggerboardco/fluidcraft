@@ -1,0 +1,3 @@
+### Added
+
+- Results > Global: the vector arrows' size scalers (#347): a "Scale factor" slider multiplies every arrow's drawn length uniformly (default 1, with Reset; directions, ordering and magnitude fractions are untouched), a "Show arrowheads" checkbox hides or shows the arrowheads, and an "Arrowhead size" slider scales the head — 1 is the proportional VTK-proportion head, other values are a fixed multiplier on it — each with its Reset. The scale factor resamples the arrows at once (a drag resamples on release); hiding or resizing the heads needs no reload. Changes and Resets are announced in the polite status (#347).
