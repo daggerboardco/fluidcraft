@@ -705,6 +705,56 @@ pub fn default_spacing(bounds: [[f64; 3]; 2]) -> f64 {
     s.clamp(lo, hi)
 }
 
+/// #346: the most lattice points a spacing may ask for (#341). Beyond it
+/// [`guard_spacing`] raises the spacing.
+pub const LATTICE_POINT_CAP: f64 = 1_000_000.0;
+
+/// #346: the clamp's headroom: a raised spacing lands under
+/// [`LATTICE_POINT_CAP`] ÷ this, so a value just past the cap is not
+/// raised to one that sits on it.
+const CLAMP_HEADROOM: f64 = 1.3;
+
+/// #346: the lattice point count a spacing `s` asks for over the model's
+/// bounding box: its volume over `s³` (#341).
+pub fn lattice_point_count(bounds: [[f64; 3]; 2], s: f64) -> f64 {
+    let volume: f64 = (0..3).map(|a| bounds[1][a] - bounds[0][a]).product();
+    volume / (s * s * s)
+}
+
+/// #346: a spacing the density clamp raised: the spacing asked for, and
+/// the spacing used instead. The warning names both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpacingClamp {
+    pub requested: f64,
+    pub adjusted: f64,
+}
+
+/// #346: the density clamp, a safety valve rather than decimation: a
+/// spacing whose lattice over `bounds` would exceed [`LATTICE_POINT_CAP`]
+/// points is raised until the count falls under the cap ÷ 1.3, and the
+/// pair is returned; any other spacing (including a non-positive one,
+/// which draws nothing) is left alone and `None` is returned. The raised
+/// spacing may exceed [`spacing_bounds`]'s coarse bound on a very flat
+/// model: responsiveness wins over the bounds.
+pub fn guard_spacing(bounds: [[f64; 3]; 2], s: f64) -> Option<SpacingClamp> {
+    let count = lattice_point_count(bounds, s);
+    if !(s.is_finite() && s > 0.0 && count.is_finite()) || count <= LATTICE_POINT_CAP {
+        return None;
+    }
+    let target = LATTICE_POINT_CAP / CLAMP_HEADROOM;
+    let volume = count * s * s * s;
+    // The spacing whose count is the target, then nudged up until the
+    // count is strictly under it despite rounding.
+    let mut adjusted = (volume / target).cbrt();
+    while lattice_point_count(bounds, adjusted) >= target {
+        adjusted *= 1.0 + 1e-12;
+    }
+    Some(SpacingClamp {
+        requested: s,
+        adjusted,
+    })
+}
+
 /// The lattice points that fit in `extent` at spacing `s`, counting the
 /// far end: `floor(extent/s) + 1`, with a hair of slack so a corner that
 /// sits exactly `k·s` away counts.
@@ -727,7 +777,8 @@ fn lattice_steps(extent: f64, s: f64) -> usize {
 /// The lattice origin is the bounding-box min corner and its points are
 /// `min + k·s` at the display settings' spacing `s`. A lattice point whose
 /// containing cell's vector is zero, or that lies outside the geometry,
-/// draws nothing; there is no per-cell mode. The fraction is `|v|/max|v|`:
+/// draws nothing; there is no per-cell mode. A spacing past the density
+/// cap is sampled at its [`guard_spacing`] value (#346). The fraction is `|v|/max|v|`:
 /// 1 for the largest. The arrowhead is not a stroke here: the painter
 /// builds a filled triangle in screen space from the projected shaft, so
 /// it never collapses edge-on.
@@ -752,7 +803,10 @@ pub fn vector_arrows(
     if max <= 0.0 {
         return Vec::new(); // every vector is zero: nothing to draw
     }
-    let s = display.lattice_spacing;
+    // #346: never sample past the density cap: a pathological spacing is
+    // raised here too, so no caller can freeze the view with one.
+    let s = guard_spacing(mesh.bounds, display.lattice_spacing)
+        .map_or(display.lattice_spacing, |clamp| clamp.adjusted);
     if !(s.is_finite() && s > 0.0) {
         return Vec::new(); // no lattice without a spacing
     }
