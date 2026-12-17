@@ -5,6 +5,7 @@ pub mod case_scan;
 pub mod case_update;
 pub mod cli;
 pub mod convergence;
+pub mod custom;
 pub mod default_fluids;
 pub mod document;
 pub mod document_case;

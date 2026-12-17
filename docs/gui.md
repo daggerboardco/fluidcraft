@@ -203,7 +203,8 @@ geometry, External volume, Materials, Boundary Conditions, Initial Conditions, M
 Iso Surfaces, Traces, Parts, Summary); each button opens the same panel as its tree row,
 except Global, which opens a tool strip docked directly under the Ribbon — the
 whole-model result quantity and saved time, with "Last" for the latest time (#326,
-#327) — and, once a saved field is loaded, the Planes tool shows its plane controls in
+#327), the quantity choices holding any custom result quantity the study defines
+via **Custom quantity…** (#336) — and, once a saved field is loaded, the Planes tool shows its plane controls in
 the same strip; while the Global tool is open the saved results cannot be modified;
 tools not built yet are greyed out, and the tab switches to Results once results exist.
 There is no Stage list, Case → stage, stage tab row, app bar or Previous/Next button.

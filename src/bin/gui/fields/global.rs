@@ -34,6 +34,8 @@ impl View {
     pub fn open_global(&mut self) {
         // Opening Global closes the other open results dialogs (#326).
         self.legend_options.open = false;
+        // #336: the custom quantity dialog closes with them.
+        self.custom.open = false;
         self.animation.cancel_configuring();
         self.export.close();
         self.global.open = true;
@@ -118,7 +120,7 @@ impl View {
         self.data = None;
         self.status.clear();
         self.discover_fields(case);
-        if !self.time.is_empty() && self.fields.contains(&self.field) {
+        if !self.time.is_empty() && self.has_quantity(&self.field) {
             self.load(ctx, case);
         }
         // #334: the vector quantity's arrows are redrawn at the new time.
@@ -748,8 +750,9 @@ impl View {
             ui.label("Whole-model result selection.");
             ui.add_enabled_ui(!readonly, |ui| {
                 // The scalar result quantity shown on the whole model
-                // (#326): choosing one loads and recolours it.
-                let items = self.fields.clone();
+                // (#326), with the custom quantities defined for the
+                // study (#336): choosing one loads and recolours it.
+                let items = self.scalar_choices();
                 if items.is_empty() {
                     ui.label("No result quantities found; discover saved times first.");
                 } else if crate::accessibility::combo(
@@ -781,6 +784,12 @@ impl View {
                 if crate::accessibility::combo(ui, "Saved time", &mut current, &self.time_choices())
                 {
                     time_note = self.choose_global_time(ui.ctx(), case, &current);
+                }
+                // #336: the route to define a custom result quantity from
+                // the loaded results: the dialog's definition joins the
+                // quantity choices above.
+                if ui.button("Custom quantity…").clicked() {
+                    self.open_custom_dialog();
                 }
             });
         });

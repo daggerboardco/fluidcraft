@@ -655,6 +655,7 @@ impl Workspace {
                 "slices": self.fields.slices.value(),
                 "result_units": self.fields.legend_units,
                 "vector_display": self.fields.vector_settings_value(),
+                "custom_quantities": self.fields.custom_value(),
                 "geometry": self.hidden_value()}),
         );
         // The record goes with the preview it describes, and only with it:
@@ -1623,6 +1624,10 @@ impl Workspace {
         // no `vector_display` entry: the arrows take the readable
         // defaults. The settings round-trip as the document saved them.
         self.fields.restore_vector_settings(&view["vector_display"]);
+        // #336: the custom result quantities round-trip as the document
+        // saved them; a document from before #336 holds none, and an entry
+        // this build cannot read is dropped.
+        self.fields.restore_custom(&view["custom_quantities"]);
         // A document from before the geometry tree hides nothing, and from
         // before bodies could be renamed holds no names.
         self.geometry_tree = super::geometry_tree::GeometryTree {
@@ -4436,6 +4441,98 @@ mod tests {
             .view
             .clone();
         assert!(again.get("vector_display").is_none(), "{again}");
+        Ok(())
+    }
+
+    /// #336: the custom result quantities round-trip through the
+    /// document's view as `custom_quantities`, and a document saved
+    /// before #336 — no entry — opens with none defined.
+    #[test]
+    fn custom_quantities_round_trip_through_the_document() -> anyhow::Result<()> {
+        let root = crate::test_dirs::tempdir()?;
+        let mut app = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        app.sync_document(false)?;
+        app.fields.restore_custom(&serde_json::json!([
+            {"name": "dyn", "expression": "0.5*U^2"},
+            {"name": "q", "expression": "2*U + p"},
+        ]));
+        let path = root.path().join("study.flc");
+        app.save_document(path.clone())?;
+        finish(&mut app);
+        assert!(app.documents.error.is_empty(), "{}", app.documents.error);
+
+        // The saved view carries the definitions, as they were saved.
+        let saved = Document::open(&path, Default::default())?
+            .manifest()
+            .view
+            .clone();
+        assert_eq!(
+            saved["custom_quantities"],
+            serde_json::json!([
+                {"name": "dyn", "expression": "0.5*U^2"},
+                {"name": "q", "expression": "2*U + p"},
+            ])
+        );
+
+        // Reopened: the definitions come back in their saved order.
+        let mut reopened = Workspace::default();
+        reopened.open_document(path.clone(), false)?;
+        finish(&mut reopened);
+        assert!(
+            reopened.documents.error.is_empty(),
+            "{}",
+            reopened.documents.error
+        );
+        let names: Vec<String> = reopened
+            .fields
+            .custom_value()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| q["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["dyn", "q"]);
+
+        // The document as a pre-#336 build saved it: no entry, so none
+        // are defined when it opens.
+        let old = root.path().join("old.flc");
+        let mut plain = Workspace {
+            home_page: false,
+            ..Default::default()
+        };
+        plain.sync_document(false)?;
+        plain.save_document(old.clone())?;
+        finish(&mut plain);
+        let connection = rusqlite::Connection::open(&old)?;
+        let bytes: Vec<u8> =
+            connection.query_row("SELECT data FROM manifest WHERE id=1", [], |row| row.get(0))?;
+        let mut manifest: serde_json::Value = serde_json::from_slice(&bytes)?;
+        manifest["view"]
+            .as_object_mut()
+            .unwrap()
+            .remove("custom_quantities");
+        connection.execute(
+            "UPDATE manifest SET data=?1 WHERE id=1",
+            [serde_json::to_vec(&manifest)?],
+        )?;
+        drop(connection);
+
+        let mut without = Workspace::default();
+        without.open_document(old, false)?;
+        finish(&mut without);
+        assert!(
+            without.documents.error.is_empty(),
+            "{}",
+            without.documents.error
+        );
+        assert_eq!(
+            without.fields.custom_value(),
+            serde_json::json!([]),
+            "a document from before #336 defines none"
+        );
         Ok(())
     }
 

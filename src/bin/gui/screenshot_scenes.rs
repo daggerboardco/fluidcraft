@@ -863,6 +863,38 @@ fn screenshot_scenes() {
     std::thread::sleep(std::time::Duration::from_millis(350));
     shot.snap(&mut app, &dir, "results-global-vector-restored");
 
+    // #336: a custom result quantity, defined from the Global tool's
+    // strip: the dialog with its name and expression over the saved
+    // quantities, then the defined quantity displayed like a built-in
+    // one — the model coloured by twice |U| — with it in the quantity
+    // choices.
+    let mut shot = Shot::new();
+    let mut app = results_read(&mut shot, &case);
+    shot.click(&mut app, "Global");
+    shot.click(&mut app, "Custom quantity…");
+    app.fields.custom.name = "2U".into();
+    app.fields.custom.expression = "2*U".into();
+    for _ in 0..3 {
+        shot.frame(&mut app, vec![]);
+    }
+    shot.snap(&mut app, &dir, "results-custom-quantity-dialog");
+    shot.click(&mut app, "Add");
+    for _ in 0..2000 {
+        shot.frame(&mut app, vec![]);
+        if !app.fields.reading() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        app.fields.data.as_ref().is_some_and(|d| d.name == "2U"),
+        "{}",
+        app.fields.status
+    );
+    // The status line says what loaded; let it stand a moment.
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    shot.snap(&mut app, &dir, "results-custom-quantity");
+
     // #346: the density clamp: the finest grid spacing typed in the
     // entry asks for millions of lattice points; the spacing is raised
     // and the warning under the control names both spacings.

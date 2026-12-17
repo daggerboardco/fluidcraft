@@ -262,6 +262,10 @@ pub struct View {
     /// saved time, opened from the Results tab's Global tool. While it is
     /// open the saved results cannot be modified and the mode is announced.
     pub global: global::Global,
+    /// #336: the custom result quantities defined for this study and the
+    /// dialog that defines one, from the Global tool's strip or the task
+    /// pane. The definitions are saved with the document's view.
+    pub(super) custom: custom_quantity::CustomQuantities,
     /// A drag on the compass, between frames (#131).
     compass_drag: solidcraft_ui_kit::view_compass::Drag,
     /// The unsnapped orientation while a compass drag holds Shift.
@@ -393,6 +397,8 @@ impl View {
                 length: self.length,
                 units: std::mem::take(&mut self.units),
                 legend_units: std::mem::take(&mut self.legend_units),
+                // The custom quantities belong to the document (#336).
+                custom: std::mem::take(&mut self.custom),
                 ..Default::default()
             };
         }
@@ -414,6 +420,8 @@ impl View {
             length: self.length,
             units: std::mem::take(&mut self.units),
             legend_units: std::mem::take(&mut self.legend_units),
+            // The custom quantities belong to the document (#336).
+            custom: std::mem::take(&mut self.custom),
             // An export stops with the study; its Save chooser stays.
             export: self.export.idle_keeping_chooser(),
             ..Default::default()
@@ -1097,7 +1105,7 @@ impl View {
         } else {
             self.fields = Vec::new();
         }
-        if !self.fields.contains(&self.field) {
+        if !self.has_quantity(&self.field) {
             self.field = ["U", "p"]
                 .into_iter()
                 .find(|n| self.fields.iter().any(|f| f == n))
@@ -1119,7 +1127,7 @@ impl View {
             return;
         }
         self.discover(case);
-        if !self.time.is_empty() && self.fields.contains(&self.field) {
+        if !self.time.is_empty() && self.has_quantity(&self.field) {
             self.load(ctx, case);
         }
         // #334: a chosen vector quantity's arrows follow the discovery.
@@ -1128,6 +1136,12 @@ impl View {
         }
     }
     pub(super) fn load(&mut self, ctx: &egui::Context, case: &str) {
+        // #336: a custom quantity's value is evaluated from its operands,
+        // read as the view shows them.
+        if let Some(custom) = self.custom_definition(&self.field) {
+            self.load_custom(ctx, case, &custom);
+            return;
+        }
         // Another result replaces the Animation's frames.
         self.animation = Default::default();
         // A new result invalidates a user-specified colour range (#309).
@@ -1301,7 +1315,7 @@ impl View {
                 // default field. The discovery's outcome leads the load's
                 // announcements, after the ended Animation's note.
                 let found = std::mem::take(&mut self.status);
-                if !self.time.is_empty() && self.fields.contains(&self.field) {
+                if !self.time.is_empty() && self.has_quantity(&self.field) {
                     let note = match (note, found.is_empty()) {
                         (Some(note), false) => Some(format!("{note} {found}.")),
                         (Some(note), true) => Some(note),
@@ -1327,12 +1341,18 @@ impl View {
                 let note = self.choose_global_time(ui.ctx(), case, &current);
                 self.say_after(note);
             }
-            // The result quantity (#326): choosing one reloads and
-            // recolours it, as in the Global tool's strip.
-            let items = self.fields.clone();
+            // The result quantity (#326, with the custom quantities of
+            // #336): choosing one reloads and recolours it, as in the
+            // Global tool's strip.
+            let items = self.scalar_choices();
             if super::accessibility::combo(ui, "Field", &mut self.field, &items) {
                 let note = self.choose_global_field(ui.ctx(), case);
                 self.say_after(note);
+            }
+            // #336: the route to define a custom result quantity, the
+            // same dialog the Global tool's strip opens.
+            if ui.button("Custom quantity…").clicked() {
+                self.open_custom_dialog();
             }
         });
         if let Some(l) = &self.loading {
@@ -1422,6 +1442,10 @@ impl View {
             self.global_strip(ui, case, locked);
         } else {
             self.planes_strip(ui, locked);
+        }
+        // The custom quantity dialog (#336), wherever it was opened from.
+        if self.custom.open {
+            self.custom_window(ui, case);
         }
     }
 
@@ -2300,6 +2324,8 @@ fn number(v: f64) -> String {
 
 #[path = "fields/animation_control.rs"]
 mod animation_control;
+#[path = "fields/custom_quantity.rs"]
+mod custom_quantity;
 #[path = "fields/global.rs"]
 mod global;
 #[path = "fields/options.rs"]
@@ -2317,6 +2343,9 @@ use picture::{
     Colouring, Legend, Projection, Still,
 };
 
+#[cfg(test)]
+#[path = "fields/custom_quantity_tests.rs"]
+mod custom_quantity_tests;
 #[cfg(test)]
 #[path = "fields_tests.rs"]
 mod tests;
