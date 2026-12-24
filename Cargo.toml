@@ -52,7 +52,7 @@ aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc
 semver = "=1.0.28"
 
 [dev-dependencies]
-zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2"] }
 # Tests read exported MP4 files back: an AV1 decoder, 8-bit only, no assembly
 # (BSD-2-Clause; LICENSES/DEPENDENCIES.md). Never shipped.
 rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8"] }
